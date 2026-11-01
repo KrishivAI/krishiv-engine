@@ -66,7 +66,7 @@
   {"oneof": "Expression.expr_type", "field": "unresolved_function", "number": 3, "status": "partial", "refused": "is_user_defined_function (qualified names) and is_internal", "target": "Function with qualifier; internal functions map to Spark's internal names where Krishiv has them, otherwise 56K00-style refusal naming the function", "task": "P3-T012", "group": 1},
   {"oneof": "Expression.expr_type", "field": "expression_string", "number": 4, "status": "done", "refused": "", "target": "krishiv_sql::parse_and_lower_named_expression, as Session::select_expr and Session::expr (parser options from TranslateConf)", "task": "P3-T012a", "group": 1},
   {"oneof": "Expression.expr_type", "field": "unresolved_star", "number": 5, "status": "done", "refused": "", "target": "Star", "task": "P2-T091a", "group": 0},
-  {"oneof": "Expression.expr_type", "field": "alias", "number": 6, "status": "partial", "refused": "metadata and several names", "target": "Alias; several names → MultiAlias (exists)", "task": "P3-T012", "group": 1},
+  {"oneof": "Expression.expr_type", "field": "alias", "number": 6, "status": "partial", "refused": "metadata", "target": "Alias; several names → MultiAlias", "task": "P3-T012", "group": 1},
   {"oneof": "Expression.expr_type", "field": "cast", "number": 7, "status": "done", "refused": "", "target": "Cast", "task": "P2-T091a", "group": 0},
   {"oneof": "Expression.expr_type", "field": "unresolved_regex", "number": 8, "status": "missing", "refused": "", "target": "Star { regex } (the field exists)", "task": "P3-T012", "group": 2},
   {"oneof": "Expression.expr_type", "field": "sort_order", "number": 9, "status": "missing", "refused": "", "target": "SortOrder, only inside Sort and Window", "task": "P3-T012", "group": 2},
