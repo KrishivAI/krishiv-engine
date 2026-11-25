@@ -1,6 +1,6 @@
 # Krishiv
 
-**Spark alternative in Rust: PySpark and Spark SQL without the JVM.**
+**The compute engine for machine-generated data: PySpark and Spark SQL without the JVM.**
 
 Krishiv runs Spark SQL and a PySpark-style DataFrame API inside your Python process. No cluster, no JVM, no
 server to start. Execution is vectorized on Apache Arrow, and results come back as Arrow tables you can hand to

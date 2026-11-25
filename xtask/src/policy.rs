@@ -346,8 +346,30 @@ pub fn run_spdx(root: &Path) -> Result<(), String> {
     }
 }
 
-/// `xtask source-guard`: bans the parquet `object_store` adapters in `crates/`,
-/// confines `unsafe` in the kernel crates to `unsafe_*.rs` modules, requires
+/// The publishable crates under `crates/` that have no `README.md`, one message each.
+fn crates_without_readme(root: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;
+    let mut missing = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let dir = entry.path();
+        let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if lint::is_publishable(&manifest).map_err(|e| format!("crates/{name}/Cargo.toml: {e}"))?
+            && !dir.join("README.md").is_file()
+        {
+            missing.push(format!(
+                "crates/{name}: a publishable crate needs a README.md (its crates.io page)"
+            ));
+        }
+    }
+    missing.sort();
+    Ok(missing)
+}
+
+/// `xtask source-guard`: bans the parquet `object_store` adapters in `crates/`, requires a
+/// `README.md` of every publishable crate, confines `unsafe` in the kernel crates to `unsafe_*.rs` modules, requires
 /// a `// cluster-scope:` reason on every `Admin` statement-class arm, and bans
 /// blocking calls in `crates/krishiv-exec/src` production code (P2-T061 yield
 /// discipline; the compile-time backstop is the workspace `clippy.toml`
@@ -427,6 +449,7 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
             }
         }
     }
+    hits.extend(crates_without_readme(root)?);
     if hits.is_empty() {
         println!("source-guard: OK ({} files)", files.len());
         Ok(())
