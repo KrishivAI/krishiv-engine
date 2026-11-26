@@ -1645,6 +1645,12 @@ impl DataFrame {
             .await
     }
 
+    /// Whether `analyzed` (this frame's analysis) is registered in the relation cache.
+    async fn persisted(&self, analyzed: &krishiv_plan::analyzer::AnalyzedPlan) -> bool {
+        self.session.register_pending_caches().await;
+        self.session.state.cache.would_substitute(analyzed)
+    }
+
     async fn temp_view_here(
         &self,
         view: &str,
@@ -1688,7 +1694,11 @@ impl DataFrame {
                 .collect();
         // A view over files keeps listing them: files added or changed
         // later show up in the next query.
-        if let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node {
+        // A view over a persisted file read keeps the frame's plan instead, so its reads
+        // match the cache entry, as Spark's view over a persisted frame reads the cached data.
+        if let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
+            && !self.persisted(&analysis.analyzed).await
+        {
             self.session.state.catalog.put(
                 name,
                 TempTable::Files {
