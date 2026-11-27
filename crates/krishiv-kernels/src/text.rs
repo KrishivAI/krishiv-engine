@@ -24,6 +24,15 @@ pub fn java_parse_long(s: &str) -> Option<i64> {
     if digits.is_empty() {
         return None;
     }
+    // ASCII digits, at most 18 of them: below 10^18, no overflow possible.
+    let ascii = digits.as_bytes();
+    if ascii.len() <= 18 && ascii.iter().all(u8::is_ascii_digit) {
+        let v = ascii.iter().fold(0_i64, |v, d| {
+            v.wrapping_mul(10)
+                .wrapping_add(i64::from(d.wrapping_sub(b'0')))
+        });
+        return Some(if negative { v.wrapping_neg() } else { v });
+    }
     let mut v: i128 = 0;
     for c in digits.chars() {
         v = v

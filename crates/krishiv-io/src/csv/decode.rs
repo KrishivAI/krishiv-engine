@@ -16,7 +16,7 @@ use krishiv_kernels::datetime_pattern::Purpose;
 use super::convert::{Column, Conv, Converter, Kind, Val};
 use super::options::{CsvOptions, Mode};
 use super::tokenizer::{Token, TokenizeError, Tokenizer};
-use crate::error::{FormatError, FormatResult};
+use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
@@ -42,10 +42,19 @@ enum Source {
     },
 }
 
+/// The values of a record.
+enum Fields {
+    /// Tokenized into owned values.
+    Owned(Vec<Token>),
+    /// Split plainly: the byte ranges of its values in the record's text are
+    /// in [`CsvDecoder::spans`].
+    Spans,
+}
+
 /// The next record of a source.
 enum Next {
     /// Its raw text and its tokens (or why it has none).
-    Record(String, Result<Vec<Token>, TokenizeError>),
+    Record(String, Result<Fields, TokenizeError>),
     /// A record of a read with no columns, not tokenized.
     Bare,
     NeedData(Range<u64>),
@@ -83,6 +92,10 @@ pub(crate) struct CsvDecoder {
     /// A reader error held back while the rows read before it are returned.
     failed: Option<FormatError>,
     metrics: ScanUnitMetrics,
+    /// The values of the last plainly split record ([`Fields::Spans`]).
+    spans: Vec<Option<Range<usize>>>,
+    /// A row's values, reused from row to row.
+    vals: Vec<Val>,
 }
 
 /// Spark's `filterCommentAndEmpty`: lines that are white space only or start
@@ -217,6 +230,8 @@ impl CsvDecoder {
             rows: 0,
             held_text: 0,
             metrics,
+            spans: Vec::new(),
+            vals: Vec::new(),
         })
     }
 
@@ -248,8 +263,16 @@ impl CsvDecoder {
                         if self.skip_line(&line) {
                             continue;
                         }
+                        if !self.header_pending
+                            && let Some(res) = self.tok.plain_spans(&line, &mut self.spans)
+                        {
+                            return Ok(Next::Record(line, res.map(|()| Fields::Spans)));
+                        }
                         let mut tokens = Vec::with_capacity(self.data_names.len());
-                        let res = self.tok.record(&line, 0, &mut tokens).map(|_| tokens);
+                        let res = self
+                            .tok
+                            .record(&line, 0, &mut tokens)
+                            .map(|_| Fields::Owned(tokens));
                         return Ok(Next::Record(line, res));
                     }
                 },
@@ -276,7 +299,7 @@ impl CsvDecoder {
                         return Ok(Next::End);
                     };
                     *pos = end;
-                    return Ok(Next::Record(raw.to_owned(), tokens));
+                    return Ok(Next::Record(raw.to_owned(), tokens.map(Fields::Owned)));
                 }
             }
         }
@@ -343,8 +366,8 @@ impl CsvDecoder {
     }
 
     /// One record into the builders.
-    fn add(&mut self, raw: &str, tokens: &Result<Vec<Token>, TokenizeError>) -> FormatResult<()> {
-        let tokens = match tokens {
+    fn add(&mut self, raw: &str, tokens: &Result<Fields, TokenizeError>) -> FormatResult<()> {
+        let fields = match tokens {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!(error = ?e, "a CSV record cannot be tokenized");
@@ -353,30 +376,43 @@ impl CsvDecoder {
         };
         if self.header_pending {
             self.header_pending = false;
-            return self.check_header(tokens);
+            return match fields {
+                Fields::Owned(tokens) => self.check_header(tokens),
+                // A header is never split plainly (see `next`).
+                Fields::Spans => Err(FormatError::Other(internal("a header split plainly"))),
+            };
         }
-        let mut bad = !self.pruned && tokens.len() != self.data_names.len();
+        let spans = &self.spans;
+        let token = |i: usize| -> Option<&str> {
+            match fields {
+                Fields::Owned(tokens) => tokens.get(i).and_then(|t| t.as_deref()),
+                Fields::Spans => spans.get(i).cloned().flatten().and_then(|r| raw.get(r)),
+            }
+        };
+        let width = match fields {
+            Fields::Owned(tokens) => tokens.len(),
+            Fields::Spans => spans.len(),
+        };
+        let mut bad = !self.pruned && width != self.data_names.len();
         let count_bad = bad;
         let conv = Converter {
             o: &self.o,
             dt: &self.dt,
         };
-        let mut vals = Vec::with_capacity(self.outs.len());
+        let mut vals = std::mem::take(&mut self.vals);
+        vals.clear();
         for out in &self.outs {
             vals.push(match out {
                 Out::Corrupt => Val::Null,
                 Out::RowIndex => Val::I64(self.row_no),
-                Out::Data { index, kind } => {
-                    let tok = tokens.get(*index).and_then(|t| t.as_deref());
-                    match conv.convert(kind, tok) {
-                        Ok(v) => v,
-                        Err(Conv::Malformed) => {
-                            bad = true;
-                            Val::Null
-                        }
-                        Err(Conv::Fatal(e)) => return Err(FormatError::Other(e)),
+                Out::Data { index, kind } => match conv.convert(kind, token(*index)) {
+                    Ok(v) => v,
+                    Err(Conv::Malformed) => {
+                        bad = true;
+                        Val::Null
                     }
-                }
+                    Err(Conv::Fatal(e)) => return Err(FormatError::Other(e)),
+                },
             });
         }
         if bad {
@@ -397,6 +433,7 @@ impl CsvDecoder {
         self.row_no += 1;
         if self.prefix.is_some() {
             // Rows before the split are only counted.
+            self.vals = vals;
             return Ok(());
         }
         for (col, v) in self.columns.iter_mut().zip(&vals) {
@@ -405,6 +442,7 @@ impl CsvDecoder {
             }
             col.append(v);
         }
+        self.vals = vals;
         self.rows += 1;
         Ok(())
     }

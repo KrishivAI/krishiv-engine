@@ -400,6 +400,7 @@ impl Part {
     fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
         let inf = sh.infer();
         let mut tokens = Vec::new();
+        let mut spans = Vec::new();
         loop {
             let Some((file, r)) = &mut self.reading else {
                 let Some((file, range)) = self.splits.pop_front() else {
@@ -427,9 +428,20 @@ impl Part {
                     if (sh.opts.header && *line == *sh.first_line) || skip_line(&sh.opts, &line) {
                         continue;
                     }
-                    tokens.clear();
-                    if sh.tok.record(&line, 0, &mut tokens).is_ok() {
-                        inf.row(&mut self.types, &tokens);
+                    match sh.tok.plain_spans(&line, &mut spans) {
+                        Some(Ok(())) => {
+                            for (t, span) in self.types.iter_mut().zip(&spans) {
+                                let f = span.clone().and_then(|r| line.get(r)).unwrap_or("");
+                                *t = inf.field(*t, f);
+                            }
+                        }
+                        Some(Err(_)) => {}
+                        None => {
+                            tokens.clear();
+                            if sh.tok.record(&line, 0, &mut tokens).is_ok() {
+                                inf.row(&mut self.types, &tokens);
+                            }
+                        }
                     }
                 }
             }

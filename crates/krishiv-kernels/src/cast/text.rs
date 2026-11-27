@@ -342,10 +342,13 @@ pub(crate) fn parse_java_float<F: std::str::FromStr + HexFloat>(s: &str) -> Opti
             .bytes()
             .next()
             .is_some_and(|b| b.is_ascii_digit() || b == b'.');
-    if valid && let Ok(v) = format!("{sign}{core}").parse::<F>() {
-        return Some(v);
+    if !valid {
+        return None;
     }
-    None
+    // `s` without its suffix: the sign (`+` too, which Rust's parser takes)
+    // then `core`, so no copy is needed.
+    let signed = s.get(..s.len().checked_sub(body.len().checked_sub(core.len())?)?)?;
+    signed.parse::<F>().ok()
 }
 
 /// Java hexadecimal floating-point literals (`0x1.8p1`).

@@ -277,6 +277,46 @@ impl Tokenizer {
         pos: usize,
         out: &mut Vec<Token>,
     ) -> Option<Result<usize, TokenizeError>> {
+        let rest = text.get(pos..)?;
+        let sep = self.plain_sep(rest)?;
+        for v in rest.split(char::from(sep)) {
+            if out.len() >= self.s.max_columns {
+                return Some(Err(TokenizeError::TooManyColumns));
+            }
+            out.push((!v.is_empty()).then(|| v.to_owned()));
+        }
+        Some(Ok(text.len()))
+    }
+
+    /// [`Self::record`] of a whole `text` as byte ranges of it, without
+    /// copying a value: `out` is cleared, then holds one entry per value,
+    /// `None` for an empty one (NULL), as [`Self::record`] gives them.
+    /// `None` when the record is not plain (see [`Self::record`]'s fast
+    /// path: a quote character in it, a separator of several bytes, trimming
+    /// or a length limit); [`Self::record`] then reads it.
+    ///
+    /// # Errors
+    /// [`TokenizeError::TooManyColumns`] past `maxColumns`.
+    pub fn plain_spans(
+        &self,
+        text: &str,
+        out: &mut Vec<Option<std::ops::Range<usize>>>,
+    ) -> Option<Result<(), TokenizeError>> {
+        out.clear();
+        let sep = self.plain_sep(text)?;
+        let mut start = 0_usize;
+        for end in memchr::memchr_iter(sep, text.as_bytes()).chain(std::iter::once(text.len())) {
+            if out.len() >= self.s.max_columns {
+                return Some(Err(TokenizeError::TooManyColumns));
+            }
+            out.push((end > start).then_some(start..end));
+            start = end.saturating_add(1);
+        }
+        Some(Ok(()))
+    }
+
+    /// The separator byte when a record's `text` splits plainly at it.
+    fn plain_sep(&self, text: &str) -> Option<u8> {
         let &[sep] = self.s.sep.as_bytes() else {
             return None;
         };
@@ -288,23 +328,16 @@ impl Tokenizer {
         {
             return None;
         }
-        let rest = text.get(pos..)?;
         if let Some(q) = self.s.quote {
             let quoted = match u8::try_from(q) {
-                Ok(b) if b.is_ascii() => memchr::memchr(b, rest.as_bytes()).is_some(),
-                _ => rest.contains(q),
+                Ok(b) if b.is_ascii() => memchr::memchr(b, text.as_bytes()).is_some(),
+                _ => text.contains(q),
             };
             if quoted {
                 return None;
             }
         }
-        for v in rest.split(char::from(sep)) {
-            if out.len() >= self.s.max_columns {
-                return Some(Err(TokenizeError::TooManyColumns));
-            }
-            out.push((!v.is_empty()).then(|| v.to_owned()));
-        }
-        Some(Ok(text.len()))
+        Some(sep)
     }
 
     /// [`Self::record`] one value at a time.
