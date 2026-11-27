@@ -3,10 +3,6 @@
     "depends-on-command": [
       261,
       262
-    ],
-    "parser-pipe-collate": [
-      151,
-      154
     ]
   },
   "file": "pipe-operators",
