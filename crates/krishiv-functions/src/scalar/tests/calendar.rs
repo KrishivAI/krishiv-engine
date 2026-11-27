@@ -757,7 +757,14 @@ fn zone_text_is_resolved_or_refused() {
         "a b",
         "/Seoul",
     ] {
-        let e = bind_zone(bad).unwrap_err();
+        // The binding succeeds: Spark fails only when a row reaches the
+        // call, so an empty input is an empty result.
+        let f = bind_zone(bad).unwrap();
+        let zone = strs(&[Some(bad)]);
+        let none = ltz(&[]);
+        let empty = f.invoke(&[col(&none), lit(&zone)], 0).unwrap();
+        assert!(empty.is_empty(), "{bad:?}");
+        let e = f.invoke(&[col(&t), lit(&zone)], 1).unwrap_err();
         assert_eq!(class(&e), ErrorClass::InvalidTimezone, "{bad:?}");
         assert!(
             e.to_string().contains(bad.trim_matches(['\n', ' ', '\t'])) || bad.trim().is_empty(),
