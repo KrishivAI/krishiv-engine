@@ -746,7 +746,7 @@ fn check_function(
 /// Whether `qualifier` names the built-in catalog (`builtin` or
 /// `system.builtin`, case-insensitively): such a call reaches built-ins
 /// only.
-pub(super) fn is_builtin_qualifier(qualifier: &[String]) -> bool {
+pub(crate) fn is_builtin_qualifier(qualifier: &[String]) -> bool {
     matches!(qualifier, [q] if q.eq_ignore_ascii_case("builtin"))
         || matches!(qualifier, [s, b]
         if s.eq_ignore_ascii_case("system") && b.eq_ignore_ascii_case("builtin"))
@@ -1152,13 +1152,16 @@ async fn load(
                 // catalog serves in a form Krishiv refuses (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`:
                 // read restrictions, server-side planning, a metadata table, §4.1) are Krishiv's
                 // own text, never the provider's, and tell the user what to do: they stay as they
-                // are. Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may carry the
-                // provider's text and is hidden.
+                // are, as does a catalog's own `KRISHIV_CATALOG_FAILURE` (it carries its reason) and a
+                // refused location. Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may
+                // carry the provider's text and is hidden; the failure names only its class.
                 if matches!(
                     e.error_class(),
                     krishiv_common::error::ErrorClass::KrishivCatalogDelegationUnavailable
                         | krishiv_common::error::ErrorClass::KrishivCatalogLimitExceeded
                         | krishiv_common::error::ErrorClass::KrishivCatalogTableUnsupported
+                        | krishiv_common::error::ErrorClass::KrishivCatalogFailure
+                        | krishiv_common::error::ErrorClass::KrishivCatalogLocationRefused
                 ) {
                     return AnalysisError::new(e, origin);
                 }
@@ -1166,6 +1169,10 @@ async fn load(
                     KrishivCatalogFailure {
                         catalog: quoted(std::slice::from_ref(&ident.catalog)),
                         relation_name: quoted(name),
+                        reason: format!(
+                            "the catalog's answer ({}) is not shown; the server log has the detail",
+                            e.error_class().name()
+                        ),
                     },
                     origin,
                 )
