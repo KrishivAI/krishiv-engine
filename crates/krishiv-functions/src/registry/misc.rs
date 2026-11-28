@@ -24,13 +24,14 @@
 
 use krishiv_common::error::{
     DatatypeMismatchNonFoldableInput, DatatypeMismatchUnexpectedInputType,
-    InvalidParameterValueLong, KrishivError, SeedExpressionIsUnfoldable,
+    DatatypeMismatchValueOutOfRange, InvalidParameterValueLong, KrishivError,
+    SeedExpressionIsUnfoldable,
 };
 use krishiv_types::DataType;
 
 use super::super::uniform::{UniformKind, uniform_result};
 use super::defs::{Spec, scalar};
-use crate::signature::{ArgType, CallTypes, Constant, Inputs};
+use crate::signature::{ArgType, CallTypes, Constant, Inputs, SparkProfile};
 
 /// `version`, `current_database` (`current_schema`), `current_catalog`,
 /// `input_file_name`: a non-nullable string; `input_file_block_start` /
@@ -295,7 +296,30 @@ fn randstr(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
             Some(_) => {}
         }
     }
+    // Spark 4.3 refuses a negative length while typing the call, even over no
+    // rows; older releases raise it when a row is drawn.
+    if c.profile() >= SparkProfile::V4_3
+        && let Some(n) = c.constant(0).and_then(int_value)
+        && n < 0
+    {
+        return Err(DatatypeMismatchValueOutOfRange {
+            sql_expr: call_sql("randstr", c),
+            expr_name: "`length`".to_owned(),
+            value_range: "[0, 2147483647]".to_owned(),
+            current_value: n.to_string(),
+        }
+        .into());
+    }
     Ok(ArgType::new(DataType::String, false))
+}
+
+/// The `INT` a literal length casts to, when it fits one.
+fn int_value(c: &Constant) -> Option<i32> {
+    match c {
+        Constant::Integral(n) | Constant::Fractional(n) => i32::try_from(*n).ok(),
+        Constant::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
 }
 
 /// Every implemented misc function.

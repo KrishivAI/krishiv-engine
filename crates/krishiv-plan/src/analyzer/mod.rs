@@ -353,6 +353,10 @@ pub struct ResolutionConf {
     pub group_by_ordinal: bool,
     /// `spark.sql.orderByOrdinal`.
     pub order_by_ordinal: bool,
+    /// `spark.sql.prioritizeOrdinalResolutionInSort.enabled`, when set. An
+    /// `ORDER BY` ordinal then reads the select list only (the default from
+    /// 4.1); off, it counts the columns the other keys add to it too.
+    pub sort_ordinals_first: Option<bool>,
     /// `spark.sql.lateralColumnAlias.enableImplicitResolution`.
     pub lateral_column_alias: bool,
     /// `spark.sql.decimalOperations.allowPrecisionLoss`: decimal
@@ -474,6 +478,7 @@ impl Default for ResolutionConf {
             group_by_aliases: true,
             group_by_ordinal: true,
             order_by_ordinal: true,
+            sort_ordinals_first: None,
             lateral_column_alias: true,
             decimal_precision_loss: true,
             map_key_dedup_last_win: false,
@@ -510,7 +515,7 @@ impl Default for ResolutionConf {
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 35] = [
+    pub const KEYS: [&'static str; 36] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -546,6 +551,7 @@ impl ResolutionConf {
         "spark.sql.optimizer.decorrelateInnerQuery.enabled",
         "spark.sql.legacy.charVarcharAsString",
         "spark.sql.timestampNanosTypes.enabled",
+        "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -620,6 +626,8 @@ impl ResolutionConf {
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             char_varchar_as_string: on(Self::KEYS[33]),
             timestamp_nanos_types: on(Self::KEYS[34]),
+            sort_ordinals_first: conf(Self::KEYS[35])
+                .map(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
 
@@ -797,6 +805,8 @@ impl ContextFingerprint {
             c.decorrelate_inner_query,
             c.char_varchar_as_string,
             c.timestamp_nanos_types,
+            c.sort_ordinals_first.is_some(),
+            c.sort_ordinals_first.unwrap_or_default(),
         ];
         num(
             &mut b,

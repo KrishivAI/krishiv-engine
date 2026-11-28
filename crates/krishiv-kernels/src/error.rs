@@ -13,7 +13,7 @@
 //! | ANSI cast to a narrower integral type | `CAST_OVERFLOW` |
 //! | ANSI string to decimal with over 38 integral digits | `NUMERIC_OUT_OF_SUPPORTED_RANGE` |
 //! | a date or timestamp outside the microsecond range | `DATETIME_OVERFLOW` |
-//! | `make_date` with a field out of range (ANSI) | `DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION` |
+//! | `make_date` with a field out of range (ANSI) | `DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION` (`.WITH_SUGGESTION` before 4.3) |
 //! | `next_day` with an unknown weekday name (ANSI) | `ILLEGAL_DAY_OF_WEEK` |
 //! | a `LIKE` pattern ending in its escape, or escaping a character that cannot be escaped | `INVALID_FORMAT.ESC_AT_THE_END`, `INVALID_FORMAT.ESC_IN_THE_MIDDLE` |
 //! | ANSI `BINARY` -> `STRING` of bytes that are not UTF-8 | `INVALID_UTF8_STRING` |
@@ -325,9 +325,17 @@ impl KernelError {
         }
     }
 
-    /// `DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION`: `message` is the text
-    /// of the `DateTimeException` Spark's `java.time` call raised.
-    pub(crate) fn datetime_field_out_of_bounds(row: usize, message: String) -> Self {
+    /// `DATETIME_FIELD_OUT_OF_BOUNDS`: `message` is the text of the
+    /// `DateTimeException` Spark's `java.time` call raised. Spark suggests
+    /// turning ANSI off (`.WITH_SUGGESTION`) before 4.3.
+    pub(crate) fn datetime_field_out_of_bounds(
+        row: usize,
+        message: String,
+        version: SparkVersion,
+    ) -> Self {
+        if version >= SparkVersion::V4_3 {
+            return Self::time_field_out_of_bounds(row, message);
+        }
         Self {
             row: Some(row),
             error: DatetimeFieldOutOfBoundsWithSuggestion {
@@ -338,8 +346,9 @@ impl KernelError {
         }
     }
 
-    /// `DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`: a `TIME` value or
-    /// field outside its range (no ANSI switch to suggest).
+    /// `DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`: a value or field
+    /// outside its range, with no ANSI switch to suggest (`TIME` in every
+    /// release, dates and timestamps from 4.3).
     pub(crate) fn time_field_out_of_bounds(row: usize, message: String) -> Self {
         Self {
             row: Some(row),

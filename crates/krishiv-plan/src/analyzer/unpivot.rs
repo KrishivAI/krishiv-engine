@@ -3,7 +3,7 @@
 //! (one projection per column set: the kept columns, the name literal, the
 //! values), as Spark's `UnpivotTransformer` builds it, followed unless
 //! `INCLUDE NULLS` by a Filter dropping rows whose values are all null (as
-//! Spark's parser adds it).
+//! Spark's parser adds it; before 4.3 through `coalesce` of the values).
 //!
 //! The kept columns are every input column no column set references. Each
 //! value position takes the wider common type of its members (through
@@ -22,12 +22,12 @@ use krishiv_common::error::{
 };
 use krishiv_types::DataType;
 
-use super::AnalysisError;
 use super::catalog::quoted;
 use super::coerce::{Arg, Rules, wider_type};
 use super::exprs::{Bound, pretty};
 use super::ops::{boolean_filter, col_expr, no_qual};
 use super::resolve::{Attr, Env, Rel, Resolver, Widen};
+use super::{AnalysisError, SparkProfile};
 use crate::{
     AttrId, BoundColumn, Builtin, CastMode, ColumnRef, Expr, ExprNode, FunctionCall, Literal,
     LogicalPlan, PlanNode, ResolvedExpr, UnpivotColumnSet,
@@ -231,14 +231,41 @@ impl Resolver<'_> {
         if include_nulls {
             return Ok(expanded);
         }
-        // Spark's parser filters `coalesce(values) IS NOT NULL` above the
-        // unpivot: NULL values are excluded by default.
+        // NULL values are excluded by default. Spark 4.3 keeps a row when any
+        // value is not NULL; earlier releases filter `coalesce(values) IS NOT
+        // NULL`, which needs the value columns to share a type (runs of 4.0.5,
+        // 4.2.1 and 4.3.0).
         let rels = [&expanded];
         let filter_cx = Self::cx(&expanded.out, &rels, env, "Filter");
-        let coalesce = Expr::new(ExprNode::Function(FunctionCall {
-            name: "coalesce".to_owned(),
-            qualifier: Vec::new(),
-            args: value_columns
+        let call = |function: &str, args: Vec<Arc<Expr>>| {
+            Arc::new(
+                Expr::new(ExprNode::Function(FunctionCall {
+                    name: function.to_owned(),
+                    qualifier: Vec::new(),
+                    args,
+                    within_group: Vec::new(),
+                    arg_names: Vec::new(),
+                    distinct: false,
+                    filter: None,
+                }))
+                .with_origin(p.origin),
+            )
+        };
+        let values = value_columns.iter().map(|name| {
+            Arc::new(
+                Expr::new(ExprNode::Column(ColumnRef::new(vec![name.clone()])))
+                    .with_origin(p.origin),
+            )
+        });
+        let any = if self.ctx.profile >= SparkProfile::V4_3 {
+            values
+                .map(|v| call(Builtin::IsNotNull.name(), vec![v]))
+                .reduce(|a, b| call(Builtin::Or.name(), vec![a, b]))
+        } else {
+            None
+        };
+        let predicate = any.unwrap_or_else(|| {
+            let values = value_columns
                 .iter()
                 .map(|name| {
                     Arc::new(
@@ -246,24 +273,10 @@ impl Resolver<'_> {
                             .with_origin(p.origin),
                     )
                 })
-                .collect(),
-            within_group: Vec::new(),
-            arg_names: Vec::new(),
-            distinct: false,
-            filter: None,
-        }))
-        .with_origin(p.origin);
-        let predicate = Expr::new(ExprNode::Function(FunctionCall {
-            name: Builtin::IsNotNull.name().to_owned(),
-            qualifier: Vec::new(),
-            args: vec![Arc::new(coalesce)],
-            arg_names: Vec::new(),
-            distinct: false,
-            filter: None,
-            within_group: Vec::new(),
-        }))
-        .with_origin(p.origin);
-        let b = self.bind(&Arc::new(predicate), &filter_cx)?;
+                .collect();
+            call(Builtin::IsNotNull.name(), vec![call("coalesce", values)])
+        });
+        let b = self.bind(&predicate, &filter_cx)?;
         boolean_filter(&b, p.origin)?;
         let node = PlanNode::Filter {
             input: Arc::clone(&expanded.plan),
