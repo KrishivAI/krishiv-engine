@@ -4,7 +4,8 @@
 //! `crates/krishiv-io/src/parquet/` must not name a concrete format
 //! (`parquet::` or `krishiv_io::parquet`), so connectors can add formats
 //! without touching production code. The only exemption is the registry
-//! constructor (`FormatRegistry::with_defaults`); test code and
+//! constructor (`FormatRegistry::with_defaults`), the Iceberg v0 module and
+//! the session's profile store (see `is_exempt_path`); test code and
 //! `crates/krishiv-io/benches/io.rs` are excluded.
 
 use std::path::{Path, PathBuf};
@@ -36,6 +37,18 @@ pub fn is_exempt_path(rel: &str) -> bool {
     // Only the Parquet implementation lives under `parquet/`; everything
     // else production is checked.
     if rel.starts_with("crates/krishiv-io/src/parquet/") {
+        return true;
+    }
+    // Iceberg's v2 position/equality delete files and the v0 writer are
+    // Parquet by the Krishiv Iceberg implementation (the spec's delete files
+    // are Parquet, Avro or ORC; Krishiv writes Parquet), so this module names
+    // the concrete format on purpose rather than going through the registry.
+    if rel.starts_with("crates/krishiv-connectors-iceberg/src/iceberg_v0/") {
+        return true;
+    }
+    // The profile history is Krishiv's own on-disk store of query profiles,
+    // not a user-selectable table format; it owns its Parquet schema.
+    if rel == "crates/krishiv-session/src/profile_history.rs" {
         return true;
     }
     // Test support and fuzz targets are test code, not production code.
@@ -313,6 +326,23 @@ mod tests {
             "let x = parquet::foo();\n",
         );
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn the_iceberg_delete_writers_and_the_profile_store_are_exempt() {
+        for p in [
+            "crates/krishiv-connectors-iceberg/src/iceberg_v0/delete_write.rs",
+            "crates/krishiv-session/src/profile_history.rs",
+        ] {
+            assert!(check_file(p, "use krishiv_io::parquet::ParquetFormat;\n").is_empty());
+        }
+        // Only that module and file: the rest of each crate is still checked.
+        for p in [
+            "crates/krishiv-connectors-iceberg/src/lib.rs",
+            "crates/krishiv-session/src/session.rs",
+        ] {
+            assert_eq!(check_file(p, "use parquet::arrow::X;\n").len(), 1);
+        }
     }
 
     #[test]
