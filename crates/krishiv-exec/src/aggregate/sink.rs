@@ -490,6 +490,9 @@ impl HashAggregate {
             bump(&self.counters.row_widens_early, 1);
             bump(&self.counters.row_widened_rows, rows as u64);
         }
+        // So is the room for the rows the table keeps making (after a
+        // widening, so each partition gets its own share).
+        let _ = l.table.reserve_room_if(|bytes| r.try_grow(bytes).is_ok());
         shrink_to(&mut l.reservation, l.table.memory_size() + self.headroom());
         self.publish_spillable(l)?;
         Ok(None)

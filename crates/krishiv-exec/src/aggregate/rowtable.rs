@@ -347,6 +347,8 @@ struct Adapt {
     recur: Recur,
     /// The fixed index's limit when the table turned append-only.
     fixed: usize,
+    /// The one presize was offered (`presize.rs`).
+    presized: bool,
 }
 
 /// Share of input rows that must make new rows, once a fixed index has
@@ -528,6 +530,7 @@ impl RowTable {
                 last: None,
                 recur: Recur::new(),
                 fixed: 0,
+                presized: false,
             }),
             groups: 0,
             rows_in: 0,
@@ -1980,4 +1983,5 @@ mod merge;
 
 mod projection;
 
+mod presize;
 mod probe;

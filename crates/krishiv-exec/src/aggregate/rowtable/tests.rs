@@ -7,7 +7,7 @@ use arrow_schema::{DataType, Field, Schema};
 use super::*;
 use crate::aggregate::{AggregateExpr, AggregateFunction, AggregateSpec};
 
-fn core() -> Arc<AggCore> {
+pub(super) fn core() -> Arc<AggCore> {
     let s = Arc::new(Schema::new(vec![
         Field::new("k", DataType::Int64, true),
         Field::new("v", DataType::Int64, true),
@@ -29,7 +29,7 @@ fn core() -> Arc<AggCore> {
     Arc::new(AggCore::new(spec).unwrap())
 }
 
-fn batch(core: &AggCore, keys: impl Iterator<Item = i64>) -> Batch {
+pub(super) fn batch(core: &AggCore, keys: impl Iterator<Item = i64>) -> Batch {
     let k: Vec<i64> = keys.collect();
     let v = Int64Array::from(vec![1; k.len()]);
     let cols: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(k)), Arc::new(v)];
@@ -37,7 +37,7 @@ fn batch(core: &AggCore, keys: impl Iterator<Item = i64>) -> Batch {
 }
 
 /// Applies after reserving: the projection bounds the bytes after.
-fn apply(t: &mut RowTable, b: &Batch) {
+pub(super) fn apply(t: &mut RowTable, b: &Batch) {
     let p = t.prepare(b, false).unwrap();
     let want = t.projected(&p);
     t.apply(&p).unwrap();
@@ -45,7 +45,7 @@ fn apply(t: &mut RowTable, b: &Batch) {
 }
 
 /// A table grouping by a `Utf8` key (`v` an `Int64`).
-fn core_str() -> Arc<AggCore> {
+pub(super) fn core_str() -> Arc<AggCore> {
     let s = Arc::new(Schema::new(vec![
         Field::new("k", DataType::Utf8, true),
         Field::new("v", DataType::Int64, true),
@@ -60,7 +60,7 @@ fn core_str() -> Arc<AggCore> {
 }
 
 /// Keys of 200 bytes (heap values) for [`core_str`].
-fn long_keys(core: &AggCore, keys: impl Iterator<Item = i64>) -> Batch {
+pub(super) fn long_keys(core: &AggCore, keys: impl Iterator<Item = i64>) -> Batch {
     let k: Vec<String> = keys.map(|i| format!("{i:0>200}")).collect();
     let v = Int64Array::from(vec![1; k.len()]);
     let k = arrow_array::StringArray::from(k);

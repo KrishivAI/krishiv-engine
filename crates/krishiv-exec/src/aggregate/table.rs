@@ -473,6 +473,25 @@ impl Table {
         Ok(None)
     }
 
+    /// Reserves, once, the room a row table whose input keeps making rows
+    /// needs for its next input ([`RowTable::early_room`]), if `reserve`
+    /// grants its bytes (kept by the caller after); a refusal is final and
+    /// the table grows as before. No-op for other tables. Returns the bytes
+    /// reserved.
+    pub(crate) fn reserve_room_if(&mut self, reserve: impl FnOnce(usize) -> bool) -> Option<usize> {
+        let Self::Rows(t) = self else {
+            return None;
+        };
+        let room = t.early_room()?;
+        let bytes = t.room_bytes(&room);
+        if bytes == 0 || !reserve(bytes) {
+            t.mark_presized();
+            return None;
+        }
+        t.reserve_room(&room);
+        Some(bytes)
+    }
+
     pub(crate) fn not_worth_spilling(&self) -> bool {
         match self {
             Self::Keys(t) => t.not_worth_spilling(),
