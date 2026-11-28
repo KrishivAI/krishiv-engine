@@ -75,7 +75,10 @@ impl Transport {
                 allow_http,
                 concat!("krishiv/", env!("CARGO_PKG_VERSION")),
             )
-            .map_err(|e| GlueError::Transport(format!("HTTP client: {e}")))?;
+            .map_err(|e| GlueError::Client {
+                no_tls_roots: krishiv_store::is_missing_tls_roots(&e),
+                detail: e.to_string(),
+            })?;
         let connector = connector.clone();
         let (jobs, mut rx) = tokio::sync::mpsc::unbounded_channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), GlueError>>(1);
@@ -150,6 +153,15 @@ fn transport_error(e: reqwest::Error) -> GlueError {
     if e.is_timeout() {
         return GlueError::Timeout;
     }
+    // The egress resolver's refusal (a name that resolves to no allowed address) is the policy's, not
+    // a connection failure.
+    let mut cause = std::error::Error::source(&e);
+    while let Some(c) = cause {
+        if let Some(refusal) = c.downcast_ref::<krishiv_store::egress::EgressRefusal>() {
+            return GlueError::Egress(*refusal);
+        }
+        cause = c.source();
+    }
     // The detail goes to the log only; the URL is left out all the same.
     let e = e.without_url();
     GlueError::Transport(
@@ -167,7 +179,7 @@ async fn send(
     // An address literal never reaches the egress resolver: checked here, before anything is sent.
     connector
         .check_request_host(url.host_str().unwrap_or_default())
-        .map_err(|refusal| GlueError::Transport(format!("egress policy: {refusal}")))?;
+        .map_err(GlueError::Egress)?;
     let mut builder = client
         .post(url)
         .header(ACCEPT_ENCODING, "identity")
