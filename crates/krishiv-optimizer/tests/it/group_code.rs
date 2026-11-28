@@ -1029,7 +1029,12 @@ fn the_multi_dimension_mode_keeps_literal_instances_shared() {
         }
         let (twice, _) =
             krishiv_optimizer::optimize_traced_with_udfs(&once, &stats, &udfs, config).unwrap();
-        assert!(twice.structurally_eq(&once), "a fixed point\n{text}");
+        assert!(
+            twice.structurally_eq(&once),
+            "multi {}: a fixed point\n{text}\nagain:\n{}",
+            std::ptr::eq(config, &multi),
+            twice.root()
+        );
         for seed in [3, 11] {
             let db = db(seed);
             assert_eq!(
