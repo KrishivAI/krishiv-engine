@@ -32,10 +32,9 @@ use krishiv_kernels::datetime::TimePattern;
 use krishiv_kernels::datetime::{
     DatePart, ParsePolicy, ZoneRef, Zones, convert_timezone, current_date, date_add,
     date_add_months, date_diff, date_sub, day_name, extract_date, extract_timestamp,
-    format_timestamps, from_utc_timestamp, last_day, make_date, month_name, months_between,
-    next_day, parse_date_one, parse_dates, parse_ntz, parse_ntz_one, parse_timestamp_one,
-    parse_timestamps, seconds_to_timestamps, timestamp_add, timestamp_diff, to_utc_timestamp,
-    trunc_date, trunc_timestamp, unix_date,
+    format_timestamps, last_day, make_date, month_name, months_between, next_day, parse_date_one,
+    parse_dates, parse_ntz, parse_ntz_one, parse_timestamp_one, parse_timestamps,
+    seconds_to_timestamps, timestamp_add, timestamp_diff, trunc_date, trunc_timestamp, unix_date,
 };
 use krishiv_kernels::datetime::{
     TimeZoneRules, TimestampFields, TimestampUnit, make_timestamp, make_timestamp_from_date,
@@ -51,6 +50,7 @@ use super::args::{Inputs, internal, is_string, is_timestamp, to_utf8, unsupporte
 use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
 
 mod time_format;
+mod utc_shift;
 
 /// Every name this family binds.
 pub(super) const NAMES: &[&str] = &[
@@ -1276,57 +1276,10 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             })
         }
         ("from_utc_timestamp" | "to_utc_timestamp", [t, z]) if is_timestamp(t) && is_string(z) => {
-            // Spark resolves a literal zone name per evaluated row: an unknown
-            // name fails only when a row reaches the call (an empty table
-            // returns no rows and no error).
-            let (zone, unknown) = match zone_arg(args, 1) {
-                Ok(z) => (z, None),
-                Err(e) => match args.get(1) {
-                    Some(BindArg::Literal(a)) => match to_utf8(a.as_ref()) {
-                        Ok(text) if !text.is_null(0) => {
-                            (ZoneArg::Column, Some(text.value(0).to_owned()))
-                        }
-                        _ => return Some((listed, Err(e))),
-                    },
-                    _ => return Some((listed, Err(e))),
-                },
-            };
-            let (ntz, from) = (*t == ntz_type(), listed == "from_utc_timestamp");
-            let ansi = opts.ansi;
-            Binding::new(timestamp(), move |x: &Inputs<'_>| {
-                if let Some(name) = &unknown {
-                    if x.rows() == 0 {
-                        return Ok(Arc::new(null_instants(0)) as ArrayRef);
-                    }
-                    resolve_zone(name)?;
-                }
-                let utc = instants(x, 0, ntz, &o)?;
-                // A literal zone reads every row with one lookup; a column
-                // resolves each row (runs of equal names once).
-                let out = match &zone {
-                    ZoneArg::Literal(None) => null_instants(x.rows()),
-                    ZoneArg::Literal(Some(one)) => {
-                        let zones = Zones::One(one);
-                        (if from {
-                            from_utc_timestamp(&utc, &zones, ansi)
-                        } else {
-                            to_utc_timestamp(&utc, &zones, ansi)
-                        })?
-                        .with_timezone("UTC")
-                    }
-                    ZoneArg::Column => {
-                        let names = column_zones(&x.strings(1)?)?;
-                        let zones = Zones::PerRow(&names);
-                        (if from {
-                            from_utc_timestamp(&utc, &zones, ansi)
-                        } else {
-                            to_utc_timestamp(&utc, &zones, ansi)
-                        })?
-                        .with_timezone("UTC")
-                    }
-                };
-                Ok(Arc::new(out) as ArrayRef)
-            })
+            match utc_shift::binding(listed, args, *t == ntz_type(), &o) {
+                Ok(binding) => binding,
+                Err(e) => return Some((listed, Err(e))),
+            }
         }
         ("convert_timezone", [.., t]) if is_timestamp(t) && matches!(types.len(), 2 | 3) => {
             let three = types.len() == 3;
@@ -1586,7 +1539,10 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             };
             time_format::binding(pat)
         }
-        ("date_format", [t, s]) if is_string(s) && is_date_or_timestamp_or_string(t) => {
+        ("date_format", [t, s])
+            if is_string(s) && (is_date_or_timestamp_or_string(t) || super::nanos::is_nanos(t)) =>
+        {
+            let nanos = super::nanos::is_nanos(t);
             let pat = match pattern_arg(args, 1, Purpose::Format, opts.legacy_time_parser) {
                 Ok(p) => p,
                 Err(e) => return Some((listed, Err(e))),
@@ -1597,12 +1553,33 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 // the session zone gives them (Spark's implicit cast to
                 // `TIMESTAMP`); a NULL literal pattern is NULL for every
                 // row.
+                // A nanosecond timestamp formats its microseconds with the nanoseconds within them.
+                let split = if nanos {
+                    Some(super::nanos::split_first(x)?)
+                } else {
+                    None
+                };
+                let floored;
+                let x = match &split {
+                    Some((args, _)) => {
+                        floored = Inputs::new(args, x.rows());
+                        &floored
+                    }
+                    None => x,
+                };
+                let rest = |i: usize| {
+                    split
+                        .as_ref()
+                        .map_or(0, |(_, r)| r.get(i).copied().unwrap_or(0))
+                };
                 let instants = cast_to_instants(x, &o, mode)?;
                 let zone = session_zone(&o);
                 match &pat {
                     PatternArg::Null => Ok(Arc::new(StringArray::new_null(x.rows())) as ArrayRef),
                     PatternArg::Literal(p) => {
-                        Ok(Arc::new(format_timestamps(p, &instants, zone)?) as ArrayRef)
+                        Ok(Arc::new(krishiv_kernels::datetime::format_timestamps_nanos(
+                            p, &instants, rest, zone,
+                        )?) as ArrayRef)
                     }
                     PatternArg::Column => {
                         let fmts = x.strings(1)?;
@@ -1616,9 +1593,12 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                             let p = cache
                                 .get(fmts.value(i))
                                 .map_err(|e| krishiv_kernels::KernelError::with_row(Some(i), e))?;
-                            out.push(Some(p.format_timestamp(instants.value(i), zone).map_err(
-                                |e| krishiv_kernels::KernelError::with_row(Some(i), e),
-                            )?));
+                            out.push(Some(
+                                p.format_timestamp_nanos(instants.value(i), rest(i), zone)
+                                    .map_err(|e| {
+                                        krishiv_kernels::KernelError::with_row(Some(i), e)
+                                    })?,
+                            ));
                         }
                         Ok(
                             Arc::new(StringArray::from_iter(out.iter().map(|s| s.as_deref())))
