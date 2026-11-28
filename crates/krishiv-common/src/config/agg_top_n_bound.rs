@@ -12,8 +12,8 @@ pub static EXEC_AGG_TOP_N_BOUND: ConfigEntry = ConfigEntry {
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(true)),
     doc: "Internal: an `ORDER BY ... LIMIT` whose first sort key is a 64-bit integer value of \
-          the grouped aggregate directly below it (such as `count(*)`, through plain column \
-          projections) hands the aggregate the first key of the last row it keeps. The \
+          the grouped aggregate directly below it (such as `count(*)`, through projections of \
+          columns and literals) hands the aggregate the first key of the last row it keeps. The \
           aggregate tests each output batch's values against it before it decodes the keys, \
           so groups that cannot be among the rows kept are not decoded or handed on. Results \
           are the same either way.",

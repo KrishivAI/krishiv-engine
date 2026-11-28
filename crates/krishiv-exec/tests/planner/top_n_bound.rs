@@ -69,10 +69,22 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
              ORDER BY n DESC, k LIMIT 3",
             true,
         ),
-        // Through a projection that adds a literal (ClickBench q35's
-        // `GROUP BY 1, URL`).
+        // `GROUP BY 1, k64` (ClickBench q35's shape): here the literal stays
+        // a group key and the projection passes it as a column.
         (
             "SELECT 1, k64, count(*) AS c FROM t GROUP BY 1, k64 ORDER BY c DESC, k64 LIMIT 10",
+            true,
+        ),
+        (
+            "SELECT 1, s, count(*) AS c FROM t GROUP BY 1, s ORDER BY c DESC, s LIMIT 10",
+            true,
+        ),
+        // Through a projection that computes an aliased literal: the plan a
+        // session's optimizer makes of q35 once it drops the literal key
+        // (checked below).
+        (
+            "SELECT 1 AS one, s, c FROM (SELECT s, count(*) AS c FROM t GROUP BY s) \
+             ORDER BY c DESC, s LIMIT 10",
             true,
         ),
         // A value that is NULL for one group (the NULL key's): it passes the
@@ -120,6 +132,16 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
             .unwrap()
             .with_worker(|w| w.with_config(Arc::clone(&off))));
         let plan = t.plan_sql(q).unwrap();
+        if q.starts_with("SELECT 1 AS one") {
+            // The literal is computed between the top-N and the aggregate.
+            let text = plan.to_string();
+            let project = text.find("Project [1 AS one").expect(&text);
+            assert!(text.find("LocalTopN").expect(&text) < project, "{text}");
+            assert!(
+                project < text.find("HashAggregate keys=[s").expect(&text),
+                "{text}"
+            );
+        }
         let (got, on_in) = run(&plan);
         assert_eq!(got, want, "{q}\n{plan}");
         assert!(!want.is_empty(), "{q}");

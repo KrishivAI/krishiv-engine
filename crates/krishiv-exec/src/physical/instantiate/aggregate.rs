@@ -176,8 +176,7 @@ pub(super) fn bound_target(input: &PhysNode, key: usize) -> Option<(usize, usize
                         ProjectItemPlan::Column { .. } => {}
                         // A literal (`SELECT 1, URL, count(*) … GROUP BY 1,
                         // URL`) raises on no group.
-                        ProjectItemPlan::Expr { expr, .. }
-                            if i != column && matches!(expr.node, ExprNode::Literal(_)) => {}
+                        ProjectItemPlan::Expr { expr, .. } if i != column && is_literal(expr) => {}
                         _ => return None,
                     }
                 }
@@ -193,6 +192,19 @@ pub(super) fn bound_target(input: &PhysNode, key: usize) -> Option<(usize, usize
         && !aggregate.group_by.is_empty()
         && !aggregate.distinct.iter().any(|d| *d))
     .then(|| (std::ptr::from_ref(node).addr(), column))
+}
+
+/// Whether `e` is a literal, under any aliases (a session's optimizer drops
+/// the literal key of `GROUP BY 1, URL` and the projection above computes
+/// `1 AS 1`).
+fn is_literal(e: &Expr) -> bool {
+    match &e.node {
+        ExprNode::Literal(_) => true,
+        ExprNode::Alias { expr, .. } | ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) => {
+            is_literal(expr)
+        }
+        _ => false,
+    }
 }
 
 /// Calls `f` on every column `e` reads; false as soon as `f` refuses one.
