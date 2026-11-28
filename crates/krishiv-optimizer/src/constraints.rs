@@ -901,13 +901,20 @@ impl Memo {
     }
 }
 
+/// Most spellings [`renamed`] gives one constraint: the product of each read
+/// column's names. A constraint over more is passed on under none.
+const MAX_SPELLINGS: usize = 64;
+
 /// The constraints `below` of a projection's (or a grouped aggregate's)
 /// input that read only columns `exprs` pass on (and `passed` accepts: an
 /// aggregate passes its grouping keys only), as a bare column or under
 /// an alias, spelled over the output columns. A column passed on under
-/// several names is spelled with the first; the others get nothing (Spark
-/// also adds the aliases' equalities, which only matter for a filter
-/// between two copies of one column).
+/// several names gives one copy per name (per combination of names, for a
+/// constraint over several such columns), so pruning an unread name never
+/// lets a later pass find a constraint this one did not: `x4.a AS c0, x4.a AS
+/// c1` with `c0 > 1` known holds `c1 > 1` too, which a join on `c1` reads.
+/// Spark adds the aliases' equalities instead; this module substitutes none.
+/// A constraint with more than [`MAX_SPELLINGS`] spellings is left out.
 fn renamed(
     exprs: &[Arc<Expr>],
     below: &[Arc<Expr>],
@@ -916,7 +923,7 @@ fn renamed(
     if below.is_empty() {
         return Vec::new();
     }
-    let mut map: AttrMap<Arc<Expr>> = AttrMap::default();
+    let mut names: AttrMap<Vec<Arc<Expr>>> = AttrMap::default();
     for e in exprs {
         let (from, to) = match &e.node {
             ExprNode::Resolved(ResolvedExpr::Column(c)) => (c.id, Arc::clone(e)),
@@ -927,14 +934,37 @@ fn renamed(
             _ => continue,
         };
         if passed(from) {
-            map.entry(from).or_insert(to);
+            names.entry(from).or_default().push(to);
         }
     }
-    below
-        .iter()
-        .filter(|c| references(c).iter().all(|id| map.contains_key(id)))
-        .map(|c| substitute(c, &map))
-        .collect()
+    let mut out = Vec::new();
+    for c in below {
+        let mut read: Vec<AttrId> = references(c).into_iter().collect();
+        read.sort_unstable();
+        let Some(choices) = read
+            .iter()
+            .map(|id| names.get(id).map(Vec::as_slice))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let spellings = choices
+            .iter()
+            .try_fold(1usize, |n, k| n.checked_mul(k.len()))
+            .filter(|n| *n <= MAX_SPELLINGS);
+        let Some(spellings) = spellings else {
+            continue;
+        };
+        for mut i in 0..spellings {
+            let mut map: AttrMap<Arc<Expr>> = AttrMap::default();
+            for (id, k) in read.iter().zip(&choices) {
+                map.insert(*id, Arc::clone(&k[i % k.len()]));
+                i /= k.len();
+            }
+            out.push(substitute(c, &map));
+        }
+    }
+    out
 }
 
 /// `e` with every column id raised by `offset` (what a [`PlanNode::Shift`]

@@ -403,6 +403,14 @@ const CASES: &[(&str, &str)] = &[
         "SELECT g.a, h1.d, h2.d FROM (SELECT a FROM t WHERE a = 5) g LEFT JOIN u h1 ON g.a = h1.a LEFT JOIN u h2 ON g.a = h2.a",
     ),
     (
+        // One column passed on under two names: the filter on the first
+        // name holds of the second, which the join reads, so `u` gets
+        // `a = 5` in the first optimization (with only the first name
+        // spelled, pruning `c0` let a second one find it: not a fixed point).
+        "infer_through_second_alias",
+        "SELECT g.c1 FROM (SELECT a AS c0, a AS c1 FROM t) g JOIN u ON g.c1 = u.a WHERE g.c0 = 5",
+    ),
+    (
         // The mirror: through a right outer join's preserved (right) side.
         "infer_right_outer_chain",
         "SELECT g.a, h1.d, h2.d FROM u h2 RIGHT JOIN (u h1 RIGHT JOIN (SELECT a FROM t WHERE a = 5) g ON h1.a = g.a) ON h2.a = g.a",
