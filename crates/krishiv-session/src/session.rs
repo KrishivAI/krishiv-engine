@@ -531,18 +531,6 @@ impl Session {
         self.sql_kind(query).await.map(|(df, _)| df)
     }
 
-    /// `query` with its `${name}` references replaced, unless `spark.sql.variable.substitute` is false.
-    pub(crate) fn substituted<'q>(&self, query: &'q str) -> std::borrow::Cow<'q, str> {
-        let config = self.state.conf.snapshot();
-        if crate::conf::get(&config, "spark.sql.variable.substitute")
-            .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
-        {
-            crate::variable_substitution::substitute(query, &|k| crate::conf::get(&config, k))
-        } else {
-            std::borrow::Cow::Borrowed(query)
-        }
-    }
-
     /// Runs `query` on the calling task as `sql` would, for text the session built from a
     /// statement it already substituted (`CACHE TABLE t AS query`): `spans` are the substituted
     /// names in `query`, kept while substituting again leaves the text as it is.
@@ -790,7 +778,7 @@ impl Session {
         // first action's error.
         match krishiv_sql::parse_multipart_identifier(
             name,
-            &parser_options(&self.state.conf.snapshot(), self.state.profile),
+            &parser_options(&self.state.conf.effective(), self.state.profile),
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
