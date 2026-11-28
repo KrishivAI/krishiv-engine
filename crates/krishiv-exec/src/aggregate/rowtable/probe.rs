@@ -167,6 +167,7 @@ impl RowTable {
             refs,
             views,
             adapt,
+            clears,
             ..
         } = self;
         let (stride, gseed) = (*stride, *gseed);
@@ -197,6 +198,7 @@ impl RowTable {
         let r = push_row(parts, sketches, groups, shape, (key, key_heap), h)?;
         if index.len() >= limit {
             index.clear();
+            *clears += 1;
             *unique = false;
             if let Some(a) = adapt {
                 a.filled = true;

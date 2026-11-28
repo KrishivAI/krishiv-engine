@@ -313,6 +313,9 @@ struct Settings {
     /// `krishiv.exec.dataflowScheduling`; absent: the default.
     #[prost(bool, optional, tag = "20")]
     dataflow_scheduling: Option<bool>,
+    /// `krishiv.exec.agg.encodeOnInsert`; absent: the default.
+    #[prost(bool, optional, tag = "21")]
+    agg_encode_on_insert: Option<bool>,
 }
 
 fn wide(v: usize) -> u64 {
@@ -347,6 +350,7 @@ impl Settings {
             union_output_partitioning,
             coalesce_input,
             dataflow_scheduling,
+            agg_encode_on_insert,
         } = c.clone();
         Self {
             batch_size: wide(batch_size),
@@ -371,6 +375,7 @@ impl Settings {
             coalesce_input: Some(coalesce_input),
             join_direct_index: Some(join_direct_index),
             dataflow_scheduling: Some(dataflow_scheduling),
+            agg_encode_on_insert: Some(agg_encode_on_insert),
         }
     }
 
@@ -412,6 +417,9 @@ impl Settings {
             dataflow_scheduling: self
                 .dataflow_scheduling
                 .unwrap_or(ExecConfig::default().dataflow_scheduling),
+            agg_encode_on_insert: self
+                .agg_encode_on_insert
+                .unwrap_or(ExecConfig::default().agg_encode_on_insert),
         })
     }
 }
@@ -792,5 +800,19 @@ mod tests {
         assert!(e.message().contains("filter 4 twice"), "{}", e.message());
         let e = decode_task(&task(vec![value(None)]).encode_to_vec()).unwrap_err();
         assert!(e.message().contains("without a value"), "{}", e.message());
+    }
+
+    #[test]
+    fn encode_on_insert_round_trips_and_defaults_when_absent() {
+        let off = ExecConfig {
+            agg_encode_on_insert: false,
+            ..ExecConfig::default()
+        };
+        let (_, got) = decode_task(&encode_task(&TaskSpec::whole(), &off).unwrap()).unwrap();
+        assert!(!got.agg_encode_on_insert);
+        // A descriptor written before tag 21 existed: the default (on).
+        let mut old = Settings::of(&off);
+        old.agg_encode_on_insert = None;
+        assert!(old.config().unwrap().agg_encode_on_insert);
     }
 }

@@ -124,9 +124,10 @@ use super::theta_sketch::{largest_array_bytes, sketch_bytes, sketch_row_bytes};
 use super::{AggregateOutput, unsupported};
 use crate::error::{Result, internal};
 use crate::hash::{HashSeed, ProbeCount, ProbeTotals, grown, partitions_at, spill_partition_at};
-use crate::rows::{EncodedKeys, FLAT_MAX_BYTES, Hll, RowLayout};
+use crate::rows::{EncodedKeys, FLAT_MAX_BYTES, Hll, KeyInput, RowLayout};
 
 mod direct;
+mod input;
 mod local;
 mod recur;
 
@@ -362,6 +363,9 @@ pub(crate) struct RowPrepared {
     cols: Vec<ArrayRef>,
     weights: Weights,
     states: bool,
+    /// The key columns when `keys` holds only their hashes (no rows were
+    /// encoded: A1, a row is written for a new group only).
+    key_cols: Option<Vec<ArrayRef>>,
 }
 
 impl RowPrepared {
@@ -462,6 +466,14 @@ pub(crate) struct RowTable {
     local_skip: u8,
     /// Direct-address ids for tiny keys (`krishiv.exec.agg.directKeys`).
     direct: Option<direct::Direct>,
+    /// Whether an input batch with long string keys is looked up from its
+    /// columns, writing a row only for a new group (A1).
+    encode_on_insert: bool,
+    /// Whether the last input batch inserted fewer than 1/8 of its rows:
+    /// only then is the next one worth looking up unencoded.
+    insert_light: bool,
+    /// Clears of a full fixed index (the encode switch reads it).
+    clears: u64,
 }
 
 impl RowTable {
@@ -524,6 +536,9 @@ impl RowTable {
             probes: None,
             local_skip: 0,
             direct: None,
+            encode_on_insert: true,
+            insert_light: false,
+            clears: 0,
         })
     }
 
@@ -836,6 +851,9 @@ impl RowTable {
         {
             return self.prepare_direct(b, &keys, ids, states);
         }
+        if let Some(p) = self.prepare_input(b, &keys, states)? {
+            return Ok(p);
+        }
         // `h` is seedless (Appendix C).
         let keys = layout(&self.core)?.encode(&keys)?;
         let mut counts = [0; PARTS];
@@ -868,6 +886,7 @@ impl RowTable {
             cols: cols.to_vec(),
             weights: b.weights().clone(),
             states,
+            key_cols: None,
         })
     }
 
@@ -1062,8 +1081,16 @@ impl RowTable {
         } else {
             0
         };
+        // A batch prepared from its columns is encoded late if its table
+        // turns to append-only before it applies.
+        let late = if p.key_cols.is_some() && self.adapt.is_some() && self.mode != Mode::Grow {
+            p.rows() * self.stride + p.heap_counts.iter().sum::<usize>()
+        } else {
+            0
+        };
         Self::scratch(p.rows())
             + gather
+            + late
             + p.keys.bytes()
             + p.local.as_ref().map_or(0, |l| l.len() * size_of::<u16>())
     }
@@ -1222,12 +1249,19 @@ impl RowTable {
         let mut refs = Vec::with_capacity(n);
         let before = self.groups;
         self.reserve_index(n);
-        let result = match &p.local {
-            Some(ids) => self.lookup_direct(&p.keys, ids, &mut refs),
-            None => self.lookup(&p.keys, &mut refs),
+        let clears = self.clears;
+        let result = match (&p.local, &p.key_cols) {
+            (Some(ids), _) => self.lookup_direct(&p.keys, ids, &mut refs),
+            (None, Some(cols)) if self.mode == Mode::Append => self.lookup_late(cols, &mut refs),
+            (None, Some(cols)) => self.lookup_input(&p.keys, cols, &mut refs),
+            (None, None) => self.lookup(&p.keys, &mut refs),
         };
+        let inserts = self.groups - before;
         if let Some(a) = self.adapt.as_mut() {
-            a.pushed += self.groups - before;
+            a.pushed += inserts;
+        }
+        if n > 0 {
+            self.insert_light = inserts * 8 < n && self.clears == clears;
         }
         result.and_then(|()| self.fold(&refs, &p.counts, &p.cols, &p.weights, Self::fold_of(p)))
     }
@@ -1604,6 +1638,9 @@ impl RowTable {
                     probes: None,
                     local_skip: 0,
                     direct: None,
+                    encode_on_insert: false,
+                    insert_light: false,
+                    clears: 0,
                 }
             })
             .collect()
@@ -1945,6 +1982,8 @@ impl RowTable {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod input_tests;
 #[cfg(test)]
 mod theta_projection_tests;
 

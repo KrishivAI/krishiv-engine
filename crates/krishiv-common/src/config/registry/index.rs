@@ -134,6 +134,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.delta.maxCommitAttempts",
         &DELTA_MAX_COMMIT_ATTEMPTS,
     ),
+    (
+        "krishiv.exec.agg.encodeOnInsert",
+        &EXEC_AGG_ENCODE_ON_INSERT,
+    ),
     ("krishiv.exec.dataflowScheduling", &EXEC_DATAFLOW_SCHEDULING),
     (
         "krishiv.io.coalesceWasteDivisor",

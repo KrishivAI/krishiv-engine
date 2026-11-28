@@ -435,7 +435,8 @@ impl HashAggregate {
                         .with_abandons(Arc::clone(&self.counters.row_abandons))
                         .with_resizes(Arc::clone(&self.counters.resizes))
                         .with_probes(g.probes.clone())
-                        .with_direct(local && g.direct),
+                        .with_direct(local && g.direct)
+                        .with_encode_on_insert(g.encode_on_insert),
                 )
             }
             None => Table::Keys(
@@ -1077,6 +1078,9 @@ struct Global {
     /// Thread-local row tables find tiny keys by direct addressing
     /// (`krishiv.exec.agg.directKeys`).
     direct: bool,
+    /// Row tables look long-key batches up from their columns
+    /// (`krishiv.exec.agg.encodeOnInsert`).
+    encode_on_insert: bool,
     /// Bytes of the combined tables, before `finalize`.
     combined: AtomicUsize,
     /// The combined tables' own consumer and spill hook (with a spill
@@ -1434,6 +1438,7 @@ impl Sink for HashAggregate {
                 .detailed_metrics
                 .then(|| Arc::clone(&self.counters.probes)),
             direct: config.agg_direct_keys,
+            encode_on_insert: config.agg_encode_on_insert,
             combined: AtomicUsize::new(0),
             inner: Mutex::new(Inner::default()),
             done: OnceLock::new(),

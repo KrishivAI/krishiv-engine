@@ -300,6 +300,7 @@ impl RowTable {
             cols: cols.to_vec(),
             weights: b.weights().clone(),
             states,
+            key_cols: None,
         })
     }
 }

@@ -444,7 +444,7 @@ pub(crate) enum Table {
 /// A batch prepared for [`Table::apply`].
 pub(crate) enum TablePrepared {
     Keys(Prepared),
-    Rows(RowPrepared),
+    Rows(Box<RowPrepared>),
 }
 
 impl Table {
@@ -541,7 +541,7 @@ impl Table {
     pub(crate) fn prepare(&self, batch: &Batch, states: bool) -> Result<TablePrepared> {
         Ok(match self {
             Self::Keys(t) => TablePrepared::Keys(t.prepare(batch, states)?),
-            Self::Rows(t) => TablePrepared::Rows(t.prepare(batch, states)?),
+            Self::Rows(t) => TablePrepared::Rows(Box::new(t.prepare(batch, states)?)),
         })
     }
 
