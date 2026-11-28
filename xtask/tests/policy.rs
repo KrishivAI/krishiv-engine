@@ -995,8 +995,10 @@ fn release_publishing_is_manual_and_gated() {
         .skip_while(|l| *l != "on:")
         .skip(1)
         .take_while(|l| l.starts_with(' '))
+        .filter(|l| !l.starts_with("   "))
         .map(str::trim)
         .collect();
+    // Only the top-level triggers count; the `inputs:` block under workflow_dispatch is not a trigger.
     assert_eq!(
         triggers,
         ["workflow_dispatch:"],
