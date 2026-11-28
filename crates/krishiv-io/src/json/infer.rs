@@ -667,7 +667,7 @@ pub(crate) fn infer<'a>(
             };
             // Each partition is independent (Spark's per-partition reduce), so they run on
             // threads of their own, at most one per core, and fold in partition order.
-            let results = run_partitions(&parts, &run_part)?;
+            let results = run_partitions(&parts, &run_part).await?;
             for part in results {
                 root = rm.fold(std::mem::replace(&mut root, Ty::Null), part?)?;
             }
@@ -699,9 +699,12 @@ pub(crate) fn infer<'a>(
     })
 }
 
-/// Runs `run` over `parts` on up to `available_parallelism` scoped threads, each driving its futures to
-/// completion (inside the caller's runtime context, which the I/O reads may need); results in `parts` order.
-fn run_partitions<P: Sync, F, Fut>(
+/// Runs `run` over `parts`, results in `parts` order. On a multi-thread tokio runtime the partitions
+/// run on up to `available_parallelism` scoped threads under `block_in_place`, each driving its futures
+/// with the runtime handle (so the runtime's I/O and timer drivers keep serving the reads). On a
+/// current-thread runtime, or with one partition or core, they are awaited one after another on the
+/// caller's task: blocking a current-thread runtime would stall the reads it must wake.
+async fn run_partitions<P: Sync, F, Fut>(
     parts: &[P],
     run: &F,
 ) -> FormatResult<Vec<FormatResult<Option<Ty>>>>
@@ -712,34 +715,49 @@ where
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(parts.len());
-    if threads <= 1 {
-        return Ok(parts
-            .iter()
-            .map(|p| futures::executor::block_on(run(p)))
-            .collect());
-    }
     let handle = tokio::runtime::Handle::try_current().ok();
+    let parallel = threads > 1
+        && handle
+            .as_ref()
+            .is_none_or(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if !parallel {
+        let mut out = Vec::with_capacity(parts.len());
+        for p in parts {
+            out.push(run(p).await);
+        }
+        return Ok(out);
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut out: Vec<(usize, FormatResult<Option<Ty>>)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let _guard = handle.as_ref().map(tokio::runtime::Handle::enter);
-                    let mut done = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(p) = parts.get(i) else { break };
-                        done.push((i, futures::executor::block_on(run(p))));
-                    }
-                    done
+    let work = || {
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut done = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(p) = parts.get(i) else { break };
+                            let r = match &handle {
+                                Some(h) => h.block_on(run(p)),
+                                None => futures::executor::block_on(run(p)),
+                            };
+                            done.push((i, r));
+                        }
+                        done
+                    })
                 })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap_or_default())
-            .collect()
-    });
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|w| w.join().unwrap_or_default())
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut out = if handle.is_some() {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    };
     out.sort_by_key(|(i, _)| *i);
     if out.len() != parts.len() {
         return Err(FormatError::Other(internal(
@@ -747,4 +765,86 @@ where
         )));
     }
     Ok(out.into_iter().map(|(_, r)| r).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partitions_come_back_in_order_on_many_threads() {
+        let parts: Vec<usize> = (0..64).collect();
+        let run = |p: &usize| {
+            let p = *p;
+            async move {
+                // Later partitions finish first, so an unordered join would show.
+                std::thread::sleep(std::time::Duration::from_micros((64 - p as u64) * 50));
+                FormatResult::Ok(Some(if p.is_multiple_of(2) {
+                    Ty::Long
+                } else {
+                    Ty::Str
+                }))
+            }
+        };
+        let out = futures::executor::block_on(run_partitions(&parts, &run)).expect("no panic");
+        assert_eq!(out.len(), 64);
+        for (i, r) in out.into_iter().enumerate() {
+            let ty = r.expect("ok").expect("some");
+            assert!(matches!(ty, Ty::Long) == (i % 2 == 0), "partition {i}");
+        }
+    }
+
+    #[test]
+    fn a_partition_error_stays_in_its_slot() {
+        let parts: Vec<usize> = (0..8).collect();
+        let run = |p: &usize| {
+            let p = *p;
+            async move {
+                if p == 5 {
+                    Err(FormatError::Other(internal("boom")))
+                } else {
+                    Ok(None)
+                }
+            }
+        };
+        let out = futures::executor::block_on(run_partitions(&parts, &run)).expect("no panic");
+        assert!(out[5].is_err());
+        assert_eq!(out.iter().filter(|r| r.is_err()).count(), 1);
+    }
+
+    #[test]
+    fn a_panicking_partition_is_an_error_not_an_abort() {
+        let parts: Vec<usize> = (0..8).collect();
+        let run = |p: &usize| {
+            let p = *p;
+            async move {
+                assert!(p != 3, "partition 3 panics");
+                Ok(None)
+            }
+        };
+        assert!(futures::executor::block_on(run_partitions(&parts, &run)).is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_current_thread_runtime_is_awaited_not_blocked() {
+        let parts: Vec<usize> = (0..8).collect();
+        // A read that needs the runtime to wake it would hang if the runtime thread were blocked.
+        let run = |_: &usize| async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            FormatResult::Ok(None)
+        };
+        let out = run_partitions(&parts, &run).await.expect("ok");
+        assert_eq!(out.len(), 8);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_multi_thread_runtime_still_serves_timers() {
+        let parts: Vec<usize> = (0..8).collect();
+        let run = |_: &usize| async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            FormatResult::Ok(None)
+        };
+        let out = run_partitions(&parts, &run).await.expect("ok");
+        assert_eq!(out.len(), 8);
+    }
 }
