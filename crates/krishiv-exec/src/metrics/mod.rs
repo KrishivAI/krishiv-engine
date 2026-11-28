@@ -38,7 +38,9 @@ pub struct OperatorMetrics {
     pub batches_out: u64,
     /// Time in `execute` / `sink`; in a source's `get_data`, an operator's
     /// `flush` and a sink's `finalize` while it was not waiting, plus the
-    /// time their blocking-pool work ran (a sort source's merge).
+    /// time their blocking-pool work ran (a sort source's merge), at most the
+    /// time the step was pending: pool work on several threads at once (a
+    /// parallel gather) counts as wall time, not as its total CPU time.
     pub compute_time: Duration,
     /// The largest [`compute_time`](Self::compute_time) of one driver (skew).
     pub max_driver_compute_time: Duration,

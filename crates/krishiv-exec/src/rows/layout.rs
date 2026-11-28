@@ -683,10 +683,10 @@ impl RowLayout {
             spares: Some(Arc::clone(&self.spares)),
         };
         if let Some(fast) = self.fast
-            && let Some(datas) = self.fast_values(columns, n)
+            && let Some(arrays) = self.fast_values(columns, n)
         {
             let mut values: [&[u8]; 2] = [&[], &[]];
-            for ((value, data), column) in values.iter_mut().zip(&datas).zip(&self.columns) {
+            for ((value, data), column) in values.iter_mut().zip(&arrays).zip(&self.columns) {
                 let (Some(data), Kind::Fixed(w)) = (data, column.kind) else {
                     continue;
                 };

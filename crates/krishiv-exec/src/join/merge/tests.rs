@@ -3,17 +3,62 @@
 //! pool count on the source's own context.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
+use futures::future::BoxFuture;
 use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};
 use krishiv_types::batch::Batch;
 
 use super::SortMergeJoin;
 use crate::context::{ExecConfig, OperatorId, QueryContext, QueryId, TaskContext};
-use crate::executor::{Executor, TokioExecutor, WorkloadClass};
+use crate::executor::{Executor, TaskHandle, TokioExecutor, WorkloadClass};
 use crate::join::{JoinSpec, JoinType};
 use crate::operator::{Sink, SinkStatus, Source};
+
+/// An executor whose clock moves at least 1 ms between two reads, and which
+/// counts its blocking-pool runs: work that `counted` measures adds at least
+/// 1 ms per run, so a pool run left off the counter shows as a shortfall.
+/// Extra clock reads only add time, so the bound cannot fail spuriously.
+#[derive(Debug)]
+struct SteppingClock {
+    inner: Arc<dyn Executor>,
+    reads: AtomicU32,
+    pool_runs: AtomicU64,
+}
+
+impl Executor for SteppingClock {
+    fn spawn(&self, class: WorkloadClass, fut: BoxFuture<'static, ()>) -> TaskHandle {
+        self.inner.spawn(class, fut)
+    }
+
+    fn spawn_blocking(
+        &self,
+        f: Box<dyn FnOnce() + Send + 'static>,
+    ) -> BoxFuture<'static, crate::Result<()>> {
+        self.pool_runs.fetch_add(1, Ordering::Relaxed);
+        self.inner.spawn_blocking(f)
+    }
+
+    fn io_handle(&self) -> &tokio::runtime::Handle {
+        self.inner.io_handle()
+    }
+
+    fn compute_handle(&self) -> &tokio::runtime::Handle {
+        self.inner.compute_handle()
+    }
+
+    fn parallelism(&self) -> usize {
+        self.inner.parallelism()
+    }
+
+    fn now(&self) -> Instant {
+        let step = self.reads.fetch_add(1, Ordering::Relaxed);
+        self.inner.now() + Duration::from_millis(u64::from(step))
+    }
+}
 
 #[tokio::test]
 #[expect(
@@ -21,7 +66,7 @@ use crate::operator::{Sink, SinkStatus, Source};
     reason = "the test runtime's `block_on`; never runs on a compute worker"
 )]
 async fn a_merge_joins_bucket_merges_count_on_its_context() {
-    let executor: Arc<dyn Executor> = TokioExecutor::new(&crate::ExecutorConfig {
+    let inner: Arc<dyn Executor> = TokioExecutor::new(&crate::ExecutorConfig {
         compute_threads: 1,
         io_threads: 1,
         blocking_threads: 1,
@@ -29,6 +74,12 @@ async fn a_merge_joins_bucket_merges_count_on_its_context() {
         release_when_idle: false,
     })
     .unwrap_or_else(|e| unreachable!("{e}"));
+    let clock = Arc::new(SteppingClock {
+        inner,
+        reads: AtomicU32::new(0),
+        pool_runs: AtomicU64::new(0),
+    });
+    let executor: Arc<dyn Executor> = Arc::clone(&clock) as Arc<dyn Executor>;
     let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, true)]));
     let join = SortMergeJoin::try_new(JoinSpec {
         join_type: JoinType::Inner,
@@ -82,6 +133,7 @@ async fn a_merge_joins_bucket_merges_count_on_its_context() {
     let source_ctx = ctx(2)
         .with_dependency(Arc::clone(&sorted[0].0))
         .with_second_dependency(Arc::clone(&sorted[1].0));
+    let runs_before = clock.pool_runs.load(Ordering::Relaxed);
     let global = join.global_state(&source_ctx).unwrap();
     let mut local = join.local_state(&source_ctx, &global).unwrap();
     let mut rows = 0;
@@ -89,9 +141,14 @@ async fn a_merge_joins_bucket_merges_count_on_its_context() {
         rows += b.num_rows();
     }
     assert!(rows > 0);
+    let runs = clock.pool_runs.load(Ordering::Relaxed) - runs_before;
+    assert!(runs > 0, "the source ran no work on the blocking pool");
+    // Every pool run of the source phase is `counted` (each adds >= 1 ms on
+    // this clock); one left off the counter would fall short of the bound.
     assert!(
-        source_ctx.blocking_time() > std::time::Duration::ZERO,
-        "the bucket merges ran off the join source's counter"
+        source_ctx.blocking_time() >= Duration::from_millis(runs),
+        "{runs} pool runs, but only {:?} counted on the join source",
+        source_ctx.blocking_time()
     );
     drop((local, global, source_ctx, sorted));
     assert_eq!(root.reserved(), 0);
