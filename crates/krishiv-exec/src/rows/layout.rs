@@ -32,6 +32,9 @@ use krishiv_common::error::KrishivUnsupportedFeature;
 use crate::error::{Result, internal};
 use crate::sync::{Mutex, lock};
 
+mod input;
+pub use input::KeyInput;
+
 /// Bytes of a string/binary view in a row.
 pub(super) const VIEW_BYTES: usize = 16;
 /// Longest string kept inline in its view.
