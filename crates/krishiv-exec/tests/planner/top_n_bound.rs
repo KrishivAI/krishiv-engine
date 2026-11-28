@@ -69,6 +69,12 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
              ORDER BY n DESC, k LIMIT 3",
             true,
         ),
+        // Through a projection that adds a literal (ClickBench q35's
+        // `GROUP BY 1, URL`).
+        (
+            "SELECT 1, k64, count(*) AS c FROM t GROUP BY 1, k64 ORDER BY c DESC, k64 LIMIT 10",
+            true,
+        ),
         // A value that is NULL for one group (the NULL key's): it passes the
         // bound and the top-N ranks it, first or last.
         (

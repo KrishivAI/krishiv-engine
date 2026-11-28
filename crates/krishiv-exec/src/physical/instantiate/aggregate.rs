@@ -153,8 +153,9 @@ pub(super) struct PendingBound {
 /// The aggregate (by node address) that a `TopN` over `input` whose first
 /// key is column `key` may hand its bound, and the aggregate output column
 /// that key is: a final grouped aggregate without `DISTINCT` aggregates,
-/// below projections that only pass columns through (a computed item could
-/// raise on a group the bound drops), the key one of its values.
+/// below projections that only pass columns through or add literals (a
+/// computed item could raise on a group the bound drops), the key one of
+/// its values.
 pub(super) fn bound_target(input: &PhysNode, key: usize) -> Option<(usize, usize)> {
     let mut column = key;
     let mut node = input;
@@ -168,11 +169,16 @@ pub(super) fn bound_target(input: &PhysNode, key: usize) -> Option<(usize, usize
             } if subqueries.is_empty() => {
                 let mut at = None;
                 for (i, item) in items.iter().enumerate() {
-                    let ProjectItemPlan::Column { index, .. } = item else {
-                        return None;
-                    };
-                    if i == column {
-                        at = Some(*index);
+                    match item {
+                        ProjectItemPlan::Column { index, .. } if i == column => {
+                            at = Some(*index);
+                        }
+                        ProjectItemPlan::Column { .. } => {}
+                        // A literal (`SELECT 1, URL, count(*) … GROUP BY 1,
+                        // URL`) raises on no group.
+                        ProjectItemPlan::Expr { expr, .. }
+                            if i != column && matches!(expr.node, ExprNode::Literal(_)) => {}
+                        _ => return None,
                     }
                 }
                 column = at?;
