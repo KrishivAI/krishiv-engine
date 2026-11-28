@@ -117,8 +117,9 @@ published TPC results. TPC-H is a trademark of the Transaction Processing Perfor
   console, Prometheus metrics, OTLP spans and JSON logs, and errors that point at the SQL span that raised them.
 - **Zero-copy interop** with pyarrow, Polars and other Arrow tools through the Arrow PyCapsule interface.
 - **`krishiv sql`**, a command-line SQL shell (scripts, table/CSV/JSON output, `--timing`).
-- **`krishiv server`.** Spark Connect for a stock PySpark client, Arrow Flight SQL, a web console, Delta and Iceberg
-  tables, access control and Python UDF workers.
+- **`krishiv server`.** Spark Connect for a stock PySpark client, Arrow Flight SQL, a web console, Delta tables (read and
+  write) and Iceberg tables (read, REST catalogs), authentication (TLS, mTLS, OIDC) with viewer/operator/admin roles,
+  and Python UDF workers.
 
 <p align="center"><img src="docs/assets/console-sql-editor.png" alt="The krishiv server web console SQL editor: a GROUP BY query over a Parquet file with its result table (country, product, orders, revenue)" width="900"></p>
 
@@ -126,12 +127,12 @@ The full list is in the [0.3.0 release notes](https://github.com/KrishivAI/krish
 
 ## Status and roadmap at a glance
 
-Krishiv is at **`0.3`**. The embedded core (in-process batch SQL and DataFrames over Arrow, from Python) and the
+Krishiv is at **`0.3.0`**. The embedded core (in-process batch SQL and DataFrames over Arrow, from Python) and the
 single-node server (Spark Connect) run; streaming, incremental views and distributed execution are still being built.
 
 | Milestone | Focus | Status |
 |---|---|---|
-| 1. Embedded core alpha | In-process SQL and DataFrames on Arrow, with Python and Rust APIs | ✅ Released (0.2) |
+| 1. Embedded core | In-process SQL and DataFrames on Arrow, with Python and Rust APIs | ✅ Released (0.2) |
 | 2. Single-node (0.3) | `krishiv server` with Spark Connect, authentication, Iceberg and Delta, Python UDFs | ✅ Released (0.3) |
 | 3. Streaming | Stateful streaming with the same SQL and semantics as batch | ⏳ Planned |
 | 4. Incremental views | Always-fresh materialized views and queryable state | ⏳ Planned |
@@ -218,7 +219,7 @@ Spark.
 | 🔁 | **One engine: batch, streaming, incremental** | The same SQL and the same semantics everywhere. A batch query is just a bounded stream. |
 | 📦 | **Embedded → single-node → distributed** | Start in-process with `pip install krishiv`, then scale out without rewriting your code. |
 | ⚡ | **Always-fresh materialized views** | Views update incrementally as data changes, and streaming state is directly queryable. |
-| 🤖 | **Built for the agentic era** | A read-only MCP server for AI agents is in the source tree (`krishiv mcp`, the `mcp` feature of `krishiv-cli`); the release binaries, the Docker image and the wheels do not include it yet. Arrow-native interop with pandas, Polars and PyArrow. |
+| 🤖 | **Built for the agentic era** | A read-only MCP server for AI agents is in the source tree (`krishiv mcp`, the `mcp` feature of `krishiv-cli`); the wheels do not include it yet. Arrow-native interop with pandas, Polars and PyArrow. |
 | ✅ | **Open and correctness-first** | Apache-2.0. Tested against real Spark behaviour with golden fixtures and differential testing. |
 
 ```mermaid
