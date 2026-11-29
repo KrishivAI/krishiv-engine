@@ -392,10 +392,14 @@ fn write_struct(
         fields.sort_by(|a, b| a.0.cmp(&b.0));
     }
     // `ignoreNullFields` (Spark's default) drops the null fields; the
-    // comma tracks what was actually written.
+    // comma tracks what was actually written. A `NullArray` (a `NULL`-typed
+    // field, `named_struct('b', null)`) has no validity buffer, so
+    // `is_null` alone calls its rows valid.
     let mut first = true;
     for (name, child) in fields.iter() {
-        if ctx.out.ignore_null_fields && child.is_null(row) {
+        if ctx.out.ignore_null_fields
+            && (child.is_null(row) || *child.data_type() == ArrowType::Null)
+        {
             continue;
         }
         if !first {

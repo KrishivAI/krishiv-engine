@@ -2940,5 +2940,43 @@
    "to_csv": "1,x",
    "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
   }
+ },
+ "json_values": {
+  "ignoreNullFields=None": {
+   "to_json": "{\"a\":1}",
+   "schema_of_json": "STRUCT<a: DOUBLE, b: BOOLEAN>"
+  },
+  "ignoreNullFields=true": {
+   "to_json": "{\"a\":1}",
+   "schema_of_json": "STRUCT<a: DOUBLE, b: BOOLEAN>"
+  },
+  "ignoreNullFields=false": {
+   "to_json": "{\"a\":1,\"b\":null}",
+   "schema_of_json": "STRUCT<a: DOUBLE, b: BOOLEAN>"
+  },
+  "primitivesAsString=None": {
+   "to_json": "{\"a\":1}",
+   "schema_of_json": "STRUCT<a: DOUBLE, b: BOOLEAN>"
+  },
+  "primitivesAsString=true": {
+   "to_json": "{\"a\":1}",
+   "schema_of_json": "STRUCT<a: STRING, b: STRING>"
+  },
+  "primitivesAsString=false": {
+   "to_json": "{\"a\":1}",
+   "schema_of_json": "STRUCT<a: DOUBLE, b: BOOLEAN>"
+  },
+  "prefersDecimal=None": {
+   "to_json": "{\"a\":1}",
+   "schema_of_json": "STRUCT<a: DOUBLE, b: BOOLEAN>"
+  },
+  "prefersDecimal=true": {
+   "to_json": "{\"a\":1}",
+   "schema_of_json": "STRUCT<a: DECIMAL(2,1), b: BOOLEAN>"
+  },
+  "prefersDecimal=false": {
+   "to_json": "{\"a\":1}",
+   "schema_of_json": "STRUCT<a: DOUBLE, b: BOOLEAN>"
+  }
  }
 }

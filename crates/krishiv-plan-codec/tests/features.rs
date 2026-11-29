@@ -163,7 +163,9 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["binary_output_style"]
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
-    assert_eq!(message("no_second_offsets").features, ["no_second_offsets"]);
+    assert_eq!(message("second_offsets").features, ["second_offsets"]);
+    // Dropping the seconds is what a reader without the feature does, so it lists none.
+    assert!(message("no_second_offsets").features.is_empty());
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
@@ -730,11 +732,11 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         }
     );
     assert_eq!(ReaderFeatures::default(), ReaderFeatures::all());
-    // A reader without `no_second_offsets` would print an offset's seconds.
+    // A reader without `second_offsets` would drop an offset's seconds.
     let bytes = encode(
         &cases()
             .into_iter()
-            .find(|(n, _)| n == "no_second_offsets")
+            .find(|(n, _)| n == "second_offsets")
             .unwrap()
             .1,
     )
@@ -743,7 +745,7 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
     assert_eq!(
         err,
         CodecError::UnsupportedFeatures {
-            missing: vec!["no_second_offsets".to_owned()]
+            missing: vec!["second_offsets".to_owned()]
         }
     );
     // A reader without `partial_aggregate` refuses states computed below a
@@ -3162,4 +3164,27 @@ fn a_udt_whose_storage_is_too_deep_for_the_decoder_does_not_encode() {
         encode(&plan_with(udt_over(deepest + 1))),
         Err(CodecError::Unsupported(_))
     ));
+}
+
+#[test]
+fn second_offsets_absent_from_older_bytes_keeps_their_meaning() {
+    // This build writes the setting only where it matters: true for a `to_json` call under the
+    // Spark 4 default, false under the 3.5 profile, nothing for a plan without the calls.
+    let m = message("second_offsets");
+    assert_eq!(m.env.as_ref().unwrap().second_offsets, Some(true));
+    assert_eq!(
+        message("no_second_offsets").env.unwrap().second_offsets,
+        Some(false)
+    );
+    assert_eq!(message("scan").env.unwrap().second_offsets, None);
+    // Bytes written before the field: the call dropped an offset's seconds, and still does.
+    let mut older = m;
+    older.env.as_mut().unwrap().second_offsets = None;
+    older.features.clear();
+    older.min_reader_version = message("scan").min_reader_version;
+    let plan = decode(&older.encode_to_vec()).unwrap();
+    assert!(plan.env().no_second_offsets);
+    // A plan without the calls decodes to the current default, so it round-trips.
+    let plan = decode(&message("scan").encode_to_vec()).unwrap();
+    assert!(!plan.env().no_second_offsets);
 }

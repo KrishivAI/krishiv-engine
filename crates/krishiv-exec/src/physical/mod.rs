@@ -350,8 +350,8 @@ pub struct ExprEnv {
     pub legacy_time_parser: bool,
     /// `spark.sql.files.supportSecondOffsetFormat = false` (`krishiv.io.text.secondOffsets`, off
     /// under the 3.5 profile): the default `timestampFormat` of `to_json`, `to_csv` and `to_xml`
-    /// drops the seconds of a zone offset. A plan that sets it needs the `no_second_offsets`
-    /// codec feature.
+    /// drops the seconds of a zone offset. A plan that leaves it off and calls one of them needs
+    /// the `second_offsets` codec feature (a reader without it drops the seconds).
     pub no_second_offsets: bool,
     /// `spark.sql.binaryOutputStyle` when it is not `HEX_DISCRETE` (what an unset config
     /// prints): `to_csv` and `to_xml` print binary fields in that style. A plan that sets it

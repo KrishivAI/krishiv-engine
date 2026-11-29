@@ -51,6 +51,20 @@ fn is_java_exception(class: &str) -> bool {
     class.bytes().any(|b| b.is_ascii_lowercase())
 }
 
+/// The class Krishiv raises where Spark throws a Java exception (an
+/// `IllegalArgumentException` from the pattern formatter, wrapped as a
+/// `Py4JJavaError` by a write): an invalid pattern, a documented difference.
+const JAVA_PATTERN_ERROR: &str = "INVALID_DATETIME_PATTERN.WITH_SUGGESTION";
+
+/// Whether Krishiv's class `name` matches Spark's outcome `class`.
+fn class_matches(class: &str, name: &str) -> bool {
+    if is_java_exception(class) {
+        name == JAVA_PATTERN_ERROR
+    } else {
+        class == name || class.starts_with(&format!("{name}."))
+    }
+}
+
 fn lit(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
@@ -114,13 +128,10 @@ fn csv_and_json_writes_follow_the_parser_policy_as_spark_runs() {
                         .collect();
                     match (want.first().and_then(|w| w.strip_prefix("ERROR ")), got) {
                         (Some(class), Err(e)) => {
-                            if !is_java_exception(class) {
-                                let name = e.error_class().name();
-                                assert!(
-                                    class == name || class.starts_with(&format!("{name}.")),
-                                    "{at}: {class} vs {e}"
-                                );
-                            }
+                            assert!(
+                                class_matches(class, e.error_class().name()),
+                                "{at}: {class} vs {e}"
+                            );
                         }
                         (Some(class), Ok(())) => panic!("{at}: wrote, Spark refused ({class})"),
                         (None, Err(e)) => panic!("{at}: {e}"),
@@ -211,11 +222,8 @@ fn text_expressions_write_as_the_file_writers_do() {
                     match (want.get("error").and_then(|e| e.as_str()), got) {
                         (Some(class), Err(e)) => {
                             let class = class.strip_prefix("ERROR ").unwrap_or(class);
-                            if !is_java_exception(class) {
-                                let name = e.error_class().name();
-                                if !(class == name || class.starts_with(&format!("{name}."))) {
-                                    misses.push(format!("{at}: {class} vs {e}"));
-                                }
+                            if !class_matches(class, e.error_class().name()) {
+                                misses.push(format!("{at}: {class} vs {e}"));
                             }
                         }
                         (Some(class), Ok(v)) => {

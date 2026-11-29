@@ -224,8 +224,8 @@ pub(crate) struct EvalEnv {
     pub(crate) legacy_coding_error_action: bool,
     /// `spark.sql.legacy.timeParserPolicy = LEGACY`; plan data too.
     pub(crate) legacy_time_parser: bool,
-    /// `spark.sql.files.supportSecondOffsetFormat`; plan data too (the `no_second_offsets` codec
-    /// feature, only when off).
+    /// `spark.sql.files.supportSecondOffsetFormat`; plan data too (the `second_offsets` codec
+    /// feature, only when on and the plan calls `to_json`, `to_csv` or `to_xml`).
     pub(crate) second_offsets: bool,
     /// `spark.sql.binaryOutputStyle`; plan data too (the `binary_output_style` codec feature).
     pub(crate) binary_style: krishiv_kernels::binary_style::BinaryStyle,

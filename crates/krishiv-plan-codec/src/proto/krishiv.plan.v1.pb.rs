@@ -139,13 +139,15 @@ pub struct ExprEnv {
     /// feature: spark_version
     #[prost(string, optional, tag = "12")]
     pub spark_version: ::core::option::Option<::prost::alloc::string::String>,
-    /// `spark.sql.files.supportSecondOffsetFormat = false` (off under the 3.5 profile): the default
-    /// `timestampFormat` of `to_json`, `to_csv` and `to_xml` is `\[XXX\]` instead of `\[XXXXX\]`, so an
-    /// offset's seconds are dropped; a worker without the feature would print them. Set only when
-    /// true.
-    /// feature: no_second_offsets
+    /// `spark.sql.files.supportSecondOffsetFormat`: whether the default `timestampFormat` of
+    /// `to_json`, `to_csv` and `to_xml` keeps an offset's seconds (`\[XXXXX\]`, true, the Spark 4
+    /// default) or drops them (`XXX`, false, the 3.5 profile). True is written only for a plan that
+    /// calls one of them, and lists the feature: a reader without it would drop the seconds. Absent
+    /// means what every plan written before the field meant: false for a plan that calls one of them
+    /// (the seconds are dropped), true for any other plan (where it changes nothing).
+    /// feature: second_offsets
     #[prost(bool, optional, tag = "13")]
-    pub no_second_offsets: ::core::option::Option<bool>,
+    pub second_offsets: ::core::option::Option<bool>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExplainNode {

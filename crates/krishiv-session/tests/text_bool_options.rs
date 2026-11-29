@@ -238,3 +238,46 @@ fn single_quotes_are_allowed_by_default_as_spark_does() {
         }
     }
 }
+
+/// The `json_values` section: the accepted values of `ignoreNullFields`
+/// (`to_json`), `primitivesAsString` and `prefersDecimal` (`schema_of_json`)
+/// change the results exactly as in Spark; the matrix above checks only that
+/// they are accepted.
+#[test]
+fn accepted_json_flags_change_results_as_spark_does() {
+    for (profile, version) in [(SparkProfile::V4_2, "4.2.1"), (SparkProfile::V4_3, "4.3.0")] {
+        let path = format!(
+            "{}/../../tests/fixtures/spark-{version}/text-bool-options.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let probe: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let s = Session::builder().profile(profile).build().unwrap();
+        let cases = probe["json_values"].as_object().unwrap();
+        assert_eq!(cases.len(), 9, "{version}");
+        for (case, want) in cases {
+            let (o, v) = case.split_once('=').unwrap();
+            let m = if v == "None" {
+                String::new()
+            } else {
+                format!(", map({}, {})", lit(o), lit(v))
+            };
+            for (entry, sql) in [
+                (
+                    "to_json",
+                    format!("SELECT to_json(named_struct('a', 1, 'b', null){m})"),
+                ),
+                (
+                    "schema_of_json",
+                    format!("SELECT schema_of_json('{{\"a\": 1.5, \"b\": true}}'{m})"),
+                ),
+            ] {
+                assert_eq!(
+                    first(&s, &sql),
+                    want[entry].as_str().unwrap(),
+                    "{version} {case} {entry}"
+                );
+            }
+        }
+    }
+}

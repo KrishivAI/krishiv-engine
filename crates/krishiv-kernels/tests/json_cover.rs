@@ -1538,6 +1538,25 @@ fn write_every_arrow_type() {
         write(&col, &keep_sort),
         [Some("{\"a\":null,\"b\":1}".to_owned())]
     );
+    // A `NULL`-typed field (`named_struct('a', 1, 'b', null)`) is a
+    // `NullArray`, with no validity buffer: dropped as well (Spark 4.2.1 and
+    // 4.3.0 write `{"a":1}`; `text-bool-options.json` `json_values`).
+    let typed_null = arrow_array::StructArray::from(vec![
+        (
+            Arc::new(Field::new("a", DataType::Int32, true)),
+            Arc::new(Int32Array::from(vec![Some(1)])) as ArrayRef,
+        ),
+        (
+            Arc::new(Field::new("b", DataType::Null, true)),
+            Arc::new(arrow_array::NullArray::new(1)) as ArrayRef,
+        ),
+    ]);
+    let col: ArrayRef = Arc::new(typed_null);
+    assert_eq!(write(&col, &opts), [Some("{\"a\":1}".to_owned())]);
+    assert_eq!(
+        write(&col, &keep),
+        [Some("{\"a\":1,\"b\":null}".to_owned())]
+    );
     // Other Arrow types are rejected.
     let dur: ArrayRef = Arc::new(arrow_array::DurationSecondArray::from(vec![Some(1)]));
     assert!(write_json(&dur, &opts, &zone()).is_err());

@@ -14,6 +14,8 @@ CSV) and, for CSV, `from_csv` / `to_csv` / the read under `spark.sql.legacy.time
 `schema_of_json`, and through `from_json` with `allowSingleQuotes=false`: `JSONOptions` defaults it to true.
 `csv_values`: the results of `from_csv`, `to_csv` and `schema_of_csv` with `inferSchema`, `enforceSchema`,
 `columnPruning` and `multiLine` unset, `true` and `false` (which of them change an expression's result).
+`json_values`: the results of `to_json` with `ignoreNullFields` and of `schema_of_json` with `primitivesAsString` and
+`prefersDecimal`, unset, `true` and `false` (the accepted values that change an expression's result).
 
 Usage (from repo root), once per version:
 
@@ -191,6 +193,14 @@ def main():
                 "from_csv": first(f"select to_json(from_csv('1,x', 'a int, b string'{m}))"),
                 "to_csv": first(f"select to_csv(named_struct('a', 1, 'b', 'x'){m})"),
                 "schema_of_csv": first(f"select schema_of_csv('1,x'{m})"),
+            }
+    out["json_values"] = {}
+    for o in ["ignoreNullFields", "primitivesAsString", "prefersDecimal"]:
+        for v in [None, "true", "false"]:
+            m = "" if v is None else f", map({sql_lit(o)}, {sql_lit(v)})"
+            out["json_values"][f"{o}={v}"] = {
+                "to_json": first(f"select to_json(named_struct('a', 1, 'b', null){m})"),
+                "schema_of_json": first(f"""select schema_of_json('{{"a": 1.5, "b": true}}'{m})"""),
             }
     print(json.dumps(out, indent=1, ensure_ascii=False))
 
