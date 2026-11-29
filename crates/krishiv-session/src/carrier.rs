@@ -114,7 +114,7 @@ pub(crate) fn as_views(
                     if c.data_type() == f.data_type() {
                         Ok(Arc::clone(c))
                     } else {
-                        arrow_cast::cast(c, f.data_type()).map_err(|e| internal(e.to_string()))
+                        recarried_array(c, f.data_type())
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;

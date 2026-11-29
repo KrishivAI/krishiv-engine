@@ -18,6 +18,7 @@ use arrow_array::{
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use krishiv_common::error::UnableToInferSchema;
 use krishiv_common::error::{KrishivError, NotNullAssertViolation, NumColumnsMismatch};
+use krishiv_exec::carrier::recarried_array;
 use krishiv_memory::RelationStore;
 use krishiv_plan::{Expr, LocalRelation, LogicalPlan, PlanNode, ReadSource};
 use krishiv_types::batch::Batch;
@@ -215,7 +216,7 @@ fn carried(
                     if c.data_type() == w {
                         Ok(Arc::clone(c))
                     } else {
-                        arrow_cast::cast(c, w).map_err(|e| internal(e.to_string()))
+                        recarried_array(c, w)
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
