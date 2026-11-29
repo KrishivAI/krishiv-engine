@@ -290,7 +290,7 @@ has at start-up. `KRISHIV_KERNEL_TARGET=baseline`, `x86_64v3` or `x86_64v4` caps
 example to check whether a problem also happens without AVX-512. It only lowers the choice, never past what the CPU
 has, and never below the level the build was compiled for; results are the same at every level. The names are exact
 (`x86_64v3`, not `x86-64-v3`; any case): `krishiv` warns about any other value and ignores it, and the benchmark runner
-refuses to start.
+refuses to start. An empty value sets no cap, and spaces around a valid name are ignored.
 
 ## Follow along and get involved
 

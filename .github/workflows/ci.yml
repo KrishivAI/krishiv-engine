@@ -98,7 +98,7 @@ jobs:
         run: |
           python=true
           if [ "$EVENT" = "pull_request" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(crates/krishiv-python/|python/|pyproject\.toml$|Cargo\.lock$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/wheel-test\.sh$)'; then
+            | grep -qE '^(crates/krishiv-python/|python/|pyproject\.toml$|Cargo\.toml$|Cargo\.lock$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/wheel-test\.sh$)'; then
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
