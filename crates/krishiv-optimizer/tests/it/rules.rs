@@ -437,10 +437,33 @@ const CASES: &[(&str, &str)] = &[
         "SELECT g.a, g.m, h2.d FROM (SELECT a, (SELECT x.d FROM u x WHERE x.a = t.a) AS m FROM t WHERE a = 5) g LEFT JOIN u h2 ON g.a = h2.a",
     ),
     (
-        // A left outer join's condition holds only of matched rows: `h1.a = 5`
-        // is not passed on, so `h2` gets only its key's `isnotnull`.
+        // A left outer join's null side passes nothing: `h1.a = 5` (moved into
+        // the right input by pushdown) does not reach `h2`, which gets only its
+        // key's `isnotnull`.
         "infer_not_from_outer_condition",
         "SELECT g.a, h1.d, h2.d FROM (SELECT a FROM t) g LEFT JOIN u h1 ON g.a = h1.a AND h1.a = 5 LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A left outer join's condition holds only of matched rows: `g.a = 5`
+        // on the preserved side of the ON clause (pushdown cannot move it) is
+        // not passed on, so `h2` gets only its key's `isnotnull` (filtering `h2`
+        // to `a = 5` would null the matches of rows with `g.a != 5`).
+        "infer_not_from_outer_condition_preserved_side",
+        "SELECT g.a, h1.d, h2.d FROM (SELECT a FROM t) g LEFT JOIN u h1 ON g.a = h1.a AND g.a = 5 LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A literal that reaches a kept column through a dropped one (the
+        // test tables have no two columns of one type, so `y.d` is the dropped
+        // copy): the projection passes `t.b = y.d AND y.d = 'x'` whole, so the
+        // outer `u` gets `d = 'x'`.
+        "infer_through_dropped_column",
+        "SELECT x.b FROM (SELECT t.b FROM t JOIN u y ON t.a = y.a WHERE t.b = y.d AND y.d = 'x') x JOIN u ON x.b = u.d",
+    ),
+    (
+        // The same under an aggregate grouped by `t.b`: its input's
+        // constraints pass on unchanged beside the renamed ones.
+        "infer_through_aggregate_dropped_column",
+        "SELECT x.b FROM (SELECT t.b, count(*) AS n FROM t JOIN u y ON t.a = y.a WHERE t.b = y.d AND y.d = 'x' GROUP BY t.b) x JOIN u ON x.b = u.d",
     ),
     (
         // A full outer join null-extends both sides: `a = 5` does not hold of

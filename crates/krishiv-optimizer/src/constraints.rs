@@ -801,9 +801,11 @@ impl Memo {
             // reaches the left outer joins on `ss_sold_year`).
             // A projection of bare columns passes its input's constraints whole, those
             // over columns it drops included (a transitive literal: `a = b AND b = 5`
-            // under `Project [a]` still puts `= 5` on the other key of a join on `a`).
-            // One with aliases or computed columns passes only the renamed ones: the
-            // narrowing is deliberate, the dropped ids are not its output.
+            // under `Project [a]` still puts `= 5` on the other key of a join on `a`;
+            // Spark's `inferAdditionalConstraints` keeps it too). One with aliases or
+            // computed columns, and a grouped aggregate, pass the renamed constraints
+            // and their input's unchanged: ids are unique, so a dropped id is never a
+            // push target, but its equalities still join classes.
             PlanNode::Project { input, exprs }
                 if exprs
                     .iter()
@@ -813,7 +815,9 @@ impl Memo {
             }
             PlanNode::Project { input, exprs } if exprs.iter().all(|e| is_deterministic(e)) => {
                 let below = self.constraints(input);
-                renamed(exprs, &below, |_| true)
+                let mut out = renamed(exprs, &below, |_| true);
+                out.extend(below.iter().cloned());
+                out
             }
             PlanNode::Aggregate {
                 input,
@@ -828,13 +832,14 @@ impl Memo {
                         _ => None,
                     })
                     .collect();
-                renamed(aggregates, &below, |id| key_ids.contains(&id))
+                let mut out = renamed(aggregates, &below, |id| key_ids.contains(&id));
+                out.extend(below.iter().cloned());
+                out
             }
             // Eager aggregation's partial phase outputs its key columns as
             // they are (same ids), as `held` reads it.
             PlanNode::PartialAggregate { input, keys, .. } if !keys.is_empty() => {
-                let below = self.constraints(input);
-                renamed(keys, &below, |_| true)
+                return self.passed_whole(plan, input);
             }
             // A self-join instance: its constraints, renumbered as it reads.
             PlanNode::Shift { input, offset } => self
