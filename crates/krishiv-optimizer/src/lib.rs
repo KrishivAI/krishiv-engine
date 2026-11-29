@@ -779,6 +779,7 @@ fn run(
                         Arc::clone(&root),
                         stats,
                         options.stats_propagation,
+                        bound,
                     )?;
                     t.step(
                         "PayloadAboveAggregate",
