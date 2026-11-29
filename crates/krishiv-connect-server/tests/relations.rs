@@ -1463,6 +1463,41 @@ async fn a_captured_column_named_as_a_lambda_parameter_is_refused() {
     }
 }
 
+/// A nested lambda that declares the outer parameter's name shadows it: its `x_0` is its own
+/// parameter, not a captured column, so it is not refused (an outer name it does not declare still is).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_nested_lambda_reusing_the_outer_parameter_name_is_not_a_capture() {
+    let server = start().await;
+    let expr = |text: &str| pb::Expression {
+        common: None,
+        expr_type: Some(pb::expression::ExprType::ExpressionString(
+            pb::expression::ExpressionString {
+                expression: text.to_owned(),
+            },
+        )),
+    };
+    let batches = transform_with(
+        &server,
+        expr("size(transform(array(1), x_0 -> x_0 + 1))"),
+        "xs",
+    )
+    .await
+    .expect("the inner x_0 is the inner parameter");
+    let list = batches[0].column(0).as_list::<i32>();
+    assert_eq!(
+        list.value(0).as_primitive::<Int32Type>().values().to_vec(),
+        vec![1, 1]
+    );
+    let status = transform_with(
+        &server,
+        expr("size(transform(array(1), y -> x_0 + y))"),
+        "xs",
+    )
+    .await
+    .expect_err("an outer name the inner lambda does not declare is a capture");
+    assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+}
+
 /// A column of a `DataFrame` (`df["x_0"]`, with its plan id) in a lambda body is the plan's column,
 /// as in Spark: it is not refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

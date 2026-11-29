@@ -467,6 +467,10 @@ fn sql(query: &str) -> pb::Plan {
 
 /// The single `Long` column of the result.
 fn longs(responses: &[pb::ExecutePlanResponse]) -> Vec<Option<i64>> {
+    long_column(responses, 0)
+}
+
+fn long_column(responses: &[pb::ExecutePlanResponse], index: usize) -> Vec<Option<i64>> {
     let mut out = Vec::new();
     for r in responses {
         let Some(ResponseType::ArrowBatch(b)) = &r.response_type else {
@@ -478,7 +482,7 @@ fn longs(responses: &[pb::ExecutePlanResponse]) -> Vec<Option<i64>> {
         for batch in reader {
             let batch: RecordBatch = batch.expect("batch");
             let col = batch
-                .column(0)
+                .column(index)
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .expect("a long column");
@@ -646,7 +650,10 @@ async fn admin_pivots_over_a_udf_on_execute_and_analyze() {
     let responses = execute(&run.channel, pivot_over_a_udf(Some(&py)), ADMIN)
         .await
         .expect("an admin runs the pivot");
-    assert_eq!(longs(&responses), [Some(1)]);
+    // One row, the three pivot columns "1", "2", "3" each counting one value.
+    assert_eq!(long_column(&responses, 0), [Some(1)]);
+    assert_eq!(long_column(&responses, 1), [Some(1)]);
+    assert_eq!(long_column(&responses, 2), [Some(1)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

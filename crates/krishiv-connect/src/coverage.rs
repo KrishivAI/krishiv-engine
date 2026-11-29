@@ -170,7 +170,7 @@ oneof! { expression, EXPRESSION_ROWS, expression::ExprType, "Expression.expr_typ
     Cast => ("cast", 7, Done, "", "Cast", "P2-T091a", 0),
     UnresolvedRegex => ("unresolved_regex", 8, Missing, "", "Star { regex } (the field exists)", "P3-T012", 2),
     SortOrder => ("sort_order", 9, Missing, "", "SortOrder, only inside Sort and Window", "P3-T012", 2),
-    LambdaFunction => ("lambda_function", 10, Partial, "a parameter with a qualified name; a body that reads a column named like a parameter through an attribute reads the parameter (the IR has no separate lambda-variable reference)", "Lambda (the analyzer binds it as the argument of a higher-order function)", "P3-T012", 2),
+    LambdaFunction => ("lambda_function", 10, Partial, "a parameter with a qualified name; a body that reads a column named like a parameter (an attribute, `x.field` or `expr()` without a plan id) is refused with KRISHIV_UNSUPPORTED_FEATURE, since the analyzer would bind it to the parameter; a DataFrame column (df['x']) with a plan id still reads the column", "Lambda (the analyzer binds it as the argument of a higher-order function)", "P3-T012", 2),
     Window => ("window", 11, Done, "", "ExprNode::Window", "P3-T012", 0),
     UnresolvedExtractValue => ("unresolved_extract_value", 12, Missing, "", "Field", "P3-T012", 2),
     UpdateFields => ("update_fields", 13, Missing, "", "UpdateFields", "P3-T012", 2),

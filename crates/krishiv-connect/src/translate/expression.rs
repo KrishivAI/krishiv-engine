@@ -532,6 +532,18 @@ fn captures_lambda_param(params: &[String], e: &Arc<Expr>) -> bool {
     {
         return true;
     }
+    // A nested lambda's own parameters shadow outer names of the same spelling (exact match: a
+    // case-insensitive one could hide a real capture in a case-sensitive session).
+    if let ExprNode::Lambda { params: inner, .. } = &e.node {
+        let outer: Vec<String> = params
+            .iter()
+            .filter(|p| !inner.iter().any(|i| i.name == **p))
+            .cloned()
+            .collect();
+        let mut found = false;
+        e.for_each_child(&mut |child| found = found || captures_lambda_param(&outer, child));
+        return found;
+    }
     let mut found = false;
     e.for_each_child(&mut |child| found = found || captures_lambda_param(params, child));
     found
