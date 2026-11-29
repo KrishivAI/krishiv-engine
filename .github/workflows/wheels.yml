@@ -20,7 +20,7 @@ name: Wheels
 # Called by ci.yml for pull requests that touch the Python package, the
 # extension crate or the packaging, and by nightly.yml; runnable by hand.
 # The size of every wheel is measured by the `sizes` job (artifact
-# `wheel-sizes`; from main-measure.yml, on a push to main, `wheel-sizes-main`,
+# `wheel-sizes`; from main-measure.yml, nightly (or on a push to main), `wheel-sizes-main`,
 # kept 90 days). On a pull request the label-aware gate `wheel-sizes` in
 # pr-policy.yml compares that measurement with the one main-measure.yml made
 # on main for the commit it was built on, so the `budget-approved` label can
@@ -337,18 +337,18 @@ jobs:
         run: git rev-parse HEAD^1 > "$RUNNER_TEMP/wheel-sizes/measured-base-sha"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ github.event_name == 'push' && 'wheel-sizes-main' || 'wheel-sizes' }}
+          name: ${{ contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && 'wheel-sizes-main' || 'wheel-sizes' }}
           path: |
             ${{ runner.temp }}/wheel-sizes/wheel-sizes.json
             ${{ runner.temp }}/wheel-sizes/measured-base-sha
-          retention-days: ${{ github.event_name == 'push' && 90 || 14 }}
+          retention-days: ${{ contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && 90 || 14 }}
           if-no-files-found: error
       # A push compares with its parent commit, anything else with the
       # merge-base with main.
       - name: Select the main baseline
         id: baseline
         if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
-        continue-on-error: ${{ github.event_name == 'push' }}
+        continue-on-error: ${{ contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -360,7 +360,7 @@ jobs:
           OUT_DIR: ${{ runner.temp }}/wheel-sizes-main
           WAIT_SECS: 600
         run: |
-          if [ "$EVENT" = push ]; then
+          if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ]; then
             TARGET_SHA=$(git rev-parse HEAD^1)
           else
             TARGET_SHA=$(git merge-base HEAD origin/main)
@@ -378,7 +378,7 @@ jobs:
           rc=0
           cargo xtask wheel-sizes --compare "$RUNNER_TEMP/wheel-sizes/wheel-sizes.json" \
             "$flag" "$RUNNER_TEMP/wheel-sizes-main/baseline.json" || rc=$?
-          if [ "$EVENT" = push ] && [ "$rc" -ne 0 ]; then
+          if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ] && [ "$rc" -ne 0 ]; then
             echo "::warning::wheel sizes grew past the budget on main (report only; see the summary)"
             exit 0
           fi
