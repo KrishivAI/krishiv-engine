@@ -9,7 +9,6 @@ that is what makes the `thread_safe=False` test able to fail.
 from __future__ import annotations
 
 import importlib
-import os
 import sys
 import threading
 import time
