@@ -34,7 +34,8 @@ pub(crate) fn on_deep_stack<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, 
 pub struct Deep<T: Send>(Option<Box<T>>);
 
 impl<T: Send> Deep<T> {
-    /// Takes `value`.
+    /// Takes `value`. Each drop, clone and comparison of a `Deep` runs on a thread of its own with a
+    /// big stack: never put one on a per-row path.
     pub fn new(value: T) -> Self {
         Self(Some(Box::new(value)))
     }
@@ -64,9 +65,13 @@ impl<T: Send> Deep<T> {
 
 impl<T: Send> Drop for Deep<T> {
     fn drop(&mut self) {
-        if let Some(value) = self.0.take() {
-            // A failed thread start leaks the value rather than recursing on a small stack.
-            let _ = krishiv_common::stack::on_big_stack(move || drop(value));
+        let mut slot = self.0.take();
+        if slot.is_some() {
+            // A failed thread start leaks the value rather than recursing on a small stack
+            // (the slot is borrowed by the closure, so a failed spawn does not drop it here).
+            if krishiv_common::stack::on_big_stack(|| drop(slot.take())).is_none() {
+                let _leaked = std::mem::ManuallyDrop::new(slot);
+            }
         }
     }
 }
@@ -88,9 +93,10 @@ impl<T: Send + std::fmt::Debug> std::fmt::Debug for Deep<T> {
     }
 }
 
-impl<T: Send + PartialEq> PartialEq for Deep<T> {
+impl<T: Send + Sync + PartialEq> PartialEq for Deep<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        // Compared on a big stack: a deep value's comparison recurses. No thread: not equal.
+        krishiv_common::stack::on_big_stack(|| self.0 == other.0).unwrap_or(false)
     }
 }
 

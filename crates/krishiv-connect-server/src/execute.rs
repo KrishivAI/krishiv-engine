@@ -855,6 +855,7 @@ pub(crate) async fn request_plan(
     entry: &SessionEntry,
     plan: &pb::Plan,
     limits: &ExecuteLimits,
+    options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
     let session = entry.session();
     let decompressed = decompressed(plan, limits).await?;
@@ -865,7 +866,7 @@ pub(crate) async fn request_plan(
         Input::Plan(plan),
         decompressed.as_deref(),
         &mut udfs,
-        &QueryOptions::default(),
+        options,
     )
     .await?;
     match translated {
@@ -882,21 +883,19 @@ pub(crate) async fn request_plan(
 /// [`request_plan`] for a relation the request carries as such (`AnalyzePlan`'s `persist`,
 /// `unpersist` and `get_storage_level`, which Spark reads with `transformRelation`).
 ///
+/// `options` are the request's own (a pivot's values query runs with them, never with the
+/// session's latest credential).
+///
 /// # Errors
 /// The translation errors, and `CONNECT_INVALID_PLAN.DATAFRAME_NOT_FOUND`.
 pub(crate) async fn request_relation(
     entry: &SessionEntry,
     relation: &pb::Relation,
+    options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
     let mut udfs = InlineUdfs::analysis(entry.python());
-    let (translated, cached) = translate_locals(
-        entry,
-        Input::Relation(relation),
-        None,
-        &mut udfs,
-        &QueryOptions::default(),
-    )
-    .await?;
+    let (translated, cached) =
+        translate_locals(entry, Input::Relation(relation), None, &mut udfs, options).await?;
     match translated {
         Translated::Relation(logical) => Requested::bind(entry, logical, &cached),
         Translated::Command(_) => Err(krishiv_common::error::InternalError {
