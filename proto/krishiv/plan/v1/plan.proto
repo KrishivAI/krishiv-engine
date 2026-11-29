@@ -131,6 +131,14 @@ message ExprEnv {
   // it as Spark 4.2) refuses it.
   // feature: spark_version
   optional string spark_version = 12;
+  // `spark.sql.files.supportSecondOffsetFormat`: whether the default `timestampFormat` of
+  // `to_json`, `to_csv` and `to_xml` keeps an offset's seconds (`[XXXXX]`, true, the Spark 4
+  // default) or drops them (`XXX`, false, the 3.5 profile). True is written only for a plan that
+  // calls one of them, and lists the feature: a reader without it would drop the seconds. Absent
+  // means what every plan written before the field meant: false for a plan that calls one of them
+  // (the seconds are dropped), true for any other plan (where it changes nothing).
+  // feature: second_offsets
+  optional bool second_offsets = 13;
 }
 
 message ExplainNode {
@@ -1531,10 +1539,17 @@ message DataType {
     KIND_VARIANT = 23;
     // feature: udt_type
     KIND_UDT = 24;
+    // feature: timestamp_nanos_types
+    KIND_TIMESTAMP_NANOS = 25;
+    // feature: timestamp_nanos_types
+    KIND_TIMESTAMP_NTZ_NANOS = 26;
   }
   Kind kind = 1;
-  // `KIND_DECIMAL` and `KIND_TIME` only. A `KIND_TIME` precision of 7 to 9
-  // (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos.
+  // `KIND_DECIMAL`, `KIND_TIME`, `KIND_TIMESTAMP_NANOS` and
+  // `KIND_TIMESTAMP_NTZ_NANOS` only. A `KIND_TIME` precision of 7 to 9
+  // (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos; the two
+  // nanosecond timestamp kinds (Spark 4.3's `TIMESTAMP_LTZ(p)` and
+  // `TIMESTAMP_NTZ(p)`) hold 7 to 9.
   uint32 precision = 2;
   // `KIND_DECIMAL` only.
   uint32 scale = 3;

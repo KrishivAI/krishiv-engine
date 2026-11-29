@@ -60,7 +60,7 @@ fn b64(s: &str) -> Vec<u8> {
     out
 }
 
-fn options(map: &Value) -> FormatOptions {
+pub(super) fn options(map: &Value) -> FormatOptions {
     options_under(map, &Value::Null)
 }
 
@@ -284,7 +284,7 @@ fn read_split(
     }
 }
 
-fn read(
+pub(super) fn read(
     bytes: &[u8],
     o: &FormatOptions,
     req: &ScanRequest,
@@ -354,7 +354,7 @@ fn in_memory_file_on(
     (sched, file)
 }
 
-fn infer(bytes: &[u8], o: &FormatOptions) -> Result<SchemaRef, KrishivError> {
+pub(super) fn infer(bytes: &[u8], o: &FormatOptions) -> Result<SchemaRef, KrishivError> {
     infer_named(bytes, "f.csv", o)
 }
 
@@ -789,7 +789,7 @@ fn types_batch() -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).expect("batch")
 }
 
-fn encode(batch: &RecordBatch, o: &FormatOptions) -> Result<Vec<u8>, KrishivError> {
+pub(super) fn encode(batch: &RecordBatch, o: &FormatOptions) -> Result<Vec<u8>, KrishivError> {
     let mut e = CsvEncoder::new(&batch.schema(), o).map_err(|e| e.into_error("t.csv"))?;
     e.write(batch).map_err(|e| e.into_error("t.csv"))?;
     let mut out = Vec::new();
@@ -1681,4 +1681,34 @@ fn column_pruning_conf_counts_only_without_multi_line() {
         &[("spark.sql.csv.parser.columnPruning.enabled", "false")],
         false
     ));
+}
+
+/// Under LEGACY a write builds its `FastDateFormat` patterns eagerly, so one
+/// that does not compile fails the writer, while a read keeps it and misses
+/// per value. Outside LEGACY the default timestamp write keeps an offset's
+/// seconds unless `krishiv.io.text.secondOffsets` is off (the 3.5 profile).
+#[test]
+fn legacy_write_patterns_and_second_offsets() {
+    use krishiv_kernels::datetime_pattern::Purpose;
+    let legacy = serde_json::json!({"spark.sql.legacy.timeParserPolicy": "LEGACY"});
+    let bad = options_under(
+        &serde_json::json!({"timestampFormat": "yyyy-MM-dd qq"}),
+        &legacy,
+    );
+    assert!(Datetimes::new(&bad, Purpose::Format).is_err());
+    assert!(Datetimes::new(&bad, Purpose::Parse).is_ok());
+    let good = options_under(&serde_json::json!({}), &legacy);
+    assert!(Datetimes::new(&good, Purpose::Format).is_ok());
+    // 1880-01-01T00:00:00Z: Los Angeles kept local mean time, -07:52:58.
+    let micros = -2_840_140_800_000_000;
+    let zone = serde_json::json!({"timeZone": "America/Los_Angeles"});
+    let written = |conf: serde_json::Value| {
+        Datetimes::new(&options_under(&zone, &conf), Purpose::Format)
+            .and_then(|d| d.format_timestamp(micros))
+            .expect("formats")
+    };
+    let seconds = written(serde_json::json!({}));
+    assert!(seconds.ends_with("-07:52:58"), "{seconds}");
+    let minutes = written(serde_json::json!({"krishiv.io.text.secondOffsets": "false"}));
+    assert!(minutes.ends_with("-07:52"), "{minutes}");
 }

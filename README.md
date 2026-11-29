@@ -117,7 +117,7 @@ The full list is in the [0.2.1 release notes](https://github.com/KrishivAI/krish
 
 ## Status and roadmap at a glance
 
-Krishiv is at **`0.2.1`**. The embedded core (in-process batch SQL and DataFrames over Arrow, from Python) runs;
+Krishiv is at **`0.3.0`**. The embedded core (in-process batch SQL and DataFrames over Arrow, from Python) runs;
 streaming, incremental views, Spark Connect and distributed execution are still being built.
 
 | Milestone | Focus | Status |
@@ -141,7 +141,16 @@ Install, with pyarrow for the Arrow results:
 pip install "krishiv[pyarrow]"
 ```
 
-SQL and DataFrames:
+A first query:
+
+```python
+import krishiv
+
+spark = krishiv.session()  # a PySpark-style SparkSession, in process
+spark.sql("SELECT 1 AS answer").show()
+```
+
+SQL and DataFrames over a file:
 
 ```python
 import tempfile
@@ -153,10 +162,7 @@ import pyarrow.parquet as pq
 import krishiv
 from krishiv.sql import functions as F
 
-spark = krishiv.session()  # a PySpark-style SparkSession, in process
-
-# SQL.
-spark.sql("SELECT 1 AS answer").show()
+spark = krishiv.session()
 
 # DataFrames over a Parquet file; the same file is also a temp view for SQL.
 path = str(Path(tempfile.mkdtemp()) / "orders.parquet")
@@ -209,7 +215,7 @@ Spark.
 | 🔁 | **One engine: batch, streaming, incremental** | The same SQL and the same semantics everywhere. A batch query is just a bounded stream. |
 | 📦 | **Embedded → single-node → distributed** | Start in-process with `pip install krishiv`, then scale out without rewriting your code. |
 | ⚡ | **Always-fresh materialized views** | Views update incrementally as data changes, and streaming state is directly queryable. |
-| 🤖 | **Built for the agentic era** | A built-in MCP server lets AI agents explore and query your data; Arrow-native interop with pandas, Polars and PyArrow. |
+| 🤖 | **Built for the agentic era** | A read-only MCP server for AI agents is in the source tree (`krishiv mcp`, the `mcp` feature of `krishiv-cli`); the release binaries, the Docker image and the wheels do not include it yet. Arrow-native interop with pandas, Polars and PyArrow. |
 | ✅ | **Open and correctness-first** | Apache-2.0. Tested against real Spark behaviour with golden fixtures and differential testing. |
 
 ```mermaid
@@ -219,7 +225,7 @@ flowchart LR
         A2["SQL"]
         A3["Python DataFrames"]
         A4["Rust"]
-        A5["MCP for AI agents"]
+        A5["MCP for AI agents (source builds)"]
         A6["Arrow Flight SQL"]
     end
     subgraph Engine["One Krishiv engine"]

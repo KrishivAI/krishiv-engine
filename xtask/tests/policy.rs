@@ -201,7 +201,12 @@ fn ci_policy_wiring() {
             "{name} must not run in the merge queue"
         );
     }
-    for name in ["miri-kernels", "miri-bridges", "wheels"] {
+    for name in [
+        "miri-kernels",
+        "miri-kernels-tests",
+        "miri-bridges",
+        "wheels",
+    ] {
         let body = job(&ci, name);
         assert!(
             body.contains("github.event_name != 'merge_group'"),
@@ -798,7 +803,8 @@ fn security_workflows_are_wired() {
 }
 
 /// Commands and actions that publish or release something.
-const PUBLISH_MARKERS: [&str; 10] = [
+const PUBLISH_MARKERS: [&str; 11] = [
+    "docker/login-action",
     "gh-action-pypi-publish",
     "twine",
     "maturin publish",
@@ -857,10 +863,12 @@ fn release_publishing_is_manual_and_gated() {
         publishers,
         [
             "publish-crates.yml",
+            "publish-docker.yml",
             "publish-pypi.yml",
+            "publish-release-assets.yml",
             "publish-testpypi.yml"
         ],
-        "only the three gated publishing workflows may publish"
+        "only the five gated publishing workflows may publish"
     );
 
     for (file, env) in [
@@ -961,6 +969,92 @@ fn release_publishing_is_manual_and_gated() {
             }
         }
     }
+
+    // The image (owner 2026-11-23): manual dispatch, a `v*` tag only, the `ghcr` environment, after ci.yml.
+    let docker = read(".github/workflows/publish-docker.yml");
+    let triggers: Vec<&str> = docker
+        .lines()
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch:"],
+        "publish-docker.yml must run on manual dispatch only"
+    );
+    assert!(
+        docker.contains("startsWith(github.ref, 'refs/tags/v')")
+            && !docker.contains("refs/heads/main"),
+        "publish-docker.yml: only a v* tag may publish"
+    );
+    assert!(
+        job(&docker, "ci").contains("    uses: $/.github/workflows/ci.yml\n"),
+        "publish-docker.yml: the `ci` job must call ci.yml on this ref"
+    );
+    for build in ["build-amd64", "build-arm64"] {
+        let body = job(&docker, build);
+        assert!(
+            body.contains("    needs: ci\n"),
+            "publish-docker.yml: {build} must need the `ci` job"
+        );
+        // The digest is kept under the runner's temp dir and uploaded from the same place.
+        assert!(
+            body.contains("mkdir -p \"$RUNNER_TEMP/digests\"")
+                && body.contains("touch \"$RUNNER_TEMP/digests/${DIGEST#sha256:}\"")
+                && body.contains("path: ${{ runner.temp }}/digests/*"),
+            "publish-docker.yml: {build} must keep and upload its digest under RUNNER_TEMP/digests"
+        );
+        // The image reports the release commit, and the arm64 fat-LTO link needs swap (docker.yml's image-arm64).
+        assert!(
+            body.contains("build-args: KRISHIV_GIT_SHA=${{ github.sha }}\n"),
+            "publish-docker.yml: {build} passes KRISHIV_GIT_SHA"
+        );
+        assert!(
+            build != "build-arm64" || body.contains("sudo swapon /swap-link"),
+            "publish-docker.yml: build-arm64 provisions swap before the link"
+        );
+        // Attestation permissions belong to the publish job only.
+        assert!(
+            !body.contains("id-token:") && !body.contains("attestations:"),
+            "publish-docker.yml: {build} needs no attestation permissions"
+        );
+    }
+    assert!(
+        docker.matches("environment:\n      name: ghcr\n").count() == 3
+            && !docker.contains("secrets."),
+        "publish-docker.yml: every pushing job declares the ghcr environment; the run token is the only credential"
+    );
+
+    // The CLI binaries on the GitHub Release (owner 2026-11-23): manual dispatch, a `v*` tag only, the `release`
+    // environment, after ci.yml, no secret.
+    let assets = read(".github/workflows/publish-release-assets.yml");
+    let triggers: Vec<&str> = assets
+        .lines()
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch:"],
+        "publish-release-assets.yml must run on manual dispatch only"
+    );
+    assert!(
+        assets.contains("startsWith(github.ref, 'refs/tags/v')")
+            && !assets.contains("refs/heads/main"),
+        "publish-release-assets.yml: only a v* tag may publish"
+    );
+    assert!(
+        assets.contains("    uses: $/.github/workflows/ci.yml\n")
+            && assets.contains("    needs: ci\n")
+    );
+    assert!(
+        assets.contains("environment:\n      name: release\n") && !assets.contains("secrets."),
+        "publish-release-assets.yml: the publish job declares the release environment and holds no secret"
+    );
 
     // release-plz stays a dry run until the owner changes it.
     let plz = read("release-plz.toml");

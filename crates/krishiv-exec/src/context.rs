@@ -65,8 +65,8 @@ pub struct ExecConfig {
     /// Hash joins use the row layout and its size-adaptive index
     /// (`krishiv.exec.join.rowLayout`; P2-T158).
     pub join_row_layout: bool,
-    /// A tiny build with one integer key is probed through an array indexed
-    /// by the key (`krishiv.exec.join.directIndex`; perf lever J1).
+    /// A small build with one integer key is probed through an array indexed
+    /// by the key (`krishiv.exec.join.directIndex`; perf levers J1, J2).
     pub join_direct_index: bool,
     /// Level-0 radix bits of a row-layout join build
     /// (`krishiv.exec.join.radixBits`, 3 to 6).
@@ -131,7 +131,7 @@ impl Default for ExecConfig {
             deterministic_order: false,
             union_output_partitioning: true,
             coalesce_input: true,
-            dataflow_scheduling: false,
+            dataflow_scheduling: true,
         }
     }
 }

@@ -158,7 +158,7 @@
 //! the tables: two clock reads per batch, for
 //! [`QueryMetrics::hash_probe_share`](crate::QueryMetrics::hash_probe_share))
 //! and, only when above zero, `direct_probe_rows` (rows probed through a
-//! tiny build's direct index, `direct.rs`), `direct_payload_rows` (its
+//! small build's direct index, `direct.rs`), `direct_payload_rows` (its
 //! build rows decoded once, `DirectPayload`) and `direct_inner_rows` (rows
 //! an inner join over unique direct keys emitted in one pass, perf lever C)
 //! and `probe_passthrough_rows` (rows of an inner or outer join's pairs output
