@@ -201,7 +201,12 @@ fn ci_policy_wiring() {
             "{name} must not run in the merge queue"
         );
     }
-    for name in ["miri-kernels", "miri-kernels-tests", "miri-bridges", "wheels"] {
+    for name in [
+        "miri-kernels",
+        "miri-kernels-tests",
+        "miri-bridges",
+        "wheels",
+    ] {
         let body = job(&ci, name);
         assert!(
             body.contains("github.event_name != 'merge_group'"),
