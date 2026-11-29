@@ -259,11 +259,13 @@ jobs:
           cargo build --profile dist --locked -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out
           cp target/dist/krishiv.exe "out/$ARTIFACT"
+          ls -l "out/$ARTIFACT"
       - name: Smoke test
         run: |
           "out/$ARTIFACT" --version
           "out/$ARTIFACT" sql -e "SELECT 1"
           .github/scripts/console-smoke.sh "out/$ARTIFACT"
+          .github/scripts/release-smoke.sh "out/$ARTIFACT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: krishiv-windows-x86_64.exe
