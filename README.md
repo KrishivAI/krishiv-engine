@@ -58,7 +58,11 @@ cargo add krishiv   # needs Rust 1.97 or newer
 cargo install krishiv-cli   # needs Rust 1.97 or newer
 ```
 
-Prebuilt `krishiv` CLI binaries and the Docker image are coming (not published yet); install the CLI from source with the command above.
+That default build is the embedded CLI: it has no `krishiv server` subcommand. For the server with the web console, Flight
+SQL, Spark Connect, cloud stores and lakehouse tables, build with
+`cargo install krishiv-cli --features ui,flight-sql,connect,cloud,delta,iceberg,catalog-iceberg-rest`, or skip the build:
+the prebuilt binaries on the [0.3.0 release page](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.0) (Linux
+x86_64 and aarch64, macOS arm64) and the Docker image `ghcr.io/krishivai/krishiv:0.3.0` include all of these.
 
 Install with the `pyarrow` extra: `collect()` returns a list of `Row` objects, `toArrow()` a PyArrow `Table`, and `show()` prints and returns `None`. Wheels cover Linux x86_64
 and aarch64 (manylinux and musllinux x86_64) and macOS arm64. For an x86-64 CPU without AVX2 use
