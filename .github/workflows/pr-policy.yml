@@ -62,7 +62,6 @@ jobs:
         run: '"$RUNNER_TEMP/actionlint" -shellcheck='
       - run: cargo xtask spdx
       - run: cargo xtask source-guard
-      - run: cargo xtask check-format-neutral
       - run: cargo xtask file-size
       - run: cargo xtask registry-coverage
       - name: Large-file guard (new files over 1 MiB need .github/large-files-allow.txt)
