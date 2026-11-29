@@ -722,7 +722,7 @@ fn direct_index<'a>(
     }
     // A large build whose range cannot fit goes straight to its (refusing)
     // decision, without counting.
-    if level0.rows > SMALL_ROWS && level0.key_range.fits(level0.rows) {
+    if level0.rows > SMALL_ROWS && level0.key_range.fits(level0.rows, level0.direct_budget) {
         let rows = rows as u64;
         let seen = level0
             .probed
