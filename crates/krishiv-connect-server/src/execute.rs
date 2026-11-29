@@ -1064,7 +1064,9 @@ fn request_translated<'a>(
             translate_locals_memo(entry, input, None, udfs, options, memo).await?;
         match translated {
             Translated::Relation(logical) => {
-                if udfs.has_pending() {
+                // `seen`, not `has_pending`: a UDF the session already holds runs too, and the
+                // privilege may have been revoked since it was registered.
+                if udfs.seen() {
                     crate::auth::enforce(&crate::auth::client_code(), entry.session()).await?;
                     udfs.register_pending(entry.session())?;
                 }

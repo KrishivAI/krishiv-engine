@@ -1598,3 +1598,94 @@ async fn a_persisted_udf_survives_a_restart_and_is_typed_by_the_first_analysis()
         .expect_err("dropped");
     assert_eq!(error_class(&e), "UNRESOLVED_ROUTINE", "{e:?}");
 }
+
+/// Allows everything until `revoked` is set, then refuses `System(..)` securables (the privilege
+/// of client code).
+#[derive(Default)]
+struct Revocable(std::sync::atomic::AtomicBool);
+
+impl krishiv_session::AccessPolicy for Revocable {
+    fn version(&self) -> krishiv_session::PolicyVersion {
+        krishiv_session::PolicyVersion(0)
+    }
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        _: krishiv_session::Privilege,
+    ) -> krishiv_session::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        let revoked = self.0.load(std::sync::atomic::Ordering::SeqCst)
+            && matches!(securable, krishiv_session::Securable::System(_));
+        Box::pin(std::future::ready(Ok(if revoked {
+            krishiv_session::AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            krishiv_session::AccessDecision::Allow
+        })))
+    }
+}
+
+/// A UDF the session already holds is still client code: after the privilege is revoked, a pivot
+/// without values over it is refused on AnalyzePlan, and the values query reaches no worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pivot_over_a_registered_udf_is_refused_once_the_privilege_is_revoked() {
+    let policy = Arc::new(Revocable::default());
+    let spy = Spy::default();
+    let log = Arc::clone(&spy.0);
+    let for_factory = Arc::clone(&policy);
+    let factory = move |_: &krishiv_session::auth::Authenticated,
+                        _: krishiv_session::Transport,
+                        _: Option<krishiv_plan::analyzer::SparkProfile>| {
+        Session::builder()
+            .access_policy(Arc::clone(&for_factory) as Arc<dyn krishiv_session::AccessPolicy>)
+            .build()
+    };
+    let manager = Arc::new(
+        SessionManager::new(Box::new(factory), SessionLimits::default())
+            .with_udf_host(Arc::new(spy)),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = ConnectServer::new(manager, ConnectServerConfig::default());
+    let (stop, stopped) = oneshot::channel::<()>();
+    tokio::spawn(server.serve(listener, async {
+        let _ = stopped.await;
+    }));
+    let channel = Channel::from_shared(format!("http://{addr}"))
+        .expect("uri")
+        .connect()
+        .await
+        .expect("connect");
+    // While the privilege holds, the UDF is registered (the spy's worker refuses to run it).
+    let _ = execute(
+        &channel,
+        select(3, call(udf(None, "f", PLUS_ONE, long(), vec![id()]))),
+        ADMIN,
+    )
+    .await;
+    assert!(
+        log.lock()
+            .expect("spy")
+            .iter()
+            .any(|e| e.starts_with("register f@")),
+        "{:?}",
+        log.lock().expect("spy")
+    );
+    policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let prepared = log.lock().expect("spy").len();
+    let s = analyze_schema(&channel, pivot_over_a_udf(None), ADMIN)
+        .await
+        .expect_err("the values query is client code");
+    assert_eq!(s.code(), Code::PermissionDenied);
+    assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(
+        log.lock().expect("spy").len(),
+        prepared,
+        "the refused values query prepared nothing"
+    );
+    drop(stop);
+}

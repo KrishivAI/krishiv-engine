@@ -669,12 +669,6 @@ impl<'a> InlineUdfs<'a> {
         self.install(session)
     }
 
-    /// Whether the plan holds UDFs new to the session that a run needs registered (never in an
-    /// analysis).
-    pub(crate) fn has_pending(&self) -> bool {
-        !self.analysis && !self.pending.is_empty()
-    }
-
     /// [`Self::grant`] for a query that runs before the plan is finished (a pivot's values): the
     /// UDFs new so far are registered and no longer pending. Call only after the privilege check.
     ///
