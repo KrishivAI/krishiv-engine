@@ -7,9 +7,10 @@
 //! TPC-DS and ClickBench query once under each kernel target (`baseline`,
 //! `x86_64v3` and the host's native one) through `krishiv-bench pgo-train`,
 //! refuses unless every run reports `failed=0`, merges the raw profiles with
-//! `llvm-profdata` and writes them zstd-compressed to [`PROFILE`]. `use`
-//! decompresses that file under `target/pgo/` and prints the `RUSTFLAGS` of a
-//! profiled build ([`use_rustflags`]). `runner` builds the profiled dist
+//! `llvm-profdata` and writes them zstd-compressed to [`PROFILE`], with its
+//! provenance in [`PROVENANCE`]. `use` decompresses that file under
+//! `target/pgo/`, refuses unless its sha256 is the one [`PROVENANCE`] records,
+//! and prints the `RUSTFLAGS` of a profiled build ([`use_rustflags`]). `runner` builds the profiled dist
 //! `krishiv-bench-runner` the bench harness measures (`target/dist/`).
 //!
 //! A profile older than the source is not an error: rustc warns about the
@@ -28,6 +29,10 @@ use std::process::Command;
 
 /// The checked-in compressed profile, relative to the workspace root.
 pub const PROFILE: &str = "pgo/krishiv-x86_64.profdata.zst";
+/// The provenance of [`PROFILE`], written by `train` beside it: the training
+/// commit, toolchain, host CPU, command and the sha256 of the decompressed
+/// profile, which `use` checks before it prints the flags.
+pub const PROVENANCE: &str = "pgo/krishiv-x86_64.provenance.toml";
 /// The target the profile is trained for.
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 /// The codegen flags of the training build: the x86-64-v3 level of the profiled
@@ -154,6 +159,83 @@ pub fn llvm_profdata(sysroot: &Path, host: &str) -> PathBuf {
         .join(format!("llvm-profdata{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// What `train` records about a profile (the [`PROVENANCE`] file).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Provenance {
+    /// The commit trained, `+dirty` when the tree had changes.
+    pub commit: String,
+    /// `rustc -V` of the toolchain whose `llvm-profdata` merged the profile.
+    pub toolchain: String,
+    /// The training host's CPU model.
+    pub host_cpu: String,
+    /// The command that wrote the profile.
+    pub command: String,
+    /// The sha256 (hex) of the decompressed profile.
+    pub sha256: String,
+}
+
+impl Provenance {
+    /// The TOML text of the [`PROVENANCE`] file.
+    pub fn to_toml(&self) -> String {
+        let mut out = format!(
+            "# Written by `cargo xtask pgo train` beside {PROFILE}; `cargo xtask pgo use` checks sha256.\n"
+        );
+        for (k, v) in [
+            ("commit", &self.commit),
+            ("toolchain", &self.toolchain),
+            ("host_cpu", &self.host_cpu),
+            ("command", &self.command),
+            ("sha256", &self.sha256),
+        ] {
+            out.push_str(&format!("{k} = \"{}\"\n", toml_escape(v)));
+        }
+        out
+    }
+
+    /// Parses the [`PROVENANCE`] file.
+    ///
+    /// # Errors
+    /// Text that is not a provenance record.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|e| format!("{PROVENANCE}: {e}"))
+    }
+}
+
+/// `v` as the body of a TOML basic string.
+fn toml_escape(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for c in v.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The hex digest of `sha256sum`'s output (`<hex>  <path>`), if it is one.
+pub fn sha256_hex(sha256sum_out: &str) -> Option<&str> {
+    let hex = sha256sum_out.split_whitespace().next()?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
+}
+
+/// The CPU model from `/proc/cpuinfo` text.
+pub fn cpu_model(cpuinfo: &str) -> Option<&str> {
+    cpuinfo
+        .lines()
+        .find_map(|l| l.strip_prefix("model name")?.split_once(':'))
+        .map(|(_, m)| m.trim())
+}
+
+fn sha256_of(path: &Path) -> Result<String, String> {
+    let out = capture(Command::new("sha256sum").arg(path), "sha256sum")?;
+    sha256_hex(&out)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("sha256sum printed {out:?}"))
+}
+
 /// Runs `cargo xtask pgo`.
 ///
 /// # Errors
@@ -227,6 +309,18 @@ fn run_use(root: &Path) -> Result<PathBuf, String> {
             .arg(&out),
         "zstd -d (install zstd)",
     )?;
+    let prov_path = root.join(PROVENANCE);
+    let prov = Provenance::parse(
+        &std::fs::read_to_string(&prov_path)
+            .map_err(|e| format!("cannot read {}: {e}", prov_path.display()))?,
+    )?;
+    let got = sha256_of(&out)?;
+    if got != prov.sha256 {
+        return Err(format!(
+            "{PROFILE} decompresses to sha256 {got}, but {PROVENANCE} records {} (rerun `cargo xtask pgo train`)",
+            prov.sha256
+        ));
+    }
     std::path::absolute(&out).map_err(|e| format!("cannot resolve {}: {e}", out.display()))
 }
 
@@ -308,7 +402,33 @@ fn run_train(root: &Path, sf: u32) -> Result<(), String> {
             .arg(root.join(PROFILE)),
         "zstd -19 (install zstd)",
     )?;
-    println!("wrote {PROFILE}");
+    let head = capture(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(root),
+        "git rev-parse",
+    )?;
+    let dirty = !capture(
+        Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(root),
+        "git status",
+    )?
+    .trim()
+    .is_empty();
+    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let prov = Provenance {
+        commit: format!("{}{}", head.trim(), if dirty { "+dirty" } else { "" }),
+        toolchain: capture(Command::new("rustc").arg("-V"), "rustc -V")?
+            .trim()
+            .to_owned(),
+        host_cpu: cpu_model(&cpuinfo).unwrap_or("unknown").to_owned(),
+        command: format!("cargo xtask pgo train --sf {sf}"),
+        sha256: sha256_of(&merged)?,
+    };
+    std::fs::write(root.join(PROVENANCE), prov.to_toml())
+        .map_err(|e| format!("cannot write {PROVENANCE}: {e}"))?;
+    println!("wrote {PROFILE} and {PROVENANCE}");
     Ok(())
 }
 
@@ -381,13 +501,81 @@ mod tests {
     /// The release builds use the flags `pgo use` prints: binaries.yml runs it;
     /// wheels.yml and the Docker image spell them out (no Rust toolchain on the
     /// wheel host; no xtask in the image), each `-Cprofile-use=` with the flag.
+    /// The lines of the `- artifact: <row>` matrix entry, up to the next entry or `steps:`.
+    fn matrix_row<'a>(text: &'a str, row: &str) -> &'a str {
+        let head = format!("- artifact: {row}\n");
+        let Some(start) = text.find(&head) else {
+            return "";
+        };
+        let rest = &text[start + head.len()..];
+        let end = ["- artifact:", "steps:"]
+            .iter()
+            .filter_map(|m| rest.find(m))
+            .min()
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    #[test]
+    fn provenance_round_trips_and_parses_tools() {
+        let p = Provenance {
+            commit: "abc+dirty".into(),
+            toolchain: "rustc 1.99.1".into(),
+            host_cpu: "Xeon".into(),
+            command: "cargo xtask pgo train --sf 1".into(),
+            sha256: "0".repeat(64),
+        };
+        let text = p.to_toml();
+        assert!(text.starts_with("# Written by"));
+        assert_eq!(Provenance::parse(&text).unwrap(), p);
+        let odd = Provenance {
+            host_cpu: "a \"q\" \\ b\tc".into(),
+            ..p
+        };
+        assert_eq!(Provenance::parse(&odd.to_toml()).unwrap(), odd);
+        assert!(Provenance::parse("commit = 1").is_err());
+        let hex = "a".repeat(64);
+        assert_eq!(sha256_hex(&format!("{hex}  /x\n")), Some(hex.as_str()));
+        assert_eq!(sha256_hex("abc  /x"), None);
+        assert_eq!(sha256_hex(""), None);
+        assert_eq!(
+            cpu_model("processor\t: 0\nmodel name\t: Intel Xeon 4314\n"),
+            Some("Intel Xeon 4314")
+        );
+        assert_eq!(cpu_model("processor: 0"), None);
+    }
+
+    #[test]
+    fn checked_in_profile_has_a_provenance_record() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let text = std::fs::read_to_string(root.join(PROVENANCE)).unwrap_or_default();
+        let p = Provenance::parse(&text).expect("pgo provenance parses");
+        assert!(sha256_hex(&p.sha256).is_some(), "sha256 {:?}", p.sha256);
+    }
+
+    #[test]
+    fn matrix_row_stops_at_the_next_entry() {
+        let t = "- artifact: a\n  pgo: true\n- artifact: b\n  rustflags: x\nsteps:\n  pgo: true\n";
+        assert!(matrix_row(t, "a").contains("pgo: true"));
+        assert!(!matrix_row(t, "b").contains("pgo: true"));
+        assert_eq!(matrix_row(t, "c"), "");
+    }
+
     #[test]
     fn release_builds_use_the_profile_flags() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
-        assert!(
-            read(".github/workflows/binaries.yml").contains("PGO_FLAGS=$(cargo xtask pgo use)")
-        );
+        let binaries = read(".github/workflows/binaries.yml");
+        assert!(binaries.contains("flags=$(cargo xtask pgo use)"));
+        assert!(binaries.contains("${PGO_FLAGS:?"));
+        assert!(binaries.contains("*-Cprofile-use=*-pgso=false*)"));
+        assert!(USE_LLVM_ARGS.ends_with("-pgso=false"));
+        for row in ["krishiv-linux-x86_64", "krishiv-compat-linux-x86_64"] {
+            assert!(
+                matrix_row(&binaries, row).contains("pgo: true"),
+                "binaries.yml: {row} is not profiled"
+            );
+        }
         for (f, builds) in [
             (".github/workflows/wheels.yml", 2),
             ("docker/Dockerfile", 1),

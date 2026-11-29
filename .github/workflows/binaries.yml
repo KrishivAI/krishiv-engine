@@ -23,6 +23,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/binaries.yml
+      - pgo/**
+      - xtask/src/pgo.rs
       - crates/krishiv-alloc/**
       - crates/krishiv-common/src/cpu.rs
       - crates/krishiv-cli/src/main.rs
@@ -80,9 +82,11 @@ jobs:
           - artifact: krishiv-linux-x86_64
             rustflags: -C target-cpu=x86-64-v3
             pgo: true
-          # The compat row uses the same profile, trained at x86-64-v3: rustc keys it by
-          # function, and drops (with a warning) only the counts of functions that differ
-          # at the baseline level, which -pgso=false then builds as without a profile.
+          # The compat row uses the same profile (trained under baseline, x86-64-v3 and
+          # native kernel targets). LLVM keys counts by each function's CFG hash after its
+          # pre-inliner, whose choices follow the target's cost model, so more functions
+          # may lose counts at the baseline level than those whose source differs; they
+          # build as without a profile (-pgso=false). Speed only, never semantics.
           - artifact: krishiv-compat-linux-x86_64
             rustflags: ""
             pgo: true
@@ -105,13 +109,24 @@ jobs:
       # -Cprofile-use=<path> and -C llvm-args=-pgso=false (xtask/src/pgo.rs USE_LLVM_ARGS).
       - name: PGO profile
         if: matrix.pgo
-        run: echo "PGO_FLAGS=$(cargo xtask pgo use)" >> "$GITHUB_ENV"
+        # Assigned first so `-e` fails the step when `pgo use` fails (a command
+        # substitution inside echo's argument would not), then checked for both flags.
+        run: |
+          flags=$(cargo xtask pgo use)
+          case "$flags" in
+            *-Cprofile-use=*-pgso=false*) ;;
+            *) echo "cargo xtask pgo use printed: $flags" >&2; exit 1 ;;
+          esac
+          echo "PGO_FLAGS=$flags" >> "$GITHUB_ENV"
       - name: Build
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
           ARTIFACT: ${{ matrix.artifact }}
+          PGO: ${{ matrix.pgo }}
         run: |
-          RUSTFLAGS="$RUSTFLAGS ${PGO_FLAGS:-}"
+          if [ "$PGO" = true ]; then
+            RUSTFLAGS="$RUSTFLAGS ${PGO_FLAGS:?the PGO profile step did not set PGO_FLAGS}"
+          fi
           export RUSTFLAGS
           cargo build --profile dist --locked -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out

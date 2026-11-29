@@ -1,0 +1,6 @@
+# Written by `cargo xtask pgo train` beside pgo/krishiv-x86_64.profdata.zst; `cargo xtask pgo use` checks sha256.
+commit = "b787e431df436f45d98b56789eaae71bce13bb8a"
+toolchain = "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+host_cpu = "Intel(R) Xeon(R) Silver 4314 CPU @ 2.40GHz"
+command = "cargo xtask pgo train --sf 1"
+sha256 = "f36732eae3e848b9688114387b7388b92bfdd5641f06737625ee1bfe02357d1a"
