@@ -1,6 +1,6 @@
 {
   "cases": {
-    "sql-commands": [
+    "divergence-jvm-test-udafs": [
       70,
       71,
       73,

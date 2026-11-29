@@ -1,6 +1,6 @@
 {
   "cases": {
-    "depends-on-command": [
+    "divergence-float-merge-order": [
       15
     ],
     "fn-aggregate": [
