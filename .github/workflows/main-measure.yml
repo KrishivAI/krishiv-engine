@@ -126,3 +126,5 @@ jobs:
       contents: read
       actions: read
     uses: $/.github/workflows/wheels.yml
+    with:
+      main_measure: true
