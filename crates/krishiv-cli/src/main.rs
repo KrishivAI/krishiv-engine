@@ -29,17 +29,16 @@ mod ui;
 
 use clap::Parser;
 
-#[cfg(all(feature = "mimalloc", not(all(feature = "remap", target_os = "linux"))))]
+#[cfg(all(feature = "mimalloc", not(target_os = "linux")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// Prototype (perf gate L5 C3): blocks of 32 MiB and more as mappings grown by `mremap`.
-#[cfg(all(feature = "mimalloc", feature = "remap", target_os = "linux"))]
+/// mimalloc, with blocks of `krishiv_alloc::remap::THRESHOLD` bytes and more
+/// as their own mappings, grown by `mremap` (perf gate L5 C3).
+#[cfg(all(feature = "mimalloc", target_os = "linux"))]
 #[global_allocator]
-static GLOBAL: krishiv_alloc::remap::Remap<
-    mimalloc::MiMalloc,
-    { krishiv_alloc::remap::threshold_kib(option_env!("KRISHIV_REMAP_KIB"), 32 << 20) },
-> = krishiv_alloc::remap::Remap(mimalloc::MiMalloc);
+static GLOBAL: krishiv_alloc::remap::Binary<mimalloc::MiMalloc> =
+    krishiv_alloc::remap::Remap(mimalloc::MiMalloc);
 
 /// `--version` output: the crate version plus build info the bench harness reads
 /// (`allocator=<name>`, one `key=value` per line).

@@ -102,8 +102,6 @@ catalog-iceberg-rest = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/sess
 python-function-catalog = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/sqlite", "krishiv-connect-server/function-catalog"]
 celeborn = ["krishiv/celeborn"]
 mimalloc = ["krishiv/mimalloc", "dep:mimalloc", "dep:krishiv-alloc"]
-# Prototype (perf gate L5 C3): with mimalloc, blocks of 32 MiB and more as mappings grown by mremap.
-remap = ["mimalloc"]
 # Live async-task diagnostics over `tokio-console` (P2-T129): off by default;
 # needs `RUSTFLAGS="--cfg tokio_unstable"` for the task names.
 tokio-console = ["krishiv/tokio-console"]

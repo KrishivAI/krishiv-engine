@@ -9,19 +9,16 @@ use std::process::ExitCode;
 
 use krishiv_bench_runner::{Runner, RunnerConfig, serve};
 
-#[cfg(not(any(feature = "heap-stats", all(feature = "remap", target_os = "linux"))))]
+/// mimalloc, with blocks of `krishiv_alloc::remap::THRESHOLD` bytes and more
+/// as their own mappings, grown by `mremap` (Linux; perf gate L5 C3).
+#[cfg(all(not(feature = "heap-stats"), target_os = "linux"))]
 #[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-/// Blocks of `REMAP_T` bytes and more as mappings grown by `mremap`.
-#[cfg(all(feature = "remap", not(feature = "heap-stats"), target_os = "linux"))]
-#[global_allocator]
-static GLOBAL: krishiv_alloc::remap::Remap<mimalloc::MiMalloc, REMAP_T> =
+static GLOBAL: krishiv_alloc::remap::Binary<mimalloc::MiMalloc> =
     krishiv_alloc::remap::Remap(mimalloc::MiMalloc);
 
-#[cfg(all(feature = "remap", not(feature = "heap-stats"), target_os = "linux"))]
-const REMAP_T: usize =
-    krishiv_alloc::remap::threshold_kib(option_env!("KRISHIV_REMAP_KIB"), 32 << 20);
+#[cfg(all(not(feature = "heap-stats"), not(target_os = "linux")))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// A measurement build: mimalloc with its live heap counted.
 #[cfg(feature = "heap-stats")]

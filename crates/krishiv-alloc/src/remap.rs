@@ -33,27 +33,15 @@ pub const PAGE: usize = 4096;
 /// (`MADV_HUGEPAGE`), as mimalloc backs its arenas with them.
 const HUGE: usize = 2 << 20;
 
-/// A threshold given in KiB at build time (`option_env!`), else `default`
-/// bytes: a decimal number of KiB; anything else gives `default`.
-#[must_use]
-pub const fn threshold_kib(given: Option<&str>, default: usize) -> usize {
-    let Some(s) = given else { return default };
-    let b = s.as_bytes();
-    if b.is_empty() {
-        return default;
-    }
-    let mut n: usize = 0;
-    let mut i = 0;
-    while i < b.len() {
-        let d = b[i];
-        if !d.is_ascii_digit() {
-            return default;
-        }
-        n = n * 10 + (d - b'0') as usize;
-        i += 1;
-    }
-    n * 1024
-}
+/// The threshold the Krishiv binaries use: blocks of 8 MiB and more are
+/// mappings. Below 4 MiB the page faults and the mmap lock cost more than
+/// the copies saved (perf gate L5 C3 sweep: at 1-2 MiB wall time rose
+/// 19-33% on ClickBench q17 q18 q32-q34); at 32 MiB most of the saving is
+/// gone. 8 MiB keeps a margin from that cliff.
+pub const THRESHOLD: usize = 8 << 20;
+
+/// The Krishiv binaries' global allocator over `A` (mimalloc).
+pub type Binary<A> = Remap<A, THRESHOLD>;
 
 /// `A` for blocks below `T` bytes, anonymous mappings grown by `mremap`
 /// from `T` on (see the module docs).
@@ -87,8 +75,11 @@ fn map(size: usize) -> *mut u8 {
     }
 }
 
+/// Offers huge pages for a mapping of 2 MiB and more, unless the process
+/// runs memory-bound ([`crate::bounded`]), where mimalloc's huge pages are
+/// off too: a huge page holds 2 MiB resident for one touched byte.
 fn advise(p: *mut c_void, size: usize) {
-    if size >= HUGE {
+    if size >= HUGE && !crate::bounded() {
         // SAFETY: `p..p+size` is a mapping this module owns; advice only
         // changes how the kernel backs it, and a failure leaves it as it was.
         let _ = unsafe { rustix::mm::madvise(p, size, Advice::LinuxHugepage) };
