@@ -861,9 +861,8 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 Ok(Arc::new(out.with_timezone("UTC")) as ArrayRef)
             })
         }
-        ("unix_seconds" | "unix_millis" | "unix_micros", [t])
-            if is_timestamp(t) && *t != ntz_type() =>
-        {
+        // A `TIMESTAMP_NTZ` (Spark 4.3) carries its wall clock as microseconds in UTC, read as they are.
+        ("unix_seconds" | "unix_millis" | "unix_micros", [t]) if is_timestamp(t) => {
             let per = match listed {
                 "unix_seconds" => 1_000_000,
                 "unix_millis" => 1_000,
@@ -1536,6 +1535,11 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 Ok(Arc::new(Date32Array::from(vec![day; x.rows()])) as ArrayRef)
             })
         }
+        // Spark 4.3's `current_timestamp(7..=9)` / `localtimestamp(7..=9)` (the analyzer keeps
+        // only such a precision).
+        ("current_timestamp" | "now" | "localtimestamp", [DataType::Int32]) => {
+            return Some((listed, super::nanos::clock(listed, opts)));
+        }
         ("current_timestamp" | "now", []) => {
             let now = opts.query_start_micros;
             Binding::new(timestamp(), move |x: &Inputs<'_>| {
@@ -1601,7 +1605,10 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             };
             time_format::binding(pat)
         }
-        ("date_format", [t, s]) if is_string(s) && is_date_or_timestamp_or_string(t) => {
+        ("date_format", [t, s])
+            if is_string(s) && (is_date_or_timestamp_or_string(t) || super::nanos::is_nanos(t)) =>
+        {
+            let nanos = super::nanos::is_nanos(t);
             let pat = match pattern_arg(args, 1, Purpose::Format, opts.legacy_time_parser) {
                 Ok(p) => p,
                 Err(e) => return Some((listed, Err(e))),
@@ -1612,12 +1619,30 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 // the session zone gives them (Spark's implicit cast to
                 // `TIMESTAMP`); a NULL literal pattern is NULL for every
                 // row.
+                // A nanosecond timestamp formats its microseconds with the nanoseconds within them.
+                let split = if nanos {
+                    Some(super::nanos::split_first(x)?)
+                } else {
+                    None
+                };
+                let floored;
+                let x = match &split {
+                    Some((args, _)) => {
+                        floored = Inputs::new(args, x.rows());
+                        &floored
+                    }
+                    None => x,
+                };
+                // `None` for a microsecond timestamp: the legacy formatter keeps it.
+                let rest = |i: usize| split.as_ref().map(|(_, r)| r.get(i).copied().unwrap_or(0));
                 let instants = cast_to_instants(x, &o, mode)?;
                 let zone = session_zone(&o);
                 match &pat {
                     PatternArg::Null => Ok(Arc::new(StringArray::new_null(x.rows())) as ArrayRef),
                     PatternArg::Literal(p) => {
-                        Ok(Arc::new(format_timestamps(p, &instants, zone)?) as ArrayRef)
+                        Ok(Arc::new(krishiv_kernels::datetime::format_timestamps_nanos(
+                            p, &instants, rest, zone,
+                        )?) as ArrayRef)
                     }
                     PatternArg::Column => {
                         let fmts = x.strings(1)?;
@@ -1631,9 +1656,11 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                             let p = cache
                                 .get(fmts.value(i))
                                 .map_err(|e| krishiv_kernels::KernelError::with_row(Some(i), e))?;
-                            out.push(Some(p.format_timestamp(instants.value(i), zone).map_err(
-                                |e| krishiv_kernels::KernelError::with_row(Some(i), e),
-                            )?));
+                            out.push(Some(
+                                p.format_instant(instants.value(i), rest(i), zone).map_err(
+                                    |e| krishiv_kernels::KernelError::with_row(Some(i), e),
+                                )?,
+                            ));
                         }
                         Ok(
                             Arc::new(StringArray::from_iter(out.iter().map(|s| s.as_deref())))

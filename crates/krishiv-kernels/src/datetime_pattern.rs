@@ -44,6 +44,7 @@ use krishiv_common::error::{
     InconsistentBehaviorCrossVersionDatetimeWeekBasedPattern,
     InvalidDatetimePatternIllegalCharacter, InvalidDatetimePatternLength,
     InvalidDatetimePatternWithSuggestion, KrishivError, KrishivUnsupportedFeature,
+    UnsupportedFeatureTimestampNanosWithLegacyTimeParser,
 };
 
 use crate::cast::TimeZoneRules;
@@ -182,6 +183,9 @@ enum Item {
     Optional(Vec<Item>),
 }
 
+/// Spark's default `TIME` pattern (`TimeFormatter.defaultPattern`).
+pub const DEFAULT_TIME_PATTERN: &str = "HH:mm:ss";
+
 /// A compiled Spark datetime pattern (see the module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DateTimePattern {
@@ -269,6 +273,15 @@ impl DateTimePattern {
         &self.pattern
     }
 
+    /// Whether this is Spark's default `TIME` pattern `HH:mm:ss`
+    /// (`TimeFormatter.defaultPattern`). Spark 4.3.0's CSV and JSON writers
+    /// print a `TIME` with that `timeFormat` through the fraction formatter
+    /// (`12:34:56.123456`, not `12:34:56`), as with no `timeFormat`.
+    #[must_use]
+    pub fn is_default_time_pattern(&self) -> bool {
+        self.pattern == DEFAULT_TIME_PATTERN
+    }
+
     /// Whether the pattern prints or reads a zone or offset.
     #[must_use]
     pub fn has_zone(&self) -> bool {
@@ -325,11 +338,30 @@ impl DateTimePattern {
         if let Some(l) = &self.legacy {
             return l.format_timestamp(micros, zone);
         }
+        self.format_timestamp_nanos(micros, 0, zone)
+    }
+
+    /// [`Self::format_timestamp`] of a `TIMESTAMP_LTZ(p)` (Spark 4.3): `micros` plus `nanos` (0..=999)
+    /// nanoseconds within the microsecond; the fraction fields print up to nine digits.
+    ///
+    /// # Errors
+    /// As [`Self::format_timestamp`]; a legacy pattern (`timeParserPolicy=LEGACY`) is
+    /// `UNSUPPORTED_FEATURE.TIMESTAMP_NANOS_WITH_LEGACY_TIME_PARSER`, as Spark's legacy formatters'
+    /// `formatNanos`.
+    pub fn format_timestamp_nanos(
+        &self,
+        micros: i64,
+        nanos: u16,
+        zone: Zone<'_>,
+    ) -> Result<String, KrishivError> {
+        if self.legacy.is_some() {
+            return Err(legacy_nanos_unsupported());
+        }
         let offset = zone.rules.offset_at_utc(micros.div_euclid(1_000_000));
         let local = micros
             .checked_add(i64::from(offset) * 1_000_000)
             .ok_or_else(|| unsupported("a timestamp past the year range in a pattern"))?;
-        format::format(&self.items, local, Some((offset, zone.id)), true)
+        format::format_nanos(&self.items, local, nanos, Some((offset, zone.id)), true)
     }
 
     /// `local` (a `TIMESTAMP_NTZ`, microseconds of the local date-time).
@@ -341,6 +373,19 @@ impl DateTimePattern {
             return l.format_local(local);
         }
         format::format(&self.items, local, None, true)
+    }
+
+    /// [`Self::format_local`] of `local` plus `nanos` (0..=999) nanoseconds within the microsecond
+    /// (a `TIMESTAMP_NTZ(p)`, Spark 4.3): the fraction fields print up to nine digits. The legacy
+    /// pattern reads the microseconds only.
+    ///
+    /// # Errors
+    /// As [`Self::format_local`].
+    pub fn format_local_nanos(&self, local: i64, nanos: u16) -> Result<String, KrishivError> {
+        if let Some(l) = &self.legacy {
+            return l.format_local(local);
+        }
+        format::format_nanos(&self.items, local, nanos, None, true)
     }
 
     /// `nanos` since midnight (a `TIME`), as Spark's `TimeFormatter` prints it: the
@@ -436,6 +481,70 @@ impl DateTimePattern {
         Ok(p.local_micros())
     }
 
+    /// [`Self::parse_timestamp`] keeping the fraction's digits 7 to 9: the instant's microseconds
+    /// and the nanoseconds (0..=999) within that microsecond (a `TIMESTAMP_LTZ(p)`). A legacy pattern
+    /// (`timeParserPolicy=LEGACY`) matches nothing: Spark's legacy `parseNanos` throws, which its JSON
+    /// and CSV readers turn into a bad record (NULL under PERMISSIVE, Spark 4.3.0 run).
+    ///
+    /// # Errors
+    /// As [`Self::parse_timestamp`].
+    pub fn parse_timestamp_nanos(
+        &self,
+        s: &str,
+        session: &dyn TimeZoneRules,
+    ) -> Result<Option<(i64, u16)>, KrishivError> {
+        if self.legacy.is_some() {
+            return Ok(None);
+        }
+        let Some(p) = parse::parse(&self.items, s) else {
+            return Ok(None);
+        };
+        let rest = p.sub_micros();
+        let Some(local) = p.local_micros() else {
+            return Ok(None);
+        };
+        let micros = match p.zone {
+            parse::ParsedZone::None => crate::cast::datetime::local_to_utc(local, session),
+            parse::ParsedZone::Offset(o) => local.checked_sub(i64::from(o) * 1_000_000),
+            parse::ParsedZone::Region(id) => {
+                let Ok(zone) = crate::datetime::resolve_zone(&id) else {
+                    return Ok(None);
+                };
+                crate::cast::datetime::local_to_utc(local, &zone)
+            }
+        };
+        Ok(micros.map(|m| (m, rest)))
+    }
+
+    /// [`Self::parse_local`] keeping the fraction's digits 7 to 9: the local microseconds and the
+    /// nanoseconds (0..=999) within that microsecond. The legacy parser has microseconds.
+    ///
+    /// # Errors
+    /// As [`Self::parse_local`].
+    pub fn parse_local_nanos(
+        &self,
+        s: &str,
+        allow_zone: bool,
+    ) -> Result<Option<(i64, u16)>, KrishivError> {
+        if self.legacy.is_some() {
+            return Ok(self.parse_local(s, allow_zone)?.map(|m| (m, 0)));
+        }
+        let Some(p) = parse::parse(&self.items, s) else {
+            return Ok(None);
+        };
+        match &p.zone {
+            parse::ParsedZone::None => {}
+            _ if !allow_zone => return Ok(None),
+            parse::ParsedZone::Offset(_) => {}
+            parse::ParsedZone::Region(id) => {
+                if crate::datetime::resolve_zone(id).is_err() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(p.local_micros().map(|m| (m, p.sub_micros())))
+    }
+
     /// `s` as a time of day in nanoseconds (`to_time` with a pattern): every fraction digit the
     /// pattern reads is kept (`SSSSSSSSS` gives nine). The legacy parser has microseconds.
     ///
@@ -451,7 +560,13 @@ impl DateTimePattern {
         let Some(p) = parse::parse(&self.items, s) else {
             return Ok(None);
         };
-        if !matches!(p.zone, parse::ParsedZone::None) {
+        // Spark's `toLocalTime` keeps the parsed clock fields: an offset or a
+        // zone the pattern reads is accepted and does not shift the time
+        // (`12:34:56+02:00` with `HH:mm:ssXXX` is `12:34:56`); a region id
+        // Java cannot resolve does not parse.
+        if let parse::ParsedZone::Region(id) = &p.zone
+            && crate::datetime::resolve_zone(id).is_err()
+        {
             return Ok(None);
         }
         Ok(p.time_of_day_nanos())
@@ -481,6 +596,14 @@ impl DateTimePattern {
     pub(crate) fn parse_detailed(&self, s: &str) -> Result<parse::Resolved, parse::Fail> {
         parse::parse_detailed(&self.items, s)
     }
+}
+
+/// Spark's `TimestampFormatter.legacyNanosUnsupported`.
+pub fn legacy_nanos_unsupported() -> KrishivError {
+    UnsupportedFeatureTimestampNanosWithLegacyTimeParser {
+        config: POLICY_CONF.to_owned(),
+    }
+    .into()
 }
 
 fn unsupported(what: &str) -> KrishivError {
