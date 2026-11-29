@@ -339,6 +339,13 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         legacy_java_charsets: env.legacy_java_charsets.unwrap_or(false),
         legacy_coding_error_action: env.legacy_coding_error_action.unwrap_or(false),
         legacy_time_parser: env.legacy_time_parser.unwrap_or(false),
+        // Absent: a plan written before the field, whose calls dropped an offset's seconds (or a
+        // plan without the calls, where the flag changes nothing and false round-trips).
+        no_second_offsets: !env.second_offsets.unwrap_or_else(|| {
+            !crate::features::formats_offsets(
+                std::iter::once(&root).chain(shared.iter().map(|s| &s.plan)),
+            )
+        }),
         binary_output_style: env.binary_output_style.as_deref().map(std::sync::Arc::from),
         spark_version: env.spark_version.as_deref().map(std::sync::Arc::from),
     };
