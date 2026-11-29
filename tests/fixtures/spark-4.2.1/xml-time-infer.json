@@ -1,0 +1,215 @@
+{
+ "spark": "4.2.1",
+ "schema_of_xml": {
+  "time": [
+   {
+    "xml": "<r><t>14:30:45</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>14:30</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>14:30:45.123456789</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t> 14:30:45 </t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>T14:30:45</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>25:00:00</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: STRING>"
+   },
+   {
+    "xml": "<r><t>2:30 PM</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: STRING>"
+   },
+   {
+    "xml": "<r><t>14:30:45Z</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>01:02:03</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<TIMESTAMP>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>2026-01-01</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<TIMESTAMP>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>2026-01-01 10:00:00</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<TIMESTAMP>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>5</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<STRING>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t></t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<TIMESTAMP>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>x</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<STRING>>"
+   },
+   {
+    "xml": "<r a='14:30:45'><t>1</t></r>",
+    "options": {},
+    "schema": "STRUCT<_a: TIMESTAMP, t: BIGINT>"
+   },
+   {
+    "xml": "<r><t>14-30-45</t></r>",
+    "options": {
+     "timeFormat": "HH-mm-ss"
+    },
+    "schema": "STRUCT<t: STRING>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t></r>",
+    "options": {
+     "timeFormat": "HH-mm-ss"
+    },
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t> 14:30:45 </t></r>",
+    "options": {
+     "ignoreSurroundingSpaces": "false"
+    },
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t></r>",
+    "options": {
+     "inferSchema": "false"
+    },
+    "schema": "STRUCT<t: STRING>"
+   }
+  ],
+  "default": [
+   {
+    "xml": "<r><t>14:30:45</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>14:30</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>14:30:45.123456789</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t> 14:30:45 </t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>T14:30:45</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>25:00:00</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: STRING>"
+   },
+   {
+    "xml": "<r><t>2:30 PM</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: STRING>"
+   },
+   {
+    "xml": "<r><t>14:30:45Z</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>01:02:03</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<TIMESTAMP>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>2026-01-01</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<TIMESTAMP>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>2026-01-01 10:00:00</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<TIMESTAMP>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>5</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<STRING>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t></t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<TIMESTAMP>>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t><t>x</t></r>",
+    "options": {},
+    "schema": "STRUCT<t: ARRAY<STRING>>"
+   },
+   {
+    "xml": "<r a='14:30:45'><t>1</t></r>",
+    "options": {},
+    "schema": "STRUCT<_a: TIMESTAMP, t: BIGINT>"
+   },
+   {
+    "xml": "<r><t>14-30-45</t></r>",
+    "options": {
+     "timeFormat": "HH-mm-ss"
+    },
+    "schema": "STRUCT<t: STRING>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t></r>",
+    "options": {
+     "timeFormat": "HH-mm-ss"
+    },
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t> 14:30:45 </t></r>",
+    "options": {
+     "ignoreSurroundingSpaces": "false"
+    },
+    "schema": "STRUCT<t: TIMESTAMP>"
+   },
+   {
+    "xml": "<r><t>14:30:45</t></r>",
+    "options": {
+     "inferSchema": "false"
+    },
+    "schema": "STRUCT<t: STRING>"
+   }
+  ]
+ }
+}

@@ -602,7 +602,7 @@ impl Resolver<'_> {
                     }
                 },
             };
-            krishiv_functions::scalar::schema_of_xml_ddl(&csv, &pairs)
+            krishiv_functions::scalar::schema_of_xml_ddl(&csv, &pairs, self.infers_time())
                 .map_err(|err| AnalysisError::new(err, e.origin))?
         } else {
             // Options other than a map literal keep the call (the signature
@@ -619,10 +619,16 @@ impl Resolver<'_> {
         Ok(())
     }
 
+    /// Whether schema inference over a JSON or XML text knows `TIME`: `spark.sql.timeType.enabled`
+    /// under the 4.3 profile (Spark 4.2.1 runs infer no `TIME` with it on:
+    /// `tests/fixtures/spark-4.2.1/{time-text-profiles,xml-time-infer}.json`).
+    fn infers_time(&self) -> bool {
+        self.ctx.conf.time_type && self.ctx.profile >= crate::analyzer::SparkProfile::V4_3
+    }
+
     /// The DDL `schema_of_json(json, options)` folds to, under the session
     /// settings Spark's `JsonInferSchema` reads from `SQLConf`: the `TIME`
-    /// gate (inference knows `TIME` only under the 4.3 profile, Spark 4.2.1
-    /// run in `tests/fixtures/spark-4.2.1/time-text-profiles.json`), the
+    /// gate ([`Self::infers_time`]), the
     /// default timestamp type, the parser policy and the zone (the options'
     /// `timeZone`, else the session's).
     fn json_ddl(
@@ -652,7 +658,7 @@ impl Resolver<'_> {
             .and_then(|d| i64::try_from(d.as_micros()).ok())
             .unwrap_or(0);
         let session = krishiv_kernels::json::InferSession {
-            time_type: conf.time_type && self.ctx.profile >= crate::analyzer::SparkProfile::V4_3,
+            time_type: self.infers_time(),
             default_ntz: conf.timestamp_ntz,
             zone,
             today: krishiv_kernels::text::today_in(now, zone),
