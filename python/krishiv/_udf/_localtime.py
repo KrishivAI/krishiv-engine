@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Client-local time conversions that also work on Windows (before 1970).
+"""Client-local time conversions that also work on Windows (local times before the epoch and near the range ends).
 
 Lives in ``krishiv._udf`` because the UDF worker package ships without ``krishiv.sql``."""
 
@@ -36,9 +36,12 @@ def _naive_to_utc(value: datetime) -> datetime:
     try:
         return value.astimezone(UTC)
     except (OSError, OverflowError):
+        if value.tzinfo is not None:  # an aware value never needs the C runtime: out of range, as in PySpark
+            raise
         cycles = max(-(-(1970 - value.year) // 400), 1)  # at least one: 1970-01-01 local can be before the epoch
+        # the forward shift overflows only at the top of the range, where astimezone raises too
+        offset = (value + timedelta(days=146097 * cycles)).astimezone().utcoffset() or timedelta(0)
         try:
-            offset = (value + timedelta(days=146097 * cycles)).astimezone().utcoffset() or timedelta(0)
             return (value - offset).replace(tzinfo=UTC)
-        except OverflowError:  # within a day of datetime.min
+        except OverflowError:  # a naive value within a day of datetime.min
             return value.replace(tzinfo=UTC)

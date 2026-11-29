@@ -321,6 +321,46 @@ jobs:
           for v in 3.11 3.14; do
             .github/scripts/wheel-test.sh "$(uv python find "$v")" dist abi3
           done
+      # The runner's zone is UTC, which hides a session zone that ignores the system's (Windows has no
+      # /etc/localtime; review of #1061). Berlin's offset differs from UTC all year.
+      - name: Set a non-UTC system zone
+        shell: pwsh
+        run: Set-TimeZone -Id "W. Europe Standard Time"
+      - name: The default session zone is the system zone
+        run: |
+          "$(uv python find 3.11)" -m venv "$RUNNER_TEMP/zone"
+          py="$RUNNER_TEMP/zone/Scripts/python.exe"
+          "$py" -m pip install --quiet --no-deps dist/*.whl
+          "$py" -m pip install --quiet --only-binary :all: --constraint python/ci-interop-constraints.txt pyarrow
+          cd "$RUNNER_TEMP"
+          env -u TZ "$py" - <<'PY'
+          from datetime import datetime
+
+          import krishiv
+
+          spark = krishiv.session()
+          zone = spark.conf.get("spark.sql.session.timeZone")
+          assert zone == "Europe/Berlin", zone
+          # The engine reads the literal in the session zone, the client shows it in the system zone (as
+          # PySpark does): both are Berlin, so the wall time comes back unchanged.
+          (t,) = spark.sql("SELECT TIMESTAMP'2024-01-02 03:04:05' AS t").collect()[0]
+          assert t == datetime(2024, 1, 2, 3, 4, 5), t
+          (s,) = spark.sql("SELECT CAST(TIMESTAMP'2024-07-01 12:00:00' AS STRING) AS s").collect()[0]
+          assert s == "2024-07-01 12:00:00", s
+          print("session zone", zone, t, s)
+          PY
+      # Diagnostic (review of #1061, P1 #2), not a gate yet: the three pool tests skipped on Windows, run anyway
+      # with each call's thread and times in the failure message. Removed once the cause is fixed.
+      - name: Windows UDF pool tests (diagnostic)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          py="$RUNNER_TEMP/zone/Scripts/python.exe"
+          "$py" -m pip install --quiet pytest
+          repo=$PWD
+          cd "$RUNNER_TEMP"
+          KRISHIV_TEST_WINDOWS_POOL=1 "$py" -m pytest -v -p no:cacheprovider "$repo/python/tests/test_python_udf_runtime.py" \
+            -k "thread_safe or interrupt" -o faulthandler_timeout=120
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-windows-x86_64-abi3

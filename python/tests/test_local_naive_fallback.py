@@ -3,7 +3,7 @@
 pre-1970 instant (Windows: ``astimezone()`` raises ``OSError``) the instant moves by whole 400-year cycles to
 1970 or later, so a DST zone keeps its summer and winter offsets."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -88,3 +88,15 @@ def test_a_naive_time_at_datetime_min_does_not_overflow(monkeypatch):
     result = _convert._naive_to_utc(value)
     assert result.tzinfo is UTC
     assert result.replace(tzinfo=None) - datetime(1, 1, 1) < timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-8))),  # past datetime.max in UTC
+        datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=9))),  # before datetime.min in UTC
+    ],
+)
+def test_an_aware_value_out_of_range_raises_as_astimezone_does(value):
+    with pytest.raises(OverflowError):
+        _convert._naive_to_utc(value)

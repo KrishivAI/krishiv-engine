@@ -9,6 +9,7 @@ that is what makes the `thread_safe=False` test able to fail.
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 import threading
 import time
@@ -25,7 +26,11 @@ ARROW_BATCHED = 101
 
 
 # Open on Windows: pool calls do not overlap and an interrupt does not reach a running call.
-WINDOWS_POOL = pytest.mark.skipif(sys.platform == "win32", reason="Windows UDF pool concurrency and interrupt: open")
+# KRISHIV_TEST_WINDOWS_POOL=1 runs them anyway (the Windows job's diagnostic step, review of #1061).
+WINDOWS_POOL = pytest.mark.skipif(
+    sys.platform == "win32" and not os.environ.get("KRISHIV_TEST_WINDOWS_POOL"),
+    reason="Windows UDF pool concurrency and interrupt: open",
+)
 
 
 def _spark() -> SparkSession:
@@ -68,15 +73,18 @@ def test_a_raising_udf_fails_with_python_exception_and_its_traceback() -> None:
 @pytest.mark.parametrize("thread_safe", [False, pytest.param(True, marks=WINDOWS_POOL)])
 def test_thread_safe_false_never_runs_two_calls_at_once(thread_safe: bool) -> None:
     lock = threading.Lock()
-    state = {"active": 0, "peak": 0}
+    state: dict = {"active": 0, "peak": 0, "calls": []}
 
     def counted(x: pa.Array) -> pa.Array:
         with lock:
             state["active"] += 1
             state["peak"] = max(state["peak"], state["active"])
+        start = time.monotonic()
         time.sleep(0.02)
         with lock:
             state["active"] -= 1
+            # which thread ran each call and when: one thread means the calls are serialised before Python
+            state["calls"].append((threading.get_ident(), round(start, 3), round(time.monotonic(), 3)))
         return pc.call_function("add", [x, 1])
 
     spark = _spark()
@@ -97,7 +105,8 @@ def test_thread_safe_false_never_runs_two_calls_at_once(thread_safe: bool) -> No
     else:
         # The control: with the lock off, a 4-thread pool does overlap calls (on a GIL build the
         # sleep releases the GIL), so the assertion above can fail.
-        assert state["peak"] > 1, state
+        threads = {ident for ident, _, _ in state["calls"]}
+        assert state["peak"] > 1, (len(threads), state["calls"][:40])
 
 
 def test_a_result_of_another_type_is_refused() -> None:
@@ -218,10 +227,13 @@ def test_a_running_call_of_a_failed_query_is_interrupted() -> None:
 
     def stuck_or_boom(x: pa.Array) -> pa.Array:
         if x[0].as_py() == 1:
+            seen["boom_thread"] = threading.get_ident()
+            seen["boom_at"] = time.monotonic()
             time.sleep(0.5)
             raise ValueError("boom")
         started = time.monotonic()
         seen["looping"] = started
+        seen["loop_thread"] = threading.get_ident()
         try:
             while time.monotonic() - started < 60:
                 pass

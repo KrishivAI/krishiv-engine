@@ -73,6 +73,10 @@ parquet = { workspace = true, features = ["arrow"] }
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+# The system zone, the default of `spark.sql.session.timeZone` (Windows has no /etc/localtime).
+[target.'cfg(windows)'.dependencies]
+iana-time-zone.workspace = true
+
 [dev-dependencies]
 bytes.workspace = true
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
