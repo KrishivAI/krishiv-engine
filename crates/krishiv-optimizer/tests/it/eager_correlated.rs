@@ -429,12 +429,13 @@ fn a_filtered_dimension_read_through_a_shift_is_still_refused() {
     );
 }
 
-/// A dimension whose key a projection renames is read under the input's id: a not-NULL filter
-/// on another of its columns still refuses (it drops rows with a key).
+/// A dimension whose key a projection renames is read under the input's id: a filter on another
+/// of its columns that drops rows still refuses. (A not-NULL filter would not: these statistics
+/// count no nulls in `name`, so it drops no row and the dimension is read whole, D2.)
 #[test]
 fn a_renamed_key_over_a_filter_on_another_column_is_still_refused() {
     let sql = "SELECT DISTINCT name, d FROM f JOIN \
-               (SELECT c AS k, name FROM cust WHERE name IS NOT NULL) t ON f.c = t.k";
+               (SELECT c AS k, name FROM cust WHERE name <> 'n7') t ON f.c = t.k";
     let r = run(sql);
     assert_eq!(r.partials(), 0, "{sql}: {:?}\n{}", r.notes, r.on.root());
     assert!(
