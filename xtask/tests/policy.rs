@@ -288,7 +288,7 @@ fn ci_policy_wiring() {
     // Main measurement: every commit, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
     for needle in [
-        "branches: [main]",
+        "cron: \"0 23 * * *\"",
         "group: main-measure-${{ github.sha }}",
         "cancel-in-progress: false",
         "cargo xtask budgets --build-time --measure-only",
