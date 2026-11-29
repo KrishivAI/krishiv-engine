@@ -376,10 +376,10 @@ async fn a_fused_probe_selection_matches_the_oracle_with_the_direct_index() {
     }
 }
 
-/// A long payload string: 3,000 build rows of it hold more than the
-/// 256 KiB a direct build may hold for its payload to be decoded once.
+/// A long payload string: 3,000 build rows of it held more than J1's
+/// 256 KiB payload cap, and are well under J2's.
 const LONG: &str = "a payload string long enough that three thousand rows of it are \
-                    well past the decoded payload cap of a direct build index";
+                    past lever J1's decoded payload cap of a direct build index";
 
 /// A direct build takes its build columns from the payload decoded once
 /// (perf lever P3, `direct_payload_rows` counts its rows), a 3,000-row
@@ -387,7 +387,7 @@ const LONG: &str = "a payload string long enough that three thousand rows of it 
 /// oracle, with `Utf8` and `Utf8View` payloads, a residual filter and the
 /// build-preserving join types.
 #[tokio::test]
-async fn the_payload_cap_keeps_the_direct_index_either_way() {
+async fn long_and_short_payloads_are_decoded_once() {
     let big: Vec<Row> = (0..3_000_i64)
         .map(|k| r(Some(k), Some(LONG), k % 7))
         .collect();
@@ -681,4 +681,54 @@ async fn a_large_build_waits_for_a_long_probe_and_a_dense_range() {
             }
         }
     }
+}
+
+/// A dense build past J1's cap sunk by several build drivers: the drivers'
+/// key ranges merge (`combine`) into one that fits, so the long probe still
+/// switches to the index, with the hashed path's rows.
+#[tokio::test]
+async fn a_large_build_of_several_drivers_merges_its_key_ranges() {
+    let schema = schema();
+    let build: Vec<Row> = (0..6_000_i64)
+        .map(|k| r(Some(k), Some("b"), k % 11))
+        .collect();
+    let probe: Vec<Row> = (0..40_000_i64)
+        .map(|i| r(Some((i * 7_919) % 6_100), Some("p"), i % 13))
+        .collect();
+    let mut c = case(JoinType::Inner, 1, false, false);
+    c.row_layout = true;
+    let mut out = Vec::new();
+    for on in [true, false] {
+        let root = root(64 * MIB);
+        let (_manager, scope) = spill();
+        let config = ExecConfig {
+            batch_size: 64,
+            join_row_layout: true,
+            join_direct_index: on,
+            ..ExecConfig::default()
+        };
+        let q = query(&root, 1, config);
+        let plan = Arc::new(HashJoinNode {
+            join: HashJoin::try_new(c.spec(Some(scope.clone()))).unwrap(),
+            build: scan(&schema, batches(&data(&build), 50)),
+            probe: scan(&schema, batches(&data(&probe), 500)),
+        });
+        let rows = run(&runner_for(4, 64 * MIB), plan, &q).await.unwrap();
+        assert_released(&root);
+        let drivers: u64 = q
+            .metrics()
+            .operators
+            .values()
+            .filter(|e| e.name == "HashJoinBuild")
+            .map(|e| e.metrics.drivers)
+            .sum();
+        assert!(
+            drivers >= 2,
+            "the build runs on several drivers ({drivers})"
+        );
+        let direct = metric(&q, "HashJoinProbe", "direct_probe_rows");
+        assert_eq!(direct > 0, on, "direct {on}: {direct}");
+        out.push(render(&rows));
+    }
+    assert_eq!(out[0], out[1]);
 }

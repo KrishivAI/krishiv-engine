@@ -16,7 +16,7 @@ use krishiv_io::{DisabledReason, FilterId, FilterSnapshot, KeyFilterBuilder};
 use krishiv_memory::{ConsumerHandle, Reservation, SpillFile, SpillScope, SpillSignal};
 use krishiv_types::batch::{Batch, Weights};
 
-use super::direct::{Direct, KeyRange};
+use super::direct::{Direct, DirectBudget, KeyRange, MAX_ROWS};
 use super::grace::{
     Grace, Part, SPILL_MIN, SPILL_SCRATCH, choose, reserve_chunks, spill_parts, write_sliced,
 };
@@ -166,6 +166,10 @@ pub(crate) struct Level0 {
     pub(crate) direct_memory: Mutex<Option<Reservation>>,
     /// The range of the build's one integer key (lever J2).
     pub(crate) key_range: KeyRange,
+    /// What the direct index may keep (`direct.rs`): J1's limits for a
+    /// build without a spill scope (a shared broadcast build holds its
+    /// memory for the job's life), else a share of the query's limit.
+    pub(crate) direct_budget: DirectBudget,
     /// The rows of the tables.
     pub(crate) rows: usize,
     /// The probe rows of every probe driver so far, while the direct index
@@ -1144,6 +1148,7 @@ impl BuildGlobal {
                 direct: OnceLock::new(),
                 direct_memory: Mutex::new(None),
                 key_range: KeyRange::Unknown,
+                direct_budget: DirectBudget::unspillable(),
                 rows: 0,
                 probed: AtomicU64::new(0),
                 _memory: Vec::new(),
@@ -1228,7 +1233,12 @@ impl Sink for BuildSink {
             signal: Arc::clone(memory.signal()),
             stored: 0,
             file_bytes: 0,
-            range: KeyRange::Empty,
+            // Folded only while a direct index may read it.
+            range: if ctx.query().config().join_direct_index {
+                KeyRange::Empty
+            } else {
+                KeyRange::Unknown
+            },
             runtime: Partials {
                 builders: partials(&self.0),
                 memory: vec![memory.reservation()],
@@ -1343,14 +1353,17 @@ impl Sink for BuildSink {
                 }
             }
         }
-        if let [col] = key_columns.as_slice()
+        g.rows.fetch_add(n as u64, Ordering::Relaxed);
+        l.stored += stored;
+        // Not past MAX_ROWS: no direct index covers that build.
+        if l.stored > MAX_ROWS as u64 {
+            l.range = KeyRange::Unknown;
+        } else if let [col] = key_columns.as_slice()
             && l.range != KeyRange::Unknown
             && s.keys.layout().is_some()
         {
             l.range = l.range.merge(KeyRange::of(col));
         }
-        g.rows.fetch_add(n as u64, Ordering::Relaxed);
-        l.stored += stored;
         l.signal
             .set_spillable_bytes(self.spillable(&l.parts, &l.runtime));
         Ok(SinkStatus::NeedMoreInput)
@@ -1673,6 +1686,11 @@ impl Sink for BuildSink {
                     direct: OnceLock::new(),
                     direct_memory: Mutex::new(Some(ctx.consumer().reservation())),
                     key_range: c.range,
+                    direct_budget: if s.spill.is_some() {
+                        DirectBudget::of_limit(ctx.query().pool().effective_limit())
+                    } else {
+                        DirectBudget::unspillable()
+                    },
                     probed: AtomicU64::new(0),
                     _memory: memory,
                 }))),

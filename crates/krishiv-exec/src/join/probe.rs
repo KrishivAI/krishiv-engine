@@ -15,7 +15,7 @@ use krishiv_memory::SpillSignal;
 use krishiv_types::batch::{Batch, Weights};
 
 use super::build::{BuildGlobal, Built, Level0, nanos};
-use super::direct::{Direct, DirectPayload, PROBE_FACTOR, SMALL_ROWS, arena_of};
+use super::direct::{Direct, DirectPayload, PROBE_FACTOR, PayloadEstimate, SMALL_ROWS, arena_of};
 use super::grace::{self, Flush, Part, WRITE_SLICE, choose, reserve_chunks, spill_parts};
 use super::keys::{Hashing, MAX_RADIX_BITS};
 use super::table::{JoinTable, NONE, RowArena};
@@ -147,7 +147,7 @@ impl Cursor {
                 }
             })
             .collect::<Result<_>>()?;
-        // A tiny build with one integer key: an array lookup per row, no
+        // A small build with one integer key: an array lookup per row, no
         // encoding or hashing (`direct`, perf lever J1).
         if let (Some(d), [col], false) = (
             direct,
@@ -720,7 +720,9 @@ fn direct_index<'a>(
     if let Some(made) = level0.direct.get() {
         return made.as_ref();
     }
-    if level0.rows > SMALL_ROWS {
+    // A large build whose range cannot fit goes straight to its (refusing)
+    // decision, without counting.
+    if level0.rows > SMALL_ROWS && level0.key_range.fits(level0.rows) {
         let rows = rows as u64;
         let seen = level0
             .probed
@@ -734,11 +736,19 @@ fn direct_index<'a>(
         .direct
         .get_or_init(|| {
             let memory = lock(&level0.direct_memory).take()?;
-            let range = level0.key_range;
-            Direct::of(&level0.tables, built.spilled, &s.keys, range, memory).map(|d| {
+            let (range, budget) = (level0.key_range, level0.direct_budget);
+            Direct::of(
+                &level0.tables,
+                built.spilled,
+                &s.keys,
+                range,
+                budget,
+                memory,
+            )
+            .map(|d| {
                 // A payload that fails to decode here fails the same
                 // way per pair, on the path that does not use it.
-                let estimate = DirectPayload::estimate(&level0.tables);
+                let estimate = PayloadEstimate::of(&level0.tables);
                 let d = d.with_payload_of(estimate, || {
                     DirectPayload::of(&level0.tables, |pairs| {
                         s.build_columns(hashing.rows(), pairs, |p| arena_of(&level0.tables, p))
@@ -817,6 +827,7 @@ impl ProbeOp {
         // A new input batch: its fused selection first (design P2-E3 U2),
         // over the batch received, kept across a `NeedMemory` retry; then
         // the columns the probe reads of it.
+        let retry = l.selected.is_some();
         let mut full = None;
         let sel = if l.cursor.is_none() && received.num_rows() > 0 {
             match l.selected.take() {
@@ -908,7 +919,12 @@ impl ProbeOp {
         }
         let level0 = held_level0(&mut l.level0, built)?;
         let tables = Tables::Level0(&level0.tables, built.spilled);
-        let probed = if l.cursor.is_none() { rows } else { 0 };
+        // A batch counts once: not again on its `NeedMemory` retry.
+        let probed = if l.cursor.is_none() && !retry {
+            rows
+        } else {
+            0
+        };
         let direct = direct_index(l.direct, s, &g.hashing, level0, built, probed);
         if l.cursor.is_none() {
             if input.num_rows() == 0 {
