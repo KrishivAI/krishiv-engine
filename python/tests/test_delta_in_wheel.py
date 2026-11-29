@@ -39,3 +39,13 @@ def test_delta_dml_and_merge_run_in_the_wheel(spark: SparkSession, tmp_path: Pat
     )
     rows = spark.read.format("delta").load(path).orderBy("id").collect()
     assert [(r["id"], r["v"]) for r in rows] == [(1, "x"), (3, "m"), (4, "n")]
+
+
+def test_a_delta_path_with_forward_slashes_resolves(spark: SparkSession, tmp_path: Path) -> None:
+    # On Windows `as_posix()` gives a drive path with forward slashes (`C:/...`), which SQL must take as a path
+    # table as it takes `C:\...`; elsewhere it is the plain path.
+    path = (tmp_path / "f").as_posix()
+    spark.createDataFrame([(1, "a"), (2, "b")], ["id", "v"]).write.format("delta").save(path)
+    spark.sql(f"UPDATE delta.`{path}` SET v = 'x' WHERE id = 2")
+    rows = spark.sql(f"SELECT id, v FROM delta.`{path}` ORDER BY id").collect()
+    assert [(r["id"], r["v"]) for r in rows] == [(1, "a"), (2, "x")]
