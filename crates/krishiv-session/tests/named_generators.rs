@@ -45,3 +45,35 @@ fn a_nested_generator_names_the_whole_call() {
         );
     }
 }
+
+#[test]
+fn an_outer_generator_keeps_a_row_for_an_empty_or_null_collection() {
+    for (sql, n) in [
+        ("SELECT explode_outer(collection => array())", 1),
+        ("SELECT explode(collection => array())", 0),
+        (
+            "SELECT posexplode_outer(collection => CAST(NULL AS array<int>))",
+            1,
+        ),
+        (
+            "SELECT * FROM explode_outer(collection => CAST(NULL AS array<int>))",
+            1,
+        ),
+        (
+            "SELECT * FROM explode(collection => CAST(NULL AS array<int>))",
+            0,
+        ),
+    ] {
+        assert_eq!(rows(sql), Ok(n), "{sql}");
+    }
+}
+
+#[test]
+fn a_generator_refuses_a_name_that_is_not_its_parameter() {
+    for sql in [
+        "SELECT * FROM explode(input => array(1, 2))",
+        "SELECT * FROM inline(collection => array(struct(1, 'a')))",
+    ] {
+        assert!(rows(sql).is_err(), "{sql} must not run");
+    }
+}
