@@ -15,7 +15,7 @@ use krishiv_memory::SpillSignal;
 use krishiv_types::batch::{Batch, Weights};
 
 use super::build::{BuildGlobal, Built, Level0, nanos};
-use super::direct::{Direct, DirectPayload, arena_of};
+use super::direct::{Direct, DirectPayload, PROBE_FACTOR, PayloadEstimate, SMALL_ROWS, arena_of};
 use super::grace::{self, Flush, Part, WRITE_SLICE, choose, reserve_chunks, spill_parts};
 use super::keys::{Hashing, MAX_RADIX_BITS};
 use super::table::{JoinTable, NONE, RowArena};
@@ -147,7 +147,7 @@ impl Cursor {
                 }
             })
             .collect::<Result<_>>()?;
-        // A tiny build with one integer key: an array lookup per row, no
+        // A small build with one integer key: an array lookup per row, no
         // encoding or hashing (`direct`, perf lever J1).
         if let (Some(d), [col], false) = (
             direct,
@@ -698,28 +698,58 @@ struct ProbeLocal {
     held: Held,
 }
 
-/// The direct index of a tiny build (perf lever J1) and, with lever P3, its
-/// payload decoded once: made by the first probe driver that asks and shared
-/// through `Level0::direct`; `None` when `on` (`krishiv.exec.join.directIndex`)
-/// is off or the build does not qualify. The held path (K1) reads it too.
+/// The direct index of a small build (perf levers J1, J2) and, with lever
+/// P3, its payload decoded once: made by the first probe driver that asks
+/// and shared through `Level0::direct`; `None` when `on`
+/// (`krishiv.exec.join.directIndex`) is off or the build does not qualify.
+/// The held path (K1) reads it too. `rows` are the probe rows the caller is
+/// about to probe: a build of more than [`SMALL_ROWS`] rows gets its index
+/// only once the probe drivers have asked for [`PROBE_FACTOR`] times its
+/// rows (`direct.rs`), so a small probe never pays for a large index.
 fn direct_index<'a>(
     on: bool,
     s: &Shared,
     hashing: &Hashing,
     level0: &'a Level0,
     built: &Built,
+    rows: usize,
 ) -> Option<&'a Direct> {
     if !on {
         return None;
+    }
+    if let Some(made) = level0.direct.get() {
+        return made.as_ref();
+    }
+    // A large build whose range cannot fit goes straight to its (refusing)
+    // decision, without counting.
+    if level0.rows > SMALL_ROWS && level0.key_range.fits(level0.rows) {
+        let rows = rows as u64;
+        let seen = level0
+            .probed
+            .fetch_add(rows, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(rows);
+        if seen < (level0.rows as u64).saturating_mul(PROBE_FACTOR as u64) {
+            return None;
+        }
     }
     level0
         .direct
         .get_or_init(|| {
             let memory = lock(&level0.direct_memory).take()?;
-            Direct::of(&level0.tables, built.spilled, &s.keys, memory).map(|d| {
+            let (range, budget) = (level0.key_range, level0.direct_budget);
+            Direct::of(
+                &level0.tables,
+                built.spilled,
+                &s.keys,
+                range,
+                budget,
+                memory,
+            )
+            .map(|d| {
                 // A payload that fails to decode here fails the same
                 // way per pair, on the path that does not use it.
-                let d = d.with_payload_of(|| {
+                let estimate = PayloadEstimate::of(&level0.tables);
+                let d = d.with_payload_of(estimate, || {
                     DirectPayload::of(&level0.tables, |pairs| {
                         s.build_columns(hashing.rows(), pairs, |p| arena_of(&level0.tables, p))
                     })
@@ -797,6 +827,7 @@ impl ProbeOp {
         // A new input batch: its fused selection first (design P2-E3 U2),
         // over the batch received, kept across a `NeedMemory` retry; then
         // the columns the probe reads of it.
+        let retry = l.selected.is_some();
         let mut full = None;
         let sel = if l.cursor.is_none() && received.num_rows() > 0 {
             match l.selected.take() {
@@ -838,7 +869,7 @@ impl ProbeOp {
         if let Some(rows) = full {
             let level0 = held_level0(&mut l.level0, built)?;
             let tables = Tables::Level0(&level0.tables, built.spilled);
-            let direct = direct_index(l.direct, s, &g.hashing, level0, built);
+            let direct = direct_index(l.direct, s, &g.hashing, level0, built, rows.num_rows());
             let select = l.select.as_ref();
             let held = held_cursor(
                 s,
@@ -888,7 +919,13 @@ impl ProbeOp {
         }
         let level0 = held_level0(&mut l.level0, built)?;
         let tables = Tables::Level0(&level0.tables, built.spilled);
-        let direct = direct_index(l.direct, s, &g.hashing, level0, built);
+        // A batch counts once: not again on its `NeedMemory` retry.
+        let probed = if l.cursor.is_none() && !retry {
+            rows
+        } else {
+            0
+        };
+        let direct = direct_index(l.direct, s, &g.hashing, level0, built, probed);
         if l.cursor.is_none() {
             if input.num_rows() == 0 {
                 return Ok(OperatorOutput::NeedMoreInput(None));
@@ -1160,7 +1197,8 @@ impl Operator for ProbeOp {
                 let Some(rows) = l.held.rest()? else {
                     return Ok(None);
                 };
-                let direct = direct_index(l.direct, s, &build.hashing, level0, built);
+                let direct =
+                    direct_index(l.direct, s, &build.hashing, level0, built, rows.num_rows());
                 let select = l.select.as_ref();
                 let held = held_cursor(
                     s,
