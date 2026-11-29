@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Large blocks in their own mappings, grown with `mremap` (Linux): a
+//! global-allocator wrapper that serves every block of at least `T` bytes
+//! (and alignment at most a page) with an anonymous `mmap`, and reallocates
+//! such a block with `mremap(MREMAP_MAYMOVE)`, which moves page-table
+//! entries instead of copying bytes. Smaller blocks go to `A`.
+//!
+//! **Why.** A doubling `Vec` (row-table pages, accumulator arrays) grown
+//! through mimalloc copies its whole old contents at every doubling and
+//! faults in the new block's pages, while the old half is freed: mimalloc
+//! has no remap (its `realloc` is allocate, copy, free). ClickHouse's
+//! `Allocator` takes the same route above its 64 MiB `MMAP_THRESHOLD`, as
+//! glibc does for its mmapped chunks.
+//!
+//! **Invariant.** A block is mapped exactly when its size is at least `T`
+//! and its alignment at most [`PAGE`]. `GlobalAlloc` passes the block's
+//! current layout to `dealloc` and `realloc`, so the decision made from a
+//! size at allocation is made again, identically, when the block is freed
+//! or resized; a resize across `T` moves the block between the two worlds
+//! (with one copy of the smaller size).
+
+use std::alloc::{GlobalAlloc, Layout};
+use std::ffi::c_void;
+use std::ptr;
+
+use rustix::mm::{Advice, MapFlags, MremapFlags, ProtFlags};
+
+/// The alignment a mapping always meets (the smallest page size of the
+/// supported Linux targets).
+pub const PAGE: usize = 4096;
+
+/// Blocks of 2 MiB and more are offered transparent huge pages
+/// (`MADV_HUGEPAGE`), as mimalloc backs its arenas with them.
+const HUGE: usize = 2 << 20;
+
+/// A threshold given in KiB at build time (`option_env!`), else `default`
+/// bytes: a decimal number of KiB; anything else gives `default`.
+#[must_use]
+pub const fn threshold_kib(given: Option<&str>, default: usize) -> usize {
+    let Some(s) = given else { return default };
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return default;
+    }
+    let mut n: usize = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let d = b[i];
+        if !d.is_ascii_digit() {
+            return default;
+        }
+        n = n * 10 + (d - b'0') as usize;
+        i += 1;
+    }
+    n * 1024
+}
+
+/// `A` for blocks below `T` bytes, anonymous mappings grown by `mremap`
+/// from `T` on (see the module docs).
+#[derive(Debug, Default)]
+pub struct Remap<A, const T: usize>(pub A);
+
+impl<A, const T: usize> Remap<A, T> {
+    #[inline]
+    const fn mapped(size: usize, align: usize) -> bool {
+        size >= T && align <= PAGE
+    }
+}
+
+/// A fresh anonymous mapping of `size` bytes (zeroed), or null.
+fn map(size: usize) -> *mut u8 {
+    // SAFETY: an anonymous private mapping at an address the kernel picks
+    // touches no existing memory; the result is checked for failure.
+    match unsafe {
+        rustix::mm::mmap_anonymous(
+            ptr::null_mut(),
+            size,
+            ProtFlags::READ | ProtFlags::WRITE,
+            MapFlags::PRIVATE,
+        )
+    } {
+        Ok(p) => {
+            advise(p, size);
+            p.cast()
+        }
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+fn advise(p: *mut c_void, size: usize) {
+    if size >= HUGE {
+        // SAFETY: `p..p+size` is a mapping this module owns; advice only
+        // changes how the kernel backs it, and a failure leaves it as it was.
+        let _ = unsafe { rustix::mm::madvise(p, size, Advice::LinuxHugepage) };
+    }
+}
+
+// SAFETY: blocks of at least `T` bytes and alignment at most `PAGE` are
+// whole mappings of exactly their size (page-aligned, so aligned for any
+// `align <= PAGE`), created, resized and released only here; every other
+// block is `A`'s, and its calls are forwarded with the caller's arguments.
+// The invariant in the module docs keeps the two sets apart because the
+// caller passes each block's current layout back.
+unsafe impl<A: GlobalAlloc, const T: usize> GlobalAlloc for Remap<A, T> {
+    #[inline]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if Self::mapped(layout.size(), layout.align()) {
+            return map(layout.size());
+        }
+        // SAFETY: forwarded unchanged (see the impl).
+        unsafe { self.0.alloc(layout) }
+    }
+
+    #[inline]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if Self::mapped(layout.size(), layout.align()) {
+            // A fresh anonymous mapping reads as zeros.
+            return map(layout.size());
+        }
+        // SAFETY: forwarded unchanged (see the impl).
+        unsafe { self.0.alloc_zeroed(layout) }
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if Self::mapped(layout.size(), layout.align()) {
+            // SAFETY: `ptr` is a mapping of `layout.size()` bytes made by
+            // `map` or `mremap` here (the invariant), freed once by the caller.
+            let _ = unsafe { rustix::mm::munmap(ptr.cast(), layout.size()) };
+            return;
+        }
+        // SAFETY: forwarded unchanged (see the impl).
+        unsafe { self.0.dealloc(ptr, layout) }
+    }
+
+    #[inline]
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let align = layout.align();
+        let old_size = layout.size();
+        match (Self::mapped(old_size, align), Self::mapped(new_size, align)) {
+            (false, false) => {
+                // SAFETY: forwarded unchanged (see the impl).
+                unsafe { self.0.realloc(ptr, layout, new_size) }
+            }
+            (true, true) => {
+                // SAFETY: `ptr` is a mapping of `old_size` bytes owned here;
+                // MAYMOVE lets the kernel move it, and on failure the old
+                // mapping is left intact (the caller keeps it).
+                match unsafe {
+                    rustix::mm::mremap(ptr.cast(), old_size, new_size, MremapFlags::MAYMOVE)
+                } {
+                    Ok(p) => {
+                        if new_size > old_size {
+                            advise(p, new_size);
+                        }
+                        p.cast()
+                    }
+                    Err(_) => ptr::null_mut(),
+                }
+            }
+            (false, true) => {
+                let p = map(new_size);
+                if !p.is_null() {
+                    // SAFETY: `ptr` holds `old_size` initialised-or-not bytes
+                    // of the caller's block, `p` is a fresh disjoint mapping
+                    // of `new_size > old_size` bytes; then the old block is
+                    // returned to `A` with its own layout.
+                    unsafe {
+                        ptr::copy_nonoverlapping(ptr, p, old_size);
+                        self.0.dealloc(ptr, layout);
+                    }
+                }
+                p
+            }
+            (true, false) => {
+                // SAFETY: `new_size` with the block's alignment was a valid
+                // layout for the caller (GlobalAlloc::realloc's contract).
+                let new = unsafe { Layout::from_size_align_unchecked(new_size, align) };
+                // SAFETY: forwarded to `A` with a valid non-zero layout
+                // (`new_size > 0` by realloc's contract).
+                let p = unsafe { self.0.alloc(new) };
+                if !p.is_null() {
+                    // SAFETY: the first `new_size < old_size` bytes of the
+                    // mapping are copied to a fresh disjoint block, then the
+                    // mapping (owned here) is released.
+                    unsafe {
+                        ptr::copy_nonoverlapping(ptr, p, new_size);
+                        let _ = rustix::mm::munmap(ptr.cast(), old_size);
+                    }
+                }
+                p
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    use super::Remap;
+
+    const T: usize = 1 << 20;
+    static A: Remap<System, T> = Remap(System);
+
+    fn fill(p: *mut u8, n: usize) {
+        for i in 0..n {
+            // SAFETY: the test owns `n` writable bytes at `p`.
+            unsafe { p.add(i).write(u8::try_from(i % 251).unwrap_or(0)) };
+        }
+    }
+
+    fn holds(p: *const u8, n: usize) -> bool {
+        // SAFETY: the test owns `n` readable bytes at `p`.
+        (0..n).all(|i| unsafe { p.add(i).read() } == u8::try_from(i % 251).unwrap_or(0))
+    }
+
+    #[test]
+    fn contents_survive_every_resize_across_the_threshold() {
+        let sizes = [T / 4, T / 2, T, 3 * T, 8 * T, 2 * T, T - 1, 100, 5 * T];
+        let mut layout = Layout::from_size_align(64, 8).unwrap();
+        // SAFETY: a valid non-zero layout.
+        let mut p = unsafe { A.alloc(layout) };
+        assert!(!p.is_null());
+        fill(p, 64);
+        for &n in &sizes {
+            let keep = layout.size().min(n);
+            // SAFETY: `p` was allocated by `A` with `layout`; `n > 0`.
+            p = unsafe { A.realloc(p, layout, n) };
+            assert!(!p.is_null());
+            assert!(holds(p, keep), "{} -> {n}", layout.size());
+            fill(p, n);
+            layout = Layout::from_size_align(n, 8).unwrap();
+        }
+        // SAFETY: `p` holds `layout` from `A`.
+        unsafe { A.dealloc(p, layout) };
+    }
+
+    #[test]
+    fn large_zeroed_and_page_aligned() {
+        let layout = Layout::from_size_align(4 * T, super::PAGE).unwrap();
+        // SAFETY: a valid non-zero layout.
+        let p = unsafe { A.alloc_zeroed(layout) };
+        assert!(!p.is_null());
+        assert_eq!(p as usize % super::PAGE, 0);
+        let zero = |i: usize| {
+            // SAFETY: `i < 4 * T`, readable bytes of the block.
+            unsafe { p.add(i).read() == 0 }
+        };
+        assert!((0..layout.size()).step_by(4093).all(zero));
+        // SAFETY: `p` holds `layout` from `A`.
+        unsafe { A.dealloc(p, layout) };
+    }
+
+    #[test]
+    fn over_page_alignment_stays_with_the_inner_allocator() {
+        let layout = Layout::from_size_align(2 * T, 1 << 16).unwrap();
+        // SAFETY: a valid non-zero layout.
+        let p = unsafe { A.alloc(layout) };
+        assert!(!p.is_null());
+        assert_eq!(p as usize % (1 << 16), 0);
+        // SAFETY: `p` was allocated by `A` with `layout`.
+        let q = unsafe { A.realloc(p, layout, 6 * T) };
+        assert!(!q.is_null());
+        assert_eq!(q as usize % (1 << 16), 0);
+        // SAFETY: `q` holds `6 * T` bytes with the same alignment.
+        unsafe { A.dealloc(q, Layout::from_size_align(6 * T, 1 << 16).unwrap()) };
+    }
+}

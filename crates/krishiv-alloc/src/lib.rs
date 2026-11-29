@@ -51,6 +51,8 @@
 
 #[cfg(feature = "heap-stats")]
 pub mod heap;
+#[cfg(target_os = "linux")]
+pub mod remap;
 
 use std::ffi::{CStr, c_int, c_long};
 
