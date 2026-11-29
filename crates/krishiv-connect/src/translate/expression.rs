@@ -73,15 +73,12 @@ impl Translator<'_> {
                     ));
                 }
                 let name = parse_attribute_name(&a.unparsed_identifier)?;
-                // The analyzer binds a lambda body's bare names to the lambda's parameters first,
-                // so a captured column of the same name would read the parameter instead: refused
-                // rather than answered wrongly (Spark resolves it against the plan).
-                if let [only] = name.as_slice()
-                    && self.lambda_params.iter().any(|p| p == only)
-                {
-                    return Err(super::errors::unsupported(
-                        "a column in a lambda body named as a lambda parameter",
-                    ));
+                // The analyzer binds a lambda body's names without a plan id to the lambda's
+                // parameters first (a one-part name, or the first part of `x.field`), so a
+                // captured column of that name would read the parameter instead: refused rather
+                // than answered wrongly (Spark resolves it against the plan).
+                if a.plan_id.is_none() && names_lambda_param(&self.lambda_params, &name) {
+                    return Err(lambda_capture());
                 }
                 ExprNode::Column(ColumnRef {
                     name,
@@ -152,12 +149,18 @@ impl Translator<'_> {
                 // own `select_expr` uses, with the session's parser options, eagerly (Spark's
                 // `parser.parseExpression` at translation). Spans index no registered source, as
                 // for the DataFrame API.
-                return krishiv_sql::parse_and_lower_named_expression(
+                let parsed = krishiv_sql::parse_and_lower_named_expression(
                     &x.expression,
                     &self.conf.parser,
                     krishiv_plan::SourceId(u32::MAX),
                 )
-                .map_err(|e| e.error);
+                .map_err(|e| e.error)?;
+                if !self.lambda_params.is_empty()
+                    && captures_lambda_param(&self.lambda_params, &parsed)
+                {
+                    return Err(lambda_capture());
+                }
+                return Ok(parsed);
             }
             ExprType::Alias(a) => {
                 if a.metadata.as_deref().is_some_and(|m| !m.is_empty()) {
@@ -510,4 +513,31 @@ fn collate_call(name: &str, distinct: bool, args: &[Arc<Expr>]) -> Result<Option
         collation: krishiv_types::Collation::parse(text)?,
         name: text.clone(),
     }))
+}
+
+/// Whether a column reference `name` (without a plan id) would be bound to one of the lambda parameters
+/// `params`: the analyzer matches the name, or the first part of a longer one, ignoring case unless the
+/// session is case sensitive (an extra refusal there is safe).
+fn names_lambda_param(params: &[String], name: &[String]) -> bool {
+    name.first()
+        .is_some_and(|first| params.iter().any(|p| p.eq_ignore_ascii_case(first)))
+}
+
+/// Whether `e` holds a column reference without a plan id that [`names_lambda_param`] says the analyzer
+/// would bind to a lambda parameter.
+fn captures_lambda_param(params: &[String], e: &Arc<Expr>) -> bool {
+    if let ExprNode::Column(c) = &e.node
+        && c.plan_id.is_none()
+        && names_lambda_param(params, &c.name)
+    {
+        return true;
+    }
+    let mut found = false;
+    e.for_each_child(&mut |child| found = found || captures_lambda_param(params, child));
+    found
+}
+
+/// The refusal of a captured column named as a lambda parameter.
+fn lambda_capture() -> KrishivError {
+    super::errors::unsupported("a column in a lambda body named as a lambda parameter")
 }

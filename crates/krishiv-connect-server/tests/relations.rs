@@ -1389,22 +1389,26 @@ async fn a_lambda_variable_shadows_an_input_column_of_the_same_name() {
     );
 }
 
-/// A captured column named as a lambda's parameter would read the parameter (the analyzer binds
-/// names in a lambda body to its parameters first), so the translator refuses it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_captured_column_named_as_a_lambda_parameter_is_refused() {
+/// `transform(xs, x_0 -> body)` over `SELECT 1000 AS x_0, named_struct('a', 7) AS s, array(1, 2) AS xs,
+/// array(named_struct('a', 1)) AS ss`, with `body` the lambda's body.
+async fn transform_with(
+    server: &Running,
+    body: pb::Expression,
+    xs: &str,
+) -> Result<Vec<RecordBatch>, tonic::Status> {
     use pb::expression::{
         ExprType, LambdaFunction, UnresolvedFunction, UnresolvedNamedLambdaVariable,
     };
-    let server = start().await;
     let input = relation(RelType::Sql(pb::Sql {
-        query: "SELECT 1000 AS x_0, array(1, 2) AS xs".to_owned(),
+        query: "SELECT 1000 AS x_0, named_struct('a', 7) AS x_s, array(1, 2) AS xs, \
+                array(named_struct('a', 1)) AS ss"
+            .to_owned(),
         ..Default::default()
     }));
     let lambda = pb::Expression {
         common: None,
         expr_type: Some(ExprType::LambdaFunction(Box::new(LambdaFunction {
-            function: Some(Box::new(attr("x_0"))),
+            function: Some(Box::new(body)),
             arguments: vec![UnresolvedNamedLambdaVariable {
                 name_parts: vec!["x_0".to_owned()],
             }],
@@ -1414,20 +1418,62 @@ async fn a_captured_column_named_as_a_lambda_parameter_is_refused() {
         common: None,
         expr_type: Some(ExprType::UnresolvedFunction(UnresolvedFunction {
             function_name: "transform".to_owned(),
-            arguments: vec![attr("xs"), lambda],
+            arguments: vec![attr(xs), lambda],
             is_distinct: false,
             is_user_defined_function: false,
             is_internal: None,
         })),
     };
     let project = relation(RelType::Project(Box::new(pb::Project {
-        input: Some(Box::new(input)),
+        input: Some(Box::new(planned(7, input))),
         expressions: vec![transformed],
     })));
-    let error = run_batches(&server, project).await.expect_err("refused");
-    assert!(
-        format!("{error:?}").contains("lambda parameter"),
-        "{error:?}"
+    run_batches(server, project).await
+}
+
+/// A captured column named as a lambda's parameter would read the parameter (the analyzer binds
+/// names without a plan id in a lambda body to its parameters first), so the translator refuses it:
+/// by its exact name, in another case, as `x_0.field`, and inside `expr()`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_captured_column_named_as_a_lambda_parameter_is_refused() {
+    let server = start().await;
+    let expr = |text: &str| pb::Expression {
+        common: None,
+        expr_type: Some(pb::expression::ExprType::ExpressionString(
+            pb::expression::ExpressionString {
+                expression: text.to_owned(),
+            },
+        )),
+    };
+    for (body, xs) in [
+        (attr("x_0"), "xs"),
+        (attr("X_0"), "xs"),
+        (attr("x_0.a"), "ss"),
+        (expr("x_0"), "xs"),
+    ] {
+        let status = transform_with(&server, body, xs)
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            error_class(&status),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{status:?}"
+        );
+        assert!(status.message().contains("lambda parameter"), "{status:?}");
+    }
+}
+
+/// A column of a `DataFrame` (`df["x_0"]`, with its plan id) in a lambda body is the plan's column,
+/// as in Spark: it is not refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dataframe_column_named_as_a_lambda_parameter_reads_the_column() {
+    let server = start().await;
+    let body = column_of(7, "x_0");
+    let batches = transform_with(&server, body, "xs").await.expect("runs");
+    let list = batches[0].column(0).as_list::<i32>();
+    assert_eq!(
+        list.value(0).as_primitive::<Int32Type>().values().to_vec(),
+        vec![1000, 1000]
     );
 }
 
