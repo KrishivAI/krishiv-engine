@@ -1389,6 +1389,48 @@ async fn a_lambda_variable_shadows_an_input_column_of_the_same_name() {
     );
 }
 
+/// A captured column named as a lambda's parameter would read the parameter (the analyzer binds
+/// names in a lambda body to its parameters first), so the translator refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_captured_column_named_as_a_lambda_parameter_is_refused() {
+    use pb::expression::{
+        ExprType, LambdaFunction, UnresolvedFunction, UnresolvedNamedLambdaVariable,
+    };
+    let server = start().await;
+    let input = relation(RelType::Sql(pb::Sql {
+        query: "SELECT 1000 AS x_0, array(1, 2) AS xs".to_owned(),
+        ..Default::default()
+    }));
+    let lambda = pb::Expression {
+        common: None,
+        expr_type: Some(ExprType::LambdaFunction(Box::new(LambdaFunction {
+            function: Some(Box::new(attr("x_0"))),
+            arguments: vec![UnresolvedNamedLambdaVariable {
+                name_parts: vec!["x_0".to_owned()],
+            }],
+        }))),
+    };
+    let transformed = pb::Expression {
+        common: None,
+        expr_type: Some(ExprType::UnresolvedFunction(UnresolvedFunction {
+            function_name: "transform".to_owned(),
+            arguments: vec![attr("xs"), lambda],
+            is_distinct: false,
+            is_user_defined_function: false,
+            is_internal: None,
+        })),
+    };
+    let project = relation(RelType::Project(Box::new(pb::Project {
+        input: Some(Box::new(input)),
+        expressions: vec![transformed],
+    })));
+    let error = run_batches(&server, project).await.expect_err("refused");
+    assert!(
+        format!("{error:?}").contains("lambda parameter"),
+        "{error:?}"
+    );
+}
+
 /// `relation` as a client's `DataFrame` sends it: with its `plan_id`.
 fn planned(plan_id: i64, mut rel: pb::Relation) -> pb::Relation {
     rel.common = Some(pb::RelationCommon {

@@ -72,8 +72,19 @@ impl Translator<'_> {
                         "metadata columns",
                     ));
                 }
+                let name = parse_attribute_name(&a.unparsed_identifier)?;
+                // The analyzer binds a lambda body's bare names to the lambda's parameters first,
+                // so a captured column of the same name would read the parameter instead: refused
+                // rather than answered wrongly (Spark resolves it against the plan).
+                if let [only] = name.as_slice()
+                    && self.lambda_params.iter().any(|p| p == only)
+                {
+                    return Err(super::errors::unsupported(
+                        "a column in a lambda body named as a lambda parameter",
+                    ));
+                }
                 ExprNode::Column(ColumnRef {
-                    name: parse_attribute_name(&a.unparsed_identifier)?,
+                    name,
                     plan_id: a.plan_id.map(PlanId),
                     by_identifier: false,
                 })
@@ -103,7 +114,11 @@ impl Translator<'_> {
                     };
                     params.push(name.clone());
                 }
-                let body = self.required_expression(l.function.as_deref())?;
+                let outer = self.lambda_params.len();
+                self.lambda_params.extend(params.iter().cloned());
+                let body = self.required_expression(l.function.as_deref());
+                self.lambda_params.truncate(outer);
+                let body = body?;
                 return Ok(Arc::new(Expr::lambda(params, (*body).clone())));
             }
             ExprType::UnresolvedNamedLambdaVariable(v) => {

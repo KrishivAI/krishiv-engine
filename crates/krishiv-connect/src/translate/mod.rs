@@ -324,6 +324,8 @@ pub(crate) struct Translator<'c> {
     hops: usize,
     /// Local relations met so far: the ordinal of the next one's request.
     locals: usize,
+    /// The parameter names of the lambdas whose bodies are being translated, outermost first.
+    lambda_params: Vec<String>,
 }
 
 /// The most threads one translation starts for deep subtrees. A plan needs
@@ -344,6 +346,7 @@ impl<'c> Translator<'c> {
             nodes: 0,
             hops: 0,
             locals: 0,
+            lambda_params: Vec::new(),
         }
     }
 
