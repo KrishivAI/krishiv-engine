@@ -184,6 +184,8 @@ def test_the_allocator_the_runner_reports_is_recorded_but_not_compared(tmp_path:
     assert KrishivEngine(binary=make_runner(tmp_path, "old", old)).build_info()["allocator"] == "mimalloc"
     # A runner that cannot answer (missing, or started on a CPU below its build level) may be any build.
     assert KrishivEngine(binary=tmp_path / "missing").build_info()["allocator"] == "unknown"
+    # Nor can one that exits 0 but prints no build fields.
+    assert KrishivEngine(binary=make_runner(tmp_path, "silent", {})).build_info()["allocator"] == "unknown"
 
 
 def test_build_mismatch_names_the_fields_that_differ():

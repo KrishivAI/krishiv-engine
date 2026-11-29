@@ -9,6 +9,8 @@
 //! fuzzer crosses it often without large mappings.
 //!
 //! Input: a stream of 4-byte operations `[op, slot, size class, size noise]` over 16 slots.
+//! The op byte's low two bits pick the operation and its high six bits the alignment of a new
+//! block, so alignment and size vary independently.
 #![no_main]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -79,7 +81,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
                 if let Some(b) = old {
                     free(b);
                 }
-                let align = ALIGNS[usize::from(noise >> 5) % ALIGNS.len()];
+                let align = ALIGNS[usize::from(kind >> 2) % ALIGNS.len()];
                 let Ok(layout) = Layout::from_size_align(size_of(class, noise), align) else {
                     continue;
                 };

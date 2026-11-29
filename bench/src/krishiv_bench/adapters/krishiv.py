@@ -151,7 +151,9 @@ class KrishivEngine(Engine):
                 }
                 if "branch-align" in fields:
                     self._build["branch_align"] = fields["branch-align"]
-                self._allocator = fields.get("allocator", "mimalloc")
+                if "profile" in fields:
+                    # A runner that answers without the field predates it and ran plain mimalloc.
+                    self._allocator = fields.get("allocator", "mimalloc")
             except (OSError, subprocess.SubprocessError):
                 pass
         return self._build

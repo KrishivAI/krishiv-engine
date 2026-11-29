@@ -33,6 +33,9 @@ Paths are relative to this crate.
 `systemd-run --user --scope -q -p MemoryMax=12G -p MemorySwapMax=0 -- cargo nextest run -p krishiv-alloc --no-tests=pass` ·
 `cargo clippy -p krishiv-alloc --all-targets -- -D warnings`. Unit tests in `src/lib.rs` (`mod tests`) pin the option
 numbers to the linked mimalloc and check the argument detection and the null-`argv` case.
+Fuzz target `fuzz/fuzz_targets/remap_alloc.rs` (`Remap<System, 64 KiB>`: alloc, alloc_zeroed, realloc and free
+across T and alignments up to 16 pages, contents checked after every resize); run it after any change to `remap.rs`:
+`cargo +nightly fuzz run remap_alloc -- -max_len=4096 -max_total_time=300`.
 
 ## Invariants
 - The options must be in force before mimalloc reserves its first arena, so they are applied by the constructor, not from `main`.
