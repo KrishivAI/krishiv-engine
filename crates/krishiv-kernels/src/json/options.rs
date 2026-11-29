@@ -101,6 +101,7 @@ impl JsonOptions {
     pub fn new() -> Self {
         Self {
             allow_non_numeric_numbers: true,
+            allow_single_quotes: true,
             ignore_null_fields: true,
             ..Self::default()
         }

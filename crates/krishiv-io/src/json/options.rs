@@ -64,7 +64,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         flag("prefersDecimal", false, "Infer decimals instead of doubles.");
         flag("allowComments", false, "Allow `//` and `/* */` comments in records.");
         flag("allowUnquotedFieldNames", false, "Allow unquoted field names.");
-        flag("allowSingleQuotes", false, "Allow single-quoted strings.");
+        flag("allowSingleQuotes", true, "Allow single-quoted strings.");
         flag("allowNumericLeadingZeros", false, "Allow numbers like `007`.");
         flag("allowBackslashEscapingAnyCharacter", false, "Allow `\\` before any character.");
         flag("allowUnquotedControlChars", false, "Allow raw control characters in strings.");
@@ -200,7 +200,7 @@ impl JsonOptions {
             syntax: Syntax {
                 comments: o.bool("allowComments").unwrap_or(false),
                 unquoted_names: o.bool("allowUnquotedFieldNames").unwrap_or(false),
-                single_quotes: o.bool("allowSingleQuotes").unwrap_or(false),
+                single_quotes: o.bool("allowSingleQuotes").unwrap_or(true),
                 leading_zeros: o.bool("allowNumericLeadingZeros").unwrap_or(false),
                 backslash_any: o
                     .bool("allowBackslashEscapingAnyCharacter")
