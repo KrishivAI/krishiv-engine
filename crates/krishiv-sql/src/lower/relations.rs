@@ -913,14 +913,17 @@ impl Lowerer {
                     {
                         return Err(unsupported("table-valued functions", a.span));
                     }
-                    // `variant_explode` names its one parameter `input`
-                    // (Spark's `FunctionSignature(InputParameter("input"))`).
+                    // Spark 4.3 declares one parameter per generator: `collection`
+                    // for `explode` and `posexplode` (and their `_outer` forms),
+                    // `input` for `inline` (`_outer`) and `variant_explode`. A
+                    // name is taken only as that parameter of a one-argument call.
+                    let param = match kind {
+                        krishiv_plan::GeneratorKind::Explode
+                        | krishiv_plan::GeneratorKind::PosExplode => "collection",
+                        _ => "input",
+                    };
                     let named = |a: &&crate::ast::FunctionArg| match &a.name {
-                        Some(n) => {
-                            kind != krishiv_plan::GeneratorKind::VariantExplode
-                                || args.len() != 1
-                                || !n.value.eq_ignore_ascii_case("input")
-                        }
+                        Some(n) => args.len() != 1 || !n.value.eq_ignore_ascii_case(param),
                         None => false,
                     };
                     if let Some(a) = args.iter().find(named) {

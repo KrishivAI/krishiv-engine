@@ -755,6 +755,19 @@ fn generators_in_from_are_generate_nodes_and_other_table_functions_are_not() {
             "SELECT * FROM explode_outer(array(1, 2))",
             "Generate explode_outer(array(1, 2)), true, []",
         ),
+        // Spark 4.3 names each generator's one parameter.
+        (
+            "SELECT * FROM explode(collection => array(1, 2))",
+            "Generate explode(array(1, 2)), false, []",
+        ),
+        (
+            "SELECT * FROM posexplode_outer(collection => array(1, 2))",
+            "Generate posexplode_outer(array(1, 2)), true, []",
+        ),
+        (
+            "SELECT * FROM inline(input => array(struct(1, 2)))",
+            "Generate inline(array(struct(1, 2))), false, []",
+        ),
     ] {
         assert_eq!(
             line(sql),
