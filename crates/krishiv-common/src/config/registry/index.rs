@@ -56,6 +56,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.ui.embed.linkTtl", &UI_EMBED_LINK_TTL),
     ("krishiv.flightSql.enabled", &FLIGHT_SQL_ENABLED),
     ("krishiv.io.requestTimeout", &IO_REQUEST_TIMEOUT),
+    ("krishiv.io.text.inferTime", &IO_TEXT_INFER_TIME),
+    ("krishiv.io.text.timeNanos", &IO_TEXT_TIME_NANOS),
     ("krishiv.spill.compression", &SPILL_COMPRESSION),
     ("krishiv.sql.timestampType", &SQL_TIMESTAMP_TYPE),
     ("krishiv.ui.allowedOrigins", &UI_ALLOWED_ORIGINS),
@@ -89,6 +91,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.advisor.skew.minRows", &ADVISOR_SKEW_MIN_ROWS),
     ("krishiv.advisor.skew.minTime", &ADVISOR_SKEW_MIN_TIME),
     ("krishiv.connect.maxPlanDepth", &CONNECT_MAX_PLAN_DEPTH),
+    ("krishiv.connect.sparkProfile", &CONNECT_SPARK_PROFILE),
     ("krishiv.events.file.maxBytes", &EVENTS_FILE_MAX_BYTES),
     ("krishiv.events.file.maxFiles", &EVENTS_FILE_MAX_FILES),
     ("krishiv.events.queueCapacity", &EVENTS_QUEUE_CAPACITY),
@@ -698,6 +701,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.runtimeFilter.exactSet.maxValues",
         &RUNTIME_FILTER_EXACT_SET_MAX_VALUES,
+    ),
+    (
+        "krishiv.server.sql.substituteEnvironment",
+        &SERVER_SQL_SUBSTITUTE_ENVIRONMENT,
     ),
     (
         "krishiv.sql.legacy.viewSchemaBindingMode",

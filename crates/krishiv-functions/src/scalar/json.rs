@@ -200,17 +200,24 @@ fn schema_of(args: &[BindArg], _opts: &BindOptions) -> Result<Binding, KrishivEr
 /// constant JSON text, for the analyzer to fold (`None`: the type is
 /// deeper than Jackson's limit, so no DDL names it).
 ///
+/// The options are read as under `spark.sql.legacy.timeParserPolicy=LEGACY`
+/// when `legacy`; `session` holds the other session settings string
+/// inference reads (`inferTimestamp`: the `TIME` gate, the default
+/// timestamp type, the zone).
+///
 /// # Errors
 /// `KRISHIV_MALFORMED_JSON` for malformed text and the option errors of
 /// the JSON data source.
 pub fn schema_of_json_ddl(
     json: &str,
     pairs: &[(String, String)],
+    legacy: bool,
+    session: &krishiv_kernels::json::InferSession<'_>,
 ) -> Result<Option<String>, KrishivError> {
-    let options = JsonOptions::from_map(&pairs.iter().cloned().collect())?;
+    let options = JsonOptions::from_map_with(&pairs.iter().cloned().collect(), legacy)?;
     let drop = options.drop_field_if_all_null;
     let text = StringArray::from(vec![Some(json)]);
-    let inferred = infer_json(&text, &options)?;
+    let inferred = krishiv_kernels::json::infer_json_with(&text, &options, session)?;
     Ok(inferred
         .into_iter()
         .next()
@@ -358,7 +365,8 @@ fn read_schema(arg: &BindArg) -> Result<DataType, KrishivError> {
     if !schema.is_valid(0) {
         return Err(internal("a null JSON schema".to_owned()));
     }
-    crate::registry::parse_json_schema(schema.value(0))
+    // The analyzer checked the schema under the session's grammar; a nanosecond type here was enabled.
+    crate::registry::parse_json_schema_in(schema.value(0), krishiv_types::TypeGrammar::V4_3Nanos)
         .map_err(|e| internal(format!("a JSON schema the analyzer accepted: {e}")))
 }
 

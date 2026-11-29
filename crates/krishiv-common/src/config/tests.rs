@@ -1889,17 +1889,17 @@ fn exec_coalesce_input_defaults_on_and_parses() {
     assert_eq!(EXEC_COALESCE_INPUT.scope, Scope::Session);
 }
 
-/// The dataflow pipeline scheduler is off by default and takes a boolean.
+/// The dataflow pipeline scheduler is on by default and takes a boolean.
 #[test]
-fn exec_dataflow_scheduling_defaults_off_and_parses() {
+fn exec_dataflow_scheduling_defaults_on_and_parses() {
     let mut c = Config::new();
     let get = |c: &Config| {
         c.get(&EXEC_DATAFLOW_SCHEDULING)
             .and_then(ConfigValue::as_bool)
     };
-    assert_eq!(get(&c), Some(false));
-    c.set("krishiv.exec.dataflowScheduling", "true").unwrap();
     assert_eq!(get(&c), Some(true));
+    c.set("krishiv.exec.dataflowScheduling", "false").unwrap();
+    assert_eq!(get(&c), Some(false));
     assert!(c.set("krishiv.exec.dataflowScheduling", "often").is_err());
     assert_eq!(EXEC_DATAFLOW_SCHEDULING.scope, Scope::Session);
 }
@@ -1979,4 +1979,22 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
     assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some("false"));
     c.reset_key("spark.sql.repl.eagerEval.enabled", &baseline);
     assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some(" TRUE "));
+}
+
+#[test]
+fn the_connect_spark_profile_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&CONNECT_SPARK_PROFILE)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    for v in ["3.5", "4.0", "4.1", "4.2", "4.3", "auto"] {
+        c.set("krishiv.connect.sparkProfile", v).unwrap();
+        assert_eq!(get(&c).as_deref(), Some(v));
+    }
+    for bad in ["3.4", "4", "4.4", "latest", ""] {
+        assert!(c.set("krishiv.connect.sparkProfile", bad).is_err(), "{bad}");
+    }
 }
