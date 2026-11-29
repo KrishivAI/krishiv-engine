@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Generators take their one Spark 4.3 named parameter (`collection`, `input`) in a select list and
+//! in FROM; a generator nested in a generator's argument is `UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS`
+//! naming the whole call (goldens `named-function-arguments` 4.3.0).
+#![cfg(test)]
+
+use futures::executor::block_on;
+use krishiv_session::Session;
+
+fn rows(sql: &str) -> Result<usize, String> {
+    block_on(async { Session::new()?.sql(sql).await?.collect().await })
+        .map(|b| b.iter().map(arrow_array::RecordBatch::num_rows).sum())
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_generator_takes_its_named_parameter() {
+    for (sql, n) in [
+        ("SELECT explode(collection => array(1, 2))", 2),
+        ("SELECT posexplode_outer(collection => array(1, 2, 3))", 3),
+        (
+            "SELECT * FROM inline(input => array(struct(1, 'a'), struct(2, 'b')))",
+            2,
+        ),
+        (
+            "SELECT * FROM explode_outer(collection => map('a', 1, 'b', 2))",
+            2,
+        ),
+    ] {
+        assert_eq!(rows(sql), Ok(n), "{sql}");
+    }
+}
+
+#[test]
+fn a_nested_generator_names_the_whole_call() {
+    for sql in [
+        "SELECT * FROM explode(collection => explode(array(1)))",
+        "SELECT * FROM explode(collection => explode(collection => array(1)))",
+    ] {
+        let e = rows(sql).unwrap_err();
+        assert!(
+            e.contains("UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS")
+                && e.contains("\"explode(explode(array(1)))\""),
+            "{sql}: {e}"
+        );
+    }
+}
