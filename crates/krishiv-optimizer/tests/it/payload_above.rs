@@ -375,11 +375,19 @@ fn resolve(sql: &str) -> Plan {
 /// (NULL keys on both sides included) and a fixed point; returns the text
 /// and the move note.
 fn fires(sql: &str, stats: &dyn Statistics) -> (String, String) {
+    let (text, m) = fires_n(sql, stats);
+    assert_eq!(m.len(), 1, "{sql}\n{m:?}\n{text}");
+    (text, m[0].clone())
+}
+
+/// As [`fires`], where a second join of the plan may move as well (a narrow
+/// one whose aggregate reduces); returns every move note.
+fn fires_n(sql: &str, stats: &dyn Statistics) -> (String, Vec<String>) {
     let plan = resolve(sql);
     let (_, text, notes) = check(&plan, stats, &dbs(false));
     let m = moved(&notes);
-    assert_eq!(m.len(), 1, "{sql}\n{notes:?}\n{text}");
-    (text, m[0].clone())
+    assert!(!m.is_empty(), "{sql}\n{notes:?}\n{text}");
+    (text, m.into_iter().cloned().collect())
 }
 
 /// The rule refuses `sql` with `stats` and notes a refusal containing `why`;
@@ -389,7 +397,12 @@ fn refused(sql: &str, stats: &dyn Statistics, why: &str) {
     let (on, notes) = optimized_alone(&plan, stats, true);
     let (off, _) = optimized_alone(&plan, stats, false);
     assert!(moved(&notes).is_empty(), "{sql}\n{notes:?}\n{}", on.root());
-    assert!(on.structurally_eq(&off), "{sql}\n{}", on.root());
+    assert!(
+        on.structurally_eq(&off),
+        "{sql}\n{}\noff:\n{}",
+        on.root(),
+        off.root()
+    );
     assert!(
         notes.iter().any(|n| n.contains(why)),
         "{sql}: no note with {why:?}: {notes:?}"
@@ -501,17 +514,39 @@ fn a_floating_point_key_refuses() {
     );
 }
 
-/// A floating-point `sum` or `avg` would round differently once the join below
-/// it is gone (summation order), so it never moves.
+/// A floating-point `sum` or `avg` raises on no row: it moves, and each new
+/// group folds the rows the old one folded (the moments: unit tests in
+/// `src/payload_above/tests.rs`, which this evaluator does not run).
 #[test]
-fn a_floating_point_sum_refuses() {
+fn floating_point_sums_and_moments_move() {
     for call in ["sum(fd)", "avg(fd)"] {
-        refused(
+        fires(
             &format!("SELECT dk, dname, {call} FROM f, d WHERE fk = dk GROUP BY dk, dname"),
             &facts(),
-            "not known to accumulate",
         );
     }
+}
+
+/// `corr` raises `DIVIDE_BY_ZERO` under ANSI over a constant column, which a
+/// group the join drops may be: it stays above the join.
+#[test]
+fn corr_refuses() {
+    refused(
+        "SELECT dk, dname, corr(fd, fv) FROM f, d WHERE fk = dk GROUP BY dk, dname",
+        &facts(),
+        "not known to accumulate",
+    );
+}
+
+/// Grouped by the dimension's key alone there is no payload to carry: the move
+/// pays only where the aggregate reduces its input (the join then probes
+/// groups), so it moves here (`fk` has far fewer values than `f` rows).
+#[test]
+fn a_narrow_payload_moves_where_the_aggregate_reduces() {
+    fires(
+        "SELECT dk, count(fv) FROM f, d WHERE fk = dk GROUP BY dk",
+        &facts(),
+    );
 }
 
 #[test]
@@ -828,16 +863,20 @@ fn accepted_shapes_keep_the_rows() {
              WHERE fk = t.k GROUP BY t.k, t.n",
             &facts(),
         ),
-        // The proof through a `Shift` (a second instance of `d`).
-        (
-            "SELECT b.dk, b.dname, sum(fv) FROM f JOIN d a ON fk = a.dk \
-             JOIN d b ON fk = b.dk GROUP BY b.dk, b.dname",
-            &facts(),
-        ),
     ];
     for (sql, stats) in cases {
         fires(sql, *stats);
     }
+    // The proof through a `Shift` (a second instance of `d`): `b` moves with
+    // its payload, then `a`, grouped by its key alone, as a narrow payload
+    // whose aggregate reduces (1M rows into 1,000 groups).
+    let (_, m) = fires_n(
+        "SELECT b.dk, b.dname, sum(fv) FROM f JOIN d a ON fk = a.dk \
+         JOIN d b ON fk = b.dk GROUP BY b.dk, b.dname",
+        &facts(),
+    );
+    assert_eq!(m.len(), 2, "{m:?}");
+    assert!(m[1].contains("payload []"), "{m:?}");
 }
 
 /// A left outer join above the dimension's join that reads the dimension

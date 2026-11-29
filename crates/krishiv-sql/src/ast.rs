@@ -112,6 +112,9 @@ pub enum Statement {
     CreateFunction(Box<CreateFunction>),
     /// `DROP [TEMPORARY] FUNCTION [IF EXISTS] name`.
     DropFunction(DropFunction),
+    /// `CREATE [OR REPLACE] FUNCTION name AS 'python' USING PYTHON 'registered'`: keeps a
+    /// Python UDF the session registered (P3-T072d, a Krishiv extension).
+    CreatePersistedFunction(CreatePersistedFunction),
     /// `CREATE [OR REPLACE] [TEMPORARY] [EXTERNAL] TABLE ...`.
     CreateTable(Box<CreateTable>),
     /// `CREATE TABLE ... LIKE ...`.
@@ -175,6 +178,8 @@ pub enum Statement {
     Call(Call),
     /// `ANALYZE TABLE ... COMPUTE STATISTICS ...`.
     Analyze(Analyze),
+    /// `ANALYZE TABLES [(FROM | IN) schema] COMPUTE STATISTICS [NOSCAN]`.
+    AnalyzeTables(AnalyzeTables),
     /// `MSCK REPAIR TABLE ...` or `REPAIR TABLE ...`.
     Repair(Repair),
     /// `ADD JAR|FILE|ARCHIVE ...`.
@@ -206,6 +211,7 @@ impl Statement {
             Self::DropView(v) => v.span,
             Self::CreateFunction(f) => f.span,
             Self::DropFunction(f) => f.span,
+            Self::CreatePersistedFunction(f) => f.span,
             Self::CreateTable(t) => t.span,
             Self::CreateTableLike(t) => t.span,
             Self::DropTable(t) => t.span,
@@ -234,6 +240,7 @@ impl Statement {
             Self::Refresh(r) => r.span,
             Self::Call(c) => c.span,
             Self::Analyze(a) => a.span,
+            Self::AnalyzeTables(a) => a.span,
             Self::Repair(r) => r.span,
             Self::AddResource(r) => r.span,
             Self::ListResource(r) => r.span,
@@ -544,6 +551,22 @@ pub enum FunctionBodyKind {
     /// `RETURN query`: a table function's body (a scalar function's is a
     /// scalar subquery).
     Query(Box<Query>),
+}
+
+/// `CREATE [OR REPLACE] FUNCTION [IF NOT EXISTS] name AS 'python' USING PYTHON 'registered'`:
+/// the persisted form of a Python UDF the session registered under `registered`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CreatePersistedFunction {
+    /// `OR REPLACE`.
+    pub or_replace: bool,
+    /// `IF NOT EXISTS`.
+    pub if_not_exists: bool,
+    /// The stored function's name.
+    pub name: ObjectName,
+    /// The name the session registered the Python UDF under.
+    pub registered: String,
+    /// Source text, from `CREATE` to the end of the statement.
+    pub span: Span,
 }
 
 /// `DROP [TEMPORARY] FUNCTION [IF EXISTS] name`.

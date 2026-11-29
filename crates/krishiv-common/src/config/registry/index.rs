@@ -55,6 +55,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.ui.embed.linkTtl", &UI_EMBED_LINK_TTL),
     ("krishiv.flightSql.enabled", &FLIGHT_SQL_ENABLED),
     ("krishiv.io.requestTimeout", &IO_REQUEST_TIMEOUT),
+    ("krishiv.io.text.inferTime", &IO_TEXT_INFER_TIME),
+    ("krishiv.io.text.timeNanos", &IO_TEXT_TIME_NANOS),
     ("krishiv.spill.compression", &SPILL_COMPRESSION),
     ("krishiv.sql.timestampType", &SQL_TIMESTAMP_TYPE),
     ("krishiv.ui.allowedOrigins", &UI_ALLOWED_ORIGINS),
@@ -88,6 +90,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.advisor.skew.minRows", &ADVISOR_SKEW_MIN_ROWS),
     ("krishiv.advisor.skew.minTime", &ADVISOR_SKEW_MIN_TIME),
     ("krishiv.connect.maxPlanDepth", &CONNECT_MAX_PLAN_DEPTH),
+    ("krishiv.connect.sparkProfile", &CONNECT_SPARK_PROFILE),
     ("krishiv.events.file.maxBytes", &EVENTS_FILE_MAX_BYTES),
     ("krishiv.events.file.maxFiles", &EVENTS_FILE_MAX_FILES),
     ("krishiv.events.queueCapacity", &EVENTS_QUEUE_CAPACITY),
@@ -105,6 +108,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.local.allowedRoots", &IO_LOCAL_ALLOWED_ROOTS),
     ("krishiv.io.metadataCacheBytes", &IO_METADATA_CACHE_BYTES),
     ("krishiv.io.multipartPartBytes", &IO_MULTIPART_PART_BYTES),
+    ("krishiv.io.text.secondOffsets", &IO_TEXT_SECOND_OFFSETS),
     ("krishiv.optimizer.joinDpLimit", &JOIN_DP_LIMIT),
     ("krishiv.runtimeFilter.enabled", &RUNTIME_FILTER_ENABLED),
     ("krishiv.server.allowCoreDumps", &SERVER_ALLOW_CORE_DUMPS),
@@ -132,6 +136,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.delta.maxCommitAttempts",
         &DELTA_MAX_COMMIT_ATTEMPTS,
     ),
+    ("krishiv.exec.dataflowScheduling", &EXEC_DATAFLOW_SCHEDULING),
     (
         "krishiv.io.coalesceWasteDivisor",
         &IO_COALESCE_WASTE_DIVISOR,
@@ -478,6 +483,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &RUNTIME_FILTER_RESIDUAL_BOUNDS,
     ),
     (
+        "krishiv.runtimeFilter.smallTableWait",
+        &RUNTIME_FILTER_SMALL_TABLE_WAIT,
+    ),
+    (
         "krishiv.sql.legacy.codingErrorAction",
         &LEGACY_CODING_ERROR_ACTION,
     ),
@@ -694,6 +703,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &RUNTIME_FILTER_EXACT_SET_MAX_VALUES,
     ),
     (
+        "krishiv.server.sql.substituteEnvironment",
+        &SERVER_SQL_SUBSTITUTE_ENVIRONMENT,
+    ),
+    (
         "krishiv.sql.legacy.viewSchemaBindingMode",
         &LEGACY_VIEW_SCHEMA_BINDING_MODE,
     ),
@@ -740,6 +753,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.legacy.viewSchemaCompensation",
         &LEGACY_VIEW_SCHEMA_COMPENSATION,
+    ),
+    (
+        "spark.sql.files.supportSecondOffsetFormat",
+        &IO_TEXT_SECOND_OFFSETS,
     ),
     (
         "krishiv.advisor.runtimeFilter.minProbeRows",

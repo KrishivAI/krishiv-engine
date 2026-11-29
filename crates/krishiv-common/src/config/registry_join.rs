@@ -21,17 +21,21 @@ pub static EXEC_JOIN_ROW_LAYOUT: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
-/// Probe a tiny build with one integer key through an array indexed by the key.
+/// Probe a small build with one integer key through an array indexed by the key.
 pub static EXEC_JOIN_DIRECT_INDEX: ConfigEntry = ConfigEntry {
     key: "krishiv.exec.join.directIndex",
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(true)),
-    doc: "Internal: a hash join build of at most 4,096 rows with one integer key whose values \
-          span at most four slots a row (at least 64 slots for a smaller build) is probed \
+    doc: "Internal: a hash join build with one integer key whose values span at most four slots \
+          a row (at least 64 slots for a smaller build) and at most 1,048,576 slots is probed \
           through an array indexed by the key, without encoding or hashing the probe keys \
-          (dimension joins such as TPC-DS q62's). A detailed profile (`PROFILE_DETAILED`) keeps \
-          the hashed probe, so it times that one. Results are the same either way; `false` \
-          keeps the hashed probe.",
+          (dimension joins such as TPC-DS q62's and q14's). A build of at most 4,096 rows gets \
+          the array at once; a larger one, up to 1,048,576 rows, only when the key range its \
+          build saw fits and once the probe has read four times its rows, and its array and \
+          decoded columns are limited to a thirty-second of the query's memory limit (a \
+          broadcast build shared across tasks keeps the 4,096-row limit). A detailed profile \
+          (`PROFILE_DETAILED`) keeps the hashed probe, so it times that one. Results are the same \
+          either way; `false` keeps the hashed probe.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.3.1",
@@ -148,4 +152,23 @@ pub static SQL_SORT_MERGE_ASOF_JOIN_ENABLED: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.join.sortMergeAsOfJoin.enabled"),
+};
+
+/// Pipelines start as soon as the pipelines they read have ended, not when
+/// their whole wave of the dependency order has (design `P2b-D2-group-key-code`
+/// §8, step 0 for the critical-path line). On by default since its SF10
+/// TPC-DS/TPC-H ABBA (geomean 0.987x / 0.992x, no query past the 1.03 line).
+pub static EXEC_DATAFLOW_SCHEDULING: ConfigEntry = ConfigEntry {
+    key: "krishiv.exec.dataflowScheduling",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Internal: a query's pipelines start as soon as every pipeline whose result they \
+          read has ended, instead of in waves of the dependency order (where a pipeline \
+          waits for every pipeline of the wave before its own). Results are the same either \
+          way; only the order in which independent pipelines overlap changes. `false` \
+          restores the wave order.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: None,
 };

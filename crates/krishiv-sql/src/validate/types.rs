@@ -14,8 +14,7 @@
 use krishiv_common::error::{
     DatatypeMissingSize, FeatureNotEnabled, IncompleteTypeDefinitionArray,
     IncompleteTypeDefinitionMap, IncompleteTypeDefinitionStruct, InvalidTimestampPrecision,
-    KrishivError, KrishivUnsupportedFeature, SparkRelease, UnsupportedDatatype,
-    UnsupportedTimePrecision,
+    KrishivError, SparkRelease, UnsupportedDatatype, UnsupportedTimePrecision,
 };
 
 use crate::ParserOptions;
@@ -180,12 +179,11 @@ fn primitive(
 }
 
 /// Spark 4.3's `TIMESTAMP[_NTZ|_LTZ](p)` (`AstBuilder.visitPrimitiveDataType`): 6 is the
-/// microsecond type; 7..=9 are the nanosecond types, which Krishiv has not built yet and Spark
-/// 4.3.0 keeps behind `spark.sql.timestampNanosTypes.enabled` (internal, off): `FEATURE_NOT_ENABLED`,
-/// as Spark's default; any other precision is `INVALID_TIMESTAMP_PRECISION`, naming
+/// microsecond type; 7..=9 are the nanosecond types, which Spark 4.3.0 keeps behind
+/// `spark.sql.timestampNanosTypes.enabled` (internal, off): `FEATURE_NOT_ENABLED`, as Spark's
+/// default, and built with the key on; any other precision is `INVALID_TIMESTAMP_PRECISION`, naming
 /// `TIMESTAMP_NTZ` for `_NTZ` and `WITHOUT TIME ZONE`, `TIMESTAMP_LTZ` for `_LTZ` and `WITH LOCAL TIME
-/// ZONE`, and for a bare `TIMESTAMP` the type `spark.sql.timestampType` names. With the key on, Spark
-/// would build the type; Krishiv has none yet (`KRISHIV_UNSUPPORTED_FEATURE`, an explicit divergence).
+/// ZONE`, and for a bare `TIMESTAMP` the type `spark.sql.timestampType` names.
 fn timestamp_precision(
     name: &str,
     arg: &str,
@@ -198,22 +196,10 @@ fn timestamp_precision(
         n => n.ends_with("without time zone"),
     };
     match arg.parse::<u32>() {
-        // Spark 4.3 reads `TIMESTAMP(6)` as the session's timestamp type; Krishiv's bare
-        // `TIMESTAMP` cast target does not follow `spark.sql.timestampType` yet
-        // (known-differences.md), so the precision form is refused rather than typed wrong.
-        Ok(6) if name == "timestamp" && opts.timestamp_ntz => Err(at(
-            KrishivUnsupportedFeature {
-                feature: "TIMESTAMP(6) with spark.sql.timestampType=TIMESTAMP_NTZ".to_owned(),
-            },
-            span,
-        )),
+        // `TIMESTAMP(6)` under `spark.sql.timestampType = TIMESTAMP_NTZ` was already read as
+        // `TIMESTAMP_NTZ(6)` by the parser.
         Ok(6) => Ok(()),
-        Ok(7..=9) if opts.timestamp_nanos_types => Err(at(
-            KrishivUnsupportedFeature {
-                feature: "nanosecond-precision timestamp types (Krishiv 0.3.1)".to_owned(),
-            },
-            span,
-        )),
+        Ok(7..=9) if opts.timestamp_nanos_types => Ok(()),
         Ok(7..=9) => Err(at(
             FeatureNotEnabled {
                 feature_name: "Nanosecond-precision timestamp types".to_owned(),

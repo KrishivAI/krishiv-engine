@@ -20,8 +20,8 @@ use krishiv_common::error::{
     DuplicateRoutineReturnsColumns, DuplicateVariableNameInsideDeclare, ErrorClass,
     ErrorQueryContext, InvalidDefaultValueSubqueryExpression, InvalidSqlFunctionDataAccess,
     KrishivError, KrishivUnsupportedFeature, RoutineAlreadyExists, RoutineNotFound,
-    RowSubqueryTooManyRows, SchemaNotFound, TableOrViewNotFound, TempTableOrViewAlreadyExists,
-    UnresolvedVariable, UnsupportedCharOrVarcharAsString, UnsupportedFeatureSetPathWhenDisabled,
+    RowSubqueryTooManyRows, TableOrViewNotFound, TempTableOrViewAlreadyExists, UnresolvedVariable,
+    UnsupportedCharOrVarcharAsString, UnsupportedFeatureSetPathWhenDisabled,
     UnsupportedFeatureSetVariableUsingSet, UserDefinedFunctionsCannotReplaceNonSqlUdfWithSqlUdf,
     UserDefinedFunctionsNotAValidDefaultExpression,
     UserDefinedFunctionsNotAValidDefaultParameterPosition,
@@ -29,7 +29,7 @@ use krishiv_common::error::{
     UserDefinedFunctionsSqlTableUdfBodyMustBeAQuery, VariableAlreadyExists, VariableNotFound,
 };
 use krishiv_common::names::check_column_name_duplication;
-use krishiv_common::redact::RedactedSql;
+use krishiv_common::redact::{REDACTED, RedactedSql, is_redacted_setting};
 use krishiv_plan::analyzer::{
     FunctionLookup, SqlFunction, SqlParam, TableColumn, VariableValue, variable_name,
 };
@@ -49,6 +49,7 @@ pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_va
 use crate::catalog::TempTable;
 use crate::catalog::{is_reserved_view_name, reserved_temp_view_name};
 use crate::column::Column;
+use crate::conf::shown;
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session};
 use crate::sql_functions::Entry;
@@ -81,7 +82,10 @@ impl Session {
                 self.string_frame(
                     cols::SET,
                     rows.into_iter()
-                        .map(|(key, value)| vec![Some(key), Some(value)])
+                        .map(|(key, value)| {
+                            let value = shown(&key, value);
+                            vec![Some(key), Some(value)]
+                        })
                         .collect(),
                 )
                 .await
@@ -97,6 +101,15 @@ impl Session {
                             .state
                             .conf
                             .value(entry.key)
+                            .map(|v| {
+                                // Spark's `SET -v` hides nothing; a registered key that holds
+                                // a secret (`krishiv.access.external.token`) is hidden here.
+                                if is_redacted_setting(entry.key, Some(&v)) {
+                                    REDACTED.to_owned()
+                                } else {
+                                    v
+                                }
+                            })
                             .unwrap_or_else(|| UNDEFINED.to_owned());
                         vec![
                             Some(entry.key.to_owned()),
@@ -114,6 +127,7 @@ impl Session {
                     .conf
                     .value(key)
                     .unwrap_or_else(|| UNDEFINED.to_owned());
+                let value = shown(key, value);
                 self.string_frame(cols::SET, vec![vec![Some(key.clone()), Some(value)]])
                     .await
             }
@@ -383,7 +397,7 @@ impl Session {
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a permanent table's name while a declared catalog is
-    /// current ([`Session::refuse_declared_current`]).
+    /// current ([`Session::refuse_declared_current`]); [`Session::refuse_nested_name`]'s.
     fn cache_key(&self, parts: &[String]) -> Result<Option<String>, KrishivError> {
         let env = self.query_env();
         let case_sensitive = env.analysis.conf.case_sensitive;
@@ -395,6 +409,7 @@ impl Session {
             }
         };
         let store = &self.state.catalog.store;
+        self.refuse_nested_name(parts)?;
         match parts {
             [only] => {
                 if self.state.catalog.exists(only, case_sensitive) {
@@ -584,7 +599,11 @@ impl Session {
                 };
                 self.refresh_table(&key);
             }
-            RefreshKind::Function { .. } => {}
+            RefreshKind::Function { name, .. } => {
+                if let Some(parts) = ddl_table_parts(name) {
+                    self.refuse_nested_name(&parts)?;
+                }
+            }
             RefreshKind::Path { .. } => {
                 self.refresh_files();
                 // As REFRESH TABLE: the key counts' answers are counted again.
@@ -1265,6 +1284,8 @@ impl Session {
                 (ns.value.clone(), part)
             }
             _ => {
+                let written: Vec<String> = parts.iter().map(|p| p.value.clone()).collect();
+                self.refuse_nested_name(&written)?;
                 return Err(unsupported(
                     "functions of catalogs other than spark_catalog",
                 ));
@@ -1276,10 +1297,7 @@ impl Session {
             namespace.to_lowercase()
         };
         if !self.state.catalog.store.has_namespace(&namespace) {
-            return Err(SchemaNotFound {
-                schema_name: quote(&namespace),
-            }
-            .into());
+            return Err(crate::catalog::schema_not_found(&namespace));
         }
         Ok((namespace, part))
     }
@@ -1457,10 +1475,7 @@ impl Session {
             // A namespace dropped while the body was checked is not one to
             // store into.
             if !store.has_namespace(namespace) {
-                return Err(SchemaNotFound {
-                    schema_name: quote(namespace),
-                }
-                .into());
+                return Err(crate::catalog::schema_not_found(namespace));
             }
             let current = store.functions();
             if !f.or_replace && current.get(namespace, &entry.def.name).is_some() {
@@ -1535,10 +1550,23 @@ impl Session {
             }
         } else {
             let (namespace, part) = self.stored_function_name(&f.name.parts)?;
-            self.state
+            let in_catalog = self
+                .state
                 .catalog
                 .store
-                .drop_function(&namespace, &part.value)
+                .drop_function(&namespace, &part.value);
+            // Not a SQL function of the catalog: a persisted Python UDF of the same name.
+            if in_catalog {
+                true
+            } else if f.name.parts.len() == 1
+                && let Some(hook) = self.persisted_functions()
+                && hook.exists(self, &part.value).await?
+            {
+                hook.remove(self, &part.value).await?;
+                true
+            } else {
+                false
+            }
         };
         if !dropped && !f.if_exists {
             let parts: Vec<String> = f.name.parts.iter().map(|p| quote(&p.value)).collect();
@@ -1961,6 +1989,7 @@ pub(crate) fn contains_subquery(e: &Expr) -> bool {
 
 mod drop_view;
 mod frames;
+mod persisted_function;
 
 #[cfg(test)]
 mod tests;

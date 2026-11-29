@@ -182,10 +182,7 @@ impl Session {
         if provider.eq_ignore_ascii_case(crate::delta::DELTA)
             && !self.state.catalog.store.has_namespace(&name.namespace)
         {
-            return Err(SchemaNotFound {
-                schema_name: format!("`spark_catalog`.`{}`", name.namespace),
-            }
-            .into());
+            return Err(crate::catalog::schema_not_found(&name.namespace));
         }
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
@@ -298,10 +295,7 @@ impl Session {
         if self.state.catalog.store.has_namespace(&name.namespace) {
             Ok(())
         } else {
-            Err(SchemaNotFound {
-                schema_name: format!("`{}`", name.namespace),
-            }
-            .into())
+            Err(crate::catalog::schema_not_found(&name.namespace))
         }
     }
 
@@ -923,6 +917,18 @@ impl Session {
         if !chosen.is_empty() {
             self.store_column_stats(&name, &table, &chosen).await?;
         }
+        self.empty_frame().await
+    }
+
+    /// `ANALYZE TABLES [(FROM | IN) schema] COMPUTE STATISTICS [NOSCAN]`.
+    ///
+    /// The schema must exist, as in Spark. Spark records each table's size and skips a table it
+    /// cannot analyze; the engine keeps no table-level statistics, so nothing else happens.
+    pub(crate) async fn exec_analyze_tables(
+        &self,
+        a: &AnalyzeTables,
+    ) -> Result<DataFrame, KrishivError> {
+        self.show_namespace(a.namespace.as_ref()).await?;
         self.empty_frame().await
     }
 
