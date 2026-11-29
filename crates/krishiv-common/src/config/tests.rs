@@ -551,6 +551,17 @@ fn spark_aliases_map_to_krishiv_keys() {
     assert_eq!(c.set("spark.sql.ansi.enabled", "false").unwrap(), None);
     assert_eq!(c.get(&ANSI_ENABLED), Some(&ConfigValue::Bool(false)));
     assert_eq!(
+        c.get(&IO_TEXT_SECOND_OFFSETS),
+        Some(&ConfigValue::Bool(true))
+    );
+    c.set("spark.sql.files.supportSecondOffsetFormat", "false")
+        .unwrap();
+    assert_eq!(
+        c.get(&IO_TEXT_SECOND_OFFSETS),
+        Some(&ConfigValue::Bool(false))
+    );
+    assert!(c.set("krishiv.io.text.secondOffsets", "maybe").is_err());
+    assert_eq!(
         lookup("spark.sql.session.timeZone").map(|e| e.key),
         Some(SESSION_TIME_ZONE.key)
     );
@@ -1963,4 +1974,22 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
     assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some("false"));
     c.reset_key("spark.sql.repl.eagerEval.enabled", &baseline);
     assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some(" TRUE "));
+}
+
+#[test]
+fn the_connect_spark_profile_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&CONNECT_SPARK_PROFILE)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    for v in ["3.5", "4.0", "4.1", "4.2", "4.3", "auto"] {
+        c.set("krishiv.connect.sparkProfile", v).unwrap();
+        assert_eq!(get(&c).as_deref(), Some(v));
+    }
+    for bad in ["3.4", "4", "4.4", "latest", ""] {
+        assert!(c.set("krishiv.connect.sparkProfile", bad).is_err(), "{bad}");
+    }
 }

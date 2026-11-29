@@ -7,6 +7,10 @@ use super::*;
 /// option named as the conf.
 const TIME_TYPE_CONF: &str = krishiv_common::config::TIME_TYPE_ENABLED;
 
+/// The session's parser policy, given to `schema_of_csv` inference as the
+/// CSV option named as the conf.
+const PARSER_POLICY_CONF: &str = "spark.sql.legacy.timeParserPolicy";
+
 /// The default message of `assert_true(cond)`: `'<cond>' is not true!`,
 /// with casts stripped as Spark's `toPrettySQL` strips them.
 pub(super) fn assert_message(cond: &Bound, origin: Origin, zone: Option<SessionZone>) -> Bound {
@@ -81,6 +85,18 @@ pub(super) fn literal_map_pairs(e: &Expr) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
+/// What a Spark 4.3 clock call's precision argument asks for
+/// (`Resolver::timestamp_precision_call`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClockPrecision {
+    /// Not such a call: the arity check decides.
+    None,
+    /// `p = 6`: the plain call.
+    Micros,
+    /// `p` in `7..=9` with the nanosecond types on.
+    Nanos(u8),
+}
+
 impl Resolver<'_> {
     /// The origin Spark's `time_bucket` builder writes: 1970-01-01 00:00:00 in the session zone for a `TIMESTAMP` (or anything that
     /// is not a `TIMESTAMP_NTZ`), the epoch for a `TIMESTAMP_NTZ`.
@@ -111,20 +127,21 @@ impl Resolver<'_> {
     /// `intValue()` (a long wraps);
     /// 7..=9 asks for the nanosecond types, which Spark keeps behind
     /// `spark.sql.timestampNanosTypes.enabled` (off): `FEATURE_NOT_ENABLED`; any other value is
-    /// `INVALID_TIMESTAMP_PRECISION`. Before 4.3 (and for other calls) `false`: the arity check
-    /// refuses the argument.
+    /// `INVALID_TIMESTAMP_PRECISION`. With the flag on, 7..=9 is `ClockPrecision::Nanos`: Spark's
+    /// `CurrentTimestampNanos` / `LocalTimestampNanos`. Before 4.3 (and for other calls)
+    /// `ClockPrecision::None`: the arity check refuses the argument.
     fn timestamp_precision_call(
         &self,
         entry: &FunctionEntry,
         e: &Arc<Expr>,
         arg: &Bound,
-    ) -> Result<bool, AnalysisError> {
+    ) -> Result<ClockPrecision, AnalysisError> {
         let name = entry.id.name();
         if self.ctx.profile < crate::analyzer::SparkProfile::V4_3
             || !is_builtin_entry(entry)
             || !matches!(name, "current_timestamp" | "now" | "localtimestamp")
         {
-            return Ok(false);
+            return Ok(ClockPrecision::None);
         }
         let zone = self.ctx.conf.session_zone;
         let sql_type = |t: Option<&DataType>| {
@@ -190,15 +207,11 @@ impl Resolver<'_> {
             }
         };
         match p {
-            6 => Ok(true),
-            7..=9 if self.ctx.conf.timestamp_nanos_types => Err(AnalysisError::new(
-                krishiv_common::error::KrishivUnsupportedFeature {
-                    feature: format!(
-                        "`{name}({p})`: the nanosecond-precision timestamp types (Krishiv 0.3.1)"
-                    ),
-                },
-                e.origin,
-            )),
+            6 => Ok(ClockPrecision::Micros),
+            // `7..=9` fits a `u8`.
+            7..=9 if self.ctx.conf.timestamp_nanos_types => {
+                Ok(ClockPrecision::Nanos(u8::try_from(p).unwrap_or(9)))
+            }
             7..=9 => Err(AnalysisError::new(
                 krishiv_common::error::FeatureNotEnabled {
                     feature_name: "Nanosecond-precision timestamp types".to_owned(),
@@ -234,9 +247,31 @@ impl Resolver<'_> {
         kids: &[Bound],
     ) -> Result<(Vec<Bound>, ArgType), AnalysisError> {
         let n = kids.len();
-        if n == 1 && self.timestamp_precision_call(entry, e, &kids[0])? {
-            // `current_timestamp(6)` is the call without its argument, and so named.
-            return self.typed_call(entry, e, &[]);
+        if n == 1 {
+            match self.timestamp_precision_call(entry, e, &kids[0])? {
+                ClockPrecision::None => {}
+                // `current_timestamp(6)` is the call without its argument, and so named.
+                ClockPrecision::Micros => return self.typed_call(entry, e, &[]),
+                // `current_timestamp(9)`: the call keeps the folded precision as an `INT`
+                // literal, which the executor's bind reads; `node.rs` names it as Spark does.
+                ClockPrecision::Nanos(p) => {
+                    let precision = Bound {
+                        expr: Arc::new(
+                            Expr::new(ExprNode::Literal(Literal::Integer(i32::from(p))))
+                                .with_origin(kids[0].expr.origin),
+                        ),
+                        ty: arg_type(DataType::Integer, false),
+                        shown: Some(kids[0].shown()),
+                        ..kids[0].clone()
+                    };
+                    let ty = if entry.id.name() == "localtimestamp" {
+                        DataType::TimestampNtzNanos { precision: p }
+                    } else {
+                        DataType::TimestampNanos { precision: p }
+                    };
+                    return Ok((vec![precision], ArgType::new(ty, false)));
+                }
+            }
         }
         if !entry.arity.accepts(n) {
             return Err(AnalysisError::new(
@@ -308,6 +343,7 @@ impl Resolver<'_> {
             .with_sql(&sql)
             .with_ansi(ansi)
             .with_profile(self.ctx.profile)
+            .with_nanos_types(self.ctx.conf.timestamp_nanos_types)
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
             .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string);
@@ -330,6 +366,7 @@ impl Resolver<'_> {
             .with_bound_sql(&bound_sql)
             .with_ansi(ansi)
             .with_profile(self.ctx.profile)
+            .with_nanos_types(self.ctx.conf.timestamp_nanos_types)
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
             .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string);
@@ -707,6 +744,19 @@ impl Resolver<'_> {
             TIME_TYPE_CONF.to_owned(),
             krishiv_common::secret::OptionValue::from_user(TIME_TYPE_CONF, infers_time.to_string()),
         );
+        // Under `timeParserPolicy=LEGACY` Spark's `CSVInferSchema` tries only
+        // the `FastDateFormat` timestamp pattern and never a DATE (4.2.1 and
+        // 4.3.0 runs, `csv_expr` of `time-text-profiles.json`), as the file
+        // read does: the session's policy, never an option.
+        if self.ctx.conf.legacy_time_parser {
+            user.insert(
+                PARSER_POLICY_CONF.to_owned(),
+                krishiv_common::secret::OptionValue::from_user(
+                    PARSER_POLICY_CONF,
+                    "LEGACY".to_owned(),
+                ),
+            );
+        }
         let options = schema
             .parse(&user, &krishiv_common::config::Config::new())
             .map_err(|err| AnalysisError::new(err, e.origin))?

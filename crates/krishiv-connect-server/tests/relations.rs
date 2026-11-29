@@ -83,15 +83,18 @@ fn attr(name: &str) -> pb::Expression {
 
 /// Runs `plan` and returns its rows as text, `NULL` for a null, sorted.
 async fn run(run: &Running, rel: pb::Relation) -> Result<Vec<Vec<String>>, tonic::Status> {
+    execute(run, OpType::Root(Box::new(rel))).await
+}
+
+/// `run` for a relation or a command.
+async fn execute(run: &Running, op: OpType) -> Result<Vec<Vec<String>>, tonic::Status> {
     let request = pb::ExecutePlanRequest {
         session_id: SESSION.to_owned(),
         user_context: Some(pb::UserContext {
             user_id: "someone".to_owned(),
             ..Default::default()
         }),
-        plan: Some(pb::Plan {
-            op_type: Some(OpType::Root(Box::new(rel))),
-        }),
+        plan: Some(pb::Plan { op_type: Some(op) }),
         ..Default::default()
     };
     let mut grpc = tonic::client::Grpc::new(run.channel.clone());
@@ -202,7 +205,47 @@ async fn deduplicate_over_a_subset_keeps_one_row_per_key_in_the_input_order() {
         within_watermark: None,
     })));
     let status = run(&server, unknown).await.expect_err("refused");
-    assert_eq!(error_class(&status), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    assert_eq!(error_class(&status), "UNRESOLVED_COLUMN_AMONG_FIELD_NAMES");
+}
+
+fn twin() -> pb::Relation {
+    relation(RelType::Sql(pb::Sql {
+        query: "SELECT v, id, id2 AS id FROM VALUES (1, 'x', 10), (2, 'x', 20) AS t(id, v, id2)"
+            .to_owned(),
+        ..Default::default()
+    }))
+}
+
+fn dedup_twin(keys: &[&str]) -> pb::Relation {
+    relation(RelType::Deduplicate(Box::new(pb::Deduplicate {
+        input: Some(Box::new(twin())),
+        column_names: keys.iter().map(|k| (*k).to_owned()).collect(),
+        all_columns_as_keys: None,
+        within_watermark: None,
+    })))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deduplicate_over_a_subset_keeps_duplicate_named_columns() {
+    let server = start().await;
+    // Both rows share `v`, so one is kept; which one is not defined, so check its shape.
+    let rows = run(&server, dedup_twin(&["v"])).await.expect("runs");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], "x");
+    assert!(
+        [["1", "10"], ["2", "20"]].contains(&[rows[0][1].as_str(), rows[0][2].as_str()]),
+        "{rows:?}"
+    );
+}
+
+/// A subset name that matches two columns keys on both (Spark's `ResolveDeduplicate` filters
+/// by name rather than finding one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subset_name_matching_two_columns_keys_on_both() {
+    let server = start().await;
+    let mut rows = run(&server, dedup_twin(&["id"])).await.expect("runs");
+    rows.sort();
+    assert_eq!(rows, strings(&[&["x", "1", "10"], &["x", "2", "20"]]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1177,4 +1220,111 @@ async fn zip_merges_two_independent_range_inputs() {
         run(&server, zip(range(), range())).await.expect("runs"),
         strings(&[&["0", "0"], &["1", "1"], &["2", "2"]])
     );
+}
+
+/// `relation` as a client's `DataFrame` sends it: with its `plan_id`.
+fn planned(plan_id: i64, mut rel: pb::Relation) -> pb::Relation {
+    rel.common = Some(pb::RelationCommon {
+        plan_id: Some(plan_id),
+        ..Default::default()
+    });
+    rel
+}
+
+/// `df["name"]` of the `DataFrame` with `plan_id`.
+fn column_of(plan_id: i64, name: &str) -> pb::Expression {
+    pb::Expression {
+        common: None,
+        expr_type: Some(pb::expression::ExprType::UnresolvedAttribute(
+            pb::expression::UnresolvedAttribute {
+                unparsed_identifier: name.to_owned(),
+                plan_id: Some(plan_id),
+                is_metadata_column: None,
+            },
+        )),
+    }
+}
+
+/// QA2-23: after `left.join(right, "id", "left")` a reference to either input's column resolves,
+/// the merged-away key included (Spark 4.2 over Connect: `right["id"]` is the right side's own
+/// key, NULL where nothing matched).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reference_to_an_input_resolves_after_a_using_join() {
+    let server = start().await;
+    let left = planned(
+        1,
+        sql("SELECT * FROM VALUES (1, 'x'), (2, 'x2') AS t(id, v)"),
+    );
+    let right = planned(
+        2,
+        sql("SELECT * FROM VALUES (1, 'y'), (3, 'y3') AS t(id, v)"),
+    );
+    let joined = relation(RelType::Join(Box::new(pb::Join {
+        left: Some(Box::new(left)),
+        right: Some(Box::new(right)),
+        join_condition: None,
+        join_type: pb::join::JoinType::LeftOuter as i32,
+        using_columns: vec!["id".to_owned()],
+        join_data_type: None,
+    })));
+    let picked = project(
+        joined,
+        vec![
+            column_of(1, "id"),
+            column_of(2, "id"),
+            column_of(1, "v"),
+            column_of(2, "v"),
+        ],
+    );
+    assert_eq!(
+        run(&server, picked).await.expect("runs"),
+        strings(&[&["1", "1", "x", "y"], &["2", "NULL", "x2", "NULL"]])
+    );
+}
+
+#[tokio::test]
+async fn a_column_of_a_sql_dataframe_resolves_by_its_plan_id() {
+    let server = start().await;
+    let view = pb::CreateDataFrameViewCommand {
+        input: Some(sql("SELECT * FROM VALUES (1, 'a'), (2, 'b') AS t(k, v)")),
+        name: "pt".to_owned(),
+        is_global: false,
+        replace: false,
+    };
+    let command = pb::command::CommandType::CreateDataframeView(Box::new(view));
+    let command = pb::Command {
+        command_type: Some(command),
+    };
+    execute(&server, OpType::Command(Box::new(command)))
+        .await
+        .expect("view");
+    for query in [
+        "SELECT * FROM VALUES (1, 'a'), (2, 'b') AS t(k, v)",
+        // A text that reads a view is lowered and expanded before analysis.
+        "SELECT k, v FROM pt",
+        "SELECT * FROM pt ORDER BY k LIMIT 5",
+        "WITH c AS (SELECT k, v FROM pt) SELECT * FROM c",
+        "WITH unused AS (SELECT 1) SELECT k, v FROM pt",
+        "WITH c AS (SELECT * FROM VALUES (1, 'a'), (2, 'b') AS t(k, v)) SELECT * FROM c",
+    ] {
+        let df = || planned(7, sql(query));
+        let rows = run(&server, project(df(), vec![column_of(7, "v")]))
+            .await
+            .unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(rows, strings(&[&["a"], &["b"]]), "{query}");
+        // Through a relation that passes its input's columns on, too.
+        let rows = run(
+            &server,
+            project(
+                relation(RelType::Limit(Box::new(pb::Limit {
+                    input: Some(Box::new(df())),
+                    limit: 5,
+                }))),
+                vec![column_of(7, "k")],
+            ),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(rows, strings(&[&["1"], &["2"]]), "{query}");
+    }
 }

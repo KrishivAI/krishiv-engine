@@ -8,16 +8,21 @@ use krishiv_kernels::cast::{format_time, parse_time, parse_time_nanos};
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone, zone_id};
 use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose, Zone};
 use krishiv_kernels::text::{
-    spark_string_to_date, spark_string_to_timestamp, spark_string_to_timestamp_ntz, today_in,
+    spark_string_to_date, spark_string_to_timestamp, spark_string_to_timestamp_ntz,
+    split_timestamp_nanos, timestamp_nanos_of, timestamp_string_sub_micros, today_in,
 };
 
 use crate::options::FormatOptions;
 
 /// Spark's default write patterns.
 const DATE_PATTERN: &str = "yyyy-MM-dd";
-const TIMESTAMP_PATTERN: &str = "yyyy-MM-dd'T'HH:mm:ss[.SSS][XXX]";
+const TIMESTAMP_PATTERN: &str = "yyyy-MM-dd'T'HH:mm:ss[.SSS][XXXXX]";
+/// [`TIMESTAMP_PATTERN`] without an offset's seconds (Spark 3.5, or
+/// `spark.sql.files.supportSecondOffsetFormat` off).
+const TIMESTAMP_PATTERN_MINUTES: &str = "yyyy-MM-dd'T'HH:mm:ss[.SSS][XXX]";
 const NTZ_PATTERN: &str = "yyyy-MM-dd'T'HH:mm:ss[.SSS]";
-/// The `FastDateFormat` read patterns of dates and timestamps under LEGACY.
+/// The `FastDateFormat` patterns of dates and timestamps under LEGACY (read
+/// and write defaults alike).
 const LEGACY_DATE: &str = "yyyy-MM-dd";
 const LEGACY_TIMESTAMP: &str = "yyyy-MM-dd'T'HH:mm:ss.SSSXXX";
 
@@ -84,8 +89,7 @@ impl Datetimes {
     /// # Errors
     /// An invalid pattern or time zone.
     pub(crate) fn csv(o: &FormatOptions, purpose: Purpose) -> Result<Self, KrishivError> {
-        let prefer_date = o.bool("preferDate").unwrap_or(true) && !crate::text::legacy_parser(o);
-        Self::build(o, purpose, prefer_date)
+        Self::build(o, purpose, crate::text::prefer_date(o)?)
     }
 
     fn build(
@@ -105,24 +109,39 @@ impl Datetimes {
                 (None, Purpose::Parse | Purpose::ParseNtz) => Ok(None),
             }
         };
-        // Under LEGACY (the CSV and JSON options carry the policy) reading
-        // takes `FastDateFormat` patterns, Spark's legacy defaults when none
-        // is named (`JSONOptions`/`CSVOptions` `dateFormatInRead`, `timestampFormatInRead`).
-        let legacy =
-            matches!(purpose, Purpose::Parse | Purpose::ParseNtz) && crate::text::legacy_parser(o);
+        // Under LEGACY (the CSV and JSON options carry the policy) dates and
+        // timestamps take `FastDateFormat` patterns, Spark's legacy defaults
+        // when none is named, for reading and writing alike
+        // (`JSONOptions`/`CSVOptions` `dateFormatInRead`, `timestampFormatInRead`,
+        // `commonTimestampFormat`; the generators build `FAST_DATE_FORMAT`
+        // formatters). `TIMESTAMP_NTZ` keeps the `java.time` pattern. The
+        // generators build their formatters eagerly, so a pattern that does
+        // not compile fails the write, never one value.
+        let legacy = crate::text::legacy_parser(o);
+        let reading = matches!(purpose, Purpose::Parse | Purpose::ParseNtz);
         let (date, timestamp) = if legacy {
+            let fast = |opt: &str, default: &str| -> Result<DateTimePattern, KrishivError> {
+                let p = DateTimePattern::new_fast(o.str(opt).unwrap_or(default));
+                match p.build_error() {
+                    Some(e) if !reading => Err(e),
+                    _ => Ok(p),
+                }
+            };
             (
-                Some(DateTimePattern::new_fast(
-                    o.str("dateFormat").unwrap_or(LEGACY_DATE),
-                )),
-                Some(DateTimePattern::new_fast(
-                    o.str("timestampFormat").unwrap_or(LEGACY_TIMESTAMP),
-                )),
+                Some(fast("dateFormat", LEGACY_DATE)?),
+                Some(fast("timestampFormat", LEGACY_TIMESTAMP)?),
             )
         } else {
             (
                 pattern("dateFormat", DATE_PATTERN)?,
-                pattern("timestampFormat", TIMESTAMP_PATTERN)?,
+                pattern(
+                    "timestampFormat",
+                    if o.bool(crate::text::SECOND_OFFSETS_CONF).unwrap_or(true) {
+                        TIMESTAMP_PATTERN
+                    } else {
+                        TIMESTAMP_PATTERN_MINUTES
+                    },
+                )?,
             )
         };
         let ntz = pattern("timestampNTZFormat", NTZ_PATTERN)?;
@@ -328,4 +347,91 @@ impl Datetimes {
             None => Err(crate::error::internal("a timestamp pattern for writing")),
         }
     }
+
+    /// A `TIMESTAMP_LTZ(precision)` (nanoseconds since the epoch) from text, as Spark 4.3's
+    /// `parseNanos`: the pattern, else the default grammar on the text as written; no fallback to
+    /// the default grammar after a pattern fails. Digits past `precision` are floored.
+    ///
+    /// # Errors
+    /// A region zone id in the text; `DATETIME_OVERFLOW` for an instant past the nanosecond
+    /// carrier (1677-09-21 to 2262-04-11).
+    pub(crate) fn parse_timestamp_nanos(
+        &self,
+        s: &str,
+        precision: u8,
+    ) -> Result<Option<i64>, KrishivError> {
+        let rules = self.rules()?;
+        let parsed = match &self.timestamp {
+            Some(p) => p.parse_timestamp_nanos(s, rules)?,
+            // As written: Spark's `GMT` clean-up belongs to the microsecond fallback, which the
+            // nanosecond types do not have.
+            None => spark_string_to_timestamp(s, rules, self.today)?
+                .map(|m| (m, timestamp_string_sub_micros(s))),
+        };
+        parsed.map(|v| nanos_of(v, precision)).transpose()
+    }
+
+    /// A `TIMESTAMP_NTZ(precision)` (local nanoseconds) from text, as Spark 4.3's
+    /// `parseWithoutTimeZoneNanos(s, precision, false)`; digits past `precision` are floored.
+    ///
+    /// # Errors
+    /// A region zone id in the text; `DATETIME_OVERFLOW` past the nanosecond carrier.
+    pub(crate) fn parse_ntz_nanos(
+        &self,
+        s: &str,
+        precision: u8,
+    ) -> Result<Option<i64>, KrishivError> {
+        let parsed = match &self.ntz {
+            Some(p) => p.parse_local_nanos(s, false)?,
+            None => spark_string_to_timestamp_ntz(s).map(|m| (m, timestamp_string_sub_micros(s))),
+        };
+        parsed.map(|v| nanos_of(v, precision)).transpose()
+    }
+
+    /// `nanos` (a `TIMESTAMP_LTZ(precision)` instant) as text in the session zone, as Spark 4.3's
+    /// `formatNanos`: floored to `precision`, then the pattern prints as many digits as it has.
+    ///
+    /// # Errors
+    /// A value the pattern cannot show.
+    pub(crate) fn format_timestamp_nanos(
+        &self,
+        nanos: i64,
+        precision: u8,
+    ) -> Result<String, KrishivError> {
+        let (micros, rest) = split_timestamp_nanos(nanos, precision);
+        match &self.timestamp {
+            Some(p) => p.format_timestamp_nanos(micros, rest, self.zone()?),
+            None => Err(crate::error::internal("a timestamp pattern for writing")),
+        }
+    }
+
+    /// `nanos` (a `TIMESTAMP_NTZ(precision)` local date-time) as text, as Spark 4.3's
+    /// `formatWithoutTimeZoneNanos`.
+    ///
+    /// # Errors
+    /// A value the pattern cannot show.
+    pub(crate) fn format_ntz_nanos(
+        &self,
+        nanos: i64,
+        precision: u8,
+    ) -> Result<String, KrishivError> {
+        let (micros, rest) = split_timestamp_nanos(nanos, precision);
+        match &self.ntz {
+            Some(p) => p.format_local_nanos(micros, rest),
+            None => Err(crate::error::internal("a timestamp pattern for writing")),
+        }
+    }
+}
+
+/// Microseconds and the nanoseconds within them as one nanosecond value floored to `precision`.
+///
+/// # Errors
+/// `DATETIME_OVERFLOW` past the `i64` nanosecond carrier.
+fn nanos_of((micros, rest): (i64, u16), precision: u8) -> Result<i64, KrishivError> {
+    timestamp_nanos_of(micros, rest, precision).ok_or_else(|| {
+        krishiv_common::error::DatetimeOverflow {
+            operation: "read a nanosecond timestamp from text".to_owned(),
+        }
+        .into()
+    })
 }

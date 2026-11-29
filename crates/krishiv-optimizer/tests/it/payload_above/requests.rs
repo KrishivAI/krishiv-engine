@@ -98,9 +98,10 @@ fn nothing_is_requested_when_another_gate_refuses() {
             "SELECT dk, dname, sum(dek) FROM f, d WHERE fk = dk GROUP BY dk, dname",
             "reads the dimension",
         ),
-        // The payload's width.
+        // The payload's width, where the aggregate does not reduce (`fl` has a
+        // value per row).
         (
-            "SELECT dk, dek, sum(fv) FROM f, d WHERE fk = dk GROUP BY dk, dek",
+            "SELECT dk, dek, fl, sum(fv) FROM f, d WHERE fk = dk GROUP BY dk, dek, fl",
             "payload",
         ),
     ] {
