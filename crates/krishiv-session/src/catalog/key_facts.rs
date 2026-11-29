@@ -48,7 +48,7 @@ impl QueryCatalog {
             .get(&DISCOVER_KEYS_TIMEOUT)
             .and_then(ConfigValue::as_duration)
             .unwrap_or_default();
-        let deadline = *deadline.get_or_insert_with(|| std::time::Instant::now() + budget);
+        let deadline = query_deadline(deadline, budget, std::time::Instant::now());
         // Under the session's pool, so the arbitrator and
         // `krishiv.session.memoryLimit` see the counts (no query pool exists
         // while planning).
@@ -94,5 +94,38 @@ impl QueryCatalog {
             }
         }
         notes
+    }
+}
+
+/// The query's key-count deadline: set by the first call (`now + budget`),
+/// kept by every later one, so the rounds of one planning share one budget.
+fn query_deadline(
+    slot: &mut Option<std::time::Instant>,
+    budget: std::time::Duration,
+    now: std::time::Instant,
+) -> std::time::Instant {
+    *slot.get_or_insert(now + budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::query_deadline;
+
+    #[test]
+    fn a_later_round_keeps_the_first_rounds_deadline() {
+        let t0 = Instant::now();
+        let budget = Duration::from_secs(60);
+        let mut slot = None;
+        assert_eq!(query_deadline(&mut slot, budget, t0), t0 + budget);
+        // A second round 50 s later has 10 s left, not a fresh minute.
+        let later = t0 + Duration::from_secs(50);
+        let deadline = query_deadline(&mut slot, budget, later);
+        assert_eq!(deadline, t0 + budget);
+        assert_eq!(
+            deadline.saturating_duration_since(later),
+            Duration::from_secs(10)
+        );
     }
 }

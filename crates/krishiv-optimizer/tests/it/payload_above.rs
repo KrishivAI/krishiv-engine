@@ -375,13 +375,19 @@ fn resolve(sql: &str) -> Plan {
 /// (NULL keys on both sides included) and a fixed point; returns the text
 /// and the move note.
 fn fires(sql: &str, stats: &dyn Statistics) -> (String, String) {
+    let (text, m) = fires_n(sql, stats);
+    assert_eq!(m.len(), 1, "{sql}\n{m:?}\n{text}");
+    (text, m[0].clone())
+}
+
+/// As [`fires`], where a second join of the plan may move as well (a narrow
+/// one whose aggregate reduces); returns every move note.
+fn fires_n(sql: &str, stats: &dyn Statistics) -> (String, Vec<String>) {
     let plan = resolve(sql);
     let (_, text, notes) = check(&plan, stats, &dbs(false));
     let m = moved(&notes);
-    // A second join of the plan may move as well (a narrow one whose
-    // aggregate reduces); the first is the one the caller asks about.
     assert!(!m.is_empty(), "{sql}\n{notes:?}\n{text}");
-    (text, m[0].clone())
+    (text, m.into_iter().cloned().collect())
 }
 
 /// The rule refuses `sql` with `stats` and notes a refusal containing `why`;
@@ -857,16 +863,20 @@ fn accepted_shapes_keep_the_rows() {
              WHERE fk = t.k GROUP BY t.k, t.n",
             &facts(),
         ),
-        // The proof through a `Shift` (a second instance of `d`).
-        (
-            "SELECT b.dk, b.dname, sum(fv) FROM f JOIN d a ON fk = a.dk \
-             JOIN d b ON fk = b.dk GROUP BY b.dk, b.dname",
-            &facts(),
-        ),
     ];
     for (sql, stats) in cases {
         fires(sql, *stats);
     }
+    // The proof through a `Shift` (a second instance of `d`): `b` moves with
+    // its payload, then `a`, grouped by its key alone, as a narrow payload
+    // whose aggregate reduces (1M rows into 1,000 groups).
+    let (_, m) = fires_n(
+        "SELECT b.dk, b.dname, sum(fv) FROM f JOIN d a ON fk = a.dk \
+         JOIN d b ON fk = b.dk GROUP BY b.dk, b.dname",
+        &facts(),
+    );
+    assert_eq!(m.len(), 2, "{m:?}");
+    assert!(m[1].contains("payload []"), "{m:?}");
 }
 
 /// A left outer join above the dimension's join that reads the dimension

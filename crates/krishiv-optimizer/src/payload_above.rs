@@ -64,7 +64,9 @@
 //!   below 2^53) from the argument's range times the rows of `Path'(X)`,
 //!   estimated from statistics only, with eager aggregation's 8× margin, and
 //!   floating-point `sum` and `avg` and the one-argument moments (`stddev*`,
-//!   `var*`, `variance`, `skewness`, `kurtosis`), which raise on no row.
+//!   `var*`, `variance`, `skewness`, `kurtosis`) over a numeric argument,
+//!   which raise on no row; under `krishiv.deterministicOrder` the
+//!   floating-point calls stay (the move can hang on a key count's timeout).
 //!   Each new group folds exactly the rows its old group folded; only their
 //!   order can change, as under any join reorder, and a float aggregate's
 //!   last bits already depend on the partitioning (as in Spark). `corr` and
@@ -774,7 +776,7 @@ fn try_candidate(
         );
     }
     for (_, f) in &calls {
-        if let Err(why) = accumulates_safely(f, &path_est) {
+        if let Err(why) = accumulates_safely(f, &path_est, ctx.bound) {
             return refuse(why);
         }
     }
@@ -936,7 +938,11 @@ fn call_reads_x(f: &ResolvedFunction, dcols: &Attrs) -> Result<(), String> {
 /// `count`, `min`, `max`, `sum`, `avg` and the one-argument moments, or an
 /// integer or decimal sum buffer whose bound is not
 /// proven (argument magnitude × rows × 8 below the buffer's limit).
-fn accumulates_safely(f: &ResolvedFunction, rel: &RelStats) -> Result<(), String> {
+fn accumulates_safely(
+    f: &ResolvedFunction,
+    rel: &RelStats,
+    bound: GroupsBound,
+) -> Result<(), String> {
     let name = f.id.name();
     // By identity, never by name: a session UDAF named `max` is not `max`.
     if !matches!(f.id, FunctionId::Registry { .. }) {
@@ -946,6 +952,42 @@ fn accumulates_safely(f: &ResolvedFunction, rel: &RelStats) -> Result<(), String
     }
     let arg = f.args.first();
     let arg_type = arg.and_then(|a| crate::expr::data_type(a));
+    let numeric = matches!(
+        arg_type,
+        Some(
+            DataType::Byte
+                | DataType::Short
+                | DataType::Integer
+                | DataType::Long
+                | DataType::Float
+                | DataType::Double
+                | DataType::Decimal(_)
+        )
+    );
+    let float_sum = matches!(name, "sum" | "avg" | "mean")
+        && matches!(arg_type, Some(DataType::Float | DataType::Double));
+    let moment = numeric
+        && matches!(
+            name,
+            "stddev"
+                | "std"
+                | "stddev_samp"
+                | "stddev_pop"
+                | "variance"
+                | "var_samp"
+                | "var_pop"
+                | "skewness"
+                | "kurtosis"
+        );
+    // Under `krishiv.deterministicOrder` a result must not depend on the
+    // wall clock: whether the move fires can (a key count past
+    // `discoverKeys.timeout` proves nothing, a later run reads its cached
+    // fact), and a floating-point result's last bits follow the fold order.
+    if (float_sum || moment) && bound == GroupsBound::Product {
+        return Err(format!(
+            "{name} has a floating-point result, whose last bits would depend on the move under krishiv.deterministicOrder"
+        ));
+    }
     let limit = match (name, &arg_type) {
         // No buffer that raises: `count`, `min`, `max`. Floating-point `sum` and `avg` and the one-argument moments raise
         // on no row under ANSI or not (no overflow check; a moment without
@@ -954,12 +996,8 @@ fn accumulates_safely(f: &ResolvedFunction, rel: &RelStats) -> Result<(), String
         // one folded; only their order can differ, as under any join reorder
         // the optimizer makes, and the engine's float aggregates already
         // depend on the partitioning, as Spark's do (`moments.rs`).
-        (
-            "count" | "min" | "max" | "stddev" | "std" | "stddev_samp" | "stddev_pop" | "variance"
-            | "var_samp" | "var_pop" | "skewness" | "kurtosis",
-            _,
-        )
-        | ("sum" | "avg" | "mean", Some(DataType::Float | DataType::Double)) => return Ok(()),
+        ("count" | "min" | "max", _) => return Ok(()),
+        _ if float_sum || moment => return Ok(()),
         // `avg` of integers sums in a double: exact, so order-free, while
         // every partial sum stays below 2^53.
         (
@@ -1005,6 +1043,8 @@ fn accumulates_safely(f: &ResolvedFunction, rel: &RelStats) -> Result<(), String
 /// distinct counts of every key must be known, and `bound` picks the fewest
 /// groups the keys can make or their product (as eager aggregation's gate).
 fn reduces(keys: &[BoundColumn], rel: &RelStats, bound: GroupsBound) -> Result<(), String> {
+    // Called under `Least` too: it refuses a key whose distinct count is
+    // guessed, which `least_groups_of` alone would accept.
     let most = groups_of(keys, rel)?;
     let groups = match bound {
         GroupsBound::Least => least_groups_of(keys, rel),

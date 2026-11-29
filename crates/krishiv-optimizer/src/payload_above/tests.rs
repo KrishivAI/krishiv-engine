@@ -136,12 +136,14 @@ impl Statistics for Stats {
             .iter()
             .map(|c| {
                 let distinct = match c.name.as_str() {
-                    "fk" | "dk" | "dname" => 1_000,
-                    "dek" | "ek" | "ename" => 10,
-                    _ => rows,
+                    "fk" | "dk" | "dname" => Some(1_000),
+                    "dek" | "ek" | "ename" => Some(10),
+                    // No distinct count: a key over it is a guess.
+                    "fu" => None,
+                    _ => Some(rows),
                 };
                 let stats = ColumnStats {
-                    distinct: Some(distinct),
+                    distinct,
                     nulls: Some(0),
                     ..ColumnStats::default()
                 };
@@ -397,6 +399,7 @@ fn f_wide() -> Arc<LogicalPlan> {
             double(10, "fv"),
             double(11, "fw"),
             int(9, "dname"),
+            int(12, "fu"),
         ],
     )
 }
@@ -513,4 +516,60 @@ fn a_wide_payload_moves_without_a_reduction() {
         call_named("count", &[int(0, "fk")], DataType::Long),
     ));
     assert!(moved(&notes), "{notes:?}");
+}
+
+#[test]
+fn floating_point_results_stay_under_deterministic_order() {
+    // Whether the move fires can depend on the wall clock (a key count past
+    // its timeout), and a float result's last bits on the fold order.
+    let fv = double(10, "fv");
+    for name in ["sum", "avg", "stddev_samp", "var_pop"] {
+        let notes = notes_with(
+            grouped(
+                &by_dimension(),
+                call_named(name, std::slice::from_ref(&fv), DataType::Double),
+            ),
+            GroupsBound::Product,
+        );
+        assert!(!moved(&notes), "{name}: {notes:?}");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("krishiv.deterministicOrder")),
+            "{name}: {notes:?}"
+        );
+    }
+    // Exact calls still move in that mode.
+    let notes = notes_with(
+        grouped(
+            &by_dimension(),
+            call_named("count", std::slice::from_ref(&fv), DataType::Long),
+        ),
+        GroupsBound::Product,
+    );
+    assert!(moved(&notes), "{notes:?}");
+}
+
+#[test]
+fn a_moment_of_a_non_numeric_argument_does_not_move() {
+    refused(
+        grouped(
+            &by_dimension(),
+            call_named("stddev", &[string(1, "fs")], DataType::Double),
+        ),
+        "is not known to accumulate without raising",
+    );
+}
+
+#[test]
+fn a_narrow_payload_refuses_where_a_key_count_is_a_guess() {
+    // `fu` has no distinct count: the reduction cannot be read from
+    // statistics, so the move is refused (and no key is asked for).
+    refused(
+        grouped(
+            &[int(3, "dk"), int(12, "fu")],
+            call_named("count", &[int(0, "fk")], DataType::Long),
+        ),
+        "the distinct count of fu is a guess",
+    );
 }
