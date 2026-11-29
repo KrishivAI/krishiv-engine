@@ -37,10 +37,11 @@ executor: `mock_exec` in `krishiv-testkit/tests/file_format_mock.rs`.
 `join/` hash join (P2-T052a): `mod.rs` API + Spark semantics · `keys.rs` row-format keys, seeded foldhash,
 radix partitions · `table.rs` row arena + `JoinTable` (shared `KeyTable`, E02) · `build.rs` build
 sink (also the runtime filter producer, P2-T163: per-driver partials, published at finalize, `Disabled` on drop) ·
-`direct.rs` (perf lever J1, `krishiv.exec.join.directIndex`) the direct index of a tiny build: at most 4,096 rows, one
-non-null-safe `Int32`/`Int64` row-layout key spanning at most four slots a row; the first probe driver builds it from the
-level-0 tables (none spilled) into `build.rs` `Level0::direct`, shared by every driver and dropped with the tables; with lever
-P3 a build whose tables hold at most 256 KiB also has its payload decoded once (`DirectPayload`, reserved for the index's life, one copy per
+`direct.rs` (perf lever J1, `krishiv.exec.join.directIndex`) the direct index of a small build: one
+non-null-safe `Int32`/`Int64` row-layout key spanning at most four slots a row and 2^20 slots; the first probe driver builds it from the
+level-0 tables (none spilled) into `build.rs` `Level0::direct`, shared by every driver and dropped with the tables; a build of more than 4,096 rows (lever J2, up to 2^20)
+only when the key range its sink folded (`KeyRange`, `Level0::key_range`) fits, and only once the probe drivers have probed four times its rows (`Level0::probed`, `probe.rs` `direct_index`); slots and decoded payload are bounded by `DirectBudget` (`Level0::direct_budget`: a thirty-second of the query's memory limit, 384 KiB to 72 MiB; J1's limits for a build without a spill scope, the job-lifetime shared broadcast build); with lever
+P3 a build whose tables hold at most 64 MiB also has its payload decoded once (`DirectPayload`, reserved for the index's life, one copy per
 build; probes `take` build columns from it, sparse view columns `gc`'d; `direct_payload_rows`), and `Cursor::new` then finds each row's partition and newest row by `key - min`
 (no encode, no hash; null-aware anti, grace partitions and detailed metrics keep the hashed probe; `direct_probe_rows`); lever C: an unweighted inner join without a filter or single-match check over unique build keys and a decoded payload emits its pairs in one pass (`Cursor::next_direct_inner`: no chain walk, no match state; `direct_inner_rows`) ·
 `probe.rs` probe operator + match cursor (its first read of the build, `BuildGlobal::built`, ends the build's idle
