@@ -794,11 +794,13 @@ impl Session {
                 if let Err(e) = &first
                     && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
                 {
+                    // An embedded `DEFAULT` is invalid even beside a bare one (which would read the default).
+                    if row_query_has_embedded_default(query) {
+                        return Err(DefaultPlacementInvalid {}.into());
+                    }
                     if let Some(rewritten) = default_row_query(query, inner, &stored) {
                         inner_sql = padded_select("", &rewritten, query.span.start, "");
                         first = self.analyze_variable_query(&inner_sql).await;
-                    } else if row_query_has_embedded_default(query) {
-                        return Err(DefaultPlacementInvalid {}.into());
                     }
                 }
                 let inner_analysis =

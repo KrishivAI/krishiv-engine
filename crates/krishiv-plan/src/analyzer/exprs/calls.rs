@@ -345,6 +345,7 @@ impl Resolver<'_> {
         // A constant map key cast to the key type: Spark folds the cast before it runs, so a key
         // that cannot be cast raises even over no rows (`m.field` on `MAP<BIGINT, ..>`).
         if is_builtin_entry(entry)
+            && !self.in_cond
             && matches!(entry.id.name(), "__subscript" | "element_at")
             && matches!(
                 kids.first().and_then(|k| k.ty.data_type.as_ref()),

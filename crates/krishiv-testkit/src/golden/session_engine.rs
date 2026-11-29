@@ -933,13 +933,17 @@ fn nested_view_ddl(table: &Table) -> Option<String> {
         let mut cols = Vec::with_capacity(table.columns.len());
         for (i, c) in table.columns.iter().enumerate() {
             let lit = cell_literal(row.get(i).unwrap_or(&Cell::Null))?;
-            cols.push(format!("CAST({lit} AS {}) AS `{}`", c.spark_type, c.name));
+            cols.push(format!(
+                "CAST({lit} AS {}) AS `{}`",
+                c.spark_type,
+                c.name.replace('`', "``")
+            ));
         }
         selects.push(format!("SELECT {}", cols.join(", ")));
     }
     Some(format!(
         "CREATE OR REPLACE TEMPORARY VIEW `{}` AS {}",
-        table.name,
+        table.name.replace('`', "``"),
         selects.join(" UNION ALL ")
     ))
 }

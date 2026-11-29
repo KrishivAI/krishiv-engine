@@ -365,6 +365,9 @@ fn column(c: &BoundColumn) -> ArgType {
 pub(super) struct Ctx {
     pub(super) agg: bool,
     pub(super) window_fn: bool,
+    /// Under a conditional (`CASE`, `if`, `coalesce`, ...): Spark's constant folding keeps a
+    /// branch that throws when folded unfolded, so an error there is the row's, not analysis's.
+    pub(super) cond: bool,
 }
 
 enum Step {
@@ -389,6 +392,7 @@ impl Resolver<'_> {
         let top = Ctx {
             agg: false,
             window_fn: false,
+            cond: false,
         };
         self.expr_in(top, e, cx)
     }
@@ -568,6 +572,7 @@ impl Resolver<'_> {
                         .collect();
                     let is_secret = self.secret.contains(&addr(&*x));
                     let prev = std::mem::replace(&mut self.secret_scope, is_secret);
+                    self.in_cond = ctx.cond;
                     let b = self.expr_node(&x, &kids, ctx.agg, ctx.window_fn, cx);
                     self.secret_scope = prev;
                     let b = b.map_err(|err| mask_if(is_secret, err))?;
@@ -600,6 +605,7 @@ impl Resolver<'_> {
     #[inline(never)]
     fn child_ctx(&self, x: &Expr, ctx: Ctx) -> Vec<(Arc<Expr>, Ctx)> {
         let agg = ctx.agg || (!ctx.window_fn && self.is_aggregate(x));
+        let cond = ctx.cond || Self::is_conditional(x);
         let mut kids = Vec::new();
         x.for_each_child(&mut |c| {
             kids.push((
@@ -607,6 +613,7 @@ impl Resolver<'_> {
                 Ctx {
                     agg,
                     window_fn: false,
+                    cond,
                 },
             ));
         });
@@ -617,6 +624,15 @@ impl Resolver<'_> {
             first.window_fn = true;
         }
         kids
+    }
+
+    /// Whether `x` is a conditional expression whose branches Spark folds lazily.
+    fn is_conditional(x: &Expr) -> bool {
+        matches!(&x.node, ExprNode::Function(f)
+        if matches!(
+            f.name.to_ascii_lowercase().as_str(),
+            "when" | "case" | "if" | "coalesce" | "nvl" | "ifnull" | "nvl2" | "decode"
+        ))
     }
 
     pub(super) fn is_aggregate(&self, e: &Expr) -> bool {

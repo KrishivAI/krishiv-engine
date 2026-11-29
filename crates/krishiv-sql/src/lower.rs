@@ -1669,24 +1669,6 @@ impl Lowerer {
     /// keeping `struct(...)` as the shown form. A `*` item passes through
     /// for the analyzer to expand, and a multi-name alias is not a field
     /// name.
-    /// A row constructor `(a, b)` is Spark's `CreateStruct` built at parse time, so it shows as
-    /// `named_struct(a, a, b, b)`: a column or alias names its field, anything else is `colN`.
-    fn row_ctor(&mut self, items: &[SelectItem], sp: Span) -> R<IrExpr> {
-        let mut args = Vec::with_capacity(items.len() * 2);
-        for (i, item) in items.iter().enumerate() {
-            let name = match (&item.alias, &item.expr.kind) {
-                (Some(Alias::Name(id)), _) => id.value.clone(),
-                (None, ExprKind::Column(parts)) => parts
-                    .last()
-                    .map_or_else(|| format!("col{}", i + 1), |p| p.value.clone()),
-                _ => format!("col{}", i + 1),
-            };
-            args.push(arc(self.ex(ExprNode::Literal(IrLiteral::String(name)), sp)));
-            args.push(self.arg(&item.expr)?);
-        }
-        Ok(self.call("named_struct", args, sp))
-    }
-
     fn struct_ctor(&mut self, items: &[SelectItem], sp: Span) -> R<IrExpr> {
         let mut args = Vec::with_capacity(items.len());
         for item in items.iter() {
@@ -1710,6 +1692,36 @@ impl Lowerer {
             });
         }
         Ok(self.call("struct", args, sp))
+    }
+
+    /// A row constructor `(a, b)` is Spark's `CreateStruct` built at parse time, so it shows as
+    /// `named_struct(a, a, b, b)`: a column or alias names its field, anything else is `colN`.
+    fn row_ctor(&mut self, items: &[SelectItem], sp: Span) -> R<IrExpr> {
+        let mut args = Vec::with_capacity(items.len() * 2);
+        for (i, item) in items.iter().enumerate() {
+            let name = match &item.alias {
+                Some(Alias::Name(id)) => id.value.clone(),
+                _ => row_field_name(&item.expr).unwrap_or_else(|| format!("col{}", i + 1)),
+            };
+            args.push(arc(self.ex(ExprNode::Literal(IrLiteral::String(name)), sp)));
+            args.push(self.arg(&item.expr)?);
+        }
+        Ok(self.call("named_struct", args, sp))
+    }
+}
+
+/// The field name Spark's `CreateStruct.apply` gives an unaliased item: a column or field its own
+/// name, a lookup by a string literal that literal; parentheses make no node.
+fn row_field_name(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Nested(inner) => row_field_name(inner),
+        ExprKind::Column(parts) => parts.last().map(|p| p.value.clone()),
+        ExprKind::Field(_, f) => Some(f.value.clone()),
+        ExprKind::Subscript(_, key) => match &key.kind {
+            ExprKind::Literal(Literal::String(k)) => Some(k.clone()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

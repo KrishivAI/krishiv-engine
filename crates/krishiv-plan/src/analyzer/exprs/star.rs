@@ -131,15 +131,16 @@ impl Resolver<'_> {
                         arg_names.push(None);
                     }
                 }
-                ExprNode::Star(s) if self.outer_star(s, cx, a.origin)?.is_some() => {
+                ExprNode::Star(s) => {
                     // `COALESCE(t.*)` in a subquery where `t` is the
                     // enclosing query's: the outer references to its columns.
-                    for b in self.outer_star(s, cx, a.origin)?.unwrap_or_default() {
-                        args.push(b.expr);
-                        arg_names.push(None);
+                    if let Some(outer) = self.outer_star(s, cx, a.origin)? {
+                        for b in outer {
+                            args.push(b.expr);
+                            arg_names.push(None);
+                        }
+                        continue;
                     }
-                }
-                ExprNode::Star(s) => {
                     for attr in self.expand(s, cx, a.origin)? {
                         args.push(Arc::new(
                             Expr::new(ExprNode::Resolved(ResolvedExpr::Column(attr.col)))

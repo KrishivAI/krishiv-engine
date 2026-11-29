@@ -1295,6 +1295,8 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                     Some(BindArg::Literal(a)) => {
                         let name = to_utf8(a.as_ref()).ok().map(|t| t.value(0).to_owned());
                         match name {
+                            // Only this arm builds `Unknown`: the other zone functions' `Unknown` arms
+                            // are defensive and never reached (they fail at bind on a bad literal).
                             Some(name) => ZoneArg::Unknown(name),
                             None => return Some((listed, Err(e))),
                         }

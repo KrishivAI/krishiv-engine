@@ -1589,8 +1589,11 @@ impl Resolver<'_> {
                         })?);
                         continue;
                     }
-                    if matches!(bt, T::Date | T::Timestamp | T::TimestampNtz) {
-                        // A datetime bound is neither numeric nor an interval: Spark rejects its type.
+                    if !numeric(&bt)
+                        && !matches!(bt, T::DayTimeInterval { .. } | T::CalendarInterval)
+                    {
+                        // A bound that is neither numeric nor an interval (datetime, string, boolean,
+                        // binary ...): Spark's `checkBoundary` rejects its type.
                         return Err(AnalysisError::new(
                             DatatypeMismatchSpecifiedWindowFrameUnacceptedType {
                                 sql_expr: frame_sql(shown),
