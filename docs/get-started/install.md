@@ -81,7 +81,8 @@ it starts; see [Securing a single-node server](../guides/single-node-server-secu
 Each release attaches the `krishiv` binary to its [GitHub release](https://github.com/KrishivAI/krishiv-engine/releases),
 with a `.sha256` file for each, an SBOM and a build provenance attestation.
 
-The quickest way is the install script. It picks the build for your machine (Linux x86-64 and aarch64, macOS arm64; on
+From 0.3.1 the quickest way is the install script (until that release, krishiv.ai does not serve it; download by
+hand as below). It picks the build for your machine (Linux x86-64 and aarch64, macOS arm64; on
 x86-64 Linux the `krishiv-compat` build when the CPU lacks AVX2), downloads it and `SHA256SUMS` from the release, checks the
 checksum and only then installs `krishiv` into `~/.local/bin`:
 
@@ -96,10 +97,11 @@ curl -fsSL https://krishiv.ai/install.sh | sh
 | `KRISHIV_COMPAT=1` | Install the `krishiv-compat` build even on a CPU that could run the fast one |
 
 `--version 0.3.1` (or `KRISHIV_VERSION`) picks a release and `--dry-run` shows what would happen without changing anything:
-`curl -fsSL https://krishiv.ai/install.sh | sh -s -- --dry-run`. When the GitHub CLI (`gh`, 2.49 or newer) is installed
+`curl -fsSL https://krishiv.ai/install.sh | sh -s -- --dry-run`. When a current GitHub CLI (`gh`) is installed
 and logged in, the script also verifies the build attestation and installs nothing if the check fails
-(`KRISHIV_NO_ATTEST=1` skips it); with an older or logged-out `gh` it says that the attestation was not checked. On Windows,
-`irm https://krishiv.ai/install.ps1 | iex` does the same once the Windows build is in a release.
+(`KRISHIV_NO_ATTEST=1` skips it); with an older or logged-out `gh` it says that the attestation was not checked. On Windows, once the Windows build is in a
+release, `irm https://krishiv.ai/install.ps1 | iex` downloads it, checks it against `SHA256SUMS` and installs it; it
+does not check the attestation and has no flags (set `KRISHIV_VERSION`, `KRISHIV_INSTALL_DIR` or `KRISHIV_DRY_RUN=1`).
 
 To uninstall, delete the file: `rm ~/.local/bin/krishiv`.
 

@@ -53,7 +53,8 @@ cargo add krishiv   # needs Rust 1.97 or newer
 cargo install krishiv-cli   # needs Rust 1.97 or newer
 ```
 
-Or install a prebuilt binary (Linux x86-64 and aarch64, macOS arm64; the checksum is verified before anything is installed):
+From 0.3.1, a one-line script will install a prebuilt binary (Linux x86-64 and aarch64, macOS arm64; the checksum is
+verified before anything is installed). Until that release, krishiv.ai does not serve the script:
 
 ```bash
 curl -fsSL https://krishiv.ai/install.sh | sh

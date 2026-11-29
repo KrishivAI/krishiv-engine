@@ -105,3 +105,13 @@ jobs:
           gh release view "$TAG" > /dev/null || { echo "::error::create the GitHub Release for $TAG first (RELEASING.md)"; exit 1; }
           # If this upload fails, clobbered assets may be missing: re-dispatch this workflow for the same tag (it rebuilds and re-uploads every asset).
           gh release upload "$TAG" --clobber -- *
+
+  # The files exist only now, so the install test runs from here, on what was just uploaded.
+  verify-install:
+    needs: publish
+    permissions:
+      contents: read
+      attestations: read
+    uses: $/.github/workflows/install-release.yml
+    with:
+      version: ${{ github.ref_name }}

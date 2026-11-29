@@ -79,9 +79,9 @@ case "$out" in *"releases/download/v0.3.1/"*) [ ! -e "$work/bin-dry" ] && echo "
 
 # A gh that can verify: a failing check installs nothing, KRISHIV_NO_ATTEST=1 skips it. A gh that cannot
 # verify (no `attestation` command, as in gh before 2.49, or not logged in) is reported and the checksum stands.
-fakegh() { # dir, exit of "attestation verify --help", exit of "auth status", exit of "attestation verify"
+fakegh() { # dir, exit of "attestation verify --help", exit of "auth status", exit of "attestation verify", help text
   mkdir -p "$1"
-  printf '#!/bin/sh\ncase "$*" in\n  "attestation verify --help") exit %s ;;\n  "auth status"*) exit %s ;;\n  "attestation verify "*) echo "fake gh: verify said %s" >&2; exit %s ;;\nesac\nexit 1\n' "$2" "$3" "$4" "$4" >"$1/gh"
+  printf '#!/bin/sh\ncase "$*" in\n  "attestation verify --help") echo "%s"; exit %s ;;\n  "auth status"*) exit %s ;;\n  "attestation verify "*) printf "%%s\\n" "$*" >>"${0%%/*}/verify.args"; echo "fake gh: verify said %s" >&2; exit %s ;;\nesac\nexit 1\n' "${5:---signer-workflow}" "$2" "$3" "$4" "$4" >"$1/gh"
   chmod +x "$1/gh"
 }
 attest() { # name, fake gh dir, expected-exit, expected log text, extra env...
@@ -95,17 +95,38 @@ fakegh "$work/gh-bad" 0 0 1
 fakegh "$work/gh-good" 0 0 0
 fakegh "$work/gh-old" 1 0 1
 fakegh "$work/gh-anon" 0 1 1
+fakegh "$work/gh-noflag" 0 0 1 "--repo only"
 attest attestation-refused "$work/gh-bad" 1 'attestation check failed'
 grep -q 'fake gh: verify said 1' "$work/log-attestation-refused" || { echo "FAIL attestation-refused: gh's reason is hidden"; fails=$((fails + 1)); }
 attest attestation-ok "$work/gh-good" 0 'attestation ok'
 attest attestation-old-gh "$work/gh-old" 0 'attestation not checked'
 attest attestation-gh-not-logged-in "$work/gh-anon" 0 'attestation not checked'
+attest attestation-gh-without-signer-flag "$work/gh-noflag" 0 'attestation not checked'
+grep -q -- '--signer-workflow KrishivAI/krishiv-engine/.github/workflows/publish-release-assets.yml' "$work/gh-good/verify.args" \
+  && echo "ok attestation-signer" || { echo "FAIL attestation-signer"; fails=$((fails + 1)); }
 attest attestation-skipped "$work/gh-bad" 0 'checksum ok' KRISHIV_NO_ATTEST=1
 
 # An Intel Mac has no prebuilt binary: say so before any download.
 mkdir -p "$work/intelmac"; printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n' >"$work/intelmac/uname"; chmod +x "$work/intelmac/uname"
 rc=0; env PATH="$work/intelmac:$PATH" KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$work/bin-intel" sh "$script" >"$work/log-intel" 2>&1 || rc=$?
 if [ "$rc" != 0 ] && grep -q 'cargo install krishiv-cli' "$work/log-intel" && ! grep -q 'downloading' "$work/log-intel"; then echo "ok intel-mac-refused"; else echo "FAIL intel-mac-refused"; cat "$work/log-intel"; fails=$((fails + 1)); fi
+
+# Under Rosetta an Apple Silicon Mac reports x86_64: the arm64 build runs there.
+printf '#!/bin/sh\necho 1\n' >"$work/intelmac/sysctl"; chmod +x "$work/intelmac/sysctl"
+out=$(env PATH="$work/intelmac:$PATH" KRISHIV_INSTALL_DIR="$work/bin-rosetta" sh "$script" --dry-run 2>&1) || true
+case "$out" in *krishiv-macos-arm64*) echo "ok rosetta" ;; *) echo "FAIL rosetta: $out"; fails=$((fails + 1)) ;; esac
+
+# A download that cannot run here (an older glibc) fails with the loader's message and the other ways to
+# install; an earlier install stays as it was and no temporary file is left.
+rel="$work/rel-broken"; mkdir -p "$rel"
+printf '#!/bin/sh\necho "fake loader: GLIBC_2.39 not found" >&2\nexit 1\n' >"$rel/$want"
+(cd "$rel" && sum "$want" >SHA256SUMS)
+mkdir -p "$work/bin-broken"; printf 'previous' >"$work/bin-broken/krishiv"
+rc=0; env KRISHIV_NO_ATTEST=1 KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$work/bin-broken" KRISHIV_CPU_FLAGS="$v3" sh "$script" >"$work/log-broken" 2>&1 || rc=$?
+if [ "$rc" != 0 ] && grep -q 'GLIBC_2.39 not found' "$work/log-broken" && grep -q 'pip install krishiv' "$work/log-broken" \
+  && [ "$(cat "$work/bin-broken/krishiv")" = previous ] && [ "$(ls -A "$work/bin-broken")" = krishiv ]; then
+  echo "ok broken-binary"; else echo "FAIL broken-binary: exit $rc"; cat "$work/log-broken"; fails=$((fails + 1)); fi
+rel="$work/rel"
 
 # --help prints the variables as written, without escape characters.
 out=$(sh "$script" --help 2>&1)

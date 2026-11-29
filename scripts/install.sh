@@ -23,6 +23,8 @@
 set -eu
 
 REPO="KrishivAI/krishiv-engine"
+# Only the workflow that uploads the release files may have attested them.
+SIGNER="$REPO/.github/workflows/publish-release-assets.yml"
 
 say() { printf '%s\n' "krishiv-install: $*" >&2; }
 die() { say "error: $*"; exit 1; }
@@ -78,14 +80,14 @@ is_musl() {
 }
 
 # Verifies the build attestation with `gh`. A `gh` that cannot verify at all (no `attestation` command
-# before gh 2.49, or not logged in) is reported and the checksum stands; a check that runs and fails refuses.
+# or no `--signer-workflow` flag (an older gh), or not logged in) is reported and the checksum stands; a check that runs and fails refuses.
 check_attestation() { # file name
-  if ! gh attestation verify --help >/dev/null 2>&1; then
-    say "attestation not checked: this gh has no 'attestation' command (needs gh 2.49 or newer)"
+  if ! help=$(gh attestation verify --help 2>&1) || ! printf '%s' "$help" | grep -q -- '--signer-workflow'; then
+    say "attestation not checked: this gh cannot verify it (upgrade the GitHub CLI)"
   elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
     say "attestation not checked: gh is not logged in (gh auth login)"
   else
-    if ! why=$(gh attestation verify "$1" --repo "$REPO" 2>&1); then
+    if ! why=$(gh attestation verify "$1" --repo "$REPO" --signer-workflow "$SIGNER" 2>&1); then
       printf '%s\n' "$why" >&2
       die "build attestation check failed for $2; nothing installed (set KRISHIV_NO_ATTEST=1 to skip it)"
     fi
@@ -98,7 +100,7 @@ pick_artifact() {
   arch=$(uname -m)
   case "$os" in
     MINGW* | MSYS* | CYGWIN*)
-      die "Windows is not installed by this script: use  pip install krishiv  or  winget install Krishiv.Krishiv  (or scripts/install.ps1)" ;;
+      die "Windows is not installed by this script: use  pip install krishiv  (or scripts/install.ps1)" ;;
     Linux)
       if is_musl; then
         die "no musl (Alpine) build of the krishiv binary yet: use  pip install krishiv  (the musllinux wheel), the Docker image, or a glibc distribution"
@@ -113,7 +115,13 @@ pick_artifact() {
       fi ;;
     Linux/aarch64 | Linux/arm64) echo krishiv-linux-aarch64 ;;
     Darwin/arm64) echo krishiv-macos-arm64 ;;
-    Darwin/x86_64) die "no prebuilt binary for an Intel Mac yet: use  cargo install krishiv-cli" ;;
+    Darwin/x86_64)
+      # A shell under Rosetta on Apple Silicon says x86_64.
+      if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+        echo krishiv-macos-arm64
+      else
+        die "no prebuilt binary for an Intel Mac yet: use  cargo install krishiv-cli"
+      fi ;;
     *) die "no build for $os $arch" ;;
   esac
 }
@@ -164,7 +172,9 @@ main() {
     return 0
   fi
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT INT TERM
+  staged="$dir/.krishiv.new"
+  trap 'rm -rf "$tmp"; rm -f "$staged"' EXIT
+  trap 'exit 130' INT TERM
 
   say "downloading $artifact"
   fetch "$base/$artifact" "$tmp/$artifact" || die "could not download $base/$artifact (no such release or no build of $artifact in it; pip install krishiv is the fallback)"
@@ -181,11 +191,17 @@ main() {
   fi
 
   mkdir -p "$dir"
-  chmod +x "$tmp/$artifact"
-  # Move within the target directory first so a running `krishiv` is replaced atomically.
-  cp "$tmp/$artifact" "$dir/.krishiv.new"
-  mv -f "$dir/.krishiv.new" "$dir/krishiv"
-  say "installed $dir/krishiv ($("$dir/krishiv" --version 2>/dev/null || echo 'version check failed'))"
+  # Stage inside the target directory (the temporary one may be mounted noexec), run it there, and only
+  # then move it into place: a build that cannot run leaves an earlier install as it was, and the move
+  # replaces a running `krishiv` atomically.
+  cp "$tmp/$artifact" "$staged"
+  chmod +x "$staged"
+  version=$("$staged" --version 2>"$tmp/version.err") || {
+    cat "$tmp/version.err" >&2
+    die "$artifact does not run on this system (an older glibc?); nothing installed. Use  pip install krishiv , the Docker image or  cargo install krishiv-cli"
+  }
+  mv -f "$staged" "$dir/krishiv"
+  say "installed $dir/krishiv ($version)"
 
   case ":$PATH:" in
     *":$dir:"*) ;;

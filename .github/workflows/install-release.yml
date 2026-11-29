@@ -1,16 +1,22 @@
 name: Install from release
 
-# After a release is published, install the real binary with scripts/install.sh on Linux and macOS
-# and run `krishiv --version`. Read-only: it downloads public release files and publishes nothing.
+# Installs a published release's real binary with scripts/install.sh on Linux and macOS and runs
+# `krishiv --version`. publish-release-assets.yml calls it after the upload (a `release: published`
+# event fires before the files exist); it can also be run by hand. Read-only: it downloads public
+# release files and publishes nothing.
 on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Release tag to install (v0.3.1 or v0.3.1-publish2)"
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       version:
         description: "Release to install (for example 0.3.1); empty = latest"
         required: false
         default: ""
-  release:
-    types: [published]
 
 permissions:
   contents: read
@@ -22,6 +28,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -29,10 +39,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -eu
-          v="${INPUT_VERSION:-$RELEASE_TAG}"
+          v="${INPUT_VERSION%-publish*}"
+          if [ -n "$v" ]; then KRISHIV_VERSION="$v"; export KRISHIV_VERSION; fi
+          KRISHIV_INSTALL_DIR="$RUNNER_TEMP/bin"; export KRISHIV_INSTALL_DIR
+          sh scripts/install.sh
+          "$KRISHIV_INSTALL_DIR/krishiv" --version
+
+  linux-compat:
+    name: install (ubuntu-24.04, krishiv-compat)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          KRISHIV_COMPAT: "1"
+        run: |
+          set -eu
+          v="${INPUT_VERSION%-publish*}"
           if [ -n "$v" ]; then KRISHIV_VERSION="$v"; export KRISHIV_VERSION; fi
           KRISHIV_INSTALL_DIR="$RUNNER_TEMP/bin"; export KRISHIV_INSTALL_DIR
           sh scripts/install.sh
@@ -43,6 +77,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -50,10 +88,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -eu
-          v="${INPUT_VERSION:-$RELEASE_TAG}"
+          v="${INPUT_VERSION%-publish*}"
           if [ -n "$v" ]; then KRISHIV_VERSION="$v"; export KRISHIV_VERSION; fi
           KRISHIV_INSTALL_DIR="$RUNNER_TEMP/bin"; export KRISHIV_INSTALL_DIR
           sh scripts/install.sh
@@ -64,6 +101,10 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -71,10 +112,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -eu
-          v="${INPUT_VERSION:-$RELEASE_TAG}"
+          v="${INPUT_VERSION%-publish*}"
           if [ -n "$v" ]; then KRISHIV_VERSION="$v"; export KRISHIV_VERSION; fi
           KRISHIV_INSTALL_DIR="$RUNNER_TEMP/bin"; export KRISHIV_INSTALL_DIR
           sh scripts/install.sh
