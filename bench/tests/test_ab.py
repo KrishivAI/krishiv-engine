@@ -180,7 +180,10 @@ def test_the_allocator_the_runner_reports_is_recorded_but_not_compared(tmp_path:
     # An A/B may compare allocators: the allocator is not a build flag the two sides must share.
     assert eng.runner_build_info() == {"build_profile": "dist", "target_cpu": "x86-64-v3"}
     # A runner too old to say ran plain mimalloc.
-    assert KrishivEngine(binary=make_runner(tmp_path, "old")).build_info()["allocator"] == "mimalloc"
+    old = {"profile": "dist", "target-cpu": "x86-64-v3"}
+    assert KrishivEngine(binary=make_runner(tmp_path, "old", old)).build_info()["allocator"] == "mimalloc"
+    # A runner that cannot answer (missing, or started on a CPU below its build level) may be any build.
+    assert KrishivEngine(binary=tmp_path / "missing").build_info()["allocator"] == "unknown"
 
 
 def test_build_mismatch_names_the_fields_that_differ():
