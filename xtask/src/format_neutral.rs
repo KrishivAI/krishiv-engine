@@ -38,6 +38,15 @@ pub fn is_exempt_path(rel: &str) -> bool {
     if rel.starts_with("crates/krishiv-io/src/parquet/") {
         return true;
     }
+    // Code whose on-disk format is Parquet by definition, not by choice:
+    // the Iceberg v0 table format stores data and delete files as Parquet,
+    // and the profile history writes its own Parquet segments (it is not a
+    // connector-pluggable scan). Each entry needs this reason.
+    if rel.starts_with("crates/krishiv-connectors-iceberg/src/iceberg_v0/")
+        || rel == "crates/krishiv-session/src/profile_history.rs"
+    {
+        return true;
+    }
     // Test support and fuzz targets are test code, not production code.
     if rel.starts_with("crates/krishiv-testkit/") || rel.starts_with("fuzz/") {
         return true;
@@ -313,6 +322,23 @@ mod tests {
             "let x = parquet::foo();\n",
         );
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn parquet_by_definition_code_is_allowlisted() {
+        let line = "use krishiv_io::parquet::ParquetFormat;\n";
+        assert!(
+            check_file(
+                "crates/krishiv-connectors-iceberg/src/iceberg_v0/write.rs",
+                line
+            )
+            .is_empty()
+        );
+        assert!(check_file("crates/krishiv-session/src/profile_history.rs", line).is_empty());
+        assert_eq!(
+            check_file("crates/krishiv-connectors-iceberg/src/other.rs", line).len(),
+            1
+        );
     }
 
     #[test]

@@ -12,6 +12,8 @@ extend-exclude = [
     "crates/krishiv-functions/vendored/spark-function-docs.jsonl",
     "crates/krishiv-functions/vendored/spark-function-descriptions.tsv",
     "crates/*/tests/fixtures/**",
+    # symlink to python/krishiv/_udf (vendored PySpark); precheck lints `git ls-files`, which names the link
+    "crates/krishiv-udf-pool/worker/**",
     "crates/krishiv-common/vendored/spark-error-conditions*.json",
     "crates/krishiv-types/vendored/collations.tsv",
     # generated Java zone-name table (PONT, TAHT)
