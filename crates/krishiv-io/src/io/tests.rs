@@ -1338,3 +1338,19 @@ fn a_store_failure_whose_text_shows_the_cause_is_not_repeated() {
     ));
     assert_eq!(store_reason(&e), "Generic S3 error: connection refused");
 }
+
+#[test]
+fn a_store_failure_keeps_no_presigned_query_of_its_text() {
+    // object_store's own text can hold the request URL; an Azure SAS signature is a query parameter.
+    let reason =
+        "Error performing GET https://acct.blob.core.windows.net/c/k?sv=2024&sig=s3cr3t in 1s";
+    let e = crate::error::store_failed("abfss://c/k", 3, reason);
+    let kept = e
+        .message_parameters()
+        .iter()
+        .find(|(k, _)| *k == "reason")
+        .map(|(_, v)| v.as_str());
+    let kept = kept.unwrap_or_default();
+    assert!(!kept.contains("s3cr3t"), "{kept}");
+    assert!(kept.contains("Error performing GET"), "{kept}");
+}

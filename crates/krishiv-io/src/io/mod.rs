@@ -761,21 +761,11 @@ fn classify(e: &object_store::Error, file: &FileRef) -> Attempt {
 /// presigned query string reaches the error or the log.
 fn store_reason(e: &object_store::Error) -> String {
     let text = e.to_string();
-    let mut egress = None;
+    let egress = krishiv_store::egress::EgressRefusal::find_in(e);
     let mut io_cause = None;
     let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
     while let Some(err) = cur {
-        if let Some(r) = err.downcast_ref::<krishiv_store::egress::EgressRefusal>() {
-            egress = Some(r);
-        }
         if let Some(io) = err.downcast_ref::<std::io::Error>() {
-            // An I/O error's `source` skips the error it wraps, so look at that one here.
-            if let Some(r) = io
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<krishiv_store::egress::EgressRefusal>())
-            {
-                egress = Some(r);
-            }
             io_cause = Some(io);
         }
         cur = err.source();

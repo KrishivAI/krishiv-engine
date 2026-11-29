@@ -31,7 +31,7 @@
 //!   through the same I/O and path placement as its reads. A time-travelled table never writes.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -107,6 +107,8 @@ struct Loaded {
     /// The host of the `s3.endpoint` the answer names (table or credential `config`), which no
     /// read uses (module docs): kept only to say so when the server has no store endpoint.
     store_endpoint: Option<String>,
+    /// The unused-endpoint warning was logged for this answer: once per loaded table, not per scan.
+    endpoint_warned: AtomicBool,
     /// The answer's vended credentials (`storage = vended` only; module docs of `vended.rs`).
     vended: Option<Arc<VendedAnswer>>,
 }
@@ -329,6 +331,7 @@ impl RestCatalog {
             metadata_location,
             signing,
             store_endpoint,
+            endpoint_warned: AtomicBool::new(false),
             vended,
         })
     }
@@ -778,6 +781,7 @@ impl DeclaredTable for RestTable {
             if let Some(host) = &self.loaded.store_endpoint
                 && krishiv_store::StoreSettings::lookup(&*inputs.config, krishiv_store::S3_ENDPOINT)
                     .is_none()
+                && !self.loaded.endpoint_warned.swap(true, Ordering::Relaxed)
             {
                 tracing::warn!(
                     target: "krishiv::catalog",

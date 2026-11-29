@@ -144,12 +144,8 @@ fn transport_error(e: reqwest::Error) -> UnityError {
     }
     // The egress resolver's refusal (a name that resolves to no allowed address) is the policy's, not
     // a connection failure.
-    let mut cause = std::error::Error::source(&e);
-    while let Some(c) = cause {
-        if let Some(refusal) = c.downcast_ref::<krishiv_store::egress::EgressRefusal>() {
-            return UnityError::Egress(*refusal);
-        }
-        cause = c.source();
+    if let Some(refusal) = krishiv_store::egress::EgressRefusal::find_in(&e) {
+        return UnityError::Egress(refusal);
     }
     // The detail goes to the log only; the URL is left out all the same.
     let e = e.without_url();

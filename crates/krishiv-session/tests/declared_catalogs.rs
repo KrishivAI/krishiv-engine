@@ -473,6 +473,8 @@ fn a_command_on_a_declared_catalogs_table_names_the_catalog() {
         "CREATE TABLE lake.db.t2 (a INT) USING parquet",
         "DROP TABLE lake.db.t",
         "ALTER TABLE lake.db.t ADD COLUMNS (b INT)",
+        "DESCRIBE TABLE lake.db.t",
+        "SHOW TBLPROPERTIES lake.db.t",
     ] {
         match run(&s, sql) {
             Err(e)
