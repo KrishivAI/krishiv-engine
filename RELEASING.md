@@ -213,12 +213,13 @@ databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and th
 `> after.json` afterwards, then run `cargo xtask ci-time --compare before.json after.json` (median and p90 of the
 PR gate). Then, in order (each step after the check is the owner's):
 
-1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`; the latest scheduled nightly is green on the commit.
-2. `cargo xtask changelog assemble X.Y.Z`, review the section, merge the release PR.
-3. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`.
-4. Sign and push the tag (`git tag -s`, `git verify-tag`).
-5. TestPyPI rehearsal, PyPI, crates.io, then the GitHub Release (see the step-by-step above).
-6. `cargo-semver-checks` (nightly job `semver-checks`) is blocking against the last release tag. For a minor release
+1. On an x86-64 Linux machine with `rustup component add llvm-tools`, `zstd` and the bench harness (`uv`), regenerate the PGO profile: `cargo xtask pgo train` (SF1 TPC-H and TPC-DS under the three kernel targets; it refuses unless every query ran) and commit `pgo/krishiv-x86_64.profdata.zst` in the release PR. The x86-64-v3 CLI binary (`binaries.yml`) and the x86_64 wheels (`wheels.yml`) build with `-Cprofile-use`; an old profile only costs speed (rustc builds the changed functions unprofiled).
+2. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`; the latest scheduled nightly is green on the commit.
+3. `cargo xtask changelog assemble X.Y.Z`, review the section, merge the release PR.
+4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`.
+5. Sign and push the tag (`git tag -s`, `git verify-tag`).
+6. TestPyPI rehearsal, PyPI, crates.io, then the GitHub Release (see the step-by-step above).
+7. `cargo-semver-checks` (nightly job `semver-checks`) is blocking against the last release tag. For a minor release
    it runs as a major one and lists the breaks in the job summary: copy them, each with a migration line, into the
    changelog's "Breaking" section (fragment type `breaking`); a patch release must show none. While a `*.breaking.md` fragment is pending the job checks as a minor
    and cannot fail on a break, so after `changelog assemble` (the fragment is gone) run the nightly workflow on the

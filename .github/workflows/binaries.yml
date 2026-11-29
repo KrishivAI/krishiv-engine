@@ -79,8 +79,11 @@ jobs:
         include:
           - artifact: krishiv-linux-x86_64
             rustflags: -C target-cpu=x86-64-v3
+            pgo: true
+          # The compat row stays unprofiled: the profile is trained at x86-64-v3.
           - artifact: krishiv-compat-linux-x86_64
             rustflags: ""
+            pgo: false
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -95,11 +98,18 @@ jobs:
           key: ${{ matrix.artifact }}
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/setup-uv
+      # The checked-in PGO profile (pgo/, `cargo xtask pgo train`), decompressed in its
+      # own step so xtask is not built with the matrix RUSTFLAGS.
+      - name: PGO profile
+        if: matrix.pgo
+        run: echo "PGO_FLAGS=-Cprofile-use=$(cargo xtask pgo use)" >> "$GITHUB_ENV"
       - name: Build
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
           ARTIFACT: ${{ matrix.artifact }}
         run: |
+          RUSTFLAGS="$RUSTFLAGS ${PGO_FLAGS:-}"
+          export RUSTFLAGS
           cargo build --profile dist --locked -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out
           cp target/dist/krishiv "out/$ARTIFACT"

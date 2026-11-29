@@ -74,10 +74,18 @@ jobs:
           persist-credentials: false
       - name: Record the CPU level the wheel needs (checked by krishiv/_cpu.py)
         run: echo x86-64-v3 > python/krishiv/_cpu_level
+      # The checked-in PGO profile, decompressed where `cargo xtask pgo use` puts it
+      # (no Rust toolchain on this host). maturin-action mounts $GITHUB_WORKSPACE at
+      # the same path in its manylinux/musllinux container, so the absolute path holds there.
+      - name: PGO profile
+        run: |
+          mkdir -p target/pgo
+          zstd -q -d -f pgo/krishiv-x86_64.profdata.zst -o target/pgo/krishiv-x86_64.profdata
+          echo "PGO_PROFILE=$GITHUB_WORKSPACE/target/pgo/krishiv-x86_64.profdata" >> "$GITHUB_ENV"
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
-          RUSTFLAGS: ${{ env.X86_RUSTFLAGS }}
+          RUSTFLAGS: ${{ env.X86_RUSTFLAGS }} -Cprofile-use=${{ env.PGO_PROFILE }}
         with:
           working-directory: python
           target: x86_64
