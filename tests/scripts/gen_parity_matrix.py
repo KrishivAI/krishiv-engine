@@ -1,0 +1,432 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Builds the interface parity matrix (SQL, Python, Rust, JS/TS, PySpark) from the code.
+
+Sources: the generated SQL function pages, ``krishiv-session/public-api.txt``, the Python and JS/TS
+sources, the Connect coverage table and an unpacked PySpark (``--pyspark DIR``, the ``pyspark``
+package of the release to compare with). Nothing is imported or built.
+
+    python3 -I tests/scripts/gen_parity_matrix.py --pyspark $SPARK_HOME/python/pyspark --out DIR
+
+Writes ``parity-matrix.md`` and ``parity-matrix.json`` into ``--out``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import pathlib
+import re
+from collections import Counter
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SURFACES = ("python", "rust", "js")
+
+# Method tables: PySpark class -> (PySpark file, Rust types, JS classes, JS exports counted too).
+CLASSES = {
+    "SparkSession": ("session.py", ["Session", "SessionBuilder"], ["Session"]),
+    "DataFrame": ("dataframe.py", ["DataFrame"], ["DataFrame"]),
+    "GroupedData": ("group.py", ["GroupedData"], ["GroupedData"]),
+    "Column": ("column.py", ["Column"], ["Column"]),
+    "Window": ("window.py", ["Window", "WindowSpec"], []),
+    "WindowSpec": ("window.py", ["WindowSpec"], []),
+    "DataFrameReader": ("readwriter.py", ["DataFrameReader"], ["Reader"]),
+    "DataFrameWriter": ("readwriter.py", ["DataFrameWriter"], []),
+    "DataFrameWriterV2": ("readwriter.py", ["DataFrameWriterV2"], []),
+    "Catalog": ("catalog.py", ["Catalog"], []),
+}
+
+# SQL statement -> the PySpark methods (class.method) that do the same without SQL text.
+STATEMENTS = {
+    "SELECT": ["DataFrame.select"],
+    "CREATE TABLE": ["Catalog.createTable"],
+    "CREATE TABLE AS SELECT": ["DataFrameWriter.saveAsTable", "DataFrameWriterV2.create"],
+    "REPLACE TABLE": ["DataFrameWriterV2.replace", "DataFrameWriterV2.createOrReplace"],
+    "DROP TABLE": ["Catalog.dropTable"],
+    "CREATE VIEW": [],
+    "CREATE TEMPORARY VIEW": ["DataFrame.createTempView", "DataFrame.createOrReplaceTempView"],
+    "CREATE GLOBAL TEMPORARY VIEW": [
+        "DataFrame.createGlobalTempView",
+        "DataFrame.createOrReplaceGlobalTempView",
+    ],
+    "DROP VIEW": ["Catalog.dropView", "Catalog.dropTempView"],
+    "CREATE DATABASE": ["Catalog.createDatabase"],
+    "DROP DATABASE": ["Catalog.dropDatabase"],
+    "USE": ["Catalog.setCurrentDatabase", "Catalog.setCurrentCatalog"],
+    "INSERT INTO": ["DataFrameWriter.insertInto", "DataFrameWriterV2.append"],
+    "INSERT OVERWRITE": ["DataFrameWriterV2.overwrite", "DataFrameWriterV2.overwritePartitions"],
+    "MERGE INTO": ["DataFrame.mergeInto"],
+    "UPDATE": [],
+    "DELETE": [],
+    "TRUNCATE TABLE": ["Catalog.truncateTable"],
+    "ANALYZE TABLE": ["Catalog.analyzeTable"],
+    "REFRESH TABLE": ["Catalog.refreshTable"],
+    "CACHE TABLE": ["Catalog.cacheTable"],
+    "UNCACHE TABLE": ["Catalog.uncacheTable"],
+    "CLEAR CACHE": ["Catalog.clearCache"],
+    "SHOW DATABASES": ["Catalog.listDatabases"],
+    "SHOW TABLES": ["Catalog.listTables"],
+    "SHOW VIEWS": ["Catalog.listViews"],
+    "SHOW COLUMNS": ["Catalog.listColumns"],
+    "SHOW FUNCTIONS": ["Catalog.listFunctions"],
+    "SHOW PARTITIONS": ["Catalog.listPartitions"],
+    "SHOW TBLPROPERTIES": ["Catalog.getTableProperties"],
+    "SHOW CREATE TABLE": ["Catalog.getCreateTableString"],
+    "DESCRIBE TABLE": ["Catalog.getTable", "Catalog.listColumns"],
+    "EXPLAIN": ["DataFrame.explain"],
+    "SET": ["SparkSession.conf"],
+    "ALTER TABLE": [],
+    "CREATE FUNCTION": ["SparkSession.udf"],
+    "GRANT / REVOKE": [],
+}
+
+
+def norm(name: str) -> str:
+    """One key for `withColumn`, `with_column` and `WithColumn`."""
+    return name.replace("_", "").lower()
+
+
+def parse(path: pathlib.Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+def raises_only(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether the body only raises an unsupported or not-implemented error."""
+    body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+    if len(body) != 1 or not isinstance(body[0], ast.Raise) or body[0].exc is None:
+        return False
+    return bool(re.search(r"_unsupported|unsupported_feature|not_implemented", ast.dump(body[0])))
+
+
+def public(name: str) -> bool:
+    return not name.startswith("_")
+
+
+def members(classes: dict[str, ast.ClassDef], name: str, seen: set[str] | None = None) -> dict[str, bool]:
+    """Public methods and aliases of a class and its bases in `classes`: name -> is a stub."""
+    seen = seen or set()
+    if name in seen or name not in classes:
+        return {}
+    seen.add(name)
+    node = classes[name]
+    out: dict[str, bool] = {}
+    for base in node.bases:
+        if isinstance(base, ast.Name):
+            out.update(members(classes, base.id, seen))
+    for item in node.body:
+        if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef) and public(item.name):
+            out[item.name] = raises_only(item)
+        elif isinstance(item, ast.Assign):
+            for target in item.targets:
+                if isinstance(target, ast.Name) and public(target.id):
+                    source = item.value.id if isinstance(item.value, ast.Name) else None
+                    out[target.id] = out.get(source, False) if source else False
+        elif (
+            isinstance(item, ast.AnnAssign)
+            and isinstance(item.target, ast.Name)
+            and item.value is not None
+            and public(item.target.id)
+        ):
+            out[item.target.id] = False
+    return out
+
+
+def classes_in(*paths: pathlib.Path) -> dict[str, ast.ClassDef]:
+    return {n.name: n for p in paths for n in parse(p).body if isinstance(n, ast.ClassDef)}
+
+
+def exported(path: pathlib.Path) -> list[str]:
+    """The names a module's `__all__` lists, `+ _OTHER` lists of the module included."""
+    tree = parse(path)
+    lists: dict[str, list[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign | ast.AnnAssign):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if isinstance(target, ast.Name) and isinstance(node.value, ast.List | ast.Tuple):
+                lists[target.id] = [
+                    e.value for e in node.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                ]
+    names = list(lists.get("__all__", []))
+    return names
+
+
+def python_functions(pkg: pathlib.Path) -> dict[str, bool]:
+    """`krishiv.sql.functions`: name -> is a stub."""
+    sql = pkg / "sql"
+    stubs: dict[str, bool] = {}
+    for file in ("_generated_functions.py", "functions.py"):
+        for node in parse(sql / file).body:
+            if isinstance(node, ast.FunctionDef):
+                stubs[node.name] = raises_only(node)
+    names = exported(sql / "_generated_functions.py") + exported(sql / "functions.py")
+    for node in parse(sql / "functions.py").body:
+        if isinstance(node, ast.Assign | ast.AnnAssign):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if isinstance(target, ast.Name) and target.id == "_HAND_WRITTEN":
+                names += [e.value for e in node.value.elts]  # type: ignore[union-attr]
+    defined = [n for n in stubs if public(n)]
+    return {n: stubs.get(n, False) for n in sorted(set(names) | set(defined))}
+
+
+def sql_functions() -> dict[str, str]:
+    """SQL name -> "supported" / "partial" / "missing", from the generated function pages."""
+    out = {}
+    for page in sorted((ROOT / "docs/reference/sql/functions").glob("*.md")):
+        text = page.read_text(encoding="utf-8")
+        status = re.search(r"^\| Krishiv \| (.+?) \|$", text, re.M)
+        if page.name == "index.md" or not status:
+            continue
+        title = re.search(r"^# `(.+?)`", text, re.M)
+        cell = status.group(1)
+        out[(title.group(1) if title else page.stem).lower()] = (
+            "missing"
+            if cell.startswith("Not implemented")
+            else "partial"
+            if cell.startswith("Partial")
+            else "supported"
+        )
+    return out
+
+
+def rust_api(text: str) -> tuple[set[str], dict[str, set[str]]]:
+    """Public free functions of `functions` and the methods of every public type."""
+    functions = set(re.findall(r"^pub (?:async )?fn krishiv_session::functions::(\w+)[(<]", text, re.M))
+    methods: dict[str, set[str]] = {}
+    pattern = r"^pub (?:const |async )?fn krishiv_session::(?:\w+::)*([A-Z]\w*)(?:<[^>]*>)?::(\w+)[(<]"
+    for kind, name in re.findall(pattern, text, re.M):
+        methods.setdefault(kind, set()).add(name)
+    return functions, methods
+
+
+def js_api(src: pathlib.Path) -> tuple[set[str], dict[str, set[str]]]:
+    """Exported functions and the public members of every exported class of the JS/TS package."""
+    functions: set[str] = set()
+    classes: dict[str, set[str]] = {}
+    for file in ("dataframe.ts", "session.ts"):
+        current = None
+        for line in (src / file).read_text(encoding="utf-8").splitlines():
+            if m := re.match(r"export class (\w+)", line):
+                current = m.group(1)
+                classes[current] = set()
+            elif line.startswith("}"):
+                current = None
+            elif current is None:
+                if m := re.match(r"export (?:async )?function (\w+)", line):
+                    functions.add(m.group(1))
+                elif line.startswith("export const "):
+                    functions.update(re.findall(r"(?:const |, )(\w+) = ", line))
+            elif "private" not in line.split("(")[0] and "@internal" not in line:
+                pattern = r"  (?:static )?(?:readonly )?(?:async )?\*?(?:get )?(\w+)(?:[(<]|: )"
+                if (m := re.match(pattern, line)) and m.group(1) != "constructor":
+                    classes[current].add(m.group(1))
+    return functions, classes
+
+
+def rank(row: dict) -> str:
+    """P1: a PySpark name the surface lacks. P2: in SQL, not in the surface. P3: Rust only."""
+    if row["pyspark"]:
+        return "P1"
+    if row.get("sql") in ("supported", "partial"):
+        return "P2"
+    return "P3"
+
+
+def status(name: str, have: dict[str, bool]) -> str:
+    if name not in have:
+        return "no"
+    return "stub" if have[name] else "yes"
+
+
+def build(pyspark: pathlib.Path) -> dict:
+    pkg = ROOT / "python/krishiv"
+    if not pkg.is_dir():
+        pkg = ROOT / "python/python/krishiv"
+    spark = pyspark / "sql"
+    api = (ROOT / "crates/krishiv-session/public-api.txt").read_text(encoding="utf-8")
+    rust_functions, rust_methods = rust_api(api)
+    js_functions, js_classes = js_api(ROOT / "js/src")
+    sql = sql_functions()
+    py = python_functions(pkg)
+    builtin = spark / "functions"
+    spark_functions = exported(builtin / "__init__.py")
+
+    rust_by_key = {norm(n): n for n in rust_functions | rust_methods.get("Column", set())}
+    js_by_key = {norm(n): n for n in js_functions | js_classes.get("Column", set())}
+    functions = []
+    spark_set = {n for n in spark_functions if n[:1].islower()}
+    names = spark_set | {n for n in py if n[:1].islower()} | set(sql) | rust_functions
+    for name in sorted(names):
+        if not re.fullmatch(r"[A-Za-z_]\w*", name):
+            continue  # operators have no function spelling
+        functions.append(
+            {
+                "name": name,
+                "pyspark": name in spark_set,
+                "sql": sql.get(name.lower(), "no"),
+                "python": status(name, py),
+                "rust": "yes" if norm(name) in rust_by_key else "no",
+                "js": "yes" if norm(name) in js_by_key else "no",
+            }
+        )
+
+    ours = classes_in(*sorted((pkg / "sql").glob("*.py")))
+    # `krishiv.sql.session.Catalog` is the class `spark.catalog` returns; `catalog.py` holds records.
+    ours.update({n: c for n, c in classes_in(pkg / "sql/session.py").items() if n == "Catalog"})
+    methods = []
+    for cls, (file, rust_types, js_types) in CLASSES.items():
+        theirs = members(classes_in(spark / file), cls)
+        mine = members(ours, cls)
+        rust = {norm(m): m for t in rust_types for m in rust_methods.get(t, set())}
+        js = {norm(m): m for t in js_types for m in js_classes.get(t, set())}
+        keys = {norm(n) for n in theirs} | {norm(n) for n in mine}
+        spelled = sorted(set(theirs) | set(mine))
+        for name in spelled:
+            methods.append(
+                {
+                    "class": cls,
+                    "name": name,
+                    "pyspark": name in theirs,
+                    "python": status(name, mine),
+                    "rust": "yes" if norm(name) in rust else "no",
+                    "js": "yes" if norm(name) in js else "no",
+                }
+            )
+        for extra in sorted(k for k in set(rust) | set(js) if k not in keys):
+            methods.append(
+                {
+                    "class": cls,
+                    "name": rust.get(extra) or js[extra],
+                    "pyspark": False,
+                    "python": "no",
+                    "rust": "yes" if extra in rust else "no",
+                    "js": "yes" if extra in js else "no",
+                }
+            )
+
+    by_method = {f"{m['class']}.{m['name']}": m for m in methods}
+    statements = []
+    for statement, equivalents in STATEMENTS.items():
+        row = {"statement": statement, "pyspark_methods": equivalents}
+        for surface in SURFACES:
+            found = [e for e in equivalents if by_method.get(e, {}).get(surface) == "yes"]
+            row[surface] = "yes" if found else "no"
+        statements.append(row)
+
+    coverage = json.loads((ROOT / "tests/connect/coverage.json").read_text(encoding="utf-8"))
+    return {
+        "schema": "krishiv.parity-matrix.v1",
+        "functions": functions,
+        "methods": methods,
+        "statements": statements,
+        "connect": [{k: c[k] for k in ("oneof", "field", "status", "refused")} for c in coverage],
+    }
+
+
+def gaps(rows: list[dict], surface: str) -> dict[str, list[str]]:
+    """The rows `surface` lacks (a stub is lacking), by rank. A Rust-only name is P3 for the others."""
+    out: dict[str, list[str]] = {"P1": [], "P2": [], "P3": []}
+    for row in rows:
+        if row[surface] == "yes":
+            continue
+        label = f"{row['class']}.{row['name']}" if "class" in row else row["name"]
+        present = row["pyspark"] or row.get("sql") in ("supported", "partial") or row["rust"] == "yes"
+        if present:
+            out[rank(row)].append(label + (" (stub)" if row[surface] == "stub" else ""))
+    return out
+
+
+def markdown(data: dict, version: str) -> str:
+    lines = [
+        "# Interface parity matrix: SQL, Python, Rust, JS/TS against PySpark " + version,
+        "",
+        "Generated by `tests/scripts/gen_parity_matrix.py` (krishiv-engine) from the code; do not edit.",
+        "",
+        "Ranks: **P1** a PySpark name the surface lacks; **P2** in SQL, not in the surface; **P3** in the",
+        "Rust API only. A *stub* is a Python name that only raises the unsupported-feature error and counts",
+        "as lacking. Names match ignoring case and underscores for Rust and JS/TS (`withColumn` =",
+        "`with_column`); Python must have PySpark's spelling.",
+        "",
+        "Limits: presence of a name, not equal signatures or behaviour. Rust and JS/TS reach any SQL",
+        "function through SQL text (Rust also `expr` and `call_function`), so a function gap there is a",
+        "missing typed builder, not a missing function. JS/TS is `js/src` on this commit: remote mode",
+        "(Flight SQL) and embedded mode (#1050, which changes only `embedded.ts`) share these classes.",
+        "",
+        "## Summary",
+        "",
+        "| Table | PySpark names | " + " | ".join(f"{s} has" for s in ("Python", "Rust", "JS/TS")) + " |",
+        "|---|---|---|---|---|",
+    ]
+    tables = [("functions", data["functions"])] + [
+        (cls, [m for m in data["methods"] if m["class"] == cls]) for cls in CLASSES
+    ]
+    for title, rows in tables:
+        spark = [r for r in rows if r["pyspark"]]
+        counts = [f"{sum(r[s] == 'yes' for r in spark)}" for s in SURFACES]
+        lines.append(f"| {title} | {len(spark)} | " + " | ".join(counts) + " |")
+    implemented = sum(f["sql"] in ("supported", "partial") for f in data["functions"])
+    lines += ["", f"SQL implements {implemented} function names.", ""]
+    lines += ["| Surface | Table | P1 | P2 | P3 |", "|---|---|---|---|---|"]
+    ranked = {}
+    for surface in SURFACES:
+        for title, rows in (("functions", data["functions"]), ("methods", data["methods"])):
+            found = gaps(rows, surface)
+            ranked[(surface, title)] = found
+            lines.append(f"| {surface} | {title} | " + " | ".join(str(len(found[p])) for p in found) + " |")
+    data["gaps"] = {f"{s}.{t}": found for (s, t), found in ranked.items()}
+    for (surface, title), found in ranked.items():
+        lines += ["", f"## {surface}: {title}", ""]
+        for priority, names in found.items():
+            if names:
+                lines += [f"**{priority} ({len(names)}):** " + ", ".join(f"`{n}`" for n in names), ""]
+    lines += [
+        "## SQL statements and their method equivalents",
+        "",
+        "`yes`: the surface has at least one of the methods. The statement list and the pairing are the",
+        "script's table; only presence is read from the code. All statements run as SQL text everywhere",
+        "SQL runs.",
+        "",
+        "| Statement | PySpark methods | Python | Rust | JS/TS |",
+        "|---|---|---|---|---|",
+    ]
+    for row in data["statements"]:
+        methods = ", ".join(f"`{m}`" for m in row["pyspark_methods"]) or "none"
+        lines.append(f"| {row['statement']} | {methods} | {row['python']} | {row['rust']} | {row['js']} |")
+    lines += [
+        "",
+        "## Over Spark Connect",
+        "",
+        "Connect carries protocol messages, not method names, so this is the coverage table",
+        "(`krishiv-connect/src/coverage.rs`) by message group; a PySpark method works over Connect when the",
+        "messages it sends are `done`.",
+        "",
+        "| Group | done | partial | missing | out of scope |",
+        "|---|---|---|---|---|",
+    ]
+    counts = Counter((c["oneof"], c["status"]) for c in data["connect"])
+    for group in sorted({c["oneof"] for c in data["connect"]}):
+        cells = [str(counts[(group, s)]) for s in ("done", "partial", "missing", "out of scope")]
+        lines.append(f"| {group} | " + " | ".join(cells) + " |")
+    for state in ("missing", "partial"):
+        names = [f"`{c['oneof'].split('.')[0]}.{c['field']}`" for c in data["connect"] if c["status"] == state]
+        lines += ["", f"**{state}:** " + ", ".join(names)]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--pyspark", type=pathlib.Path, required=True, help="the pyspark package directory")
+    args.add_argument("--out", type=pathlib.Path, required=True)
+    opts = args.parse_args()
+    version = re.search(
+        r"""__version__[^=]*=\s*['"]([^'"]+)""", (opts.pyspark / "version.py").read_text(encoding="utf-8")
+    )
+    data = build(opts.pyspark)
+    data["pyspark_version"] = version.group(1) if version else "unknown"
+    text = markdown(data, data["pyspark_version"])
+    opts.out.mkdir(parents=True, exist_ok=True)
+    (opts.out / "parity-matrix.md").write_text(text, encoding="utf-8")
+    (opts.out / "parity-matrix.json").write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
