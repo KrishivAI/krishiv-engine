@@ -21,17 +21,21 @@ pub static EXEC_JOIN_ROW_LAYOUT: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
-/// Probe a tiny build with one integer key through an array indexed by the key.
+/// Probe a small build with one integer key through an array indexed by the key.
 pub static EXEC_JOIN_DIRECT_INDEX: ConfigEntry = ConfigEntry {
     key: "krishiv.exec.join.directIndex",
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(true)),
-    doc: "Internal: a hash join build of at most 4,096 rows with one integer key whose values \
-          span at most four slots a row (at least 64 slots for a smaller build) is probed \
+    doc: "Internal: a hash join build with one integer key whose values span at most four slots \
+          a row (at least 64 slots for a smaller build) and at most 1,048,576 slots is probed \
           through an array indexed by the key, without encoding or hashing the probe keys \
-          (dimension joins such as TPC-DS q62's). A detailed profile (`PROFILE_DETAILED`) keeps \
-          the hashed probe, so it times that one. Results are the same either way; `false` \
-          keeps the hashed probe.",
+          (dimension joins such as TPC-DS q62's and q14's). A build of at most 4,096 rows gets \
+          the array at once; a larger one, up to 1,048,576 rows, only when the key range its \
+          build saw fits and once the probe has read four times its rows, and its array and \
+          decoded columns are limited to a thirty-second of the query's memory limit (a \
+          broadcast build shared across tasks keeps the 4,096-row limit). A detailed profile \
+          (`PROFILE_DETAILED`) keeps the hashed probe, so it times that one. Results are the same \
+          either way; `false` keeps the hashed probe.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.3.1",
