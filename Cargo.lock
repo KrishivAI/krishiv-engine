@@ -6929,6 +6929,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-exec",
  "krishiv-functions",
+ "krishiv-io",
  "krishiv-plan",
  "prost",
  "prost-types",

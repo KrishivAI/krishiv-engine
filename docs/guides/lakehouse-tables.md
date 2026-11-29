@@ -56,7 +56,7 @@ see [the known difference](../concepts/known-differences.md#a-declared-schema-on
 ## Iceberg tables
 
 An Iceberg table is read through a [declared catalog](#declare-a-catalog) (`SELECT * FROM lake.sales.orders`).
-Iceberg is not in the Python wheel or the release binary (only the Docker image), and 0.3 reads only a table of a
+Iceberg is in the Docker image and, from 0.3.1, in the Python wheel (the 0.3.0 wheel and the release binary do not have it), and 0.3 reads only a table of a
 declared REST catalog: there is no `read.format("iceberg").load(path)` on a metadata file, so there is no local-file
 example. To try it, point a declared catalog at an Iceberg REST catalog you run. Reads cover position deletes, deletion vectors and equality deletes.
 

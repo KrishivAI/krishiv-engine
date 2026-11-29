@@ -1,0 +1,48 @@
+---
+description: "Read and write Delta Lake tables: what is supported, DML, limits, and which artifact has it."
+---
+
+# Delta Lake
+
+**Source: yes. Sink: yes.** Batch only. **Artifacts:** the Python wheel and the Docker image; not the `krishiv` release binary (a build
+without the `delta` feature refuses a Delta table with `DATA_SOURCE_NOT_FOUND`).
+
+```python
+spark.sql("CREATE TABLE trips (id BIGINT, region STRING, amount DOUBLE) USING delta LOCATION 's3://bucket/trips'")
+spark.sql("INSERT INTO trips VALUES (1, 'east', 10.0)")
+spark.sql("SELECT region, sum(amount) FROM delta.`s3://bucket/trips` GROUP BY region").show()
+df.write.format("delta").mode("append").save("s3://bucket/trips")
+```
+
+| Operation | Support |
+|---|---|
+| Read, including partitioned tables | yes |
+| `INSERT`, CTAS, `df.write.format("delta").save`, `saveAsTable`, `insertInto`, `writeTo` | yes |
+| `DELETE`, `UPDATE`, `MERGE INTO` | yes, copy-on-write; see [Delta DML](../guides/delta-dml.md) |
+| Deletion vectors | read; not written (rows are rewritten) |
+| Change data feed | not yet |
+| Time travel (`versionAsOf`, `timestampAsOf`) | refused with `KRISHIV_UNSUPPORTED_FEATURE`, never ignored |
+| A schema on a read (`.schema(...)`) | refused; the columns come from the log |
+| Streaming read or write | no |
+
+**Options.** Per read or write, `.option(key, value)`. `krishiv.write.idempotencyKey` (below) is the only Delta-specific option;
+`mode` is one of the [save modes](../io/index.md#save-modes-and-directory-layout). Session settings:
+`krishiv.write.commitRetryTimeout` bounds all the attempts of one commit (default in the [configuration reference](../reference/config/index.md)).
+
+**Auth.** Credentials are those of the [object store](object-stores.md) the table lives on.
+
+**Limits.** A table that uses a protocol feature Krishiv cannot read is refused with `DELTA_UNSUPPORTED_FEATURES_FOR_READ`. A write is
+single-writer in 0.3: one task writes every file and makes the commit; writers commit with optimistic concurrency and retry after losing a race.
+
+## Make a retried write safe
+
+```python
+spark.conf.set("krishiv.write.idempotencyKey", "orders-2026-11-23")
+df.write.format("delta").mode("append").save("s3://bucket/orders")
+spark.conf.unset("krishiv.write.idempotencyKey")
+```
+
+A write whose key is already recorded in the table's commits succeeds and writes nothing. The key is scoped to the table, lasts as long as
+the commit that holds it, and applies to every write while it stays set. `UPDATE`, `DELETE` and `MERGE` refuse a key set on the session.
+
+See also [Iceberg and Delta tables, and catalogs](../guides/lakehouse-tables.md).

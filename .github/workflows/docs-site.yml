@@ -105,6 +105,7 @@ jobs:
           set -euo pipefail
           cargo xtask docs-analyze --check --base "${BASE:-origin/main}"
           cargo xtask docs-sql --check
+          cargo xtask docs-io --check
           cargo xtask connect-coverage --check
           python3 tests/scripts/gen_compat_matrix.py --check
           cargo xtask docs-examples --check

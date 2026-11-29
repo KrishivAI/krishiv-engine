@@ -337,8 +337,7 @@ fn selector_args(name: &str) -> usize {
     usize::from(name.eq_ignore_ascii_case("nvl2"))
 }
 
-/// `listagg(DISTINCT x)` keeps the collation of `x` in its result (Spark 4.3 deduplicates by the
-/// collated value and returns it; the plain call returns an ordinary string).
+/// `listagg(DISTINCT x)` keeps the collation of `x` in its result; the plain call returns an ordinary string.
 fn distinct_listagg(name: &str, distinct: bool) -> bool {
     distinct && matches!(name, "listagg" | "string_agg")
 }
@@ -600,8 +599,7 @@ enum RwArg {
     /// The pattern argument through `__like_fold_pattern(mode, _, escape)`: the escape (the second index)
     /// is read off the pattern as written before the literals fold.
     LikeFoldPatternKid(usize, usize, i32),
-    /// The pattern argument with `(?i)` in front: Spark compiles a regular expression over
-    /// `UTF8_LCASE` with `CASE_INSENSITIVE | UNICODE_CASE`.
+    /// The pattern argument with `(?i)` in front (Spark: `CASE_INSENSITIVE | UNICODE_CASE` over `UTF8_LCASE`).
     CaseInsensitiveKid(usize),
     /// An integer constant.
     Int(i32),
@@ -1892,10 +1890,9 @@ impl Resolver<'_> {
                     } else {
                         k.clone()
                     };
-                    let prefix = Expr::new(ExprNode::Literal(Literal::String("(?i)".into())))
-                        .with_origin(e.origin);
-                    let call = Expr::function("concat", vec![prefix, (*b.expr).clone()])
-                        .with_origin(e.origin);
+                    let prefix = Expr::new(ExprNode::Literal(Literal::String("(?i)".into())));
+                    let call = Expr::function("concat", vec![prefix, (*b.expr).clone()]);
+                    let call = call.with_origin(e.origin);
                     let shown = b.shown();
                     let mut b = self.expr(&Arc::new(call), cx)?;
                     b.shown = Some(shown);

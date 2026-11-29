@@ -36,6 +36,7 @@ cargo xtask ci-time [--file F | --compare BEFORE AFTER]   # PR-gate wall time (m
 cargo xtask connect-coverage [--check]          # docs/reference/connect/coverage.md + tests/connect/coverage.json from crates/krishiv-connect/src/coverage.rs
 cargo xtask docs-config | docs-errors            # regenerate config / error-class docs
 cargo xtask docs-sql | docs-python | docs-rust [--check]   # docs/reference/{sql/functions,python,rust}/ (docs-rust needs nightly rustdoc + `cargo install rustdoc-md --version 0.2.0 --locked`; the docs-reference nightly job diffs them); docs-config docs/reference/config/index.md
+cargo xtask docs-io [--check]                       # docs/io/<format>.md option tables from each registered format's OptionSchema; fails when a format has no page or an option table is stale
 cargo xtask budgets [--build-time] [--write-baseline]   # crate-count / build-time / size budgets; PRs are gated against CI's measurement of main, `budgets.json` is only a reference record / fallback
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # docs gate
 (cd bench && uv run pytest)                      # bench harness tests

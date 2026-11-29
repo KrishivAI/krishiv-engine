@@ -125,7 +125,7 @@ Python 3.11 to 3.14 on every platform with a wheel. A platform marked pending sh
 |---|---|---|---|---|
 | Docker image | yes | yes | yes | yes |
 | `krishiv` release binary (`server`, `ui`) | no | no | no | no |
-| Python wheel | yes | no | no | yes |
+| Python wheel | yes | yes, from 0.3.1 (the 0.3.0 wheel: no) | no | yes |
 
 The release binary refuses a Delta table with `DATA_SOURCE_NOT_FOUND`; `pip install krishiv` reads and writes Delta
 tables. For Iceberg tables or ADBC and JDBC clients, use the Docker image or build the `krishiv` binary from source with

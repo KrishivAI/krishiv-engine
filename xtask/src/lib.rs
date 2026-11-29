@@ -18,6 +18,7 @@ pub mod docs;
 pub mod docs_analyze;
 pub mod docs_examples;
 pub mod docs_ext;
+pub mod docs_io;
 pub mod docs_sql;
 pub mod file_size;
 pub mod format_neutral;
