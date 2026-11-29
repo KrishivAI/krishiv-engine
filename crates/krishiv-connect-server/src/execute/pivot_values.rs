@@ -115,7 +115,6 @@ pub(super) async fn collect(
     entry: &SessionEntry,
     input: &Deep<pb::Relation>,
     column: &Deep<pb::Expression>,
-    udfs: &mut InlineUdfs<'_>,
     options: &QueryOptions,
     memo: &mut PivotMemo,
 ) -> Result<Vec<Literal>, KrishivError> {
@@ -142,10 +141,15 @@ pub(super) async fn collect(
         return Ok(values.clone());
     }
     let query = crate::execute::deep(|| Deep::new(values_query(input_ref, column_ref, max)))?;
+    // The query always runs, so its host is an execution one whatever the request's kind: its UDFs
+    // are client code (`Usage` on `System("udf")`, checked by `request_translated`) and registered
+    // before it runs. A pivot without values over a Python UDF is therefore client code on
+    // AnalyzePlan too, unlike the rest of an analysis, which types UDFs without the privilege.
+    let mut own = InlineUdfs::execution(entry.python());
     let requested = request_translated(
         entry,
         Input::Relation(query.get().ok_or_else(gone)?),
-        udfs,
+        &mut own,
         options,
         memo,
     )

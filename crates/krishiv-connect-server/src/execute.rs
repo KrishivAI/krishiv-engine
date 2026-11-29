@@ -1030,7 +1030,7 @@ async fn translate_locals_memo(
     for request in requests {
         built.push(match request {
             LocalRequest::PivotValues { input, column } => Built::PivotValues(
-                pivot_values::collect(entry, &input, &column, udfs, options, memo).await?,
+                pivot_values::collect(entry, &input, &column, options, memo).await?,
             ),
             request => Built::Relation(build_local_relation(entry, request).await?),
         });

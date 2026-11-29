@@ -563,6 +563,92 @@ async fn client_code_needs_usage_on_udf_and_starts_no_worker_without_it() {
     );
 }
 
+/// `range(3).select(udf(id) AS r)` pivoted on `r` without values, counting rows: the values query
+/// runs the UDF while the pivot is planned.
+fn pivot_over_a_udf(python: Option<&Path>) -> pb::Plan {
+    let attr = |n: &str| {
+        expr(ExprType::UnresolvedAttribute(
+            pb::expression::UnresolvedAttribute {
+                unparsed_identifier: n.to_owned(),
+                ..Default::default()
+            },
+        ))
+    };
+    let input = relation(RelType::Project(Box::new(pb::Project {
+        input: Some(Box::new(range(3))),
+        expressions: vec![alias(
+            call(udf(python, "f", PLUS_ONE, long(), vec![id()])),
+            "r",
+        )],
+    })));
+    root(relation(RelType::Aggregate(Box::new(pb::Aggregate {
+        input: Some(Box::new(input)),
+        group_type: pb::aggregate::GroupType::Pivot as i32,
+        grouping_expressions: Vec::new(),
+        aggregate_expressions: vec![alias(
+            expr(ExprType::UnresolvedFunction(
+                pb::expression::UnresolvedFunction {
+                    function_name: "count".to_owned(),
+                    arguments: vec![attr("r")],
+                    ..Default::default()
+                },
+            )),
+            "n",
+        )],
+        pivot: Some(pb::aggregate::Pivot {
+            col: Some(attr("r")),
+            values: Vec::new(),
+        }),
+        grouping_sets: Vec::new(),
+    }))))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pivot_without_values_over_a_udf_is_client_code_on_execute_and_analyze() {
+    let py = python();
+    let run = start(py.as_deref()).await;
+    for token in [VIEWER, OPERATOR] {
+        let s = execute(&run.channel, pivot_over_a_udf(py.as_deref()), token)
+            .await
+            .expect_err("the values query runs client code");
+        assert_eq!(s.code(), Code::PermissionDenied);
+        assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        // The values query runs on AnalyzePlan too, so its UDF needs the privilege there.
+        let s = analyze_schema(&run.channel, pivot_over_a_udf(py.as_deref()), token)
+            .await
+            .expect_err("the values query runs client code");
+        assert_eq!(s.code(), Code::PermissionDenied);
+        assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        release(&run.channel, token).await;
+    }
+    assert_eq!(
+        run.pool.live_workers(),
+        0,
+        "no worker started for a refused caller"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_pivots_over_a_udf_on_execute_and_analyze() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let schema = analyze_schema(&run.channel, pivot_over_a_udf(Some(&py)), ADMIN)
+        .await
+        .expect("an admin may run the values query on analysis");
+    let Some(pb::analyze_plan_response::Result::Schema(schema)) = schema.result else {
+        panic!("a schema result");
+    };
+    let Some(pb::data_type::Kind::Struct(fields)) = schema.schema.and_then(|t| t.kind) else {
+        panic!("a struct schema");
+    };
+    let names: Vec<&str> = fields.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["1", "2", "3"]);
+    let responses = execute(&run.channel, pivot_over_a_udf(Some(&py)), ADMIN)
+        .await
+        .expect("an admin runs the pivot");
+    assert_eq!(longs(&responses), [Some(1)]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_registers_and_calls_a_python_udf() {
     let Some(py) = python() else { return };
