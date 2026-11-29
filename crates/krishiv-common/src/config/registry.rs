@@ -540,7 +540,7 @@ pub static EXEC_SEED: ConfigEntry = ConfigEntry {
 /// `spark.sql.shuffle.partitions`, accepted as a hint only.
 pub static SHUFFLE_PARTITIONS_HINT: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.shuffle.partitionsHint",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: 1 },
     default: None,
     doc: "Shuffle partition count requested by the user. Treated as a hint: partitioning \
           is driven by `krishiv.exec.targetPartitionBytes`.",

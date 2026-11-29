@@ -122,6 +122,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`EXPLAIN FORMAT JSON`, `EXPLAIN ANALYZE`, `EXPLAIN VERBOSE` (Krishiv extensions)](../concepts/known-differences.md#explain-format-json-explain-analyze-explain-verbose-krishiv-extensions) |
 | [Writers leave a `_krishiv_log` directory](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory) |
 | [A malformed value of a Spark config key fails at `SET`](../concepts/known-differences.md#a-malformed-value-of-a-spark-config-key-fails-at-set) |
+| [Encryption keys in column names](../concepts/known-differences.md#encryption-keys-in-column-names) |
+| [Errors without Spark's position or class](../concepts/known-differences.md#errors-without-sparks-position-or-class) |
 | [`DISTRIBUTE BY` under a `LIMIT`, and partition numbers](../concepts/known-differences.md#distribute-by-under-a-limit-and-partition-numbers) |
 | [`TABLESAMPLE` rows follow the input's partitions](../concepts/known-differences.md#tablesample-rows-follow-the-inputs-partitions) |
 | [`histogram_numeric` bins depend on where partial histograms merge](../concepts/known-differences.md#histogram_numeric-bins-depend-on-where-partial-histograms-merge) |

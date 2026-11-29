@@ -65,6 +65,20 @@ that does not parse fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE`.
 Spark stores the string and fails when a query reads it, with
 `INVALID_CONF_VALUE.TYPE_MISMATCH` (SQLSTATE 22022).
 
+## Encryption keys in column names
+
+The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as `***` in column names, plans and
+errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
+column with an alias to read it by name.
+
+## Errors without Spark's position or class
+
+- `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
+- A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
+  Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
+- Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
+  zone that does not exist give NULL; Spark refuses the zone.
+
 ## `DISTRIBUTE BY` under a `LIMIT`, and partition numbers
 
 `DISTRIBUTE BY exprs` (Spark's `RepartitionByExpression`, also under `CLUSTER BY` and `SORT BY ...

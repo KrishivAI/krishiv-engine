@@ -20,11 +20,18 @@ use crate::{ExprNode, Literal, LogicalPlan, PlanNode, ResolvedExpr};
 const TIME: &str = "the TIME data type";
 
 /// The functions that take or give a `TIME` while the gate is off, as Spark's (comparisons, `typeof`,
-/// `current_time`): everything else that touches one is `UNSUPPORTED_TIME_TYPE`.
+/// `current_time`, and the `make_timestamp` family of a date and a time; Spark 4.2.1 and 4.3.0 runs):
+/// everything else that touches one is `UNSUPPORTED_TIME_TYPE`.
 fn time_passes(name: &str) -> bool {
     matches!(
         name,
         "current_time"
+            | "make_timestamp"
+            | "make_timestamp_ltz"
+            | "make_timestamp_ntz"
+            | "try_make_timestamp"
+            | "try_make_timestamp_ltz"
+            | "try_make_timestamp_ntz"
             | "typeof"
             | "isnull"
             | "isnotnull"

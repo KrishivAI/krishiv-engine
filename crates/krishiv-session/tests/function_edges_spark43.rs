@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Edge cases of functions where Krishiv differed from Spark (acceptance
+//! R1-D-4, R1-D-17). Every expected value is what a Spark 4.3.0 server
+//! returns, and 4.2.1 agrees.
+#![cfg(test)]
+
+use arrow_array::Array;
+use arrow_array::cast::AsArray;
+use futures::executor::block_on;
+use krishiv_session::Session;
+
+/// The rows of `sql`, every column cast to a string by the query, NULL as `null`.
+fn rows(s: &Session, sql: &str) -> Result<Vec<String>, String> {
+    let batches =
+        block_on(async { s.sql(sql).await?.collect().await }).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for b in &batches {
+        for r in 0..b.num_rows() {
+            let cells: Vec<String> = b
+                .columns()
+                .iter()
+                .map(|c| {
+                    let text = c.as_string_view();
+                    if text.is_null(r) {
+                        "null".to_owned()
+                    } else {
+                        text.value(r).to_owned()
+                    }
+                })
+                .collect();
+            out.push(cells.join("|"));
+        }
+    }
+    Ok(out)
+}
+
+/// One row of `expressions`, each cast to a string.
+fn row(s: &Session, expressions: &[&str], from: &str) -> String {
+    let list: Vec<String> = expressions
+        .iter()
+        .map(|e| format!("CAST(({e}) AS STRING)"))
+        .collect();
+    rows(s, &format!("SELECT {} {from}", list.join(", ")))
+        .unwrap()
+        .remove(0)
+}
+
+#[test]
+fn concat_of_nothing_is_the_empty_string() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        row(&s, &["concat()", "concat(1, 2)", "concat('a', 1)"], ""),
+        "|12|a1"
+    );
+    assert_eq!(
+        rows(&s, "SELECT concat() FROM VALUES (1), (2) t(a)").unwrap(),
+        ["", ""]
+    );
+}
+
+#[test]
+fn greatest_and_least_of_untyped_nulls_are_void() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        row(
+            &s,
+            &[
+                "least(NULL, NULL)",
+                "greatest(NULL, NULL, NULL)",
+                "typeof(least(NULL, NULL))"
+            ],
+            ""
+        ),
+        "null|null|void"
+    );
+}
+
+#[test]
+fn max_by_with_a_count_is_null_where_no_row_has_an_ordering_value() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        row(
+            &s,
+            &[
+                "max_by(a, b, 2)",
+                "min_by(a, b, 2)",
+                "max_by(map(a, 1), b, 2)"
+            ],
+            "FROM VALUES (1, 2) t(a, b) WHERE a > 9"
+        ),
+        "null|null|null"
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT CAST(g AS STRING), CAST(max_by(a, b, 2) AS STRING) \
+             FROM VALUES (1, 1, NULL), (2, 3, 4) t(g, a, b) GROUP BY g ORDER BY g"
+        )
+        .unwrap(),
+        ["1|null", "2|[3]"]
+    );
+}
+
+#[test]
+fn regr_averages_of_a_decimal_are_decimals() {
+    let s = Session::new().unwrap();
+    let from = "FROM VALUES (1, 2), (2, 3), (9, NULL) t(a, b)";
+    assert_eq!(
+        row(
+            &s,
+            &[
+                "typeof(regr_avgy(CAST(a AS DECIMAL(15,2)), b))",
+                "regr_avgy(CAST(a AS DECIMAL(15,2)), b)",
+                "typeof(regr_avgx(a, CAST(b AS DECIMAL(15,2))))",
+                "regr_avgx(a, CAST(b AS DECIMAL(15,2)))",
+                "typeof(regr_avgy(a, b))",
+            ],
+            from
+        ),
+        "decimal(19,6)|1.500000|decimal(19,6)|2.500000|double"
+    );
+    // As a window function, over the same pairs.
+    assert_eq!(
+        rows(
+            &s,
+            &format!(
+                "SELECT CAST(regr_avgy(CAST(a AS DECIMAL(15,2)), b) OVER () AS STRING) {from} LIMIT 1"
+            )
+        )
+        .unwrap(),
+        ["1.500000"]
+    );
+}
+
+#[test]
+fn and_or_in_and_when_are_callable_by_name() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        row(
+            &s,
+            &[
+                "and(true, false)",
+                "or(true, false)",
+                "in(1, 1, 2)",
+                "in(1)",
+                "when(true, 1)",
+                "when(false, 1, true, 2)",
+                "when(false, 1, false, 2, 3)",
+            ],
+            ""
+        ),
+        "false|true|true|false|1|2|3"
+    );
+    let df = block_on(s.sql("SELECT and(true, false), when(true, 1)")).unwrap();
+    let schema = block_on(df.schema()).unwrap();
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["(true AND false)", "CASE WHEN true THEN 1 END"]);
+    for call in [
+        "and(true)",
+        "and(true, false, true)",
+        "or(true)",
+        "between(1)",
+    ] {
+        let e = rows(&s, &format!("SELECT CAST({call} AS STRING)")).unwrap_err();
+        assert!(e.contains("WRONG_NUM_ARGS"), "{call}: {e}");
+    }
+    // Any other reserved word before `(` names a function too.
+    for word in ["from", "where", "join", "end"] {
+        let e = rows(&s, &format!("SELECT {word}(1)")).unwrap_err();
+        assert!(e.contains("UNRESOLVED_ROUTINE"), "{word}: {e}");
+    }
+}
+
+#[test]
+fn zone_conversions_are_null_before_they_look_at_the_zone() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        row(
+            &s,
+            &[
+                "from_utc_timestamp(NULL, '0')",
+                "to_utc_timestamp(NULL, '0')",
+                "from_utc_timestamp(ts, '0')",
+                "convert_timezone('0', 'UTC', ntz)",
+                "convert_timezone('UTC', '0', ntz)",
+                "convert_timezone(NULL, '0', TIMESTAMP_NTZ'2024-01-01 00:00:00')",
+                "convert_timezone('0', NULL, TIMESTAMP_NTZ'2024-01-01 00:00:00')",
+            ],
+            "FROM VALUES (CAST(NULL AS TIMESTAMP), CAST(NULL AS TIMESTAMP_NTZ)) t(ts, ntz)"
+        ),
+        "null|null|null|null|null|null|null"
+    );
+    for call in [
+        "from_utc_timestamp(TIMESTAMP'2024-01-01 00:00:00', '0')",
+        "convert_timezone('0', TIMESTAMP_NTZ'2024-01-01 00:00:00')",
+        "convert_timezone('0', 'UTC', TIMESTAMP_NTZ'2024-01-01 00:00:00')",
+    ] {
+        let e = rows(&s, &format!("SELECT CAST({call} AS STRING)")).unwrap_err();
+        assert!(e.contains("INVALID_TIMEZONE"), "{call}: {e}");
+    }
+}
+
+#[test]
+fn format_number_and_double_names_break_a_tie_to_the_even_digit() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        row(
+            &s,
+            &[
+                "format_number(1489430400000000.2D, 2)",
+                "1489430400000000.2D"
+            ],
+            ""
+        ),
+        "1,489,430,400,000,000.20|1.4894304000000002E15"
+    );
+    let df = block_on(s.sql("SELECT 1489430400000000.2D")).unwrap();
+    let schema = block_on(df.schema()).unwrap();
+    assert_eq!(schema.fields()[0].name(), "1.4894304000000002E15");
+}
+
+#[test]
+fn regexp_instr_ignores_its_index_and_counts_code_points() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        row(
+            &s,
+            &[
+                "regexp_instr('abc', '(b)', 3)",
+                "regexp_instr('abc', '(b)', -1)",
+                "regexp_instr('\u{1f600}\u{1f600}b', 'b')",
+                "regexp_instr('abc', 'b', CAST(NULL AS INT))",
+            ],
+            ""
+        ),
+        "2|2|3|null"
+    );
+}
