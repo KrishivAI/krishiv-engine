@@ -415,6 +415,39 @@ const CASES: &[(&str, &str)] = &[
         "infer_right_outer_chain",
         "SELECT g.a, h1.d, h2.d FROM u h2 RIGHT JOIN (u h1 RIGHT JOIN (SELECT a FROM t WHERE a = 5) g ON h1.a = g.a) ON h2.a = g.a",
     ),
+    (
+        // A left semi join's output is its left rows: `a = 5` reaches `h2`.
+        "infer_left_semi_chain",
+        "SELECT g.a, h2.d FROM (SELECT a FROM t WHERE a = 5) g LEFT SEMI JOIN u h1 ON g.a = h1.a LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A left anti join's too.
+        "infer_left_anti_chain",
+        "SELECT g.a, h2.d FROM (SELECT a FROM t WHERE a = 5) g LEFT ANTI JOIN u h1 ON g.a = h1.a LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // `EXISTS .. OR` is an existence join over `t`'s rows: `a = 5` passes it.
+        "infer_existence_chain",
+        "SELECT g.a, h2.d FROM (SELECT a FROM t WHERE a = 5 AND (EXISTS (SELECT 1 FROM u x WHERE x.a = t.a) OR t.b > 100)) g LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A correlated scalar subquery without an aggregate is a single join
+        // (every outer row, at most one match): `a = 5` passes it.
+        "infer_single_chain",
+        "SELECT g.a, g.m, h2.d FROM (SELECT a, (SELECT x.d FROM u x WHERE x.a = t.a) AS m FROM t WHERE a = 5) g LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A left outer join's condition holds only of matched rows: `h1.a = 5`
+        // is not passed on, so `h2` gets only its key's `isnotnull`.
+        "infer_not_from_outer_condition",
+        "SELECT g.a, h1.d, h2.d FROM (SELECT a FROM t) g LEFT JOIN u h1 ON g.a = h1.a AND h1.a = 5 LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A full outer join null-extends both sides: `a = 5` does not hold of
+        // its output, so `h2` gets nothing from it.
+        "infer_not_through_full_outer",
+        "SELECT g.a, h2.d FROM (SELECT a FROM t WHERE a = 5) g FULL JOIN u h1 ON g.a = h1.a LEFT JOIN u h2 ON g.a = h2.a",
+    ),
     // Restricting an aggregate to the keys its join can match.
     (
         "restrict_scalar_avg",

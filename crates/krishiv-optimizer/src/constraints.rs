@@ -728,6 +728,33 @@ impl Memo {
         if let Some((_, c)) = self.constraints.get(&Arc::as_ptr(plan)) {
             return Arc::clone(c);
         }
+        // Spark's `Join.validConstraints`: the preserved side's constraints
+        // hold of an outer, semi or anti join's output (its columns are
+        // never null-extended); the condition's do not (TPC-DS q78: the
+        // second left outer join reads `ss_sold_year = 2000` through the
+        // first one). A full outer join null-extends both sides: nothing.
+        // The input's conjuncts are shared, not copied.
+        let preserved = match &plan.node {
+            PlanNode::Join {
+                left,
+                kind:
+                    JoinKind::LeftOuter
+                    | JoinKind::LeftSemi
+                    | JoinKind::LeftAnti
+                    | JoinKind::Single
+                    | JoinKind::Existence(_),
+                ..
+            } => Some(left),
+            PlanNode::Join {
+                right,
+                kind: JoinKind::RightOuter,
+                ..
+            } => Some(right),
+            _ => None,
+        };
+        if let Some(side) = preserved {
+            return self.passed_whole(plan, side);
+        }
         let deterministic =
             |e: &Arc<Expr>| conjuncts(e).into_iter().filter(|c| is_deterministic(c));
         let out: Vec<Arc<Expr>> = match &plan.node {
@@ -766,32 +793,24 @@ impl Memo {
                 out.extend(self.constraints(right).iter().cloned());
                 out
             }
-            // Spark's `Join.validConstraints`: the preserved side's constraints
-            // hold of an outer, semi or anti join's output (its columns are
-            // never null-extended); the condition's do not (TPC-DS q78: the
-            // second left outer join reads `ss_sold_year = 2000` through the
-            // first one).
-            PlanNode::Join {
-                left,
-                kind:
-                    JoinKind::LeftOuter
-                    | JoinKind::LeftSemi
-                    | JoinKind::LeftAnti
-                    | JoinKind::Single
-                    | JoinKind::Existence(_),
-                ..
-            } => self.constraints(left).to_vec(),
-            PlanNode::Join {
-                right,
-                kind: JoinKind::RightOuter,
-                ..
-            } => self.constraints(right).to_vec(),
             // Spark's `Project` / `Aggregate` `validConstraints`: what holds
             // of a column passed through (as itself or renamed by an alias)
             // holds of the output column. A grouped aggregate passes only
             // its key columns: each output row's key equals the key of every
             // input row of its group (TPC-DS q78: `ss_sold_year = 2000`
             // reaches the left outer joins on `ss_sold_year`).
+            // A projection of bare columns passes its input's constraints whole, those
+            // over columns it drops included (a transitive literal: `a = b AND b = 5`
+            // under `Project [a]` still puts `= 5` on the other key of a join on `a`).
+            // One with aliases or computed columns passes only the renamed ones: the
+            // narrowing is deliberate, the dropped ids are not its output.
+            PlanNode::Project { input, exprs }
+                if exprs
+                    .iter()
+                    .all(|e| matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)))) =>
+            {
+                return self.passed_whole(plan, input);
+            }
             PlanNode::Project { input, exprs } if exprs.iter().all(|e| is_deterministic(e)) => {
                 let below = self.constraints(input);
                 renamed(exprs, &below, |_| true)
@@ -826,6 +845,14 @@ impl Memo {
             _ => Vec::new(),
         };
         let out: Conjuncts = out.into();
+        self.constraints
+            .insert(Arc::as_ptr(plan), (Arc::clone(plan), Arc::clone(&out)));
+        out
+    }
+
+    /// `input`'s constraints as `plan`'s, shared and recorded for `plan`.
+    fn passed_whole(&mut self, plan: &Arc<LogicalPlan>, input: &Arc<LogicalPlan>) -> Conjuncts {
+        let out = self.constraints(input);
         self.constraints
             .insert(Arc::as_ptr(plan), (Arc::clone(plan), Arc::clone(&out)));
         out
@@ -905,6 +932,11 @@ impl Memo {
 /// column's names. A constraint over more is passed on under none.
 const MAX_SPELLINGS: usize = 64;
 
+/// Most constraints [`renamed`] gives one node in all (after dropping
+/// repeats), so a stack of projections that each repeat a column cannot
+/// multiply them; the rest are left out.
+const MAX_NODE_CONSTRAINTS: usize = 256;
+
 /// The constraints `below` of a projection's (or a grouped aggregate's)
 /// input that read only columns `exprs` pass on (and `passed` accepts: an
 /// aggregate passes its grouping keys only), as a bare column or under
@@ -961,7 +993,13 @@ fn renamed(
                 map.insert(*id, Arc::clone(&k[i % k.len()]));
                 i /= k.len();
             }
-            out.push(substitute(c, &map));
+            let spelled = substitute(c, &map);
+            if !out.iter().any(|o: &Arc<Expr>| same(o, &spelled)) {
+                if out.len() == MAX_NODE_CONSTRAINTS {
+                    return out;
+                }
+                out.push(spelled);
+            }
         }
     }
     out
