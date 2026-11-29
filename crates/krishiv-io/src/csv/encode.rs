@@ -4,7 +4,7 @@
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
     Date32Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type,
-    Time64NanosecondType, TimestampMicrosecondType,
+    Time64NanosecondType, TimestampMicrosecondType, TimestampNanosecondType,
 };
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType, Schema};
@@ -38,7 +38,7 @@ impl CsvEncoder {
     pub(crate) fn new(schema: &Schema, o: &FormatOptions) -> FormatResult<Self> {
         crate::text::refuse_time_without_gate(schema, o)?;
         let opts = CsvOptions::new(o, true)?;
-        let dt = Datetimes::new(o, Purpose::Format)?;
+        let dt = Datetimes::csv(o, Purpose::Format)?;
         let style = o.str("binaryOutputStyle").unwrap_or("HEX_DISCRETE");
         let binary = BinaryStyle::from_name(style).ok_or_else(|| {
             crate::text::invalid_option(
@@ -219,6 +219,21 @@ impl CsvEncoder {
                 &self
                     .dt
                     .format_ntz(a.as_primitive::<TimestampMicrosecondType>().value(i))
+                    .map_err(write_err)?,
+            ),
+            (Kind::TimestampNanos(p), _) => buf.push_str(
+                &self
+                    .dt
+                    .format_timestamp_nanos(
+                        a.as_primitive::<TimestampNanosecondType>().value(i),
+                        *p,
+                    )
+                    .map_err(write_err)?,
+            ),
+            (Kind::TimestampNtzNanos(p), _) => buf.push_str(
+                &self
+                    .dt
+                    .format_ntz_nanos(a.as_primitive::<TimestampNanosecondType>().value(i), *p)
                     .map_err(write_err)?,
             ),
             (Kind::Time, _) => buf.push_str(
