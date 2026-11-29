@@ -1072,7 +1072,9 @@ impl Writing<'_> {
         i: usize,
         depth: usize,
     ) -> Result<(), KrishivError> {
-        if a.is_null(i) {
+        // A `VOID` value (Arrow `Null`, which keeps no validity buffer) is
+        // always null.
+        if matches!(a.data_type(), DataType::Null) || a.is_null(i) {
             if let Some(n) = &self.o.null_value {
                 self.check_name(name)?;
                 let text = escape(n, false)?;
@@ -1114,16 +1116,23 @@ impl Writing<'_> {
                     usize::try_from(range[i + 1]).unwrap_or(0),
                 );
                 self.check_name(name)?;
-                self.newline(out, depth);
-                out.push_str(&format!("<{name}>"));
+                let mut body = String::new();
                 for j in from..to {
                     let key = string_at(keys, j).ok_or_else(|| {
                         unsupported("to_xml", "a map with keys that are not strings")
                     })?;
-                    self.element(out, &key, values, j, depth + 1)?;
+                    self.element(&mut body, &key, values, j, depth + 1)?;
                 }
                 self.newline(out, depth);
-                out.push_str(&format!("</{name}>"));
+                // A map that writes no entry is an empty element, as Spark's
+                // writer closes it.
+                if body.is_empty() {
+                    out.push_str(&format!("<{name}/>"));
+                } else {
+                    out.push_str(&format!("<{name}>{body}"));
+                    self.newline(out, depth);
+                    out.push_str(&format!("</{name}>"));
+                }
                 Ok(())
             }
             _ => {
