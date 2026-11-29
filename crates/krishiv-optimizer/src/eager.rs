@@ -188,11 +188,14 @@ impl Pass<'_> {
                 .push("not applied: PayloadAboveAggregate takes the aggregate".to_owned());
             return true;
         }
-        if !self.fence.contains(&Arc::as_ptr(p))
-            && self
-                .group_code
-                .is_some_and(|(force, min)| group_code::takes(p, est, force, min))
+        if self
+            .group_code
+            .is_some_and(|(force, min)| group_code::takes(p, est, force, min))
         {
+            if self.fence.contains(&Arc::as_ptr(p)) {
+                self.notes.push(FENCED_NOTE.to_owned());
+                return false;
+            }
             self.notes
                 .push("not applied: GroupKeyCode takes the aggregate".to_owned());
             return true;
@@ -264,6 +267,10 @@ pub(crate) struct Yield {
     /// yielded ([`group_code::fence`]).
     pub(crate) literal_instances: Option<bool>,
 }
+
+/// Why an aggregate `GroupKeyCode` would take is not yielded to it: its CTE
+/// instance is one `ShareLiteralInstances` shares ([`group_code::fence`]).
+pub(crate) const FENCED_NOTE: &str = "not yielded to GroupKeyCode: its CTE instance shares one computation with others (ShareLiteralInstances)";
 
 /// An aggregate over projections and expansions over a join.
 struct Shape<'a> {

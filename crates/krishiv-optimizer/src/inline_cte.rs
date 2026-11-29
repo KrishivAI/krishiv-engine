@@ -73,9 +73,10 @@ pub(crate) fn inline(root: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, Krishiv
     inliner.plan(root)
 }
 
-/// The keys (output ids) of the definitions [`crate::share_cte`] added at the root: in every `WITH` of
-/// the chain at the root, since `ShareCte` running after `ShareLiteralInstances` (the group-key code's
-/// dictionaries) wraps its own `WITH` around the `__shared_lit_*` one.
+/// The keys (output ids) of the definitions [`crate::share_cte`] added at
+/// the root, in every `WITH` of the chain there: `ShareCte`, running after
+/// `ShareLiteralInstances`, wraps its own `WITH` around the
+/// `__shared_lit_*` one.
 fn generated_keys(root: &Arc<LogicalPlan>) -> HashSet<Vec<AttrId>> {
     let mut keys = HashSet::new();
     let mut at = root;

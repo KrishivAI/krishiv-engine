@@ -993,7 +993,7 @@ fn the_multi_dimension_mode_refuses_many_groups_and_small_inputs() {
 /// computation in the multi-dimension mode (TPC-DS q31: coding each instance
 /// built a dictionary under its own literal, so `ShareLiteralInstances`
 /// shared none, 1.88x the instructions). The instances are not coded, and
-/// the shared definition may be coded after the rule ran. Rows stay the same,
+/// the shared definition is coded after the rule ran. Rows stay the same,
 /// and the plan is a fixed point.
 #[test]
 fn the_multi_dimension_mode_keeps_literal_instances_shared() {
@@ -1026,6 +1026,8 @@ fn the_multi_dimension_mode_keeps_literal_instances_shared() {
                 notes.iter().any(|n| n.contains("ShareLiteralInstances")),
                 "{notes:?}"
             );
+            // The shared definition is coded by the pass after the rule.
+            assert!(coded(&text), "{notes:?}\n{text}");
         }
         let (twice, _) =
             krishiv_optimizer::optimize_traced_with_udfs(&once, &stats, &udfs, config).unwrap();
@@ -1043,5 +1045,71 @@ fn the_multi_dimension_mode_keeps_literal_instances_shared() {
                 "seed {seed}"
             );
         }
+    }
+}
+
+/// The fence is read before `ShareLiteralInstances` decides: when the rule
+/// then does not share the instances, the passes after it code them. Here
+/// only one reader reads `s`, so after pruning one instance computes a `sum`
+/// the other does not, an item that may raise on another literal's groups:
+/// the rule keeps both instances, and both are coded as on main. Rows stay
+/// the same, and the plan is a fixed point.
+#[test]
+fn instances_the_rule_does_not_share_are_still_coded() {
+    let ctx = support::ctx_over(catalog());
+    let udfs = krishiv_udf_sdk::UdfLibrary::new();
+    let stats = Stats::new();
+    let sql = "WITH c AS (SELECT dyear, g1, g2, h1, h2, count(*) AS n, sum(x) AS s \
+               FROM f JOIN d ON fk = dk JOIN e ON ek2 = ek GROUP BY dyear, g1, g2, h1, h2) \
+               SELECT a.g1, a.g2, a.h1, a.h2, a.s, b.n FROM c a JOIN c b \
+               ON a.g1 = b.g1 AND a.g2 = b.g2 AND a.h1 = b.h1 AND a.h2 = b.h2 \
+               WHERE a.dyear = 1 AND b.dyear = 2";
+    let mut multi = krishiv_common::config::Config::new();
+    multi
+        .set("krishiv.optimizer.groupKeyCodeMultiDimension", "true")
+        .unwrap();
+    let plan = support::resolve(sql, &ctx);
+    let (once, steps) =
+        krishiv_optimizer::optimize_traced_with_udfs(&plan, &stats, &udfs, &multi).unwrap();
+    let text = once.root().to_string();
+    let notes: Vec<_> = steps
+        .iter()
+        .filter(|s| (s.rule == "GroupKeyCode" || s.rule == "EagerAggregate") && !s.note.is_empty())
+        .map(|s| s.note.clone())
+        .collect();
+    // The probe fenced the instances, the rule kept them apart ...
+    assert!(
+        notes.iter().any(|n| n.contains("ShareLiteralInstances")),
+        "{notes:?}"
+    );
+    assert!(!text.contains("__shared_lit_"), "{notes:?}\n{text}");
+    // ... and both are coded after it, as without the rule (no fence).
+    let mut unshared = multi.clone();
+    unshared
+        .set("krishiv.optimizer.shareLiteralInstances", "false")
+        .unwrap();
+    let (main, _) =
+        krishiv_optimizer::optimize_traced_with_udfs(&plan, &stats, &udfs, &unshared).unwrap();
+    let main_text = main.root().to_string();
+    assert!(coded(&main_text), "{main_text}");
+    assert_eq!(
+        text.matches("krishiv_group_code").count(),
+        main_text.matches("krishiv_group_code").count(),
+        "{notes:?}\n{text}\nwithout the rule:\n{main_text}"
+    );
+    let (twice, _) =
+        krishiv_optimizer::optimize_traced_with_udfs(&once, &stats, &udfs, &multi).unwrap();
+    assert!(
+        twice.structurally_eq(&once),
+        "a fixed point\n{text}\nagain:\n{}",
+        twice.root()
+    );
+    for seed in [3, 11] {
+        let db = db(seed);
+        assert_eq!(
+            eval::rows(&db, once.root()),
+            eval::rows(&db, plan.root()),
+            "seed {seed}"
+        );
     }
 }

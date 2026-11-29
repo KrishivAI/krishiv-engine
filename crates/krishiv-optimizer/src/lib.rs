@@ -423,6 +423,10 @@ pub fn optimize_as_written_with_options(
 struct Trace {
     on: bool,
     steps: Vec<RuleStep>,
+    /// Whether a pass left an aggregate alone for `ShareLiteralInstances`
+    /// (`group_code::fence`): kept whether or not steps are traced, so the
+    /// passes after the rule code what it then did not share.
+    fenced: bool,
 }
 
 impl Trace {
@@ -443,6 +447,13 @@ impl Trace {
                 note: String::new(),
             });
         }
+    }
+
+    /// `GroupKeyCode`'s notes; records whether it left an aggregate alone
+    /// for `ShareLiteralInstances` ([`Trace::fenced`]).
+    fn group_code_notes(&mut self, after: &Arc<LogicalPlan>, notes: Vec<String>) {
+        self.fenced |= notes.iter().any(|n| n == group_code::SHARED_NOTE);
+        self.notes("GroupKeyCode", after, notes);
     }
 
     /// Records what a rule decided, one step per note, on the plan it left.
@@ -493,6 +504,7 @@ fn run(
         let mut t = Trace {
             on: tracing,
             steps: Vec::new(),
+            fenced: false,
         };
         // Collated keys first: every later rule then sees operators that compare bytes.
         let root = t.once("CollationKeys", &root, |r| {
@@ -747,7 +759,7 @@ fn run(
                     literal_instances,
                 )?;
                 t.step("GroupKeyCode", 1, "GroupKeyCode", &root, &after);
-                t.notes("GroupKeyCode", &after, notes);
+                t.group_code_notes(&after, notes);
                 // The decode join is a new inner join: ordered (and its
                 // inputs' canonical order settled) here, as a second
                 // optimization would.
@@ -824,7 +836,7 @@ fn run(
                             literal_instances,
                         )?;
                         t.step("GroupKeyCode", 1, "GroupKeyCode", &ordered, &after);
-                        t.notes("GroupKeyCode", &after, notes);
+                        t.group_code_notes(&after, notes);
                         if !Arc::ptr_eq(&after, &ordered) {
                             ordered = order_and_restrict(after, stats, options, joins, &mut t)?;
                         }
@@ -908,8 +920,12 @@ fn run(
             })?;
             // A reader's own filters (q11's `year_total > 0`) sit above the
             // projection over its `g = k` filter: tidied here, as a second
-            // optimization would, so the plan stays a fixed point.
-            if Arc::ptr_eq(&after, &root) {
+            // optimization would, so the plan stays a fixed point. The same
+            // passes run when the rule changed nothing but an earlier pass
+            // left aggregates alone for it (`Trace::fenced`): the fence is
+            // read before the rule decides (pruning, CSE and `ShareCte` come
+            // in between), so what it did not share is coded here.
+            if Arc::ptr_eq(&after, &root) && !t.fenced {
                 after
             } else {
                 let tidied = batch(after, "Tidy", &mut t)?;
@@ -925,6 +941,11 @@ fn run(
                         let mut ordered =
                             order_and_restrict(tidied, stats, options, joins, &mut t)?;
                         if eager {
+                            // After the rule nothing is fenced, as below.
+                            let yields = eager::Yield {
+                                literal_instances: None,
+                                ..yields
+                            };
                             ordered = eager_pass(
                                 &ordered, stats, options, expand, yields, joins, &mut t,
                             )?;
@@ -940,7 +961,7 @@ fn run(
                                 None,
                             )?;
                             t.step("GroupKeyCode", 1, "GroupKeyCode", &ordered, &after);
-                            t.notes("GroupKeyCode", &after, notes);
+                            t.group_code_notes(&after, notes);
                             if !Arc::ptr_eq(&after, &ordered) {
                                 ordered = order_and_restrict(after, stats, options, joins, &mut t)?;
                             }
@@ -1139,6 +1160,7 @@ fn eager_pass(
         expand,
         yields,
     )?;
+    t.fenced |= notes.iter().any(|n| n == eager::FENCED_NOTE);
     t.notes("EagerAggregate", &after, notes);
     // The moved aggregate changes what its join's inputs estimate, and so
     // their canonical order.

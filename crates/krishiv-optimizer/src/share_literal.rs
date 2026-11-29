@@ -165,7 +165,8 @@ pub(crate) fn share(
 /// less than one coded computation per literal (TPC-DS q31: 1.88x the
 /// instructions with the multi-dimension mode on, design P2b D2 §8). The
 /// shared definition is coded later, when the group-key code runs again
-/// after this rule.
+/// after this rule; so is a fenced aggregate whose group the rule then does
+/// not share (it decides on the plan after pruning, CSE and `ShareCte`).
 pub(crate) fn grouped_nodes(
     root: &Arc<LogicalPlan>,
     direct: bool,
@@ -180,10 +181,21 @@ pub(crate) fn grouped_nodes(
         .enumerate()
         .flat_map(|(i, m)| candidates(i, m))
         .collect();
+    // The groups `share` keeps: a definition, and output ids no earlier
+    // definition has (two with the same ids are one to `ShareCte`).
+    let mut ids_seen: Vec<Vec<AttrId>> = Vec::new();
     for group in groups(&members, &candidates) {
-        if rewrite_group(&members, &candidates, &group).is_none() {
+        let Some((def, _)) = rewrite_group(&members, &candidates, &group) else {
+            continue;
+        };
+        let Some(cols) = def.resolved_output() else {
+            continue;
+        };
+        let ids: Vec<AttrId> = cols.iter().map(|c| c.id).collect();
+        if ids_seen.contains(&ids) {
             continue;
         }
+        ids_seen.push(ids);
         for &c in &group {
             let mut stack = vec![Arc::clone(&members[candidates[c].member].body)];
             while let Some(p) = stack.pop() {

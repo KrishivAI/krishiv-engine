@@ -162,7 +162,7 @@ pub(crate) fn rewrite(
 }
 
 /// Why an aggregate in an instance `ShareLiteralInstances` shares is not coded.
-const SHARED_NOTE: &str =
+pub(crate) const SHARED_NOTE: &str =
     "not applied: its CTE instance shares one computation with others (ShareLiteralInstances)";
 
 /// The nodes of the CTE instances `ShareLiteralInstances` will share, when it
