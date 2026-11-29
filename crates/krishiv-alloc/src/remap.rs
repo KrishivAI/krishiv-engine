@@ -57,6 +57,11 @@ impl<A, const T: usize> Remap<A, T> {
 
 /// A fresh anonymous mapping of `size` bytes (zeroed), or null.
 fn map(size: usize) -> *mut u8 {
+    map_with(size, crate::bounded())
+}
+
+/// [`map`] with the memory-bound state given.
+fn map_with(size: usize, bounded: bool) -> *mut u8 {
     // SAFETY: an anonymous private mapping at an address the kernel picks
     // touches no existing memory; the result is checked for failure.
     match unsafe {
@@ -68,7 +73,7 @@ fn map(size: usize) -> *mut u8 {
         )
     } {
         Ok(p) => {
-            advise(p, size);
+            advise_unless(p, size, bounded);
             p.cast()
         }
         Err(_) => ptr::null_mut(),
@@ -79,7 +84,12 @@ fn map(size: usize) -> *mut u8 {
 /// runs memory-bound ([`crate::bounded`]), where mimalloc's huge pages are
 /// off too: a huge page holds 2 MiB resident for one touched byte.
 fn advise(p: *mut c_void, size: usize) {
-    if size >= HUGE && !crate::bounded() {
+    advise_unless(p, size, crate::bounded());
+}
+
+/// [`advise`] with the memory-bound state given (tests pass both).
+fn advise_unless(p: *mut c_void, size: usize, bounded: bool) {
+    if size >= HUGE && !bounded {
         // SAFETY: `p..p+size` is a mapping this module owns; advice only
         // changes how the kernel backs it, and a failure leaves it as it was.
         let _ = unsafe { rustix::mm::madvise(p, size, Advice::LinuxHugepage) };
@@ -241,6 +251,57 @@ mod tests {
         assert!((0..layout.size()).step_by(4093).all(zero));
         // SAFETY: `p` holds `layout` from `A`.
         unsafe { A.dealloc(p, layout) };
+    }
+
+    /// The `VmFlags` of the mapping that holds `addr`, from `/proc/self/smaps`.
+    fn vm_flags(addr: usize) -> Option<String> {
+        let smaps = std::fs::read_to_string("/proc/self/smaps").ok()?;
+        let mut inside = false;
+        for line in smaps.lines() {
+            let range = line.split_once(' ').map_or(line, |(r, _)| r);
+            if let Some((lo, hi)) = range.split_once('-')
+                && let (Ok(lo), Ok(hi)) =
+                    (usize::from_str_radix(lo, 16), usize::from_str_radix(hi, 16))
+            {
+                inside = (lo..hi).contains(&addr);
+                continue;
+            }
+            if inside && let Some(flags) = line.strip_prefix("VmFlags:") {
+                return Some(flags.trim().to_owned());
+            }
+        }
+        None
+    }
+
+    /// Whether the block at `p` (`4 * T` bytes, past the huge-page size) was
+    /// offered huge pages.
+    fn advised(p: *mut u8) -> bool {
+        let flags = vm_flags(p as usize).unwrap_or_default();
+        flags.split_whitespace().any(|f| f == "hg")
+    }
+
+    #[test]
+    fn huge_pages_are_offered_unless_memory_bound() {
+        const { assert!(4 * T >= super::HUGE) };
+        let thp = std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists();
+        let layout = Layout::from_size_align(4 * T, 8).unwrap();
+        // SAFETY: a valid non-zero layout.
+        let p = unsafe { A.alloc(layout) };
+        assert!(!p.is_null());
+        if thp {
+            assert_eq!(advised(p), !crate::bounded());
+        }
+        // SAFETY: `p` holds `layout` from `A`.
+        unsafe { A.dealloc(p, layout) };
+
+        // Memory-bound: a fresh mapping is left without the advice. (The
+        // global flag is not set here: another test asserts it is off.)
+        let size = 4 * T;
+        let p = super::map_with(size, true);
+        assert!(!p.is_null());
+        assert!(!advised(p), "memory-bound: no huge pages");
+        // SAFETY: `p` is a mapping of `size` bytes made just above.
+        unsafe { rustix::mm::munmap(p.cast(), size).unwrap() };
     }
 
     #[test]
