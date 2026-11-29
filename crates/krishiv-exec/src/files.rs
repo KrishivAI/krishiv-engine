@@ -635,7 +635,7 @@ impl FileReads {
             }
             Err(e) => return Err(e),
         };
-        let merge = self.merges_schemas(format.name(), options);
+        let merge = self.merges_schemas(format.name(), options)?;
         let ignore_invalid_partition_paths = self.ignores_invalid_partition_paths(options);
         let given = format.options().without_session_confs(options);
         // The pin goes after the session-only options are dropped, so nothing a user wrote undoes it.
@@ -858,18 +858,31 @@ impl FileReads {
     }
 
     /// Whether the read asks to merge the files' schemas: the
-    /// `mergeSchema` option, else `spark.sql.<format>.mergeSchema`.
-    fn merges_schemas(&self, format: &str, options: &BTreeMap<String, OptionValue>) -> bool {
+    /// `mergeSchema` option, else `spark.sql.<format>.mergeSchema` (a
+    /// boolean conf, trimmed). Parquet and ORC read the option with
+    /// `toBoolean`, not trimmed, so another value fails as in Spark (4.2.1
+    /// and 4.3.0 runs, `file-bool-options.json`).
+    fn merges_schemas(
+        &self,
+        format: &str,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<bool> {
         let on = |v: &str| v.trim().eq_ignore_ascii_case("true");
         let option = options
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("mergeSchema"))
-            .map(|(_, v)| v.as_plain().is_some_and(on));
-        option.unwrap_or_else(|| {
+            .map(|(_, v)| match v.as_plain() {
+                Some(v) if matches!(format, "parquet" | "orc") => {
+                    krishiv_kernels::text::option_to_boolean(format, "mergeSchema", v)
+                }
+                v => Ok(v.is_some_and(on)),
+            })
+            .transpose()?;
+        Ok(option.unwrap_or_else(|| {
             self.session
                 .get_unregistered(&format!("spark.sql.{format}.mergeSchema"))
                 .is_some_and(on)
-        })
+        }))
     }
 
     /// Adds the files `at` names to `out` (none when it is absent and `missing_is_empty`), each with the `name=value`

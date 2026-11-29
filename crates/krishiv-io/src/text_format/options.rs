@@ -19,10 +19,11 @@ fn string(name: &'static str, doc: &'static str) -> OptionSpec {
     }
 }
 
+/// A flag as Spark's `TextOptions` reads it (`toBoolean`: not trimmed).
 fn flag(name: &'static str, default: bool, doc: &'static str) -> OptionSpec {
     OptionSpec {
         name,
-        kind: OptionKind::Bool,
+        kind: OptionKind::ToBoolean,
         default: OptionDefault::Bool(default),
         conf_fallback: None,
         metadata_key: false,

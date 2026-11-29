@@ -223,14 +223,17 @@ impl Opts {
                 | "locale" => return Err(unsupported(func, &format!("option {k}"))),
                 // Spark reads these with `getBool` when it builds `XmlOptions`,
                 // so a value that is not a boolean fails as it does there.
+                // `false` is Spark's default and accepted; `true` is not
+                // implemented outside the schema inference and is refused.
                 "ignorenamespace" | "excludeattribute" => {
                     let name = if lower == "ignorenamespace" {
                         "ignoreNamespace"
                     } else {
                         "excludeAttribute"
                     };
-                    option_get_bool(name, v)?;
-                    return Err(unsupported(func, &format!("option {k}")));
+                    if option_get_bool(name, v)? {
+                        return Err(unsupported(func, &format!("option {k}")));
+                    }
                 }
                 // Read and without effect here (one record per value; one
                 // parser), checked as Spark's `toBoolean` reads them.
