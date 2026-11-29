@@ -64,8 +64,9 @@ curl -fsSL https://krishiv.ai/install.sh | sh
 | `KRISHIV_COMPAT=1` | Install the `krishiv-compat` build even on a CPU that could run the fast one |
 
 `--version 0.3.1` (or `KRISHIV_VERSION`) picks a release and `--dry-run` shows what would happen without changing anything:
-`curl -fsSL https://krishiv.ai/install.sh | sh -s -- --dry-run`. When the GitHub CLI (`gh`) is installed, the script also
-verifies the build attestation and installs nothing if it fails (`KRISHIV_NO_ATTEST=1` skips this). On Windows,
+`curl -fsSL https://krishiv.ai/install.sh | sh -s -- --dry-run`. When the GitHub CLI (`gh`, 2.49 or newer) is installed
+and logged in, the script also verifies the build attestation and installs nothing if the check fails
+(`KRISHIV_NO_ATTEST=1` skips it); with an older or logged-out `gh` it says that the attestation was not checked. On Windows,
 `irm https://krishiv.ai/install.ps1 | iex` does the same once the Windows build is in a release.
 
 To uninstall, delete the file: `rm ~/.local/bin/krishiv`.

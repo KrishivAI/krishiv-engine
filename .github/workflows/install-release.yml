@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  attestations: read # lets gh verify the build attestation
 
 jobs:
   linux:
@@ -26,6 +27,7 @@ jobs:
           persist-credentials: false
       - name: Install and run
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
@@ -46,6 +48,7 @@ jobs:
           persist-credentials: false
       - name: Install and run
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
@@ -66,6 +69,7 @@ jobs:
           persist-credentials: false
       - name: Install and run
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |

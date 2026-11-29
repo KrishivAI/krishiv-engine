@@ -77,12 +77,39 @@ rc=0; sh "$script" --dry-run --version 0.3.1 KRISHIV_X >/dev/null 2>&1 || rc=$?
 out=$(KRISHIV_CPU_FLAGS="$v3" KRISHIV_INSTALL_DIR="$work/bin-dry" sh "$script" --dry-run --version 0.3.1 2>&1)
 case "$out" in *"releases/download/v0.3.1/"*) [ ! -e "$work/bin-dry" ] && echo "ok dry-run" || { echo "FAIL dry-run: created dir"; fails=$((fails + 1)); } ;; *) echo "FAIL dry-run: $out"; fails=$((fails + 1)) ;; esac
 
-# With gh present the attestation is checked: a failing check installs nothing, KRISHIV_NO_ATTEST=1 skips it.
-mkdir -p "$work/ghbin"; printf '#!/bin/sh\nexit 1\n' > "$work/ghbin/gh"; chmod +x "$work/ghbin/gh"
-rc=0; env PATH="$work/ghbin:$PATH" KRISHIV_NO_ATTEST= KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$work/bin-att" KRISHIV_CPU_FLAGS="$v3" sh "$script" >"$work/log-att" 2>&1 || rc=$?
-if [ "$rc" != 0 ] && [ ! -e "$work/bin-att/krishiv" ] && grep -q 'attestation' "$work/log-att"; then echo "ok attestation-refused"; else echo "FAIL attestation-refused"; fails=$((fails + 1)); fi
-rc=0; env PATH="$work/ghbin:$PATH" KRISHIV_NO_ATTEST=1 KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$work/bin-att2" KRISHIV_CPU_FLAGS="$v3" sh "$script" >/dev/null 2>&1 || rc=$?
-[ "$rc" = 0 ] && [ -e "$work/bin-att2/krishiv" ] && echo "ok attestation-skipped" || { echo "FAIL attestation-skipped"; fails=$((fails + 1)); }
+# A gh that can verify: a failing check installs nothing, KRISHIV_NO_ATTEST=1 skips it. A gh that cannot
+# verify (no `attestation` command, as in gh before 2.49, or not logged in) is reported and the checksum stands.
+fakegh() { # dir, exit of "attestation verify --help", exit of "auth status", exit of "attestation verify"
+  mkdir -p "$1"
+  printf '#!/bin/sh\ncase "$*" in\n  "attestation verify --help") exit %s ;;\n  "auth status"*) exit %s ;;\n  "attestation verify "*) echo "fake gh: verify said %s" >&2; exit %s ;;\nesac\nexit 1\n' "$2" "$3" "$4" "$4" >"$1/gh"
+  chmod +x "$1/gh"
+}
+attest() { # name, fake gh dir, expected-exit, expected log text, extra env...
+  name=$1; ghdir=$2; want_rc=$3; want_log=$4; shift 4
+  dest="$work/bin-$name"
+  rc=0; env PATH="$ghdir:$PATH" KRISHIV_NO_ATTEST= KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$dest" KRISHIV_CPU_FLAGS="$v3" "$@" sh "$script" >"$work/log-$name" 2>&1 || rc=$?
+  installed=1; [ -e "$dest/krishiv" ] && installed=0
+  if [ "$rc" = "$want_rc" ] && [ "$installed" = "$want_rc" ] && grep -q "$want_log" "$work/log-$name"; then echo "ok $name"; else echo "FAIL $name: exit $rc"; cat "$work/log-$name"; fails=$((fails + 1)); fi
+}
+fakegh "$work/gh-bad" 0 0 1
+fakegh "$work/gh-good" 0 0 0
+fakegh "$work/gh-old" 1 0 1
+fakegh "$work/gh-anon" 0 1 1
+attest attestation-refused "$work/gh-bad" 1 'attestation check failed'
+grep -q 'fake gh: verify said 1' "$work/log-attestation-refused" || { echo "FAIL attestation-refused: gh's reason is hidden"; fails=$((fails + 1)); }
+attest attestation-ok "$work/gh-good" 0 'attestation ok'
+attest attestation-old-gh "$work/gh-old" 0 'attestation not checked'
+attest attestation-gh-not-logged-in "$work/gh-anon" 0 'attestation not checked'
+attest attestation-skipped "$work/gh-bad" 0 'checksum ok' KRISHIV_NO_ATTEST=1
+
+# An Intel Mac has no prebuilt binary: say so before any download.
+mkdir -p "$work/intelmac"; printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n' >"$work/intelmac/uname"; chmod +x "$work/intelmac/uname"
+rc=0; env PATH="$work/intelmac:$PATH" KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$work/bin-intel" sh "$script" >"$work/log-intel" 2>&1 || rc=$?
+if [ "$rc" != 0 ] && grep -q 'cargo install krishiv-cli' "$work/log-intel" && ! grep -q 'downloading' "$work/log-intel"; then echo "ok intel-mac-refused"; else echo "FAIL intel-mac-refused"; cat "$work/log-intel"; fails=$((fails + 1)); fi
+
+# --help prints the variables as written, without escape characters.
+out=$(sh "$script" --help 2>&1)
+case "$out" in *'\$'*) echo "FAIL help-text: $out"; fails=$((fails + 1)) ;; *'$KRISHIV_INSTALL_DIR/krishiv'*) echo "ok help-text" ;; *) echo "FAIL help-text: $out"; fails=$((fails + 1)) ;; esac
 
 # --uninstall removes the binary; a second one fails loudly; --dry-run keeps it.
 d="$work/bin-un"; mkdir -p "$d"; printf x > "$d/krishiv"

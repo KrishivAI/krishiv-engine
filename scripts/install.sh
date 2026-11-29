@@ -5,20 +5,20 @@
 #
 #   curl -fsSL https://krishiv.ai/install.sh | sh
 #
-# Picks the build for this machine (Linux x86-64 and aarch64 on glibc, macOS arm64 and x86-64), downloads it and
+# Picks the build for this machine (Linux x86-64 and aarch64 on glibc, macOS arm64), downloads it and
 # SHA256SUMS from the GitHub Release, checks the checksum and only then installs it. On x86-64 Linux
 # it takes the `x86-64-v3` build when the CPU has the features it needs and the plain `krishiv-compat`
 # build otherwise.
 #
-# Environment:
 # Flags: --version X.Y.Z (same as KRISHIV_VERSION), --dry-run (say what would happen, change nothing),
 # --uninstall (remove the installed binary), --help.
 #
+# Environment:
 #   KRISHIV_VERSION      release to install, e.g. 0.3.1 or v0.3.1 (default: the latest release)
 #   KRISHIV_INSTALL_DIR  where to put `krishiv` (default: $HOME/.local/bin)
 #   KRISHIV_COMPAT=1     install the compat build even when the CPU could run the fast one
 #   KRISHIV_BASE_URL     where release files are served (default: the GitHub Release; for mirrors and tests)
-#   KRISHIV_NO_ATTEST=1  skip the build attestation check that runs when `gh` is installed
+#   KRISHIV_NO_ATTEST=1  skip the build attestation check that runs when `gh` can do it (2.49+, logged in)
 #   KRISHIV_CPU_FLAGS    override the CPU flag list read from /proc/cpuinfo (tests)
 set -eu
 
@@ -77,6 +77,22 @@ is_musl() {
   return 1
 }
 
+# Verifies the build attestation with `gh`. A `gh` that cannot verify at all (no `attestation` command
+# before gh 2.49, or not logged in) is reported and the checksum stands; a check that runs and fails refuses.
+check_attestation() { # file name
+  if ! gh attestation verify --help >/dev/null 2>&1; then
+    say "attestation not checked: this gh has no 'attestation' command (needs gh 2.49 or newer)"
+  elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
+    say "attestation not checked: gh is not logged in (gh auth login)"
+  else
+    if ! why=$(gh attestation verify "$1" --repo "$REPO" 2>&1); then
+      printf '%s\n' "$why" >&2
+      die "build attestation check failed for $2; nothing installed (set KRISHIV_NO_ATTEST=1 to skip it)"
+    fi
+    say "attestation ok"
+  fi
+}
+
 pick_artifact() {
   os=$(uname -s)
   arch=$(uname -m)
@@ -97,7 +113,7 @@ pick_artifact() {
       fi ;;
     Linux/aarch64 | Linux/arm64) echo krishiv-linux-aarch64 ;;
     Darwin/arm64) echo krishiv-macos-arm64 ;;
-    Darwin/x86_64) echo krishiv-macos-x86_64 ;;
+    Darwin/x86_64) die "no prebuilt binary for an Intel Mac yet: use  cargo install krishiv-cli" ;;
     *) die "no build for $os $arch" ;;
   esac
 }
@@ -107,7 +123,7 @@ usage() {
 usage: install.sh [--version X.Y.Z] [--dry-run] [--uninstall]
   --version X.Y.Z  install that release (default: the latest)
   --dry-run        print what would be downloaded and installed; change nothing
-  --uninstall      remove \$KRISHIV_INSTALL_DIR/krishiv (default \$HOME/.local/bin/krishiv)
+  --uninstall      remove $KRISHIV_INSTALL_DIR/krishiv (default $HOME/.local/bin/krishiv)
 Environment: KRISHIV_VERSION, KRISHIV_INSTALL_DIR, KRISHIV_COMPAT=1, KRISHIV_NO_ATTEST=1, KRISHIV_BASE_URL
 USAGE
 }
@@ -161,9 +177,7 @@ main() {
   say "checksum ok"
 
   if have gh && [ "${KRISHIV_NO_ATTEST:-}" != 1 ]; then
-    gh attestation verify "$tmp/$artifact" --repo "$REPO" >/dev/null 2>&1 \
-      || die "build attestation check failed for $artifact; nothing installed (set KRISHIV_NO_ATTEST=1 to skip it)"
-    say "attestation ok"
+    check_attestation "$tmp/$artifact" "$artifact"
   fi
 
   mkdir -p "$dir"
