@@ -88,6 +88,9 @@ fn allowlist_matches_expected_paths() {
     assert!(is_size_excluded("docs/reference/errors/d.md"));
     assert!(!is_size_excluded("docs/reference/index.md"));
     assert!(!is_size_excluded("xtask/src/ci.rs"));
+    // The generated PGO profile; the xtask code that writes it counts.
+    assert!(is_size_excluded("pgo/krishiv-x86_64.profdata.zst"));
+    assert!(!is_size_excluded("xtask/src/pgo.rs"));
     // Data directories count only at their fixed place under a crate.
     assert!(is_size_excluded("crates/krishiv-common/vendored/x.json"));
     assert!(is_size_excluded(
