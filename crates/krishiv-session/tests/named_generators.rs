@@ -77,3 +77,24 @@ fn a_generator_refuses_a_name_that_is_not_its_parameter() {
         assert!(rows(sql).is_err(), "{sql} must not run");
     }
 }
+
+#[test]
+fn a_named_generator_in_a_select_list_with_other_columns() {
+    for (sql, n) in [
+        (
+            "SELECT 1 AS k, explode(collection => array(7, 8, 9)) AS v",
+            3,
+        ),
+        (
+            "SELECT 1 AS k, posexplode(collection => array(7, 8)) AS (p, v)",
+            2,
+        ),
+        (
+            "SELECT 1 AS k, inline(input => array(struct(1, 'a'))) AS (a, b)",
+            1,
+        ),
+        ("SELECT * FROM explode(collection => array(1)) AS t(c)", 1),
+    ] {
+        assert_eq!(rows(sql), Ok(n), "{sql}");
+    }
+}
