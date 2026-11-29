@@ -711,13 +711,33 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         with:
           tool: cargo-nextest
-      # `cargo miri test` interprets every test on one core, one binary after the other: 27 to 40 minutes of wall
-      # time for the same work (Miri's own clock was equal to the second on all of 2026-11-28/29's runs), so a slow
-      # runner hit the 45-minute timeout. Under nextest each test is a Miri process of its own and the runner's 4
-      # cores run 4 of them at once. nextest does not run doctests; the second step does.
+      # `cargo miri test` interprets on one core, one binary after the other: 27 to 40 minutes of wall time for
+      # the same work (Miri's own clock was equal to the second on all of 2026-11-28/29's runs), so a slow runner
+      # hit the 45-minute timeout. Two runs now share the runner's 4 cores. The lib unit tests stay in one libtest
+      # process: as a Miri process per test (nextest) each paid about 7 s of start-up, 3,474 s for 374 tests, more
+      # than the whole binary takes in one process. The integration binaries run under nextest, 3 tests at once
+      # (about 2,000 s of Miri time in all, the slowest test 5 minutes). nextest runs no doctests; the last step does.
+      - name: Miri build
+        if: steps.gate.outputs.run == 'true'
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --locked --lib --tests --no-run
       - name: Miri (unit and property tests; reduced cases under cfg(miri))
         if: steps.gate.outputs.run == 'true'
-        run: cargo +nightly-2026-08-12 miri nextest run -p krishiv-kernels --locked --no-fail-fast
+        run: |
+          cargo +nightly-2026-08-12 miri test -p krishiv-kernels --locked --lib > miri-lib.log 2>&1 &
+          lib=$!
+          status=0
+          cargo +nightly-2026-08-12 miri nextest run -p krishiv-kernels --locked --no-fail-fast -j 3 \
+            -E 'not kind(lib)' || status=$?
+          lib_status=0
+          wait "$lib" || lib_status=$?
+          echo "::group::lib unit tests (libtest, exit $lib_status)"
+          cat miri-lib.log
+          echo "::endgroup::"
+          tail -n 3 miri-lib.log
+          if [ "$status" -ne 0 ] || [ "$lib_status" -ne 0 ]; then
+            echo "::error::Miri failed: integration tests exit $status, lib unit tests exit $lib_status"
+            exit 1
+          fi
       - name: Miri (doc tests)
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --doc --locked
