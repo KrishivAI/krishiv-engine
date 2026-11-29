@@ -671,7 +671,7 @@ jobs:
   # (#895). The bridges (krishiv-python's stream_ffi, krishiv-arrow-bridge) are a job of their own,
   # so each has its own time budget and a slow kernels run no longer cancels them.
   miri-kernels:
-    # Not in the merge queue (about 33 minutes; it ran on the pull request, and the nightly
+    # Not in the merge queue (it ran on the pull request, and the nightly
     # run covers main). The check still reports there: a skipped job satisfies it.
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -707,9 +707,20 @@ jobs:
         run: rustup toolchain install nightly-2026-08-12 --profile minimal --component miri,rust-src
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: steps.gate.outputs.run == 'true'
-      - name: Miri (unit, property and doc tests; reduced cases under cfg(miri))
+      - uses: $/.github/actions/install-tool
         if: steps.gate.outputs.run == 'true'
-        run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --locked
+        with:
+          tool: cargo-nextest
+      # `cargo miri test` interprets every test on one core, one binary after the other: 27 to 40 minutes of wall
+      # time for the same work (Miri's own clock was equal to the second on all of 2026-11-28/29's runs), so a slow
+      # runner hit the 45-minute timeout. Under nextest each test is a Miri process of its own and the runner's 4
+      # cores run 4 of them at once. nextest does not run doctests; the second step does.
+      - name: Miri (unit and property tests; reduced cases under cfg(miri))
+        if: steps.gate.outputs.run == 'true'
+        run: cargo +nightly-2026-08-12 miri nextest run -p krishiv-kernels --locked --no-fail-fast
+      - name: Miri (doc tests)
+        if: steps.gate.outputs.run == 'true'
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --doc --locked
 
   miri-bridges:
     # Not in the merge queue (about 8 minutes; it ran on the pull request, and the nightly
