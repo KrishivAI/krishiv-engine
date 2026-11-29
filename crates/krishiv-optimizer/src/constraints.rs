@@ -718,10 +718,12 @@ impl Memo {
     }
 
     /// The deterministic conjuncts known to hold of `plan`'s output, found
-    /// through filters, inner joins, deterministic projections and grouped
-    /// aggregates (over the columns they pass on, renamed) and shifts (the
-    /// walk of the implied filters of `pushdown`, plus self-join
-    /// instances), in pre-order: a node's own, then its inputs' left first.
+    /// through filters, inner joins, the preserved side of outer, semi and
+    /// anti joins, deterministic projections and grouped aggregates (their
+    /// input's constraints, plus those renamed over the columns they pass on
+    /// under an alias) and shifts (the walk of the implied filters of
+    /// `pushdown`, plus self-join instances), in pre-order: a node's own,
+    /// then its inputs' left first.
     /// A filter right above a common-subexpression projection gives its
     /// conjuncts with the `cse_*` columns replaced by what they name.
     fn constraints(&mut self, plan: &Arc<LogicalPlan>) -> Conjuncts {
@@ -795,7 +797,7 @@ impl Memo {
             }
             // Spark's `Project` / `Aggregate` `validConstraints`: what holds
             // of a column passed through (as itself or renamed by an alias)
-            // holds of the output column. A grouped aggregate passes only
+            // holds of the output column. A grouped aggregate renames only
             // its key columns: each output row's key equals the key of every
             // input row of its group (TPC-DS q78: `ss_sold_year = 2000`
             // reaches the left outer joins on `ss_sold_year`).
@@ -815,9 +817,7 @@ impl Memo {
             }
             PlanNode::Project { input, exprs } if exprs.iter().all(|e| is_deterministic(e)) => {
                 let below = self.constraints(input);
-                let mut out = renamed(exprs, &below, |_| true);
-                out.extend(below.iter().cloned());
-                out
+                with_input(renamed(exprs, &below, |_| true), &below)
             }
             PlanNode::Aggregate {
                 input,
@@ -832,9 +832,12 @@ impl Memo {
                         _ => None,
                     })
                     .collect();
-                let mut out = renamed(aggregates, &below, |id| key_ids.contains(&id));
-                out.extend(below.iter().cloned());
-                out
+                // A bare output column of a grouped aggregate is one of its keys (the
+                // analyzer refuses any other), and `passed` keeps only the key ids anyway.
+                with_input(
+                    renamed(aggregates, &below, |id| key_ids.contains(&id)),
+                    &below,
+                )
             }
             // Eager aggregation's partial phase outputs its key columns as
             // they are (same ids), as `held` reads it.
@@ -1010,6 +1013,22 @@ fn renamed(
     out
 }
 
+/// `out` (a node's renamed constraints) followed by its input's `below`
+/// unchanged, without repeats and at most [`MAX_NODE_CONSTRAINTS`] in all: a
+/// constraint over a column passed through as itself is in both, so a stack
+/// of `withColumn`-style projections would otherwise double it at each level.
+fn with_input(mut out: Vec<Arc<Expr>>, below: &[Arc<Expr>]) -> Vec<Arc<Expr>> {
+    for c in below {
+        if out.len() >= MAX_NODE_CONSTRAINTS {
+            break;
+        }
+        if !out.iter().any(|o| same(o, c)) {
+            out.push(Arc::clone(c));
+        }
+    }
+    out
+}
+
 /// `e` with every column id raised by `offset` (what a [`PlanNode::Shift`]
 /// does to its subtree's output); `None` on overflow.
 fn shift(e: &Arc<Expr>, offset: u64) -> Option<Arc<Expr>> {
@@ -1022,3 +1041,6 @@ fn shift(e: &Arc<Expr>, offset: u64) -> Option<Arc<Expr>> {
     });
     out.ok()
 }
+
+#[cfg(test)]
+mod tests;

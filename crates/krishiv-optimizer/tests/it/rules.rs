@@ -452,18 +452,31 @@ const CASES: &[(&str, &str)] = &[
         "SELECT g.a, h1.d, h2.d FROM (SELECT a FROM t) g LEFT JOIN u h1 ON g.a = h1.a AND g.a = 5 LEFT JOIN u h2 ON g.a = h2.a",
     ),
     (
-        // A literal that reaches a kept column through a dropped one (the
-        // test tables have no two columns of one type, so `y.d` is the dropped
-        // copy): the projection passes `t.b = y.d AND y.d = 'x'` whole, so the
-        // outer `u` gets `d = 'x'`.
+        // A literal over a column a projection keeps, inferred below it: the
+        // inner join already puts `b = 'x'` on `t` (the bottom-up pass), so the
+        // outer `u` gets `d = 'x'` (a whole-plan check; the dropped-column
+        // arms are pinned by the `_alias_` and `_grouped_` cases below).
         "infer_through_dropped_column",
         "SELECT x.b FROM (SELECT t.b FROM t JOIN u y ON t.a = y.a WHERE t.b = y.d AND y.d = 'x') x JOIN u ON x.b = u.d",
     ),
     (
-        // The same under an aggregate grouped by `t.b`: its input's
-        // constraints pass on unchanged beside the renamed ones.
+        // The same under an aggregate grouped by `t.b` (a whole-plan check).
         "infer_through_aggregate_dropped_column",
         "SELECT x.b FROM (SELECT t.b, count(*) AS n FROM t JOIN u y ON t.a = y.a WHERE t.b = y.d AND y.d = 'x' GROUP BY t.b) x JOIN u ON x.b = u.d",
+    ),
+    (
+        // `= 5` reaches the kept `o_custkey` only through the dropped
+        // `o_orderkey` (one scan, so no join below infers it first): an
+        // aliasing projection passes its input's constraints beside the
+        // renamed ones, so `customer` gets `c_custkey = 5`. The renamed ones
+        // alone (none: each reads the dropped column) would give it nothing.
+        "infer_through_alias_dropped_column",
+        "SELECT x.o_custkey, x.k FROM (SELECT o_custkey, o_totalprice AS k FROM orders WHERE o_custkey = o_orderkey AND o_orderkey = 5) x JOIN customer ON x.o_custkey = c_custkey",
+    ),
+    (
+        // The same through an aggregate grouped by `o_custkey`.
+        "infer_through_grouped_dropped_column",
+        "SELECT x.o_custkey FROM (SELECT o_custkey, count(*) AS n FROM orders WHERE o_custkey = o_orderkey AND o_orderkey = 5 GROUP BY o_custkey) x JOIN customer ON x.o_custkey = c_custkey",
     ),
     (
         // A full outer join null-extends both sides: `a = 5` does not hold of
@@ -799,7 +812,10 @@ fn rules() {
         let overflows = ["fold_arith", "fold_int_overflow", "fold_negative"];
         if !skip.iter().any(|s| sql.contains(s)) && !overflows.contains(name) {
             for seed in 1..=8 {
-                let db = data::small(seed);
+                // TPC-H tables too: the dropped-column cases need two
+                // same-typed columns of one scan, which `t` and `u` lack.
+                let mut db = data::small(seed);
+                db.tables.extend(data::tpch(seed, 40).tables);
                 let want = eval::rows(&db, plan.root());
                 assert_eq!(
                     eval::rows(&db, optimized.root()),
