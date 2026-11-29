@@ -432,3 +432,50 @@ impl Source for TopN {
         Box::pin(std::future::ready(next))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
+    use arrow_schema::{Field, Schema};
+    use krishiv_types::batch::Batch;
+
+    use super::super::bound::TopBound;
+    use super::super::keys::SortKey;
+    use super::TopN;
+
+    fn batch(key: ArrayRef) -> Batch {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "k",
+            key.data_type().clone(),
+            true,
+        )]));
+        Batch::new(RecordBatch::try_new(schema, vec![key]).unwrap())
+    }
+
+    #[test]
+    fn an_output_bound_on_a_key_that_is_not_int64_is_an_internal_error() {
+        let b = batch(Arc::new(Int32Array::from(vec![3, 1])));
+        let top = TopN::new(b.data().schema(), &[SortKey::desc(0)], 0, 2)
+            .unwrap()
+            .with_output_bound(Arc::new(TopBound::new(true)));
+        let err = top.offer_output_bound(&b).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("TopN key 0 is not a 64-bit integer column"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_null_last_key_offers_no_bound() {
+        let bound = Arc::new(TopBound::new(true));
+        let b = batch(Arc::new(Int64Array::from(vec![Some(3), None])));
+        let top = TopN::new(b.data().schema(), &[SortKey::desc(0)], 0, 2)
+            .unwrap()
+            .with_output_bound(Arc::clone(&bound));
+        top.offer_output_bound(&b).unwrap();
+        assert!(bound.test().is_none());
+    }
+}
