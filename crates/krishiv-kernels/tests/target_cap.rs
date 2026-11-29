@@ -46,6 +46,10 @@ fn run_child(cap: &str, expected: Target) {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "re-runs the test binary as a child process (readlink, spawn)"
+)]
 fn cap_lowers_the_process_target() {
     let detected = Target::detected();
     for cap in Target::ALL {
