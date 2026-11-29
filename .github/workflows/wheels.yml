@@ -77,6 +77,7 @@ jobs:
       # The checked-in PGO profile, decompressed where `cargo xtask pgo use` puts it
       # (no Rust toolchain on this host). maturin-action mounts $GITHUB_WORKSPACE at
       # the same path in its manylinux/musllinux container, so the absolute path holds there.
+      # The flags are those `cargo xtask pgo use` prints (USE_LLVM_ARGS; an xtask test checks).
       - name: PGO profile
         run: |
           mkdir -p target/pgo
@@ -85,7 +86,7 @@ jobs:
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
-          RUSTFLAGS: ${{ env.X86_RUSTFLAGS }} -Cprofile-use=${{ env.PGO_PROFILE }}
+          RUSTFLAGS: ${{ env.X86_RUSTFLAGS }} -Cprofile-use=${{ env.PGO_PROFILE }} -C llvm-args=-pgso=false
         with:
           working-directory: python
           target: x86_64
@@ -148,7 +149,7 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # The compat wheel: the plain x86-64 baseline (no RUSTFLAGS), distribution
+  # The compat wheel: the plain x86-64 baseline (no target-cpu; the PGO profile), distribution
   # name `krishiv-compat`, for CPUs without the x86-64-v3 features. Only the
   # abi3 manylinux flavour is built. The name is set on a CI checkout; the
   # import name stays `krishiv`.
@@ -168,8 +169,16 @@ jobs:
         run: |
           sed -i 's/^name = "krishiv"$/name = "krishiv-compat"/' python/pyproject.toml
           grep -qx 'name = "krishiv-compat"' python/pyproject.toml
+      # The x86-64-v3 profile, as for the compat CLI binary (binaries.yml).
+      - name: PGO profile
+        run: |
+          mkdir -p target/pgo
+          zstd -q -d -f pgo/krishiv-x86_64.profdata.zst -o target/pgo/krishiv-x86_64.profdata
+          echo "PGO_PROFILE=$GITHUB_WORKSPACE/target/pgo/krishiv-x86_64.profdata" >> "$GITHUB_ENV"
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        env:
+          RUSTFLAGS: -Cprofile-use=${{ env.PGO_PROFILE }} -C llvm-args=-pgso=false
         with:
           working-directory: python
           target: x86_64

@@ -18,10 +18,19 @@ ENV KRISHIV_GIT_SHA=${KRISHIV_GIT_SHA} \
     CARGO_TERM_COLOR=never
 WORKDIR /src
 COPY . .
+# TARGETARCH is set by buildx (amd64, arm64).
+ARG TARGETARCH
 # The generic x86-64 / armv8 baseline (no target-cpu), so the image runs on any host of its arch.
+# On amd64 the PGO profile of the release builds (pgo/, xtask/src/pgo.rs; the flags are those
+# `cargo xtask pgo use` prints), as for the compat binary; there is no arm64 profile.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --profile dist --locked -p krishiv-cli \
+    if [ "$TARGETARCH" = amd64 ]; then \
+        apt-get update && apt-get install -y --no-install-recommends zstd && rm -rf /var/lib/apt/lists/* \
+        && zstd -q -d -f pgo/krishiv-x86_64.profdata.zst -o /tmp/krishiv-x86_64.profdata \
+        && export RUSTFLAGS="-Cprofile-use=/tmp/krishiv-x86_64.profdata -C llvm-args=-pgso=false"; \
+    fi \
+    && cargo build --profile dist --locked -p krishiv-cli \
         --features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest \
     && install -D target/dist/krishiv /out/krishiv
 

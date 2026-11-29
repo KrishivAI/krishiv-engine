@@ -3,17 +3,21 @@
 //! PGO profile of the x86-64 release builds.
 //!
 //! `train` builds an instrumented `krishiv-bench-runner` (dist profile,
-//! `x86_64-unknown-linux-gnu`, `-C target-cpu=x86-64-v3`), runs every TPC-H and
-//! TPC-DS query once under each kernel target (`baseline`, `x86_64v3` and the
-//! host's native one) through `krishiv-bench pgo-train`, refuses unless every
-//! run reports `failed=0`, merges the raw profiles with `llvm-profdata` and
-//! writes them zstd-compressed to [`PROFILE`]. `use` decompresses that file
-//! under `target/pgo/` and prints its absolute path for `-Cprofile-use=`.
+//! `x86_64-unknown-linux-gnu`, `-C target-cpu=x86-64-v3`), runs every TPC-H,
+//! TPC-DS and ClickBench query once under each kernel target (`baseline`,
+//! `x86_64v3` and the host's native one) through `krishiv-bench pgo-train`,
+//! refuses unless every run reports `failed=0`, merges the raw profiles with
+//! `llvm-profdata` and writes them zstd-compressed to [`PROFILE`]. `use`
+//! decompresses that file under `target/pgo/` and prints the `RUSTFLAGS` of a
+//! profiled build ([`use_rustflags`]). `runner` builds the profiled dist
+//! `krishiv-bench-runner` the bench harness measures (`target/dist/`).
 //!
 //! A profile older than the source is not an error: rustc warns about the
 //! functions whose hashes changed and builds them without profile data, which
 //! costs speed, never correctness. Regenerate it before each release
-//! (`RELEASING.md`).
+//! (`RELEASING.md`). Functions the profile has no counts for (code no training
+//! query reaches, or changed since) are built for speed as without a profile,
+//! not for size: [`USE_LLVM_ARGS`].
 //!
 //! Argument parsing, the flags, the environment of each training run and the
 //! check of its summary line are pure and unit-tested; [`run`] does the I/O.
@@ -33,8 +37,15 @@ pub const BASE_RUSTFLAGS: &str =
     "-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries";
 /// The kernel targets trained; `None` leaves `KRISHIV_KERNEL_TARGET` unset (native).
 pub const KERNEL_TARGETS: [Option<&str>; 3] = [Some("baseline"), Some("x86_64v3"), None];
-/// The suites trained.
-pub const SUITES: [&str; 2] = ["tpch", "tpcds"];
+/// The suites trained. ClickBench brings the smallint columns, `length`,
+/// regular expressions and `LIKE` over long text that TPC-H and TPC-DS lack.
+pub const SUITES: [&str; 3] = ["tpch", "tpcds", "clickbench"];
+/// The flag of every profiled build: LLVM's profile-guided size optimisation
+/// off. With it on (the default under `-Cprofile-use`), a function without
+/// counts is treated as cold and built for size; ClickBench on a TPC-only
+/// profile then ran up to 2.7x the instructions of the unprofiled build
+/// (q07), and 0.958 of them with it off (perf-f1, 2026-11-29).
+pub const USE_LLVM_ARGS: &str = "-C llvm-args=-pgso=false";
 
 /// A parsed `cargo xtask pgo` command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,8 +55,10 @@ pub enum PgoCommand {
         /// TPC scale factor of the training data.
         sf: u32,
     },
-    /// Decompress [`PROFILE`] and print its path.
+    /// Decompress [`PROFILE`] and print the `RUSTFLAGS` of a profiled build.
     Use,
+    /// Build the profiled dist `krishiv-bench-runner` the bench harness runs.
+    Runner,
 }
 
 /// Parses the arguments after `pgo`.
@@ -55,12 +68,13 @@ pub enum PgoCommand {
 pub fn parse_args(flags: &[&str]) -> Result<PgoCommand, String> {
     match flags {
         ["use"] => Ok(PgoCommand::Use),
+        ["runner"] => Ok(PgoCommand::Runner),
         ["train"] => Ok(PgoCommand::Train { sf: 1 }),
         ["train", "--sf", n] => match n.parse::<u32>() {
             Ok(sf) if sf > 0 => Ok(PgoCommand::Train { sf }),
             _ => Err(format!("--sf takes a positive integer, not {n:?}")),
         },
-        _ => Err("usage: cargo xtask pgo train [--sf N] | pgo use".to_owned()),
+        _ => Err("usage: cargo xtask pgo train [--sf N] | pgo use | pgo runner".to_owned()),
     }
 }
 
@@ -68,6 +82,19 @@ pub fn parse_args(flags: &[&str]) -> Result<PgoCommand, String> {
 #[must_use]
 pub fn instrumented_rustflags(raw: &Path) -> String {
     format!("{BASE_RUSTFLAGS} -Cprofile-generate={}", raw.display())
+}
+
+/// `RUSTFLAGS` fragment of a build using the decompressed profile at `profdata`.
+#[must_use]
+pub fn use_rustflags(profdata: &Path) -> String {
+    format!("-Cprofile-use={} {USE_LLVM_ARGS}", profdata.display())
+}
+
+/// `RUSTFLAGS` of the profiled bench runner ([`PgoCommand::Runner`]): the
+/// training build's codegen flags plus the profile.
+#[must_use]
+pub fn runner_rustflags(profdata: &Path) -> String {
+    format!("{BASE_RUSTFLAGS} {}", use_rustflags(profdata))
 }
 
 /// The directory a training run's raw profiles go to.
@@ -135,10 +162,28 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
     match parse_args(flags)? {
         PgoCommand::Use => {
             let out = run_use(root)?;
-            println!("{}", out.display());
+            println!("{}", use_rustflags(&out));
             Ok(())
         }
         PgoCommand::Train { sf } => run_train(root, sf),
+        PgoCommand::Runner => {
+            let profdata = run_use(root)?;
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            status(
+                Command::new(cargo)
+                    .args([
+                        "build",
+                        "--profile",
+                        "dist",
+                        "--locked",
+                        "-p",
+                        "krishiv-bench-runner",
+                    ])
+                    .env("RUSTFLAGS", runner_rustflags(&profdata))
+                    .current_dir(root),
+                "profiled build of krishiv-bench-runner",
+            )
+        }
     }
 }
 
@@ -274,6 +319,7 @@ mod tests {
     #[test]
     fn args_parse() {
         assert_eq!(parse_args(&["use"]), Ok(PgoCommand::Use));
+        assert_eq!(parse_args(&["runner"]), Ok(PgoCommand::Runner));
         assert_eq!(parse_args(&["train"]), Ok(PgoCommand::Train { sf: 1 }));
         assert_eq!(
             parse_args(&["train", "--sf", "10"]),
@@ -292,6 +338,15 @@ mod tests {
             instrumented_rustflags(raw),
             "-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries \
              -Cprofile-generate=/w/raw"
+        );
+        assert_eq!(
+            use_rustflags(Path::new("/w/p.profdata")),
+            "-Cprofile-use=/w/p.profdata -C llvm-args=-pgso=false"
+        );
+        assert_eq!(
+            runner_rustflags(Path::new("/w/p.profdata")),
+            "-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries \
+             -Cprofile-use=/w/p.profdata -C llvm-args=-pgso=false"
         );
         let d = run_dir(raw, "tpcds", None);
         assert_eq!(d, Path::new("/w/raw/tpcds-native"));
@@ -321,6 +376,35 @@ mod tests {
         assert!(check_train_output("TRAIN tpch sf1 ok=21 failed=1\n  FAILED q9").is_err());
         assert!(check_train_output("TRAIN tpch sf1 ok=0 failed=0").is_err());
         assert!(check_train_output("nothing").is_err());
+    }
+
+    /// The release builds use the flags `pgo use` prints: binaries.yml runs it;
+    /// wheels.yml and the Docker image spell them out (no Rust toolchain on the
+    /// wheel host; no xtask in the image), each `-Cprofile-use=` with the flag.
+    #[test]
+    fn release_builds_use_the_profile_flags() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
+        assert!(
+            read(".github/workflows/binaries.yml").contains("PGO_FLAGS=$(cargo xtask pgo use)")
+        );
+        for (f, builds) in [
+            (".github/workflows/wheels.yml", 2),
+            ("docker/Dockerfile", 1),
+        ] {
+            let text = read(f);
+            let lines: Vec<_> = text
+                .lines()
+                .filter(|l| l.contains("-Cprofile-use="))
+                .collect();
+            assert_eq!(lines.len(), builds, "{f}: profiled builds");
+            for l in lines {
+                assert!(
+                    l.contains(USE_LLVM_ARGS),
+                    "{f}: {l:?} lacks {USE_LLVM_ARGS}"
+                );
+            }
+        }
     }
 
     #[test]

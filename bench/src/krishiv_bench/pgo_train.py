@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .abba import discover_tables
 from .adapters.base import Dataset
 from .adapters.krishiv import KrishivEngine
-from .paths import dataset_dir
+from .paths import data_root, dataset_dir
 from .runner import load_queries
 
 THREADS, MEMORY_LIMIT, TIMEOUT_S = 12, "12g", 600
@@ -41,9 +42,17 @@ def _engine(runner: str, ds: Dataset) -> KrishivEngine:
     return k
 
 
+def train_root(suite: str, sf: int) -> Path:
+    """The data a pass reads: ClickBench is the `clickbench/` directory under $KRISHIV_DATA (no scale factor, as in
+    `run`), the TPC suites their generated scale factor."""
+    return data_root() / "clickbench" if suite == "clickbench" else dataset_dir(suite, sf)
+
+
 def train(runner: str, suite: str, sf: int, engine=_engine) -> TrainResult:
     """Run every query of `suite` at scale `sf` once on `runner`; a failure restarts the runner and goes on."""
-    root = dataset_dir(suite, sf)
+    root = train_root(suite, sf)
+    if not discover_tables(root):
+        raise SystemExit(f"no {suite} data at {root}")
     ds = Dataset(suite, sf, root, discover_tables(root))
     res = TrainResult(suite, sf)
     k = engine(runner, ds)

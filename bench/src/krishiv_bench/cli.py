@@ -465,8 +465,8 @@ def main(argv=None) -> None:
     tr.add_argument("--last", type=int, default=10, help="runs per suite shown")
     pg = sub.add_parser("pgo-train", help="PGO training: every query of a suite once on an instrumented runner")
     pg.add_argument("pgo_runner", help="runner built with -Cprofile-generate (cargo xtask pgo train)")
-    pg.add_argument("pgo_suite", choices=["tpch", "tpcds"])
-    pg.add_argument("--sf", type=int, default=1)
+    pg.add_argument("pgo_suite", choices=["tpch", "tpcds", "clickbench"])
+    pg.add_argument("--sf", type=int, default=1, help="TPC scale factor (ClickBench reads $KRISHIV_DATA/clickbench)")
     a = ap.parse_args(argv)
     _set_runner(getattr(a, "runner", None))
     if a.cmd == "pgo-train":

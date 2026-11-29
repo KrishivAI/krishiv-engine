@@ -77,9 +77,9 @@ returns all rows, `teardown()`; optional `begin_measure()/end_measure()` bracket
   line protocol until the Python facade can execute queries. Tables are Parquet views registered at `setup()`; `timed_run` reports
   runner-side seconds, `run` dumps the result to Parquet (outside the timed region) and returns the rows for correctness checks.
   Build (always `dist` at the shipped x86-64-v3 level; the runner refuses to start on a CPU without it), with branch alignment on x86-64:
-  `RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries' cargo build --profile dist -p krishiv-bench-runner` (on arm64: `-C target-cpu=neoverse-n1`, no alignment flag).
+  `cargo xtask pgo runner` on x86-64 Linux: `RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries'` plus the checked-in PGO profile of the shipped builds (`-Cprofile-use=... -C llvm-args=-pgso=false`, from `cargo xtask pgo use`), then `cargo build --profile dist -p krishiv-bench-runner`. The same command line without the profile flags gives the unprofiled build (an A/B of PGO itself); on arm64: `-C target-cpu=neoverse-n1`, no alignment flag, no profile.
   The alignment flag keeps jumps off 32-byte boundaries: on Intel cores with the JCC erratum (the laptop) four plain builds of one commit spread 2.9% in user cycles on six scan-bound TPC-H queries from code placement alone, and two aligned builds agree to 0.01%; on Ice Lake and Zen 2 it was neutral (research `gap-ledger.md` §4 item 11). Shipped binaries do not use it yet.
-  The result's engine `config` records `build_profile`, `target_cpu` and `branch_align` (from `krishiv-bench-runner --build-info`). Override the path with `$KRISHIV_BENCH_RUNNER`.
+  The result's engine `config` records `build_profile`, `target_cpu`, `branch_align` and `pgo` (`use`, `generate` or `off`; from `krishiv-bench-runner --build-info`). Override the path with `$KRISHIV_BENCH_RUNNER`.
 - `polars` (lazy `scan_parquet` + `SQLContext`), `datafusion` (datafusion-python, fair spill pool), `spark-local` (Spark 4.2 `local[N]`, AQE on,
   `shuffle.partitions` = cores) and `sail` (pysail Spark Connect server on loopback, pinned pyspark client): used by `reproduce`, hosted by
   `worker.py` (one process session per engine). Versions are pinned in `pyproject.toml`/`uv.lock`; Java 21 must be on `PATH` for Spark.

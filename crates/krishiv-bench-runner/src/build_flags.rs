@@ -54,9 +54,25 @@ pub(crate) fn branch_align(encoded_flags: &str) -> &'static str {
     if on { "32B" } else { "off" }
 }
 
+/// `use` when the flags build with a PGO profile (`-C profile-use=`), `generate` when they
+/// instrument for one (`-C profile-generate`), else `off`.
+pub(crate) fn pgo(encoded_flags: &str) -> &'static str {
+    if !codegen_values(encoded_flags, "profile-use").is_empty() {
+        "use"
+    } else if !codegen_values(encoded_flags, "profile-generate").is_empty()
+        || encoded_flags
+            .split('\u{1f}')
+            .any(|a| a.ends_with("profile-generate"))
+    {
+        "generate"
+    } else {
+        "off"
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{branch_align, target_cpu};
+    use super::{branch_align, pgo, target_cpu};
 
     fn enc(flags: &[&str]) -> String {
         flags.join("\u{1f}")
@@ -120,5 +136,22 @@ mod tests {
             "znver2"
         );
         assert_eq!(target_cpu(&enc(&["-C", "opt-level=3"])), "default");
+    }
+
+    #[test]
+    fn pgo_from_the_profile_flags() {
+        assert_eq!(pgo(""), "off");
+        assert_eq!(pgo(&enc(&["-C", "target-cpu=x86-64-v3"])), "off");
+        assert_eq!(
+            pgo(&enc(&[
+                "-Cprofile-use=/p.profdata",
+                "-C",
+                "llvm-args=-pgso=false"
+            ])),
+            "use"
+        );
+        assert_eq!(pgo(&enc(&["-C", "profile-use=/p.profdata"])), "use");
+        assert_eq!(pgo(&enc(&["-Cprofile-generate=/raw"])), "generate");
+        assert_eq!(pgo(&enc(&["-C", "profile-generate"])), "generate");
     }
 }

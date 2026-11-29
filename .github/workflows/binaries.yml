@@ -80,10 +80,12 @@ jobs:
           - artifact: krishiv-linux-x86_64
             rustflags: -C target-cpu=x86-64-v3
             pgo: true
-          # The compat row stays unprofiled: the profile is trained at x86-64-v3.
+          # The compat row uses the same profile, trained at x86-64-v3: rustc keys it by
+          # function, and drops (with a warning) only the counts of functions that differ
+          # at the baseline level, which -pgso=false then builds as without a profile.
           - artifact: krishiv-compat-linux-x86_64
             rustflags: ""
-            pgo: false
+            pgo: true
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -99,10 +101,11 @@ jobs:
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/setup-uv
       # The checked-in PGO profile (pgo/, `cargo xtask pgo train`), decompressed in its
-      # own step so xtask is not built with the matrix RUSTFLAGS.
+      # own step so xtask is not built with the matrix RUSTFLAGS. It prints the flags:
+      # -Cprofile-use=<path> and -C llvm-args=-pgso=false (xtask/src/pgo.rs USE_LLVM_ARGS).
       - name: PGO profile
         if: matrix.pgo
-        run: echo "PGO_FLAGS=-Cprofile-use=$(cargo xtask pgo use)" >> "$GITHUB_ENV"
+        run: echo "PGO_FLAGS=$(cargo xtask pgo use)" >> "$GITHUB_ENV"
       - name: Build
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
