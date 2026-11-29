@@ -30,9 +30,18 @@ pub(super) fn default_row_query(
     if matches!(query.body.kind, SetExprKind::Values(_)) {
         // `VALUES` cannot hold the default's scalar subquery: a one-row `SELECT` reads it.
         let var = &stored[0];
+        // `LIMIT` and `OFFSET` after the `VALUES` keep applying to the one row.
+        if !query.order_by.is_empty() || !query.sort_by.is_empty() {
+            return None;
+        }
+        let tail_from = query.body.span.end.checked_sub(query.span.start)?;
+        let tail = text.get(tail_from..)?;
         return Some(match &var.default_query {
-            Some(q) => format!("SELECT ({q})"),
-            None => format!("SELECT CAST(NULL AS {})", var.data_type.simple_string()),
+            Some(q) => format!("SELECT ({q}){tail}"),
+            None => format!(
+                "SELECT CAST(NULL AS {}){tail}",
+                var.data_type.simple_string()
+            ),
         });
     }
     for (expr, var) in exprs.into_iter().zip(stored).rev() {

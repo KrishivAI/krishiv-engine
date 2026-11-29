@@ -392,7 +392,8 @@ impl Resolver<'_> {
         let top = Ctx {
             agg: false,
             window_fn: false,
-            cond: false,
+            // A rewrite made while binding a conditional's branch stays under that conditional.
+            cond: self.in_cond,
         };
         self.expr_in(top, e, cx)
     }
@@ -412,6 +413,7 @@ impl Resolver<'_> {
             self.secret.insert(addr(&**e));
         }
         self.expr_depth += 1;
+        let outer_cond = self.in_cond;
         let r = if self.expr_depth.is_multiple_of(RESOLVE_STEP) {
             on_big_stack(|| self.expr_in_on_stack(top, e, cx))
                 .unwrap_or_else(|| Err(AnalysisError::new(FailedToParseTooComplex {}, e.origin)))
@@ -419,6 +421,7 @@ impl Resolver<'_> {
             self.expr_in_on_stack(top, e, cx)
         };
         self.expr_depth -= 1;
+        self.in_cond = outer_cond;
         if self.expr_depth == 0 {
             self.secret.clear();
         }
