@@ -449,10 +449,10 @@ impl Trace {
         }
     }
 
-    /// `GroupKeyCode`'s notes; records whether it left an aggregate alone
-    /// for `ShareLiteralInstances` ([`Trace::fenced`]).
-    fn group_code_notes(&mut self, after: &Arc<LogicalPlan>, notes: Vec<String>) {
-        self.fenced |= notes.iter().any(|n| n == group_code::SHARED_NOTE);
+    /// `GroupKeyCode`'s notes, and whether it left an aggregate alone for
+    /// `ShareLiteralInstances` ([`Trace::fenced`]).
+    fn group_code_notes(&mut self, after: &Arc<LogicalPlan>, notes: Vec<String>, fenced: bool) {
+        self.fenced |= fenced;
         self.notes("GroupKeyCode", after, notes);
     }
 
@@ -750,7 +750,7 @@ fn run(
         // code (design P2b D2).
         let root = match stats {
             Some(stats) if let Some(min_dimensions) = min_dimensions => {
-                let (after, notes) = group_code::rewrite(
+                let (after, notes, fenced) = group_code::rewrite(
                     Arc::clone(&root),
                     stats,
                     options.stats_propagation,
@@ -759,7 +759,7 @@ fn run(
                     literal_instances,
                 )?;
                 t.step("GroupKeyCode", 1, "GroupKeyCode", &root, &after);
-                t.group_code_notes(&after, notes);
+                t.group_code_notes(&after, notes, fenced);
                 // The decode join is a new inner join: ordered (and its
                 // inputs' canonical order settled) here, as a second
                 // optimization would.
@@ -827,7 +827,7 @@ fn run(
                             eager_pass(&ordered, stats, options, expand, yields, joins, &mut t)?;
                     }
                     if let Some(min_dimensions) = min_dimensions {
-                        let (after, notes) = group_code::rewrite(
+                        let (after, notes, fenced) = group_code::rewrite(
                             Arc::clone(&ordered),
                             stats,
                             options.stats_propagation,
@@ -836,7 +836,7 @@ fn run(
                             literal_instances,
                         )?;
                         t.step("GroupKeyCode", 1, "GroupKeyCode", &ordered, &after);
-                        t.group_code_notes(&after, notes);
+                        t.group_code_notes(&after, notes, fenced);
                         if !Arc::ptr_eq(&after, &ordered) {
                             ordered = order_and_restrict(after, stats, options, joins, &mut t)?;
                         }
@@ -951,7 +951,7 @@ fn run(
                             )?;
                         }
                         if let Some(min_dimensions) = min_dimensions {
-                            let (after, notes) = group_code::rewrite(
+                            let (after, notes, fenced) = group_code::rewrite(
                                 Arc::clone(&ordered),
                                 stats,
                                 options.stats_propagation,
@@ -961,7 +961,7 @@ fn run(
                                 None,
                             )?;
                             t.step("GroupKeyCode", 1, "GroupKeyCode", &ordered, &after);
-                            t.group_code_notes(&after, notes);
+                            t.group_code_notes(&after, notes, fenced);
                             if !Arc::ptr_eq(&after, &ordered) {
                                 ordered = order_and_restrict(after, stats, options, joins, &mut t)?;
                             }
@@ -1153,14 +1153,14 @@ fn eager_pass(
     joins: join_order::Settings,
     t: &mut Trace,
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
-    let (after, notes) = eager::rewrite(
+    let (after, notes, fenced) = eager::rewrite(
         Arc::clone(root),
         stats,
         options.stats_propagation,
         expand,
         yields,
     )?;
-    t.fenced |= notes.iter().any(|n| n == eager::FENCED_NOTE);
+    t.fenced |= fenced;
     t.notes("EagerAggregate", &after, notes);
     // The moved aggregate changes what its join's inputs estimate, and so
     // their canonical order.

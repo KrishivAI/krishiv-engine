@@ -112,7 +112,8 @@ const CODE_WIDTH: u64 = 8;
 /// Codes the dimension group keys of every aggregate where the statistics say
 /// it pays and at least `min_dimensions` dimensions qualify (2 in the
 /// multi-dimension mode, design §8), entering subquery plans. Also returns one line per aggregate with
-/// keys from a dimension: what was coded, or why not (`EXPLAIN VERBOSE`).
+/// keys from a dimension: what was coded, or why not (`EXPLAIN VERBOSE`), and
+/// whether it left an aggregate alone for `ShareLiteralInstances` ([`fence`]).
 pub(crate) fn rewrite(
     root: Arc<LogicalPlan>,
     stats: &dyn Statistics,
@@ -120,20 +121,22 @@ pub(crate) fn rewrite(
     force: bool,
     min_dimensions: usize,
     literal_instances: Option<bool>,
-) -> Result<(Arc<LogicalPlan>, Vec<String>), KrishivError> {
+) -> Result<(Arc<LogicalPlan>, Vec<String>, bool), KrishivError> {
     let Some(row_number) = row_number() else {
-        return Ok((root, Vec::new()));
+        return Ok((root, Vec::new(), false));
     };
     let mut next = max_id(&root, &mut Default::default()).saturating_add(1);
     let mut est = Estimator::with_propagation(stats, propagate);
     let mut notes = Vec::new();
     let fence = fence(&root, literal_instances);
+    let mut fenced = false;
     // The fenced nodes stay alive (and so keep their addresses) until the
     // rewrite ends; nothing under them changes.
     let keep = Arc::clone(&root);
     let out = dag::rewrite_up(root, &mut |p| {
         if fence.contains(&Arc::as_ptr(&p)) && Shape::of(&p).is_some() {
             notes.push(SHARED_NOTE.to_owned());
+            fenced = true;
             return Ok(p);
         }
         if let Some(name) = collated_key(&p) {
@@ -158,11 +161,11 @@ pub(crate) fn rewrite(
         }
     })?;
     drop(keep);
-    Ok((out, notes))
+    Ok((out, notes, fenced))
 }
 
 /// Why an aggregate in an instance `ShareLiteralInstances` shares is not coded.
-pub(crate) const SHARED_NOTE: &str =
+const SHARED_NOTE: &str =
     "not applied: its CTE instance shares one computation with others (ShareLiteralInstances)";
 
 /// The nodes of the CTE instances `ShareLiteralInstances` will share, when it

@@ -107,14 +107,15 @@ const ROW_MARGIN: f64 = 8.0;
 
 /// Pushes aggregates below joins, entering subquery plans. Also returns one
 /// line per aggregate over a join: why it was pushed, or the gate that refused
-/// it (`EXPLAIN VERBOSE`).
+/// it (`EXPLAIN VERBOSE`), and whether it left an aggregate to `GroupKeyCode`'s
+/// fence ([`group_code::fence`]) instead of yielding it.
 pub(crate) fn rewrite(
     root: Arc<LogicalPlan>,
     stats: &dyn Statistics,
     propagate: bool,
     expand: bool,
     yields: Yield,
-) -> Result<(Arc<LogicalPlan>, Vec<String>), KrishivError> {
+) -> Result<(Arc<LogicalPlan>, Vec<String>, bool), KrishivError> {
     let mut memo = Default::default();
     let mut pass = Pass {
         next: max_id(&root, &mut memo).saturating_add(1),
@@ -129,6 +130,7 @@ pub(crate) fn rewrite(
             Default::default()
         },
         expand,
+        fenced: false,
     };
     let mut est = Estimator::with_propagation(stats, propagate);
     // The fenced nodes keep their addresses while the rewrite runs.
@@ -161,7 +163,7 @@ pub(crate) fn rewrite(
         Ok(pass.attempt(p, &mut est))
     })?;
     drop(keep);
-    Ok((out, pass.notes))
+    Ok((out, pass.notes, pass.fenced))
 }
 
 /// What one [`rewrite`] carries between aggregates.
@@ -178,6 +180,8 @@ struct Pass<'a> {
     fence: crate::expr::AddrSet<LogicalPlan>,
     /// Whether an aggregate over an `Expand` is pre-aggregated ([`expand`]).
     expand: bool,
+    /// Whether a fenced aggregate `GroupKeyCode` would take was not yielded.
+    fenced: bool,
 }
 
 impl Pass<'_> {
@@ -194,6 +198,7 @@ impl Pass<'_> {
         {
             if self.fence.contains(&Arc::as_ptr(p)) {
                 self.notes.push(FENCED_NOTE.to_owned());
+                self.fenced = true;
                 return false;
             }
             self.notes
@@ -270,7 +275,10 @@ pub(crate) struct Yield {
 
 /// Why an aggregate `GroupKeyCode` would take is not yielded to it: its CTE
 /// instance is one `ShareLiteralInstances` shares ([`group_code::fence`]).
-pub(crate) const FENCED_NOTE: &str = "not yielded to GroupKeyCode: its CTE instance shares one computation with others (ShareLiteralInstances)";
+const FENCED_NOTE: &str = concat!(
+    "not yielded to GroupKeyCode: its CTE instance shares one computation ",
+    "with others (ShareLiteralInstances)"
+);
 
 /// An aggregate over projections and expansions over a join.
 struct Shape<'a> {
