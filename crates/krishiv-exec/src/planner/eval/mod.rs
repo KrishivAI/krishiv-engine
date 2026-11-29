@@ -25,9 +25,16 @@
 mod arith;
 mod between;
 mod cast;
+#[cfg(test)]
+mod compile_tests;
 mod cond;
+mod conjunction;
+#[cfg(test)]
+mod conjunction_tests;
+mod cost;
 mod field;
 mod func;
+pub(crate) use func::relabeled;
 mod hof;
 mod in_prefix;
 mod interval;
@@ -48,9 +55,9 @@ use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, UInt32Array, new_null_array};
 use arrow_schema::{DataType as ArrowType, SchemaRef};
 use krishiv_common::config::{
-    ANSI_ENABLED, BINARY_OUTPUT_STYLE, Config, LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS,
-    LEGACY_STATISTICAL_AGGREGATE, LEGACY_TIME_PARSER_POLICY, MAP_KEY_DEDUP_POLICY,
-    SESSION_TIME_ZONE,
+    ANSI_ENABLED, BINARY_OUTPUT_STYLE, Config, IO_TEXT_SECOND_OFFSETS, LEGACY_CODING_ERROR_ACTION,
+    LEGACY_JAVA_CHARSETS, LEGACY_STATISTICAL_AGGREGATE, LEGACY_TIME_PARSER_POLICY,
+    MAP_KEY_DEDUP_POLICY, SESSION_TIME_ZONE,
 };
 use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
 use krishiv_kernels::KernelCtx;
@@ -217,6 +224,9 @@ pub(crate) struct EvalEnv {
     pub(crate) legacy_coding_error_action: bool,
     /// `spark.sql.legacy.timeParserPolicy = LEGACY`; plan data too.
     pub(crate) legacy_time_parser: bool,
+    /// `spark.sql.files.supportSecondOffsetFormat`; plan data too (the `second_offsets` codec
+    /// feature, only when on and the plan calls `to_json`, `to_csv` or `to_xml`).
+    pub(crate) second_offsets: bool,
     /// `spark.sql.binaryOutputStyle`; plan data too (the `binary_output_style` codec feature).
     pub(crate) binary_style: krishiv_kernels::binary_style::BinaryStyle,
     /// Counts the unseeded random binds of one plan instantiation (see
@@ -276,6 +286,10 @@ impl EvalEnv {
             .get(&LEGACY_TIME_PARSER_POLICY)
             .and_then(|v| v.as_str())
             .is_some_and(|s| s.eq_ignore_ascii_case("LEGACY"));
+        let second_offsets = config
+            .get(&IO_TEXT_SECOND_OFFSETS)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(true);
         let binary_style = config
             .get(&BINARY_OUTPUT_STYLE)
             .and_then(|v| v.as_str())
@@ -299,6 +313,7 @@ impl EvalEnv {
             legacy_java_charsets,
             legacy_coding_error_action,
             legacy_time_parser,
+            second_offsets,
             binary_style,
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
@@ -334,6 +349,7 @@ impl EvalEnv {
             legacy_java_charsets: env.legacy_java_charsets,
             legacy_coding_error_action: env.legacy_coding_error_action,
             legacy_time_parser: env.legacy_time_parser,
+            second_offsets: !env.no_second_offsets,
             binary_style: env
                 .binary_output_style
                 .as_deref()
@@ -357,6 +373,7 @@ impl EvalEnv {
             legacy_java_charsets: self.legacy_java_charsets,
             legacy_coding_error_action: self.legacy_coding_error_action,
             legacy_time_parser: self.legacy_time_parser,
+            no_second_offsets: !self.second_offsets,
             // An unset style and an explicit `HEX_DISCRETE` print alike: only a different style
             // is plan data, so older plans encode as before.
             binary_output_style: (self.binary_style
@@ -612,6 +629,9 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
             {
                 return hof::compile(name, f, input, e);
             }
+            if f.id == FunctionId::Builtin(Builtin::And) && f.args.len() == 2 {
+                return conjunction_of(f, input);
+            }
             let mut args = f
                 .args
                 .iter()
@@ -824,7 +844,8 @@ fn builtin(
             let r = args.pop().ok_or_else(arity)?;
             let l = args.pop().ok_or_else(arity)?;
             let r_never_raises = runs_anywhere(f, 1, env.ansi);
-            logic::and_or(b == Builtin::And, l, r, r_never_raises)
+            let r_costly = f.args.get(1).is_some_and(|a| cost::costly(a));
+            logic::and_or(b == Builtin::And, l, r, r_never_raises, r_costly)
         }
         (Builtin::Not, 1) => logic::not(args.pop().ok_or_else(arity)?),
         (Builtin::IsNull | Builtin::IsNotNull, 1) => {
@@ -938,6 +959,36 @@ fn builtin(
     })
 }
 
+/// A chain of `AND`s as one [`conjunction::conjunction`] of its conjuncts, in written order.
+fn conjunction_of(f: &ResolvedFunction, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
+    fn flatten<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Function(f))
+                if f.kind == FunctionKind::Scalar
+                    && f.id == FunctionId::Builtin(Builtin::And)
+                    && f.args.len() == 2 =>
+            {
+                f.args.iter().for_each(|a| flatten(a, out));
+            }
+            _ => out.push(e),
+        }
+    }
+    let mut conjuncts = Vec::new();
+    f.args.iter().for_each(|a| flatten(a, &mut conjuncts));
+    let parts = conjuncts
+        .into_iter()
+        .map(|c| {
+            Ok(conjunction::Part {
+                expr: compile(c, input)?,
+                movable: !krishiv_plan::may_raise(c, input.env.ansi)
+                    && krishiv_plan::is_deterministic(c),
+                cost: cost::class(c),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(conjunction::conjunction(parts))
+}
+
 /// Whether argument `i` of `f` may run on rows Spark would not evaluate it
 /// on: it raises on no row ([`krishiv_plan::may_raise`]) and is
 /// deterministic, so evaluating it there cannot be observed.
@@ -955,7 +1006,7 @@ pub(crate) fn is_not_null(e: Arc<dyn PhysExpr>) -> Arc<dyn PhysExpr> {
 
 /// Kleene `l AND r`.
 pub(crate) fn and(l: Arc<dyn PhysExpr>, r: Arc<dyn PhysExpr>) -> Arc<dyn PhysExpr> {
-    logic::and_or(true, l, r, false)
+    logic::and_or(true, l, r, false, false)
 }
 
 fn arity() -> krishiv_common::error::KrishivError {
@@ -1529,6 +1580,7 @@ mod tests {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            second_offsets: true,
             binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
             seed_salt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             partition_shift: 0,

@@ -201,12 +201,131 @@ pub fn spark_string_to_timestamp_ntz(s: &str) -> Option<i64> {
     }
 }
 
+/// The nanoseconds (0..=999) within the microsecond that a timestamp string in the readers'
+/// default grammar names: its fraction's digits 7 to 9 (later ones dropped), for a bare time of day
+/// too. With [`spark_string_to_timestamp`] or [`spark_string_to_timestamp_ntz`] it reads a
+/// nanosecond timestamp (Spark 4.3 `stringToTimestampLTZNanos` / `stringToTimestampNTZNanos`).
+#[must_use]
+pub fn timestamp_string_sub_micros(s: &str) -> u16 {
+    crate::cast::timestamp::parse_nanos(s.as_bytes()).1
+}
+
+/// `10^(9 - precision)`: the step of a nanosecond timestamp of `precision` (7..=9) digits.
+fn nanos_step(precision: u8) -> i64 {
+    match precision {
+        7 => 100,
+        8 => 10,
+        _ => 1,
+    }
+}
+
+/// A nanosecond timestamp floored to `precision` (Spark 4.3 `instantToTimestampNanos`), split into
+/// its microseconds (the floor) and the nanoseconds (0..=999) within that microsecond: what the
+/// pattern formatters print.
+#[must_use]
+pub fn split_timestamp_nanos(nanos: i64, precision: u8) -> (i64, u16) {
+    // The step divides 1,000, so flooring the nanoseconds within the microsecond never leaves the
+    // carrier (Spark's `epochNanosToTimestampNanos`).
+    let micros = nanos.checked_div_euclid(1_000).unwrap_or(0);
+    let rest = nanos.checked_rem_euclid(1_000).unwrap_or(0);
+    let rest = rest.wrapping_sub(rest.checked_rem_euclid(nanos_step(precision)).unwrap_or(0));
+    (micros, u16::try_from(rest).unwrap_or(0))
+}
+
+/// Microseconds and the nanoseconds within them as one nanosecond timestamp floored to
+/// `precision`; `None` past the `i64` nanosecond carrier (1677-09-21 to 2262-04-11).
+#[must_use]
+pub fn timestamp_nanos_of(micros: i64, rest: u16, precision: u8) -> Option<i64> {
+    // Composed and floored in `i128`, then range-checked: the first partial microsecond of the
+    // carrier (`micros * 1_000` below `i64::MIN`, the rest bringing it back) is representable.
+    let n = i128::from(micros)
+        .checked_mul(1_000)?
+        .checked_add(i128::from(rest.min(999)))?;
+    let floored = n.checked_sub(n.checked_rem_euclid(i128::from(nanos_step(precision)))?)?;
+    i64::try_from(floored).ok()
+}
+
 /// Today's date (days since the epoch) in `zone` at the UTC instant
 /// `now_micros`.
 #[must_use]
 pub fn today_in(now_micros: i64, zone: &dyn TimeZoneRules) -> i32 {
     let local = utc_to_local(now_micros, zone).unwrap_or(now_micros);
     i32::try_from(local.div_euclid(86_400_000_000)).unwrap_or(0)
+}
+
+/// A boolean option of Spark's CSV, JSON or XML options read with Scala's
+/// `toBoolean` (`multiLine`, `enableDateTimeParsingFallback`, every JSON
+/// flag, XML `prefersDecimal`): Java's `equalsIgnoreCase` against `true` and
+/// `false`, not trimmed. Anything else is a plain
+/// `IllegalArgumentException` in Spark (no error class; Spark 4.2.1 and
+/// 4.3.0 runs), here `KRISHIV_INVALID_FORMAT_OPTION_VALUE`.
+///
+/// # Errors
+/// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` naming `format` and `name`.
+pub fn option_to_boolean(format: &str, name: &str, value: &str) -> Result<bool, KrishivError> {
+    if java_equals_ignore_case(value, "true") {
+        Ok(true)
+    } else if java_equals_ignore_case(value, "false") {
+        Ok(false)
+    } else {
+        Err(krishiv_common::error::KrishivInvalidFormatOptionValue {
+            value: format!("'{value}'"),
+            option: format!("\"{name}\""),
+            format: format!("\"{format}\""),
+            reason: "it is neither true nor false".to_owned(),
+        }
+        .into())
+    }
+}
+
+/// A boolean option read with `CSVOptions.getBool` / `XmlOptions.getBool`
+/// (`header`, `quoteAll`, `escapeQuotes`, `ignoreLeadingWhiteSpace`, XML
+/// `excludeAttribute`, ...): the value lower-cased with `Locale.ROOT` must be
+/// `true` or `false` (not trimmed), else `_LEGACY_ERROR_TEMP_2147` naming the
+/// option (Spark 4.2.1 and 4.3.0 runs).
+///
+/// # Errors
+/// `_LEGACY_ERROR_TEMP_2147`.
+pub fn option_get_bool(name: &str, value: &str) -> Result<bool, KrishivError> {
+    match value.to_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(krishiv_common::error::LegacyErrorTemp2147 {
+            param_name: name.to_owned(),
+        }
+        .into()),
+    }
+}
+
+/// Java's `String.equalsIgnoreCase` for an ASCII lower-case `word`: equal
+/// UTF-16 lengths, and each pair of units equal after `Character.toUpperCase`
+/// or, failing that, `Character.toLowerCase` of the upper-cased ones (so the
+/// long s `\u{17f}` matches `s`, and the Kelvin sign `\u{212a}` matches `k`).
+fn java_equals_ignore_case(value: &str, word: &str) -> bool {
+    if value.encode_utf16().count() != word.len() || value.chars().count() != word.len() {
+        return false;
+    }
+    value.chars().zip(word.chars()).all(|(a, b)| {
+        if a == b {
+            return true;
+        }
+        let upper = |c: char| {
+            let mut it = c.to_uppercase();
+            match (it.next(), it.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        };
+        let lower = |c: char| {
+            let mut it = c.to_lowercase();
+            match (it.next(), it.next()) {
+                (Some(l), None) => l,
+                _ => c,
+            }
+        };
+        let (ua, ub) = (upper(a), upper(b));
+        ua == ub || lower(ua) == lower(ub)
+    })
 }
 
 #[cfg(test)]
