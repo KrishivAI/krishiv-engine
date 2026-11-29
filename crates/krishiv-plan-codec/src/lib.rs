@@ -76,6 +76,7 @@ mod encode;
 mod encode_filter;
 mod error;
 pub mod features;
+mod mask;
 /// The generated protobuf types of `krishiv.plan.v1`.
 pub mod proto;
 
@@ -86,6 +87,7 @@ pub use features::{
     Feature, FeatureKind, MIN_READER_VERSION, POST_MIGRATION_READER_VERSION, ReaderFeatures,
     plan_features,
 };
+pub use mask::{mask_of, masked_config, masked_features};
 
 /// The `format_version` this crate writes: frozen at the last sequential
 /// version. Readers that predate features compare `min_reader_version`

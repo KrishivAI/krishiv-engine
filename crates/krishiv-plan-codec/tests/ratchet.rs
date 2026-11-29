@@ -173,3 +173,59 @@ fn a_barrier_plan_round_trips_without_its_guarded_scans() {
     );
     assert!(back != plan, "the guarded set is part of plan equality");
 }
+
+/// Rolling upgrades (ADR 0040): while a live worker lacks the optimization
+/// features, the planner masks them (`masked_config`). Every TPC-H and
+/// TPC-DS plan made for such a reader uses none of them, so the reader
+/// decodes it; planned for a full reader, the same queries use each
+/// maskable feature somewhere (else this test would prove nothing).
+#[test]
+fn plans_for_a_reader_without_optimizations_use_none_of_them() {
+    use std::collections::BTreeSet;
+
+    use krishiv_plan_codec::{
+        Feature, FeatureKind, Limits, ReaderFeatures, decode_with, mask_of, plan_features,
+    };
+
+    let old = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| f.kind() == FeatureKind::Semantic),
+    );
+    let maskable: BTreeSet<Feature> = Feature::ALL
+        .iter()
+        .copied()
+        .filter(|f| mask_of(*f).is_some())
+        .collect();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut seen = BTreeSet::new();
+    for (suite_name, suite) in [("tpch", Suite::tpch(&rt)), ("tpcds", Suite::tpcds())] {
+        for (name, sql) in queries(suite_name) {
+            let Ok(full) = suite.plan(&sql) else {
+                continue;
+            };
+            seen.extend(plan_features(&full).intersection(&maskable).copied());
+            let plan = suite
+                .plan_for(&sql, &old)
+                .unwrap_or_else(|e| panic!("{suite_name} {name}: {e}"));
+            let used: Vec<_> = plan_features(&plan)
+                .into_iter()
+                .filter(|f| f.kind() == FeatureKind::Optimization)
+                .collect();
+            assert!(used.is_empty(), "{suite_name} {name} still uses {used:?}");
+            let bytes = encode(&plan).unwrap();
+            decode_with(&bytes, &Limits::default(), &old)
+                .unwrap_or_else(|e| panic!("{suite_name} {name}: the older reader refuses: {e}"));
+        }
+    }
+    // The fixture's tables are one scan unit each, so no plan late-fetches
+    // (a fetch of one unit is never cheaper); its mask, `maxRows` 0, refuses
+    // every top-N before anything else is checked.
+    let mut expected = maskable;
+    expected.remove(&Feature::LateFetch);
+    assert_eq!(seen, expected, "a maskable feature no suite query uses");
+}
