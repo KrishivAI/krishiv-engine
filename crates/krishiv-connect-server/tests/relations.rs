@@ -205,7 +205,47 @@ async fn deduplicate_over_a_subset_keeps_one_row_per_key_in_the_input_order() {
         within_watermark: None,
     })));
     let status = run(&server, unknown).await.expect_err("refused");
-    assert_eq!(error_class(&status), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    assert_eq!(error_class(&status), "UNRESOLVED_COLUMN_AMONG_FIELD_NAMES");
+}
+
+fn twin() -> pb::Relation {
+    relation(RelType::Sql(pb::Sql {
+        query: "SELECT v, id, id2 AS id FROM VALUES (1, 'x', 10), (2, 'x', 20) AS t(id, v, id2)"
+            .to_owned(),
+        ..Default::default()
+    }))
+}
+
+fn dedup_twin(keys: &[&str]) -> pb::Relation {
+    relation(RelType::Deduplicate(Box::new(pb::Deduplicate {
+        input: Some(Box::new(twin())),
+        column_names: keys.iter().map(|k| (*k).to_owned()).collect(),
+        all_columns_as_keys: None,
+        within_watermark: None,
+    })))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deduplicate_over_a_subset_keeps_duplicate_named_columns() {
+    let server = start().await;
+    // Both rows share `v`, so one is kept; which one is not defined, so check its shape.
+    let rows = run(&server, dedup_twin(&["v"])).await.expect("runs");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], "x");
+    assert!(
+        [["1", "10"], ["2", "20"]].contains(&[rows[0][1].as_str(), rows[0][2].as_str()]),
+        "{rows:?}"
+    );
+}
+
+/// A subset name that matches two columns keys on both (Spark's `ResolveDeduplicate` filters
+/// by name rather than finding one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subset_name_matching_two_columns_keys_on_both() {
+    let server = start().await;
+    let mut rows = run(&server, dedup_twin(&["id"])).await.expect("runs");
+    rows.sort();
+    assert_eq!(rows, strings(&[&["x", "1", "10"], &["x", "2", "20"]]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1203,6 +1243,43 @@ fn column_of(plan_id: i64, name: &str) -> pb::Expression {
             },
         )),
     }
+}
+
+/// QA2-23: after `left.join(right, "id", "left")` a reference to either input's column resolves,
+/// the merged-away key included (Spark 4.2 over Connect: `right["id"]` is the right side's own
+/// key, NULL where nothing matched).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reference_to_an_input_resolves_after_a_using_join() {
+    let server = start().await;
+    let left = planned(
+        1,
+        sql("SELECT * FROM VALUES (1, 'x'), (2, 'x2') AS t(id, v)"),
+    );
+    let right = planned(
+        2,
+        sql("SELECT * FROM VALUES (1, 'y'), (3, 'y3') AS t(id, v)"),
+    );
+    let joined = relation(RelType::Join(Box::new(pb::Join {
+        left: Some(Box::new(left)),
+        right: Some(Box::new(right)),
+        join_condition: None,
+        join_type: pb::join::JoinType::LeftOuter as i32,
+        using_columns: vec!["id".to_owned()],
+        join_data_type: None,
+    })));
+    let picked = project(
+        joined,
+        vec![
+            column_of(1, "id"),
+            column_of(2, "id"),
+            column_of(1, "v"),
+            column_of(2, "v"),
+        ],
+    );
+    assert_eq!(
+        run(&server, picked).await.expect("runs"),
+        strings(&[&["1", "1", "x", "y"], &["2", "NULL", "x2", "NULL"]])
+    );
 }
 
 #[tokio::test]

@@ -34,7 +34,7 @@ use crate::encode_aggregate::{count_min_expr, percentile_expr};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
-use crate::features::{Feature, legacy_level, plan_features};
+use crate::features::{Feature, formats_offsets, legacy_level, plan_features};
 use crate::proto as pb;
 use crate::{EPOCH, FORMAT_VERSION};
 
@@ -106,7 +106,7 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         explain,
         explain_root,
         warnings: plan.warnings().to_vec(),
-        env: Some(env(plan.env())?),
+        env: Some(env(plan.env(), formats_offsets(plan.roots()))?),
         exprs: e.exprs,
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
@@ -158,7 +158,7 @@ fn index(n: usize) -> Result<u32> {
 
 /// The wire form of `env`. A Spark version the decoder does not accept (`decode.rs`: 4.0, 4.1
 /// and 4.3; absent is 4.2) is refused here, so no writer sends bytes its reader calls corrupt.
-fn env(env: &ExprEnv) -> Result<pb::ExprEnv> {
+fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
     if let Some(line) = env.spark_version.as_deref()
         && !matches!(line, "4.0" | "4.1" | "4.3")
     {
@@ -177,6 +177,13 @@ fn env(env: &ExprEnv) -> Result<pb::ExprEnv> {
         legacy_java_charsets: env.legacy_java_charsets.then_some(true),
         legacy_coding_error_action: env.legacy_coding_error_action.then_some(true),
         legacy_time_parser: env.legacy_time_parser.then_some(true),
+        // True only where it matters and is listed as a feature; false always, so a 3.5-profile
+        // plan decodes as it was written (absent is true for a plan without the calls).
+        second_offsets: if env.no_second_offsets {
+            Some(false)
+        } else {
+            formats_offsets.then_some(true)
+        },
         binary_output_style: env.binary_output_style.as_deref().map(str::to_owned),
         spark_version: env.spark_version.as_deref().map(str::to_owned),
     })
