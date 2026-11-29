@@ -331,6 +331,15 @@ fn the_command_checks_writes_and_compares() {
 fn a_removed_field_against_the_base_fails_unless_allowed_while_preview() {
     let dir = scratch();
     let root = dir.path();
+    // The scratch copy is a preview surface whatever the real flag says now (a released surface
+    // refuses the breaking flag, which the end of this test checks).
+    let mod_rs = root.join("crates/krishiv-server/src/admin_v1/mod.rs");
+    let source_text = std::fs::read_to_string(&mod_rs).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(
+        &mod_rs,
+        source_text.replace("PREVIEW: bool = false;", "PREVIEW: bool = true;"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
     // The base has a field the sources no longer generate: make the committed base say so.
     let snapshot = root.join("crates/krishiv-server/admin-v1/descriptor.json");
     let mut base: Value =
