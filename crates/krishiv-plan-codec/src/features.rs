@@ -26,6 +26,10 @@
 //! 3. A golden directory `tests/golden/<id>/` with the cases that use it.
 //! 4. A `// feature: <id>` annotation on each new proto element
 //!    (`tools/plan-protogen --check` enforces it).
+//! 5. An [`Optimization`](FeatureKind::Optimization) feature names the
+//!    planner setting that avoids it in [`mask_of`](crate::mask_of) (a test
+//!    fails until it does), so a cluster with an older worker plans
+//!    without it (`masked_config`).
 //!
 //! A new feature's legacy level is [`POST_MIGRATION_READER_VERSION`].
 //!

@@ -22,6 +22,7 @@ use krishiv_exec::{
     TokioExecutor, WorkloadClass,
 };
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_plan_codec::{Feature, Limits, ReaderFeatures};
 use krishiv_scheduler::produced;
 use krishiv_shuffle::frame::batch_body;
 use turmoil::net::{TcpListener, TcpStream};
@@ -51,6 +52,16 @@ pub trait HostSetup: Send + Sync + 'static {
     /// its own table. A test's view of what the workers shared.
     fn released(&self, host: usize, job: u64, builds: usize, fallbacks: usize) {
         let _ = (host, job, builds, fallbacks);
+    }
+    /// The plan features host `host` reads (ADR 0040); every feature of
+    /// this build by default. A rolling-upgrade scenario gives a host fewer:
+    /// it refuses a fragment that uses one it lacks, and it tells the
+    /// coordinator which it reads ([`Coordinator::probe_features`]).
+    ///
+    /// [`Coordinator::probe_features`]: crate::Coordinator::probe_features
+    fn reader_features(&self, host: usize) -> ReaderFeatures {
+        let _ = host;
+        ReaderFeatures::all()
     }
     /// The memory limit of each task this host runs (its query pool's
     /// limit); `None`, the default, leaves tasks unlimited. A scenario that
@@ -98,6 +109,8 @@ struct Host {
     jobs: Mutex<BTreeMap<u64, Job>>,
     worker: WorkerContext,
     next_query: AtomicU64,
+    /// The plan features this host reads.
+    features: ReaderFeatures,
 }
 
 /// What a host keeps of one job: its map outputs and its broadcast tables
@@ -125,7 +138,9 @@ pub async fn serve(
     let pool: Arc<dyn MemoryPool> =
         TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock));
     let worker = setup.worker().await?;
+    let features = setup.reader_features(index);
     let host = Arc::new(Host {
+        features,
         seed,
         index,
         workers: workers.clone(),
@@ -203,6 +218,16 @@ impl Host {
                 }
                 Reply::Done(Vec::new()).write(&mut stream).await
             }
+            Request::Features => {
+                let ids: Vec<&str> = Feature::ALL
+                    .iter()
+                    .filter(|f| self.features.contains(**f))
+                    .map(|f| f.id())
+                    .collect();
+                Reply::Done(ids.join("\n").into_bytes())
+                    .write(&mut stream)
+                    .await
+            }
             Request::Run {
                 job,
                 fragment,
@@ -245,7 +270,7 @@ impl Host {
     /// Runs one map task to its end; its output is committed by then. Its
     /// exchange's filter partials, encoded.
     async fn run(&self, job: u64, fragment: &[u8], task: &[u8]) -> Result<Vec<u8>> {
-        let plan = krishiv_plan_codec::decode(fragment)
+        let plan = krishiv_plan_codec::decode_with(fragment, &Limits::default(), &self.features)
             .map_err(|e| internal(format!("a fragment: {e}")))?;
         let (task, settings) = decode_task(task)?;
         let name = format!(
@@ -389,6 +414,12 @@ mod tests {
                 matches!(&reply, Reply::Failed(m) if m.contains("a fragment")),
                 "{reply:?}"
             );
+            // It reads every feature of this build, one id per line.
+            let want: Vec<&str> = Feature::ALL.iter().map(|f| f.id()).collect();
+            assert_eq!(
+                ask(Request::Features).await,
+                Reply::Done(want.join("\n").into_bytes())
+            );
             // Releasing a job it does not hold is fine.
             assert_eq!(
                 ask(Request::Release { job: 99 }).await,
@@ -412,6 +443,7 @@ mod tests {
             executor,
             pool: TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock)),
             jobs: Mutex::default(),
+            features: ReaderFeatures::all(),
             worker: Empty.worker().await.unwrap(),
             next_query: AtomicU64::new(0),
         };

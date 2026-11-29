@@ -18,6 +18,11 @@ enforcement of design P2-T171 invariant I1 (plans are pure data) and the wire fo
   `// feature: <id>` comment on each new proto element (`ignorable` for what an older reader may skip;
   `plan-protogen --check` enforces it against `tools/plan-protogen/baseline.txt`), and `tests/golden/<id>/`.
   New features take legacy level `POST_MIGRATION_READER_VERSION` (6).
+- Rolling upgrades (`src/mask.rs`): an `Optimization` feature has a planner setting that avoids it (`mask_of`;
+  `exchange_filters` is the fragmenter's, `krishiv_scheduler::FragmentOptions`). `masked_config(config, reader)` is
+  the planning config for a cluster whose workers read only `reader` (the intersection a scheduler publishes,
+  `Scheduler::reader_features`); ratchet test `plans_for_a_reader_without_optimizations_use_none_of_them`.
+  `partial_aggregate` is listed only for partial states that cross a join before a final aggregate merges them.
 - `format_version` is frozen at 5 and `min_reader_version` is kept for readers that predate features; plans
   without an `epoch` are such older plans and decode by their content. `tests/golden/v1`-`v5` are frozen and
   decode-only; `base/` and the feature directories are byte-exact against the encoder forever.

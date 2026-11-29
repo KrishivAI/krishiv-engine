@@ -63,6 +63,15 @@ pub trait Scheduler: Send + Sync {
     ) -> BoxFuture<'static, Result<BoxStream<'static, Result<Batch>>>>;
     /// Cancels a running query; unknown or finished ids are ignored.
     fn cancel(&self, query: QueryId);
+    /// The ids of the plan features (`krishiv.plan.v1`, ADR 0040) every
+    /// live worker reads, when plans run on other workers; `None`, the
+    /// default, when they run in this process, which reads every feature it
+    /// was built with. A planner masks each optimization feature missing
+    /// from it (`krishiv_plan_codec::masked_config`), so a rolling upgrade
+    /// never fails a query an older worker has an equivalent plan for.
+    fn reader_features(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 type Running = Arc<Mutex<HashMap<QueryId, Weak<QueryContext>>>>;

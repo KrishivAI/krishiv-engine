@@ -47,6 +47,9 @@ pub enum Request {
         /// The job.
         job: u64,
     },
+    /// The plan features the worker reads (ADR 0040), answered by a `Done`
+    /// of their ids, one per line.
+    Features,
 }
 
 /// A worker's answer.
@@ -143,6 +146,7 @@ impl Request {
                 .await
             }
             Self::Release { job } => send(out, 3, &[&job.to_le_bytes()]).await,
+            Self::Features => send(out, 4, &[]).await,
             Self::Fetch {
                 job,
                 exchange,
@@ -192,6 +196,7 @@ impl Request {
             3 if body.len() == 8 => Ok(Self::Release {
                 job: u64_at(&body, 0)?,
             }),
+            4 if body.is_empty() => Ok(Self::Features),
             other => Err(internal(format!("a request of kind {other}"))),
         }
     }
@@ -245,6 +250,7 @@ mod tests {
                 task: Vec::new(),
             },
             Request::Release { job: u64::MAX },
+            Request::Features,
             Request::Fetch {
                 job: 5,
                 exchange: u64::MAX,

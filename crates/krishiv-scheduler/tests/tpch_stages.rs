@@ -20,7 +20,7 @@ use futures::StreamExt as _;
 use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::physical::{
-    PhysicalPlan, ScanId, ScanSplits, SpillScopes, SplitFileRef, WorkerContext,
+    PhysNode, PhysicalPlan, ScanId, ScanSplits, SpillScopes, SplitFileRef, WorkerContext,
 };
 use krishiv_exec::planner::{
     DefaultPlanner, FileTable, MemoryTables, PhysicalPlanner, PlanningContext, ProviderStatistics,
@@ -574,6 +574,57 @@ fn a_filter_merged_from_every_build_task_crosses_stages() {
         want
     );
     assert_eq!(root.reserved(), 0);
+}
+
+/// While a live worker lacks plan feature `exchange_filters` (ADR 0040), the
+/// fragmenter keeps the filters off the exchanges: no stage of the plan of
+/// `a_filter_merged_from_every_build_task_crosses_stages` collects one or
+/// needs the feature, and the scans that would have read one keep no
+/// filter whose producer is in another stage.
+#[test]
+fn without_exchange_filters_no_stage_collects_a_filter() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
+    let mut config = Config::clone(&tpch.config);
+    config
+        .set("spark.sql.autoBroadcastJoinThreshold", "-1")
+        .unwrap();
+    let sql = "SELECT l_orderkey, l_linenumber, o_orderdate FROM lineitem JOIN orders \
+               ON l_orderkey = o_orderkey WHERE o_orderdate < DATE '1992-03-01' \
+               AND o_orderpriority = '1-URGENT'";
+    let plan = tpch.plan_sql(sql, Arc::new(config)).unwrap();
+    let schemas = krishiv_exec::physical::exchange_schemas(&plan, &worker).unwrap();
+    let feature = krishiv_plan_codec::Feature::ExchangeFilters;
+    let uses = |stages: &[krishiv_scheduler::Stage]| {
+        stages
+            .iter()
+            .any(|s| krishiv_plan_codec::plan_features(&s.plan).contains(&feature))
+    };
+    assert!(uses(&fragment(&plan, &schemas).unwrap()), "{plan}");
+    let options = krishiv_scheduler::FragmentOptions::default().with_exchange_filters(false);
+    let stages = krishiv_scheduler::fragment_with(&plan, &schemas, options).unwrap();
+    assert!(!uses(&stages));
+    for stage in &stages {
+        let mut stack: Vec<&PhysNode> = stage.plan.roots().collect();
+        let (mut scanned, mut produced) = (Vec::new(), Vec::new());
+        while let Some(n) = stack.pop() {
+            match n {
+                PhysNode::Scan(s) => scanned.extend(s.runtime_filters.iter().map(|f| f.id)),
+                PhysNode::HashJoin(j) => produced.extend(j.runtime_filters.iter().map(|f| f.id)),
+                _ => {}
+            }
+            stack.extend(n.children());
+        }
+        assert!(
+            scanned.iter().all(|id| produced.contains(id)),
+            "stage {}: a scan waits for a filter of another stage",
+            stage.id
+        );
+    }
 }
 
 /// The fixed Bloom sizes (`bloom_spill_bytes`) of the join filters and the

@@ -17,6 +17,8 @@ Paths are relative to this crate.
   (`HashScheme::routes`: nested, 256-bit decimal, time of day, day-time and month-day-nano intervals; checked when
   the plan is cut, so no map task fails on it), and a nondeterministic shared plan read by several stages. `Stage::dealable` lists the scans its tasks may split (`streaming_scans`: probe sides only);
   `stage_tasks` refuses splits dealt for any other scan.
+  `fragment_with(.., FragmentOptions)`: `exchange_filters: false` (a live worker lacks plan feature
+  `exchange_filters`, ADR 0040) keeps the cross-stage filters off the exchanges, dropped on both sides.
 - `src/deal.rs` `TableDealer`: a `StageSplits` dealing the listed files of named tables (P2-T178), used by the tests
   and the simulation's coordinator.
 - `src/stages.rs` `StageRunner`: a `krishiv_exec::Scheduler` running the stages bottom-up over a `LocalShuffle`
