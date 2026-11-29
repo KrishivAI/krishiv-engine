@@ -33,8 +33,8 @@ Actions are `async` and run on the session's own executor, so any runtime (or no
 
 ## Cargo features
 
-Reserved features (no effect yet): `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `celeborn`
-and `mimalloc`. The names exist so that naming them is safe; they enable no code and are wired in 0.3.x.
+Reserved features: `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `wasm-udf`, `celeborn`
+and `mimalloc` are reserved names that enable no code yet. Naming them is safe.
 
 ## Speed
 
