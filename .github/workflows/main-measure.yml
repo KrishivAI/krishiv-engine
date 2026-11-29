@@ -18,15 +18,10 @@ name: Main measurement
 on:
   # Once a night, 00:00 CET (23:00 UTC; 01:00 during CEST), inside the 00:00-06:00 CET window, and on demand. A push to main no
   # longer starts it: each measurement builds the workspace clean and the wheels on three platforms, and the runners are
-  # better spent on pull requests. A pull request is compared with the newest measurement at or before the main commit it
+  # better spent on pull requests. The `test` job also re-saves its cache here (GitHub drops caches unused for 7 days). A pull request is compared with the newest measurement at or before the main commit it
   # was built on (main-baseline.sh), so between two nights it is charged also for the growth of what merged in between.
   schedule:
     - cron: "0 23 * * *"
-  workflow_dispatch:
-  # Re-saves the `test` cache when it was evicted (GitHub drops caches unused for 7 days) and no push came.
-  # Only the `test` job runs on a schedule; the measurements below are per pushed commit.
-  schedule:
-    - cron: "37 3 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -76,7 +71,6 @@ jobs:
       - run: cargo nextest run --workspace --lib --bins --no-run --locked
 
   budgets:
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -128,7 +122,6 @@ jobs:
         run: cargo xtask budgets --compare target/budgets-current.json --baseline "$BASELINE" || echo "::warning::a budget grew past 5% on main (report only; see the summary)"
 
   wheels:
-    if: github.event_name == 'push'
     permissions:
       contents: read
       actions: read
