@@ -330,8 +330,10 @@ jobs:
         run: |
           "$(uv python find 3.11)" -m venv "$RUNNER_TEMP/zone"
           py="$RUNNER_TEMP/zone/Scripts/python.exe"
+          # --no-deps: the wheel's own dependencies (pyarrow, and tzdata on Windows, whose IANA zones pyarrow
+          # needs to convert a zoned timestamp) come from the constraints below.
           "$py" -m pip install --quiet --no-deps dist/*.whl
-          "$py" -m pip install --quiet --only-binary :all: --constraint python/ci-interop-constraints.txt pyarrow
+          "$py" -m pip install --quiet --only-binary :all: --constraint python/ci-interop-constraints.txt pyarrow tzdata
           cd "$RUNNER_TEMP"
           env -u TZ "$py" - <<'PY'
           from datetime import datetime
