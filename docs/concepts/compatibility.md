@@ -43,7 +43,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Spark Connect server (subset) | not yet |  |
+| Spark Connect server (subset) | partial | `krishiv server` serves it on port 15002. Python table functions (UDTFs) and Python data sources are not available over Connect yet; see the [coverage page](../reference/connect/coverage.md). |
 
 ## User-defined functions
 
