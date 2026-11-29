@@ -346,7 +346,7 @@ impl Resolver<'_> {
                 if !session_qualified && let Some(which) = GroupingFn::from_name(lookup_name) {
                     return self.grouping_call(which, e, &kids[..n], cx);
                 }
-                // `to_char(datetime, fmt)` and `to_varchar` are `date_format` to
+                // `to_char(datetime, fmt)` and `to_varchar` (nanosecond timestamps too, 4.3) are `date_format` to
                 // Spark (`ToCharacterBuilder`), which names them so; a number or
                 // a binary keeps `to_char`.
                 if !session_qualified
@@ -356,7 +356,13 @@ impl Resolver<'_> {
                         || lookup_name.eq_ignore_ascii_case("to_varchar"))
                     && matches!(
                         kids[0].ty.data_type,
-                        Some(DataType::Date | DataType::Timestamp | DataType::TimestampNtz)
+                        Some(
+                            DataType::Date
+                                | DataType::Timestamp
+                                | DataType::TimestampNtz
+                                | DataType::TimestampNanos { .. }
+                                | DataType::TimestampNtzNanos { .. }
+                        )
                     )
                 {
                     // Spark builds `date_format` first, so its clauses are
@@ -1506,6 +1512,17 @@ impl Resolver<'_> {
                 if is_builtin_entry(&entry) && entry.id.name() == "mask" {
                     self.check_mask_replacements(lookup_name, &kids[..n], &call_kids[..n])?;
                 }
+                let nanos_clock = (is_builtin_entry(&entry)
+                    && matches!(
+                        ty.data_type,
+                        Some(DataType::TimestampNanos { .. } | DataType::TimestampNtzNanos { .. })
+                    ))
+                .then(|| match entry.id.name() {
+                    "current_timestamp" | "now" => Some("current_timestamp"),
+                    "localtimestamp" => Some("localtimestamp"),
+                    _ => None,
+                })
+                .flatten();
                 let data_type = ty.data_type.clone().unwrap_or(DataType::Null);
                 call_kids.extend(kids.get(n).cloned());
                 // `typeof(x)` is Spark's `RuntimeReplaceable`; its type
@@ -1620,6 +1637,14 @@ impl Resolver<'_> {
                     expr,
                     ..keep(ty)
                 };
+                // Spark 4.3's `CurrentTimestampNanos` / `LocalTimestampNanos` carry the
+                // precision outside their children, so `now(9)` is named
+                // `current_timestamp()` and `localtimestamp(9)` `localtimestamp()`.
+                if let Some(name) = nanos_clock {
+                    bound.shown = Some(Arc::new(
+                        Expr::function(name, Vec::new()).with_origin(e.origin),
+                    ));
+                }
                 // `schema_of_csv(lit)` resolves during analysis (Spark's
                 // `SchemaOfCsv` evaluates its foldable child): the DDL
                 // literal, shown as the call.

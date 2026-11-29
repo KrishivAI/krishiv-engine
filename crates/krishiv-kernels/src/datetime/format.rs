@@ -61,6 +61,41 @@ impl TimePattern {
             Self::Legacy(p) => p.format_timestamp(micros, zone),
         }
     }
+
+    /// A `TIMESTAMP_LTZ(p)`: `micros` plus `nanos` (0..=999) nanoseconds within the microsecond, shown
+    /// in `zone`.
+    ///
+    /// # Errors
+    /// As the two pattern kinds; the legacy pattern is
+    /// `UNSUPPORTED_FEATURE.TIMESTAMP_NANOS_WITH_LEGACY_TIME_PARSER`.
+    pub fn format_timestamp_nanos(
+        &self,
+        micros: i64,
+        nanos: u16,
+        zone: Zone<'_>,
+    ) -> Result<String, KrishivError> {
+        match self {
+            Self::Corrected(p) => p.format_timestamp_nanos(micros, nanos, zone),
+            Self::Legacy(_) => Err(crate::datetime_pattern::legacy_nanos_unsupported()),
+        }
+    }
+
+    /// [`Self::format_timestamp_nanos`] when `nanos` is given (a nanosecond timestamp), else
+    /// [`Self::format_timestamp`].
+    ///
+    /// # Errors
+    /// As those two.
+    pub fn format_instant(
+        &self,
+        micros: i64,
+        nanos: Option<u16>,
+        zone: Zone<'_>,
+    ) -> Result<String, KrishivError> {
+        match nanos {
+            Some(n) => self.format_timestamp_nanos(micros, n, zone),
+            None => self.format_timestamp(micros, zone),
+        }
+    }
 }
 
 fn unparseable(s: &str) -> ParseFail {
@@ -89,6 +124,21 @@ pub fn format_timestamps(
     stamps: &TimestampMicrosecondArray,
     zone: Zone<'_>,
 ) -> Result<StringArray, KernelError> {
+    format_timestamps_nanos(pattern, stamps, |_| None, zone)
+}
+
+/// [`format_timestamps`] with `nanos(i)` (0..=999) nanoseconds within row `i`'s microsecond when the
+/// column is a nanosecond timestamp (Spark 4.3), `None` for a microsecond one.
+///
+/// # Errors
+/// As [`format_timestamps`]; a legacy pattern is
+/// `UNSUPPORTED_FEATURE.TIMESTAMP_NANOS_WITH_LEGACY_TIME_PARSER` (on the first non-NULL row).
+pub fn format_timestamps_nanos(
+    pattern: &TimePattern,
+    stamps: &TimestampMicrosecondArray,
+    nanos: impl Fn(usize) -> Option<u16>,
+    zone: Zone<'_>,
+) -> Result<StringArray, KernelError> {
     let mut out = with_capacity::<Option<String>>(stamps.len())?;
     for i in 0..stamps.len() {
         if stamps.is_null(i) {
@@ -96,7 +146,7 @@ pub fn format_timestamps(
             continue;
         }
         let s = pattern
-            .format_timestamp(stamps.value(i), zone)
+            .format_instant(stamps.value(i), nanos(i), zone)
             .map_err(|e| KernelError::with_row(Some(i), e))?;
         out.push(Some(s));
     }
@@ -530,6 +580,42 @@ mod tests {
 
     fn pattern(p: &str) -> TimePattern {
         TimePattern::new(p, Purpose::Parse, false).unwrap()
+    }
+
+    /// A nanosecond timestamp's nanoseconds within its microsecond print in the fraction digits 7..9 of the
+    /// `DateTimeFormatter` pattern; the legacy `SimpleDateFormat` one reads the microseconds only.
+    #[test]
+    fn nanoseconds_print_in_the_fraction() {
+        let zone = Zone {
+            id: "UTC",
+            rules: &FixedOffset(0),
+        };
+        let stamps = TimestampMicrosecondArray::from(vec![Some(1_577_885_075_123_456), None]);
+        let nine = TimePattern::new("HH:mm:ss.SSSSSSSSS", Purpose::Format, false).unwrap();
+        let out = format_timestamps_nanos(&nine, &stamps, |_| Some(789), zone).unwrap();
+        assert_eq!(out.value(0), "13:24:35.123456789");
+        assert!(out.is_null(1));
+        let eight = TimePattern::new("ss.SSSSSSSS", Purpose::Format, false).unwrap();
+        assert_eq!(
+            eight.format_timestamp_nanos(-1, 5, zone).unwrap(),
+            "59.99999900"
+        );
+        // Spark 4.3.0 run: the legacy formatter has no `formatNanos`.
+        let legacy = TimePattern::new("HH:mm:ss.SSS", Purpose::Format, true).unwrap();
+        let err = legacy
+            .format_timestamp_nanos(1_577_885_075_123_456, 789, zone)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("TIMESTAMP_NANOS_WITH_LEGACY_TIME_PARSER"),
+            "{err}"
+        );
+        assert_eq!(
+            legacy
+                .format_timestamp(1_577_885_075_123_456, zone)
+                .unwrap(),
+            "13:24:35.123"
+        );
     }
 
     /// Batch parsing reports Java's failure text per row and NULLs without
