@@ -17,6 +17,25 @@ fn code_lines(text: &str) -> impl Iterator<Item = &str> {
 /// events an outsider controls, so a workflow must never use them here.
 const BANNED_TRIGGERS: &[&str] = &["pull_request_target", "workflow_run", "issue_comment"];
 
+/// The one workflow that may use `issue_comment` (owner decision 2026-11-29): the Claude review
+/// runs on a `@claude` comment, and only when the comment's `author_association` is OWNER, MEMBER
+/// or COLLABORATOR, so an outsider's comment never starts the job or reaches its secret.
+const COMMENT_REVIEW_WORKFLOW: &str = "claude-review.yml";
+
+/// Whether `name` may use the banned `trigger`: only `claude-review.yml` may use `issue_comment`,
+/// and only while it checks `author_association` against OWNER, MEMBER and COLLABORATOR only.
+fn comment_trigger_allowed(name: &str, trigger: &str, text: &str) -> bool {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    trigger == "issue_comment"
+        && file == COMMENT_REVIEW_WORKFLOW
+        && text.contains("author_association")
+        && ["OWNER", "MEMBER", "COLLABORATOR"]
+            .iter()
+            .all(|a| text.contains(a))
+        && !text.contains("CONTRIBUTOR")
+        && !text.contains("NONE")
+}
+
 /// Whether `label` names a GitHub-hosted runner image.
 fn is_github_hosted(label: &str) -> bool {
     ["ubuntu-", "macos-", "windows-"]
@@ -86,7 +105,7 @@ pub fn workflow_violations(name: &str, text: &str) -> Vec<String> {
             l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .any(|w| w == *trigger)
         });
-        if used {
+        if used && !comment_trigger_allowed(name, trigger, text) {
             out.push(format!("{name}: the `{trigger}` trigger is banned"));
         }
     }
