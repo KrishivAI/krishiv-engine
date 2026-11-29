@@ -185,9 +185,11 @@ impl Session {
             env.catalog.clear_key_requests();
         }
         let (mut optimized, mut steps) = optimize()?;
+        // One budget for every round's counts (`discoverKeys.timeout` is per query).
+        let mut key_deadline = None;
         for _ in 0..KEY_ROUNDS {
             // Boxed: the count's future would deepen every caller's (layout depth).
-            if withheld || !Box::pin(env.catalog.discover_keys()).await {
+            if withheld || !Box::pin(env.catalog.discover_keys(&mut key_deadline)).await {
                 break;
             }
             (optimized, steps) = optimize()?;

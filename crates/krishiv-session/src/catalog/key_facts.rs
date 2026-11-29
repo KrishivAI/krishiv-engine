@@ -22,10 +22,12 @@ impl QueryCatalog {
     /// Counts every key the last optimization asked for, when
     /// `krishiv.optimizer.discoverKeys` is on, within one budget per query
     /// (`krishiv.optimizer.discoverKeys.timeout`: each count gets what the
-    /// ones before it left). Returns whether a count proved a key, so the
+    /// ones before it left). `deadline` is the query's: the first call that
+    /// counts sets it and later rounds of the same planning reuse it, so the
+    /// rounds share one budget. Returns whether a count proved a key, so the
     /// plan may change when optimized again. A failed count never fails the
     /// query: its answer is unknown. The requests are taken either way.
-    pub(crate) async fn discover_keys(&self) -> bool {
+    pub(crate) async fn discover_keys(&self, deadline: &mut Option<std::time::Instant>) -> bool {
         use krishiv_common::config::{ConfigValue, DISCOVER_KEYS, DISCOVER_KEYS_TIMEOUT};
         let wanted: Vec<_> = self
             .opened_tables()
@@ -46,7 +48,7 @@ impl QueryCatalog {
             .get(&DISCOVER_KEYS_TIMEOUT)
             .and_then(ConfigValue::as_duration)
             .unwrap_or_default();
-        let deadline = std::time::Instant::now() + budget;
+        let deadline = *deadline.get_or_insert_with(|| std::time::Instant::now() + budget);
         // Under the session's pool, so the arbitrator and
         // `krishiv.session.memoryLimit` see the counts (no query pool exists
         // while planning).
