@@ -385,10 +385,20 @@ where
 /// unfinished upload from Hadoop-style readers (Spark skips names starting
 /// with `.` or `_`), so a writer killed mid-upload leaves nothing they read
 /// (R1-V-2).
+/// The longest file name component Linux filesystems accept, in bytes.
+const MAX_COMPONENT: usize = 255;
+
 fn create_staging(parent: &OwnedFd, name: &str) -> Result<(File, String), Errno> {
     let mut n: u32 = 1;
     loop {
-        let staging = format!(".{name}#{n}");
+        let suffix = format!("#{n}");
+        // The staging name stays within the 255-byte component limit however long the final name is
+        // (a valid 253-byte name must still be writable); `n` keeps truncated names apart.
+        let mut end = name.len().min(MAX_COMPONENT - 1 - suffix.len());
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        let staging = format!(".{}{suffix}", &name[..end]);
         match openat(
             parent,
             staging.as_str(),

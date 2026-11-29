@@ -93,6 +93,23 @@ fn denied<T: std::fmt::Debug>(r: object_store::Result<T>) {
 }
 
 #[tokio::test]
+async fn a_put_of_a_253_byte_name_stages_within_the_component_limit() {
+    for components in [false, true] {
+        let f = fixture();
+        let s = store(&f, components);
+        let name = "n".repeat(253);
+        put(&s, &obj(&f, &format!("t/{name}")), b"long")
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(f.root.join("a/t").join(&name)).unwrap(),
+            b"long"
+        );
+        assert_eq!(tree(&f.root.join("a")).len(), 1, "no staging file is left");
+    }
+}
+
+#[tokio::test]
 async fn a_put_creates_parents_and_leaves_no_staging_file() {
     for components in [false, true] {
         let f = fixture();

@@ -981,7 +981,11 @@ succeeds in Spark.
 ## A killed write leaves finished files that a Spark reader counts
 Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
 write killed (`kill -9`) after some files were finished leaves those files in the directory without a `_SUCCESS`
-marker. Krishiv ignores them (its log does not list them) and deletes them in the next write to the directory. A
-Spark reader that reads the directory before that next write counts them, so a count can be larger there than
-Krishiv's. A file that was still being uploaded is staged under a name starting with `.` and Spark skips it. Fix the
-state by writing the directory again, or check for `_SUCCESS` before reading a directory a writer may have died on.
+marker. Krishiv ignores them (its log does not list them). The next write to the directory deletes them only when
+the dead writer's record is judged dead: if the record is missing, unreadable or not judged dead, a following append
+removes none of that writer's finished files, and an overwrite removes them only once they are older than the grace
+period (`UNLOGGED_GRACE`). A Spark reader that reads the directory before they are removed counts them, so a count
+can be larger there than Krishiv's. A file that was still being uploaded is staged under a name starting with `.`
+and Spark skips it. Fix the state by writing the directory again (it clears the files only under the conditions
+above). Do not use `_SUCCESS` as a completeness check after an append: an append does not remove the marker of an
+earlier write, so a killed append leaves that marker beside its finished files.
