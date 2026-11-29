@@ -22,10 +22,8 @@ def _local_naive(value: datetime) -> datetime:
         cycles = -(-(1970 - instant.year) // 400)
         # at least one cycle: a failure at 1970-01-01 itself means the local time falls before the epoch
         offset = (instant + timedelta(days=146097 * max(cycles, 1))).astimezone().utcoffset() or timedelta(0)
-        try:
-            return (instant + offset).replace(tzinfo=None)
-        except OverflowError:  # within a day of datetime.min
-            return instant.replace(tzinfo=None)
+        # within a day of datetime.min this overflows, as astimezone does where the C runtime converts
+        return (instant + offset).replace(tzinfo=None)
 
 
 def _naive_to_utc(value: datetime) -> datetime:
@@ -40,8 +38,8 @@ def _naive_to_utc(value: datetime) -> datetime:
             raise
         cycles = max(-(-(1970 - value.year) // 400), 1)  # at least one: 1970-01-01 local can be before the epoch
         # the forward shift overflows only at the top of the range, where astimezone raises too
-        offset = (value + timedelta(days=146097 * cycles)).astimezone().utcoffset() or timedelta(0)
-        try:
-            return (value - offset).replace(tzinfo=UTC)
-        except OverflowError:  # a naive value within a day of datetime.min
-            return value.replace(tzinfo=UTC)
+        # fold kept: adding a timedelta resets it, and it picks the offset of a repeated wall time
+        shifted = (value + timedelta(days=146097 * cycles)).replace(fold=value.fold)
+        offset = shifted.astimezone().utcoffset() or timedelta(0)
+        # within a day of datetime.min this overflows, as astimezone does where the C runtime converts
+        return (value - offset).replace(tzinfo=UTC)

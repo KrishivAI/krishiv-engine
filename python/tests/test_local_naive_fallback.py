@@ -44,10 +44,12 @@ def test_a_pre_1970_instant_keeps_the_zones_dst(monkeypatch, utc, local):
     assert _convert._local_naive(value) == local
 
 
-def test_an_instant_at_datetime_min_does_not_overflow(monkeypatch):
+def test_an_instant_whose_local_time_is_before_datetime_min_overflows(monkeypatch):
+    # New York is behind UTC, so datetime.min in UTC has no local time: astimezone raises, and so does the fallback
     monkeypatch.setattr(_convert, "datetime", _NoPre1970)
     value = _NoPre1970(1, 1, 1, 0, 0, 0, tzinfo=UTC)
-    assert _convert._local_naive(value) == datetime(1, 1, 1)
+    with pytest.raises(OverflowError):
+        _convert._local_naive(value)
 
 
 class _NoPre1970Naive(datetime):
@@ -56,10 +58,11 @@ class _NoPre1970Naive(datetime):
     def astimezone(self, tz=None):
         if self.year < 1970 and (tz is None or self.tzinfo is None):
             raise OSError(22, "Invalid argument")
+        if self.tzinfo is None:  # a naive value is a New York wall time (fold picks a repeated hour)
+            local = datetime(*self.timetuple()[:6], self.microsecond, tzinfo=NEW_YORK, fold=self.fold)
+            return local if tz is None else local.astimezone(tz)
         if tz is None:
             return datetime.fromtimestamp(self.timestamp(), NEW_YORK)
-        if self.tzinfo is None:
-            return datetime.fromtimestamp(self.replace(tzinfo=NEW_YORK).timestamp(), tz)
         return super().astimezone(tz)
 
 
@@ -88,6 +91,15 @@ def test_a_naive_time_at_datetime_min_does_not_overflow(monkeypatch):
     result = _convert._naive_to_utc(value)
     assert result.tzinfo is UTC
     assert result.replace(tzinfo=None) - datetime(1, 1, 1) < timedelta(days=1)
+
+
+def test_a_pre_1970_repeated_wall_time_keeps_its_fold(monkeypatch):
+    # 1614-11-02 01:30 moves to 2014-11-02 01:30, the hour New York repeats: fold=1 is the second, EST (-5)
+    monkeypatch.setattr(_convert, "datetime", _NoPre1970Naive)
+    value = _NoPre1970Naive(1614, 11, 2, 1, 30, fold=1)
+    assert _convert._naive_to_utc(value) == datetime(1614, 11, 2, 6, 30, tzinfo=UTC)
+    first = _NoPre1970Naive(1614, 11, 2, 1, 30)
+    assert _convert._naive_to_utc(first) == datetime(1614, 11, 2, 5, 30, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(

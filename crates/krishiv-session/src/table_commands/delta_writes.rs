@@ -594,7 +594,7 @@ impl Session {
         )
         .await?;
         if let Some(local) = qualified.strip_prefix("file:")
-            && !std::path::Path::new(local).exists()
+            && !krishiv_exec::files::native_path(local).exists()
         {
             return Err(krishiv_common::error::PathNotFound { path: path.clone() }.into());
         }
