@@ -1365,3 +1365,93 @@ fn the_cleanup_path_sets_are_charged_and_a_refusing_pool_deletes_nothing() {
         .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
 }
+
+/// Review of #1059, finding 1: the real listing (not `walk_local`) names a file by its own name, on
+/// object_store's `LocalFileSystem` and on krishiv-io's `SettledLocalFileSystem`, for names with
+/// `%20`, `#`, `+`, `~`, `[`, a space and non-ASCII text; `remove` finds exactly those strays and
+/// deletes the very files.
+#[test]
+fn a_real_listing_keeps_escaped_names() {
+    use super::maintenance::orphans::remove;
+    let names = [
+        "data/p=a%20b/x.parquet",
+        "data/p=a#b/x.parquet",
+        "data/p=a+b/x.parquet",
+        "data/p=a~1[0]/x.parquet",
+        "data/p=a b/x.parquet",
+        "data/p=é/x.parquet",
+    ];
+    let stores: [std::sync::Arc<dyn object_store::ObjectStore>; 2] = [
+        std::sync::Arc::new(object_store::local::LocalFileSystem::new()),
+        std::sync::Arc::new(krishiv_io::SettledLocalFileSystem::new()),
+    ];
+    for store in stores {
+        let env = super::provider_tests::env_on(store, krishiv_io::IoConfig::default());
+        let catalog = five_snapshots(&env);
+        let location = catalog.metadata().location().to_owned();
+        let root = std::path::PathBuf::from(location.strip_prefix("file://").unwrap_or(&location));
+        for n in names {
+            let p = root.join(n);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+        }
+        let registered = env.reg.registered().unwrap();
+        let mut listed: Vec<String> = env
+            .rt
+            .block_on(super::table::list_under(&registered, &location))
+            .unwrap()
+            .into_iter()
+            .map(|(uri, _, rel)| {
+                assert_eq!(uri, format!("{}/{rel}", location.trim_end_matches('/')));
+                rel
+            })
+            .collect();
+        let mut walked: Vec<String> = walk_local(&location)
+            .into_iter()
+            .map(|(_, _, r)| r)
+            .collect();
+        listed.sort();
+        walked.sort();
+        assert_eq!(
+            listed, walked,
+            "the listing names every file by its own name"
+        );
+
+        let list = |l: String| {
+            let r = &registered;
+            async move { super::table::list_under(r, &l).await }
+        };
+        let run = |dry| {
+            env.rt
+                .block_on(remove(
+                    &*catalog,
+                    &env.reg.file_io(),
+                    &clock(),
+                    &list,
+                    1 << 30,
+                    None,
+                    &orphan_args(dry),
+                ))
+                .unwrap()
+        };
+        let mut want: Vec<String> = names
+            .iter()
+            .map(|n| format!("{}/{n}", location.trim_end_matches('/')))
+            .collect();
+        want.sort();
+        let mut dry = run(true).orphans;
+        dry.sort();
+        assert_eq!(dry, want, "only the strays, under their own names");
+        assert!(
+            names.iter().all(|n| root.join(n).exists()),
+            "a dry run deletes nothing"
+        );
+        run(false);
+        assert!(
+            names.iter().all(|n| !root.join(n).exists()),
+            "the very files are deleted"
+        );
+        assert_eq!(read_back(&env, &catalog), expected(5..40));
+        assert!(run(true).orphans.is_empty());
+    }
+}
