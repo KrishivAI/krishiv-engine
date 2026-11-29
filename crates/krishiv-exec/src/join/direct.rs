@@ -53,19 +53,36 @@ use super::table::{JoinTable, NONE, RowArena};
 use crate::error::Result;
 use crate::rows::RowSource;
 
-/// The most build rows a direct index covers.
-pub(crate) const MAX_ROWS: usize = 4096;
+/// The most build rows a direct index covers (lever J2; DuckDB's perfect
+/// hash join takes a key range up to 2^20).
+pub(crate) const MAX_ROWS: usize = 1 << 20;
+
+/// The most build rows a direct index is made of at once (lever J1's cap):
+/// a larger build needs its key range from the build ([`KeyRange`]) and a
+/// probe of at least [`PROBE_FACTOR`] times its rows first.
+pub(crate) const SMALL_ROWS: usize = 4096;
+
+/// A build of more than [`SMALL_ROWS`] rows gets its index once the probe
+/// drivers together have probed this many times its rows on the hashed
+/// path: the index's making and the payload's decode (a pass over the
+/// build each) then cost under a quarter of what the probe already did.
+pub(crate) const PROBE_FACTOR: usize = 4;
 
 /// The most slots a direct index holds per build row.
 pub(crate) const SPAN_PER_ROW: usize = 4;
 
 /// The most slots of a direct index (a small build with a sparse key keeps
 /// the hashed path).
-pub(crate) const MAX_SLOTS: usize = 16 * 1024;
+pub(crate) const MAX_SLOTS: usize = 1 << 20;
 
 /// The most bytes the level-0 tables of a direct build may hold for its
 /// payload to be decoded once ([`DirectPayload`]).
-pub(crate) const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_PAYLOAD_BYTES: usize = 64 << 20;
+
+/// The payload bytes reserved before a decode: the level-0 tables' held
+/// bytes and this many bytes a row for the columns' offsets and views,
+/// trued up to the columns' size after it.
+const PAYLOAD_BYTES_PER_ROW: usize = 16;
 
 /// An empty slot.
 const EMPTY: u64 = u64::MAX;
@@ -95,6 +112,7 @@ impl Direct {
         tables: &[Option<JoinTable>],
         spilled: u64,
         codec: &KeyCodec,
+        range: KeyRange,
         mut memory: Reservation,
     ) -> Option<Self> {
         if spilled != 0 || codec.null_safe().iter().any(|&s| s) {
@@ -103,6 +121,11 @@ impl Direct {
         let layout = codec.layout()?;
         let rows: usize = tables.iter().flatten().map(|t| t.arena().len()).sum();
         if rows == 0 || rows > MAX_ROWS {
+            return None;
+        }
+        // Past lever J1's cap, refused from the build's key range before
+        // any per-row work (lever J2).
+        if rows > SMALL_ROWS && !range.fits(rows) {
             return None;
         }
         let building = rows.saturating_mul(BUILD_BYTES_PER_ROW);
@@ -141,7 +164,7 @@ impl Direct {
         let span = usize::try_from(max.checked_sub(min)?)
             .ok()?
             .checked_add(1)?;
-        if span > MAX_SLOTS || span > SPAN_PER_ROW.saturating_mul(rows.max(16)) {
+        if !span_fits(span, rows) {
             return None;
         }
         let slot_bytes = span.saturating_mul(std::mem::size_of::<u64>());
@@ -172,24 +195,25 @@ impl Direct {
     /// before (`decode` does not run) or after keeps no payload.
     pub(crate) fn with_payload_of(
         mut self,
+        estimate: usize,
         decode: impl FnOnce() -> Option<DirectPayload>,
     ) -> Self {
-        if self.memory.try_grow(MAX_PAYLOAD_BYTES).is_err() {
+        if self.memory.try_grow(estimate).is_err() {
             return self;
         }
         let payload = decode();
         let size = payload.as_ref().map_or(0, DirectPayload::memory_size);
-        let fits = match size.checked_sub(MAX_PAYLOAD_BYTES) {
+        let fits = match size.checked_sub(estimate) {
             Some(extra) => self.memory.try_grow(extra).is_ok(),
             None => {
-                self.memory.shrink(MAX_PAYLOAD_BYTES - size);
+                self.memory.shrink(estimate - size);
                 true
             }
         };
         if fits {
             self.payload = payload.map(Arc::new);
         } else {
-            self.memory.shrink(MAX_PAYLOAD_BYTES);
+            self.memory.shrink(estimate);
         }
         self
     }
@@ -241,6 +265,92 @@ impl Direct {
     }
 }
 
+/// Whether a key span of `span` slots fits a direct index of `rows` build
+/// rows: at most [`MAX_SLOTS`] and [`SPAN_PER_ROW`] slots a row (a build of
+/// fewer than 16 rows may span 64).
+fn span_fits(span: usize, rows: usize) -> bool {
+    span <= MAX_SLOTS && span <= SPAN_PER_ROW.saturating_mul(rows.max(16))
+}
+
+/// The range of a build's one integer key over its non-NULL values, folded
+/// by the build drivers as they sink (lever J2): a direct index of more than
+/// [`SMALL_ROWS`] rows is refused from it before any per-row work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum KeyRange {
+    /// No non-NULL key yet.
+    #[default]
+    Empty,
+    /// The least and greatest key.
+    Span(i64, i64),
+    /// Not known: not one `Int32`/`Int64` key.
+    Unknown,
+}
+
+impl KeyRange {
+    /// The range of `col` (a build key column), [`KeyRange::Unknown`] when
+    /// it is not an `Int32` or `Int64` column.
+    pub(crate) fn of(col: &ArrayRef) -> Self {
+        match col.data_type() {
+            DataType::Int32 => col
+                .as_primitive_opt::<Int32Type>()
+                .map_or(Self::Unknown, |a| Self::fold(a.values(), a.nulls())),
+            DataType::Int64 => col
+                .as_primitive_opt::<Int64Type>()
+                .map_or(Self::Unknown, |a| Self::fold(a.values(), a.nulls())),
+            _ => Self::Unknown,
+        }
+    }
+
+    fn fold<T: Copy + Into<i64>>(values: &[T], nulls: Option<&arrow_buffer::NullBuffer>) -> Self {
+        let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+        match nulls.filter(|n| n.null_count() > 0) {
+            None => {
+                for &v in values {
+                    let v: i64 = v.into();
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+            Some(n) => {
+                for i in n.valid_indices() {
+                    if let Some(&v) = values.get(i) {
+                        let v: i64 = v.into();
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                }
+            }
+        }
+        if lo > hi {
+            Self::Empty
+        } else {
+            Self::Span(lo, hi)
+        }
+    }
+
+    /// The range of both.
+    #[must_use]
+    pub(crate) fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::Empty, r) | (r, Self::Empty) => r,
+            (Self::Span(a, b), Self::Span(c, d)) => Self::Span(a.min(c), b.max(d)),
+        }
+    }
+
+    /// Whether a direct index of `rows` build rows over this range may
+    /// fit ([`span_fits`]); an unknown or empty range does not.
+    pub(crate) fn fits(self, rows: usize) -> bool {
+        let Self::Span(lo, hi) = self else {
+            return false;
+        };
+        hi.checked_sub(lo)
+            .and_then(|d| usize::try_from(d).ok())
+            .and_then(|d| d.checked_add(1))
+            .is_some_and(|span| span_fits(span, rows))
+    }
+}
+
 /// The build columns of every row of a direct build's level-0 tables,
 /// decoded once (module docs, perf lever P3): row `r` of partition `p` is
 /// row `base[p] + r` of each column.
@@ -255,6 +365,20 @@ pub(crate) struct DirectPayload {
 }
 
 impl DirectPayload {
+    /// The bytes [`Direct::with_payload_of`] reserves before decoding the
+    /// payload of `tables`.
+    pub(crate) fn estimate(tables: &[Option<JoinTable>]) -> usize {
+        tables
+            .iter()
+            .flatten()
+            .map(|t| {
+                let a = t.arena();
+                a.held_bytes()
+                    .saturating_add(a.len().saturating_mul(PAYLOAD_BYTES_PER_ROW))
+            })
+            .fold(0, usize::saturating_add)
+    }
+
     /// The payload of `tables`, decoded by `decode` from the pairs
     /// `(partition, row)` of every row in table then row order; `None`
     /// when the tables hold more than [`MAX_PAYLOAD_BYTES`].
@@ -565,6 +689,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn key_ranges_fold_merge_and_gate_the_span() {
+        use super::KeyRange;
+        use arrow_array::{Int32Array, StringArray};
+        let ints: ArrayRef = Arc::new(Int32Array::from(vec![Some(7), None, Some(-3), Some(5)]));
+        assert_eq!(KeyRange::of(&ints), KeyRange::Span(-3, 7));
+        let nulls: ArrayRef = Arc::new(Int64Array::from(vec![None, None]));
+        assert_eq!(KeyRange::of(&nulls), KeyRange::Empty);
+        let sliced: ArrayRef = Arc::new(Int64Array::from(vec![100, 1, 2, 100]).slice(1, 2));
+        assert_eq!(KeyRange::of(&sliced), KeyRange::Span(1, 2));
+        let text: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
+        assert_eq!(KeyRange::of(&text), KeyRange::Unknown);
+
+        let (a, b) = (KeyRange::Span(0, 10), KeyRange::Span(-5, 3));
+        assert_eq!(a.merge(b), KeyRange::Span(-5, 10));
+        assert_eq!(KeyRange::Empty.merge(b), b);
+        assert_eq!(a.merge(KeyRange::Unknown), KeyRange::Unknown);
+
+        // Four slots a row, at most MAX_SLOTS; unknown and empty never fit.
+        assert!(KeyRange::Span(0, 19_999).fits(5_000));
+        assert!(!KeyRange::Span(0, 20_000).fits(5_000));
+        assert!(!KeyRange::Span(0, 1 << 20).fits(1 << 20));
+        assert!(!KeyRange::Span(i64::MIN, i64::MAX).fits(1 << 20));
+        assert!(!KeyRange::Unknown.fits(10));
+        assert!(!KeyRange::Empty.fits(10));
+    }
+
     /// An empty index holding a reservation of a pool limited to `limit`.
     fn index(limit: Option<usize>) -> Direct {
         let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
@@ -578,6 +729,9 @@ mod tests {
         }
     }
 
+    /// The bytes the tests reserve before a decode.
+    const ESTIMATE: usize = 256 * 1024;
+
     #[test]
     fn the_payload_is_reserved_for_the_index_life_or_left_out() -> Result<()> {
         let lens = [Some(40), Some(24)];
@@ -586,14 +740,14 @@ mod tests {
         };
         let bytes = payload.memory_size();
         assert!(bytes > 64 * 40, "the payload holds its strings: {bytes}");
-        let kept = index(None).with_payload_of(|| Some(payload));
+        let kept = index(None).with_payload_of(ESTIMATE, || Some(payload));
         assert!(kept.payload().is_some());
         assert_eq!(kept.reserved(), bytes);
 
-        // The cap is reserved before the decode: a pool that grants the
-        // payload's bytes but not the cap decodes nothing.
+        // The estimate is reserved before the decode: a pool that grants
+        // the payload's bytes but not the estimate decodes nothing.
         let mut ran = false;
-        let refused = index(Some(MAX_PAYLOAD_BYTES - 1)).with_payload_of(|| {
+        let refused = index(Some(ESTIMATE - 1)).with_payload_of(ESTIMATE, || {
             ran = true;
             None
         });
@@ -605,15 +759,15 @@ mod tests {
         assert_eq!(refused.reserved(), 0);
 
         // A decode that gives no payload keeps nothing reserved.
-        let none = index(None).with_payload_of(|| None);
+        let none = index(None).with_payload_of(ESTIMATE, || None);
         assert!(none.payload().is_none());
         assert_eq!(none.reserved(), 0);
         Ok(())
     }
 
     #[test]
-    fn a_payload_past_the_cap_is_trued_up_or_refused_after_the_decode() -> Result<()> {
-        // Long strings: the decoded columns hold more than the cap.
+    fn a_payload_past_its_estimate_is_trued_up_or_refused_after_the_decode() -> Result<()> {
+        // Long strings: the decoded columns hold more than the estimate.
         let wide = |pairs: &[(usize, u32)]| -> Result<Vec<ArrayRef>> {
             let text: StringViewArray = pairs
                 .iter()
@@ -626,11 +780,11 @@ mod tests {
         let Some(bytes) = payload().map(|p| p.memory_size()) else {
             panic!("decoded");
         };
-        assert!(bytes > MAX_PAYLOAD_BYTES, "{bytes}");
-        let kept = index(None).with_payload_of(payload);
+        assert!(bytes > ESTIMATE, "{bytes}");
+        let kept = index(None).with_payload_of(ESTIMATE, payload);
         assert!(kept.payload().is_some());
         assert_eq!(kept.reserved(), bytes);
-        let refused = index(Some(bytes - 1)).with_payload_of(payload);
+        let refused = index(Some(bytes - 1)).with_payload_of(ESTIMATE, payload);
         assert!(refused.payload().is_none());
         assert_eq!(refused.reserved(), 0);
         Ok(())

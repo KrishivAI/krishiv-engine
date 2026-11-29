@@ -16,7 +16,7 @@ use krishiv_io::{DisabledReason, FilterId, FilterSnapshot, KeyFilterBuilder};
 use krishiv_memory::{ConsumerHandle, Reservation, SpillFile, SpillScope, SpillSignal};
 use krishiv_types::batch::{Batch, Weights};
 
-use super::direct::Direct;
+use super::direct::{Direct, KeyRange};
 use super::grace::{
     Grace, Part, SPILL_MIN, SPILL_SCRATCH, choose, reserve_chunks, spill_parts, write_sliced,
 };
@@ -115,6 +115,8 @@ struct Collect {
     sketches: Option<Vec<Hll>>,
     /// The sketches' memory.
     sketch_memory: Vec<Reservation>,
+    /// The range of the one integer key over the drivers' rows (lever J2).
+    range: KeyRange,
 }
 
 /// The finalized build.
@@ -162,6 +164,14 @@ pub(crate) struct Level0 {
     /// The reservation, from the build's consumer, that the direct index
     /// takes its bytes from; taken by the driver that makes it.
     pub(crate) direct_memory: Mutex<Option<Reservation>>,
+    /// The range of the build's one integer key (lever J2).
+    pub(crate) key_range: KeyRange,
+    /// The rows of the tables.
+    pub(crate) rows: usize,
+    /// The probe rows of every probe driver so far, while the direct index
+    /// of a build over [`SMALL_ROWS`](super::direct::SMALL_ROWS) rows waits
+    /// for them (`probe.rs` `direct_index`).
+    pub(crate) probed: AtomicU64,
     /// Held only to go back with the tables.
     _memory: Vec<Reservation>,
 }
@@ -458,6 +468,9 @@ struct BuildLocal {
     /// Per partition: a sketch of this driver's stored hashes (row layout,
     /// when their memory was granted), and that memory.
     sketches: Option<(Vec<Hll>, Reservation)>,
+    /// The range of this driver's stored keys, when a direct index may read
+    /// them (lever J2, `direct.rs`).
+    range: KeyRange,
 }
 
 /// Register bits of a partition's distinct-key sketch: 1 KiB, 3.3% standard
@@ -1130,6 +1143,9 @@ impl BuildGlobal {
                 tables: Vec::new(),
                 direct: OnceLock::new(),
                 direct_memory: Mutex::new(None),
+                key_range: KeyRange::Unknown,
+                rows: 0,
+                probed: AtomicU64::new(0),
                 _memory: Vec::new(),
             }))),
             spilled: 0,
@@ -1212,6 +1228,7 @@ impl Sink for BuildSink {
             signal: Arc::clone(memory.signal()),
             stored: 0,
             file_bytes: 0,
+            range: KeyRange::Empty,
             runtime: Partials {
                 builders: partials(&self.0),
                 memory: vec![memory.reservation()],
@@ -1326,6 +1343,12 @@ impl Sink for BuildSink {
                 }
             }
         }
+        if let [col] = key_columns.as_slice()
+            && l.range != KeyRange::Unknown
+            && s.keys.layout().is_some()
+        {
+            l.range = l.range.merge(KeyRange::of(col));
+        }
         g.rows.fetch_add(n as u64, Ordering::Relaxed);
         l.stored += stored;
         l.signal
@@ -1344,6 +1367,7 @@ impl Sink for BuildSink {
         }
         c.stored += l.stored;
         c.file_bytes += l.file_bytes;
+        c.range = c.range.merge(l.range);
         match (c.sketches.as_mut(), l.sketches) {
             (Some(all), Some((mine, memory))) => {
                 for (a, m) in all.iter_mut().zip(&mine) {
@@ -1644,9 +1668,12 @@ impl Sink for BuildSink {
             n.add(Counter::FinalizeNs, nanos(started.elapsed()));
             let built = Built {
                 level0: Mutex::new(Some(Arc::new(Level0 {
+                    rows: all.iter().flatten().map(|t| t.arena().len()).sum(),
                     tables: all,
                     direct: OnceLock::new(),
                     direct_memory: Mutex::new(Some(ctx.consumer().reservation())),
+                    key_range: c.range,
+                    probed: AtomicU64::new(0),
                     _memory: memory,
                 }))),
                 spilled,
