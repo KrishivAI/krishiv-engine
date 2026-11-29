@@ -50,9 +50,9 @@ use arrow_array::builder::{BooleanBufferBuilder, GenericByteBuilder};
 use arrow_array::types::{ByteArrayType, GenericBinaryType, GenericStringType, Int32Type};
 use arrow_array::{
     Array, ArrayAccessor, BooleanArray, GenericBinaryArray, GenericByteArray, GenericStringArray,
-    Int32Array, OffsetSizeTrait,
+    Int32Array, OffsetSizeTrait, StringViewArray,
 };
-use arrow_buffer::{ArrowNativeType, NullBuffer};
+use arrow_buffer::{ArrowNativeType, Buffer, NullBuffer};
 
 pub use base32::{from_base32, to_base32};
 pub use chars::{
@@ -421,6 +421,69 @@ where
         i32::try_from(n).unwrap_or(i32::MAX)
     });
     Int32Array::new(lengths.collect(), a.nulls().cloned())
+}
+
+/// `length(str)` over a view column: [`char_length`], with a fast path when the column is ASCII.
+///
+/// When every byte of the data buffers is ASCII (one streaming pass), a value's length is the byte count its view
+/// already holds; an inline value (12 bytes or fewer) checks its own bytes. The pass runs only while the buffers hold
+/// at most twice the bytes the views reference, so a column filtered down to a few of its values is not scanned
+/// whole; otherwise (or when a buffer holds a non-ASCII byte) each value is counted by [`char_length`].
+#[must_use]
+pub fn char_length_view(a: &StringViewArray) -> Int32Array {
+    let views = a.views();
+    let referenced: usize = views
+        .iter()
+        .map(|v| view_len(*v))
+        .filter(|&n| n > INLINE_VIEW_BYTES)
+        .sum();
+    let buffers = a.data_buffers();
+    let held: usize = buffers.iter().map(Buffer::len).sum();
+    if held > referenced.saturating_mul(2) || !buffers.iter().all(|b| all_ascii(b.as_slice())) {
+        return char_length(a);
+    }
+    let lengths = views.iter().enumerate().map(|(i, &v)| {
+        let n = view_len(v);
+        let n = if n <= INLINE_VIEW_BYTES && !inline_ascii(v, n) {
+            a.value(i).chars().count()
+        } else {
+            n
+        };
+        i32::try_from(n).unwrap_or(i32::MAX)
+    });
+    Int32Array::new(lengths.collect(), a.nulls().cloned())
+}
+
+/// The most bytes a string view holds inline (Arrow's `Utf8View` layout).
+const INLINE_VIEW_BYTES: usize = 12;
+
+/// A view's value length: the low 32 bits of the view.
+fn view_len(view: u128) -> usize {
+    // Truncation to the low 32 bits is the layout's length field.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the low 32 bits are the length"
+    )]
+    let n = view as u32;
+    n as usize
+}
+
+/// Whether the `n` (at most 12) inline bytes of `view`, which follow its 4-byte length, are ASCII.
+fn inline_ascii(view: u128, n: usize) -> bool {
+    let bytes = view.to_le_bytes();
+    bytes
+        .get(4..)
+        .and_then(|b| b.get(..n))
+        .is_some_and(<[u8]>::is_ascii)
+}
+
+/// Whether every byte is ASCII; the OR over each 64-byte block vectorizes.
+fn all_ascii(bytes: &[u8]) -> bool {
+    let (blocks, rest) = bytes.as_chunks::<64>();
+    blocks
+        .iter()
+        .all(|b| b.iter().fold(0u8, |acc, &x| acc | x) < 0x80)
+        && rest.is_ascii()
 }
 
 /// `length(binary)` / `octet_length`: the number of bytes.
