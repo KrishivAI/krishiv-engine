@@ -173,6 +173,16 @@ def test_branch_alignment_is_recorded_when_the_runner_reports_it(tmp_path: Path)
     assert eng.runner_build_info() == {"build_profile": "dist", "target_cpu": "x86-64-v3", "branch_align": "32B"}
 
 
+def test_the_allocator_the_runner_reports_is_recorded_but_not_compared(tmp_path: Path):
+    info = {"profile": "dist", "target-cpu": "x86-64-v3", "allocator": "mimalloc+remap-8MiB"}
+    eng = KrishivEngine(binary=make_runner(tmp_path, "remap", info))
+    assert eng.build_info()["allocator"] == "mimalloc+remap-8MiB"
+    # An A/B may compare allocators: the allocator is not a build flag the two sides must share.
+    assert eng.runner_build_info() == {"build_profile": "dist", "target_cpu": "x86-64-v3"}
+    # A runner too old to say ran plain mimalloc.
+    assert KrishivEngine(binary=make_runner(tmp_path, "old")).build_info()["allocator"] == "mimalloc"
+
+
 def test_build_mismatch_names_the_fields_that_differ():
     plain = {"build_profile": "dist", "target_cpu": "x86-64-v3"}
     aligned = {**plain, "branch_align": "32B"}

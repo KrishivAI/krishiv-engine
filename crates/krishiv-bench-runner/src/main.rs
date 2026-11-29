@@ -46,7 +46,12 @@ fn main() -> ExitCode {
 #[inline(never)]
 fn run() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--build-info") {
-        return match writeln!(std::io::stdout(), "{}", krishiv_bench_runner::BUILD_INFO) {
+        return match writeln!(
+            std::io::stdout(),
+            "{} allocator={}",
+            krishiv_bench_runner::BUILD_INFO,
+            krishiv_bench_runner::ALLOCATOR
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         };

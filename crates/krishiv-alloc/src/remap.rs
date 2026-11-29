@@ -8,9 +8,8 @@
 //! **Why.** A doubling `Vec` (row-table pages, accumulator arrays) grown
 //! through mimalloc copies its whole old contents at every doubling and
 //! faults in the new block's pages, while the old half is freed: mimalloc
-//! has no remap (its `realloc` is allocate, copy, free). ClickHouse's
-//! `Allocator` takes the same route above its 64 MiB `MMAP_THRESHOLD`, as
-//! glibc does for its mmapped chunks.
+//! has no remap (its `realloc` is allocate, copy, free). glibc takes the
+//! same route for its mmapped chunks (`mremap_chunk`).
 //!
 //! **Invariant.** A block is mapped exactly when its size is at least `T`
 //! and its alignment at most [`PAGE`]. `GlobalAlloc` passes the block's
@@ -230,10 +229,51 @@ mod tests {
             p = unsafe { A.realloc(p, layout, n) };
             assert!(!p.is_null());
             assert!(holds(p, keep), "{} -> {n}", layout.size());
+            // A mapped size is our own mapping: page-aligned (glibc's
+            // `System` returns its large blocks 16 bytes past a page start)
+            // and inside a mapping the kernel lists.
+            if n >= T {
+                assert_eq!(p as usize % super::PAGE, 0, "{n} bytes are a mapping");
+                assert!(vm_flags(p as usize).is_some(), "{n} bytes are a mapping");
+            }
             fill(p, n);
             layout = Layout::from_size_align(n, 8).unwrap();
         }
         // SAFETY: `p` holds `layout` from `A`.
+        unsafe { A.dealloc(p, layout) };
+    }
+
+    /// A size no mapping can have: past the address space on every
+    /// overcommit setting, yet a valid layout (at most `isize::MAX`).
+    const TOO_BIG: usize = isize::MAX as usize - super::PAGE;
+
+    #[test]
+    fn a_failed_mremap_keeps_the_mapping() {
+        let layout = Layout::from_size_align(2 * T, 8).unwrap();
+        // SAFETY: a valid non-zero layout.
+        let p = unsafe { A.alloc(layout) };
+        assert!(!p.is_null());
+        fill(p, 2 * T);
+        // SAFETY: `p` holds `layout` from `A`; `TOO_BIG` is a valid size.
+        let q = unsafe { A.realloc(p, layout, TOO_BIG) };
+        assert!(q.is_null(), "no mapping of {TOO_BIG} bytes");
+        assert!(holds(p, 2 * T), "the old mapping is untouched");
+        // SAFETY: on failure `p` is still the caller's, with its old layout.
+        unsafe { A.dealloc(p, layout) };
+    }
+
+    #[test]
+    fn a_failed_map_keeps_the_small_block() {
+        let layout = Layout::from_size_align(T / 2, 8).unwrap();
+        // SAFETY: a valid non-zero layout.
+        let p = unsafe { A.alloc(layout) };
+        assert!(!p.is_null());
+        fill(p, T / 2);
+        // SAFETY: `p` holds `layout` from `A`; `TOO_BIG` is a valid size.
+        let q = unsafe { A.realloc(p, layout, TOO_BIG) };
+        assert!(q.is_null(), "no mapping of {TOO_BIG} bytes");
+        assert!(holds(p, T / 2), "the inner allocator's block is untouched");
+        // SAFETY: on failure `p` is still the caller's, with its old layout.
         unsafe { A.dealloc(p, layout) };
     }
 

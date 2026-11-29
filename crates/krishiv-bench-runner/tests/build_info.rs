@@ -4,14 +4,21 @@
 use std::process::Command;
 
 #[test]
-fn build_info_names_the_profile_the_target_cpu_and_the_branch_alignment() {
+fn build_info_names_the_profile_the_target_cpu_the_branch_alignment_and_the_allocator() {
     let out = Command::new(env!("CARGO_BIN_EXE_krishiv-bench-runner"))
         .arg("--build-info")
         .output()
         .expect("runner starts");
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text.trim_end(), krishiv_bench_runner::BUILD_INFO);
+    assert_eq!(
+        text.trim_end(),
+        format!(
+            "{} allocator={}",
+            krishiv_bench_runner::BUILD_INFO,
+            krishiv_bench_runner::ALLOCATOR
+        )
+    );
     // The profile is the cargo output directory the binary sits in (`debug`, `dist`, ...).
     let profile_dir = std::path::Path::new(env!("CARGO_BIN_EXE_krishiv-bench-runner"))
         .parent()
@@ -34,6 +41,22 @@ fn build_info_names_the_profile_the_target_cpu_and_the_branch_alignment() {
         fields
             .next()
             .is_some_and(|f| f == "branch-align=32B" || f == "branch-align=off"),
+        "{text}"
+    );
+    // The allocator names the remap threshold the binary is built with, so
+    // results before and after a threshold change stay apart.
+    #[cfg(feature = "heap-stats")]
+    let allocator = "mimalloc+heap-stats".to_owned();
+    #[cfg(all(not(feature = "heap-stats"), target_os = "linux"))]
+    let allocator = format!(
+        "mimalloc+remap-{}MiB",
+        krishiv_alloc::remap::THRESHOLD >> 20
+    );
+    #[cfg(all(not(feature = "heap-stats"), not(target_os = "linux")))]
+    let allocator = "mimalloc".to_owned();
+    assert_eq!(
+        fields.next(),
+        Some(format!("allocator={allocator}").as_str()),
         "{text}"
     );
     assert_eq!(fields.next(), None, "{text}");

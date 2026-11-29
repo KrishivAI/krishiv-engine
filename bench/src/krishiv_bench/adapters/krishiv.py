@@ -96,6 +96,9 @@ class KrishivEngine(Engine):
         self.timeout_s: float | None = None
         self._starts = 0
         self._build: dict[str, str] | None = None
+        # The runner's global allocator from ``--build-info`` (``mimalloc+remap-8MiB``); older runners do not say, and
+        # they all ran plain mimalloc. Kept out of ``_build``: an A/B may compare allocators, not build flags.
+        self._allocator = "mimalloc"
         self._stderr_log: Path | None = None
         self._tree: TreeProc | None = None
 
@@ -126,7 +129,7 @@ class KrishivEngine(Engine):
 
     def build_info(self) -> dict[str, str]:
         build = self._runner_build()
-        return {"allocator": "mimalloc", "runner": f"krishiv-bench-runner ({build['build_profile']})", **build}
+        return {"allocator": self._allocator, "runner": f"krishiv-bench-runner ({build['build_profile']})", **build}
 
     def _runner_build(self) -> dict[str, str]:
         """The runner's own ``--build-info`` (``profile=dist target-cpu=x86-64-v3 branch-align=32B``), so a result says
@@ -147,6 +150,7 @@ class KrishivEngine(Engine):
                 }
                 if "branch-align" in fields:
                     self._build["branch_align"] = fields["branch-align"]
+                self._allocator = fields.get("allocator", self._allocator)
             except (OSError, subprocess.SubprocessError):
                 pass
         return self._build
