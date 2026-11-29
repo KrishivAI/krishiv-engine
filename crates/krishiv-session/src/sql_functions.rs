@@ -108,7 +108,7 @@ pub(crate) fn body_deterministic(
     def: &SqlFunction,
 ) -> bool {
     let mut seen = BTreeSet::new();
-    seen.insert(def.name.clone());
+    seen.insert(def.qualified_name());
     !body_calls_nondeterministic(registry, profile, def, &mut seen)
 }
 
@@ -124,7 +124,7 @@ fn body_calls_nondeterministic(
         match registry.lookup(name, profile) {
             FunctionLookup::Sql(d) => {
                 !d.deterministic
-                    || (seen.insert(d.name.clone())
+                    || (seen.insert(d.qualified_name())
                         && body_calls_nondeterministic(registry, profile, &d, seen))
             }
             _ => name

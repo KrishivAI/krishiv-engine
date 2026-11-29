@@ -316,6 +316,18 @@ fn describe_function_of_a_sql_function_prints_spark_s_rows() -> R {
             "{name}"
         );
     }
+    // Two stored functions that share a name are two functions on the walk, not a cycle.
+    for sql in [
+        "create database ns_a",
+        "create database ns_b",
+        "create function ns_a.same() returns double return rand()",
+        "create function ns_b.same() returns double return ns_a.same()",
+    ] {
+        block_on(block_on(s.sql(sql))?.collect())?;
+    }
+    let got = extended(&s, "describe function extended ns_b.same")?;
+    let row = got.iter().find(|r| r.starts_with("Deterministic:"));
+    assert_eq!(row.map(String::as_str), Some("Deterministic: false"));
     block_on(block_on(s.sql("create temporary view v9 as select 1 as k"))?.collect())?;
     block_on(
         block_on(s.sql("create temporary function rv() return (select max(k) from v9)"))?.collect(),
