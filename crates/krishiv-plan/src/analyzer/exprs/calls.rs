@@ -91,6 +91,32 @@ pub(super) fn tuple_defaults(name: &str, n: usize, origin: Origin) -> Vec<Bound>
     }
 }
 
+/// The arguments of a Tuple sketch call whose size or mode is omitted: the written ones, the defaults, then the
+/// aggregate's `FILTER` (kept after them), and how many precede the filter. Out of line: the recursive resolver
+/// calls it, and its frame must stay small.
+#[inline(never)]
+pub(super) fn tuple_args(
+    name: &str,
+    kids: &[Bound],
+    n: usize,
+    origin: Origin,
+) -> Option<(Vec<Bound>, usize)> {
+    if !name.starts_with("tuple_") {
+        return None;
+    }
+    let defaults = tuple_defaults(name, n, origin);
+    if defaults.is_empty() {
+        return None;
+    }
+    let mut args = kids[..n].to_vec();
+    args.extend(defaults);
+    let total = args.len();
+    if let Some(filter) = kids.get(n) {
+        args.push(filter.clone());
+    }
+    Some((args, total))
+}
+
 /// The position of the options argument of the CSV and JSON functions (`n` arguments in the call: `from_protobuf` and `to_protobuf`
 /// take the options third in a three-argument call and fourth otherwise).
 pub(super) fn options_index(name: &str, n: usize) -> Option<usize> {
