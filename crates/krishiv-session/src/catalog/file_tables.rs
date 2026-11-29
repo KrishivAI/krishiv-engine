@@ -146,13 +146,43 @@ impl QueryCatalog {
     /// Refuses a reference whose option has the key (any case) of one the catalog table stores
     /// with another value, as Spark's `DataSourceUtils.generateDatasourceOptions` does
     /// (`_LEGACY_ERROR_TEMP_1151`); the same value is accepted and the table's own is kept.
-    fn check_reference_options(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
+    pub(crate) fn check_reference_options(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         for scan in scans {
             let ReadSource::Table { name, options } = &scan.source else {
                 continue;
             };
+            // Analysis-only calls (`df.schema`, `DESCRIBE QUERY`, Connect `AnalyzePlan`) never
+            // open the table, so a declared table's snapshot options are refused here too.
+            if self.is_declared_scan(name, scan.version) {
+                super::declared::refuse_snapshot_options(name, options)?;
+            }
+            if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) {
+                // The relation resolved (a missing one failed in analysis): Spark's
+                // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
+                // (a declared catalog's table) is named as written, never as `spark_catalog`'s.
+                if name.len() >= 3 && !name[0].eq_ignore_ascii_case("spark_catalog") {
+                    return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
+                        relation_id: super::declared::relation_id(name),
+                    }
+                    .into());
+                }
+                let (namespace, table) = match &name[..] {
+                    [table] => (
+                        self.namespace()
+                            .first()
+                            .map_or_else(|| "default".to_owned(), |n| n.to_lowercase()),
+                        table.to_lowercase(),
+                    ),
+                    [.., namespace, table] => (namespace.to_lowercase(), table.to_lowercase()),
+                    [] => continue,
+                };
+                return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
+                    relation_id: format!("`spark_catalog`.`{namespace}`.`{table}`"),
+                }
+                .into());
+            }
             let Some((_, table)) = self.entry_of(name) else {
                 continue;
             };

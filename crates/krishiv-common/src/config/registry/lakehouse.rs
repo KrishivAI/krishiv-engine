@@ -68,6 +68,29 @@ pub static WRITE_COMMIT_RETRY_TIMEOUT: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// The caller's key that makes a retried write commit once (E34).
+pub static WRITE_IDEMPOTENCY_KEY: ConfigEntry = ConfigEntry {
+    key: "krishiv.write.idempotencyKey",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A key the caller chooses for one logical write. A write whose key is already recorded \
+          in the target table's commits (a Delta `txn` action, an Iceberg snapshot summary \
+          property, a commit-log entry) writes nothing and succeeds, so a job that retries a \
+          statement appends once. The key is scoped to the table. The per-write option of the \
+          same name wins over this setting. An empty key is invalid. When unset, writes are not \
+          deduplicated across statements. Set it per logical write: while it is set on a session, \
+          every later write to the same table with the same key writes nothing. A key lasts as long \
+          as the commit that holds it (Delta `txn` retention, Iceberg snapshot expiry, the \
+          commit log). Iceberg's writer honours the key, but no SQL or DataFrame write reaches it \
+          yet. A directory without a commit log refuses a key. UPDATE, DELETE and MERGE refuse a key set \
+          on the session (row-level writes do not take one yet). A writer from before this \
+          setting drops the keys of a commit-log checkpoint it writes.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
 /// Largest catalog metadata a lakehouse connector parses.
 pub static CATALOG_MAX_METADATA_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.catalog.maxMetadataBytes",
@@ -141,6 +164,42 @@ pub static CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE: ConfigEntry = C
           client meets that varies its claims to get past \
           `krishiv.catalog.delegation.maxExchangesPerMinute`. Past it a catalog call fails with \
           `KRISHIV_CATALOG_LIMIT_EXCEEDED` until the minute is over.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.2.0",
+    spark_alias: None,
+};
+
+/// How long a vended storage credential without an expiry is used (P3-T067 §4.1).
+pub static CATALOG_VENDED_DEFAULT_TTL: ConfigEntry = ConfigEntry {
+    key: "krishiv.catalog.vendedDefaultTtl",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(15 * 60))),
+    doc: "How long a storage credential vended by a catalog with `storage = vended` is used when \
+          the catalog gives no expiry for it (`s3.session-token-expires-at-ms`, \
+          `gcs.oauth2.token-expires-at`, `adls.sas-token-expires-at-ms.<host>`). After it the \
+          credential is fetched again from the catalog. A credential that stops working earlier is \
+          refreshed once and the request retried. A value below twice `krishiv.io.credentials.refreshSkew` \
+          is allowed: the credential is then refreshed after half its lifetime. Must be positive: \
+          `0s` refuses startup when a catalog has `storage = vended`.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.2.0",
+    spark_alias: None,
+};
+
+/// Most vended credentials kept across all declared catalogs (P3-T067 §4.3).
+pub static CATALOG_VENDED_MAX_ENTRIES: ConfigEntry = ConfigEntry {
+    key: "krishiv.catalog.vended.maxEntries",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(10_000)),
+    doc: "Most vended credential answers the server keeps across all declared catalogs, one per \
+          caller identity and table. The limit counts answers, not credentials: one answer can \
+          hold a credential for each storage prefix of the table. The least recently used answer \
+          is dropped first and fetched again \
+          from the catalog on its next use. An expired entry is never used again, but it leaves \
+          memory at the next insert into the cache (a lookup drops only the entry it reads): \
+          while no new answer is fetched, an expired credential can stay in memory.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.2.0",

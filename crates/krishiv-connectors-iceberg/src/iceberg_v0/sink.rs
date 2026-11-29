@@ -163,11 +163,16 @@ pub(crate) struct IcebergWriteSink {
     has_required: bool,
     /// The commit's idempotency key, also the files' operation id.
     write_id: String,
+    /// The caller's `krishiv.write.idempotencyKey` (E34).
+    idempotency_key: Option<String>,
     clock: Arc<dyn CommitClock>,
     /// The columns sketched, when the write has statistics (PR-54b).
     sketch_columns: Option<Arc<[SketchColumn]>>,
     /// `None`: an append.
     overwrite: Option<Overwrite>,
+    /// Files roll over at this size instead of the table's `write.target-file-size-bytes`
+    /// (`rewrite_data_files`' `write-max-file-size`).
+    target_file_bytes: Option<u64>,
 }
 
 impl std::fmt::Debug for IcebergWriteSink {
@@ -296,6 +301,22 @@ impl IcebergWriteSink {
             request.write_id.clone(),
             None,
         )
+        .map(|s| s.with_idempotency_key(request.idempotency_key()))
+    }
+
+    /// This sink's files rolling over at `bytes` (a `rewrite_data_files` group's size ceiling).
+    #[must_use]
+    pub(crate) fn with_target_file_bytes(mut self, bytes: u64) -> Self {
+        self.target_file_bytes = Some(bytes);
+        self
+    }
+
+    /// Records the caller's idempotency key in the snapshot's summary; a table that already has a
+    /// snapshot with it gets no commit (E34).
+    #[must_use]
+    pub(crate) fn with_idempotency_key(mut self, key: Option<String>) -> Self {
+        self.idempotency_key = key;
+        self
     }
 
     /// The sink of a copy-on-write rewrite into `target`'s table: the rows
@@ -357,9 +378,11 @@ impl IcebergWriteSink {
             table,
             has_required,
             write_id,
+            idempotency_key: None,
             clock: Arc::new(IoClock { handle }),
             sketch_columns,
             overwrite,
+            target_file_bytes: None,
         })
     }
 
@@ -440,6 +463,19 @@ impl IcebergWriteSink {
                 return Err(e);
             }
         }
+        // E34: the statement committed before (a retry opens the table anew, so its base has the
+        // earlier snapshot): this attempt's files are orphans and nothing is committed.
+        if let Some(key) = &self.idempotency_key
+            && t.base.snapshots().any(|s| {
+                s.summary()
+                    .additional_properties
+                    .get(super::append::IDEMPOTENCY_KEY_PROP)
+                    .is_some_and(|v| v == key)
+            })
+        {
+            written.delete().await;
+            return Ok(());
+        }
         let snapshot_id = snapshot_id(&t.base);
         let commit_uuid = random_uuid();
         let mut new = match write_new_manifests(
@@ -476,6 +512,7 @@ impl IcebergWriteSink {
             branch: BRANCH,
             write_id: &self.write_id,
             query_id: Some(&query_id),
+            idempotency_key: self.idempotency_key.as_deref(),
         };
         match &overwrite {
             None => commit_append(t.committer.as_ref(), cx, &t.base, &mut new, ids)
@@ -655,6 +692,9 @@ impl Sink for IcebergWriteSink {
         .with_sketches(sketches);
         if self.overwrite.as_ref().is_some_and(|o| o.lineage) {
             writer = writer.with_lineage()?;
+        }
+        if let Some(bytes) = self.target_file_bytes {
+            writer = writer.with_target_file_bytes(bytes)?;
         }
         let (batches_tx, batches_rx) = mpsc::channel(QUEUED_BATCHES);
         let (commit_tx, commit_rx) = oneshot::channel();

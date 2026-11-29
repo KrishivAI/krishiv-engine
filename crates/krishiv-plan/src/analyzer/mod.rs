@@ -64,7 +64,8 @@
 //! reading any metadata, so a denied principal gets
 //! `KRISHIV_INSUFFICIENT_PERMISSIONS` whether the table exists or not (no
 //! existence oracle), then again under the catalog's own identifier.
-//! Catalog failures surface as `KRISHIV_CATALOG_FAILURE`, without the
+//! Catalog failures surface as `KRISHIV_CATALOG_FAILURE`, with Krishiv's own
+//! reason (a catalog's own failure keeps it, any other names its class) and never the
 //! provider's text. Catalog functions are not policy-checked yet (no
 //! catalog functions exist before P3).
 
@@ -110,6 +111,7 @@ mod instance;
 mod intervals;
 pub(crate) mod legacy;
 pub mod lineage;
+mod metric_view;
 mod observe;
 mod ops;
 mod pivot;
@@ -133,12 +135,14 @@ pub mod table_functions;
 pub mod testing;
 mod unexecutable;
 mod unpivot;
+mod up_cast;
 mod variables;
 mod variant;
 mod view_ctes;
 pub mod views;
 mod windows;
 mod written;
+mod zip;
 
 use krishiv_kernels::datetime::{TimeZoneRules, ZoneRef, resolve_zone};
 use std::collections::{BTreeMap, BTreeSet};
@@ -154,6 +158,7 @@ pub use access::{
     allowed, authorize, authorize_quietly, authorize_reported, authorize_secret_refs,
     insufficient_permissions, namespace_parts, secret_scopes, table_ident,
 };
+pub(crate) use bind::is_builtin_qualifier;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
@@ -166,12 +171,15 @@ pub use catalog::{
 };
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
+pub use coerce::cast_always_refused;
 pub use input_file::bind_input_files;
+pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
 pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
 };
+pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
 pub use view_ctes::{inline_view_ctes, unscoped_read};
 
@@ -452,6 +460,10 @@ pub struct ResolutionConf {
     /// `spark.sql.legacy.charVarcharAsString`: `CHAR`/`VARCHAR` behave as `STRING` at analysis (no read-side
     /// padding, no padding rule on comparisons, no write-side length check). The declared type is still kept.
     pub char_varchar_as_string: bool,
+    /// `spark.sql.timestampNanosTypes.enabled` (internal in Spark 4.3, off): Spark builds the
+    /// nanosecond timestamp types when on (`TIMESTAMP_NTZ(7..=9)` / `TIMESTAMP_LTZ(7..=9)`, casts,
+    /// `current_timestamp(7..=9)`); off, they are `FEATURE_NOT_ENABLED`.
+    pub timestamp_nanos_types: bool,
 }
 
 impl Default for ResolutionConf {
@@ -492,13 +504,14 @@ impl Default for ResolutionConf {
             legacy_count_bug: false,
             decorrelate_inner_query: true,
             char_varchar_as_string: false,
+            timestamp_nanos_types: false,
         }
     }
 }
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 34] = [
+    pub const KEYS: [&'static str; 35] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -519,7 +532,7 @@ impl ResolutionConf {
         "spark.sql.legacy.javaCharsets",
         "spark.sql.legacy.codingErrorAction",
         "spark.sql.legacy.negativeIndexInArrayInsert",
-        "spark.sql.timeType.enabled",
+        krishiv_common::config::TIME_TYPE_ENABLED,
         "spark.sql.legacy.interval.enabled",
         "spark.sql.legacy.nullInEmptyListBehavior",
         "spark.sql.function.concatBinaryAsString",
@@ -533,6 +546,7 @@ impl ResolutionConf {
         "spark.sql.legacy.scalarSubqueryCountBugBehavior",
         "spark.sql.optimizer.decorrelateInnerQuery.enabled",
         "spark.sql.legacy.charVarcharAsString",
+        "spark.sql.timestampNanosTypes.enabled",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -606,6 +620,7 @@ impl ResolutionConf {
             decorrelate_inner_query: conf(Self::KEYS[32])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             char_varchar_as_string: on(Self::KEYS[33]),
+            timestamp_nanos_types: on(Self::KEYS[34]),
         }
     }
 
@@ -694,6 +709,11 @@ pub struct AnalysisContext {
     /// temporary function or variable answers (`SessionCatalog.scala` lines 2427-2441,
     /// `Analyzer.scala` lines 252-254). Empty for an analysis that inlined none.
     pub stored_view_texts: views::DefinerTexts,
+    /// The inlined queries of the temporary views of the plan (SQL, DataFrame and global ones),
+    /// by node identity as [`Self::definer_texts`]: Spark's `View` node, which ends the chain the
+    /// metric-view rule follows from an aggregate to its read, as a permanent view's text does.
+    /// Empty for an analysis that inlined none.
+    pub temp_view_texts: views::DefinerTexts,
 }
 
 /// The context inputs of a resolution: with the input key and the pins,
@@ -777,6 +797,7 @@ impl ContextFingerprint {
             c.legacy_count_bug,
             c.decorrelate_inner_query,
             c.char_varchar_as_string,
+            c.timestamp_nanos_types,
         ];
         num(
             &mut b,
@@ -1176,7 +1197,18 @@ async fn analyze_with(
             .and_then(|e| e.verified.as_ref()),
         ctx.conf.time_type,
     );
-    unexecutable::check_known(&root, ctx.conf.time_type, &mut verified.unexecutable)?;
+    let max_time_precision = if ctx.profile >= SparkProfile::V4_3 {
+        krishiv_types::TypeGrammar::V4_3
+    } else {
+        krishiv_types::TypeGrammar::V4_2
+    }
+    .max_time_precision();
+    unexecutable::check_known(
+        &root,
+        ctx.conf.time_type,
+        max_time_precision,
+        &mut verified.unexecutable,
+    )?;
     input_file::check(plan.root(), &bindings, ctx)?;
     let resolved = Plan::try_new_known(Arc::clone(&root), &mut verified.heights)
         .map_err(|e| AnalysisError::new(e, plan.root().origin))?;

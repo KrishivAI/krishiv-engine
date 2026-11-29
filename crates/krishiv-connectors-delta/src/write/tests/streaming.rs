@@ -210,7 +210,7 @@ fn an_ended_driver_ships_its_row_groups_while_another_writes() {
                     e.store(true, Ordering::Release);
                     Act::stall(Duration::from_millis(30))
                 }
-                Point::Finished => Act::NONE,
+                Point::Finished | Point::VectorWritten => Act::NONE,
             }
         }),
     );
@@ -396,7 +396,7 @@ fn a_create_finds_its_own_version_zero() {
             .rt
             .block_on(env.engine.delta_blocking({
                 let table = table.clone();
-                move |e| plan_create(e, table.new_table(), "w", FileLimits::default())
+                move |e| plan_create(e, table.new_table(), "w", None, None, FileLimits::default())
             }))
             .unwrap()
             .unwrap();
@@ -405,7 +405,7 @@ fn a_create_finds_its_own_version_zero() {
         };
         let txn = take_create(&create).unwrap();
         env.rt
-            .block_on(new_table(&env, &schema, &["k"]).create_empty(winner))
+            .block_on(new_table(&env, &schema, &["k"]).create_empty(winner, None))
             .unwrap();
         let name = new_name(new);
         let out = env
@@ -440,6 +440,46 @@ fn a_create_finds_its_own_version_zero() {
         .write_as(&other, WriteMode::Append, rows, &[], "w2")
         .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::TableOrViewAlreadyExists, "{e}");
+}
+
+/// E34: a keyed append that creates the table records its key in version 0, so the statement
+/// retried (a new write id) on the created table writes nothing; an unkeyed create has no `txn`.
+#[test]
+fn a_keyed_create_records_its_key_in_version_zero() {
+    let key = [("krishiv.write.idempotencyKey", "job-1")];
+    let env = Env::new();
+    let table = new_table(&env, &modes_schema(), &["p"]);
+    env.write_as(
+        &table,
+        WriteMode::Append,
+        vec![wide_rows(0, 10)],
+        &key,
+        "w1",
+    )
+    .unwrap();
+    assert!(
+        env.log(0)
+            .iter()
+            .any(|a| a["txn"]["appId"] == "krishiv.idempotency:job-1"),
+        "{:?}",
+        env.log(0)
+    );
+    env.write_as(
+        &env.open().unwrap(),
+        WriteMode::Append,
+        vec![wide_rows(0, 10)],
+        &key,
+        "w2",
+    )
+    .unwrap();
+    assert_eq!(env.latest(), 0, "the retry committed nothing");
+    assert_eq!(ids(&env.read(&env.open().unwrap())).len(), 10);
+
+    let env = Env::new();
+    let table = new_table(&env, &modes_schema(), &["p"]);
+    env.write(&table, WriteMode::Append, vec![wide_rows(0, 10)], &[])
+        .unwrap();
+    assert!(env.log(0).iter().all(|a| a.get("txn").is_none()));
 }
 
 fn new_name(new: &super::super::sink::NewTable) -> String {
@@ -552,7 +592,18 @@ fn a_detached_engine_reserves_nothing_from_the_statement() {
     let detached = env
         .engine
         .detached(Arc::new(krishiv_exec::CancellationToken::new()));
-    assert!(detached.io().memory_pool().is_none());
+    // The test environment attaches a process root: the detached engine reserves from it, never
+    // from the statement's pool.
+    let statement = env.engine.io().memory_pool().expect("statement pool");
+    let root = detached.io().memory_pool().expect("process root");
+    assert!(
+        !std::ptr::addr_eq(Arc::as_ptr(&statement), Arc::as_ptr(&root)),
+        "the detached engine shares the statement's pool"
+    );
+    assert!(
+        std::ptr::addr_eq(Arc::as_ptr(&env.process_pool), Arc::as_ptr(&root)),
+        "the detached engine reserves from a pool other than the runtime root"
+    );
 }
 
 /// No write into an oracle table, of any mode, raises `INTERNAL_ERROR` (design section 3.7:

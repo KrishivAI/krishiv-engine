@@ -26,6 +26,35 @@ consuming test checks what the oracle wrote, never a hand-written value.
 ``... /out dml`` writes the DML oracle (``dml_cases``): per scenario a ``before`` table and
 ``dml/DML.json`` with each ``DELETE``/``UPDATE`` step's output, commits, rows and history.
 
+``... /out insert-path`` writes ``INSERT-PATH.json`` (``insert_by_path``): ``INSERT INTO
+delta.`<path>``` in each form, its arity refusals and its refused targets.
+
+``... /out merge`` writes the MERGE oracle (``merge_cases``): the same for ``MERGE`` steps, in
+``merge/MERGE.json``, with the file-backed sources the steps read. Use a fresh ``$OUT`` for each
+attempt: the run refuses an ``$OUT/merge`` left by an earlier or interrupted one.
+
+``... /out create-path`` writes ``CREATE-PATH.json`` (``create_by_path``): ``CREATE TABLE
+delta.`<path>``` in each form, the log it writes and its refusals.
+
+``... /out dvs`` writes the deletion-vector oracle (``dv_cases``, PR-37d): ``DELETE``, ``UPDATE``
+and ``MERGE`` steps on tables with ``delta.enableDeletionVectors = true``, in ``dvs/DVS.json``,
+with every commit's deletion vector descriptors and the change-data-feed rows Spark derives.
+
+``... /out dvs-no-stats`` writes the same for a table whose files carry no statistics, in
+``dvs-no-stats/NOSTATS.json``.
+
+``... /out options`` writes ``OPTIONS.json`` (``write_options``, PR-37e): delta-spark's handling
+of each Delta write option, and Spark 4.2.0's parse of the ``WITH (...)`` statement options.
+
+``... /out catalog-options`` writes ``CATALOG-OPTIONS.json`` (``catalog_write_options``): which
+Delta write options delta-spark reads from the DataFrame writers of a catalog table
+(``insertInto``, ``saveAsTable`` append, ``writeTo(..).append()``), and the session's
+``spark.databricks.delta.commitInfo.userMetadata`` against the option.
+
+``... /out dml-user-metadata`` writes ``DML-USER-METADATA.json`` (``dml_user_metadata``): the
+``commitInfo.userMetadata`` delta-spark gives ``DELETE``, ``UPDATE`` and ``MERGE`` commits from that
+session conf, and ``insertInto``'s error for a frame with an extra column.
+
 ``... /out readback /in`` has Spark read the Krishiv-written tables under ``/in``
 (``tests/fixtures/delta-4.4.1/krishiv-written/``) and records ``READBACK.json`` there.
 
@@ -882,6 +911,73 @@ def write_modes(spark: SparkSession, out: str) -> None:
         f.write("\n")
 
 
+def insert_by_path(spark: SparkSession, out: str) -> None:
+    """``INSERT-PATH.json``: ``INSERT INTO delta.`<path>``` beside ``WRITES.json`` (which
+    replays its path steps through a catalog table): the forms of the statement on an existing
+    table (column list, ``BY NAME``, ``TABLE``, a static partition, a trailing slash, a ``file:``
+    URI), then each refusal: a missing path, an empty directory, a Parquet directory, a name
+    without a ``/``, a relative path, an arity mismatch (also under a static partition). Each step
+    records the oracle's error or its commit and rows; a refused target's path is elided as
+    ``<missing>``."""
+    path = os.path.join(out, "insert-path")
+    t = f"delta.`{path}`"
+    spark.sql(f"CREATE TABLE {t} (id BIGINT, v STRING, p STRING) USING delta PARTITIONED BY (p)")
+    spark.sql(f"INSERT INTO {t} VALUES (1, 'a', 'x')")
+    steps: list[tuple[str, Any]] = [
+        ("values", f"INSERT INTO {t} VALUES (2, 'b', 'y')"),
+        ("table_keyword", f"INSERT INTO TABLE {t} VALUES (3, 'c', 'x')"),
+        ("column_list", f"INSERT INTO {t} (id, p, v) VALUES (4, 'y', 'd')"),
+        ("column_list_partial", f"INSERT INTO {t} (id, p) VALUES (5, 'x')"),
+        ("by_name", f"INSERT INTO {t} BY NAME SELECT 'e' AS v, CAST(6 AS BIGINT) AS id, 'y' AS p"),
+        ("static_partition", f"INSERT INTO {t} PARTITION (p = 'z') VALUES (7, 'f')"),
+        ("trailing_slash", f"INSERT INTO delta.`{path}/` VALUES (8, 'g', 'x')"),
+        ("file_uri", f"INSERT INTO delta.`file:{path}` VALUES (9, 'h', 'y')"),
+        ("reads_itself", f"INSERT INTO {t} SELECT id + 100, v, p FROM {t} WHERE id < 3"),
+        ("arity", f"INSERT INTO {t} VALUES (10, 'i')"),
+        ("arity_too_many", f"INSERT INTO {t} VALUES (10, 'i', 'x', 1)"),
+        ("arity_column_list", f"INSERT INTO {t} (id, v) VALUES (10, 'i', 'x')"),
+        ("catalog_create", f"CREATE TABLE insert_path_cat USING delta LOCATION '{path}'"),
+        ("catalog_arity", "INSERT INTO insert_path_cat VALUES (10, 'i')"),
+        ("catalog_arity_too_many", "INSERT INTO insert_path_cat VALUES (10, 'i', 'x', 1)"),
+        ("catalog_drop", "DROP TABLE insert_path_cat"),
+        ("static_partition_arity", f"INSERT INTO {t} PARTITION (p = 'z') VALUES (7)"),
+        ("static_partition_arity_too_many", f"INSERT INTO {t} PARTITION (p = 'z') VALUES (7, 'f', 'x')"),
+        ("overwrite", f"INSERT OVERWRITE {t} VALUES (11, 'j', 'x')"),
+    ]
+    record: dict = {
+        "format_version": FORMAT_VERSION,
+        "generator": "tests/scripts/gen_delta_fixtures.py",
+        "spark": spark.version,
+        "delta_spark": "4.4.1",
+        "steps": run_steps(spark, path, steps),
+    }
+    missing = os.path.join(out, "insert-missing")
+    empty = os.path.join(out, "insert-empty")
+    os.makedirs(empty)
+    parquet = os.path.join(out, "insert-parquet")
+    spark.sql("SELECT CAST(1 AS BIGINT) AS id").write.parquet(parquet)
+    refused = []
+    for name, target in (("missing", missing), ("empty_directory", empty), ("parquet_directory", parquet)):
+        step = outcome(spark, f"INSERT INTO delta.`{target}` VALUES (1)", target)
+        step["sql"] = step["sql"].replace("<path>", "<missing>")
+        step["step"] = name
+        step["created_log"] = os.path.isdir(os.path.join(target, "_delta_log"))
+        refused.append(step)
+    no_slash = outcome(spark, "INSERT INTO delta.`krishiv_no_slash` VALUES (1)", "krishiv_no_slash")
+    no_slash["step"] = "no_slash"
+    refused.append(no_slash)
+    relative = outcome(spark, "INSERT INTO delta.`krishiv_rel/dir` VALUES (1)", "krishiv_rel/dir")
+    relative["step"] = "relative_path"
+    relative["created_log"] = os.path.isdir(os.path.join("krishiv_rel", "dir", "_delta_log"))
+    refused.append(relative)
+    record["refused"] = refused
+    for d in (path, missing, empty, parquet):
+        shutil.rmtree(d, ignore_errors=True)
+    with open(os.path.join(out, "INSERT-PATH.json"), "w") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+
+
 def write_edges(spark: SparkSession, out: str) -> None:
     """``WRITE-EDGES.json``: write edge cases next to ``WRITES.json`` (review of PR-37a part 2):
     an empty-string partition value (stored as null) under a dynamic overwrite, an append and
@@ -1440,6 +1536,662 @@ def dml_cases(spark: SparkSession, out: str) -> None:
         f.write("\n")
 
 
+#: MERGE sources: an inline query (ids 2 and 4 match, 7 and NULL do not), one with a target row
+#: matched twice (id 2), one with keys of the `n` column (NULL among them) and an empty one.
+MERGE_SRC = (
+    "(SELECT CAST(id AS BIGINT) AS id, v, n FROM VALUES (2, 'B', 20), (4, 'D', 40), (7, 'G', 70), "
+    "(NULL, 'N', 0) AS s(id, v, n)) s"
+)
+MERGE_DUP_SRC = (
+    "(SELECT CAST(id AS BIGINT) AS id, v, n FROM VALUES (2, 'x', 1), (2, 'y', 2), (8, 'z', 3) AS s(id, v, n)) s"
+)
+MERGE_N_SRC = "(SELECT CAST(id AS BIGINT) AS id, v, n FROM VALUES (10, 'k', 1), (11, 'l', NULL) AS s(id, v, n)) s"
+MERGE_EMPTY_SRC = "(SELECT CAST(1 AS BIGINT) AS id, 'e' AS v, 1 AS n WHERE false) s"
+MERGE_NONE_SRC = "(SELECT CAST(99 AS BIGINT) AS id, 'z' AS v, 9 AS n) s"
+MERGE_WIDE_SRC = "(SELECT CAST(2 AS BIGINT) AS id, 'W' AS v, 2 AS n, 'extra' AS e) s"
+#: A source without the target's `n` column.
+MERGE_NARROW_SRC = "(SELECT CAST(id AS BIGINT) AS id, v FROM VALUES (2, 'B'), (7, 'G') AS s(id, v)) s"
+MERGE_PART_SRC = (
+    "(SELECT CAST(id AS BIGINT) AS id, v, n, p FROM VALUES (2, 'B', 20, 'x'), (4, 'D', 40, 'q'), "
+    "(7, 'G', 70, 'q') AS s(id, v, n, p)) s"
+)
+MERGE_PART_NONE_SRC = "(SELECT CAST(99 AS BIGINT) AS id, 'z' AS v, 9 AS n, 'q' AS p) s"
+#: The rows of the file-backed sources (`<src_parquet>`, `<src_delta>`), written once by the
+#: generator.
+MERGE_FILE_SOURCE = "SELECT CAST(id AS BIGINT) AS id, v, n FROM VALUES (3, 'P', 30), (9, 'Q', 90) AS s(id, v, n)"
+
+
+AUTO_MERGE = {"spark.databricks.delta.schema.autoMerge.enabled": "true"}
+
+
+def merge_on(src: str, clauses: str, on: str = "t.id = s.id") -> str:
+    return f"MERGE INTO {{t}} t USING {src} ON {on} {clauses}"
+
+
+MERGE_SCENARIOS: list[tuple[str, list[str], list[tuple[str, str, dict]]]] = [
+    (
+        "unpartitioned",
+        DML_SCENARIOS[0][1],
+        [
+            ("update_matched", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v"), {}),
+            ("update_star", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET *"), {}),
+            ("update_qualified_key", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET t.v = s.v, n = t.n + 1"), {}),
+            ("delete_matched", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE"), {}),
+            ("insert_star", merge_on(MERGE_SRC, "WHEN NOT MATCHED THEN INSERT *"), {}),
+            ("insert_by_target", merge_on(MERGE_SRC, "WHEN NOT MATCHED BY TARGET THEN INSERT *"), {}),
+            (
+                "insert_values_partial",
+                merge_on(MERGE_SRC, "WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v)"),
+                {},
+            ),
+            (
+                "insert_two_clauses",
+                merge_on(
+                    MERGE_SRC,
+                    "WHEN NOT MATCHED AND s.id > 6 THEN INSERT * "
+                    "WHEN NOT MATCHED THEN INSERT (id, v, n) VALUES (s.id, 'x', -1)",
+                ),
+                {},
+            ),
+            ("upsert", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"), {}),
+            ("nmbs_delete", merge_on(MERGE_SRC, "WHEN NOT MATCHED BY SOURCE THEN DELETE"), {}),
+            (
+                "nmbs_update_conditional",
+                merge_on(MERGE_SRC, "WHEN NOT MATCHED BY SOURCE AND t.n IS NULL THEN UPDATE SET n = -1"),
+                {},
+            ),
+            (
+                "all_kinds",
+                merge_on(
+                    MERGE_SRC,
+                    "WHEN MATCHED THEN UPDATE SET n = s.n WHEN NOT MATCHED THEN INSERT * "
+                    "WHEN NOT MATCHED BY SOURCE THEN DELETE",
+                ),
+                {},
+            ),
+            (
+                "clause_order",
+                merge_on(
+                    MERGE_SRC,
+                    "WHEN MATCHED AND s.n > 30 THEN DELETE WHEN MATCHED AND s.n > 10 THEN UPDATE SET n = s.n "
+                    "WHEN NOT MATCHED AND s.id > 6 THEN INSERT * "
+                    "WHEN NOT MATCHED THEN INSERT (id, v, n) VALUES (s.id, 'x', -1) "
+                    "WHEN NOT MATCHED BY SOURCE AND t.id < 2 THEN UPDATE SET v = 'gone' "
+                    "WHEN NOT MATCHED BY SOURCE AND t.id > 4 THEN DELETE",
+                ),
+                {},
+            ),
+            ("matched_condition_never_holds", merge_on(MERGE_SRC, "WHEN MATCHED AND s.n > 100 THEN DELETE"), {}),
+            (
+                "target_only_on_conjunct",
+                merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET v = 'c'", "t.id = s.id AND t.n > 2"),
+                {},
+            ),
+            (
+                "null_keys",
+                merge_on(
+                    MERGE_N_SRC,
+                    "WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT * "
+                    "WHEN NOT MATCHED BY SOURCE AND t.n IS NULL THEN DELETE",
+                    "t.n = s.n",
+                ),
+                {},
+            ),
+            (
+                "null_safe_keys",
+                merge_on(
+                    MERGE_N_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *", "t.n <=> s.n"
+                ),
+                {},
+            ),
+            ("nothing_matched", merge_on(MERGE_NONE_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v"), {}),
+            ("empty_source", merge_on(MERGE_EMPTY_SRC, "WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT *"), {}),
+            ("empty_source_nmbs", merge_on(MERGE_EMPTY_SRC, "WHEN NOT MATCHED BY SOURCE THEN DELETE"), {}),
+            (
+                "store_assignment",
+                merge_on(
+                    MERGE_SRC,
+                    "WHEN MATCHED THEN UPDATE SET n = s.id * 10 "
+                    "WHEN NOT MATCHED THEN INSERT (id, v, n) VALUES (s.id, s.n, s.n)",
+                ),
+                {},
+            ),
+            ("update_overflow", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET n = s.id * 10000000000"), {}),
+            ("multiple_match_update", merge_on(MERGE_DUP_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v"), {}),
+            (
+                "multiple_match_conditional_update",
+                merge_on(MERGE_DUP_SRC, "WHEN MATCHED AND s.v = 'x' THEN UPDATE SET v = s.v"),
+                {},
+            ),
+            ("multiple_match_delete", merge_on(MERGE_DUP_SRC, "WHEN MATCHED THEN DELETE"), {}),
+            (
+                "multiple_match_delete_insert",
+                merge_on(MERGE_DUP_SRC, "WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT *"),
+                {},
+            ),
+            ("multiple_match_conditional_delete", merge_on(MERGE_DUP_SRC, "WHEN MATCHED AND s.n > 0 THEN DELETE"), {}),
+            ("multiple_match_insert_only", merge_on(MERGE_DUP_SRC, "WHEN NOT MATCHED THEN INSERT *"), {}),
+            (
+                "multiple_match_insert_only_unoptimized",
+                merge_on(MERGE_DUP_SRC, "WHEN NOT MATCHED THEN INSERT *"),
+                {"spark.databricks.delta.merge.optimizeInsertOnlyMerge.enabled": "false"},
+            ),
+            ("multiple_match_nmbs_only", merge_on(MERGE_DUP_SRC, "WHEN NOT MATCHED BY SOURCE THEN DELETE"), {}),
+            (
+                "non_last_matched_omits_condition",
+                merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE WHEN MATCHED THEN UPDATE SET v = 'x'"),
+                {},
+            ),
+            (
+                "non_last_not_matched_omits_condition",
+                merge_on(MERGE_SRC, "WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED AND s.id > 5 THEN INSERT *"),
+                {},
+            ),
+            (
+                "non_last_nmbs_omits_condition",
+                merge_on(
+                    MERGE_SRC,
+                    "WHEN NOT MATCHED BY SOURCE THEN DELETE WHEN NOT MATCHED BY SOURCE AND t.id > 5 THEN DELETE",
+                ),
+                {},
+            ),
+            ("unresolved_source_column", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET v = s.zzz"), {}),
+            ("unresolved_target_column", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET zzz = s.v"), {}),
+            (
+                "insert_reads_target",
+                merge_on(MERGE_SRC, "WHEN NOT MATCHED THEN INSERT (id, v, n) VALUES (s.id, t.v, s.n)"),
+                {},
+            ),
+            ("nmbs_reads_source", merge_on(MERGE_SRC, "WHEN NOT MATCHED BY SOURCE THEN UPDATE SET v = s.v"), {}),
+            ("unresolved_on", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE", "t.id = s.zzz"), {}),
+            (
+                "insert_duplicate_columns",
+                merge_on(MERGE_SRC, "WHEN NOT MATCHED THEN INSERT (id, id) VALUES (s.id, s.id)"),
+                {},
+            ),
+            ("update_duplicate_columns", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v, v = 'x'"), {}),
+            ("non_deterministic_on", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE", "t.id = s.id AND rand() < 2"), {}),
+            ("subquery_in_clause", merge_on(MERGE_SRC, "WHEN MATCHED AND s.id IN (SELECT 2) THEN DELETE"), {}),
+            (
+                "schema_evolution_conf",
+                merge_on(MERGE_WIDE_SRC, "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"),
+                {"spark.databricks.delta.schema.autoMerge.enabled": "true"},
+            ),
+            ("star_with_extra_source_column", merge_on(MERGE_WIDE_SRC, "WHEN MATCHED THEN UPDATE SET *"), {}),
+            (
+                "source_parquet_files",
+                merge_on(
+                    "(SELECT * FROM parquet.`<src_parquet>`) s",
+                    "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+                ),
+                {},
+            ),
+            (
+                "source_delta_table",
+                merge_on("delta.`<src_delta>` s", "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"),
+                {},
+            ),
+            # Schema evolution on, but no clause brings a new column: the MERGE runs.
+            (
+                "schema_evolution_conf_no_new_column",
+                merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"),
+                AUTO_MERGE,
+            ),
+            (
+                "schema_evolution_conf_explicit_assignments",
+                merge_on(
+                    MERGE_WIDE_SRC,
+                    "WHEN MATCHED THEN UPDATE SET v = s.e WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)",
+                ),
+                AUTO_MERGE,
+            ),
+            (
+                "schema_evolution_conf_narrow_source",
+                merge_on(MERGE_NARROW_SRC, "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"),
+                AUTO_MERGE,
+            ),
+            ("star_narrow_source", merge_on(MERGE_NARROW_SRC, "WHEN NOT MATCHED THEN INSERT *"), {}),
+            ("update_star_narrow_source", merge_on(MERGE_NARROW_SRC, "WHEN MATCHED THEN UPDATE SET *"), {}),
+            (
+                "subquery_in_insert_clause",
+                merge_on(MERGE_SRC, "WHEN NOT MATCHED AND s.id IN (SELECT 7) THEN INSERT *"),
+                {},
+            ),
+            (
+                "subquery_in_nmbs_clause",
+                merge_on(MERGE_SRC, "WHEN NOT MATCHED BY SOURCE AND t.id IN (SELECT 1) THEN DELETE"),
+                {},
+            ),
+            (
+                "subquery_in_update_clause",
+                merge_on(MERGE_SRC, "WHEN MATCHED AND s.id IN (SELECT 2) THEN UPDATE SET v = s.v"),
+                {},
+            ),
+            ("non_deterministic_clause", merge_on(MERGE_SRC, "WHEN MATCHED AND rand() < 2 THEN DELETE"), {}),
+        ],
+    ),
+    (
+        "partitioned",
+        DML_SCENARIOS[1][1],
+        [
+            ("update_moves_partition", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET p = 'w'"), {}),
+            (
+                "upsert_new_partition",
+                merge_on(MERGE_PART_SRC, "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"),
+                {},
+            ),
+            ("nmbs_delete_partition", merge_on(MERGE_SRC, "WHEN NOT MATCHED BY SOURCE AND t.p = 'z' THEN DELETE"), {}),
+            ("on_partition_conjunct", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE", "t.id = s.id AND t.p = 'y'"), {}),
+            ("insert_only", merge_on(MERGE_PART_SRC, "WHEN NOT MATCHED THEN INSERT *"), {}),
+            (
+                "upsert_and_conditional_nmbs",
+                merge_on(
+                    MERGE_PART_SRC,
+                    "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT * "
+                    "WHEN NOT MATCHED BY SOURCE AND t.p = 'z' THEN UPDATE SET v = 'nmbs'",
+                ),
+                {},
+            ),
+        ],
+    ),
+    (
+        "column-mapping",
+        DML_SCENARIOS[2][1],
+        [
+            (
+                "upsert",
+                merge_on(
+                    MERGE_SRC,
+                    "WHEN MATCHED THEN UPDATE SET v2 = s.v "
+                    "WHEN NOT MATCHED THEN INSERT (id, v2, n, p) VALUES (s.id, s.v, s.n, 'n')",
+                ),
+                {},
+            ),
+            ("nmbs_delete", merge_on(MERGE_SRC, "WHEN NOT MATCHED BY SOURCE AND t.v2 IS NULL THEN DELETE"), {}),
+        ],
+    ),
+    (
+        "deletion-vectors",
+        DML_SCENARIOS[3][1],
+        [
+            (
+                "update_copy_on_write",
+                merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"),
+                {"spark.databricks.delta.merge.deletionVectors.persistent": "false"},
+            ),
+        ],
+    ),
+    (
+        "change-data-feed",
+        DML_SCENARIOS[4][1],
+        [
+            ("insert_only", merge_on(MERGE_PART_SRC, "WHEN NOT MATCHED THEN INSERT *"), {}),
+            (
+                "insert_no_match",
+                merge_on(MERGE_PART_NONE_SRC, "WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT *"),
+                {},
+            ),
+            (
+                "upsert",
+                merge_on(MERGE_PART_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"),
+                {},
+            ),
+            ("delete_matched", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE"), {}),
+        ],
+    ),
+    (
+        "append-only",
+        DML_SCENARIOS[-1][1],
+        [
+            ("insert_only", merge_on(MERGE_SRC, "WHEN NOT MATCHED THEN INSERT *"), {}),
+            ("update_matched", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v"), {}),
+            ("delete_matched", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE"), {}),
+            (
+                "upsert_no_match",
+                merge_on(MERGE_NONE_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"),
+                {},
+            ),
+        ],
+    ),
+]
+
+
+def cdc_files(path: str, from_version: int) -> int:
+    """The ``cdc`` actions of the table's JSON commits from ``from_version`` on."""
+    log = os.path.join(path, "_delta_log")
+    n = 0
+    for name in sorted(x for x in os.listdir(log) if x.endswith(".json") and x[0].isdigit()):
+        if int(name.split(".")[0]) < from_version:
+            continue
+        with open(os.path.join(log, name)) as f:
+            n += sum(1 for line in f if "cdc" in json.loads(line))
+    return n
+
+
+def merge_cases(spark: SparkSession, out: str) -> None:
+    """``merge/``: as ``dml_cases`` for the ``MERGE`` steps of ``MERGE_SCENARIOS`` (``MERGE.json``),
+    plus the file-backed sources the steps read (``source-parquet``, ``source-delta``; ``<src_parquet>``
+    and ``<src_delta>`` in the SQL) and each step's ``cdc`` action count."""
+    root = os.path.join(out, "merge")
+    if os.path.exists(root):
+        raise SystemExit(f"{root} exists: write the MERGE oracle into a fresh output directory")
+    os.makedirs(root)
+    src_parquet = os.path.join(root, "source-parquet")
+    src_delta = os.path.join(root, "source-delta")
+    spark.sql(MERGE_FILE_SOURCE).coalesce(1).write.parquet(src_parquet)
+    spark.sql(MERGE_FILE_SOURCE).coalesce(1).write.format("delta").save(src_delta)
+    record: dict = {
+        "format_version": FORMAT_VERSION,
+        "generator": "tests/scripts/gen_delta_fixtures.py merge",
+        "spark": spark.version,
+        "delta_spark": "4.4.1",
+        "scenarios": {},
+    }
+    for name, setup, steps in MERGE_SCENARIOS:
+        before = os.path.join(root, name, "before")
+        for q in setup:
+            spark.sql(q.format(t=f"delta.`{before}`")).collect()
+        df = spark.read.format("delta").load(before)
+        scenario: dict = {
+            "setup": [q.replace("{t}", "<t>") for q in setup],
+            "fields": [f.name for f in df.schema.fields],
+            "rows": [[typed(r[i]) for i in range(len(r))] for r in df.orderBy("id").collect()],
+            "versions": len(commits(before)),
+            "steps": [],
+        }
+        for step, sql, confs in steps:
+            work = os.path.join(out, "merge-work", name, step)
+            shutil.copytree(before, work)
+            text = (
+                sql.format(t=f"delta.`{work}`").replace("<src_parquet>", src_parquet).replace("<src_delta>", src_delta)
+            )
+            entry: dict = {"step": step, "sql": sql.replace("{t}", "<t>"), "confs": confs}
+            for k, v in confs.items():
+                spark.conf.set(k, v)
+            try:
+                result = spark.sql(text)
+                entry["output_fields"] = [f.name for f in result.schema.fields]
+                entry["output"] = [[typed(r[i]) for i in range(len(r))] for r in result.collect()]
+                entry["error"] = None
+            except Exception as e:  # the oracle's error is the record
+                entry["error"] = oracle_error(e, work)
+            finally:
+                for k in confs:
+                    spark.conf.unset(k)
+            log = commits(work)
+            entry["commits"] = log[scenario["versions"] :]
+            entry["cdc_files"] = cdc_files(work, scenario["versions"])
+            back = spark.read.format("delta").load(work)
+            entry["fields"] = [f.name for f in back.schema.fields]
+            entry["rows"] = [[typed(r[i]) for i in range(len(r))] for r in back.orderBy("id").collect()]
+            newest = spark.sql(f"DESCRIBE HISTORY delta.`{work}` LIMIT 1").collect()[0]
+            entry["history"] = {
+                "version": newest["version"],
+                "operation": newest["operation"],
+                "operationParameters": dict(newest["operationParameters"] or {}),
+                "operationMetrics": dict(newest["operationMetrics"] or {}),
+            }
+            scenario["steps"].append(entry)
+            shutil.rmtree(work)
+        record["scenarios"][name] = scenario
+    shutil.rmtree(os.path.join(out, "merge-work"), ignore_errors=True)
+    with open(os.path.join(root, "MERGE.json"), "w") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+
+
+#: A deletion-vector table of three files: ids 1-3, 4-6 and 7-100, the third with a DV
+#: (`id % 10 = 0` deleted) before the steps.
+DV_TABLE = [
+    f"CREATE TABLE {{t}} ({DML_COLUMNS}) USING delta TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')",
+    f"INSERT INTO {{t}} VALUES {DML_ROWS[0]}",
+    f"INSERT INTO {{t}} VALUES {DML_ROWS[1]}",
+    "INSERT INTO {t} SELECT id, CAST(id AS STRING), CAST(id % 7 AS INT) FROM range(7, 101)",
+    "DELETE FROM {t} WHERE id % 10 = 0",
+]
+NO_MERGE_DVS = {"spark.databricks.delta.merge.deletionVectors.persistent": "false"}
+DV_SCENARIOS: list[tuple[str, list[str], list[tuple[str, str, dict]]]] = [
+    (
+        "unpartitioned",
+        DV_TABLE,
+        [
+            ("delete_rows", "DELETE FROM {t} WHERE id = 2", {}),
+            ("delete_combines_existing_dv", "DELETE FROM {t} WHERE id IN (11, 12, 13)", {}),
+            ("delete_whole_file", "DELETE FROM {t} WHERE id <= 3", {}),
+            ("delete_whole_file_with_dv", "DELETE FROM {t} WHERE id >= 7", {}),
+            ("delete_mixed", "DELETE FROM {t} WHERE id <= 4 OR id = 50", {}),
+            ("delete_null_condition", "DELETE FROM {t} WHERE n > 3", {}),
+            ("delete_nothing", "DELETE FROM {t} WHERE id = 999", {}),
+            ("delete_all", "DELETE FROM {t}", {}),
+            ("delete_rows_copy_on_write", "DELETE FROM {t} WHERE id IN (2, 11)", NO_DVS),
+            ("update_rows", "UPDATE {t} SET v = 'u' WHERE id >= 3 AND id <= 12", {}),
+            ("update_whole_file", "UPDATE {t} SET n = 0 WHERE id <= 3", {}),
+            ("update_nothing", "UPDATE {t} SET n = 0 WHERE id = 999", {}),
+            ("update_all", "UPDATE {t} SET v = 'w'", {}),
+            ("update_rows_copy_on_write", "UPDATE {t} SET v = 'u' WHERE id IN (2, 11)", NO_DVS),
+            ("merge_update", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v"), {}),
+            ("merge_delete", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE"), {}),
+            (
+                "merge_upsert",
+                merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"),
+                {},
+            ),
+            ("merge_insert_only", merge_on(MERGE_SRC, "WHEN NOT MATCHED THEN INSERT *"), {}),
+            (
+                "merge_nmbs_delete",
+                merge_on(MERGE_SRC, "WHEN NOT MATCHED BY SOURCE AND t.id < 7 THEN DELETE"),
+                {},
+            ),
+            (
+                "merge_all_kinds",
+                merge_on(
+                    MERGE_SRC,
+                    "WHEN MATCHED AND t.id = 2 THEN DELETE WHEN MATCHED THEN UPDATE SET n = s.n "
+                    "WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE AND t.id = 11 THEN UPDATE SET n = -1",
+                ),
+                {},
+            ),
+            (
+                "merge_whole_file",
+                merge_on(
+                    "(SELECT CAST(id AS BIGINT) AS id FROM VALUES (1), (2), (3) AS s(id)) s",
+                    "WHEN MATCHED THEN UPDATE SET n = 9",
+                ),
+                {},
+            ),
+            (
+                "merge_update_copy_on_write",
+                merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v"),
+                NO_MERGE_DVS,
+            ),
+        ],
+    ),
+    (
+        "partitioned",
+        [
+            f"CREATE TABLE {{t}} ({DML_COLUMNS}, p STRING) USING delta PARTITIONED BY (p) "
+            "TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')"
+        ]
+        + [f"INSERT INTO {{t}} VALUES {r}" for r in DML_PART_ROWS],
+        [
+            ("delete_partition", "DELETE FROM {t} WHERE p = 'x'", {}),
+            ("delete_rows", "DELETE FROM {t} WHERE n IS NULL", {}),
+            ("delete_partition_and_rows", "DELETE FROM {t} WHERE p = 'x' AND id = 1", {}),
+            ("update_partition_only", "UPDATE {t} SET v = 'all' WHERE p = 'y'", {}),
+            ("update_rows", "UPDATE {t} SET n = n * 2 WHERE id > 1", {}),
+            ("update_moves_partition", "UPDATE {t} SET p = 'w' WHERE id = 1", {}),
+            (
+                "merge_upsert",
+                merge_on(MERGE_PART_SRC, "WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"),
+                {},
+            ),
+        ],
+    ),
+    (
+        "change-data-feed",
+        [
+            f"CREATE TABLE {{t}} ({DML_COLUMNS}, p STRING) USING delta PARTITIONED BY (p) "
+            "TBLPROPERTIES ('delta.enableDeletionVectors' = 'true', 'delta.enableChangeDataFeed' = 'true')"
+        ]
+        + [f"INSERT INTO {{t}} VALUES {r}" for r in DML_PART_ROWS],
+        [
+            ("delete_rows", "DELETE FROM {t} WHERE id = 1", {}),
+            ("delete_whole_file", "DELETE FROM {t} WHERE id = 3", {}),
+            ("delete_rows_and_file", "DELETE FROM {t} WHERE id IN (1, 3)", {}),
+            ("delete_partition", "DELETE FROM {t} WHERE p = 'x'", {}),
+            ("update_rows", "UPDATE {t} SET v = 'u' WHERE id = 1", {}),
+            ("merge_delete", merge_on(MERGE_PART_SRC, "WHEN MATCHED THEN DELETE"), {}),
+        ],
+    ),
+]
+
+
+#: A deletion-vector table whose files carry no statistics (``stats.collect`` off while they are
+#: written): delta-spark computes a new vector's file statistics from the file
+#: (``DMLWithDeletionVectorsHelper.getActionsWithStats``) and never removes such a file whole
+#: (``TouchedFileWithDV.isFullyReplaced`` needs ``numRecords``).
+DV_NO_STATS_SCENARIOS: list[tuple[str, list[str], list[tuple[str, str, dict]]]] = [
+    (
+        "no-stats",
+        [
+            f"CREATE TABLE {{t}} ({DML_COLUMNS}) USING delta TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')",
+            "SET spark.databricks.delta.stats.collect = false",
+            f"INSERT INTO {{t}} VALUES {DML_ROWS[0]}",
+            f"INSERT INTO {{t}} VALUES {DML_ROWS[1]}",
+            "SET spark.databricks.delta.stats.collect = true",
+        ],
+        [
+            ("delete_rows", "DELETE FROM {t} WHERE id = 2", {}),
+            ("delete_every_row_of_a_file", "DELETE FROM {t} WHERE id <= 3", {}),
+            ("update_rows", "UPDATE {t} SET v = 'u' WHERE id = 5", {}),
+            ("merge_delete", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE"), {}),
+        ],
+    ),
+]
+
+
+def dv_commits(path: str) -> list[dict]:
+    """``commits`` with every add's and remove's deletion vector descriptor (``None`` without
+    one) and ``dataChange``, and the commit's ``cdc`` action count."""
+    log = os.path.join(path, "_delta_log")
+    out = commits(path)
+    for record in out:
+        record["add_dvs"] = []
+        record["remove_dvs"] = []
+        record["cdc"] = 0
+        with open(os.path.join(log, f"{record['version']:020}.json")) as f:
+            for line in f:
+                action = json.loads(line)
+                if "add" in action:
+                    a = action["add"]
+                    record["add_dvs"].append(
+                        {"path": a["path"], "deletionVector": a.get("deletionVector"), "dataChange": a["dataChange"]}
+                    )
+                elif "remove" in action:
+                    r = action["remove"]
+                    record["remove_dvs"].append(
+                        {"path": r["path"], "deletionVector": r.get("deletionVector"), "dataChange": r["dataChange"]}
+                    )
+                elif "cdc" in action:
+                    record["cdc"] += 1
+    return out
+
+
+def change_rows(spark: SparkSession, path: str, from_version: int) -> list[str]:
+    """The change data feed of ``path`` from ``from_version`` on: each change as
+    ``to_json(struct(*))`` without ``_commit_timestamp``, by version, id and change type."""
+    from pyspark.sql.functions import col, struct, to_json
+
+    df = (
+        spark.read.format("delta")
+        .option("readChangeFeed", "true")
+        .option("startingVersion", from_version)
+        .load(path)
+        .drop("_commit_timestamp")
+    )
+    return [
+        r[0]
+        for r in df.orderBy("_commit_version", "id", "_change_type")
+        .select(to_json(struct(*[col(c) for c in df.columns])))
+        .collect()
+    ]
+
+
+def dv_cases(
+    spark: SparkSession,
+    out: str,
+    dirname: str = "dvs",
+    record_name: str = "DVS.json",
+    scenarios: list[tuple[str, list[str], list[tuple[str, str, dict]]]] | None = None,
+) -> None:
+    """``dvs/``: as ``merge_cases`` for the deletion-vector steps of ``DV_SCENARIOS``
+    (``DVS.json``, P3-T021 PR-37d): every step's commits with their deletion vector descriptors
+    (``dv_commits``) and, on the change-data-feed table, the change rows Spark derives
+    (``change_rows``). ``dvs-no-stats`` writes ``DV_NO_STATS_SCENARIOS`` the same way into
+    ``dvs-no-stats/NOSTATS.json``."""
+    if scenarios is None:
+        scenarios = DV_SCENARIOS
+    root = os.path.join(out, dirname)
+    os.makedirs(root, exist_ok=True)
+    record: dict = {
+        "format_version": FORMAT_VERSION,
+        "generator": f"tests/scripts/gen_delta_fixtures.py {dirname}",
+        "spark": spark.version,
+        "delta_spark": "4.4.1",
+        "scenarios": {},
+    }
+    for name, setup, steps in scenarios:
+        before = os.path.join(root, name, "before")
+        for q in setup:
+            spark.sql(q.format(t=f"delta.`{before}`")).collect()
+        df = spark.read.format("delta").load(before)
+        scenario: dict = {
+            "setup": [q.replace("{t}", "<t>") for q in setup],
+            "fields": [f.name for f in df.schema.fields],
+            "rows": [[typed(r[i]) for i in range(len(r))] for r in df.orderBy("id").collect()],
+            "versions": len(commits(before)),
+            "steps": [],
+        }
+        cdf = name == "change-data-feed"
+        for step, sql, confs in steps:
+            work = os.path.join(out, f"{dirname}-work", name, step)
+            shutil.copytree(before, work)
+            text = sql.format(t=f"delta.`{work}`")
+            entry: dict = {"step": step, "sql": sql.replace("{t}", "<t>"), "confs": confs}
+            for k, v in confs.items():
+                spark.conf.set(k, v)
+            try:
+                result = spark.sql(text)
+                entry["output_fields"] = [f.name for f in result.schema.fields]
+                entry["output"] = [[typed(r[i]) for i in range(len(r))] for r in result.collect()]
+                entry["error"] = None
+            except Exception as e:  # the oracle's error is the record
+                entry["error"] = oracle_error(e, work)
+            finally:
+                for k in confs:
+                    spark.conf.unset(k)
+            log = dv_commits(work)
+            entry["commits"] = log[scenario["versions"] :]
+            back = spark.read.format("delta").load(work)
+            entry["rows"] = [[typed(r[i]) for i in range(len(r))] for r in back.orderBy("id").collect()]
+            if cdf and entry["commits"]:
+                entry["changes"] = change_rows(spark, work, scenario["versions"])
+            newest = spark.sql(f"DESCRIBE HISTORY delta.`{work}` LIMIT 1").collect()[0]
+            entry["history"] = {
+                "version": newest["version"],
+                "operation": newest["operation"],
+                "operationParameters": dict(newest["operationParameters"] or {}),
+                "operationMetrics": dict(newest["operationMetrics"] or {}),
+            }
+            scenario["steps"].append(entry)
+            shutil.rmtree(work)
+        record["scenarios"][name] = scenario
+    shutil.rmtree(os.path.join(out, f"{dirname}-work"), ignore_errors=True)
+    with open(os.path.join(root, record_name), "w") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+
+
 def readback(spark: SparkSession, out: str, src: str) -> None:
     """Spark reads the Krishiv-written tables under ``src`` (``krishiv-written/``, made by the
     connector's ``write_readback_tables``): per table its rows as ``to_json(struct(*))`` by
@@ -1463,6 +2215,10 @@ def readback(spark: SparkSession, out: str, src: str) -> None:
             history = spark.sql(f"DESCRIBE HISTORY delta.`{path}`").orderBy("version").collect()
             record["history"] = [{"version": h["version"], "operation": h["operation"]} for h in history]
             record["protocol"] = protocol(path)
+            props = spark.sql(f"SHOW TBLPROPERTIES delta.`{path}`").collect()
+            if any(r["key"] == "delta.enableChangeDataFeed" and r["value"] == "true" for r in props):
+                # The change rows Spark derives from the newest (Krishiv's) commit.
+                record["changes"] = change_rows(spark, path, len(commits(path)) - 1)
         except Exception as e:  # the oracle's error is the record
             record["error"] = oracle_error(e, path)
             tables[name] = record
@@ -1495,10 +2251,674 @@ def readback(spark: SparkSession, out: str, src: str) -> None:
         f.write("\n")
 
 
+def log_actions(path: str) -> list[dict]:
+    """Every JSON commit of the table's log as written, in version order: each action, with the
+    values that differ per run dropped (``commitInfo`` ``timestamp``, ``txnId``, ``engineInfo``,
+    ``inCommitTimestamp``; ``metaData`` ``id`` and ``createdTime``; ``add`` ``modificationTime``
+    and ``size``)."""
+    log = os.path.join(path, "_delta_log")
+    out = []
+    for name in sorted(n for n in os.listdir(log) if n.endswith(".json") and n[0].isdigit()):
+        actions = []
+        with open(os.path.join(log, name)) as f:
+            for line in f:
+                action = json.loads(line)
+                for kind, drop in (
+                    ("commitInfo", ("timestamp", "txnId", "engineInfo", "inCommitTimestamp")),
+                    ("metaData", ("id", "createdTime")),
+                    ("add", ("modificationTime", "size")),
+                ):
+                    if kind in action:
+                        for k in drop:
+                            action[kind].pop(k, None)
+                actions.append(action)
+        out.append({"version": int(name.split(".")[0]), "actions": actions})
+    return out
+
+
+def create_by_path(spark: SparkSession, out: str) -> None:
+    """``CREATE-PATH.json``: ``CREATE TABLE delta.`<path>``` (row 74). Each case runs on a path of
+    its own (``<path>`` in the record) and records the oracle's error, or the log's commits as
+    written (``log_actions``) and what ``SELECT *`` reads (columns and rows). The cases: plain,
+    partitioned, ``NOT NULL`` and comments, ``TBLPROPERTIES``, every Spark type family, a second
+    ``CREATE`` over the table (same, other, no columns; ``IF NOT EXISTS``; other partitioning),
+    an empty directory, a Parquet directory, a trailing slash, a ``file:`` URI, a ``LOCATION``
+    beside the path, ``OR REPLACE``, CTAS, no columns, a relative path and a name without ``/``.
+    No catalog entry is made: ``tables_after`` lists ``default`` at the end."""
+    root = os.path.join(out, "create-path")
+    os.makedirs(root)
+    n = [0]
+
+    def fresh() -> str:
+        n[0] += 1
+        return os.path.join(root, f"t{n[0]}")
+
+    cases: list[dict] = []
+
+    def case(name: str, sql_of, path: str, setup=None) -> None:
+        if setup is not None:
+            setup(path)
+        sql = sql_of(path)
+        record: dict = {"case": name, "sql": sql.replace(path, "<path>")}
+        before = len(log_actions(path)) if os.path.isdir(os.path.join(path, "_delta_log")) else 0
+        try:
+            spark.sql(sql).collect()
+            record["error"] = None
+        except Exception as e:  # the oracle's error is the record
+            record["error"] = oracle_error(e, path)
+        record["created_log"] = os.path.isdir(os.path.join(path, "_delta_log"))
+        if record["created_log"]:
+            record["commits"] = log_actions(path)[before:]
+            try:
+                df = spark.sql(f"SELECT * FROM delta.`{path}`")
+                record["columns"] = [[f.name, f.dataType.simpleString(), f.nullable] for f in df.schema.fields]
+                record["rows"] = [[typed(r[i]) for i in range(len(r))] for r in df.collect()]
+            except Exception as e:  # a table the oracle cannot read back
+                record["read_error"] = oracle_error(e, path)
+        cases.append(record)
+
+    def t(p: str) -> str:
+        return f"delta.`{p}`"
+
+    plain = fresh()
+    case("plain", lambda p: f"CREATE TABLE {t(p)} (id BIGINT, v STRING) USING delta", plain)
+    case(
+        "partitioned",
+        lambda p: f"CREATE TABLE {t(p)} (id BIGINT, v STRING, p STRING, n INT) USING delta PARTITIONED BY (p, n)",
+        fresh(),
+    )
+    case(
+        "partition_first",
+        lambda p: f"CREATE TABLE {t(p)} (p STRING, id BIGINT) USING delta PARTITIONED BY (p)",
+        fresh(),
+    )
+    case(
+        "not_null_comments",
+        lambda p: f"CREATE TABLE {t(p)} (id BIGINT NOT NULL COMMENT 'the key', v STRING) USING delta COMMENT 'a table'",
+        fresh(),
+    )
+    case(
+        "tblproperties",
+        lambda p: (
+            f"CREATE TABLE {t(p)} (id BIGINT) USING delta "
+            "TBLPROPERTIES ('delta.appendOnly' = 'true', 'krishiv.k' = 'v')"
+        ),
+        fresh(),
+    )
+    case(
+        "types",
+        lambda p: (
+            f"CREATE TABLE {t(p)} (b TINYINT, s SMALLINT, i INT, l BIGINT, f FLOAT, d DOUBLE, "
+            "dec DECIMAL(10, 2), str STRING, c CHAR(3), vc VARCHAR(5), bool BOOLEAN, bin BINARY, dt DATE, "
+            "ts TIMESTAMP, ntz TIMESTAMP_NTZ, arr ARRAY<INT>, m MAP<STRING, INT>, st STRUCT<x: INT, y: STRING>) "
+            "USING delta"
+        ),
+        fresh(),
+    )
+    case("again_same", lambda p: f"CREATE TABLE {t(p)} (id BIGINT, v STRING) USING delta", plain)
+    case("again_other", lambda p: f"CREATE TABLE {t(p)} (id INT) USING delta", plain)
+    case("again_no_columns", lambda p: f"CREATE TABLE {t(p)} USING delta", plain)
+    case("if_not_exists_same", lambda p: f"CREATE TABLE IF NOT EXISTS {t(p)} (id BIGINT, v STRING) USING delta", plain)
+    case("if_not_exists_other", lambda p: f"CREATE TABLE IF NOT EXISTS {t(p)} (id INT) USING delta", plain)
+    case(
+        "again_partitioned",
+        lambda p: f"CREATE TABLE {t(p)} (id BIGINT, v STRING) USING delta PARTITIONED BY (v)",
+        plain,
+    )
+    case("empty_directory", lambda p: f"CREATE TABLE {t(p)} (id BIGINT) USING delta", fresh(), os.makedirs)
+    case(
+        "parquet_directory",
+        lambda p: f"CREATE TABLE {t(p)} (id BIGINT) USING delta",
+        fresh(),
+        lambda p: spark.sql("SELECT CAST(1 AS BIGINT) AS id").write.parquet(p),
+    )
+    case("trailing_slash", lambda p: f"CREATE TABLE delta.`{p}/` (id BIGINT) USING delta", fresh())
+    case("file_uri", lambda p: f"CREATE TABLE delta.`file:{p}` (id BIGINT) USING delta", fresh())
+    case(
+        "location_too",
+        lambda p: f"CREATE TABLE {t(p)} (id BIGINT) USING delta LOCATION '{p}'",
+        fresh(),
+    )
+    case("or_replace_new", lambda p: f"CREATE OR REPLACE TABLE {t(p)} (id BIGINT) USING delta", fresh())
+    case("or_replace_existing", lambda p: f"CREATE OR REPLACE TABLE {t(p)} (id INT, w STRING) USING delta", plain)
+    case("ctas", lambda p: f"CREATE TABLE {t(p)} USING delta AS SELECT CAST(1 AS BIGINT) AS id, 'a' AS v", fresh())
+    case("no_columns", lambda p: f"CREATE TABLE {t(p)} USING delta", fresh())
+    case("using_parquet", lambda p: f"CREATE TABLE {t(p)} (id BIGINT) USING parquet", fresh())
+    case("no_using", lambda p: f"CREATE TABLE {t(p)} (id BIGINT)", fresh())
+    # The relative cases resolve against the JVM's working directory: the run owns these names
+    # there, so it stops rather than write into (and later remove) a directory it did not make.
+    for owned in ("krishiv_rel", "krishiv_no_slash"):
+        if os.path.exists(owned):
+            raise SystemExit(f"{owned} already exists in the working directory; move it first")
+    case("relative_path", lambda p: "CREATE TABLE delta.`krishiv_rel/dir` (id BIGINT) USING delta", "krishiv_rel/dir")
+    case("no_slash", lambda p: "CREATE TABLE delta.`krishiv_no_slash` (id BIGINT) USING delta", "krishiv_no_slash")
+    record: dict = {
+        "format_version": FORMAT_VERSION,
+        "generator": "tests/scripts/gen_delta_fixtures.py",
+        "spark": spark.version,
+        "delta_spark": "4.4.1",
+        "cases": cases,
+        "tables_after": sorted(r.tableName for r in spark.sql("SHOW TABLES IN default").collect()),
+    }
+    shutil.rmtree(root, ignore_errors=True)
+    for owned in ("krishiv_rel", "krishiv_no_slash"):
+        shutil.rmtree(owned, ignore_errors=True)
+    with open(os.path.join(out, "CREATE-PATH.json"), "w") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+
+
+# Delta write options (PR-37e): (case, options, save mode, partitioned). Each runs on a fresh
+# two-row table written with the defaults, appending two rows with the options.
+OPTION_CASES: list[tuple[str, dict[str, str], str, bool]] = [
+    ("merge_schema_bad", {"mergeSchema": "maybe"}, "append", False),
+    ("merge_schema_true_same", {"mergeSchema": "true"}, "append", False),
+    ("overwrite_schema_bad", {"overwriteSchema": "maybe"}, "overwrite", False),
+    ("data_change_bad", {"dataChange": "maybe"}, "append", False),
+    ("data_change_false_append", {"dataChange": "false"}, "append", False),
+    ("optimize_write_bad", {"optimizeWrite": "maybe"}, "append", False),
+    ("optimize_write_true", {"optimizeWrite": "true"}, "append", False),
+    ("txn_version_only", {"txnVersion": "1"}, "append", False),
+    ("txn_app_only", {"txnAppId": "a"}, "append", False),
+    ("txn_version_negative", {"txnVersion": "-1", "txnAppId": "a"}, "append", False),
+    ("txn_both", {"txnVersion": "1", "txnAppId": "a"}, "append", False),
+    ("pom_bad", {"partitionOverwriteMode": "bogus"}, "overwrite", True),
+    ("pom_bad_append", {"partitionOverwriteMode": "bogus"}, "append", True),
+    ("pom_bad_unpartitioned", {"partitionOverwriteMode": "bogus"}, "overwrite", False),
+    ("pom_bad_append_unpartitioned", {"partitionOverwriteMode": "bogus"}, "append", False),
+    ("unknown_option", {"someUnknownOption": "x"}, "append", False),
+    ("user_metadata", {"userMetadata": "hello"}, "append", False),
+    ("user_metadata_overwrite", {"userMetadata": "hello"}, "overwrite", False),
+    ("replace_using", {"replaceUsing": "id"}, "overwrite", False),
+    ("write_partition_columns", {"writePartitionColumns": "true"}, "append", True),
+    ("max_records_bad", {"maxRecordsPerFile": "abc"}, "append", False),
+]
+
+# Statement-level `WITH (...)` options: INSERT's (Spark 4.2.0 parses them), DELETE's and
+# UPDATE's (Spark 4.3's syntax). `<pt>` is a table partitioned by `p`, `<t>` one that is not.
+OPTION_STATEMENTS: list[tuple[str, str]] = [
+    ("insert_with_user_metadata", "INSERT INTO <t> WITH ('userMetadata' = 'm1') VALUES (5, 1)"),
+    ("insert_with_unknown", "INSERT INTO <t> WITH ('someUnknownOption' = 'x') VALUES (5, 1)"),
+    ("insert_with_merge_schema_bad", "INSERT INTO <t> WITH ('mergeSchema' = 'maybe') VALUES (5, 1)"),
+    ("insert_with_txn_version_only", "INSERT INTO <t> WITH ('txnVersion' = '1') VALUES (5, 1)"),
+    (
+        "insert_overwrite_with_pom_bad",
+        "INSERT OVERWRITE <t> WITH ('partitionOverwriteMode' = 'bogus') VALUES (5, 1)",
+    ),
+    (
+        "insert_overwrite_partitioned_with_pom_bad",
+        "INSERT OVERWRITE <pt> WITH ('partitionOverwriteMode' = 'bogus') VALUES (5, 1)",
+    ),
+    (
+        "insert_partitioned_with_pom_bad",
+        "INSERT INTO <pt> WITH ('partitionOverwriteMode' = 'bogus') VALUES (5, 1)",
+    ),
+    (
+        "insert_overwrite_partitioned_with_pom_dynamic",
+        "INSERT OVERWRITE <pt> WITH ('partitionOverwriteMode' = 'dynamic') VALUES (5, 1)",
+    ),
+    ("delete_with_options", "DELETE FROM <t> WITH ('userMetadata' = 'x') WHERE id = 0"),
+    ("update_with_options", "UPDATE <t> WITH ('userMetadata' = 'x') SET id = 3 WHERE id = 0"),
+]
+
+
+# `mergeSchema` against the table's types (`SchemaMergingUtils.mergeDataTypes`): (case, table,
+# the appended row's SELECT list, options). `plain` is `(id BIGINT, n INT, d DECIMAL(10,2),
+# s STRUCT<a: INT>)` with one row; `widening` is `(id BIGINT, i INT)` with
+# `delta.enableTypeWidening`, as `write-features/type-widening`.
+MERGE_SCHEMA_BASE = (
+    "CAST(5 AS BIGINT) AS id, CAST(5 AS INT) AS n, CAST(1.5 AS DECIMAL(10,2)) AS d, "
+    "named_struct('a', CAST(1 AS INT)) AS s"
+)
+MERGE_SCHEMA_CASES: list[tuple[str, str, str, dict[str, str]]] = [
+    ("same_types", "plain", MERGE_SCHEMA_BASE, {"mergeSchema": "true"}),
+    (
+        "bigint_into_int",
+        "plain",
+        MERGE_SCHEMA_BASE.replace("CAST(5 AS INT) AS n", "CAST(5 AS BIGINT) AS n"),
+        {"mergeSchema": "true"},
+    ),
+    (
+        "bigint_into_int_no_merge",
+        "plain",
+        MERGE_SCHEMA_BASE.replace("CAST(5 AS INT) AS n", "CAST(5 AS BIGINT) AS n"),
+        {},
+    ),
+    (
+        "smallint_into_int",
+        "plain",
+        MERGE_SCHEMA_BASE.replace("CAST(5 AS INT) AS n", "CAST(5 AS SMALLINT) AS n"),
+        {"mergeSchema": "true"},
+    ),
+    (
+        "tinyint_into_int",
+        "plain",
+        MERGE_SCHEMA_BASE.replace("CAST(5 AS INT) AS n", "CAST(5 AS TINYINT) AS n"),
+        {"mergeSchema": "true"},
+    ),
+    ("null_into_int", "plain", MERGE_SCHEMA_BASE.replace("CAST(5 AS INT) AS n", "NULL AS n"), {"mergeSchema": "true"}),
+    ("string_into_int", "plain", MERGE_SCHEMA_BASE.replace("CAST(5 AS INT) AS n", "'5' AS n"), {"mergeSchema": "true"}),
+    (
+        "int_into_bigint",
+        "plain",
+        MERGE_SCHEMA_BASE.replace("CAST(5 AS BIGINT) AS id", "CAST(5 AS INT) AS id"),
+        {"mergeSchema": "true"},
+    ),
+    (
+        "decimal_precision",
+        "plain",
+        MERGE_SCHEMA_BASE.replace("DECIMAL(10,2)", "DECIMAL(12,2)"),
+        {"mergeSchema": "true"},
+    ),
+    (
+        "nested_bigint_into_int",
+        "plain",
+        MERGE_SCHEMA_BASE.replace("named_struct('a', CAST(1 AS INT))", "named_struct('a', CAST(1 AS BIGINT))"),
+        {"mergeSchema": "true"},
+    ),
+    (
+        "widening_bigint_into_int",
+        "widening",
+        "CAST(5 AS BIGINT) AS id, CAST(5 AS BIGINT) AS i",
+        {"mergeSchema": "true"},
+    ),
+    ("widening_string_into_int", "widening", "CAST(5 AS BIGINT) AS id, '5' AS i", {"mergeSchema": "true"}),
+    (
+        "widening_short_into_int",
+        "widening",
+        "CAST(5 AS BIGINT) AS id, CAST(5 AS SMALLINT) AS i",
+        {"mergeSchema": "true"},
+    ),
+]
+
+
+# More cases (review 2 of PR-37e): (case, table, SELECT list, options, save mode, writer), the
+# writer `save` (a DataFrame `save(path)`) or `saveAsTable` (an append to the catalog table at
+# the path). `short` is `(id BIGINT, n SMALLINT)`, `varchar` is `(id BIGINT, v VARCHAR(5))`.
+MERGE_SCHEMA_MORE: list[tuple[str, str, str, dict[str, str], str, str]] = [
+    (
+        "bigint_into_int_overwrite_no_merge",
+        "plain",
+        MERGE_SCHEMA_BASE.replace("CAST(5 AS INT) AS n", "CAST(5 AS BIGINT) AS n"),
+        {},
+        "overwrite",
+        "save",
+    ),
+    ("int_into_short_no_merge", "short", "CAST(5 AS BIGINT) AS id, CAST(5 AS INT) AS n", {}, "append", "save"),
+    (
+        "int_into_short_merge",
+        "short",
+        "CAST(5 AS BIGINT) AS id, CAST(5 AS INT) AS n",
+        {"mergeSchema": "true"},
+        "append",
+        "save",
+    ),
+    (
+        "widening_bigint_into_int_no_merge",
+        "widening",
+        "CAST(5 AS BIGINT) AS id, CAST(5 AS BIGINT) AS i",
+        {},
+        "append",
+        "save",
+    ),
+    (
+        "bigint_into_int_save_as_table_append",
+        "plain",
+        MERGE_SCHEMA_BASE.replace("CAST(5 AS INT) AS n", "CAST(5 AS BIGINT) AS n"),
+        {},
+        "append",
+        "saveAsTable",
+    ),
+    ("string_into_varchar", "varchar", "CAST(5 AS BIGINT) AS id, 'ab' AS v", {}, "append", "save"),
+]
+
+
+def merge_schema_cases(spark: SparkSession, base: str) -> dict:
+    """Each case of ``MERGE_SCHEMA_CASES`` and ``MERGE_SCHEMA_MORE`` on a fresh table: the error,
+    or the commit's parameters, the table's column types after it, and its rows."""
+    out: dict = {}
+    cases = [(n, k, sel, o, "append", "save") for n, k, sel, o in MERGE_SCHEMA_CASES] + MERGE_SCHEMA_MORE
+    for name, kind, select, options, mode, writer in cases:
+        path = os.path.join(base, "merge-schema-" + name)
+        shutil.rmtree(path, ignore_errors=True)
+        if kind == "short":
+            spark.sql(f"CREATE TABLE delta.`{path}` (id BIGINT, n SMALLINT) USING delta")
+            spark.sql(f"INSERT INTO delta.`{path}` VALUES (1, 1)")
+        elif kind == "varchar":
+            spark.sql(f"CREATE TABLE delta.`{path}` (id BIGINT, v VARCHAR(5)) USING delta")
+            spark.sql(f"INSERT INTO delta.`{path}` VALUES (1, 'a')")
+        elif kind == "plain":
+            spark.sql(f"CREATE TABLE delta.`{path}` (id BIGINT, n INT, d DECIMAL(10,2), s STRUCT<a: INT>) USING delta")
+            spark.sql(f"INSERT INTO delta.`{path}` VALUES (1, 1, 1.00, named_struct('a', 1))")
+        else:
+            spark.sql(
+                f"CREATE TABLE delta.`{path}` (id BIGINT, i INT) USING delta "
+                "TBLPROPERTIES ('delta.enableTypeWidening' = 'true')"
+            )
+            spark.sql(f"INSERT INTO delta.`{path}` VALUES (1, 1)")
+        w = spark.sql(f"SELECT {select}").write.format("delta").mode(mode)
+        for k, v in options.items():
+            w = w.option(k, v)
+        case: dict = {"table": kind, "select": select, "options": options, "mode": mode, "writer": writer}
+        try:
+            if writer == "saveAsTable":
+                table = "merge_schema_" + name
+                spark.sql(f"DROP TABLE IF EXISTS {table}")
+                spark.sql(f"CREATE TABLE {table} USING delta LOCATION '{path}'")
+                w.saveAsTable(table)
+            else:
+                w.save(path)
+            case["error"] = None
+            info = commits(path)[-1]["commitInfo"]
+            case["commit"] = {
+                "operation": info.get("operation"),
+                "operationParameters": info.get("operationParameters"),
+            }
+            case["types"] = {f.name: f.dataType.simpleString() for f in spark.read.format("delta").load(path).schema}
+            case["rows"] = [
+                [typed(v) for v in r] for r in spark.read.format("delta").load(path).orderBy("id").collect()
+            ]
+        except Exception as e:  # the oracle records every failure
+            case["error"] = oracle_error(e, path)
+        case["versions"] = len(commits(path))
+        out[name] = case
+    return out
+
+
+def write_options(spark: SparkSession, out: str) -> None:
+    """``OPTIONS.json``: what delta-spark does with each write option of ``OPTION_CASES`` (the
+    error, or the commit's operation, parameters and ``userMetadata``), and Spark 4.2.0's parse
+    of the statement-level ``WITH (...)`` options."""
+    record: dict = {
+        "format_version": FORMAT_VERSION,
+        "spark": spark.version,
+        "delta_spark": "4.4.1",
+        "generator": "gen_delta_fixtures.py options",
+        "cases": {},
+        "statements": {},
+    }
+    base = "/tmp/krishiv-options"
+
+    def fresh(name: str, partitioned: bool) -> str:
+        path = os.path.join(base, name)
+        shutil.rmtree(path, ignore_errors=True)
+        w = spark.range(2).selectExpr("id", "CAST(id % 2 AS INT) AS p").write.format("delta")
+        (w.partitionBy("p") if partitioned else w).save(path)
+        return path
+
+    def last_commit_info(path: str) -> dict:
+        info = commits(path)[-1]["commitInfo"]
+        return {
+            "operation": info.get("operation"),
+            "operationParameters": info.get("operationParameters"),
+            "userMetadata": info.get("userMetadata"),
+        }
+
+    for name, options, mode, partitioned in OPTION_CASES:
+        path = fresh(name, partitioned)
+        w = spark.range(10, 12).selectExpr("id", "CAST(id % 2 AS INT) AS p").write.format("delta").mode(mode)
+        for k, v in options.items():
+            w = w.option(k, v)
+        case: dict = {"options": options, "mode": mode, "partitioned": partitioned}
+        try:
+            w.save(path)
+            case["error"] = None
+            case["commit"] = last_commit_info(path)
+        except Exception as e:  # the oracle records every failure
+            case["error"] = oracle_error(e, path)
+        case["versions"] = len(commits(path))
+        record["cases"][name] = case
+    for name, sql in OPTION_STATEMENTS:
+        # `<pt>`: a table partitioned by `p`.
+        path = fresh(name, "<pt>" in sql)
+        try:
+            spark.sql(sql.replace("<t>", f"delta.`{path}`").replace("<pt>", f"delta.`{path}`"))
+            record["statements"][name] = {"sql": sql, "error": None, "commit": last_commit_info(path)}
+        except Exception as e:  # the oracle records every failure
+            record["statements"][name] = {"sql": sql, "error": oracle_error(e, path)}
+        record["statements"][name]["versions"] = len(commits(path))
+    record["merge_schema"] = merge_schema_cases(spark, base)
+    with open(os.path.join(out, "OPTIONS.json"), "w") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+
+
+CATALOG_WRITERS = ["insert_into", "insert_into_overwrite", "save_as_table_append", "write_to_append"]
+
+# (name, writer options, session configuration set around the write)
+CATALOG_OPTION_CASES: list[tuple[str, dict[str, str], dict[str, str]]] = [
+    ("user_metadata", {"userMetadata": "hello"}, {}),
+    ("merge_schema_true", {"mergeSchema": "true"}, {}),
+    ("merge_schema_maybe", {"mergeSchema": "maybe"}, {}),
+    ("data_change_false", {"dataChange": "false"}, {}),
+    ("txn_version_only", {"txnVersion": "1"}, {}),
+    ("txn_pair", {"txnAppId": "app", "txnVersion": "1"}, {}),
+    ("conf_user_metadata", {}, {"spark.databricks.delta.commitInfo.userMetadata": "from-conf"}),
+    (
+        "option_and_conf_user_metadata",
+        {"userMetadata": "from-option"},
+        {"spark.databricks.delta.commitInfo.userMetadata": "from-conf"},
+    ),
+]
+
+
+def has_txn(path: str, version: int) -> bool:
+    """Whether the table's commit ``version`` carries a ``txn`` action (idempotent writes)."""
+    with open(os.path.join(path, "_delta_log", f"{version:020}.json")) as f:
+        return any("txn" in json.loads(line) for line in f)
+
+
+def catalog_write_options(spark: SparkSession, out: str) -> None:
+    """``CATALOG-OPTIONS.json``: for each DataFrame writer of an existing Delta catalog table
+    (``CATALOG_WRITERS``) and each case of ``CATALOG_OPTION_CASES``, the error, or the commit's
+    operation, parameters, ``userMetadata`` and whether it carries a ``txn`` action. The table is
+    ``(id BIGINT, p INT)``, unpartitioned, with one row; the write adds ``(2, 2)``."""
+    record: dict = {
+        "format_version": FORMAT_VERSION,
+        "spark": spark.version,
+        "delta_spark": "4.4.1",
+        "generator": "gen_delta_fixtures.py catalog-options",
+        "cases": {},
+    }
+    base = "/tmp/krishiv-catalog-options"
+    for writer in CATALOG_WRITERS:
+        for name, options, conf in CATALOG_OPTION_CASES:
+            key = f"{writer}.{name}"
+            path = os.path.join(base, key)
+            shutil.rmtree(path, ignore_errors=True)
+            spark.sql("DROP TABLE IF EXISTS cot")
+            spark.sql(f"CREATE TABLE cot (id BIGINT, p INT) USING delta LOCATION '{path}'")
+            spark.sql("INSERT INTO cot VALUES (1, 1)")
+            df = spark.sql("SELECT CAST(2 AS BIGINT) AS id, 2 AS p")
+            case: dict = {"writer": writer, "options": options, "conf": conf}
+            for k, v in conf.items():
+                spark.conf.set(k, v)
+            try:
+                if writer.startswith("insert_into"):
+                    w = df.write.mode("overwrite" if writer == "insert_into_overwrite" else "append")
+                    for k, v in options.items():
+                        w = w.option(k, v)
+                    w.insertInto("cot")
+                elif writer == "save_as_table_append":
+                    w = df.write.format("delta").mode("append")
+                    for k, v in options.items():
+                        w = w.option(k, v)
+                    w.saveAsTable("cot")
+                else:
+                    w2 = df.writeTo("cot")
+                    for k, v in options.items():
+                        w2 = w2.option(k, v)
+                    w2.append()
+                case["error"] = None
+                last = commits(path)[-1]
+                info = last["commitInfo"]
+                case["commit"] = {
+                    "operation": info.get("operation"),
+                    "operationParameters": info.get("operationParameters"),
+                    "userMetadata": info.get("userMetadata"),
+                    "txn": has_txn(path, last["version"]),
+                }
+            except Exception as e:  # the oracle records every failure
+                case["error"] = oracle_error(e, path)
+            finally:
+                for k in conf:
+                    spark.conf.unset(k)
+            case["versions"] = len(commits(path))
+            record["cases"][key] = case
+    spark.sql("DROP TABLE IF EXISTS cot")
+    shutil.rmtree(base, ignore_errors=True)
+    with open(os.path.join(out, "CATALOG-OPTIONS.json"), "w") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+
+
+#: ``DML-USER-METADATA.json`` statements: (name, SQL on ``dut`` with ``s`` the one-row source).
+DML_USER_METADATA_STEPS: list[tuple[str, str]] = [
+    ("delete_where", "DELETE FROM dut WHERE id = 1"),
+    ("delete_all", "DELETE FROM dut"),
+    ("delete_partition", "DELETE FROM dut WHERE p = 1"),
+    ("update", "UPDATE dut SET p = 9 WHERE id = 2"),
+    ("merge_update", "MERGE INTO dut t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET p = s.p"),
+    (
+        "merge_insert_only",
+        "MERGE INTO dut t USING (SELECT CAST(7 AS BIGINT) AS id, 7 AS p) s ON t.id = s.id "
+        "WHEN NOT MATCHED THEN INSERT *",
+    ),
+    (
+        "merge_all",
+        "MERGE INTO dut t USING s ON t.id = s.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT *",
+    ),
+]
+
+#: ``DML-USER-METADATA.json`` session confs: unset, and set.
+DML_USER_METADATA_CONFS: list[tuple[str, dict[str, str]]] = [
+    ("no_conf", {}),
+    ("conf", {"spark.databricks.delta.commitInfo.userMetadata": "from-conf"}),
+]
+
+
+def dml_user_metadata(spark: SparkSession, out: str) -> None:
+    """``DML-USER-METADATA.json``: the ``commitInfo.userMetadata`` of each ``DELETE``, ``UPDATE``
+    and ``MERGE`` (``DML_USER_METADATA_STEPS``) with and without
+    ``spark.databricks.delta.commitInfo.userMetadata`` set (``DML_USER_METADATA_CONFS``), on a
+    table partitioned by ``p`` holding ``(1, 1), (2, 2), (3, 3)`` (``dv``: with
+    ``delta.enableDeletionVectors``; the source ``s`` is ``(2, 5)``). Also ``insert_into_extra``:
+    ``insertInto`` of a frame with one column more than the table, with and without
+    ``mergeSchema``; ``create_empty``: ``CREATE TABLE`` without a query, under each conf."""
+    record: dict = {
+        "format_version": FORMAT_VERSION,
+        "spark": spark.version,
+        "delta_spark": "4.4.1",
+        "generator": "gen_delta_fixtures.py dml-user-metadata",
+        "cases": {},
+    }
+    base = "/tmp/krishiv-dml-user-metadata"
+    spark.sql("SELECT CAST(2 AS BIGINT) AS id, 5 AS p").createOrReplaceTempView("s")
+    for kind, props in [("plain", ""), ("dv", " TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')")]:
+        for step, sql in DML_USER_METADATA_STEPS:
+            for conf_name, conf in DML_USER_METADATA_CONFS:
+                key = f"{kind}.{step}.{conf_name}"
+                path = os.path.join(base, key)
+                shutil.rmtree(path, ignore_errors=True)
+                spark.sql("DROP TABLE IF EXISTS dut")
+                spark.sql(
+                    f"CREATE TABLE dut (id BIGINT, p INT) USING delta PARTITIONED BY (p) LOCATION '{path}'{props}"
+                )
+                spark.sql("INSERT INTO dut VALUES (1, 1), (2, 2), (3, 3)")
+                case: dict = {"sql": sql, "conf": conf, "deletion_vectors": kind == "dv"}
+                for k, v in conf.items():
+                    spark.conf.set(k, v)
+                try:
+                    spark.sql(sql)
+                    case["error"] = None
+                    info = commits(path)[-1]["commitInfo"]
+                    case["commit"] = {
+                        "operation": info.get("operation"),
+                        "userMetadata": info.get("userMetadata"),
+                    }
+                except Exception as e:  # the oracle records every failure
+                    case["error"] = oracle_error(e, path)
+                finally:
+                    for k in conf:
+                        spark.conf.unset(k)
+                case["versions"] = len(commits(path))
+                record["cases"][key] = case
+    for conf_name, conf in DML_USER_METADATA_CONFS:
+        key = f"create_empty.{conf_name}"
+        path = os.path.join(base, key)
+        shutil.rmtree(path, ignore_errors=True)
+        spark.sql("DROP TABLE IF EXISTS dut")
+        for k, v in conf.items():
+            spark.conf.set(k, v)
+        try:
+            spark.sql(f"CREATE TABLE dut (id BIGINT, p INT) USING delta LOCATION '{path}'")
+        finally:
+            for k in conf:
+                spark.conf.unset(k)
+        info = commits(path)[-1]["commitInfo"]
+        record["cases"][key] = {
+            "sql": "CREATE TABLE dut (id BIGINT, p INT) USING delta LOCATION <path>",
+            "conf": conf,
+            "error": None,
+            "commit": {"operation": info.get("operation"), "userMetadata": info.get("userMetadata")},
+            "versions": len(commits(path)),
+        }
+    for name, options in [("insert_into_extra", {}), ("insert_into_extra_merge_schema", {"mergeSchema": "true"})]:
+        path = os.path.join(base, name)
+        shutil.rmtree(path, ignore_errors=True)
+        spark.sql("DROP TABLE IF EXISTS dut")
+        spark.sql(f"CREATE TABLE dut (id BIGINT, p INT) USING delta LOCATION '{path}'")
+        spark.sql("INSERT INTO dut VALUES (1, 1)")
+        case = {"options": options}
+        w = spark.sql("SELECT CAST(2 AS BIGINT) AS id, 2 AS p, 'x' AS extra").write.mode("append")
+        for k, v in options.items():
+            w = w.option(k, v)
+        try:
+            w.insertInto("dut")
+            case["error"] = None
+        except Exception as e:  # the oracle records every failure
+            case["error"] = oracle_error(e, path)
+        case["versions"] = len(commits(path))
+        case["schema"] = [f.name for f in spark.table("dut").schema.fields]
+        record["cases"][name] = case
+    spark.sql("DROP TABLE IF EXISTS dut")
+    shutil.rmtree(base, ignore_errors=True)
+    with open(os.path.join(out, "DML-USER-METADATA.json"), "w") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+
+
 def main(out: str, which: str = "checkpoint", src: str = "") -> None:
     spark = session()
+    if which == "dml-user-metadata":
+        dml_user_metadata(spark, out)
+        spark.stop()
+        return
+    if which == "catalog-options":
+        catalog_write_options(spark, out)
+        spark.stop()
+        return
+    if which == "options":
+        write_options(spark, out)
+        spark.stop()
+        return
     if which == "readback":
         readback(spark, out, src)
+        spark.stop()
+        return
+    if which == "dvs-no-stats":
+        dv_cases(spark, out, "dvs-no-stats", "NOSTATS.json", DV_NO_STATS_SCENARIOS)
+        drop_hadoop_crc(out)
+        spark.stop()
+        return
+    if which == "dvs":
+        dv_cases(spark, out)
+        drop_hadoop_crc(out)
+        spark.stop()
+        return
+    if which == "merge":
+        merge_cases(spark, out)
+        drop_hadoop_crc(out)
         spark.stop()
         return
     if which == "dml":
@@ -1511,6 +2931,14 @@ def main(out: str, which: str = "checkpoint", src: str = "") -> None:
         write_modes(spark, out)
         write_feature_tables(spark, out)
         drop_hadoop_crc(out)
+        spark.stop()
+        return
+    if which == "insert-path":
+        insert_by_path(spark, out)
+        spark.stop()
+        return
+    if which == "create-path":
+        create_by_path(spark, out)
         spark.stop()
         return
     if which == "edges":

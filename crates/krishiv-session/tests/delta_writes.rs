@@ -671,6 +671,39 @@ fn empty_writes_commit_as_delta_spark() {
     );
 }
 
+/// A `replaceWhere` is read under the session's parser options, as delta-spark parses it with
+/// the session's parser: under `spark.sql.ansi.doubleQuotedIdentifiers`, `"p" = 'y'` names the
+/// partition column (by default it would compare the string `p`).
+#[test]
+fn a_replace_where_reads_a_double_quoted_name_as_the_column_under_ansi_identifiers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("q");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE q (a INT, p STRING) USING delta PARTITIONED BY (p) LOCATION '{path}'"
+        ),
+    )
+    .unwrap();
+    run(&s, "INSERT INTO q VALUES (1, 'x'), (2, 'y')").unwrap();
+    run(&s, "SET spark.sql.ansi.doubleQuotedIdentifiers = true").unwrap();
+    let new = block_on(s.sql("SELECT 3 AS a, 'y' AS p")).unwrap();
+    block_on(
+        new.write()
+            .format("delta")
+            .mode("overwrite")
+            .option("replaceWhere", "\"p\" = 'y'")
+            .save(&path),
+    )
+    .unwrap();
+    assert_eq!(
+        query(&s, "SELECT a, p FROM q ORDER BY a"),
+        serde_json::json!([[1, "x"], [3, "y"]])
+    );
+}
+
 /// A NULL into a `NOT NULL` column of a Delta table, through SQL and the DataFrame writer, at
 /// the top level and in a nested struct field, fails as delta-spark does (`WRITE-EDGES.json`
 /// `not_null`) and commits nothing.
@@ -894,6 +927,171 @@ fn max_records_per_file_reaches_a_catalog_append() {
     assert_eq!(rows(), 15);
 }
 
+/// E34: a retried `INSERT` under the same `krishiv.write.idempotencyKey` appends once (a `txn`
+/// action in the first commit); the next key appends again.
+#[test]
+fn a_retried_insert_with_the_same_idempotency_key_appends_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("k");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE k (a INT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "job-1")
+        .unwrap();
+    run(&s, "INSERT INTO k VALUES (1), (2)").unwrap();
+    let after_first = versions(&dir);
+    run(&s, "INSERT INTO k VALUES (1), (2)").unwrap();
+    assert_eq!(versions(&dir), after_first, "the retry committed nothing");
+    assert_eq!(
+        query(&s, "SELECT a FROM k ORDER BY a"),
+        serde_json::json!([[1], [2]])
+    );
+    assert!(
+        last_commit(&dir)
+            .iter()
+            .any(|a| a["txn"]["appId"] == "krishiv.idempotency:job-1")
+    );
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "job-2")
+        .unwrap();
+    run(&s, "INSERT INTO k VALUES (3)").unwrap();
+    assert_eq!(
+        query(&s, "SELECT a FROM k ORDER BY a"),
+        serde_json::json!([[1], [2], [3]])
+    );
+}
+
+/// E34: a retried `UPDATE` or `DELETE` under the same `krishiv.write.idempotencyKey` changes the
+/// table once, even when the statement is not idempotent (`a = a + 1`); a new key applies again.
+#[test]
+fn a_retried_update_and_delete_with_the_same_idempotency_key_apply_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("k");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE k (a INT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    run(&s, "INSERT INTO k VALUES (1), (2), (3)").unwrap();
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "upd-1")
+        .unwrap();
+    run(&s, "UPDATE k SET a = a + 10").unwrap();
+    let after_first = versions(&dir);
+    run(&s, "UPDATE k SET a = a + 10").unwrap();
+    assert_eq!(versions(&dir), after_first, "the retry committed nothing");
+    assert_eq!(
+        query(&s, "SELECT a FROM k ORDER BY a"),
+        serde_json::json!([[11], [12], [13]])
+    );
+    assert!(
+        last_commit(&dir)
+            .iter()
+            .any(|a| a["txn"]["appId"] == "krishiv.idempotency:upd-1")
+    );
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "del-1")
+        .unwrap();
+    assert_eq!(
+        query(&s, "DELETE FROM k WHERE a = 11"),
+        serde_json::json!([[1]])
+    );
+    let after_delete = versions(&dir);
+    // The retry changed nothing: its result row claims no rows (not the scan's count of 1).
+    assert_eq!(
+        query(&s, "DELETE FROM k WHERE a = 12"),
+        serde_json::json!([[0]])
+    );
+    assert_eq!(versions(&dir), after_delete, "the retried key is a no-op");
+    assert_eq!(
+        query(&s, "SELECT a FROM k ORDER BY a"),
+        serde_json::json!([[12], [13]])
+    );
+}
+
+/// E34: a keyed `save` whose key the table records succeeds under `errorifexists` and `overwrite`
+/// and writes nothing (as a directory write does); without the key the path still exists.
+#[test]
+fn a_keyed_save_retry_succeeds_under_errorifexists_and_overwrite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("k");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    let mut after_first = 0;
+    for mode in ["errorifexists", "errorifexists", "overwrite"] {
+        block_on(
+            block_on(s.sql("SELECT CAST(1 AS INT) AS a UNION ALL SELECT 2"))
+                .unwrap()
+                .write()
+                .format("delta")
+                .mode(mode)
+                .option("krishiv.write.idempotencyKey", "job-1")
+                .save(&path),
+        )
+        .unwrap();
+        if after_first == 0 {
+            after_first = versions(&dir);
+        }
+        assert_eq!(versions(&dir), after_first, "{mode} committed again");
+    }
+    let e = block_on(
+        block_on(s.sql("SELECT 1 AS a"))
+            .unwrap()
+            .write()
+            .format("delta")
+            .mode("errorifexists")
+            .save(&path),
+    )
+    .unwrap_err();
+    assert!(
+        e.message().contains(&path) || e.message().contains("exists"),
+        "{e}"
+    );
+}
+
+/// E34: `saveAsTable` that creates a Delta table records its explicit key in version 0, so the same
+/// append retried writes nothing; the key is not kept in the table's options.
+#[test]
+fn a_keyed_save_as_table_creation_is_retried_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    for _ in 0..2 {
+        block_on(
+            block_on(s.sql("SELECT CAST(1 AS INT) AS a"))
+                .unwrap()
+                .write()
+                .format("delta")
+                .mode("append")
+                .option("krishiv.write.idempotencyKey", "job-1")
+                .option("path", tmp.path().join("t").to_string_lossy().as_ref())
+                .save_as_table("keyed_t"),
+        )
+        .unwrap();
+    }
+    assert_eq!(query(&s, "SELECT a FROM keyed_t"), serde_json::json!([[1]]));
+    // The key is not kept in the table's options: a later append without a key writes.
+    block_on(
+        block_on(s.sql("SELECT CAST(2 AS INT) AS a"))
+            .unwrap()
+            .write()
+            .format("delta")
+            .mode("append")
+            .save_as_table("keyed_t"),
+    )
+    .unwrap();
+    assert_eq!(
+        query(&s, "SELECT a FROM keyed_t ORDER BY a"),
+        serde_json::json!([[1], [2]])
+    );
+}
+
 #[test]
 fn a_bucketed_save_as_table_of_delta_is_refused_before_the_table_exists() {
     let s = Session::new().unwrap();
@@ -968,4 +1166,57 @@ fn insert_into_overwrite_mode_follows_the_session_config_only() {
     overwrite(5, "static");
     run(&s, "RESET spark.sql.sources.partitionOverwriteMode").unwrap();
     assert_eq!(rows(), rows_after("option_static_conf_dynamic"));
+}
+
+/// A table root reached through a symlinked directory (macOS `/var` -> `/private/var`) writes and
+/// reads: every location is compared in one form.
+#[cfg(unix)]
+#[test]
+fn a_new_table_under_a_symlinked_directory_round_trips() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let path = link.join("delta-table").to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE n (id BIGINT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    run(&s, "INSERT INTO n VALUES (1), (2)").unwrap();
+    assert_eq!(
+        query(&s, &format!("SELECT count(*) FROM delta.`{path}`")),
+        serde_json::json!([[2]])
+    );
+    run(&s, "INSERT INTO n VALUES (3)").unwrap();
+    assert_eq!(
+        query(&s, "SELECT count(*) FROM n"),
+        serde_json::json!([[3]])
+    );
+}
+
+/// A Parquet directory written and read through a symlinked directory.
+#[cfg(unix)]
+#[test]
+fn a_parquet_write_under_a_symlinked_directory_round_trips() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let path = link.join("out").to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "INSERT OVERWRITE DIRECTORY '{path}' USING parquet SELECT 1 AS id UNION ALL SELECT 2"
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        query(&s, &format!("SELECT count(*) FROM parquet.`{path}`")),
+        serde_json::json!([[2]])
+    );
 }

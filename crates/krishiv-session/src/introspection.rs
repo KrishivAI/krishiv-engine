@@ -19,17 +19,21 @@ use krishiv_types::DataType;
 use crate::analyze::command_schema::{self as cols, CommandColumn};
 use crate::dataframe::DataFrame;
 use crate::functions::{col, lit};
-use crate::session::Session;
+use crate::session::{QueryEnv, Session};
 use crate::store::{CatalogPartition, CatalogStore, CatalogTable, NamespaceMeta};
 use crate::table_commands::TableName;
+use describe_json::describe_json;
+
+mod describe_json;
+mod show_json;
 
 type Cell = Option<String>;
 
-fn s(v: impl Into<String>) -> Cell {
+pub(super) fn s(v: impl Into<String>) -> Cell {
     Some(v.into())
 }
 
-fn unsupported(feature: &str) -> KrishivError {
+pub(super) fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
     }
@@ -38,31 +42,12 @@ fn unsupported(feature: &str) -> KrishivError {
 
 /// Spark's `SHOW ... LIKE` pattern: `*` matches anything, `|` separates alternatives, the match ignores case.
 pub(crate) fn matches(pattern: &str, name: &str) -> bool {
-    // `reach[j]`: the pattern so far matches the first `j` characters of the name. O(pattern x name), so a
-    // pattern like `*a*a*a*` cannot blow up.
-    fn glob(p: &[char], n: &[char]) -> bool {
-        let mut reach = vec![false; n.len() + 1];
-        reach[0] = true;
-        for &c in p {
-            if c == '*' {
-                for j in 1..=n.len() {
-                    reach[j] = reach[j] || reach[j - 1];
-                }
-            } else {
-                for j in (1..=n.len()).rev() {
-                    reach[j] = reach[j - 1] && n[j - 1] == c;
-                }
-                reach[0] = false;
-            }
-        }
-        reach[n.len()]
-    }
-    let name: Vec<char> = name.to_lowercase().chars().collect();
+    // Spark's `StringUtils.filterPattern`: alternatives split on `|` and trimmed, `*` becomes `.*`, the rest is a
+    // case-insensitive regular expression matched against the whole name (`a.s` keeps `abs`). A pattern that is
+    // no regular expression keeps nothing.
     pattern.split('|').any(|alt| {
-        glob(
-            &alt.trim().to_lowercase().chars().collect::<Vec<_>>(),
-            &name,
-        )
+        let re = format!("(?is)^(?:{})$", alt.trim().replace('*', ".*"));
+        regex_lite::Regex::new(&re).is_ok_and(|re| re.is_match(name))
     })
 }
 
@@ -261,7 +246,7 @@ impl Session {
         if temp {
             // Spark 4.2 keeps a temporary view's `CHAR(n)` / `VARCHAR(n)` output types (3.5 to 4.1
             // print `string`): read them off the analyzed view (review of #496 M1).
-            if self.state.profile != krishiv_plan::analyzer::SparkProfile::V4_2 {
+            if self.state.profile < krishiv_plan::analyzer::SparkProfile::V4_2 {
                 return Ok(std::collections::HashMap::new());
             }
             let env = self.query_env();
@@ -373,11 +358,22 @@ impl Session {
         Ok(df)
     }
 
-    /// The text of `DESCRIBE EXTENDED` and `SHOW CREATE TABLE` is Spark 4.2's
-    /// (`Created By`, `COLLATE UTF8_BINARY`); other profiles are refused rather
-    /// than shown 4.2 output.
+    /// The `Created By` text: Spark renders `CatalogTable.createVersion`, here the release the
+    /// reading session's profile follows (4.2 and 4.3; the other profiles are refused before this
+    /// is read), not the release that created the table.
+    fn created_by(&self) -> &'static str {
+        if self.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_3 {
+            "Spark 4.3.0"
+        } else {
+            "Spark 4.2.0"
+        }
+    }
+
+    /// The text of `DESCRIBE EXTENDED` and `SHOW CREATE TABLE` is Spark 4.2's and 4.3's
+    /// (`Created By` names the profile's release, `COLLATE UTF8_BINARY`); older profiles are
+    /// refused rather than shown 4.2 output.
     fn require_current_profile(&self, what: &str) -> Result<(), KrishivError> {
-        if self.state.profile == krishiv_plan::analyzer::SparkProfile::V4_2 {
+        if self.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_2 {
             Ok(())
         } else {
             Err(unsupported(&format!("{what} under this Spark profile")))
@@ -393,18 +389,18 @@ impl Session {
         {
             Ok(())
         } else {
-            Err(SchemaNotFound {
-                schema_name: format!("`{namespace}`"),
-            }
-            .into())
+            Err(crate::catalog::schema_not_found(namespace))
         }
     }
 
     /// The namespace a `SHOW ... IN name` names, else the current one.
-    async fn show_namespace(&self, name: Option<&DdlName>) -> Result<String, KrishivError> {
+    pub(crate) async fn show_namespace(
+        &self,
+        name: Option<&DdlName>,
+    ) -> Result<String, KrishivError> {
         let env = self.query_env();
         let ns = match name {
-            Some(n) => self.namespace_name(n, &env)?,
+            Some(n) => self.database_name(n, &env)?,
             None => {
                 // The `system` catalog has no namespace: a bare listing has nothing to show
                 // (not the session catalog's `default`).
@@ -431,6 +427,9 @@ impl Session {
         show: &Show,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(kind) = show_json::json_form(&show.kind) {
+            return self.show_as_json(show, kind, original).await;
+        }
         let store = &self.state.catalog.store;
         match &show.kind {
             ShowKind::Tables {
@@ -507,8 +506,14 @@ impl Session {
                 partition,
                 ..
             } => {
-                self.show_table_extended(namespace.as_ref(), pattern, partition.as_ref(), original)
-                    .await
+                self.show_table_extended(
+                    namespace.as_ref(),
+                    pattern,
+                    partition.as_ref(),
+                    original,
+                    false,
+                )
+                .await
             }
             ShowKind::Views {
                 namespace, pattern, ..
@@ -541,14 +546,14 @@ impl Session {
                 let system_table = match namespace {
                     None => self.system_table_of(table, &env)?,
                     Some(ns) => {
-                        let from = self.namespace_name(ns, &env)?;
+                        let from = crate::access::ddl_parts(ns, &env)?;
                         let parts = crate::access::ddl_parts(table, &env)?;
                         match parts.as_slice() {
                             [t] => Some(t),
                             [q, t] if crate::system::is_system(q) => Some(t),
                             _ => None,
                         }
-                        .filter(|_| crate::system::is_system(&from))
+                        .filter(|_| matches!(from.as_slice(), [q] if crate::system::is_system(q)))
                         .filter(|t| {
                             crate::system::is_system_table(&["system".to_owned(), t.to_lowercase()])
                         })
@@ -566,26 +571,14 @@ impl Session {
                         .frame_with_order(cols::SHOW_COLUMNS, &[], names, false)
                         .await;
                 }
-                // With `FROM ns` the table is named by that namespace: no guard on the bare name first.
-                let mut name = if namespace.is_some() {
-                    let parts = crate::access::ddl_parts(table, &env)?;
-                    TableName::resolve(&parts, &self.state.catalog.current_namespace(), &env)?
-                } else {
-                    self.table_name(table, &env)?
-                };
-                if let Some(ns) = namespace {
-                    let from = self.namespace_name(ns, &env)?;
-                    if !name.bare && !name.namespace.eq_ignore_ascii_case(&from) {
-                        return Err(ShowColumnsWithConflictNamespace {
-                            namespace_a: from,
-                            namespace_b: name.namespace,
-                        }
-                        .into());
+                let columns = match namespace {
+                    None => {
+                        let name = self.table_name(table, &env)?;
+                        self.columns_of_relation(&name, Privilege::Browse, true)
+                            .await?
                     }
-                    name.namespace = from;
-                    name.bare = false;
-                }
-                let columns = self.columns_of_relation(&name, Privilege::Browse).await?;
+                    Some(ns) => self.columns_from_namespace(table, ns, &env).await?,
+                };
                 let rows = columns.into_iter().map(|c| vec![s(c.0)]).collect();
                 self.frame_with_order(cols::SHOW_COLUMNS, &[], rows, false)
                     .await
@@ -701,6 +694,28 @@ impl Session {
                     .into());
                 }
                 let table = self.stored_relation(&name).await?;
+                if table
+                    .view
+                    .as_ref()
+                    .is_some_and(crate::store::ViewDef::is_metric)
+                {
+                    // `ShowCreateTableCommand` refuses a metric view; `AS SERDE` reaches Hive's
+                    // printer, which throws a plain `IllegalArgumentException` (4.2.1 golden).
+                    if *serde {
+                        return Err(krishiv_common::error::InternalError {
+                            message: "Unknown table type is found at showCreateHiveTable: \
+                                      CatalogTableType(METRIC_VIEW)"
+                                .to_owned(),
+                        }
+                        .into());
+                    }
+                    return Err(
+                        krishiv_common::error::UnsupportedShowCreateTableOnMetricView {
+                            table_name: format!("`{}`", name.name),
+                        }
+                        .into(),
+                    );
+                }
                 // A view prints the same either way; a data source table has no serde to show,
                 // and Spark's error for it is not modelled yet.
                 if *serde && table.view.is_none() {
@@ -729,11 +744,42 @@ impl Session {
                     return Err(unsupported("SHOW PARTITIONS on a temporary view"));
                 }
                 let table = self.stored_relation(&name).await?;
+                if table
+                    .view
+                    .as_ref()
+                    .is_some_and(crate::store::ViewDef::is_metric)
+                {
+                    return Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
+                        operation: "SHOW PARTITIONS".to_owned(),
+                        view_name: name.quoted(),
+                    }
+                    .into());
+                }
                 if table.view.is_some() {
                     return Err(unsupported("SHOW PARTITIONS on a view"));
                 }
                 self.show_partitions(&table, partition.as_ref(), original)
                     .await
+            }
+            ShowKind::Functions {
+                scope,
+                system,
+                namespace,
+                pattern,
+                legacy_pattern,
+                ..
+            } => {
+                // A one-part scope that is not USER, SYSTEM or ALL was kept by the parser: Spark refuses it.
+                if scope.is_some() {
+                    return Err(unsupported("SHOW FUNCTIONS with this scope"));
+                }
+                self.show_functions(
+                    *system,
+                    namespace.as_ref(),
+                    pattern.as_ref(),
+                    legacy_pattern.as_ref(),
+                )
+                .await
             }
             _ => Err(unsupported("this SHOW command")),
         }
@@ -743,12 +789,13 @@ impl Session {
     /// `SHOW TABLE EXTENDED [IN ns] LIKE pattern [PARTITION (...)]` (Spark's `ShowTablesCommand`): one row per
     /// table or temporary view the pattern keeps, its `information` the relation's `simpleString`; with a
     /// partition, the pattern is the one table's name and the row describes that partition.
-    async fn show_table_extended(
+    pub(super) async fn show_table_extended(
         &self,
         namespace: Option<&DdlName>,
         pattern: &ShowPattern,
         partition: Option<&PartitionSpec>,
         original: &str,
+        names_only: bool,
     ) -> Result<DataFrame, KrishivError> {
         self.require_current_profile("SHOW TABLE EXTENDED")?;
         let ns = self.show_namespace(namespace).await?;
@@ -862,6 +909,11 @@ impl Session {
                     text: Some(text),
                     ..
                 } => (columns, Some(text)),
+                // The JSON form lists names and kinds only, which a DataFrame view has too.
+                _ if names_only => {
+                    rows.push(vec![s(""), s(&name), s("true"), s("")]);
+                    continue;
+                }
                 _ => {
                     return Err(unsupported(
                         "SHOW TABLE EXTENDED of a temporary view over a DataFrame",
@@ -872,7 +924,7 @@ impl Session {
                 ("Table".to_owned(), name.clone()),
                 ("Created Time".to_owned(), created_time(0)),
                 ("Last Access".to_owned(), "UNKNOWN".to_owned()),
-                ("Created By".to_owned(), "Spark 4.2.0".to_owned()),
+                ("Created By".to_owned(), self.created_by().to_owned()),
                 ("Type".to_owned(), "VIEW".to_owned()),
             ];
             if let Some(text) = text {
@@ -935,16 +987,98 @@ impl Session {
     /// The stored table or view `name` names (temporary views have no stored form).
     /// One the principal may not see under the grants provider reads as missing (review B3).
     async fn stored_relation(&self, name: &TableName) -> Result<Arc<CatalogTable>, KrishivError> {
+        self.stored_relation_on(name, false).await
+    }
+
+    /// [`Self::stored_relation`]; `table_only` names the path of a command that resolves tables and views
+    /// only (`SHOW COLUMNS`), without `system.builtin`.
+    async fn stored_relation_on(
+        &self,
+        name: &TableName,
+        table_only: bool,
+    ) -> Result<Arc<CatalogTable>, KrishivError> {
+        let path = || {
+            if table_only {
+                self.table_search_path()
+            } else {
+                self.search_path()
+            }
+        };
         let table = self
             .state
             .catalog
             .store
             .table(&name.namespace, &name.name)
-            .ok_or_else(|| name.not_found())?;
+            .ok_or_else(|| name.not_found(path()))?;
         if self.hidden(&Self::relation_securable(&table)) {
-            return Err(name.not_found());
+            return Err(name.not_found(path()));
         }
         Ok(table)
+    }
+
+    /// The columns `SHOW COLUMNS IN table (FROM|IN) namespace` lists, in Spark's order (3.5.9,
+    /// 4.2.0 and 4.3.0 runs): a one-part table is `namespace.table`, that name is looked up, and
+    /// then the namespace's first part must be the table's database, so `spark_catalog.db`
+    /// conflicts and `db.x` does not.
+    async fn columns_from_namespace(
+        &self,
+        table: &DdlName,
+        namespace: &DdlName,
+        env: &QueryEnv,
+    ) -> Result<Vec<(String, DataType, Option<String>)>, KrishivError> {
+        let from = crate::access::ddl_parts(namespace, env)?;
+        let mut parts = crate::access::ddl_parts(table, env)?;
+        let conflict = |database: &str| -> KrishivError {
+            let quote = |p: &str| format!("`{}`", p.replace('`', "``"));
+            ShowColumnsWithConflictNamespace {
+                namespace_a: quote(from.first().map_or("", String::as_str)),
+                namespace_b: quote(database),
+            }
+            .into()
+        };
+        match from.as_slice() {
+            // Another catalog's namespace is refused as `SHOW TABLES IN` refuses it.
+            [first, _, ..]
+                if !first.eq_ignore_ascii_case(crate::catalog::CATALOG)
+                    && self.is_catalog_name(first) =>
+            {
+                self.namespace_name(namespace, env)?;
+            }
+            // `system` is a catalog without databases: a table of another one is not in it.
+            [system] if crate::system::is_system(system) => {
+                if let [database, _] = parts.as_slice() {
+                    return Err(conflict(database));
+                }
+            }
+            _ => {}
+        }
+        if parts.len() == 1 {
+            parts.splice(0..0, from.iter().cloned());
+            // `t FROM spark_catalog` is the catalog and a table without a database.
+            if let [catalog, _] = parts.as_slice()
+                && catalog.eq_ignore_ascii_case(crate::catalog::CATALOG)
+            {
+                return Err(crate::table_commands::nested_namespace(&parts));
+            }
+        }
+        let name = TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)?;
+        let columns = self
+            .columns_of_relation(&name, Privilege::Browse, true)
+            .await?;
+        // Spark compares only the first part, by the session's case rule.
+        let database = &name.namespace;
+        let same = |first: &String| {
+            if env.analysis.conf.case_sensitive {
+                first == database
+            } else {
+                first.to_lowercase() == database.to_lowercase()
+            }
+        };
+        if from.first().is_some_and(same) {
+            Ok(columns)
+        } else {
+            Err(conflict(database))
+        }
     }
 
     /// The (name, type, comment) of the columns of a table, view or temporary view. A permanent
@@ -954,6 +1088,7 @@ impl Session {
         &self,
         name: &TableName,
         privilege: Privilege,
+        table_only: bool,
     ) -> Result<Vec<(String, DataType, Option<String>)>, KrishivError> {
         let env = self.query_env();
         if !name.bare
@@ -989,7 +1124,7 @@ impl Session {
                 .map(|c| (c.name.clone(), c.data_type.clone(), None))
                 .collect());
         }
-        let table = self.stored_relation(name).await?;
+        let table = self.stored_relation_on(name, table_only).await?;
         if table.view.is_some() {
             self.authorize_view(&name.namespace, &name.name, privilege, &env)
                 .await?;
@@ -1082,7 +1217,7 @@ impl Session {
                 } else {
                     Privilege::Browse
                 };
-                let columns = self.columns_of_relation(&name, privilege).await?;
+                let columns = self.columns_of_relation(&name, privilege, false).await?;
                 let temp = self.temp_entry_of(&name, &env)
                     || (!name.bare
                         && name
@@ -1105,7 +1240,7 @@ impl Session {
                     }
                     self.require_current_profile("DESCRIBE EXTENDED")?;
                     let t = self.stored_relation(&name).await?;
-                    let json = describe_json(&t, described.as_ref())?;
+                    let json = describe_json(&t, described.as_ref(), self.created_by())?;
                     return self
                         .ordered_frame(cols::DESCRIBE_JSON, &[], vec![vec![s(json)]])
                         .await;
@@ -1213,9 +1348,15 @@ impl Session {
                 self.ordered_frame(cols::DESCRIBE_TABLE, &[], rows).await
             }
             DescribeKind::Namespace { extended, name, .. } => {
-                let ns = self.namespace_name(name, &env)?;
-                // One the principal may not list reads as missing (review r2 R4).
-                self.require_namespace(&ns, true).await?;
+                let ns = self.database_name(name, &env)?;
+                // One the principal may not list reads as missing (review r2 R4), named as
+                // written.
+                let written = crate::access::ddl_parts(name, &env)?
+                    .pop()
+                    .unwrap_or_default();
+                self.require_namespace(&ns, true)
+                    .await
+                    .map_err(|_| crate::catalog::schema_not_found(&written))?;
                 let meta = self
                     .state
                     .catalog
@@ -1224,11 +1365,7 @@ impl Session {
                     .into_iter()
                     .find(|(n, _)| *n == ns)
                     .map(|(_, m)| m)
-                    .ok_or_else(|| {
-                        KrishivError::from(SchemaNotFound {
-                            schema_name: format!("`{ns}`"),
-                        })
-                    })?;
+                    .ok_or_else(|| crate::catalog::schema_not_found(&ns))?;
                 let mut rows = self.namespace_rows(&ns, &meta)?;
                 if *extended {
                     // Spark 4.2.0 (`research/spark/schema-collation/probe1.out`): the sorted pairs as Scala
@@ -1249,7 +1386,11 @@ impl Session {
                 self.ordered_frame(cols::DESCRIBE_NAMESPACE, &[], rows)
                     .await
             }
-            _ => Err(unsupported("DESCRIBE FUNCTION")),
+            DescribeKind::Function { extended, name, .. } => {
+                let parts = crate::access::ddl_parts(name, &env)?;
+                self.describe_function(&parts, *extended).await
+            }
+            _ => Err(unsupported("DESCRIBE")),
         }
     }
 
@@ -1267,7 +1408,7 @@ impl Session {
                 } else {
                     wh.join(format!("{ns}.db"))
                 };
-                format!("file:{}", dir.display())
+                krishiv_exec::files::file_display(&dir)
             }
         };
         let mut rows = vec![
@@ -1390,9 +1531,18 @@ impl Session {
             ("Table".to_owned(), t.name.clone()),
             ("Created Time".to_owned(), created_time(t.created_ms)),
             ("Last Access".to_owned(), "UNKNOWN".to_owned()),
-            ("Created By".to_owned(), "Spark 4.2.0".to_owned()),
+            ("Created By".to_owned(), self.created_by().to_owned()),
         ];
-        if let Some(view) = &t.view {
+        if let Some(view) = t.view.as_ref().filter(|v| v.is_metric()) {
+            // `CatalogTable.toLinkedHashMap` for `METRIC_VIEW`: the YAML as `View Text` and a
+            // `Language` tag; none of a SQL view's binding rows apply (`interface.scala:713-722`).
+            rows.push(("Type".to_owned(), "METRIC_VIEW".to_owned()));
+            if let Some(c) = &t.comment {
+                rows.push(("Comment".to_owned(), c.clone()));
+            }
+            rows.push(("View Text".to_owned(), view.written.clone()));
+            rows.push(("Language".to_owned(), "YAML".to_owned()));
+        } else if let Some(view) = &t.view {
             rows.push(("Type".to_owned(), "VIEW".to_owned()));
             if let Some(c) = &t.comment {
                 rows.push(("Comment".to_owned(), c.clone()));
@@ -1462,12 +1612,12 @@ impl Session {
 }
 
 /// A JSON string literal.
-fn json_str(v: &str) -> String {
+pub(super) fn json_str(v: &str) -> String {
     serde_json::Value::String(v.to_owned()).to_string()
 }
 
 /// A JSON array of strings.
-fn json_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
+pub(super) fn json_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
     format!(
         "[{}]",
         items
@@ -1476,174 +1626,6 @@ fn json_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
             .collect::<Vec<_>>()
             .join(",")
     )
-}
-
-/// A JSON object of string values, keys in the order given, values redacted as `DESCRIBE` redacts them.
-fn json_map<'a>(items: impl IntoIterator<Item = (&'a String, &'a String)>) -> String {
-    format!(
-        "{{{}}}",
-        items
-            .into_iter()
-            .map(|(k, v)| format!("{}:{}", json_str(k), json_str(redact(k, v))))
-            .collect::<Vec<_>>()
-            .join(",")
-    )
-}
-
-/// A column type as `DESCRIBE ... AS JSON` writes it (`DescribeTableJsonCommand`'s type objects).
-fn json_type(t: &DataType) -> Result<String, KrishivError> {
-    let name = match t {
-        DataType::Boolean => "boolean",
-        DataType::Byte => "byte",
-        DataType::Short => "short",
-        DataType::Integer => "int",
-        DataType::Long => "long",
-        DataType::Float => "float",
-        DataType::Double => "double",
-        DataType::Binary => "binary",
-        DataType::Date => "date",
-        DataType::Timestamp => "timestamp_ltz",
-        DataType::TimestampNtz => "timestamp_ntz",
-        DataType::String => return Ok(r#"{"name":"string","collation":"UTF8_BINARY"}"#.to_owned()),
-        DataType::Decimal(d) => {
-            return Ok(format!(
-                r#"{{"name":"decimal","precision":{},"scale":{}}}"#,
-                d.precision(),
-                d.scale()
-            ));
-        }
-        DataType::Array(_) | DataType::Map(_) | DataType::Struct(_) => {
-            return Err(unsupported("DESCRIBE ... AS JSON of a nested column type"));
-        }
-        other => {
-            return Ok(format!(
-                r#"{{"name":{}}}"#,
-                json_str(&other.catalog_string())
-            ));
-        }
-    };
-    Ok(format!(r#"{{"name":"{name}"}}"#))
-}
-
-/// `DESCRIBE EXTENDED [... PARTITION] ... AS JSON` of a stored table: one JSON object whose keys come in
-/// the order Spark's `DescribeTableJsonCommand` writes them (a partition's differ: its values and location
-/// come first, its statistics follow `last_access`, and the bucket keys sit after `provider`, before the comment).
-fn describe_json(t: &CatalogTable, p: Option<&CatalogPartition>) -> Result<String, KrishivError> {
-    if t.view.is_some() {
-        return Err(unsupported("DESCRIBE ... AS JSON of a view"));
-    }
-    let columns = t
-        .columns
-        .iter()
-        .map(|c| {
-            let mut col = format!(
-                r#"{{"name":{},"type":{},"nullable":{}"#,
-                json_str(&c.name),
-                json_type(&c.data_type)?,
-                c.nullable
-            );
-            if let Some(comment) = &c.comment {
-                col.push_str(&format!(r#","comment":{}"#, json_str(comment)));
-            }
-            if let Some(default) = &c.default {
-                col.push_str(&format!(r#","default":{}"#, json_str(default)));
-            }
-            col.push('}');
-            Ok(col)
-        })
-        .collect::<Result<Vec<_>, KrishivError>>()?;
-    let mut f: Vec<String> = vec![
-        format!(r#""table_name":{}"#, json_str(&t.name)),
-        format!(r#""catalog_name":{}"#, json_str(crate::catalog::CATALOG)),
-        format!(r#""namespace":{}"#, json_list([t.namespace.as_str()])),
-        format!(r#""schema_name":{}"#, json_str(&t.namespace)),
-        format!(r#""columns":[{}]"#, columns.join(",")),
-    ];
-    let buckets = t.layout.bucket.as_ref().map(|b| {
-        [
-            format!(r#""num_buckets":{}"#, b.num_buckets),
-            format!(
-                r#""bucket_columns":{}"#,
-                json_list(b.columns.iter().map(String::as_str))
-            ),
-            format!(
-                r#""sort_columns":{}"#,
-                json_list(b.sort_columns.iter().map(String::as_str))
-            ),
-        ]
-    });
-    let location = match p {
-        Some(p) => {
-            let values = p
-                .spec
-                .iter()
-                .map(|(k, v)| format!("{}:{}", json_str(k), json_str(v)))
-                .collect::<Vec<_>>()
-                .join(",");
-            f.push(format!(r#""partition_values":{{{values}}}"#));
-            &p.location
-        }
-        None => {
-            f.extend(buckets.iter().flatten().cloned());
-            &t.location
-        }
-    };
-    f.push(format!(
-        r#""location":{}"#,
-        json_str(&format!("file:{}", location.display()))
-    ));
-    let options = &t.options;
-    if !options.is_empty() {
-        f.push(format!(
-            r#""storage_properties":{}"#,
-            json_map(options.iter())
-        ));
-    }
-    if let Some(p) = p.filter(|p| !p.parameters.is_empty()) {
-        f.push(format!(
-            r#""partition_parameters":{}"#,
-            json_map(p.parameters.iter())
-        ));
-    }
-    let created = p.map_or(t.created_ms, |p| p.created_ms);
-    f.push(format!(
-        r#""created_time":{}"#,
-        json_str(&created_time_iso(created))
-    ));
-    f.push(r#""last_access":"UNKNOWN""#.to_owned());
-    if let Some(stats) = p.and_then(|p| p.stats) {
-        f.push(format!(
-            r#""partition_statistics":{}"#,
-            json_str(&crate::partitions::stats_text(stats))
-        ));
-    }
-    f.push(format!(r#""created_by":{}"#, json_str("Spark 4.2.0")));
-    f.push(format!(
-        r#""type":"{}""#,
-        if t.managed { "MANAGED" } else { "EXTERNAL" }
-    ));
-    f.push(format!(r#""provider":{}"#, json_str(&t.provider_written)));
-    if p.is_some() {
-        f.extend(buckets.iter().flatten().cloned());
-    }
-    if let Some(c) = &t.comment {
-        f.push(format!(r#""comment":{}"#, json_str(c)));
-    }
-    if !t.properties.is_empty() {
-        f.push(format!(
-            r#""table_properties":{}"#,
-            json_map(t.properties.iter())
-        ));
-    }
-    if t.is_partitioned() {
-        f.push(r#""partition_provider":"Catalog""#.to_owned());
-        f.push(format!(
-            r#""partition_columns":{}"#,
-            json_list(t.layout.partition_columns.iter().map(String::as_str))
-        ));
-    }
-    f.push(r#""collation":"UTF8_BINARY""#.to_owned());
-    Ok(format!("{{{}}}", f.join(",")))
 }
 
 /// `Num Buckets`, `Bucket Columns` and `Sort Columns` of a bucketed table (`BucketSpec.toLinkedHashMap`).
@@ -1672,7 +1654,7 @@ fn bucket_rows(t: &CatalogTable) -> Vec<(String, String)> {
 fn storage_rows(t: &CatalogTable, location: &std::path::Path) -> Vec<(String, String)> {
     let mut rows = vec![(
         "Location".to_owned(),
-        format!("file:{}", location.display()),
+        krishiv_exec::files::file_display(location),
     )];
     let options = &t.options;
     if !options.is_empty() {
@@ -1847,7 +1829,7 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
     if !t.managed {
         out.push_str(&format!(
             "LOCATION {}\n",
-            sql_literal(&format!("file:{}", t.location.display()))
+            sql_literal(&krishiv_exec::files::file_display(&t.location))
         ));
     }
     if !t.properties.is_empty() {

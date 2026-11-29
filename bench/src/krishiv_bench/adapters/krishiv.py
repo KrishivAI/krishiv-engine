@@ -32,6 +32,7 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
+from . import session_modes
 from .base import Dataset, Engine, Measure, Query
 from .proc_mem import TreeProc, tree_measure
 
@@ -73,14 +74,17 @@ class KrishivEngine(Engine):
         tables: dict[str, list[str]] | None = None,
         checksum_in_run: bool = False,
     ):
-        self.threads = threads or os.cpu_count() or 1
+        # The cores this process may run on (affinity, cgroup v2 quota), as the session modes use: under `taskset`,
+        # os.cpu_count() would give the runner more threads than cores and the mode comparison would not be alike.
+        self.threads = threads or session_modes.usable_cores()
         self.memory_limit = memory_limit
         # Time with ``RUN_CHECKED``: the runner also returns the result's checksum, taken after the seconds, so the
         # timed run itself is verified (see ``timed_run``). Off by default: it holds the result a little longer.
         self.checksum_in_run = checksum_in_run
         self._run_checksum: dict | None = None
         self.binary = runner_binary(binary)
-        self.conf = list(conf or [])
+        self._explicit_conf = list(conf or [])  # `--conf` as given; `setup` adds the dataset's defaults to a copy
+        self.conf = list(self._explicit_conf)  # the effective settings of the current (or last) dataset
         # Tables read from URLs (``--table NAME=URL``: s3://, https://, hf://); when given, the dataset
         # directory is not read (the runner is started without ``--data``).
         self.tables = {name: list(urls) for name, urls in (tables or {}).items()}
@@ -265,6 +269,17 @@ class KrishivEngine(Engine):
     def setup(self, dataset: Dataset) -> None:
         self._tmp.mkdir(parents=True, exist_ok=True)  # `teardown()` removes it; setup may run again
         self._dataset = dataset
+        # Settings the dataset's queries need (the asof suite's `spark.sql.join.asofJoin.enabled`); an explicit
+        # `--conf` of the same key wins.
+        # Rebuilt per setup, so one dataset's defaults never carry over to the next.
+        self.conf = list(self._explicit_conf)
+        conf_file = Path(dataset.root) / "session.conf"
+        if conf_file.is_file():
+            given = {k for k, _ in self._explicit_conf}
+            for line in conf_file.read_text().splitlines():
+                k, sep, v = line.strip().partition("=")
+                if sep and k not in given:
+                    self.conf.append((k, v))
         self._start()
 
     def timed_run(self, query: Query) -> tuple[int, float]:

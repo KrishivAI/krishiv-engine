@@ -239,6 +239,17 @@ impl KrishivError {
         }
     }
 
+    /// This error with its message worded as `release` words it (the default text is Spark
+    /// 4.2's: `UNSUPPORTED_TIME_PRECISION` says `[0, 6]` there and `[0, 9]` in 4.3). Unchanged
+    /// when the class does not exist in `release`.
+    #[must_use]
+    pub fn in_release(mut self, release: SparkRelease) -> Self {
+        if let Some(template) = self.class.message_template_for(release) {
+            self.message = template::render(template, &self.parameters);
+        }
+        self
+    }
+
     /// Who may see this error's details (its class's [`Audience`]).
     pub fn audience(&self) -> Audience {
         self.class.audience()
@@ -360,6 +371,16 @@ impl KrishivError {
         self
     }
 
+    /// This error with no query context, for a caller that analyzed text of its own making and
+    /// attaches the context of the text the user wrote instead (a metric view's expressions).
+    #[must_use]
+    pub fn without_query_contexts(mut self) -> Self {
+        if let Some(e) = &mut self.extra {
+            e.contexts.clear();
+        }
+        self
+    }
+
     /// This error marked as raised at `site`, unless it already has a site or a
     /// query context (the innermost expression's site wins). No text enters the
     /// error: the session that owns the statement's text renders it.
@@ -425,7 +446,7 @@ pub fn new_error_id() -> String {
     format!("{:016x}{:016x}", part(0), part(0x9e37_79b9_7f4a_7c15))
 }
 
-/// Renders the error-class reference as Markdown (`cargo xtask docs-errors`).
+/// Renders the error classes as one Markdown table (`cargo xtask docs-errors PATH`).
 pub fn docs_markdown() -> String {
     let mut out = String::from(
         "# Krishiv error classes\n\n\

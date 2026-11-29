@@ -98,7 +98,7 @@ fn errors_surface_where_spark_raises_them() {
     let s = session();
     // `sql` parses and analyzes at once.
     assert_eq!(
-        class(block_on(s.sql("SELECT FROM WHERE"))),
+        class(block_on(s.sql("SELECT 1 +"))),
         ErrorClass::ParseSyntaxError
     );
     assert_eq!(
@@ -208,9 +208,10 @@ fn configuration_is_snapshotted_per_query() {
         .config("krishiv.memory.limit", "256m")
         .build()
         .unwrap();
+    // The text as set, as Spark's `getConfString` returns it (a Spark 4.2.0 run: `10m` stays `10m`).
     assert_eq!(
         built.conf().get("krishiv.memory.limit").as_deref(),
-        Some("256MB")
+        Some("256m")
     );
     assert!(
         Session::builder()
@@ -774,17 +775,21 @@ fn session_user_and_local_timestamp() {
         &ArrowType::Timestamp(arrow_schema::TimeUnit::Microsecond, None)
     );
     assert!(!schema.field(0).is_nullable());
-    // `current_time` is a TIME: refused while the type is gated off.
+    // `current_time` is a TIME: with the type gated off Spark still projects
+    // it (SQL-26), but refuses a time function applied to it.
     for sql in [
         "SELECT current_time() FROM events",
         "SELECT current_time(3) FROM events",
     ] {
-        assert_eq!(
-            sql_error(&s, sql).error_class(),
-            ErrorClass::UnsupportedTimeType,
+        assert!(
+            block_on(async { s.sql(sql).await?.collect().await }).is_ok(),
             "{sql}"
         );
     }
+    assert_eq!(
+        sql_error(&s, "SELECT hour(current_time()) FROM events").error_class(),
+        ErrorClass::UnsupportedTimeType
+    );
     // A region zone reads the bundled database: the wall clock is the
     // instant shifted by the zone's offset then (-05:00 or -04:00 in New
     // York).
@@ -1443,13 +1448,13 @@ fn cte_precedence_policy_set_validates_values() {
         class(block_on(s.sql(shadow))),
         ErrorClass::AmbiguousAliasInNestedCte
     );
-    // Values match case-insensitively and are stored canonically.
+    // Values match case-insensitively, and `get` shows the text as set (a Spark 4.2.0 run: `legacy`).
     block_on(s.sql("SET spark.sql.legacy.ctePrecedencePolicy=legacy")).unwrap();
     assert_eq!(
         s.conf()
             .get("spark.sql.legacy.ctePrecedencePolicy")
             .as_deref(),
-        Some("LEGACY")
+        Some("legacy")
     );
     assert_eq!(long(shadow), 1);
     // An invalid value fails through the session configuration and leaves
@@ -1463,7 +1468,7 @@ fn cte_precedence_policy_set_validates_values() {
         s.conf()
             .get("spark.sql.legacy.ctePrecedencePolicy")
             .as_deref(),
-        Some("LEGACY")
+        Some("legacy")
     );
     assert_eq!(long(shadow), 1);
 }

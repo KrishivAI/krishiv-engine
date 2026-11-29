@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// The session `TIME` gate, given to `schema_of_csv` inference as the CSV
+/// option named as the conf.
+const TIME_TYPE_CONF: &str = krishiv_common::config::TIME_TYPE_ENABLED;
+
 /// The default message of `assert_true(cond)`: `'<cond>' is not true!`,
 /// with casts stripped as Spark's `toPrettySQL` strips them.
 pub(super) fn assert_message(cond: &Bound, origin: Origin, zone: Option<SessionZone>) -> Bound {
@@ -26,12 +30,15 @@ pub(super) fn assert_message(cond: &Bound, origin: Origin, zone: Option<SessionZ
 /// `false`): Spark's constructors write them, and the column name shows them.
 pub(super) fn hll_default(name: &str, n: usize, origin: Origin) -> Option<Bound> {
     match (name, n) {
-        ("hll_sketch_agg", 1) => Some(default_argument(
-            Literal::Integer(12),
-            DataType::Integer,
-            false,
-            origin,
-        )),
+        // Theta: `lgNomEntries` 12 when omitted (`ThetaSketchUtils.DEFAULT_LG_NOM_LONGS`).
+        ("hll_sketch_agg" | "theta_sketch_agg" | "theta_union_agg", 1) | ("theta_union", 2) => {
+            Some(default_argument(
+                Literal::Integer(12),
+                DataType::Integer,
+                false,
+                origin,
+            ))
+        }
         ("hll_union_agg", 1) | ("hll_union", 2) => Some(default_argument(
             Literal::Boolean(false),
             DataType::Boolean,
@@ -74,6 +81,18 @@ pub(super) fn literal_map_pairs(e: &Expr) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
+/// What a Spark 4.3 clock call's precision argument asks for
+/// (`Resolver::timestamp_precision_call`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClockPrecision {
+    /// Not such a call: the arity check decides.
+    None,
+    /// `p = 6`: the plain call.
+    Micros,
+    /// `p` in `7..=9` with the nanosecond types on.
+    Nanos(u8),
+}
+
 impl Resolver<'_> {
     /// The origin Spark's `time_bucket` builder writes: 1970-01-01 00:00:00 in the session zone for a `TIMESTAMP` (or anything that
     /// is not a `TIMESTAMP_NTZ`), the epoch for a `TIMESTAMP_NTZ`.
@@ -97,6 +116,121 @@ impl Resolver<'_> {
         )
     }
 
+    /// Spark 4.3's `current_timestamp(p)`, `now(p)` and `localtimestamp(p)`
+    /// (`CurrentTimestampPrecision.validate`, `datetimeExpressions.scala`): `true` when the call
+    /// is one with `p = 6`, the plain call. A non-foldable argument is `NON_FOLDABLE_ARGUMENT` (with
+    /// its own type), then a non-integral one `UNEXPECTED_INPUT_TYPE`; the value is read as Java's
+    /// `intValue()` (a long wraps);
+    /// 7..=9 asks for the nanosecond types, which Spark keeps behind
+    /// `spark.sql.timestampNanosTypes.enabled` (off): `FEATURE_NOT_ENABLED`; any other value is
+    /// `INVALID_TIMESTAMP_PRECISION`. With the flag on, 7..=9 is `ClockPrecision::Nanos`: Spark's
+    /// `CurrentTimestampNanos` / `LocalTimestampNanos`. Before 4.3 (and for other calls)
+    /// `ClockPrecision::None`: the arity check refuses the argument.
+    fn timestamp_precision_call(
+        &self,
+        entry: &FunctionEntry,
+        e: &Arc<Expr>,
+        arg: &Bound,
+    ) -> Result<ClockPrecision, AnalysisError> {
+        let name = entry.id.name();
+        if self.ctx.profile < crate::analyzer::SparkProfile::V4_3
+            || !is_builtin_entry(entry)
+            || !matches!(name, "current_timestamp" | "now" | "localtimestamp")
+        {
+            return Ok(ClockPrecision::None);
+        }
+        let zone = self.ctx.conf.session_zone;
+        let sql_type = |t: Option<&DataType>| {
+            t.map_or_else(|| "\"VOID\"".to_owned(), |t| format!("\"{}\"", t.sql()))
+        };
+        // Spark 4.3's `CurrentTimestampPrecision.validate` checks foldability first, naming the
+        // argument's own type (`now(p)` over a DOUBLE column: "DOUBLE"), then the type.
+        if crate::analyzer::ops::not_constant(&arg.expr) {
+            return Err(AnalysisError::new(
+                krishiv_common::error::NonFoldableArgument {
+                    func_name: format!("`{name}`"),
+                    param_name: "`precision`".to_owned(),
+                    param_type: sql_type(arg.ty.data_type.as_ref()),
+                },
+                e.origin,
+            ));
+        }
+        let integral = matches!(
+            arg.ty.data_type,
+            Some(DataType::Byte | DataType::Short | DataType::Integer | DataType::Long)
+        );
+        if !integral {
+            return Err(AnalysisError::new(
+                krishiv_common::error::UnexpectedInputType {
+                    param_index: "first".to_owned(),
+                    function_name: format!("`{name}`"),
+                    required_type: "\"INT\"".to_owned(),
+                    input_sql: format!("\"{}\"", pretty(&arg.shown(), zone)),
+                    input_type: sql_type(arg.ty.data_type.as_ref()),
+                },
+                e.origin,
+            ));
+        }
+        let p = match self.fold(&arg.expr, self.ctx.conf.ansi) {
+            // Spark reads the value's `Number.intValue()`: a long wraps
+            // (`current_timestamp(4294967302L)` is 6).
+            Some(Constant::Integral(p)) => {
+                let [a, b, c, d, ..] = p.to_le_bytes();
+                i32::from_le_bytes([a, b, c, d])
+            }
+            // `now(CAST(NULL AS INT))` (Spark 4.3: `DATATYPE_MISMATCH.UNEXPECTED_NULL`).
+            Some(Constant::Null) => {
+                return Err(AnalysisError::new(
+                    krishiv_common::error::DatatypeMismatchUnexpectedNull {
+                        sql_expr: format!("\"{}\"", pretty(&arg.shown(), zone)),
+                        expr_name: "`precision`".to_owned(),
+                    },
+                    e.origin,
+                ));
+            }
+            // A foldable precision the folder cannot evaluate (`dayofweek(DATE '1970-01-02')`):
+            // Spark evaluates it; Krishiv refuses it by name (an explicit divergence).
+            _ => {
+                return Err(AnalysisError::new(
+                    krishiv_common::error::KrishivUnsupportedFeature {
+                        feature: format!(
+                            "`{name}({})` with a precision Krishiv cannot fold",
+                            pretty(&arg.shown(), zone)
+                        ),
+                    },
+                    e.origin,
+                ));
+            }
+        };
+        match p {
+            6 => Ok(ClockPrecision::Micros),
+            // `7..=9` fits a `u8`.
+            7..=9 if self.ctx.conf.timestamp_nanos_types => {
+                Ok(ClockPrecision::Nanos(u8::try_from(p).unwrap_or(9)))
+            }
+            7..=9 => Err(AnalysisError::new(
+                krishiv_common::error::FeatureNotEnabled {
+                    feature_name: "Nanosecond-precision timestamp types".to_owned(),
+                    config_key: "spark.sql.timestampNanosTypes.enabled".to_owned(),
+                    config_value: "true".to_owned(),
+                },
+                e.origin,
+            )),
+            _ => Err(AnalysisError::new(
+                krishiv_common::error::InvalidTimestampPrecision {
+                    precision: p.to_string(),
+                    r#type: if name == "localtimestamp" {
+                        "TIMESTAMP_NTZ"
+                    } else {
+                        "TIMESTAMP_LTZ"
+                    }
+                    .to_owned(),
+                },
+                e.origin,
+            )),
+        }
+    }
+
     /// A registry call's arguments after their implicit casts, and its
     /// result type: Spark's arity check, then the function's input types
     /// and result rule. Out of line: it keeps the recursive `expr` frame
@@ -109,6 +243,32 @@ impl Resolver<'_> {
         kids: &[Bound],
     ) -> Result<(Vec<Bound>, ArgType), AnalysisError> {
         let n = kids.len();
+        if n == 1 {
+            match self.timestamp_precision_call(entry, e, &kids[0])? {
+                ClockPrecision::None => {}
+                // `current_timestamp(6)` is the call without its argument, and so named.
+                ClockPrecision::Micros => return self.typed_call(entry, e, &[]),
+                // `current_timestamp(9)`: the call keeps the folded precision as an `INT`
+                // literal, which the executor's bind reads; `node.rs` names it as Spark does.
+                ClockPrecision::Nanos(p) => {
+                    let precision = Bound {
+                        expr: Arc::new(
+                            Expr::new(ExprNode::Literal(Literal::Integer(i32::from(p))))
+                                .with_origin(kids[0].expr.origin),
+                        ),
+                        ty: arg_type(DataType::Integer, false),
+                        shown: Some(kids[0].shown()),
+                        ..kids[0].clone()
+                    };
+                    let ty = if entry.id.name() == "localtimestamp" {
+                        DataType::TimestampNtzNanos { precision: p }
+                    } else {
+                        DataType::TimestampNanos { precision: p }
+                    };
+                    return Ok((vec![precision], ArgType::new(ty, false)));
+                }
+            }
+        }
         if !entry.arity.accepts(n) {
             return Err(AnalysisError::new(
                 WrongNumArgsWithoutSuggestion {
@@ -158,6 +318,11 @@ impl Resolver<'_> {
                 });
             }
         }
+        // A type string argument reads a bare `TIMESTAMP` as `spark.sql.timestampType` names it.
+        let session_typed = self.session_type_argument(entry, kids, &constants);
+        if let Some((i, text)) = &session_typed {
+            constants[*i] = Some(Constant::String(text.clone()));
+        }
         let literals: Vec<bool> = kids.iter().map(|k| fold::is_literal(&k.expr)).collect();
         let foldable: Vec<bool> = kids
             .iter()
@@ -173,6 +338,8 @@ impl Resolver<'_> {
             .with_literals(&literals)
             .with_sql(&sql)
             .with_ansi(ansi)
+            .with_profile(self.ctx.profile)
+            .with_nanos_types(self.ctx.conf.timestamp_nanos_types)
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
             .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string);
@@ -194,6 +361,8 @@ impl Resolver<'_> {
             .with_sql(&sql)
             .with_bound_sql(&bound_sql)
             .with_ansi(ansi)
+            .with_profile(self.ctx.profile)
+            .with_nanos_types(self.ctx.conf.timestamp_nanos_types)
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
             .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string);
@@ -224,7 +393,58 @@ impl Resolver<'_> {
             );
             k.ty = arg_type(DataType::Binary, false);
         }
+        if let Some((i, text)) = session_typed
+            && let Some(k) = call_kids.get_mut(i)
+        {
+            // The call binds from the resolved type, shown as written (its name never shows it).
+            k.shown = Some(Arc::clone(&k.expr));
+            k.expr = Arc::new(
+                Expr::new(ExprNode::Literal(Literal::String(text))).with_origin(k.expr.origin),
+            );
+        }
         Ok((Self::folded_ntile(entry, &constants, call_kids), ty))
+    }
+
+    /// Under `spark.sql.timestampType = TIMESTAMP_NTZ`, the type string argument of `from_json`,
+    /// `from_csv`, `from_xml` (the schema) or `variant_get` / `try_variant_get` (the target type)
+    /// whose bare `TIMESTAMP` that setting changes: its position and the resolved type as SQL
+    /// text. Spark parses these strings with the session's `DataTypeAstBuilder` (a Spark 4.2.0 run:
+    /// `from_json(j, 'a timestamp')` is `struct<a:timestamp_ntz>`, named `from_json(j)`). The call
+    /// then carries the resolved text, so its result rule and the executor's bind read the same
+    /// type; a string the setting leaves alone (or that does not parse) is kept as written.
+    fn session_type_argument(
+        &self,
+        entry: &FunctionEntry,
+        kids: &[Bound],
+        constants: &[Option<Constant>],
+    ) -> Option<(usize, String)> {
+        if !self.ctx.conf.timestamp_ntz || !is_builtin_entry(entry) {
+            return None;
+        }
+        let i = match entry.id.name() {
+            "from_json" | "from_csv" | "from_xml" => 1,
+            "variant_get" | "try_variant_get" => 2,
+            _ => return None,
+        };
+        let Some(Some(Constant::String(text))) = constants.get(i) else {
+            return None;
+        };
+        if !fold::is_literal(&kids.get(i)?.expr) {
+            return None;
+        }
+        let grammar = krishiv_types::TypeGrammar::new(
+            self.ctx.profile >= crate::analyzer::SparkProfile::V4_3,
+        );
+        // A schema may be a bare field list (`a INT, b TIMESTAMP`): read as a struct of them.
+        let parse = |ntz: bool| {
+            krishiv_types::parse_data_type_with(text, grammar, ntz).or_else(|_| {
+                krishiv_types::parse_data_type_with(&format!("STRUCT<{text}>"), grammar, ntz)
+            })
+        };
+        match (parse(true), parse(false)) {
+            (Ok(session), Ok(plain)) if session != plain => Some((i, session.sql())),
+            _ => None,
+        }
     }
 
     /// The non-empty string literal path in the descriptor position of a `from_protobuf` / `to_protobuf` call (the third of three
@@ -393,7 +613,8 @@ impl Resolver<'_> {
                     _ => return Ok(()),
                 },
             };
-            match krishiv_functions::scalar::schema_of_json_ddl(&csv, &pairs)
+            match self
+                .json_ddl(&csv, &pairs)
                 .map_err(|err| AnalysisError::new(err, e.origin))?
             {
                 Some(ddl) => ddl,
@@ -431,6 +652,52 @@ impl Resolver<'_> {
         Ok(())
     }
 
+    /// The DDL `schema_of_json(json, options)` folds to, under the session
+    /// settings Spark's `JsonInferSchema` reads from `SQLConf`: the `TIME`
+    /// gate (inference knows `TIME` only under the 4.3 profile, Spark 4.2.1
+    /// run in `tests/fixtures/spark-4.2.1/time-text-profiles.json`), the
+    /// default timestamp type, the parser policy and the zone (the options'
+    /// `timeZone`, else the session's).
+    fn json_ddl(
+        &self,
+        json: &str,
+        pairs: &[(String, String)],
+    ) -> Result<Option<String>, krishiv_common::error::KrishivError> {
+        let conf = &self.ctx.conf;
+        let named = pairs
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case("timeZone"))
+            .map(|(_, v)| krishiv_kernels::datetime::resolve_zone(v))
+            .transpose()?;
+        let utc = krishiv_kernels::cast::FixedOffset(0);
+        // An unset session zone is UTC, as on the cast path (`AnalyzerConf::session_zone`).
+        let zone: &dyn krishiv_kernels::cast::TimeZoneRules = match &named {
+            Some(z) => z,
+            None => conf
+                .session_zone
+                .as_ref()
+                .map_or(&utc as &dyn krishiv_kernels::cast::TimeZoneRules, |z| z),
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_micros()).ok())
+            .unwrap_or(0);
+        let session = krishiv_kernels::json::InferSession {
+            time_type: conf.time_type && self.ctx.profile >= crate::analyzer::SparkProfile::V4_3,
+            default_ntz: conf.timestamp_ntz,
+            zone,
+            today: krishiv_kernels::text::today_in(now, zone),
+        };
+        krishiv_functions::scalar::schema_of_json_ddl(
+            json,
+            pairs,
+            conf.legacy_time_parser,
+            &session,
+        )
+    }
+
     /// The DDL `schema_of_csv(csv[, options])` resolves to (`None`: defaults).
     pub(super) fn csv_ddl(
         &self,
@@ -438,38 +705,45 @@ impl Resolver<'_> {
         csv: &str,
         options: Option<&Bound>,
     ) -> Result<String, AnalysisError> {
-        let options = match options {
-            None => krishiv_io::FormatOptions::defaults(krishiv_io::csv::option_schema()),
-            Some(opts) => {
-                // Options other than a literal map keep the call (the
-                // signature accepts them; the executor has no binding).
-                let ExprNode::Literal(Literal::Map(pairs)) = &opts.expr.node else {
-                    return Err(AnalysisError::new(
-                        InternalError {
-                            message: "schema_of_csv options are not a map literal".to_owned(),
-                        },
-                        e.origin,
-                    ));
-                };
-                // Option names are case-insensitive: of two spellings of one
-                // name, the one written last wins (Spark's `CaseInsensitiveMap`).
-                let mut user: std::collections::BTreeMap<
-                    String,
-                    krishiv_common::secret::OptionValue,
-                > = std::collections::BTreeMap::new();
-                for (k, v) in pairs {
-                    user.retain(|seen, _| !seen.eq_ignore_ascii_case(k));
-                    user.insert(
-                        k.clone(),
-                        krishiv_common::secret::OptionValue::from_user(k, v.clone()),
-                    );
-                }
-                krishiv_io::csv::option_schema()
-                    .parse(&user, &krishiv_common::config::Config::new())
-                    .map_err(|err| AnalysisError::new(err, e.origin))?
-                    .0
+        // Option names are case-insensitive: of two spellings of one name,
+        // the one written last wins (Spark's `CaseInsensitiveMap`).
+        let mut user: std::collections::BTreeMap<String, krishiv_common::secret::OptionValue> =
+            std::collections::BTreeMap::new();
+        if let Some(opts) = options {
+            // Options other than a literal map keep the call (the signature
+            // accepts them; the executor has no binding).
+            let ExprNode::Literal(Literal::Map(pairs)) = &opts.expr.node else {
+                return Err(AnalysisError::new(
+                    InternalError {
+                        message: "schema_of_csv options are not a map literal".to_owned(),
+                    },
+                    e.origin,
+                ));
+            };
+            for (k, v) in pairs {
+                user.retain(|seen, _| !seen.eq_ignore_ascii_case(k));
+                user.insert(
+                    k.clone(),
+                    krishiv_common::secret::OptionValue::from_user(k, v.clone()),
+                );
             }
-        };
+        }
+        // Inference gives `TIME` only under the session's gate (Spark 4.3.0's
+        // `CSVInferSchema` reads `SQLConf.isTimeTypeEnabled`), never an option,
+        // and only under the 4.3 profile: Spark 4.2.1 infers `TIMESTAMP` with
+        // the gate on (`tests/fixtures/spark-4.2.1/time-text-profiles.json`).
+        let infers_time =
+            self.ctx.conf.time_type && self.ctx.profile >= crate::analyzer::SparkProfile::V4_3;
+        let schema = krishiv_io::csv::option_schema();
+        let mut user = schema.without_session_confs(&user).into_owned();
+        user.insert(
+            TIME_TYPE_CONF.to_owned(),
+            krishiv_common::secret::OptionValue::from_user(TIME_TYPE_CONF, infers_time.to_string()),
+        );
+        let options = schema
+            .parse(&user, &krishiv_common::config::Config::new())
+            .map_err(|err| AnalysisError::new(err, e.origin))?
+            .0;
         krishiv_io::csv::ddl_of_string(csv, &options).map_err(|err| {
             AnalysisError::new(
                 match err {
@@ -733,6 +1007,7 @@ impl Resolver<'_> {
                 let literal = match p.default {
                     NamedDefault::Null => Literal::Null(None),
                     NamedDefault::Text(s) => Literal::String(s.to_owned()),
+                    NamedDefault::Bool(b) => Literal::Boolean(b),
                     NamedDefault::Required => {
                         return Err(unsupported("a required parameter default", origin));
                     }

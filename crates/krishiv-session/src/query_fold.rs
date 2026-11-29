@@ -236,6 +236,9 @@ pub(crate) struct QueryFold {
     pub(crate) query: Arc<QueryContext>,
     pub(crate) state: Arc<SessionState>,
     pub(crate) start: QueryStart,
+    /// The query's pool bound to the statement's I/O context: footer and metadata reads of
+    /// the file tables the planner opened charge the query while it runs.
+    pub(crate) _io_memory: Option<krishiv_io::QueryIoMemory>,
     /// `krishiv.metrics.enabled` as the query started.
     pub(crate) metrics_on: bool,
     /// The query's id in `system.queries`.
@@ -286,6 +289,8 @@ pub(crate) struct HistoryJob {
     pub(crate) trace: Option<serde_json::Value>,
     /// The tables the query scanned and the columns it compared with values, with their statistics.
     pub(crate) scans: Vec<krishiv_exec::profile::ProfileScan>,
+    /// The query's `system.queries.planning_ns`, stamped on its row before the job is made.
+    pub(crate) planning_ns: Option<u64>,
 }
 
 impl crate::session::QueryEnv {
@@ -349,6 +354,7 @@ impl HistoryJob {
             },
             trace: Some(trace),
             scans,
+            planning_ns: state.queries.row_planning_ns(row_id),
         }
     }
 }
@@ -364,6 +370,8 @@ impl QueryFold {
         let probe = self.start.read_probe();
         let reported = self.start.bytes_read_since();
         let permit = std::mem::replace(&mut self._permit, Permit::unlimited());
+        // A scan task still running after cancellation keeps charging this query's pool.
+        let io_memory = self._io_memory.take();
         let query = Arc::clone(&self.query);
         let state = Arc::clone(&self.state);
         self.finish(error);
@@ -376,6 +384,7 @@ impl QueryFold {
             Box::pin(async move {
                 query.finished().await;
                 Self::settle_permit(permit, &probe, reported);
+                drop(io_memory);
             }),
         ));
     }
@@ -387,6 +396,7 @@ impl QueryFold {
         let probe = self.start.read_probe();
         let reported = self.start.bytes_read_since();
         let permit = std::mem::replace(&mut self._permit, Permit::unlimited());
+        let io_memory = self._io_memory.take();
         let query = Arc::clone(&self.query);
         let state = Arc::clone(&self.state);
         self.finish(None);
@@ -397,6 +407,7 @@ impl QueryFold {
                     query.finished().await;
                 }
                 Self::settle_permit(permit, &probe, reported);
+                drop(io_memory);
             }),
         ));
     }
@@ -480,6 +491,7 @@ impl QueryFold {
             trace: job.trace,
             scans: job.scans,
             hints,
+            planning_ns: job.planning_ns,
         };
         match &job.hold {
             Some(hold) => hold.offer(entry, store),

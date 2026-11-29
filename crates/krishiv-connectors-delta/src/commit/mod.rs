@@ -43,6 +43,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use arrow_array::RecordBatch;
+use delta_kernel::actions::deletion_vector::DeletionVectorDescriptor;
 use delta_kernel::expressions::PredicateRef;
 
 pub use self::run::commit;
@@ -116,6 +117,10 @@ pub struct StagedCommit {
     pub table: String,
     /// The write's id (a UUID), fixed for all attempts.
     pub write_id: String,
+    /// The caller's idempotency key (`krishiv.write.idempotencyKey`, E34): recorded as a `txn`
+    /// action (app id [`idempotency_app_id`], version 1); a table whose snapshot has it already
+    /// gets no commit ([`Committed::deduplicated`]).
+    pub idempotency_key: Option<String>,
     /// The operation.
     pub operation: CommitOperation,
     /// `commitInfo.operationParameters`, already stringified.
@@ -126,8 +131,16 @@ pub struct StagedCommit {
     pub adds: Vec<RecordBatch>,
     /// The files removed.
     pub removes: Vec<StagedRemoves>,
+    /// The scan metadata rows of the files whose deletion vector is replaced (selected: those
+    /// files), committed through the kernel's `update_deletion_vectors`: a remove of each with
+    /// its old vector and an add with the new one.
+    pub dv_updates: Vec<StagedRemoves>,
+    /// The new deletion vector of each file of `dv_updates`, by the path the log names.
+    pub dv_descriptors: HashMap<String, DeletionVectorDescriptor>,
     /// What the statement read of the table.
     pub read_set: ReadSet,
+    /// `commitInfo.userMetadata`: Delta's `userMetadata` write option.
+    pub user_metadata: Option<String>,
 }
 
 /// The bounds of the commit loop.
@@ -192,6 +205,15 @@ pub struct Committed {
     pub found_by_landed_check: bool,
     /// Commits since the last checkpoint, when the commit reported it (section 4.3).
     pub commits_since_checkpoint: Option<u64>,
+    /// The idempotency key was already committed: nothing was written, `version` is the table
+    /// version the lookup saw, and the statement's data files are orphans.
+    pub deduplicated: bool,
+}
+
+/// The `txn` application id that carries an idempotency key.
+#[must_use]
+pub fn idempotency_app_id(key: &str) -> String {
+    format!("krishiv.idempotency:{key}")
 }
 
 /// Partition values by physical name.

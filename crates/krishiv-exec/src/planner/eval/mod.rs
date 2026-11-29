@@ -25,9 +25,16 @@
 mod arith;
 mod between;
 mod cast;
+#[cfg(test)]
+mod compile_tests;
 mod cond;
+mod conjunction;
+#[cfg(test)]
+mod conjunction_tests;
+mod cost;
 mod field;
 mod func;
+pub(crate) use func::relabeled;
 mod hof;
 mod in_prefix;
 mod interval;
@@ -320,7 +327,13 @@ impl EvalEnv {
             legacy_statistical_aggregate: env.legacy_statistical_aggregate,
             zone: env.zone,
             zone_name: env.zone_name.clone(),
-            kernels: KernelCtx::new(),
+            kernels: KernelCtx::new().with_spark_version(
+                env.spark_version
+                    .as_deref()
+                    .and_then(krishiv_kernels::SparkVersion::from_line)
+                    // Absent: Spark 4.2, what plans written before the field ran.
+                    .unwrap_or(krishiv_kernels::SparkVersion::V4_2),
+            ),
             query_start_micros: env.query_start_micros,
             user: Arc::clone(&env.user),
             udfs: None,
@@ -356,6 +369,9 @@ impl EvalEnv {
             binary_output_style: (self.binary_style
                 != krishiv_kernels::binary_style::BinaryStyle::default())
             .then(|| Arc::from(self.binary_style.name())),
+            // Likewise only a version other than 4.2 (what an absent field means) is plan data.
+            spark_version: (self.kernels.spark_version() != krishiv_kernels::SparkVersion::V4_2)
+                .then(|| Arc::from(self.kernels.spark_version().line())),
         }
     }
 }
@@ -603,6 +619,9 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
             {
                 return hof::compile(name, f, input, e);
             }
+            if f.id == FunctionId::Builtin(Builtin::And) && f.args.len() == 2 {
+                return conjunction_of(f, input);
+            }
             let mut args = f
                 .args
                 .iter()
@@ -815,7 +834,8 @@ fn builtin(
             let r = args.pop().ok_or_else(arity)?;
             let l = args.pop().ok_or_else(arity)?;
             let r_never_raises = runs_anywhere(f, 1, env.ansi);
-            logic::and_or(b == Builtin::And, l, r, r_never_raises)
+            let r_costly = f.args.get(1).is_some_and(|a| cost::costly(a));
+            logic::and_or(b == Builtin::And, l, r, r_never_raises, r_costly)
         }
         (Builtin::Not, 1) => logic::not(args.pop().ok_or_else(arity)?),
         (Builtin::IsNull | Builtin::IsNotNull, 1) => {
@@ -911,7 +931,13 @@ fn builtin(
         // `rlike(a, b)` is Spark's `RLike(a, b)`: the `regexp_like` kernel
         // over the same arguments, reporting Spark's `rlike` name.
         (Builtin::RLike, 2) => func::compile("rlike", f, args, input, e)?,
-        (Builtin::When, n) if n >= 2 => cond::when(args, out, env)?,
+        (Builtin::When, n) if n >= 2 => {
+            let whole = f
+                .args
+                .iter()
+                .all(|a| krishiv_plan::runs_on_any_row(a, env.ansi));
+            cond::when(args, out, env, whole)?
+        }
         (Builtin::Concat, _) => strings::concat(args, f.nullable)?,
         _ => {
             return Err(unsupported(&format!(
@@ -923,6 +949,36 @@ fn builtin(
     })
 }
 
+/// A chain of `AND`s as one [`conjunction::conjunction`] of its conjuncts, in written order.
+fn conjunction_of(f: &ResolvedFunction, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
+    fn flatten<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Function(f))
+                if f.kind == FunctionKind::Scalar
+                    && f.id == FunctionId::Builtin(Builtin::And)
+                    && f.args.len() == 2 =>
+            {
+                f.args.iter().for_each(|a| flatten(a, out));
+            }
+            _ => out.push(e),
+        }
+    }
+    let mut conjuncts = Vec::new();
+    f.args.iter().for_each(|a| flatten(a, &mut conjuncts));
+    let parts = conjuncts
+        .into_iter()
+        .map(|c| {
+            Ok(conjunction::Part {
+                expr: compile(c, input)?,
+                movable: !krishiv_plan::may_raise(c, input.env.ansi)
+                    && krishiv_plan::is_deterministic(c),
+                cost: cost::class(c),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(conjunction::conjunction(parts))
+}
+
 /// Whether argument `i` of `f` may run on rows Spark would not evaluate it
 /// on: it raises on no row ([`krishiv_plan::may_raise`]) and is
 /// deterministic, so evaluating it there cannot be observed.
@@ -932,9 +988,15 @@ fn runs_anywhere(f: &ResolvedFunction, i: usize, ansi: bool) -> bool {
         .is_some_and(|a| !krishiv_plan::may_raise(a, ansi) && krishiv_plan::is_deterministic(a))
 }
 
+/// `e IS NOT NULL`, built after optimization (the optimizer folds it over a non-nullable `e`,
+/// which would drop `e`'s evaluation and so what it raises).
+pub(crate) fn is_not_null(e: Arc<dyn PhysExpr>) -> Arc<dyn PhysExpr> {
+    logic::is_null(false, e)
+}
+
 /// Kleene `l AND r`.
 pub(crate) fn and(l: Arc<dyn PhysExpr>, r: Arc<dyn PhysExpr>) -> Arc<dyn PhysExpr> {
-    logic::and_or(true, l, r, false)
+    logic::and_or(true, l, r, false, false)
 }
 
 fn arity() -> krishiv_common::error::KrishivError {

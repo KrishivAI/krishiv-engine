@@ -26,6 +26,7 @@ mod conditional;
 mod crypto;
 mod csv;
 mod defs;
+mod describe;
 mod element;
 mod generator;
 mod geo;
@@ -34,6 +35,7 @@ mod hashing;
 mod hll;
 mod hof;
 mod json;
+mod leakproof;
 mod map;
 mod math;
 mod misc;
@@ -42,6 +44,7 @@ mod predicate;
 mod protobuf;
 mod r#struct;
 mod text;
+mod theta;
 mod time;
 mod time_window;
 mod url;
@@ -56,8 +59,9 @@ use std::sync::{Arc, LazyLock};
 pub use catalog::SparkFunction;
 pub use defs::legacy_day_count;
 pub use defs::{approx_percentile_result, exact_percentile_result};
+pub use describe::spark_function_description;
 pub use groups::{FunctionGroup, spark_function_groups};
-pub(crate) use json::parse_json_schema;
+pub(crate) use json::parse_json_schema_in;
 pub use variant::variant_castable;
 
 use crate::signature::{Arity, FunctionKind, Inputs, ResultType, SparkProfile};
@@ -184,6 +188,8 @@ pub enum Aggregate {
     /// deterministic)` and `mode() WITHIN GROUP (ORDER BY col)` forms.
     /// The input type.
     Mode,
+    /// `measure(m)` (Spark 4.2 metric views): never evaluated. The input type.
+    Measure,
     /// `listagg(expr[, delimiter])` (and `string_agg`, which the analyzer
     /// resolves as `listagg` for Spark's display name): the non-NULL
     /// values joined by the delimiter. The input type (`STRING` or
@@ -222,6 +228,12 @@ pub enum Aggregate {
     HllSketchAgg,
     /// `hll_union_agg(sketch[, allowDifferentLgConfigK])`: the union of HLL sketches; never NULL.
     HllUnionAgg,
+    /// `theta_sketch_agg(x[, lgNomEntries])` (Spark 4.1): a compact Theta sketch of the non-NULL values; never NULL.
+    ThetaSketchAgg,
+    /// `theta_union_agg(sketch[, lgNomEntries])` (Spark 4.1): the union of Theta sketches; never NULL.
+    ThetaUnionAgg,
+    /// `theta_intersection_agg(sketch)` (Spark 4.1): the intersection of Theta sketches; never NULL.
+    ThetaIntersectionAgg,
 }
 
 /// A built-in function.
@@ -246,6 +258,9 @@ pub struct FunctionDef {
     pub result: ResultType,
     /// How it runs.
     pub execution: Execution,
+    /// Whether it is declared leakproof (`registry/leakproof.rs`): a security barrier may run a
+    /// call of it on rows its policy rejects, when the call cannot raise for its arguments.
+    pub leakproof: bool,
 }
 
 impl fmt::Debug for FunctionDef {
@@ -259,6 +274,7 @@ impl fmt::Debug for FunctionDef {
             .field("arity", &self.arity)
             .field("inputs", &self.inputs)
             .field("execution", &self.execution)
+            .field("leakproof", &self.leakproof)
             .finish_non_exhaustive()
     }
 }
@@ -337,6 +353,8 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         "__find_in_set_lcase" => "__find_in_set_lcase",
         "__trim_collated" => "__trim_collated",
         "__icu_case" => "__icu_case",
+        "__like_fold" => "__like_fold",
+        "__like_fold_pattern" => "__like_fold_pattern",
         "__replace_lcase" => "__replace_lcase",
         "__translate_lcase" => "__translate_lcase",
         "__split_part_lcase" => "__split_part_lcase",
@@ -367,8 +385,7 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
             | "__startswith_lcase"
             | "__endswith_lcase"
             | "__find_in_set_lcase"
-            | "__json_table_value"
-            | "__json_table_exists"
+            | "__like_fold"
     ) {
         Arity::new([false, false, true, false, false, false, false], "2")
     } else {
@@ -419,6 +436,7 @@ impl Registry {
                     inputs: spec.inputs,
                     result: Arc::new(spec.result),
                     execution: spec.execution,
+                    leakproof: leakproof::declared(spec.name),
                 },
             );
         }
@@ -444,6 +462,12 @@ impl Registry {
             Some(s) if profile >= s.since => Lookup::KnownUnsupported,
             _ => Lookup::NotFound,
         }
+    }
+
+    /// Whether the implemented function `name` (lower case) is declared leakproof.
+    #[must_use]
+    pub fn leakproof(&self, name: &str) -> bool {
+        self.defs.get(name).is_some_and(|d| d.leakproof)
     }
 
     /// Every implemented function, sorted by name.

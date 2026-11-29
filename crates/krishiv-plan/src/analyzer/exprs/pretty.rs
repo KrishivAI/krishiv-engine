@@ -85,9 +85,16 @@ pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> St
                 TypedLiteralKind::TimestampLtz => "TIMESTAMP_LTZ",
                 TypedLiteralKind::Time => "TIME",
             };
-            // Spark names a time by its value, not by the text written.
+            // Spark names a time by its value, not by the text written (the
+            // analyzer's shown literal already holds the value at the
+            // profile's digits). A `TIME(7..=9)` literal keeps the zeros the analyzer padded
+            // to its precision (Spark 4.3 `Literal.sql`: `TIME '12:00:00.123456700'`).
+            let nanos_digits = value
+                .rsplit_once('.')
+                .is_some_and(|(_, f)| f.len() > 6 && f.bytes().all(|b| b.is_ascii_digit()));
             if *kind == TypedLiteralKind::Time
-                && let Some(n) = krishiv_kernels::cast::parse_time(value)
+                && !nanos_digits
+                && let Some(n) = krishiv_kernels::cast::parse_time_nanos(value)
             {
                 return format!("{keyword} '{}'", krishiv_kernels::cast::format_time(n));
             }
@@ -576,6 +583,11 @@ pub(super) fn call(
         (Some(Builtin::Remainder), 2) => infix("%"),
         (Some(Builtin::IntegralDivide), 2) => infix("div"),
         (Some(Builtin::Like), 2) => format!("{} LIKE {}", k[0], k[1]),
+        (Some(Builtin::Like), 3) => format!("{} LIKE {} ESCAPE '{}'", k[0], k[1], k[2]),
+        // Spark's `ILike` shows its escape character nowhere (4.1 to 4.3 runs).
+        _ if name.eq_ignore_ascii_case("ilike") && k.len() == 3 => {
+            format!("ilike({}, {})", k[0], k[1])
+        }
         (Some(Builtin::Not), 1) => format!("(NOT {})", k[0]),
         (Some(Builtin::Negative), 1) => format!("(- {})", k[0]),
         (Some(Builtin::IsNull), 1) => format!("({} IS NULL)", k[0]),
@@ -591,6 +603,14 @@ pub(super) fn call(
                 }
             }
             s + " END"
+        }
+        // Spark names `variant_get(v, path, type)` without the type
+        // (golden `column-names-variant-get.json`, 4.0 to 4.3).
+        _ if (name.eq_ignore_ascii_case("variant_get")
+            || name.eq_ignore_ascii_case("try_variant_get"))
+            && k.len() == 3 =>
+        {
+            format!("{name}({}, {})", k[0], k[1])
         }
         // `uuid(seed)`: the seed is no child of Spark's `Uuid`, so it is
         // not shown (Spark 4.2.0 names `uuid(5)` as `uuid()`).

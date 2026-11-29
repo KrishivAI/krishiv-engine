@@ -236,6 +236,7 @@ impl Walk {
                 | PlanNode::Tail { .. }
                 | PlanNode::SubqueryAlias { .. }
                 | PlanNode::WithCte { .. }
+                | PlanNode::SecurityBarrier { .. }
                 | PlanNode::JoinHint { .. }
                 | PlanNode::Repartition { .. }
                 | PlanNode::Sample { .. }
@@ -244,6 +245,12 @@ impl Walk {
                 | PlanNode::Expand { .. }
                 | PlanNode::Generate { .. } => {}
                 PlanNode::Join {
+                    left,
+                    right,
+                    condition,
+                    ..
+                }
+                | PlanNode::AsOfJoin {
                     left,
                     right,
                     condition,
@@ -303,8 +310,10 @@ impl Walk {
                     }
                 }
                 // Unresolved forms: nothing proves what they read. A Python UDF over a relation
-                // (map, grouped and cogrouped map, table function) sees every column of it.
+                // (map, grouped and cogrouped map, table function) sees every column of it, and so
+                // does a metric-view read no aggregate rewrote (its expressions are unresolved).
                 PlanNode::Read(_)
+                | PlanNode::MetricViewRead { .. }
                 | PlanNode::MapPartitions { .. }
                 | PlanNode::GroupMap { .. }
                 | PlanNode::CoGroupMap { .. }
@@ -316,6 +325,7 @@ impl Walk {
                 | PlanNode::PipeOperator { .. }
                 | PlanNode::Distinct { .. }
                 | PlanNode::SetOp { .. }
+                | PlanNode::Zip { .. }
                 | PlanNode::Pivot { .. }
                 | PlanNode::Unpivot { .. }
                 | PlanNode::InlineTable { .. }

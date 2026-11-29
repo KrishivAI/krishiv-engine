@@ -168,7 +168,7 @@ pub(crate) fn too_deep_known(root: Node<'_>, height: &mut PtrMap<usize, usize>) 
         if height.contains_key(&(node.key() as usize)) {
             continue;
         }
-        children(node, &mut next);
+        depth_children(node, &mut next);
         if expanded {
             let below = next
                 .drain(..)
@@ -187,6 +187,30 @@ pub(crate) fn too_deep_known(root: Node<'_>, height: &mut PtrMap<usize, usize>) 
     false
 }
 
+/// [`children`], plus the dimension and measure expressions of a [`PlanNode::MetricViewRead`]:
+/// `for_each_expr` leaves them out (they are never resolved in place), but they nest like any other
+/// expression the plan holds, so the depth check measures them.
+fn depth_children<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
+    children(node, out);
+    if let Node::Plan(LogicalPlan {
+        node:
+            PlanNode::MetricViewRead {
+                dimensions,
+                measures,
+                ..
+            },
+        ..
+    }) = node
+    {
+        out.extend(
+            dimensions
+                .iter()
+                .chain(measures)
+                .map(|c| Node::Expr(&c.expr)),
+        );
+    }
+}
+
 /// Whether no unresolved node remains under `root`. A cast in
 /// [`CastMode::Default`] is unresolved: the analyzer pins its mode.
 pub(crate) fn all_resolved(root: Node<'_>) -> bool {
@@ -200,6 +224,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | PlanNode::ColumnNames { .. }
                 | PlanNode::PipeOperator { .. }
                 | PlanNode::SetOp { .. }
+                | PlanNode::Zip { .. }
                 | PlanNode::Pivot { .. }
                 | PlanNode::Unpivot { .. }
                 | PlanNode::InlineTable { .. }
@@ -210,6 +235,12 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                     JoinCondition::Natural | JoinCondition::Using(_) => false,
                     JoinCondition::None | JoinCondition::On(_) => true,
                 },
+                PlanNode::AsOfJoin {
+                    condition, as_of, ..
+                } => {
+                    !as_of.as_written
+                        && matches!(condition, JoinCondition::None | JoinCondition::On(_))
+                }
                 PlanNode::Scan(_)
                 | PlanNode::Range { .. }
                 | PlanNode::OneRowRelation
@@ -225,6 +256,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | PlanNode::Tail { .. }
                 | PlanNode::SubqueryAlias { .. }
                 | PlanNode::WithCte { .. }
+                | PlanNode::SecurityBarrier { .. }
                 | PlanNode::JoinHint { .. }
                 | PlanNode::Repartition { .. }
                 | PlanNode::CollectMetrics { .. }
@@ -239,7 +271,8 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 // Lowering builds the generator without its columns.
                 PlanNode::Generate { output, .. }
                 | PlanNode::UnionLoop { output, .. }
-                | PlanNode::UnionLoopRef { output, .. } => !output.is_empty(),
+                | PlanNode::UnionLoopRef { output, .. }
+                | PlanNode::MetricViewRead { output, .. } => !output.is_empty(),
             },
             Node::Expr(e) => match &e.node {
                 ExprNode::Column(_)
@@ -440,6 +473,23 @@ impl Teardown {
                     JoinCondition::None | JoinCondition::Using(_) | JoinCondition::Natural => {}
                 }
             }
+            PlanNode::AsOfJoin {
+                left,
+                right,
+                condition,
+                as_of,
+                ..
+            } => {
+                self.plans.extend([left, right]);
+                if let JoinCondition::On(e) = condition {
+                    self.exprs.push(e);
+                }
+                if let Some(m) = Arc::into_inner(as_of) {
+                    self.exprs.extend([m.left, m.right]);
+                    self.exprs.extend(m.tolerance);
+                    self.exprs.extend(m.distance);
+                }
+            }
             PlanNode::Sort { input, order, .. } => {
                 self.plans.push(input);
                 self.exprs
@@ -459,6 +509,7 @@ impl Teardown {
             }
             PlanNode::SubqueryAlias { input, .. }
             | PlanNode::Shift { input, .. }
+            | PlanNode::SecurityBarrier { input, .. }
             | PlanNode::JoinHint { input, .. }
             | PlanNode::Sample { input, .. }
             | PlanNode::ColumnNames { input, .. }
@@ -479,7 +530,19 @@ impl Teardown {
                 self.plans.push(input);
                 self.exprs.extend(params);
             }
-            PlanNode::SetOp { left, right, .. } => self.plans.extend([left, right]),
+            PlanNode::MetricViewRead {
+                input,
+                dimensions,
+                measures,
+                ..
+            } => {
+                self.plans.push(input);
+                self.exprs
+                    .extend(dimensions.into_iter().chain(measures).map(|c| c.expr));
+            }
+            PlanNode::SetOp { left, right, .. } | PlanNode::Zip { left, right } => {
+                self.plans.extend([left, right]);
+            }
             PlanNode::MapPartitions { input, .. } => self.plans.push(input),
             PlanNode::GroupMap { input, keys, .. } => {
                 self.plans.push(input);

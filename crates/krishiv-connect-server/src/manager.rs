@@ -42,6 +42,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use krishiv_common::PrincipalKind;
 use krishiv_common::config::{
     CONNECT_EXECUTE_ABANDONED_TOMBSTONES, CONNECT_MAX_SESSIONS, CONNECT_MAX_SESSIONS_PER_PRINCIPAL,
     CONNECT_SESSION_IDLE_TIMEOUT, CONNECT_SESSION_TOMBSTONES, Config, ConfigValue,
@@ -50,22 +51,68 @@ use krishiv_common::error::{
     InvalidHandleSessionChanged, InvalidHandleSessionClosed, InvalidHandleSessionNotFound,
     KrishivError, KrishivSessionLimit,
 };
-use krishiv_session::auth::{Authenticated, Role, Surface};
+use krishiv_connect::wire::ClientVersion;
+use krishiv_plan::analyzer::SparkProfile;
+use krishiv_session::auth::{Authenticated, Method, Role, Surface};
 use krishiv_session::{DataFrame, QueryId, Session, Transport};
 
 use crate::artifacts::SessionArtifacts;
 use crate::auth::SessionOwner;
 use crate::errors::SessionErrors;
 use crate::operation::{Operation, Operations};
-use crate::udf::{SessionPython, UdfHost};
+use crate::udf::{FunctionStore, SessionPython, UdfHost};
 
 /// Builds the session an authenticated caller gets for a new session id:
 /// its principal, and the policy of its role. The transport is the service the
 /// session is for (`Connect`, or `FlightSql` through
 /// [`SessionManager::get_or_create_with`], P3-T101 §2 H3), so the session can
 /// label what it records (its denials count under `Surface::of(transport)`).
-pub type SessionFactory =
-    dyn Fn(&Authenticated, Transport) -> Result<Session, KrishivError> + Send + Sync;
+/// The profile is the one the manager's [`ProfileChoice`] picks for the new session, `None` for
+/// the factory's own (its base session's).
+pub type SessionFactory = dyn Fn(&Authenticated, Transport, Option<SparkProfile>) -> Result<Session, KrishivError>
+    + Send
+    + Sync;
+
+/// How the manager picks the Spark profile of a new session (`krishiv.connect.sparkProfile`, ADR 0003
+/// update 2026-11-27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProfileChoice {
+    /// The factory's own profile for every session (an embedded server's base session).
+    #[default]
+    Base,
+    /// The profile of the Spark version a Connect client declares in `client_type` when the session
+    /// is created (`spark/3.5.10` is 3.5); the factory's own when it declares none, and on other
+    /// transports.
+    Auto,
+    /// This profile for every session, whatever the client declares.
+    Pinned(SparkProfile),
+}
+
+impl ProfileChoice {
+    /// The profile a new session takes for a client whose `client_type` is this, `None` for the
+    /// factory's own.
+    #[must_use]
+    pub fn for_client(self, client_type: Option<&str>) -> Option<SparkProfile> {
+        match self {
+            Self::Base => None,
+            Self::Auto => client_type
+                .and_then(ClientVersion::from_client_type)
+                .map(ClientVersion::profile),
+            Self::Pinned(p) => Some(p),
+        }
+    }
+
+    /// The choice a `krishiv.connect.sparkProfile` value names: `auto`, or a release line (`3.5` ..
+    /// `4.3`); `None` for anything else.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim();
+        if value.eq_ignore_ascii_case("auto") {
+            return Some(Self::Auto);
+        }
+        SparkProfile::from_line(value).map(Self::Pinned)
+    }
+}
 
 /// The manager's limits and timers.
 #[derive(Debug, Clone)]
@@ -149,7 +196,7 @@ pub struct SessionEntry {
     artifacts: Arc<SessionArtifacts>,
     /// The session's Python UDFs (P3-T014): their runtime exists from the first passed `Usage` check on
     /// `System("udf")`; its workers stop when the session is closed.
-    python: SessionPython,
+    python: Arc<SessionPython>,
     /// The DataFrames the session holds for the client (`checkpoint_command`, Spark's
     /// `SessionHolder.dataFrameCache`): id to frame, ended by
     /// `remove_cached_remote_relation_command` or with the session. A frame's rows and files end
@@ -260,7 +307,7 @@ impl SessionEntry {
 
     /// The session's Python UDFs.
     pub(crate) fn python(&self) -> &SessionPython {
-        &self.python
+        self.python.as_ref()
     }
 
     /// Closes the session's operations, then the session (its queries
@@ -372,8 +419,11 @@ impl<K: Clone + Eq + std::hash::Hash> Tombstones<K> {
 /// The Connect sessions of one server.
 pub struct SessionManager {
     factory: Box<SessionFactory>,
+    profiles: ProfileChoice,
     /// The server's Python UDF workers; `None` refuses Python UDFs.
     udfs: Option<Arc<dyn UdfHost>>,
+    /// The catalog of persisted Python UDFs; `None`: nothing is persisted.
+    function_store: Option<Arc<dyn FunctionStore>>,
     limits: SessionLimits,
     inner: Mutex<Inner>,
     epoch: Instant,
@@ -394,7 +444,9 @@ impl SessionManager {
     pub fn new(factory: Box<SessionFactory>, limits: SessionLimits) -> Self {
         Self {
             factory,
+            profiles: ProfileChoice::default(),
             udfs: None,
+            function_store: None,
             limits,
             inner: Mutex::new(Inner::default()),
             epoch: Instant::now(),
@@ -408,7 +460,22 @@ impl SessionManager {
     /// that builds each caller's session (`Session::new_session_as`).
     #[must_use]
     pub fn from_base(base: Session, limits: SessionLimits) -> Self {
-        Self::new(Box::new(move |_, _| Ok(base.new_session())), limits)
+        Self::new(
+            Box::new(move |_, _, profile| {
+                Ok(
+                    profile
+                        .map_or_else(|| base.new_session(), |p| base.new_session_with_profile(p)),
+                )
+            }),
+            limits,
+        )
+    }
+
+    /// Picks each new session's Spark profile by `choice` (default [`ProfileChoice::Base`]).
+    #[must_use]
+    pub fn with_profile_choice(mut self, choice: ProfileChoice) -> Self {
+        self.profiles = choice;
+        self
     }
 
     /// Runs the Python UDFs of every session this manager builds on `host`'s workers (the server's one
@@ -418,6 +485,14 @@ impl SessionManager {
     #[must_use]
     pub fn with_udf_host(mut self, host: Arc<dyn UdfHost>) -> Self {
         self.udfs = Some(host);
+        self
+    }
+
+    /// Keeps the Python UDFs a client persists (`krishiv.v1.PersistPythonFunction`) in `store`, per tenant, and
+    /// loads a tenant's into its sessions (at a session's first request that passes the UDF privilege check).
+    #[must_use]
+    pub fn with_function_store(mut self, store: Arc<dyn FunctionStore>) -> Self {
+        self.function_store = Some(store);
         self
     }
 
@@ -446,6 +521,8 @@ impl SessionManager {
         python: SessionPython,
         transport: Transport,
     ) -> Arc<SessionEntry> {
+        let python = Arc::new(python);
+        session.set_persisted_functions(Arc::new(crate::udf::SqlPersist(Arc::clone(&python))));
         session.set_client_info(transport, None, Some(client_user_id), Some(session.id()));
         Arc::new(SessionEntry {
             errors: Arc::new(SessionErrors::new(session.conf())),
@@ -519,12 +596,28 @@ impl SessionManager {
         observed: Option<&str>,
         client_user_id: &str,
     ) -> Result<Arc<SessionEntry>, KrishivError> {
-        self.get_or_create_with(
+        self.get_or_create_declared(caller, session_id, observed, client_user_id, None)
+    }
+
+    /// [`Self::get_or_create`] for a Connect client whose request's `client_type` is `client_type`:
+    /// a new session takes the profile the manager's [`ProfileChoice`] picks for it. An existing
+    /// session keeps its own.
+    ///
+    /// # Errors
+    /// As [`Self::get_or_create`].
+    pub fn get_or_create_declared(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        observed: Option<&str>,
+        client_user_id: &str,
+        client_type: Option<&str>,
+    ) -> Result<Arc<SessionEntry>, KrishivError> {
+        self.get_or_create_inner(
             caller,
-            session_id,
-            observed,
-            client_user_id,
+            (session_id, observed, client_user_id),
             Transport::Connect,
+            client_type,
         )
     }
 
@@ -544,6 +637,21 @@ impl SessionManager {
         client_user_id: &str,
         transport: Transport,
     ) -> Result<Arc<SessionEntry>, KrishivError> {
+        self.get_or_create_inner(
+            caller,
+            (session_id, observed, client_user_id),
+            transport,
+            None,
+        )
+    }
+
+    fn get_or_create_inner(
+        &self,
+        caller: &Authenticated,
+        (session_id, observed, client_user_id): (&str, Option<&str>, &str),
+        transport: Transport,
+        client_type: Option<&str>,
+    ) -> Result<Arc<SessionEntry>, KrishivError> {
         let surface = Surface::of(transport).unwrap_or(Surface::Connect);
         let key = Self::key(caller, session_id);
         if let Some(entry) = self.lookup(&key, caller, observed, surface)? {
@@ -557,8 +665,15 @@ impl SessionManager {
         }
         // Built without the lock; a racing create of the same key wins and
         // this one is closed unused.
-        let session = (self.factory)(caller, transport)?;
-        let python = SessionPython::new(self.udfs.as_ref(), &caller.principal.name, &session);
+        let session = (self.factory)(caller, transport, self.profiles.for_client(client_type))?;
+        let python = SessionPython::new(
+            self.udfs.as_ref(),
+            &principal_id(caller),
+            caller.principal.tenant.as_deref(),
+            caller.method != Method::None,
+            &session,
+        )
+        .with_store(self.function_store.as_ref());
         let entry = self.new_entry(
             caller,
             session,
@@ -1167,3 +1282,14 @@ fn write_foreign_record(caller: &Authenticated, handle: &'static str, surface: S
 
 #[cfg(test)]
 mod tests;
+
+/// The principal as the Python UDF runtime and the function catalog tell it apart: a user and a service of
+/// one name are two principals (the persisted-function owner and the untenanted key).
+pub(crate) fn principal_id(caller: &Authenticated) -> String {
+    let kind = match caller.principal.kind {
+        PrincipalKind::User => "user",
+        PrincipalKind::Service => "service",
+        _ => "other",
+    };
+    format!("{kind}:{}", caller.principal.name)
+}

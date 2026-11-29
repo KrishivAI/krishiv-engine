@@ -176,6 +176,20 @@ impl ClientVersion {
             _ => Some(Self::V4_3),
         }
     }
+
+    /// The Spark profile of this version: a session of a client that declares it answers as that
+    /// release does (ADR 0003 update 2026-11-27).
+    #[must_use]
+    pub const fn profile(self) -> krishiv_plan::analyzer::SparkProfile {
+        use krishiv_plan::analyzer::SparkProfile;
+        match self {
+            Self::V3_5 => SparkProfile::V3_5,
+            Self::V4_0 => SparkProfile::V4_0,
+            Self::V4_1 => SparkProfile::V4_1,
+            Self::V4_2 => SparkProfile::V4_2,
+            Self::V4_3 => SparkProfile::V4_3,
+        }
+    }
 }
 
 /// How to decode: the client's declared version and the deepest nesting accepted.
@@ -637,6 +651,25 @@ pub(crate) fn decode_echo(bytes: &[u8]) -> Result<crate::extension::Echo, Krishi
     crate::extension::Echo::decode(bytes).map_err(|_| {
         KrishivError::from(krishiv_common::error::ConnectInvalidPlanAssertionFailure {
             message: "the krishiv.v1.Echo extension does not decode".to_owned(),
+        })
+    })
+}
+
+/// Decodes the flat `krishiv.v1.PersistPythonFunction` extension message, as [`decode_echo`] does `Echo`.
+///
+/// # Errors
+/// As [`decode_echo`].
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a flat message, checked by `flat_message` (no group, no overrun) first"
+)]
+pub(crate) fn decode_persist_python_function(
+    bytes: &[u8],
+) -> Result<crate::extension::PersistPythonFunction, KrishivError> {
+    flat_message(bytes)?;
+    crate::extension::PersistPythonFunction::decode(bytes).map_err(|_| {
+        KrishivError::from(krishiv_common::error::ConnectInvalidPlanAssertionFailure {
+            message: "the krishiv.v1.PersistPythonFunction extension does not decode".to_owned(),
         })
     })
 }

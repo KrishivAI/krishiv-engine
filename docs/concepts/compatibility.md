@@ -37,7 +37,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | DDL and DML (CREATE/INSERT/DELETE on file-backed tables and views) | partial | Statements the golden suite covers are counted in its pass rates. |
 | `bucketBy` on writes | not yet | Fails with a clear unsupported-feature error. |
 | DataFrameWriterV2 (`writeTo`) | partial | `create` and `append` work in a Python session. `createOrReplace` and `replace` fail as REPLACE TABLE AS SELECT does; `overwrite(condition)` and `overwritePartitions` always fail with KRISHIV_UNSUPPORTED_FEATURE; `partitionedBy` and `clusterBy` fail when the write runs. Spark Connect clients cannot use `writeTo` yet. |
-| Spark version | partial | Krishiv 0.2 runs as Spark 4.2 only; Spark 3.5, 4.0 and 4.1 behaviour is not selectable yet. |
+| Spark version | partial | `krishiv server` gives each Spark Connect session the behaviour of the Spark release its client declares (`--spark-profile auto`, the default: a PySpark 3.5 client gets Spark 3.5 behaviour, ANSI mode off), or one release for every session (`--spark-profile 3.5` to `4.3`, also `krishiv.connect.sparkProfile`). Embedded sessions choose one with `SessionBuilder::profile`. Differences between releases are covered where the goldens show them, the ANSI default first. |
 
 ## Spark Connect
 
@@ -51,7 +51,8 @@ Status per surface. Anything not listed here is unknown and not supported.
 | --- | --- | --- |
 | Rust UDFs | supported |  |
 | Python `@udf` and scalar `pandas_udf` / `arrow_udf` | supported |  |
-| Grouped-aggregate and iterator `pandas_udf`, `applyInPandas`, `mapInPandas` | not yet | The two `pandas_udf` forms fail with NOT_IMPLEMENTED (eval types 202 and 204); `applyInPandas` and `mapInPandas` do not exist on `DataFrame` and raise `AttributeError`. |
+| Grouped-aggregate `pandas_udf`, `applyInPandas`, `mapInPandas`, `cogroup` | supported | Embedded relation UDFs run on the Python pool, one pool thread per task (`krishiv.python.udf.threads`). `barrier=True` is refused. Grouped-aggregate UDFs over a window (`.over(window)`) are refused. |
+| Scalar-iterator `pandas_udf` / `arrow_udf` | not yet | Refused as NOT_IMPLEMENTED when embedded. |
 
 ## Not covered
 
@@ -67,10 +68,10 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 ## Spark golden suite
 
-Measured against Apache Spark v4.2.0's own SQL test files (19284 statements in 349 files).
+Measured against Apache Spark v4.3.0's own SQL test files (20779 statements in 366 files).
 
 | Check | Passed | Total | Rate |
 | --- | --- | --- | --- |
-| Parse | 18796 | 18827 | 99.8% |
-| Error class of negative cases | 3458 | 3857 | 89.6% |
-| Result rows | 13674 | 15363 | 89.0% |
+| Parse | 19758 | 20308 | 97.2% |
+| Error class of negative cases | 3752 | 4049 | 92.6% |
+| Result rows | 15035 | 16686 | 90.1% |

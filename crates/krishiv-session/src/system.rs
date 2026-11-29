@@ -176,6 +176,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         ],
         "operators" => vec![
             ("query_id", Text, false),
+            ("session_id", Text, false),
             ("operator_id", Int, false),
             ("node_id", Int, true),
             ("name", Text, false),
@@ -237,6 +238,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
             ("partial", Flag, false),
             ("delegated_by", Text, true),
             ("hints", Hints, true),
+            ("planning_ns", Long, true),
         ],
         "partition_advice" => crate::partition_advice::layout(),
         "resource_groups" => crate::system_groups::layout(),
@@ -438,6 +440,7 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
         let l = |f: fn(&OperatorRow) -> i64| long(rows.iter().map(move |r| Some(f(r))));
         return vec![
             text(rows.iter().map(|r| Some(r.query_id.as_str()))),
+            text(rows.iter().map(|r| Some(r.session_id.as_str()))),
             Arc::new(Int32Array::from_iter(
                 rows.iter().map(|r| Some(r.operator_id)),
             )),
@@ -544,6 +547,7 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
             Arc::new(BooleanArray::from_iter(rows.iter().map(|_| Some(false)))),
             text(rows.iter().map(|r| r.delegated_by.as_deref())),
             columns::hints_column(&rows.iter().map(|r| r.hints.as_deref()).collect::<Vec<_>>()),
+            long(rows.iter().map(|r| r.planning_ns)),
         ];
     }
     let rows = capability_rows();
@@ -615,6 +619,8 @@ pub(crate) struct Sources {
     pub(crate) advice: Arc<crate::partition_advice::AdviceCell>,
     /// The declared catalogs the query's principal sees (`system.catalogs`, name resolution).
     pub(crate) catalogs: crate::catalog_registry::DeclaredView,
+    /// What lists the session catalog for `information_schema` (`None` in unit tests).
+    pub(crate) information: Option<crate::information_schema::Source>,
 }
 
 pub(crate) use crate::monitor::Monitor;
@@ -656,6 +662,15 @@ pub(crate) struct QueryRow {
     /// submit-to-end time of a query that reached admission (a statement refused earlier misses its parse and
     /// analysis there).
     pub(crate) wall_ns: Option<i64>,
+    /// `system.queries.planning_ns` (MODES-2): for a query that ran, the time it spent planning before
+    /// its run, outside `wall_ns` and the queue: its parse and analysis (once, in the first run of
+    /// the analysis) and the optimization and physical planning of this run, file listing included.
+    /// `None` for a row that never ran; a result-cache replay counts as not run. Known limits (review
+    /// of 5aad51d3c): the parse-to-analysis window includes the access checks and any `IDENTIFIER(..)`
+    /// query it evaluates; a command that runs a query (INSERT, CTAS, MERGE, a write) times that
+    /// query's analysis and planning, not the command's own parse; two actions running at once on
+    /// one DataFrame share its clock, so one row may take the other's physical planning.
+    pub(crate) planning_ns: Option<i64>,
     pub(crate) peak_memory_bytes: Option<i64>,
     pub(crate) error_class: Option<String>,
     /// The failure's message, cut and masked like the text.
@@ -697,12 +712,16 @@ pub(crate) struct QueryRow {
     /// The advisor's hints for a finished query; `None` for one that did not finish or ran with
     /// `krishiv.advisor.enabled=false` (`Some` of none: finished, nothing to say).
     pub(crate) hints: Option<Arc<[HintRow]>>,
+    /// The `seq` of the next query event of this row (P3 E9).
+    pub(crate) event_seq: u64,
 }
 
 /// One operator of a finished query, as `system.operators` lists it.
 #[derive(Debug, Clone)]
 pub(crate) struct OperatorRow {
     pub(crate) query_id: String,
+    /// The session that ran the query (set when the query finishes).
+    pub(crate) session_id: String,
     pub(crate) operator_id: i32,
     pub(crate) node_id: Option<i32>,
     pub(crate) name: String,
@@ -740,6 +759,7 @@ impl OperatorRow {
         let m = &e.metrics;
         Self {
             query_id: query_id.to_owned(),
+            session_id: String::new(),
             operator_id: i32::try_from(id.0).unwrap_or(i32::MAX),
             node_id: e.node.map(|v| i32::try_from(v).unwrap_or(i32::MAX)),
             name: e.name.to_string(),
@@ -967,6 +987,7 @@ impl QueryLog {
             submitted_at: std::time::Instant::now(),
             ended_ms: None,
             wall_ns: None,
+            planning_ns: None,
             peak_memory_bytes: None,
             error_class: None,
             error_message: None,
@@ -990,6 +1011,7 @@ impl QueryLog {
             workers: None,
             cancel_reason: None,
             hints: None,
+            event_seq: 0,
         }
     }
 
@@ -1104,6 +1126,20 @@ impl QueryLog {
     pub(crate) fn set_state(&self, id: &str, state: &'static str) {
         self.history
             .update(&self.session_id, id, |row| row.state = state);
+    }
+
+    /// Names the group the controller queued live row `id` in.
+    pub(crate) fn set_group(&self, id: &str, group: &str) {
+        self.history.update(&self.session_id, id, |row| {
+            row.resource_group = Some(group.to_owned());
+        });
+    }
+
+    /// Stamps live row `id` with the time its query spent planning (`system.queries.planning_ns`).
+    pub(crate) fn set_planning_ns(&self, id: &str, ns: i64) {
+        self.history.update(&self.session_id, id, |row| {
+            row.planning_ns = Some(ns);
+        });
     }
 
     /// Stamps the start of live row `id`: admission let it run.
@@ -1385,6 +1421,7 @@ impl QueryRow {
                 std::mem::size_of::<OperatorRow>()
                     + o.query_id.len()
                     + o.name.len()
+                    + o.session_id.len()
                     + o.pipelines.len() * 4
                     + o.extra
                         .iter()
@@ -1454,10 +1491,11 @@ impl Session {
     }
 
     /// Whether `parts`, the name after `USE NAMESPACE|DATABASE|SCHEMA`, is a namespace of the current `system`
-    /// catalog (which has none): any name while it is current, except one qualified with the session catalog.
-    pub(crate) fn names_a_system_namespace(&self, parts: &[String]) -> bool {
+    /// catalog (which has none): any name while it is current. No part of such a name is a catalog, so
+    /// `USE NAMESPACE spark_catalog.db` under `system` names `` `system`.`spark_catalog`.`db` ``;
+    /// `USE spark_catalog.db` is the way to the session catalog.
+    pub(crate) fn names_a_system_namespace(&self) -> bool {
         is_system(&self.state.catalog.current_catalog())
-            && !(parts.len() == 2 && parts[0].eq_ignore_ascii_case(crate::catalog::CATALOG))
     }
 
     /// A namespace named on its own (`SHOW TABLES IN ns`, `DESCRIBE SCHEMA ns`): `system` itself stays
@@ -1555,7 +1593,8 @@ impl Session {
         {
             return Err(krishiv_common::error::TableOrViewNotFound {
                 relation_name: format!("`{}`", parts.join("`.`")),
-                search_path: crate::catalog::search_path(),
+                // From the query's own snapshot, not the session as it is now.
+                search_path: crate::catalog::render_search_path(&env.catalog.sql_path_snapshot()),
             }
             .into());
         }

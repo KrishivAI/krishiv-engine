@@ -51,6 +51,8 @@ enum Outcome {
 enum Round {
     /// One of them is this write's commit.
     Landed(u64),
+    /// One of them carries this write's idempotency key: a retry of the same statement committed.
+    Keyed(u64),
     /// None conflicts; the last checked version.
     Clear(u64),
 }
@@ -84,9 +86,12 @@ pub async fn commit(
     let read_protocol = WriteProtocol::of(&snapshot);
     check_write(&staged.table, &read_protocol)?;
     let partition_columns = partition_columns(&snapshot, &staged.table)?;
+    // A file whose deletion vector is replaced is removed (and added again) as delta-spark's
+    // `RemoveFile`/`AddFile` pair: the conflict checker sees it as a removed file.
     let removes = staged
         .removes
         .iter()
+        .chain(&staged.dv_updates)
         .map(remove_actions)
         .collect::<Result<Vec<_>, _>>()?
         .concat();
@@ -117,6 +122,9 @@ pub async fn commit(
         staged,
     });
     let start_version = read_version + 1;
+    if let Some(version) = keyed_version(engine, &snapshot, &prepared).await? {
+        return Ok(deduplicated(version));
+    }
     let mut snapshot = snapshot;
     let mut attempts: u64 = 0;
     let mut conflicts: u32 = 0;
@@ -134,6 +142,7 @@ pub async fn commit(
                     attempts,
                     found_by_landed_check: false,
                     commits_since_checkpoint: Some(since_checkpoint),
+                    deduplicated: false,
                 });
             }
             Outcome::Conflicted(version) => {
@@ -145,6 +154,7 @@ pub async fn commit(
                     .await??;
                 let last = match round {
                     Round::Landed(v) => return Ok(landed(v, attempts)),
+                    Round::Keyed(v) => return Ok(deduplicated(v)),
                     Round::Clear(_) if out_of_attempts => {
                         return Err(retries_exceeded(
                             attempts,
@@ -158,6 +168,10 @@ pub async fn commit(
                     Round::Clear(last) => last,
                 };
                 snapshot = snapshot_at(engine, last, &prepared.staged.table).await?;
+                // The race may have been lost to the same statement (a retry that overlapped it).
+                if let Some(version) = keyed_version(engine, &snapshot, &prepared).await? {
+                    return Ok(deduplicated(version));
+                }
                 conflicts = conflicts.saturating_add(1);
                 backoff(engine, &limits, &prepared.staged.write_id, conflicts).await?;
             }
@@ -173,7 +187,10 @@ pub async fn commit(
 }
 
 /// The winners of the race lost at `version`, on the log pool: this write's commit among any
-/// of them is a landing; otherwise, unless `skip_checks`, each is checked in order.
+/// of them is a landing, and one carrying this write's idempotency key a deduplicated write
+/// (both before any conflict check and whatever `skip_checks`, so neither a conflict with the
+/// same statement's commit nor running out of attempts hides it); otherwise, unless
+/// `skip_checks`, each is checked in order.
 fn check_winners(
     e: &DeltaEngine,
     version: u64,
@@ -193,6 +210,12 @@ fn check_winners(
     {
         return Ok(Round::Landed(w.version));
     }
+    if let Some(key) = &p.staged.idempotency_key {
+        let app = super::idempotency_app_id(key);
+        if let Some(w) = winners.iter().find(|w| w.app_ids.contains(&app)) {
+            return Ok(Round::Keyed(w.version));
+        }
+    }
     if !skip_checks {
         for w in &winners {
             checker.check(w)?;
@@ -207,7 +230,42 @@ fn landed(version: u64, attempts: u64) -> Committed {
         attempts,
         found_by_landed_check: true,
         commits_since_checkpoint: None,
+        deduplicated: false,
     }
+}
+
+fn deduplicated(version: u64) -> Committed {
+    Committed {
+        version,
+        attempts: 0,
+        found_by_landed_check: false,
+        commits_since_checkpoint: None,
+        deduplicated: true,
+    }
+}
+
+/// The version of `snapshot` when it already has this statement's idempotency key.
+async fn keyed_version(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    p: &Arc<Prepared>,
+) -> Result<Option<u64>, KrishivError> {
+    let Some(key) = &p.staged.idempotency_key else {
+        return Ok(None);
+    };
+    let (s, app, table) = (
+        Arc::clone(snapshot),
+        super::idempotency_app_id(key),
+        p.staged.table.clone(),
+    );
+    let found = engine
+        .delta_blocking(move |e| {
+            s.get_app_id_version(&app, e)
+                .map(|v| v.map(|_| s.version()))
+                .map_err(|err| from_kernel(&err, &table))
+        })
+        .await??;
+    Ok(found)
 }
 
 /// One attempt, on the log pool.
@@ -218,7 +276,7 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
         .update_table(p.staged.operation.kernel(), p.engine_info.clone(), true)
         .with_commit_info(
             Box::new(KrishivEngineData::new(commit_info_row(p)?)),
-            commit_info_schema(),
+            commit_info_schema(p.staged.user_metadata.is_some()),
         );
     if !p.staged.operation_parameters.is_empty() {
         builder = builder.with_operation_parameters(p.staged.operation_parameters.clone());
@@ -232,6 +290,9 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
     let mut txn = builder
         .build(e, Box::new(FileSystemCommitter::new()))
         .map_err(|err| kernel(&err))?;
+    if let Some(key) = &p.staged.idempotency_key {
+        txn = txn.with_transaction_id(super::idempotency_app_id(key), 1);
+    }
     for add in &p.staged.adds {
         txn.add_files(Box::new(KrishivEngineData::new(add.clone())));
     }
@@ -242,6 +303,21 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
         )
         .map_err(|err| kernel(&err))?;
         txn.remove_files(rows);
+    }
+    if !p.staged.dv_descriptors.is_empty() {
+        let batches: Vec<_> = p
+            .staged
+            .dv_updates
+            .iter()
+            .map(|r| {
+                FilteredEngineData::try_new(
+                    Box::new(KrishivEngineData::new(r.scan_rows.clone())),
+                    r.selection.clone(),
+                )
+            })
+            .collect();
+        txn.update_deletion_vectors(p.staged.dv_descriptors.clone(), batches.into_iter())
+            .map_err(|err| kernel(&err))?;
     }
     Ok(match txn.commit(e) {
         Ok(CommitResult::Committed(c)) => Outcome::Committed {
@@ -336,8 +412,9 @@ fn retries_exceeded(
     started: Instant,
 ) -> KrishivError {
     let adds: usize = p.staged.adds.iter().map(RecordBatch::num_rows).sum();
-    // The adds, the removes and the commitInfo.
-    let actions = adds + removes + 1;
+    // The adds, the removes (a replaced deletion vector's file among them), the add of each
+    // file with a new vector and the commitInfo.
+    let actions = adds + removes + p.staged.dv_descriptors.len() + 1;
     DeltaMaxCommitRetriesExceeded {
         num_attempts: attempts.to_string(),
         start_version: start_version.to_string(),
@@ -348,16 +425,21 @@ fn retries_exceeded(
     .into()
 }
 
-/// The schema of Krishiv's commitInfo row.
-fn commit_info_schema() -> Arc<StructType> {
-    Arc::new(StructType::new_unchecked([
+/// The schema of Krishiv's commitInfo row; with `userMetadata` when the write sets it (the
+/// field is absent otherwise, as delta-spark leaves it out).
+fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
+    let mut fields = vec![
         StructField::nullable("isolationLevel", DataType::STRING),
         StructField::nullable("readVersion", DataType::LONG),
         StructField::nullable(
             "tags",
             MapType::new(DataType::STRING, DataType::STRING, true),
         ),
-    ]))
+    ];
+    if user_metadata {
+        fields.push(StructField::nullable("userMetadata", DataType::STRING));
+    }
+    Arc::new(StructType::new_unchecked(fields))
 }
 
 /// Krishiv's commitInfo row: `isolationLevel`, `readVersion` and the write id's tag.
@@ -373,30 +455,43 @@ fn commit_info_row(p: &Prepared) -> Result<RecordBatch, KrishivError> {
     .map_err(|e| from_kernel(&e, table))?;
     let read_version = i64::try_from(p.read_version)
         .map_err(|_| internal("the read version does not fit a long"))?;
+    let mut row = vec![
+        Scalar::String("Serializable".to_owned()),
+        Scalar::Long(read_version),
+        Scalar::Map(tags),
+    ];
+    if let Some(m) = &p.staged.user_metadata {
+        row.push(Scalar::String(m.clone()));
+    }
     create_many(
-        &commit_info_schema(),
-        &[vec![
-            Scalar::String("Serializable".to_owned()),
-            Scalar::Long(read_version),
-            Scalar::Map(tags),
-        ]],
+        &commit_info_schema(p.staged.user_metadata.is_some()),
+        &[row],
     )
     .map_err(|e| from_kernel(&e, table))
 }
 
-/// The schema of the commitInfo row of a create: `isolationLevel` and the write id's tag.
-pub(crate) fn write_id_schema() -> Arc<StructType> {
-    Arc::new(StructType::new_unchecked([
+/// The schema of the commitInfo row of a create: `isolationLevel`, the write id's tag and,
+/// when the write sets it, `userMetadata`.
+pub(crate) fn write_id_schema(user_metadata: bool) -> Arc<StructType> {
+    let mut fields = vec![
         StructField::nullable("isolationLevel", DataType::STRING),
         StructField::nullable(
             "tags",
             MapType::new(DataType::STRING, DataType::STRING, true),
         ),
-    ]))
+    ];
+    if user_metadata {
+        fields.push(StructField::nullable("userMetadata", DataType::STRING));
+    }
+    Arc::new(StructType::new_unchecked(fields))
 }
 
 /// The commitInfo row of a create (version 0 has no `readVersion`).
-pub(crate) fn write_id_row(write_id: &str, table: &str) -> Result<RecordBatch, KrishivError> {
+pub(crate) fn write_id_row(
+    write_id: &str,
+    user_metadata: Option<&str>,
+    table: &str,
+) -> Result<RecordBatch, KrishivError> {
     let tags = MapData::try_new(
         MapType::new(DataType::STRING, DataType::STRING, true),
         [(
@@ -405,14 +500,12 @@ pub(crate) fn write_id_row(write_id: &str, table: &str) -> Result<RecordBatch, K
         )],
     )
     .map_err(|e| from_kernel(&e, table))?;
-    create_many(
-        &write_id_schema(),
-        &[vec![
-            Scalar::String("Serializable".to_owned()),
-            Scalar::Map(tags),
-        ]],
-    )
-    .map_err(|e| from_kernel(&e, table))
+    let mut row = vec![Scalar::String("Serializable".to_owned()), Scalar::Map(tags)];
+    if let Some(m) = user_metadata {
+        row.push(Scalar::String(m.to_owned()));
+    }
+    create_many(&write_id_schema(user_metadata.is_some()), &[row])
+        .map_err(|e| from_kernel(&e, table))
 }
 
 /// The partition columns of `snapshot`, in schema order.

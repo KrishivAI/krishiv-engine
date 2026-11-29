@@ -36,6 +36,7 @@ mod error;
 mod format;
 pub mod io;
 pub mod json;
+mod local_path;
 mod name_mapping;
 mod options;
 pub mod parquet;
@@ -66,24 +67,28 @@ pub use format::{
 };
 #[cfg(unix)]
 pub use io::beneath::{AnchorError, BeneathStore};
+pub use io::local_dirs::LocalDirsAsMissing;
 #[cfg(unix)]
 pub use io::local_listing::SettledLocalFileSystem;
 pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
     FileRef, Held, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters, IoScheduler,
     KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, ObjectScheme, OpenedStore,
-    ParsedUrl, PinnedStore, PutIfAbsent, SampleKey, SecretResolver, StoreId, StorePolicy,
-    StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached, is_server_scoped_option,
-    parse_object_url, query_registry, register, register_with_options,
+    ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory, SampleKey, SecretResolver, StoreId,
+    StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached,
+    is_server_scoped_option, parse_object_url, query_registry, register, register_with_options,
 };
 pub use json::JsonFormat;
 /// Refuses an `hf://` directory or glob (no listing), from `krishiv-store`.
 pub use krishiv_store::check_hf_file_path;
 /// The egress address rule (design P3-T067 §5.1), from `krishiv-store`.
 pub use krishiv_store::egress;
+/// Per-location credential sources (design P3-T067 §4.1), from `krishiv-store`.
+pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 /// The egress policy's HTTP clients (design P3-T067 §5.2), from `krishiv-store`.
 #[cfg(feature = "cloud")]
 pub use krishiv_store::{PolicyConnector, Redirects, SharedHttpClients};
+pub use local_path::local_object_path;
 pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec,
     OptionWarning,
@@ -110,7 +115,7 @@ pub use request::{
 };
 pub use runtime_filter::{
     DisabledReason, FilterCounts, FilterForm, FilterId, FilterSnapshot, KeyFilter,
-    KeyFilterBuilder, KeyFilterOptions, Published, RowHash, RuntimeFilter, ScanFilter,
+    KeyFilterBuilder, KeyFilterOptions, Published, RangeSide, RowHash, RuntimeFilter, ScanFilter,
 };
 pub use scan::{ReadStats, ScanOptions, ScanStream};
 pub use scan_gate::ScanGate;

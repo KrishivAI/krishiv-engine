@@ -650,6 +650,30 @@ fn a_removed_group_takes_nothing_new_and_goes_with_its_last_query() {
             ("root.b".to_owned(), "removed"),
         ]
     );
+    let removed = rg.rows().into_iter().find(|r| r.state == "removed");
+    assert!(
+        removed.is_some_and(|r| r.config_etag.is_empty() && r.loaded_at_ms == 0),
+        "a removed row carries no etag or load time"
+    );
+    let active = rg
+        .rows()
+        .into_iter()
+        .find(|r| r.group_id == "root.a")
+        .unwrap_or_else(|| panic!("root.a is in the tree"));
+    assert_eq!(
+        active.config_etag,
+        rg.etag(),
+        "an active row has the new etag"
+    );
+    assert_ne!(rg.etag(), "");
+    assert_eq!(
+        active.loaded_at_ms,
+        i64::try_from(rg.loaded_at_ms()).unwrap_or(i64::MAX)
+    );
+    assert_ne!(
+        active.loaded_at_ms, 0,
+        "an active row has the new load time"
+    );
     // The selector for bob is gone: his next query goes to the default group.
     assert_eq!(routed(&rg, &request("bob")), "root.a");
     // The running query still counts in the parent, and ends cleanly.
@@ -763,6 +787,7 @@ fn a_replace_with_a_stale_etag_or_an_edited_file_changes_nothing() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_replace_refuses_a_link_a_read_only_file_and_an_invalid_document() {
     let (dir, path) = group_file(&two_leaves(1));
@@ -814,6 +839,7 @@ fn queries_queued_on_a_group_that_gains_subgroups_still_start() {
     assert_eq!(rg.counts("root.a"), Some((1, 0)));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_replace_in_a_directory_that_cannot_be_written_is_read_only() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -828,4 +854,35 @@ fn a_replace_in_a_directory_that_cannot_be_written_is_read_only() {
     if let Err(e) = result {
         assert_eq!(class_of(&e), ErrorClass::KrishivResourceGroupConfigReadOnly);
     }
+}
+
+#[test]
+fn a_waiting_query_reports_the_group_it_queued_in() {
+    let rg = ResourceGroups::from_json(CAPS, MEM).unwrap_or_else(|e| panic!("{e}"));
+    let holders: Vec<QueryRequest> = (0..2).map(|_| request("u")).collect();
+    let _running: Vec<_> = holders
+        .iter()
+        .map(|r| poll(&mut rg.admit(r)).map(Result::unwrap))
+        .collect();
+    let waiting = request("w");
+    let mut fut = rg.admit(&waiting);
+    assert!(poll(&mut fut).is_none());
+    assert_eq!(rg.queued_group(&waiting).as_deref(), Some("root.q"));
+    // A reload routes new requests to another group while this one keeps waiting in root.q.
+    let moved = r#"{
+      "rootGroups": [{"name": "root", "hardConcurrencyLimit": 2, "maxQueued": 3,
+                      "subGroups": [{"name": "q", "hardConcurrencyLimit": 2, "maxQueued": 3},
+                                    {"name": "z", "hardConcurrencyLimit": 2, "maxQueued": 3}]}],
+      "defaultGroup": "root.z"
+    }"#;
+    rg.reload_json(moved).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        rg.queued_group(&waiting).as_deref(),
+        Some("root.q"),
+        "a waiting query reports the group it waits in, not a fresh selection"
+    );
+    drop(fut);
+    // the entry is gone once the wait ends: the answer is a fresh selection again
+    assert_eq!(rg.queued_group(&waiting).as_deref(), Some("root.z"));
+    assert!(rg.waiting.lock().unwrap().is_empty());
 }

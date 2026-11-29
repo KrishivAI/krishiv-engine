@@ -30,8 +30,8 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     DataSourceNotFound, InternalError, KrishivError, LegacyErrorTemp1073, LocationAlreadyExists,
-    SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
-    TableOrViewNotFound, UnsupportedFeatureCatalogOperation,
+    SchemaAlreadyExists, SchemaNotEmpty, TableOrViewAlreadyExists, TableOrViewNotFound,
+    UnsupportedFeatureCatalogOperation,
 };
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_plan::TableVersion;
@@ -179,7 +179,8 @@ impl StoreCatalog {
     fn not_found(id: &TableIdent) -> KrishivError {
         TableOrViewNotFound {
             relation_name: id.to_string(),
-            search_path: crate::catalog::search_path(),
+            // This catalog has no session position: an id is always qualified.
+            search_path: crate::catalog::search_path_in(crate::catalog::NAMESPACE),
         }
         .into()
     }
@@ -243,6 +244,7 @@ impl StoreCatalog {
                 default: None,
                 comment: None,
                 char_varchar: c.char_varchar.clone(),
+                metric: None,
             })
             .collect();
         let table = TableName {
@@ -377,10 +379,7 @@ impl CatalogWrite for StoreCatalog {
             if self.store.alter_namespace(&name, &apply) {
                 Ok(())
             } else {
-                Err(SchemaNotFound {
-                    schema_name: format!("`{name}`"),
-                }
-                .into())
+                Err(crate::catalog::schema_not_found(&name))
             }
         })
     }
@@ -416,10 +415,7 @@ impl CatalogWrite for StoreCatalog {
             {
                 Ok(_dropped) => {}
                 Err(DropNamespaceError::Missing) => {
-                    return Err(SchemaNotFound {
-                        schema_name: format!("`{name}`"),
-                    }
-                    .into());
+                    return Err(crate::catalog::schema_not_found(&name));
                 }
                 Err(DropNamespaceError::NotEmpty) => {
                     return Err(SchemaNotEmpty {
@@ -460,10 +456,7 @@ impl CatalogWrite for StoreCatalog {
             let (namespace, name) = self.table(&info.ident)?;
             check_new_name(&name)?;
             if !self.store.has_namespace(&namespace) {
-                return Err(SchemaNotFound {
-                    schema_name: format!("`{namespace}`"),
-                }
-                .into());
+                return Err(crate::catalog::schema_not_found(&namespace));
             }
             // As the SQL create does (`Session::refuse_collated_namespace`): the schema's default collation
             // is not applied to new columns yet, so a table here would silently compare as `UTF8_BINARY`.
@@ -499,7 +492,7 @@ impl CatalogWrite for StoreCatalog {
             let managed = info.location.is_none();
             let location = info.location.as_deref().map_or_else(
                 || managed_location(&self.warehouse, &namespace, &name),
-                |l| PathBuf::from(l.strip_prefix("file:").unwrap_or(l)),
+                krishiv_exec::files::native_path,
             );
             let table = CatalogTable {
                 namespace,
@@ -607,6 +600,7 @@ impl CatalogWrite for StoreCatalog {
                     default: altered.defaults.get(&c.name).cloned(),
                     comment: altered.comments.get(&c.name).cloned(),
                     char_varchar: c.char_varchar.clone(),
+                    metric: None,
                 })
                 .collect();
             for (key, value) in altered.properties {
@@ -675,10 +669,7 @@ impl CatalogWrite for StoreCatalog {
             check_new_name(&to_namespace)?;
             check_new_name(&to_name)?;
             if !self.store.has_namespace(&to_namespace) {
-                return Err(SchemaNotFound {
-                    schema_name: format!("`{to_namespace}`"),
-                }
-                .into());
+                return Err(crate::catalog::schema_not_found(&to_namespace));
             }
             let table = self
                 .store
@@ -1529,9 +1520,11 @@ mod tests {
             schema_mode: None,
             definer: None,
             cte_precedence: None,
+            timestamp_ntz: None,
             functions: None,
             revision: 0,
             author: String::new(),
+            kind: crate::store::ViewKind::Sql,
         });
         let current = c.store.table("db", "v").unwrap();
         assert!(c.store.replace_table(&current, view));
@@ -1884,9 +1877,11 @@ mod tests {
             schema_mode: None,
             definer: None,
             cte_precedence: None,
+            timestamp_ntz: None,
             functions: None,
             revision: 0,
             author: String::new(),
+            kind: crate::store::ViewKind::Sql,
         });
         assert!(c.store.replace_table(&current, view));
         let e = rename(c, "v", "w").unwrap_err();

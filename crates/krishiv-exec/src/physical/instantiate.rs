@@ -49,7 +49,6 @@ use krishiv_io::{
 use krishiv_memory::SpillScope;
 use krishiv_plan::{AttrId, Expr};
 use krishiv_udf_sdk::UdfLibrary;
-use object_store::path::Path;
 
 use super::{
     AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, NestedLoopPlan, Partitioning, PhysNode,
@@ -74,9 +73,7 @@ use crate::operators::{
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
 use crate::planner::eval::{self, Compiled, EvalEnv, Input, PhysExpr};
-use crate::planner::nodes::{
-    BreakerNode, FanInNode, OperatorNode, OrderedInput, OrderedNode, SourceNode,
-};
+use crate::planner::nodes::{BreakerNode, OperatorNode, OrderedInput, OrderedNode, SourceNode};
 use crate::planner::subquery::{SubquerySink, SubqueryValue, WithSubqueries};
 use crate::shared::{Output, SharedSink, SharedSource};
 use crate::values::{
@@ -89,14 +86,16 @@ mod distributed;
 mod order;
 mod python_eval;
 mod python_relation;
+mod reads;
 mod table_write;
+mod union;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
 mod join;
 mod observe;
 use distributed::planned_schema_holds;
-pub(crate) use join::hash_join;
+pub(crate) use join::{hash_join, sort_merge_join};
 pub(crate) use observe::collect_metrics_op;
 use order::{limit_reads_in_order, range_ordered_evals, reads_range_in_order};
 
@@ -137,6 +136,8 @@ pub struct WorkerContext {
     exchange: Option<Arc<dyn Exchange>>,
     /// The job's broadcast builds on this worker, shared by its tasks.
     broadcasts: Option<Arc<BroadcastTables>>,
+    /// The rows one execution read from decided scans, shared by its tasks.
+    execution_reads: Option<Arc<crate::operators::ExecutionReads>>,
     /// Whether a partial and a final aggregate around an exchange run as one
     /// breaker (the default; see [`fused_aggregate`]).
     fuse_aggregates: bool,
@@ -228,6 +229,7 @@ impl WorkerContext {
             producer: Producer::default(),
             exchange: None,
             broadcasts: None,
+            execution_reads: None,
             fuse_aggregates: true,
         }
     }
@@ -404,6 +406,7 @@ impl fmt::Debug for WorkerContext {
             .field("producer", &self.producer)
             .field("exchange", &self.exchange.is_some())
             .field("broadcasts", &self.broadcasts.is_some())
+            .field("execution_reads", &self.execution_reads.is_some())
             .field("fuse_aggregates", &self.fuse_aggregates)
             .finish_non_exhaustive()
     }
@@ -1312,27 +1315,7 @@ impl Instantiation<'_> {
                     }),
                 })
             }
-            PhysNode::Union { inputs } => {
-                let mut nodes = Vec::with_capacity(inputs.len());
-                let mut schema: Option<SchemaRef> = None;
-                for i in inputs {
-                    let built = self.node(i)?;
-                    match &schema {
-                        None => schema = Some(built.schema),
-                        Some(s) if s.fields() != built.schema.fields() => {
-                            return Err(internal(
-                                "union inputs of different physical types".to_owned(),
-                            ));
-                        }
-                        Some(_) => {}
-                    }
-                    nodes.push(built.node);
-                }
-                Ok(Built {
-                    schema: schema.ok_or_else(|| internal("a union without inputs".to_owned()))?,
-                    node: Arc::new(FanInNode { inputs: nodes }),
-                })
-            }
+            PhysNode::Union { inputs } => self.union(inputs),
             PhysNode::WriteFiles { input, write } => self.write_files(input, write),
             PhysNode::TableWrite {
                 input,
@@ -1360,7 +1343,7 @@ impl Instantiation<'_> {
     }
 
     fn scan(&mut self, s: &ScanNode) -> Result<Built> {
-        let factory = self.worker.tables.provider(&s.scan)?.scan()?;
+        let factory = self.scan_factory(s)?;
         let factory = self.splits(s.id, factory)?;
         if s.row_id && !factory.supports_take() {
             return Err(internal(format!(
@@ -1489,7 +1472,7 @@ impl Instantiation<'_> {
             options,
             WriteOptions {
                 store: StoreId::new(&write.store),
-                dir: Path::from(write.dir.as_str()),
+                dir: krishiv_io::local_object_path(&[write.dir.as_str()])?,
                 task: self.task.partition,
                 job_uuid: effective_job_uuid(&write.job_uuid, self.task.attempt),
                 max_records_per_file: write.max_records_per_file,
@@ -1897,26 +1880,6 @@ fn residual(
         all = eval::and(e, all);
     }
     Ok(Some(Arc::new(Compiled(all)) as Arc<dyn Predicate>))
-}
-
-pub(crate) fn sort_merge_join(
-    probe: &SchemaRef,
-    build: &SchemaRef,
-    j: &SortMergeJoinPlan,
-    env: &EvalEnv,
-    spill: Option<SpillScope>,
-) -> Result<SortMergeJoin> {
-    SortMergeJoin::try_new(JoinSpec {
-        join_type: j.join_type,
-        probe_schema: Arc::clone(probe),
-        build_schema: Arc::clone(build),
-        probe_keys: j.probe_keys.clone(),
-        build_keys: j.build_keys.clone(),
-        null_safe: j.null_safe.clone(),
-        filter: residual(probe, build, j.residual.as_ref(), env)?,
-        single_match: j.single_match,
-        spill,
-    })
 }
 
 pub(crate) fn nested_loop_join(

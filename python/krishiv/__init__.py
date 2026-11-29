@@ -5,6 +5,7 @@ from typing import Any
 
 from krishiv import _cpu
 
+_cpu.warn_if_both_builds_installed()
 _cpu.ensure_supported()  # before the native module: an old CPU would die with SIGILL there
 
 from krishiv._console import Console, ui  # noqa: E402
@@ -14,7 +15,7 @@ from krishiv._udf_hooks import register as _register_udf_hooks  # noqa: E402
 from krishiv.sql.profile_view import ProfileView  # noqa: E402
 
 _register_udf_hooks()
-from krishiv._unsupported import SparkConf  # noqa: E402
+from krishiv._unsupported import SparkConf, SparkContext  # noqa: E402
 from krishiv.sql.session import SparkSession  # noqa: E402
 
 __all__ = [
@@ -22,6 +23,7 @@ __all__ = [
     "LocalConnect",
     "ProfileView",
     "SparkConf",
+    "SparkContext",
     "SparkSession",
     "__version__",
     "build_info",

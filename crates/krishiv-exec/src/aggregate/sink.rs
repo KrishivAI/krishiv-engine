@@ -13,7 +13,8 @@
 //!   whose results go to an output spill file of its own. Tasks run in
 //!   parallel on the blocking pool ([`disk`]). A task whose table does not
 //!   fit is split: the table and the rest of its input are re-partitioned by
-//!   the next hash bits into new tasks (up to `MAX_LEVEL`).
+//!   the next hash bits into new tasks (up to `max_level` of the runs'
+//!   width: level 0 is 8 to 64 partitions by the parallelism, `disk.rs`).
 //!
 //! `finalize` keeps all of this in the global state between steps and
 //! yields after each, so [`Sink::spill_global`] can free memory at any
@@ -25,14 +26,14 @@
 //! last chunk's reader is done with them.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, UnableToAcquireMemory};
 use krishiv_memory::{
-    ConsumerHandle, Reservation, SpillError, SpillFile, SpillReader, SpillScope, SpillSignal,
-    SpillWriter, Spillable as _,
+    ConsumerHandle, Reservation, SpillFile, SpillReader, SpillScope, SpillSignal, SpillWriter,
+    Spillable as _,
 };
 use krishiv_types::batch::{Batch, Weights};
 
@@ -44,7 +45,7 @@ use crate::ExchangeStats;
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, cancelled, internal};
 use crate::executor::{Executor, run_blocking};
-use crate::hash::{HashSeed, PARTITIONS, ProbeTotals};
+use crate::hash::{HashSeed, ProbeTotals, capped_level0_bits, max_level};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::output_spill::{OutputSpill, SpillUnread, Unfinished, refused};
 use crate::sync::{Event, Mutex, lock};
@@ -57,6 +58,7 @@ mod disk;
 mod held;
 mod parallel;
 mod parts;
+mod runs;
 #[cfg(test)]
 pub(super) use parts::{HANDBACKS, PANICS};
 
@@ -109,6 +111,13 @@ struct Counters {
     resizes: Arc<AtomicU64>,
     /// Partition tasks of the row tables' final phase.
     row_final_tasks: AtomicU64,
+    /// Thread-local row tables widened while their input was still folded.
+    row_widens_early: AtomicU64,
+    /// Thread-local row tables widened when their input ended (or in the
+    /// final phase, to match another table's width).
+    row_widens_late: AtomicU64,
+    /// Rows the widenings copied.
+    row_widened_rows: AtomicU64,
     /// Final-phase tasks whose presizing from the estimate grew their row
     /// pages or accumulators (counted once per task, even when the task stalls
     /// and runs again).
@@ -206,6 +215,10 @@ pub struct HashAggregate {
     /// pool at that point).
     #[cfg(test)]
     disk_merged_gate: Option<Arc<crate::testing::BlockingGate>>,
+    /// Tests: the width of level 0 of the spill runs, whatever the
+    /// parallelism ([`with_spill_bits`](Self::with_spill_bits)).
+    #[cfg(test)]
+    spill_bits: Option<u32>,
 }
 
 impl HashAggregate {
@@ -228,6 +241,8 @@ impl HashAggregate {
             disk_gate: None,
             #[cfg(test)]
             disk_merged_gate: None,
+            #[cfg(test)]
+            spill_bits: None,
         }))
     }
 
@@ -252,6 +267,8 @@ impl HashAggregate {
             disk_gate: None,
             #[cfg(test)]
             disk_merged_gate: None,
+            #[cfg(test)]
+            spill_bits: None,
         }))
     }
 
@@ -277,6 +294,7 @@ impl HashAggregate {
             output_gate: None,
             disk_gate: None,
             disk_merged_gate: None,
+            spill_bits: None,
         }))
     }
 
@@ -299,7 +317,17 @@ impl HashAggregate {
             output_gate: None,
             disk_gate: None,
             disk_merged_gate: None,
+            spill_bits: None,
         }))
+    }
+
+    /// `self` (unshared) writing level 0 of its spill runs `bits` wide,
+    /// whatever the parallelism.
+    #[cfg(test)]
+    pub(crate) fn with_spill_bits(self: Arc<Self>, bits: u32) -> Arc<Self> {
+        let mut me = Arc::into_inner(self).expect("an unshared aggregate");
+        me.spill_bits = Some(bits);
+        Arc::new(me)
     }
 
     /// [`new`](Self::new) whose result's spill waits at `gate` before it
@@ -319,6 +347,7 @@ impl HashAggregate {
             output_gate: Some(gate),
             disk_gate: None,
             disk_merged_gate: None,
+            spill_bits: None,
         }))
     }
 
@@ -339,6 +368,7 @@ impl HashAggregate {
             output_gate: None,
             disk_gate: Some(gate),
             disk_merged_gate: None,
+            spill_bits: None,
         }))
     }
 
@@ -361,6 +391,7 @@ impl HashAggregate {
             output_gate: None,
             disk_gate: Some(done),
             disk_merged_gate: Some(merged),
+            spill_bits: None,
         }))
     }
 
@@ -455,7 +486,10 @@ impl HashAggregate {
         let _ = reserve_to(&mut l.reservation, l.table.memory_size());
         // Widening is a cost choice: only with memory to spare.
         let r = &mut l.reservation;
-        l.table.widen_if(true, |bytes| r.try_grow(bytes).is_ok())?;
+        if let Some(rows) = l.table.widen_if(true, |bytes| r.try_grow(bytes).is_ok())? {
+            bump(&self.counters.row_widens_early, 1);
+            bump(&self.counters.row_widened_rows, rows as u64);
+        }
         shrink_to(&mut l.reservation, l.table.memory_size() + self.headroom());
         self.publish_spillable(l)?;
         Ok(None)
@@ -491,13 +525,27 @@ impl HashAggregate {
         self.spiller_for(ctx, Arc::clone(ctx.consumer().consumer()))
     }
 
-    /// A [`Spiller`] whose writers' scratch is `consumer`'s.
+    /// A [`Spiller`] whose writers' scratch is `consumer`'s. Every spiller of
+    /// one aggregate writes level 0 at one width (design
+    /// `0.4-agg-disk-overpartition` §2, §2a): the executor's parallelism,
+    /// the deterministic mode and the memory limit are the query's, the
+    /// drop-behind window the spill scope's.
     fn spiller_for(&self, ctx: &TaskContext, consumer: Arc<ConsumerHandle>) -> Option<Spiller> {
+        let scope = self.core.spec.spill.clone()?;
+        let bits = capped_level0_bits(
+            ctx.executor().parallelism(),
+            ctx.query().config().deterministic_order,
+            ctx.query().pool().effective_limit(),
+            scope.drop_behind_bytes(),
+        );
+        #[cfg(test)]
+        let bits = self.spill_bits.unwrap_or(bits);
         Some(Spiller {
+            level0_bits: bits,
             core: Arc::clone(&self.core),
             counters: Arc::clone(&self.counters),
             query: Arc::clone(ctx.query()),
-            scope: self.core.spec.spill.clone()?,
+            scope,
             consumer,
             batch_size: ctx.query().config().batch_size.max(1),
         })
@@ -513,9 +561,16 @@ struct Spiller {
     scope: SpillScope,
     consumer: Arc<ConsumerHandle>,
     batch_size: usize,
+    /// Width in bits of level 0 of the runs it writes (3..=6).
+    level0_bits: u32,
 }
 
 impl Spiller {
+    /// The deepest level a split may reach at this spiller's width.
+    pub(super) fn max_level(&self) -> u32 {
+        max_level(self.level0_bits)
+    }
+
     /// A writer for one spill run, finished before the spill returns: its
     /// scratch may use the pool's spill-scratch floor, so a spill of a full
     /// pool does not fail for want of its writer's buffers.
@@ -536,7 +591,7 @@ impl Spiller {
     /// Writes groups `from..` of `table` as one run of partition files at
     /// `level` (blocking I/O).
     fn write_run(&self, table: &Table, from: usize, level: u32, partition: u32) -> Result<Run> {
-        let parts = table.ids_by_partition(level, from);
+        let parts = table.ids_by_partition(level, self.level0_bits, from);
         let chunk = spill_chunk(table.memory_size(), table.len());
         self.write_parts(
             &parts,
@@ -545,79 +600,6 @@ impl Spiller {
             &|ids| table.state_batch(ids),
             partition,
         )
-    }
-
-    /// Writes the rows that each source's filter keeps as one run of
-    /// partition files at `level`: per partition file, the sources in
-    /// order (their merge order; blocking I/O). The sources mix driver
-    /// partitions, so the run keeps its insertion order.
-    ///
-    /// `files` holds the run's partition files so far: partitions already
-    /// written are skipped, so a run that stopped (its writer refused) is
-    /// resumed by another writer without writing or counting a file twice.
-    /// Each file's writer comes from `writer`; the inner error is a
-    /// writer's (a refused scratch among them: the partition being written
-    /// is dropped, the finished ones stay in `files`). `stop` set by another
-    /// writer's failure ends the run at its next chunk (an error, which
-    /// loses to that failure).
-    fn write_run_sources(
-        &self,
-        sources: &[(&RowTable, &dyn Fn(u32) -> bool)],
-        level: u32,
-        writer: &dyn Fn() -> std::result::Result<SpillWriter, SpillError>,
-        files: &mut [Option<SpillFile>],
-        stop: &AtomicBool,
-    ) -> Result<std::result::Result<(), SpillError>> {
-        let started = std::time::Instant::now();
-        let per: Vec<Vec<Vec<u32>>> = sources
-            .iter()
-            .map(|(t, keep)| {
-                let mut parts = t.ids_by_partition(level, 0);
-                for ids in &mut parts {
-                    ids.retain(|&r| keep(r));
-                }
-                parts
-            })
-            .collect();
-        let outcome = (|| {
-            for (p, file) in files.iter_mut().enumerate() {
-                if file.is_some() || per.iter().all(|parts| parts[p].is_empty()) {
-                    continue;
-                }
-                let mut w = match writer() {
-                    Ok(w) => w,
-                    Err(e) => return Ok(Err(e)),
-                };
-                for ((t, _), parts) in sources.iter().zip(&per) {
-                    let chunk = spill_chunk(t.memory_size(), t.len());
-                    for ids in row_chunks(&parts[p], chunk, t) {
-                        self.query.check_cancelled()?;
-                        if stop.load(AtomicOrdering::Acquire) {
-                            return Err(internal(
-                                "stopped: another spill writer failed".to_owned(),
-                            ));
-                        }
-                        if let Err(e) = w.write(&Batch::new(t.state_batch(ids)?)) {
-                            return Ok(Err(e));
-                        }
-                    }
-                }
-                *file = Some(self.finish(w)?);
-            }
-            Ok(Ok(()))
-        })();
-        self.time_run(started);
-        outcome
-    }
-
-    /// Adds one writer's time on a run, since `started`, to
-    /// `spill_write_ns` and `spill_write_max_ns`.
-    pub(super) fn time_run(&self, started: std::time::Instant) {
-        let ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        bump(&self.counters.spill_write_ns, ns);
-        self.counters
-            .spill_write_max_ns
-            .fetch_max(ns, AtomicOrdering::Relaxed);
     }
 
     /// Writes `chunks` of an in-memory result to one output file
@@ -1183,9 +1165,18 @@ fn held(inner: &Inner) -> usize {
 /// Makes the per-partition tasks of `runs` at `level`: runs of one
 /// partition merge in partition-index order (stable), so order-sensitive
 /// aggregates merge deterministically whatever thread spilled first.
-fn tasks_of(mut runs: Vec<Run>, level: u32, tasks: &mut Vec<(u32, Vec<SpillFile>)>) {
+///
+/// # Errors
+/// `INTERNAL_ERROR` when the runs of one level differ in width.
+fn tasks_of(mut runs: Vec<Run>, level: u32, tasks: &mut Vec<(u32, Vec<SpillFile>)>) -> Result<()> {
     runs.sort_by_key(|r| r.partition);
-    let mut by_part: Vec<Vec<SpillFile>> = (0..PARTITIONS).map(|_| Vec::new()).collect();
+    let width = runs.first().map_or(0, |r| r.files.len());
+    if runs.iter().any(|r| r.files.len() != width) {
+        return Err(internal(format!(
+            "aggregate spill runs of level {level} differ in width"
+        )));
+    }
+    let mut by_part: Vec<Vec<SpillFile>> = (0..width).map(|_| Vec::new()).collect();
     for run in runs {
         for (p, f) in run.files.into_iter().enumerate() {
             if let Some(f) = f {
@@ -1199,6 +1190,7 @@ fn tasks_of(mut runs: Vec<Run>, level: u32, tasks: &mut Vec<(u32, Vec<SpillFile>
             .filter(|f| !f.is_empty())
             .map(|f| (level, f)),
     );
+    Ok(())
 }
 
 impl HashAggregate {
@@ -1228,7 +1220,7 @@ impl HashAggregate {
                 // drivers' earlier spills, then the tables.
                 let mut all = std::mem::take(&mut inner.runs);
                 all.extend(runs);
-                tasks_of(all, 0, &mut inner.tasks);
+                tasks_of(all, 0, &mut inner.tasks)?;
                 Ok(())
             }) as Apply)
         }))
@@ -1294,8 +1286,8 @@ impl HashAggregate {
             inner.merged = 0;
             return Ok(Step::Yield);
         }
-        let end = (inner.merged + CHUNK).min(src.len());
-        let ids = src.ids(inner.merged..end);
+        let ids = src.state_ids(inner.merged..(inner.merged + CHUNK).min(src.len()));
+        let end = inner.merged + ids.len();
         let p = dst.prepare(&Batch::new(src.state_batch(&ids)?), true)?;
         let granted: usize = inner.granted.iter().map(Reservation::size).sum();
         let want = dst.projected(&p)? + dst.transient(&p);
@@ -1557,7 +1549,10 @@ impl Sink for HashAggregate {
         // now its input has ended, on this driver (in parallel with the
         // others), so the final phase merges partitions in parallel (see
         // `rowtable`'s width docs). Only with memory to spare.
-        table.widen_if(false, |bytes| reservation.try_grow(bytes).is_ok())?;
+        if let Some(rows) = table.widen_if(false, |bytes| reservation.try_grow(bytes).is_ok())? {
+            bump(&self.counters.row_widens_late, 1);
+            bump(&self.counters.row_widened_rows, rows as u64);
+        }
         if let (Some(mut report), Some(total)) = (exchange, &self.exchange) {
             table.record_exchange(&mut report);
             report.end_task();
@@ -1791,6 +1786,18 @@ impl Sink for HashAggregate {
                 (
                     "row_final_tasks",
                     c.row_final_tasks.load(AtomicOrdering::Relaxed),
+                ),
+                (
+                    "row_widens_early",
+                    c.row_widens_early.load(AtomicOrdering::Relaxed),
+                ),
+                (
+                    "row_widens_late",
+                    c.row_widens_late.load(AtomicOrdering::Relaxed),
+                ),
+                (
+                    "row_widened_rows",
+                    c.row_widened_rows.load(AtomicOrdering::Relaxed),
                 ),
                 (
                     "row_final_presized",

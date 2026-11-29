@@ -112,6 +112,8 @@ const RUNTIME_INDETERMINATE: &[&str] = &["str_to_map", "split_part"];
 const DEPENDS: &[&str] = &[
     // Spark hashes the collation key (`HllSketchAgg.update`); Krishiv has no key hashing yet.
     "hll_sketch_agg",
+    // The same for `ThetaSketchAgg.update` (the collation's sort key).
+    "theta_sketch_agg",
     "contains",
     "startswith",
     "endswith",
@@ -407,6 +409,43 @@ fn is_string(t: Option<&DataType>) -> bool {
 /// not be walked once per parent (`shared_expressions_stay_linear`).
 type Memo = std::collections::HashMap<usize, Option<(Collation, Strength)>>;
 
+/// `k`'s display cast to `want` (SQL-41: Spark names a literal of another collation as
+/// `'x' collate C` when the call's collation differs from the literal's).
+fn shown_cast(k: &Bound, want: Collation, origin: crate::Origin) -> Arc<Expr> {
+    Arc::new(
+        Expr::new(ExprNode::Cast {
+            expr: k.shown(),
+            to: if want.is_utf8_binary() {
+                DataType::String
+            } else {
+                DataType::collated_string(want)
+            },
+            mode: CastMode::Default,
+        })
+        .with_origin(origin),
+    )
+}
+
+/// `k`'s display: cast to `want` when it is a literal of another collation, as written otherwise.
+fn shown_literal_cast(
+    k: &Bound,
+    want: Collation,
+    origin: crate::Origin,
+    memo: &mut Memo,
+) -> Arc<Expr> {
+    let own = match k.ty.data_type.as_ref() {
+        Some(DataType::CollatedString(c)) => Some(*c),
+        Some(DataType::String) => Some(Collation::UTF8_BINARY),
+        _ => None,
+    };
+    let literal = matches!(strength_of(&k.shown(), memo), Some((_, Strength::Default)));
+    if literal && own.is_some_and(|o| o != want) {
+        shown_cast(k, want, origin)
+    } else {
+        k.shown()
+    }
+}
+
 /// The collation and strength `e` carries, when it is a string.
 fn strength_of(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strength)> {
     let key = std::ptr::from_ref(e) as usize;
@@ -547,6 +586,12 @@ enum RwArg {
     Kid(usize),
     /// The call's argument with its trailing spaces dropped (`_RTRIM` ignores them in a delimiter).
     RtrimKid(usize),
+    /// The call's argument through `__like_fold(mode, _)`: the text Spark's `UTF8_LCASE` `LIKE` (mode 0) or
+    /// `ILIKE` (mode 1) compares.
+    LikeFoldKid(usize, i32),
+    /// The pattern argument through `__like_fold_pattern(mode, _, escape)`: the escape (the second index)
+    /// is read off the pattern as written before the literals fold.
+    LikeFoldPatternKid(usize, usize, i32),
     /// An integer constant.
     Int(i32),
 }
@@ -591,6 +636,20 @@ fn collated_rewrite(name: &str, n: usize, c: Collation) -> Option<Option<Rewrite
                 "__trim_collated",
                 vec![RwArg::Int(mode), RwArg::Kid(src), RwArg::Kid(chars)],
             )
+        }
+        // Spark compiles the pattern with `CASE_INSENSITIVE | UNICODE_CASE` under `UTF8_LCASE`: each character is
+        // matched by Java's case folding (`__like_fold`). `_RTRIM` is not modelled.
+        ("like" | "ilike", 2 | 3) if lcase && !rtrim => {
+            let mode = i32::from(name == "ilike");
+            // The escape is read off the pattern as written, then the literals fold (`__like_fold_pattern`).
+            let mut args = vec![RwArg::LikeFoldKid(0, mode)];
+            if n == 3 {
+                args.push(RwArg::LikeFoldPatternKid(1, 2, mode));
+                args.push(RwArg::Kid(2));
+            } else {
+                args.push(RwArg::LikeFoldKid(1, mode));
+            }
+            ("like", args)
         }
         ("replace" | "translate", 3) if !lcase => return Some(None),
         ("replace", 3) => (
@@ -702,8 +761,14 @@ impl Resolver<'_> {
                     .as_ref()
                     .is_some_and(DataType::contains_collation)
             })
-            && let Some(bound) = self.keyed_comparison(e, kids, n, &name, in_agg, window_fn, cx)?
+            && let Some(mut bound) =
+                self.keyed_comparison(e, kids, n, &name, in_agg, window_fn, cx)?
         {
+            // Spark's `StringPredicate` is a `BinaryExpression` (nullable with its operands); the
+            // keys are binary, whose `contains` the registry types as always nullable.
+            if KEYED_SEARCH.contains(&name.as_str()) {
+                bound.ty.nullable = kids[..n].iter().any(|k| k.ty.nullable);
+            }
             return Ok(bound);
         }
         // `nullif`, `greatest` and `least` over strings of one `UTF8_LCASE` / `_RTRIM` type pick
@@ -976,23 +1041,13 @@ impl Resolver<'_> {
                 if let (Some(own), Some(want)) = (own, chosen)
                     && own != want
                     && literal
-                    && !matches!(name.as_str(), "btrim" | "nvl2")
+                    && !matches!(name.as_str(), "btrim" | "nvl2" | "like" | "ilike")
                     && !matches!(
                         name.as_str(),
                         "encode" | "decode" | "to_binary" | "try_to_binary"
                     )
                 {
-                    let shown = Expr::new(ExprNode::Cast {
-                        expr: k.shown(),
-                        to: if want.is_utf8_binary() {
-                            DataType::String
-                        } else {
-                            DataType::collated_string(want)
-                        },
-                        mode: CastMode::Default,
-                    })
-                    .with_origin(e.origin);
-                    k.shown = Some(Arc::new(shown));
+                    k.shown = Some(shown_cast(&k, want, e.origin));
                 }
                 if is_marker(k.ty.data_type.as_ref()) || is_collated(k.ty.data_type.as_ref()) {
                     k.ty.data_type = Some(DataType::String);
@@ -1280,14 +1335,7 @@ impl Resolver<'_> {
                 )
                 && k.ty.data_type != Some(DataType::collated_string(c))
             {
-                b.shown = Some(Arc::new(
-                    Expr::new(ExprNode::Cast {
-                        expr: k.shown(),
-                        to: DataType::collated_string(c),
-                        mode: CastMode::Default,
-                    })
-                    .with_origin(e.origin),
-                ));
+                b.shown = Some(shown_cast(k, c, e.origin));
             }
             b.carry_markers(std::slice::from_ref(k));
             keyed.push(b);
@@ -1639,7 +1687,21 @@ impl Resolver<'_> {
         )
         .with_origin(e.origin);
         let mut b = self.expr_node_inner(&Arc::new(call), &plain, in_agg, window_fn, cx)?;
-        b.shown = Some(with_children(e, kids.iter().map(Bound::shown).collect()));
+        let (chosen, _) = self.choose_collation(e, kids, 2, name)?;
+        let c = chosen.unwrap_or(Collation::UTF8_LCASE);
+        let mut memo = Memo::default();
+        let shown = kids
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                if i < 2 {
+                    shown_literal_cast(k, c, e.origin, &mut memo)
+                } else {
+                    k.shown()
+                }
+            })
+            .collect();
+        b.shown = Some(with_children(e, shown));
         Ok(Some(b))
     }
 
@@ -1687,7 +1749,32 @@ impl Resolver<'_> {
         )
         .with_origin(e.origin);
         let mut b = self.expr_node_inner(&Arc::new(call), &keyed, in_agg, window_fn, cx)?;
-        b.shown = Some(with_children(e, kids.iter().map(Bound::shown).collect()));
+        // A literal of another collation is shown cast to the call's by `shown_cast`
+        // (SQL-41: `instr(c COLLATE UTF8_LCASE, 'PL')` is `.., 'PL' collate UTF8_LCASE)`).
+        let mut memo = Memo::default();
+        let shown = kids
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                if i < 2 {
+                    shown_literal_cast(k, c, e.origin, &mut memo)
+                } else {
+                    k.shown()
+                }
+            })
+            .collect::<Vec<_>>();
+        // Spark's two-argument `locate` / `position` carries the start 1 it defaults to.
+        let mut shown_call = with_children(e, shown.clone());
+        if n == 2
+            && !matches!(name, "instr" | "find_in_set")
+            && let ExprNode::Function(call) = &e.node
+        {
+            let mut call = call.clone();
+            call.args = shown;
+            call.args.push(Arc::clone(&keyed[2].expr));
+            shown_call = Arc::new(Expr::new(ExprNode::Function(call)).with_origin(e.origin));
+        }
+        b.shown = Some(shown_call);
         Ok(Some(b))
     }
 
@@ -1742,6 +1829,44 @@ impl Resolver<'_> {
                     }
                     b
                 }
+                RwArg::LikeFoldKid(i, mode) => {
+                    let k = &kids[i];
+                    let b = if is_string(k.ty.data_type.as_ref()) {
+                        self.plain_string(k, e.origin, cx)?
+                    } else {
+                        k.clone()
+                    };
+                    let flag =
+                        Expr::new(ExprNode::Literal(Literal::Integer(mode))).with_origin(e.origin);
+                    let call = Expr::function("__like_fold", vec![flag, (*b.expr).clone()])
+                        .with_origin(e.origin);
+                    let shown = b.shown();
+                    let mut b = self.expr(&Arc::new(call), cx)?;
+                    b.shown = Some(shown);
+                    b
+                }
+                RwArg::LikeFoldPatternKid(i, esc, mode) => {
+                    let plain_of = |this: &mut Self, k: &Bound| {
+                        if is_string(k.ty.data_type.as_ref()) {
+                            this.plain_string(k, e.origin, cx)
+                        } else {
+                            Ok(k.clone())
+                        }
+                    };
+                    let b = plain_of(self, &kids[i])?;
+                    let esc = plain_of(self, &kids[esc])?;
+                    let flag =
+                        Expr::new(ExprNode::Literal(Literal::Integer(mode))).with_origin(e.origin);
+                    let call = Expr::function(
+                        "__like_fold_pattern",
+                        vec![flag, (*b.expr).clone(), (*esc.expr).clone()],
+                    )
+                    .with_origin(e.origin);
+                    let shown = b.shown();
+                    let mut b = self.expr(&Arc::new(call), cx)?;
+                    b.shown = Some(shown);
+                    b
+                }
                 RwArg::Int(v) => {
                     let lit =
                         Expr::new(ExprNode::Literal(Literal::Integer(v))).with_origin(e.origin);
@@ -1769,6 +1894,15 @@ impl Resolver<'_> {
         n: usize,
         name: &str,
     ) -> Result<(Option<Collation>, bool), AnalysisError> {
+        // `LIKE`/`ILIKE` (Spark 4.1 to 4.3 runs, `tests/fixtures/spark-*/like-lcase.json`) match by the
+        // collation of the value operand alone: `'Ab' LIKE 'a%' COLLATE UTF8_LCASE` is false.
+        if matches!(name, "like" | "ilike") && matches!(n, 2 | 3) {
+            match kids[0].ty.data_type.as_ref() {
+                Some(DataType::CollatedString(c)) => return Ok((Some(*c), false)),
+                Some(DataType::String) => return Ok((Some(Collation::UTF8_BINARY), false)),
+                _ => {}
+            }
+        }
         let mut memo = Memo::new();
         let items: Vec<(Collation, Strength)> = kids
             [selector_args(name).min(n)..collation_args(name, n).max(selector_args(name).min(n))]
@@ -1832,110 +1966,4 @@ fn indeterminate_strings(t: &DataType) -> DataType {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::AttrId;
-
-    fn leaf(c: Collation) -> Arc<Expr> {
-        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
-            crate::BoundColumn {
-                id: AttrId(1),
-                name: "c".to_owned(),
-                data_type: DataType::collated_string(c),
-                nullable: true,
-            },
-        ))))
-    }
-
-    #[test]
-    fn if_and_decode_count_only_their_result_positions() {
-        // if(cond, a, b): a and b; decode(e, s1, r1, s2, r2, default): r1, r2, default.
-        let ifs: Vec<bool> = (0..3).map(|i| is_result_arg("IF", i, 3)).collect();
-        assert_eq!(ifs, [false, true, true]);
-        let odd: Vec<bool> = (0..5).map(|i| is_result_arg("decode", i, 5)).collect();
-        assert_eq!(odd, [false, false, true, false, true]);
-        let even: Vec<bool> = (0..6).map(|i| is_result_arg("decode", i, 6)).collect();
-        assert_eq!(even, [false, false, true, false, true, true]);
-        assert!(is_result_arg("concat", 0, 2));
-    }
-
-    #[test]
-    fn a_collated_if_condition_gives_the_result_no_collation() {
-        let lcase = Collation::parse("UTF8_LCASE").unwrap();
-        let lit = |v: &str| Arc::new(Expr::new(ExprNode::Literal(Literal::String(v.to_owned()))));
-        let call = Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
-            name: "if".to_owned(),
-            qualifier: Vec::new(),
-            args: vec![leaf(lcase), lit("a"), lit("b")],
-            arg_names: Vec::new(),
-            distinct: false,
-            filter: None,
-            within_group: Vec::new(),
-        })));
-        let got = strength_of(&call, &mut Memo::new());
-        assert_eq!(got, Some((Collation::UTF8_BINARY, Strength::Default)));
-    }
-
-    #[test]
-    fn a_decode_takes_its_collation_from_its_results() {
-        let lcase = Collation::parse("UTF8_LCASE").unwrap();
-        let lit = |v: &str| Arc::new(Expr::new(ExprNode::Literal(Literal::String(v.to_owned()))));
-        let decode = |args: Vec<Arc<Expr>>| {
-            Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
-                name: "decode".to_owned(),
-                qualifier: Vec::new(),
-                args,
-                arg_names: Vec::new(),
-                distinct: false,
-                filter: None,
-                within_group: Vec::new(),
-            })))
-        };
-        // Spark 4.2.0: a collated expr is no result; a collated default is.
-        let plain = decode(vec![leaf(lcase), lit("a"), lit("x"), lit("y")]);
-        assert_eq!(
-            strength_of(&plain, &mut Memo::new()),
-            Some((Collation::UTF8_BINARY, Strength::Default))
-        );
-        let dflt = decode(vec![lit("a"), lit("a"), lit("x"), leaf(lcase)]);
-        assert_eq!(
-            strength_of(&dflt, &mut Memo::new()),
-            Some((lcase, Strength::Implicit))
-        );
-    }
-
-    /// `e = concat(e, e)` sixty times shares one child per level: a walk that expands the
-    /// sharing would visit 2^60 nodes.
-    #[test]
-    fn strength_of_a_shared_expression_dag_is_linear() {
-        let lcase = Collation::parse("UTF8_LCASE").unwrap();
-        let mut e = leaf(lcase);
-        for _ in 0..60 {
-            e = Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
-                name: "concat".to_owned(),
-                qualifier: Vec::new(),
-                args: vec![Arc::clone(&e), Arc::clone(&e)],
-                arg_names: Vec::new(),
-                distinct: false,
-                filter: None,
-                within_group: Vec::new(),
-            })));
-        }
-        let got = strength_of(&e, &mut Memo::new());
-        assert_eq!(got, Some((lcase, Strength::Implicit)));
-    }
-
-    #[test]
-    fn collation_and_typeof_end_the_propagation() {
-        let lcase = Collation::parse("UTF8_LCASE").unwrap();
-        for name in ["collation", "typeof"] {
-            let call = Expr::function(name, vec![Expr::clone(&leaf(lcase))]);
-            let got = strength_of(&call, &mut Memo::new());
-            assert_eq!(
-                got,
-                Some((Collation::UTF8_BINARY, Strength::Default)),
-                "{name}"
-            );
-        }
-    }
-}
+mod tests;

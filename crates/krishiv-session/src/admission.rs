@@ -57,6 +57,11 @@ pub struct Permit {
     group: Option<String>,
     priority: Option<u8>,
     class: Option<WorkloadClass>,
+    /// The query counted as running from admission until the permit drops
+    /// (after its tasks ended): the last one to end lets the executor
+    /// return freed memory (`krishiv_exec::idle`). Set by the session, never
+    /// by a controller; placeholders and controller-built permits hold none.
+    run: Option<krishiv_exec::QueryRun>,
 }
 
 impl Permit {
@@ -68,6 +73,7 @@ impl Permit {
             group: None,
             priority: None,
             class: None,
+            run: None,
         }
     }
 
@@ -80,6 +86,7 @@ impl Permit {
             group: None,
             priority: None,
             class: None,
+            run: None,
         }
     }
 
@@ -135,6 +142,12 @@ impl Permit {
         self.slot.as_deref().and_then(|s| s.downcast_ref::<T>())
     }
 
+    /// This permit counting its query as running until it drops.
+    pub(crate) fn with_run(mut self, run: krishiv_exec::QueryRun) -> Self {
+        self.run = Some(run);
+        self
+    }
+
     /// The per-query memory limit, if the controller set one.
     #[must_use]
     pub fn memory_budget(&self) -> Option<usize> {
@@ -167,6 +180,13 @@ pub trait AdmissionController: Send + Sync + fmt::Debug {
     /// is `true`; [`Unlimited`] returns `false`.
     fn uses_estimate(&self) -> bool {
         true
+    }
+
+    /// The group this controller would queue `request` in, shown in `system.queries.resource_group`
+    /// while the query waits (a visibility rule of `system.resource_groups` needs it). `None`
+    /// (the default) leaves the column empty until the query starts.
+    fn queued_group(&self, _request: &QueryRequest) -> Option<String> {
+        None
     }
 }
 

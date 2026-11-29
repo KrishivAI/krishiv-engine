@@ -192,6 +192,7 @@ impl Session {
                 udfs,
                 python_udfs,
                 python_runtime: Mutex::new(seed.python_runtime),
+                persisted_functions: Mutex::new(None),
                 sql_functions: seed.sql_functions,
                 commit_log_probes: Mutex::new(HashMap::new()),
                 number: runtime.next_session(),
@@ -247,10 +248,26 @@ impl Session {
     /// ```
     #[must_use]
     pub fn new_session(&self) -> Self {
+        self.new_session_with_profile(self.state.profile)
+    }
+
+    /// [`Self::new_session`] under another Spark profile: a server's session for a client that
+    /// declares an older Spark version (ADR 0003 update 2026-11-27).
+    ///
+    /// ```
+    /// use krishiv_plan::analyzer::SparkProfile;
+    /// let a = krishiv_session::Session::new()?;
+    /// let b = a.new_session_with_profile(SparkProfile::V3_5);
+    /// assert_eq!(b.spark_profile(), SparkProfile::V3_5);
+    /// assert_eq!(b.conf().get("spark.sql.ansi.enabled").as_deref(), Some("false"));
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn new_session_with_profile(&self, profile: krishiv_plan::analyzer::SparkProfile) -> Self {
         let state = &self.state;
         let runtime = Arc::clone(&state.runtime);
         let parts = SessionParts {
-            profile: state.profile,
+            profile,
             principal: Arc::clone(&state.principal),
             policy: Arc::clone(&state.policy),
             grants: state.grants.clone(),
@@ -259,7 +276,7 @@ impl Session {
         };
         // The runtime's starting configuration, validated when it was built
         // (for a private runtime, the builder's configuration).
-        let config = Config::clone(&runtime.config);
+        let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
     }
 
@@ -273,10 +290,22 @@ impl Session {
         principal: krishiv_common::principal::Principal,
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
     ) -> Self {
+        self.new_session_as_with_profile(principal, policy, self.state.profile)
+    }
+
+    /// [`Self::new_session_as`] under another Spark profile (the Connect server's profile choice,
+    /// ADR 0003 update 2026-11-27).
+    #[must_use]
+    pub fn new_session_as_with_profile(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
         let state = &self.state;
         let runtime = Arc::clone(&state.runtime);
         let parts = SessionParts {
-            profile: state.profile,
+            profile,
             principal: Arc::new(principal),
             policy,
             // The base session's grants policy is its own principal's: never the caller's. Without
@@ -286,7 +315,7 @@ impl Session {
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
         };
-        let config = Config::clone(&runtime.config);
+        let config = runtime.current_config();
         Self::on_runtime(runtime, config, parts)
     }
 
@@ -344,7 +373,7 @@ impl Session {
         let sql_functions = state.sql_functions.copy();
         let catalog = state.catalog.copy();
         let seed = Seed {
-            conf: state.conf.copy_onto(&state.runtime.config),
+            conf: state.conf.copy_onto(&state.runtime.current_config()),
             catalog,
             variables: state.variables.copy(),
             // Shared, not copied: the SDK's library has no copy (a public
@@ -817,6 +846,7 @@ impl Session {
             .queries
             .record_refused(policy, text, class, error, self.operation_id());
         self.state.queries.add_request_tags(&id, &self.request_tags);
+        super::ran::refused_in_script_statement(&id);
         id
     }
 }

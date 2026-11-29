@@ -712,6 +712,10 @@ fn session_time_zone_is_validated() {
         "+8:0",
         "1/2",
         "a//b",
+        " UTC ",
+        "UTC ",
+        " +01:00",
+        "Europe/Paris\t",
     ] {
         let e = c.set("spark.sql.session.timeZone", bad).unwrap_err();
         assert_eq!(
@@ -863,6 +867,26 @@ fn io_blocking_threads_parses_and_defaults() {
 }
 
 #[test]
+fn release_at_query_end_defaults_on_and_parses() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&MEMORY_RELEASE_AT_QUERY_END)
+            .and_then(ConfigValue::as_bool)
+    };
+    assert_eq!(get(&c), Some(true));
+    c.set("krishiv.memory.releaseAtQueryEnd", "false").unwrap();
+    assert_eq!(get(&c), Some(false));
+    let e = c
+        .set("krishiv.memory.releaseAtQueryEnd", "sometimes")
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("krishiv.memory.releaseAtQueryEnd"),
+        "{e}"
+    );
+    assert_eq!(get(&c), Some(false), "a rejected value leaves the setting");
+}
+
+#[test]
 fn agent_gate_defaults_to_one_gib_and_parses_sizes() {
     let mut c = Config::new();
     assert_eq!(
@@ -923,39 +947,13 @@ fn the_w1_rule_keys_default_on_and_are_user_settable() {
     }
 }
 
+mod asof_join;
 mod catalog_delegation;
 mod connect;
 mod delta;
 mod derived_keys;
 mod iceberg;
-
-#[test]
-fn group_key_code_defaults_off_and_parses() {
-    let mut c = Config::new();
-    assert_eq!(
-        c.get(&GROUP_KEY_CODE).and_then(ConfigValue::as_bool),
-        Some(false)
-    );
-    c.set("krishiv.optimizer.groupKeyCode", "true").unwrap();
-    assert_eq!(
-        c.get(&GROUP_KEY_CODE).and_then(ConfigValue::as_bool),
-        Some(true)
-    );
-    assert!(c.set("krishiv.optimizer.groupKeyCode", "maybe").is_err());
-}
-
-#[test]
-fn group_key_code_force_is_experimental_and_off() {
-    let mut c = Config::new();
-    assert!(!crate::experimental::is_enabled(&c, "groupKeyCodeForce"));
-    c.set("krishiv.experimental.groupKeyCodeForce", "true")
-        .unwrap();
-    assert!(crate::experimental::is_enabled(&c, "groupKeyCodeForce"));
-    assert!(
-        c.set("krishiv.experimental.groupKeyCodeForce", "maybe")
-            .is_err()
-    );
-}
+mod optimizer_sharing;
 
 #[test]
 fn semi_anti_join_order_defaults_on_and_is_user_settable() {
@@ -975,6 +973,41 @@ fn semi_anti_join_order_defaults_on_and_is_user_settable() {
 }
 
 #[test]
+fn exec_join_direct_index_defaults_on_and_is_user_settable() {
+    let mut c = Config::new();
+    assert_eq!(
+        c.get(&EXEC_JOIN_DIRECT_INDEX)
+            .and_then(ConfigValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(EXEC_JOIN_DIRECT_INDEX.settable_by, SettableBy::User);
+    c.set("krishiv.exec.join.directIndex", "false").unwrap();
+    assert_eq!(
+        c.get(&EXEC_JOIN_DIRECT_INDEX)
+            .and_then(ConfigValue::as_bool),
+        Some(false)
+    );
+}
+
+#[test]
+fn preserved_side_semi_join_defaults_on_and_is_user_settable() {
+    let mut c = Config::new();
+    let key = "krishiv.optimizer.preservedSideSemiJoin";
+    assert_eq!(
+        c.get(&PRESERVED_SIDE_SEMI_JOIN)
+            .and_then(ConfigValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(PRESERVED_SIDE_SEMI_JOIN.settable_by, SettableBy::User);
+    c.set(key, "false").unwrap();
+    assert_eq!(
+        c.get(&PRESERVED_SIDE_SEMI_JOIN)
+            .and_then(ConfigValue::as_bool),
+        Some(false)
+    );
+}
+
+#[test]
 fn eager_aggregation_defaults_on_and_parses() {
     let mut c = Config::new();
     assert_eq!(
@@ -989,6 +1022,25 @@ fn eager_aggregation_defaults_on_and_parses() {
     );
     assert!(
         c.set("krishiv.optimizer.eagerAggregation", "maybe")
+            .is_err()
+    );
+}
+
+#[test]
+fn pre_aggregate_expand_defaults_on_and_parses() {
+    let mut c = Config::new();
+    assert_eq!(
+        c.get(&PRE_AGGREGATE_EXPAND).and_then(ConfigValue::as_bool),
+        Some(true)
+    );
+    c.set("krishiv.optimizer.preAggregateExpand", "false")
+        .unwrap();
+    assert_eq!(
+        c.get(&PRE_AGGREGATE_EXPAND).and_then(ConfigValue::as_bool),
+        Some(false)
+    );
+    assert!(
+        c.set("krishiv.optimizer.preAggregateExpand", "maybe")
             .is_err()
     );
 }
@@ -1136,6 +1188,9 @@ fn settable_by_is_set_for_the_limits_a_user_must_not_raise() {
         "krishiv.io.cache.path",
         // One cap for the runtime's one shared store (design P2-E1 R6).
         "krishiv.resultCache.maxBytes",
+        // What bounds a role stays startup-only: `SetConfigDefaults` cannot widen it (P3-T066 §5.5).
+        "krishiv.io.local.allowedRoots",
+        "krishiv.io.objectStore.allowedPrefixes",
     ] {
         assert_eq!(
             lookup(key).map(|e| e.settable_by),
@@ -1525,6 +1580,39 @@ fn python_worker_entries_parse_and_default() {
 }
 
 #[test]
+fn python_worker_tenant_entries_parse_and_default() {
+    let mut c = Config::new();
+    assert_eq!(
+        c.get(&PYTHON_WORKER_MAX_PER_TENANT)
+            .and_then(ConfigValue::as_int),
+        Some(32)
+    );
+    assert_eq!(c.get(&PYTHON_WORKER_TENANT_MEMORY_LIMIT), None);
+    c.set("krishiv.python.worker.maxPerTenant", "4").unwrap();
+    c.set("krishiv.python.worker.tenantMemoryLimit", "512m")
+        .unwrap();
+    assert_eq!(
+        c.get(&PYTHON_WORKER_MAX_PER_TENANT)
+            .and_then(ConfigValue::as_int),
+        Some(4)
+    );
+    assert_eq!(
+        c.get(&PYTHON_WORKER_TENANT_MEMORY_LIMIT)
+            .and_then(ConfigValue::as_size),
+        Some(512 << 20)
+    );
+    assert!(c.set("krishiv.python.worker.maxPerTenant", "0").is_err());
+    assert!(
+        c.set("krishiv.python.worker.tenantMemoryLimit", "lots")
+            .is_err()
+    );
+    assert_eq!(
+        PYTHON_WORKER_MAX_PER_TENANT.settable_by,
+        SettableBy::Startup
+    );
+}
+
+#[test]
 fn access_provider_is_unset_and_startup_only() {
     let mut c = Config::new();
     assert_eq!(c.get(&ACCESS_PROVIDER), None);
@@ -1785,6 +1873,21 @@ fn exec_coalesce_input_defaults_on_and_parses() {
     assert_eq!(EXEC_COALESCE_INPUT.scope, Scope::Session);
 }
 
+/// The dataflow pipeline scheduler is on by default and takes a boolean.
+#[test]
+fn exec_dataflow_scheduling_defaults_on_and_parses() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&EXEC_DATAFLOW_SCHEDULING)
+            .and_then(ConfigValue::as_bool)
+    };
+    assert_eq!(get(&c), Some(true));
+    c.set("krishiv.exec.dataflowScheduling", "false").unwrap();
+    assert_eq!(get(&c), Some(false));
+    assert!(c.set("krishiv.exec.dataflowScheduling", "often").is_err());
+    assert_eq!(EXEC_DATAFLOW_SCHEDULING.scope, Scope::Session);
+}
+
 #[test]
 fn scan_instance_projection_defaults_on_and_parses_booleans() {
     let mut c = Config::new();
@@ -1800,4 +1903,82 @@ fn scan_instance_projection_defaults_on_and_parses_booleans() {
         c.set("krishiv.exec.scan.instanceProjection", "sometimes")
             .is_err()
     );
+}
+
+/// Design P3-T066 §5.5: a key that names a credential holds a secret reference (ADR 0038), never
+/// the secret, so `GetConfig` can show its value. A key whose last segment ends in one of these
+/// words is refused unless it is listed here with the reason it holds no secret.
+#[test]
+fn a_key_named_like_a_credential_is_on_the_allow_list() {
+    const WORDS: [&str; 5] = ["password", "secret", "token", "credential", "key"];
+    const ALLOWED: &[(&str, &str)] = &[
+        (
+            "krishiv.access.external.token",
+            "a secret reference (`env:NAME` or `file:/path`); the server refuses a literal at startup",
+        ),
+        (
+            "krishiv.write.idempotencyKey",
+            "a caller-chosen job id that makes a retried write a no-op, not a credential",
+        ),
+    ];
+    let mut found = Vec::new();
+    for e in REGISTRY {
+        let last = e
+            .key
+            .rsplit('.')
+            .next()
+            .unwrap_or(e.key)
+            .to_ascii_lowercase();
+        if WORDS.iter().any(|w| last.ends_with(w)) && !ALLOWED.iter().any(|(k, _)| *k == e.key) {
+            found.push(e.key);
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "keys named like a credential that are not on the allow list: {found:?}"
+    );
+}
+
+/// A registered value keeps the text it was set to (Spark's `setConfString` stores the string it validated), while
+/// its typed value is parsed; unset and reset drop or restore the text with the value.
+#[test]
+fn a_registered_value_keeps_the_text_it_was_set_to() {
+    let mut c = Config::new();
+    c.set("spark.sql.repl.eagerEval.enabled", " TRUE ").unwrap();
+    assert_eq!(
+        c.get(&REPL_EAGER_EVAL_ENABLED),
+        Some(&ConfigValue::Bool(true))
+    );
+    assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some(" TRUE "));
+    assert!(
+        c.explicit_registered_as_set()
+            .contains(&("krishiv.sql.repl.eagerEval.enabled", " TRUE ".to_owned()))
+    );
+    assert!(
+        c.explicit_registered()
+            .contains(&("krishiv.sql.repl.eagerEval.enabled", "true".to_owned()))
+    );
+    let baseline = c.clone();
+    c.unset("krishiv.sql.repl.eagerEval.enabled");
+    assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some("false"));
+    c.reset_key("spark.sql.repl.eagerEval.enabled", &baseline);
+    assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some(" TRUE "));
+}
+
+#[test]
+fn the_connect_spark_profile_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&CONNECT_SPARK_PROFILE)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    for v in ["3.5", "4.0", "4.1", "4.2", "4.3", "auto"] {
+        c.set("krishiv.connect.sparkProfile", v).unwrap();
+        assert_eq!(get(&c).as_deref(), Some(v));
+    }
+    for bad in ["3.4", "4", "4.4", "latest", ""] {
+        assert!(c.set("krishiv.connect.sparkProfile", bad).is_err(), "{bad}");
+    }
 }

@@ -13,6 +13,11 @@ impl Session {
         ids: &[krishiv_sql::ast::Span],
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
+        #[cfg(feature = "delta")]
+        if let Some(path) = self.delta_path_target(t, &env)? {
+            self.create_delta_path_table(t, &path, original).await?;
+            return self.empty_frame().await;
+        }
         let warehouse = self.warehouse_dir()?;
         let Some(new) = self.new_table(t, &env)? else {
             return self.empty_frame().await;
@@ -171,6 +176,14 @@ impl Session {
         let provider = self.provider_of(using)?;
         let name = self.table_name(&t.name, env)?;
         self.refuse_collated_namespace(&name)?;
+        // DeltaCatalog asks for the namespace before the session catalog checks the name
+        // (`CREATE-PATH.json` `relative_path`, `no_slash`: `SCHEMA_NOT_FOUND`).
+        #[cfg(feature = "delta")]
+        if provider.eq_ignore_ascii_case(crate::delta::DELTA)
+            && !self.state.catalog.store.has_namespace(&name.namespace)
+        {
+            return Err(crate::catalog::schema_not_found(&name.namespace));
+        }
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
         self.check_namespace(&name)?;
@@ -282,10 +295,7 @@ impl Session {
         if self.state.catalog.store.has_namespace(&name.namespace) {
             Ok(())
         } else {
-            Err(SchemaNotFound {
-                schema_name: format!("`{}`", name.namespace),
-            }
-            .into())
+            Err(crate::catalog::schema_not_found(&name.namespace))
         }
     }
 
@@ -509,6 +519,13 @@ impl Session {
                     "bucketBy",
                 ));
             }
+            // The kernel's create writes no `description`, where delta-spark writes the comment.
+            if table.comment.is_some() {
+                return Err(super::delta::delta_write_refused(
+                    quoted(&table.namespace, &table.name),
+                    "CREATE TABLE ... COMMENT on a new Delta table",
+                ));
+            }
             // Version 0 of a new Delta table with the rows (design section 4.1, "CTAS").
             drop(pre.take());
             let source =
@@ -554,6 +571,11 @@ impl Session {
             if let Some(owned) = owned {
                 owned.keep();
             }
+            // The idempotency key belongs to this one write, never to the table: stored, it would
+            // deduplicate every later write of the table.
+            table.options.retain(|k, _| {
+                !k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION)
+            });
             self.add_table(table, mode, true).await?;
             return Ok(());
         }
@@ -562,10 +584,19 @@ impl Session {
         } else {
             "errorifexists"
         };
-        let dirs = self.write_table_rows(&table, &df, write_mode, pre).await?;
+        let key =
+            super::explicit_key(&table.options, |v: &String| Some(v.as_str())).map(str::to_owned);
+        let dirs = self
+            .write_table_rows(&table, &df, write_mode, key.as_deref(), pre)
+            .await?;
         if let Some(owned) = owned {
             owned.keep();
         }
+        // The idempotency key belongs to this one write, never to the table: stored, it would
+        // deduplicate every later write of the table.
+        table
+            .options
+            .retain(|k, _| !k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION));
         self.add_table(table, mode, true).await?;
         // `RepairTableCommand`: the partitions written, with their file statistics.
         self.register_partitions(&name, &dirs, true);
@@ -640,7 +671,7 @@ impl Session {
                 None,
             )
         } else {
-            return Err(source.not_found());
+            return Err(source.not_found(self.search_path()));
         };
         let (provider, provider_written) = match &t.using {
             Some(u) => {
@@ -662,7 +693,7 @@ impl Session {
         };
         let external = t.location.is_some();
         let location = match &t.location {
-            Some(l) => PathBuf::from(l.strip_prefix("file:").unwrap_or(l)),
+            Some(l) => krishiv_exec::files::native_path(l),
             None => managed_location(&warehouse, &name.namespace, &name.name),
         };
         let table = CatalogTable {
@@ -720,11 +751,31 @@ impl Session {
             self.state.catalog.drop_table(&name.name);
             self.state.cache.invalidate_table(&name.name);
         } else if let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name) {
+            if table
+                .view
+                .as_ref()
+                .is_some_and(crate::store::ViewDef::is_metric)
+            {
+                // Spark 4.2's `DropTableCommand` drops a metric view (4.2.1 and 4.3.0 goldens):
+                // only a plain `VIEW` is refused.
+                self.forget_cached(name);
+                self.state
+                    .catalog
+                    .store
+                    .drop_table(&name.namespace, &name.name);
+                return Ok(());
+            }
             if table.view.is_some() {
                 return Err(WrongCommandForObjectType {
                     operation: "DROP TABLE".to_owned(),
                     required_type: "EXTERNAL or MANAGED".to_owned(),
-                    object_name: format!("{}.{}", name.namespace, name.name),
+                    // `CatalogTable.qualifiedName`, with the catalog (all releases).
+                    object_name: format!(
+                        "{}.{}.{}",
+                        crate::catalog::CATALOG,
+                        name.namespace,
+                        name.name
+                    ),
                     found_type: "VIEW".to_owned(),
                     alternative: "DROP VIEW".to_owned(),
                 }
@@ -741,7 +792,7 @@ impl Session {
                 remove_dir(&dir)?;
             }
         } else if !if_exists {
-            return Err(name.not_found());
+            return Err(name.not_found(self.search_path()));
         }
         Ok(())
     }
@@ -869,6 +920,18 @@ impl Session {
         self.empty_frame().await
     }
 
+    /// `ANALYZE TABLES [(FROM | IN) schema] COMPUTE STATISTICS [NOSCAN]`.
+    ///
+    /// The schema must exist, as in Spark. Spark records each table's size and skips a table it
+    /// cannot analyze; the engine keeps no table-level statistics, so nothing else happens.
+    pub(crate) async fn exec_analyze_tables(
+        &self,
+        a: &AnalyzeTables,
+    ) -> Result<DataFrame, KrishivError> {
+        self.show_namespace(a.namespace.as_ref()).await?;
+        self.empty_frame().await
+    }
+
     /// `DELETE FROM`, `UPDATE` and `MERGE INTO` a file-source table: Spark's
     /// v1 tables support none of them, and says so once the table resolves.
     pub(crate) async fn exec_row_level_change(
@@ -880,48 +943,23 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
-        let name = self.table_name(table, &env)?;
-        // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
-        #[cfg(feature = "delta")]
-        let by_path = match crate::access::ddl_parts(table, &env)?.as_slice() {
-            [format, path]
-                if format.eq_ignore_ascii_case("delta")
-                    && path.contains('/')
-                    && self
-                        .state
-                        .catalog
-                        .store
-                        .table(&name.namespace, &name.name)
-                        .is_none() =>
-            {
-                // The path as written: a table name is case-folded, a path is not.
-                Some(format!("delta.`{}`", path.replace('`', "``")))
-            }
-            _ => None,
-        };
-        #[cfg(not(feature = "delta"))]
-        let by_path: Option<String> = None;
-        // The statement's own check named the target as a table; a table by path changes the
-        // files at that path, so `Modify` on it is asked first, as a Delta save to the path asks.
-        #[cfg(feature = "delta")]
-        if by_path.is_some()
-            && let [_, path] = crate::access::ddl_parts(table, &env)?.as_slice()
-        {
-            let qualified = self.qualify_path(path)?;
-            self.authorize_qualified_root(
-                &qualified,
-                &[Privilege::Modify],
-                krishiv_sql::StatementClass::Write,
-            )
+        let target = self
+            .row_level_target_checked(table, operation, &env, changes, original)
             .await?;
-        }
-        let quoted = match by_path {
-            Some(q) => q,
-            None => {
-                self.table_for_write(&name, operation, &env)?;
-                name.quoted()
-            }
-        };
+        self.exec_row_level_change_on(target, alias, operation, changes, original)
+            .await
+    }
+
+    /// [`Self::exec_row_level_change`] on a target `row_level_target_checked` already resolved
+    /// and checked (`MERGE INTO` falls back here after its own check).
+    pub(crate) async fn exec_row_level_change_on(
+        &self,
+        (name, quoted): (TableName, String),
+        alias: Option<&krishiv_sql::ast::Ident>,
+        operation: &str,
+        changes: &RowChanges<'_>,
+        original: &str,
+    ) -> Result<DataFrame, KrishivError> {
         // Spark analyzes the condition and the new values against the table before it finds that the
         // table cannot change: an unknown column is the error then.
         // Each assigned column is analyzed as a reference, so an unknown one is the analyzer's own
@@ -962,11 +1000,20 @@ impl Session {
         }
         // Spark 4.2 does not resolve a running script's local variables in these statements (the
         // record shows `UNRESOLVED_COLUMN` for one), so the analysis does not see them either.
-        self.with_locals(Vec::new())
+        let analysis = self
+            .with_locals(Vec::new())
             .analyze_variable_query(&sql)
             .await?;
+        // A time travel clause in the condition or a value's subquery is refused where the relation resolves.
+        analysis
+            .env
+            .catalog
+            .check_reference_options(analysis.analyzed.plan.root())?;
         // A table whose provider offers a row-level table runs the statement (PR-DML).
+        // The target's `WITH (...)` options reach the table's scan builder, and no table of the
+        // session catalog takes them: the statement is refused as Spark refuses it for such a table.
         let op = match operation {
+            _ if !changes.options.is_empty() => None,
             "DELETE" => Some(krishiv_exec::planner::RowLevelOperation::Delete),
             "UPDATE TABLE" => Some(krishiv_exec::planner::RowLevelOperation::Update),
             _ => None,
@@ -988,16 +1035,20 @@ impl Session {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
+                        nested: parts.len() > 1,
                         column: parts.join("."),
                         value: (!crate::command::is_bare_default(value)).then(|| slice(value)),
                     }
                 })
                 .collect();
             let condition = changes.condition.map(slice);
-            if let Some(done) = self
-                .run_row_level(op, &quoted, &alias, condition.as_deref(), &assignments)
-                .await?
-            {
+            // The statement's hidden tables go at its end, a cancelled one's too.
+            let ran = super::row_level::Swept::new(
+                Arc::clone(&self.state.catalog),
+                self.run_row_level(op, &quoted, &alias, condition.as_deref(), &assignments),
+            )
+            .await;
+            if let Some(done) = ran? {
                 // The table's data changed: what read it is stale (as after an `INSERT`).
                 self.state.catalog.store.bump();
                 self.forget_column_stats(&name);
@@ -1010,6 +1061,131 @@ impl Session {
             operation: operation.to_owned(),
         }
         .into())
+    }
+
+    /// The table a row-level statement changes and the name it is read under: a Delta table by
+    /// path (`delta.`/path``, no catalog entry) as written, else a permanent table that may be
+    /// written by `operation`. The outer error is the name's or the path's own check; the inner one
+    /// is the target's refusal (`table_for_write`), which [`Self::row_level_target_checked`] orders
+    /// after the subqueries' time travel check, as Spark does.
+    async fn row_level_target(
+        &self,
+        table: &DdlName,
+        operation: &str,
+        env: &QueryEnv,
+    ) -> Result<Result<(TableName, String), KrishivError>, KrishivError> {
+        let name = self.table_name(table, env)?;
+        // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
+        // The raw path beside its quoted form.
+        #[cfg(feature = "delta")]
+        let by_path = match crate::access::ddl_parts(table, env)?.as_slice() {
+            [format, path]
+                if format.eq_ignore_ascii_case("delta")
+                    && super::delta_writes::is_delta_path(path)
+                    && self
+                        .state
+                        .catalog
+                        .store
+                        .table(&name.namespace, &name.name)
+                        .is_none() =>
+            {
+                // The path as written: a table name is case-folded, a path is not.
+                Some((path.clone(), format!("delta.`{}`", path.replace('`', "``"))))
+            }
+            _ => None,
+        };
+        #[cfg(not(feature = "delta"))]
+        let by_path: Option<(String, String)> = None;
+        let quoted = match by_path {
+            Some((path, quoted)) => {
+                // The statement's own check named the target as a table; a table by path changes
+                // the files at that path, so `Modify` on it is asked first, as a Delta save to the
+                // path asks.
+                #[cfg(feature = "delta")]
+                {
+                    let qualified = self.qualify_path(&path)?;
+                    self.authorize_qualified_root(
+                        &qualified,
+                        &[Privilege::Modify],
+                        krishiv_sql::StatementClass::Write,
+                    )
+                    .await?;
+                }
+                #[cfg(not(feature = "delta"))]
+                let _ = path;
+                quoted
+            }
+            None => {
+                if let Err(refusal) = self.table_for_write(&name, operation, env) {
+                    return Ok(Err(refusal));
+                }
+                name.quoted()
+            }
+        };
+        Ok(Ok((name, quoted)))
+    }
+
+    /// [`Self::row_level_target`], then a time travel clause in the statement's subqueries: Spark
+    /// analyzes the subqueries before it finds the target cannot change, so a time travel clause in
+    /// one is the error then; a target that does not exist is reported first.
+    pub(crate) async fn row_level_target_checked(
+        &self,
+        table: &DdlName,
+        operation: &str,
+        env: &QueryEnv,
+        changes: &RowChanges<'_>,
+        original: &str,
+    ) -> Result<(TableName, String), KrishivError> {
+        match self.row_level_target(table, operation, env).await? {
+            Ok(target) => {
+                self.refuse_time_travel_in_subqueries(changes, original)
+                    .await?;
+                Ok(target)
+            }
+            Err(refusal) => {
+                if refusal.error_class().name() != "TABLE_OR_VIEW_NOT_FOUND" {
+                    self.refuse_time_travel_in_subqueries(changes, original)
+                        .await?;
+                }
+                Err(refusal)
+            }
+        }
+    }
+
+    /// Analyzes each subquery of a `DELETE`, `UPDATE` or `MERGE` on its own and refuses a time travel clause
+    /// in it. Any other failure (a correlated column does not resolve alone) is left to the statement's own
+    /// analysis.
+    async fn refuse_time_travel_in_subqueries(
+        &self,
+        changes: &RowChanges<'_>,
+        original: &str,
+    ) -> Result<(), KrishivError> {
+        let mut queries: Vec<&krishiv_sql::ast::Query> = changes.sources.to_vec();
+        for e in changes
+            .condition
+            .into_iter()
+            .chain(changes.values.iter().copied())
+            .chain(changes.more.iter().copied())
+        {
+            super::all_subqueries(e, &mut queries);
+        }
+        let plain = self.with_locals(Vec::new());
+        for q in queries {
+            let Some(text) = original.get(q.span.start..q.span.end) else {
+                continue;
+            };
+            match plain.analyze_variable_query(text).await {
+                Ok(analysis) => analysis
+                    .env
+                    .catalog
+                    .check_reference_options(analysis.analyzed.plan.root())?,
+                Err(e) if e.error_class().name() == "UNSUPPORTED_FEATURE.TIME_TRAVEL" => {
+                    return Err(e);
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(())
     }
 
     /// Drops the cached relations that read the permanent table `name`: its data or existence changed.
@@ -1065,7 +1241,7 @@ pub(super) fn new_table_location(
             }
             .into());
         }
-        Some(l) => PathBuf::from(l.strip_prefix("file:").unwrap_or(l)),
+        Some(l) => krishiv_exec::files::native_path(l),
         None => managed_location(warehouse, &name.namespace, &name.name),
     };
     Ok((external, location))

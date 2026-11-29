@@ -34,7 +34,7 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).
 
-## Spark functions Krishiv does not run yet (75)
+## Spark functions Krishiv does not run yet (67)
 
 A name that is not in the data is reported as unknown and is not supported. A workaround is given only where one exists;
 an empty cell means there is none yet.
@@ -69,19 +69,11 @@ an empty cell means there is none yet.
 | [`kll_sketch_to_string_bigint`](../reference/sql/functions/kll_sketch_to_string_bigint.md) | not yet |  |
 | [`kll_sketch_to_string_double`](../reference/sql/functions/kll_sketch_to_string_double.md) | not yet |  |
 | [`kll_sketch_to_string_float`](../reference/sql/functions/kll_sketch_to_string_float.md) | not yet |  |
-| [`measure`](../reference/sql/functions/measure.md) | not yet |  |
 | [`python_worker_logs`](../reference/sql/functions/python_worker_logs.md) | not yet |  |
 | [`reflect`](../reference/sql/functions/reflect.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
 | [`schema_of_avro`](../reference/sql/functions/schema_of_avro.md) | not yet |  |
 | [`schema_of_variant_agg`](../reference/sql/functions/schema_of_variant_agg.md) | not yet |  |
 | [`sentences`](../reference/sql/functions/sentences.md) | not yet | for the words of one sentence: regexp_extract_all(str, '[A-Za-z0-9_]+', 0); Spark's sentence and word break rules are not reproduced |
-| [`theta_difference`](../reference/sql/functions/theta_difference.md) | not yet |  |
-| [`theta_intersection`](../reference/sql/functions/theta_intersection.md) | not yet |  |
-| [`theta_intersection_agg`](../reference/sql/functions/theta_intersection_agg.md) | not yet |  |
-| [`theta_sketch_agg`](../reference/sql/functions/theta_sketch_agg.md) | not yet | approx_count_distinct(expr) returns a distinct-count estimate; Theta sketches are not available |
-| [`theta_sketch_estimate`](../reference/sql/functions/theta_sketch_estimate.md) | not yet | approx_count_distinct(expr) over the raw column returns a distinct-count estimate; Theta sketches are not available |
-| [`theta_union`](../reference/sql/functions/theta_union.md) | not yet |  |
-| [`theta_union_agg`](../reference/sql/functions/theta_union_agg.md) | not yet |  |
 | [`try_reflect`](../reference/sql/functions/try_reflect.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
 | [`tuple_difference_double`](../reference/sql/functions/tuple_difference_double.md) | not yet |  |
 | [`tuple_difference_integer`](../reference/sql/functions/tuple_difference_integer.md) | not yet |  |
@@ -124,6 +116,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | Difference |
 | --- |
 | [Error ordering between two raising expressions](../concepts/known-differences.md#error-ordering-between-two-raising-expressions) |
+| [Spark 3.5 error-message parameters follow 4.x](../concepts/known-differences.md#spark-35-error-message-parameters-follow-4x) |
+| [Python UDF errors with an older PySpark client](../concepts/known-differences.md#python-udf-errors-with-an-older-pyspark-client) |
 | [Result cache, reproducible results (Krishiv extensions, off by default)](../concepts/known-differences.md#result-cache-reproducible-results-krishiv-extensions-off-by-default) |
 | [`EXPLAIN FORMAT JSON`, `EXPLAIN ANALYZE`, `EXPLAIN VERBOSE` (Krishiv extensions)](../concepts/known-differences.md#explain-format-json-explain-analyze-explain-verbose-krishiv-extensions) |
 | [Writers leave a `_krishiv_log` directory](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory) |
@@ -141,6 +135,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
+| [`describe`, `summary`, `freqItems` and sampling in Python](../concepts/known-differences.md#describe-summary-freqitems-and-sampling-in-python) |
 | [Inferred join filters differ from Spark's](../concepts/known-differences.md#inferred-join-filters-differ-from-sparks) |
 | [A multi-table `INSERT` that fails while it runs keeps the clauses written before](../concepts/known-differences.md#a-multi-table-insert-that-fails-while-it-runs-keeps-the-clauses-written-before) |
 | [Correlated subqueries with `spark.sql.optimizer.decorrelateInnerQuery.enabled` off](../concepts/known-differences.md#correlated-subqueries-with-sparksqloptimizerdecorrelateinnerqueryenabled-off) |
@@ -148,13 +143,21 @@ Each row links to the full description in [known differences](../concepts/known-
 | [SQL function bodies and the ANSI mode they were created under](../concepts/known-differences.md#sql-function-bodies-and-the-ansi-mode-they-were-created-under) |
 | [The relation cache is per session](../concepts/known-differences.md#the-relation-cache-is-per-session) |
 | [Checkpoint files and where a checkpoint lives](../concepts/known-differences.md#checkpoint-files-and-where-a-checkpoint-lives) |
+| [`${env:NAME}` and `${system:NAME}` in a server's SQL stay as written](../concepts/known-differences.md#envname-and-systemname-in-a-servers-sql-stay-as-written) |
+| [A second catalog, `system`, next to `spark_catalog`](../concepts/known-differences.md#a-second-catalog-system-next-to-spark_catalog) |
 | [`remote("local")` is not supported](../concepts/known-differences.md#remotelocal-is-not-supported) |
 | [A declared schema on a Delta read](../concepts/known-differences.md#a-declared-schema-on-a-delta-read) |
 | [Tags and global views](../concepts/known-differences.md#tags-and-global-views) |
 | [`krishiv server` (Spark Connect)](../concepts/known-differences.md#krishiv-server-spark-connect) |
+| [Declared catalogs (`krishiv.catalog.<name>.*`, `spark.sql.catalog.<name>`)](../concepts/known-differences.md#declared-catalogs-krishivcatalogname-sparksqlcatalogname) |
 | [`Dataset.observe`: where the counts differ from Spark's (follow-up P3-T084c)](../concepts/known-differences.md#datasetobserve-where-the-counts-differ-from-sparks-follow-up-p3-t084c) |
 | [Delta Lake writes](../concepts/known-differences.md#delta-lake-writes) |
+| [Spark 4.3's nanosecond timestamps and nanosecond clocks](../concepts/known-differences.md#spark-43s-nanosecond-timestamps-and-nanosecond-clocks) |
 | [HLL sketches: the compact form (`hll_sketch_agg`, `hll_union_agg`, `hll_union`)](../concepts/known-differences.md#hll-sketches-the-compact-form-hll_sketch_agg-hll_union_agg-hll_union) |
+| [Several grouped-aggregate pandas UDFs in one `agg`](../concepts/known-differences.md#several-grouped-aggregate-pandas-udfs-in-one-agg) |
+| [Metric views (`CREATE VIEW .. WITH METRICS LANGUAGE YAML`)](../concepts/known-differences.md#metric-views-create-view--with-metrics-language-yaml) |
+| [Pattern matching over collated strings (`LIKE`, `RLIKE`)](../concepts/known-differences.md#pattern-matching-over-collated-strings-like-rlike) |
+| [`NEAREST BY` joins run as a ranked cross join](../concepts/known-differences.md#nearest-by-joins-run-as-a-ranked-cross-join) |
 
 ## Where it runs
 

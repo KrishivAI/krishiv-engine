@@ -145,4 +145,8 @@ mod count_tests;
 #[cfg(test)]
 mod golden_tests;
 #[cfg(test)]
+mod infer_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_tests;

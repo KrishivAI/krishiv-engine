@@ -20,7 +20,7 @@ use serde_json::{Number, Value};
 use krishiv_session::auth::{Authenticated, Role};
 
 use crate::guard::Caller;
-use crate::internal::{Row, SystemTable, UiError, UiFuture, UiSource};
+use crate::internal::{InboundTrace, Row, SystemTable, UiError, UiFuture, UiSource};
 
 /// The principal of the UI's own session; its queries are hidden from the UI.
 pub const UI_PRINCIPAL: &str = "krishiv-ui";
@@ -47,6 +47,10 @@ pub struct SessionSource {
     /// Whether [`Self::anonymous`] is the one session the console shows ([`Self::over_session`]): a cancel from
     /// the editor is then that session's own.
     own_session: bool,
+    /// The server's Python UDF worker pool, when it has one ([`Self::with_udf_workers`]).
+    udf_workers: Option<crate::udf_workers::UdfWorkersProvider>,
+    /// Sessions the server only builds its clients' sessions from ([`Self::with_template_sessions`]).
+    templates: Vec<String>,
 }
 
 /// How long after a query ended its plan is still expected from the history writer.
@@ -110,6 +114,8 @@ impl SessionSource {
             sessions: Mutex::new(std::collections::HashMap::new()),
             stored: None,
             own_session: false,
+            udf_workers: None,
+            templates: Vec::new(),
         })
     }
 
@@ -134,13 +140,29 @@ impl SessionSource {
         self
     }
 
+    /// The same, not listing the sessions `ids` name: the ones a server builds every client's session from and no
+    /// client ever runs in, which the Sessions page would otherwise show as idle sessions an operator could end.
+    #[must_use]
+    pub fn with_template_sessions(mut self, ids: Vec<String>) -> Self {
+        self.templates = ids;
+        self
+    }
+
+    /// The same, with the server's Python UDF worker pool: the Resources page lists its workers. `provider`
+    /// runs on a request's task and must not block.
+    #[must_use]
+    pub fn with_udf_workers(mut self, provider: crate::udf_workers::UdfWorkersProvider) -> Self {
+        self.udf_workers = Some(provider);
+        self
+    }
+
     /// The same, also listing the newest of `stored`: what the history store (`krishiv.history.path`,
     /// [`krishiv_session::read_profile_history`], oldest first) held when the server started, so a server's
     /// history survives a restart (ADR 0024, the modes table). What finishes later is in the runtime's own
     /// tables; a query in both is shown as the runtime has it.
     #[must_use]
     pub fn with_stored_history(mut self, stored: &[krishiv_session::StoredProfile]) -> Self {
-        // The console's own reads are stored like any query (about two a second while a page is open): they
+        // The console's own reads are stored like any query (about one a second while a page is open): they
         // are dropped before the cut, or they would take every place in it.
         let users = newest_per_query(stored.iter().filter(|p| !of_console(p)));
         let newest = &users[users.len().saturating_sub(MAX_STORED_QUERIES)..];
@@ -183,29 +205,19 @@ impl SessionSource {
             .collect())
     }
 
-    /// Adds `client_type` to each query row: what the client of the query's session said it is
-    /// (`system.sessions`). A query whose session is no longer listed has none.
-    async fn add_client_types(&self, queries: &mut [Row]) -> Result<(), UiError> {
-        let sql = "SELECT session_id, client_type FROM system.sessions";
+    /// The ids of the queries session `session_id` ran, read with one narrow statement.
+    pub(crate) async fn query_ids_of(
+        &self,
+        session_id: &str,
+    ) -> Result<std::collections::HashSet<String>, UiError> {
+        let sql = "SELECT query_id, session_id FROM system.queries";
         let df = self.session.sql_boxed(sql).await.map_err(ui_error)?;
         let batches = df.collect_boxed().await.map_err(ui_error)?;
-        let clients: std::collections::HashMap<String, Value> = batches_to_rows(&batches)
-            .into_iter()
-            .filter_map(|mut s| match s.remove("session_id") {
-                Some(Value::String(id)) => Some((id, s.remove("client_type")?)),
-                _ => None,
-            })
-            .collect();
-        for query in queries {
-            let client = query
-                .get("session_id")
-                .and_then(Value::as_str)
-                .and_then(|id| clients.get(id));
-            if let Some(client) = client {
-                query.insert("client_type".to_owned(), client.clone());
-            }
-        }
-        Ok(())
+        Ok(batches_to_rows(&batches)
+            .iter()
+            .filter(|r| r.get("session_id").and_then(Value::as_str) == Some(session_id))
+            .filter_map(|r| query_id(r).map(str::to_owned))
+            .collect())
     }
 
     /// The session `caller` runs statements in, built on first use.
@@ -223,9 +235,11 @@ impl SessionSource {
         let key = self.owner_key(caller).unwrap_or_default();
         let mut sessions = lock(&self.sessions);
         // A session's policy is fixed for its life: a caller whose role differs from the one its session was built
-        // with (a group claim that moved) gets a new session, as the Connect session manager gives.
+        // with (a group claim that moved) gets a new session, as the Connect session manager gives. So does a
+        // caller whose session was ended (the Sessions page, an idle sweep): the editor keeps working.
         if let Some((role, s)) = sessions.get(&key)
             && *role == who.role
+            && !s.is_closed()
         {
             return Ok((key, s.clone()));
         }
@@ -312,8 +326,9 @@ async fn run_to_end(
     run: Arc<Mutex<Run>>,
     sql: String,
     tag: String,
+    trace: InboundTrace,
 ) {
-    supervise(&run, execute(editor, Arc::clone(&run), sql, tag)).await;
+    supervise(&run, execute(editor, Arc::clone(&run), sql, tag, trace)).await;
     drop(runtime);
 }
 
@@ -342,6 +357,7 @@ async fn execute(
     run: Arc<Mutex<Run>>,
     sql: String,
     tag: String,
+    trace: InboundTrace,
 ) -> Result<Option<RunOutput>, KrishivError> {
     // A cancel that came before the statement started: do not run it at all (a write would otherwise commit).
     if lock(&run).cancel_requested {
@@ -350,7 +366,9 @@ async fn execute(
     let df = editor
         .sql_with_boxed(
             &sql,
-            krishiv_session::QueryOptions::new().tags([tag.as_str()]),
+            krishiv_session::QueryOptions::new()
+                .tags([tag.as_str()])
+                .inbound_trace(trace.traceparent.as_deref(), trace.baggage.as_deref()),
         )
         .await?;
     // A cancel that came before the query was registered has nothing to stop yet: honour it now.
@@ -427,6 +445,9 @@ fn table_name(table: SystemTable) -> &'static str {
         SystemTable::Operators => "operators",
         SystemTable::Memory => "memory",
         SystemTable::Caches => "caches",
+        SystemTable::Sessions => "sessions",
+        SystemTable::ResourceGroups => "resource_groups",
+        SystemTable::PartitionAdvice => "partition_advice",
     }
 }
 
@@ -593,16 +614,56 @@ fn only_temporary(listing: &[Row], t: &str) -> bool {
     named.peek().is_some() && named.all(|temporary| temporary)
 }
 
+/// `system.queries` with the `client_type` of each query's session.
+const QUERIES_WITH_CLIENT: &str = "SELECT q.*, s.client_type FROM system.queries q \
+     LEFT JOIN system.sessions s ON q.session_id = s.session_id";
+
 impl UiSource for SessionSource {
+    fn udf_workers(&self) -> UiFuture<'_, Option<crate::udf_workers::UdfWorkers>> {
+        let pool = self.udf_workers.as_ref().and_then(|read| read());
+        Box::pin(async move { Ok(pool) })
+    }
+
     fn rows(&self, table: SystemTable) -> UiFuture<'_, Vec<Row>> {
         Box::pin(async move {
-            let sql = format!("SELECT * FROM system.{}", table_name(table));
+            // A query row carries `client_type`: what the client of the query's session said it is
+            // (`system.sessions`), null when the session is no longer listed. One statement reads both.
+            let sql = if table == SystemTable::Queries {
+                QUERIES_WITH_CLIENT.to_owned()
+            } else {
+                format!("SELECT * FROM system.{}", table_name(table))
+            };
             let df = self.session.sql_boxed(&sql).await.map_err(ui_error)?;
             let batches = df.collect_boxed().await.map_err(ui_error)?;
             let mut rows = batches_to_rows(&batches);
             if table == SystemTable::Queries {
+                // The runtime mints a session's id, so `system.sessions` holds one row per id and the join
+                // answers each query once. Two sessions may run a query under one operation id (the client
+                // chooses it, per session): both are listed.
                 rows.retain(|r| r.get("principal").and_then(Value::as_str) != Some(UI_PRINCIPAL));
-                self.add_client_types(&mut rows).await?;
+            }
+            // The console's own session is not a client's, nor is one the server only builds sessions from. The
+            // session the editor runs in is listed (what it runs shows on it) and marked: `close_session` refuses
+            // it, so the page offers no action. Where callers are identified each one's statements run in a
+            // session of its own, so the shared one is listed only once it has run something (the start-up
+            // token's local administrator): until then it is nobody's editor.
+            if table == SystemTable::Sessions {
+                let editor = self.anonymous.id();
+                let unused = |row: &Row| {
+                    self.caller_sessions.is_some()
+                        && row.get("queries_started").and_then(Value::as_i64) == Some(0)
+                };
+                rows.retain(|r| {
+                    let id = r.get("session_id").and_then(Value::as_str);
+                    r.get("principal").and_then(Value::as_str) != Some(UI_PRINCIPAL)
+                        && !id.is_some_and(|id| self.templates.iter().any(|t| t == id))
+                        && !(id == Some(editor) && unused(r))
+                });
+                for row in &mut rows {
+                    if row.get("session_id").and_then(Value::as_str) == Some(editor) {
+                        row.insert("endable".to_owned(), Value::Bool(false));
+                    }
+                }
             }
             if self.stored.is_none()
                 || !matches!(table, SystemTable::Queries | SystemTable::Operators)
@@ -683,6 +744,34 @@ impl UiSource for SessionSource {
         })
     }
 
+    fn cancel_in_session<'a>(
+        &'a self,
+        query_id: &'a str,
+        session_id: &'a str,
+    ) -> UiFuture<'a, bool> {
+        Box::pin(async move {
+            let Ok(id) = QueryId::parse(query_id) else {
+                return Ok(false);
+            };
+            Ok(self
+                .runtime
+                .cancel_in_session(session_id, &id, CancelReason::Admin))
+        })
+    }
+
+    fn close_session<'a>(&'a self, session_id: &'a str) -> UiFuture<'a, Option<usize>> {
+        Box::pin(async move {
+            // The console reads through its own session, and the editor of an unidentified caller runs in one
+            // shared session: ending either would break the console for everyone, so neither can be ended here.
+            // Any other session ends as an operator's kill (`killed` / `admin_kill`), the caller's own editor
+            // session included: the console does not know which session is the caller's.
+            if session_id == self.session.id() || session_id == self.anonymous.id() {
+                return Ok(None);
+            }
+            Ok(self.runtime.kill_session(session_id, CancelReason::Admin))
+        })
+    }
+
     fn catalog<'a>(&'a self, path: &'a [String]) -> UiFuture<'a, Vec<Row>> {
         Box::pin(catalog_rows(&self.session, path))
     }
@@ -692,6 +781,19 @@ impl UiSource for SessionSource {
     }
 
     fn sql_start<'a>(&'a self, sql: &'a str, caller: Option<&'a Caller>) -> UiFuture<'a, String> {
+        static NO_TRACE: InboundTrace = InboundTrace {
+            traceparent: None,
+            baggage: None,
+        };
+        self.sql_start_traced(sql, caller, &NO_TRACE)
+    }
+
+    fn sql_start_traced<'a>(
+        &'a self,
+        sql: &'a str,
+        caller: Option<&'a Caller>,
+        trace: &'a InboundTrace,
+    ) -> UiFuture<'a, String> {
         Box::pin(async move {
             // The statement runs as the caller, under the caller's policy. Only the local administrator (a server
             // with no authentication, whoever holds its start-up token) runs in the ordinary session; a caller no
@@ -778,6 +880,7 @@ impl UiSource for SessionSource {
                 run,
                 sql.to_owned(),
                 tag,
+                trace.clone(),
             ));
             Ok(id)
         })
@@ -1009,7 +1112,11 @@ impl UiSource for ProfilesSource {
             Ok(match table {
                 SystemTable::Queries => self.queries.clone(),
                 SystemTable::Operators => self.operators.clone(),
-                SystemTable::Memory | SystemTable::Caches => Vec::new(),
+                SystemTable::Memory
+                | SystemTable::Caches
+                | SystemTable::Sessions
+                | SystemTable::ResourceGroups
+                | SystemTable::PartitionAdvice => Vec::new(),
             })
         })
     }

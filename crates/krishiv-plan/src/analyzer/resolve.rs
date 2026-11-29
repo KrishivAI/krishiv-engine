@@ -69,6 +69,9 @@ pub(super) struct AggInfo {
     /// output, one row per distinct set, so an aggregate added to it later (a `HAVING` or `ORDER BY`
     /// call the select list does not hold) would run over those rows, not the query's.
     pub(super) distinct_rewritten: bool,
+    /// The aggregate of a metric-view read whose select list holds no aggregate yet: Spark rewrites
+    /// it only once it does, so an `ORDER BY` or `HAVING` over it still reads the view's measures.
+    pub(super) metric: Option<Arc<super::metric_view::Deferred>>,
 }
 
 impl AggInfo {
@@ -213,6 +216,9 @@ pub(super) struct Resolver<'a> {
     /// `exprs::expr_in`): every [`RESOLVE_STEP`] levels run on a fresh
     /// stack.
     pub(super) expr_depth: usize,
+    /// How many implicit casts binding has inserted (`implicit_cast_as`): a metric-view `ORDER BY`
+    /// or `HAVING` whose expressions need one fails as Spark's does (`metric_view.rs`).
+    pub(super) implicit_casts: std::cell::Cell<usize>,
     /// Nodes under the key argument of an AES call (ADR 0042), shared by
     /// every nested `expr_in` (lambda bodies, subqueries) so the secret
     /// context is inherited on all analysis paths; cleared when the
@@ -237,6 +243,12 @@ pub(super) struct Resolver<'a> {
     pub(super) in_stored_view: bool,
     /// SQL function calls inlined so far in this analysis (a budget).
     pub(super) sql_calls: usize,
+    /// The inlined SQL function calls in the order they were inlined (an inner call before the
+    /// call around it): each call's own node, kept alive here, its function's qualified name
+    /// and its arguments. Spark checks the arguments as the call's children
+    /// (`SQLFunctionExpression`) and compares the whole call with the grouping expressions
+    /// (`Resolver::call_keys`).
+    pub(super) inlined_calls: Vec<(Arc<Expr>, String, Vec<Arc<Expr>>)>,
     /// The first aggregate over a nondeterministic argument: Spark checks
     /// it after the operators' other rules, so any other error wins.
     pub(super) pending_nondeterministic: Option<AnalysisError>,
@@ -296,6 +308,7 @@ pub(super) fn resolve(
         columns: vec![BTreeSet::new(); b.securables.len()],
         depth: 0,
         expr_depth: 0,
+        implicit_casts: std::cell::Cell::new(0),
         secret: std::collections::HashSet::new(),
         secret_scope: false,
         op_outer: None,
@@ -307,6 +320,7 @@ pub(super) fn resolve(
         view_nodes: HashSet::new(),
         in_stored_view: false,
         sql_calls: 0,
+        inlined_calls: Vec::new(),
         pending_nondeterministic: None,
         built_ids: std::collections::HashSet::new(),
         declared: HashMap::new(),
@@ -411,7 +425,8 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
                 PlanNode::MapPartitions { output, .. }
                 | PlanNode::GroupMap { output, .. }
                 | PlanNode::CoGroupMap { output, .. }
-                | PlanNode::PythonTableFunction { output, .. } => output.iter().for_each(&mut bump),
+                | PlanNode::PythonTableFunction { output, .. }
+                | PlanNode::MetricViewRead { output, .. } => output.iter().for_each(&mut bump),
                 PlanNode::CteRef(r) => r.output.iter().for_each(&mut bump),
                 PlanNode::Shift { offset, .. } => shifts = shifts.saturating_add(*offset),
                 // The `exists` column is defined by the join alone: an
@@ -449,6 +464,14 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         return Err(AnalysisError::new(FailedToParseTooComplex {}, root.origin));
     }
     Ok(next)
+}
+
+/// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
+fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
+    if let Some(id) = id {
+        Arc::make_mut(&mut r.carriers).insert(id, vec![Arc::clone(&r.out)]);
+    }
+    r
 }
 
 pub(super) fn hull(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
@@ -945,13 +968,20 @@ impl Resolver<'_> {
                 input,
                 grouping,
                 aggregates,
-            } => self.aggregate(p, input, grouping, aggregates, env),
+            } => self.aggregate_node(p, input, grouping, aggregates, env),
             PlanNode::Join {
                 left,
                 right,
                 kind,
                 condition,
             } => self.join(p, left, right, *kind, condition, env),
+            PlanNode::AsOfJoin {
+                left,
+                right,
+                kind,
+                condition,
+                as_of,
+            } => self.join_with(p, left, right, *kind, condition, Some(as_of), env),
             PlanNode::Sort {
                 input,
                 order,
@@ -975,6 +1005,7 @@ impl Resolver<'_> {
             } => self.set_op(p, left, right, *op, *all, env),
             PlanNode::InlineTable { rows, columns } => self.inline_table(p, rows, columns, env),
             PlanNode::WithColumns { input, columns } => self.with_columns(p, input, columns, env),
+            PlanNode::Zip { left, right } => self.zip_relations(p, left, right, env),
             PlanNode::Limit { input, limit } => {
                 self.limit_node(p, input, limit, LimitKind::Limit, env)
             }
@@ -1028,16 +1059,7 @@ impl Resolver<'_> {
                 params,
             } => self.hint(p, input, name, params, env),
             PlanNode::PipeOperator { input } => self.pipe_operator(input, env),
-            PlanNode::ColumnNames { input, op } => {
-                let mut r = self.column_names(p, input, op, env)?;
-                // The result is a relation of its own: `renamed["x"]` resolves against it, also when the
-                // operation changed nothing and returned the child.
-                if let Some(id) = p.origin.plan_id {
-                    let out = Arc::clone(&r.out);
-                    Arc::make_mut(&mut r.carriers).insert(id, vec![out]);
-                }
-                Ok(r)
-            }
+            PlanNode::ColumnNames { input, op } => self.column_names_node(p, input, op, env),
             PlanNode::Repartition { input, exprs } => self.repartition(p, input, exprs, env),
             PlanNode::CollectMetrics {
                 input,
@@ -1045,6 +1067,14 @@ impl Resolver<'_> {
                 metrics,
             } => self.collect_metrics(p, input, name, metrics, env),
             PlanNode::TableFunction { name, args } => self.table_function(p, name, args, env),
+            PlanNode::MetricViewRead {
+                input,
+                name,
+                dimensions,
+                measures,
+                output,
+                ansi,
+            } => self.metric_view_read(p, input, name, dimensions, measures, output, *ansi, env),
             // Listed, not wildcarded: a new `PlanNode` variant must be
             // placed here or in `leaf_node` to compile.
             PlanNode::Read(ReadSource::Files { .. } | ReadSource::Local(_))
@@ -1058,6 +1088,7 @@ impl Resolver<'_> {
             | PlanNode::Expand { .. }
             | PlanNode::Range { .. }
             | PlanNode::PythonTableFunction { .. }
+            | PlanNode::SecurityBarrier { .. }
             | PlanNode::JoinHint { .. } => self.leaf_node(p, env),
             PlanNode::MapPartitions {
                 input,
@@ -1097,7 +1128,9 @@ impl Resolver<'_> {
                 let root = self.b.sql.get(&addr(&**p)).cloned();
                 let env0 = self.root_env.clone();
                 match (root, env0) {
-                    (Some(root), Some(env0)) => self.rel(&root, &env0),
+                    // The `SQL` relation's `plan_id` names its query's columns: a client's
+                    // `df["k"]` on `spark.sql(..)` carries it.
+                    (Some(root), Some(env0)) => Ok(carrying(self.rel(&root, &env0)?, o.plan_id)),
                     _ => Err(unsupported("SQL text", o)),
                 }
             }
@@ -1205,6 +1238,17 @@ impl Resolver<'_> {
                 r.widen = Some(Arc::new(Widen::Through { child: c }));
                 Ok(r)
             }
+            PlanNode::SecurityBarrier { input, policy } => {
+                let c = self.child(input, env)?;
+                let node = PlanNode::SecurityBarrier {
+                    input: Arc::clone(&c.plan),
+                    policy: policy.clone(),
+                };
+                // No widen: a parent sees only the barrier's output, never a
+                // column its input's projection dropped (sorting by a hidden
+                // column would reveal it through the row order).
+                Ok(self.make(o, node, c.out.to_vec(), &[&c]))
+            }
             PlanNode::JoinHint { input, strategy } => {
                 let c = self.child(input, env)?;
                 let node = PlanNode::JoinHint {
@@ -1259,6 +1303,7 @@ impl Resolver<'_> {
             | PlanNode::Aggregate { .. }
             | PlanNode::PartialAggregate { .. }
             | PlanNode::Join { .. }
+            | PlanNode::AsOfJoin { .. }
             | PlanNode::Sort { .. }
             | PlanNode::Limit { .. }
             | PlanNode::Offset { .. }
@@ -1270,11 +1315,13 @@ impl Resolver<'_> {
             | PlanNode::PipeOperator { .. }
             | PlanNode::Repartition { .. }
             | PlanNode::CollectMetrics { .. }
+            | PlanNode::MetricViewRead { .. }
             | PlanNode::Union { .. }
             | PlanNode::Distinct { .. }
             | PlanNode::Pivot { .. }
             | PlanNode::Unpivot { .. }
             | PlanNode::SetOp { .. }
+            | PlanNode::Zip { .. }
             | PlanNode::TableFunction { .. }
             | PlanNode::InlineTable { .. }
             | PlanNode::Generate { .. }
@@ -1383,7 +1430,7 @@ impl Resolver<'_> {
             rels.push(r);
         }
         if defs.is_empty() {
-            return self.rel(input, env);
+            return Ok(carrying(self.rel(input, env)?, o.plan_id));
         }
         let e = self.env(visible, scope, env.outer.clone());
         let i = self.rel(input, &e)?;
@@ -1395,7 +1442,7 @@ impl Resolver<'_> {
         kids.push(&i);
         let mut r = self.make(o, node, i.out.to_vec(), &kids);
         r.carriers = Arc::clone(&i.carriers);
-        Ok(r)
+        Ok(carrying(r, o.plan_id))
     }
 
     /// The tables of an unused CTE definition, checked as Spark checks

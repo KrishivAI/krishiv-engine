@@ -20,55 +20,14 @@ use krishiv_session::Session;
 use serde_json::Value;
 
 /// Cases that differ from Spark today: `(id, how)`. They are the 4.3 work the golden tail (plan row GT) takes, by area:
-/// new functions (`fn_*`), the nanosecond and TIME(p) types, `@` time travel, `WITH` options on DML, `COMMENT ON COLUMN`,
-/// `SHOW ... AS JSON`, and `counter_diff` (the window function of P3-T031, PR #898).
+/// the nanosecond and TIME(p) types (`fn_*`).
 const PENDING: &[(&str, &str)] = &[
-    ("fn_localtime", "UNRESOLVED_ROUTINE"),
-    ("fn_localtime_precision_error", "UNRESOLVED_ROUTINE"),
-    ("fn_time_disabled", "UNSUPPORTED_TIME_TYPE"),
-    ("fn_time_precision_9_disabled", "UNSUPPORTED_TIME_PRECISION"),
-    (
-        "fn_timestamp_nanos_disabled",
-        "WRONG_NUM_ARGS.WITHOUT_SUGGESTION",
-    ),
-    ("fn_time_precision_9", "UNSUPPORTED_TIME_PRECISION"),
-    ("fn_time_typeof_precisions", "UNSUPPORTED_TIME_PRECISION"),
-    (
-        "fn_timestamp_ntz_to_time",
-        "DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION",
-    ),
-    ("fn_timestamp_ntz_to_time_9", "UNSUPPORTED_TIME_PRECISION"),
-    ("fn_time_to_timestamp_ntz_nanos", "UNSUPPORTED_DATATYPE"),
-    (
-        "fn_current_timestamp_precision",
-        "WRONG_NUM_ARGS.WITHOUT_SUGGESTION",
-    ),
-    (
-        "fn_current_timestamp_precision_9",
-        "WRONG_NUM_ARGS.WITHOUT_SUGGESTION",
-    ),
-    ("fn_localtime_9", "UNRESOLVED_ROUTINE"),
-    ("fix_pivot_duplicate_values", "INVALID_ARRAY_INDEX"),
-    (
-        "fix_insert_struct_by_position_legacy",
-        "setup: INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
-    ),
-    ("syn_comment_on_column", "PARSE_SYNTAX_ERROR"),
-    (
-        "syn_comment_on_column_describe",
-        "setup: PARSE_SYNTAX_ERROR",
-    ),
-    ("syn_comment_on_column_missing", "PARSE_SYNTAX_ERROR"),
-    ("syn_show_tables_as_json", "PARSE_SYNTAX_ERROR"),
-    ("syn_show_table_extended_as_json", "PARSE_SYNTAX_ERROR"),
-    ("syn_show_partitions_as_json", "PARSE_SYNTAX_ERROR"),
-    ("syn_time_travel_at_version", "PARSE_SYNTAX_ERROR"),
-    ("syn_time_travel_at_timestamp", "PARSE_SYNTAX_ERROR"),
-    ("syn_time_travel_clause_and_at", "PARSE_SYNTAX_ERROR"),
-    ("syn_insert_replace_where_columns", "PARSE_SYNTAX_ERROR"),
-    ("syn_update_with_options", "PARSE_SYNTAX_ERROR"),
-    ("syn_delete_with_options", "PARSE_SYNTAX_ERROR"),
-    ("syn_merge_with_options", "PARSE_SYNTAX_ERROR"),
+    // The cast runs since the TIME <-> TIMESTAMP casts; the nanosecond `TIMESTAMP_NTZ` literal is still
+    // microseconds (part B of the 4.3 TIME scope), so the digits past the microsecond are missing.
+    ("fn_timestamp_ntz_to_time_9", "rows"),
+    // Spark 4.3 refuses a TIME cast to `timestamp_ntz(9)` (`UNSUPPORTED_OPERATION`); the engine now has the
+    // nanosecond type and takes today's date as it does for `timestamp_ntz`, so it raises nothing.
+    ("fn_time_to_timestamp_ntz_nanos", "no error"),
 ];
 
 fn fixture() -> Value {

@@ -57,12 +57,45 @@
 //!   a foreign key, restrict nothing), and computing it scans no more
 //!   rows than the aggregate's input does.
 //!
+//! ## The preserved side of an outer join (perf lever K6)
+//!
+//! With `krishiv.optimizer.preservedSideSemiJoin` on, the walk down from
+//! the join may also stop at a `LEFT` or `RIGHT OUTER` join (never `FULL`)
+//! whose preserved input holds every key, through filters, projections and
+//! inner joins only:
+//!
+//! ```text
+//! Join(A, OuterJoin(P, N), k = o)
+//!   =>  Join(A, OuterJoin(P ⋉ Shift(π_o(D)), N), k = o)
+//! ```
+//!
+//! Sound because each row of `P` reaches the outer join's output with its
+//! own key values (matched or null-extended), and the null-supplying side
+//! `N` emits no row of its own: a row of `P` whose keys meet no value of
+//! `A` only feeds output rows the join above drops, matched or not. The
+//! semi join sits on `P`, never on `N`. Its gates, on top of the ones
+//! above for the path and the equalities: every node on the path is
+//! deterministic, the domain is `repeatable` (computed twice), the keys
+//! are columns or integral widenings of `P`'s columns, statistics say the
+//! semi join keeps at most a quarter of `P` and `N` estimates at least
+//! twice the reduced `P` (so the hash join can build `P`), and `P` does
+//! not already hold a semi join on the keys (`reduced`). `P` itself need
+//! not be deterministic: the semi join only drops rows of it after they
+//! were computed once, so a nondeterministic `P` keeps its values.
+//!
+//! ## Errors
+//!
 //! Like a runtime filter, the restriction may skip rows whose evaluation
 //! would have raised an ANSI error (a `sum` that overflows in a group no
-//! row asks for); it never changes a value. This is a documented
-//! divergence from Spark, which computes every group.
+//! row asks for); it never changes a value. On the preserved side the
+//! skipped work is wider: the outer join's condition and every filter and
+//! projection between it and the join above are no longer evaluated on the
+//! removed rows, so an error Spark raises there (a failing cast in a
+//! projection above the outer join, on a row the inner join later drops)
+//! is not raised. This is a documented divergence from Spark, which
+//! computes every group and every row.
 
-use std::collections::{HashMap, HashSet};
+use crate::expr::AttrMap;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
@@ -73,7 +106,7 @@ use krishiv_plan::{
 use krishiv_types::DataType;
 
 use crate::dag::{self, with_input};
-use crate::estimate::Estimator;
+use crate::estimate::{Estimator, Memo};
 use crate::expr::{
     Attrs, and_all, builtin, column, conjuncts, has_outer_reference, has_subquery,
     is_deterministic, recall, references, same, strip_alias, substitute,
@@ -90,18 +123,36 @@ const DESCEND: f64 = 2.0;
 /// The largest attribute id a plan may hold (as the analyzer allows).
 pub(crate) const MAX_ID: u64 = 1 << 62;
 
-/// Restricts the aggregates below joins in `root` (see the module docs).
+/// The preserved side's estimated rows after the semi join must be at most
+/// `1 / PRESERVED_KEEP` of its rows before.
+const PRESERVED_KEEP: f64 = 4.0;
+
+/// The outer join's other input must estimate at least this many times the
+/// preserved side's rows after the semi join (the physical planner's
+/// `STATS_FACTOR`: only then can it build the preserved side).
+const PRESERVED_FLIP: f64 = 2.0;
+
+/// Restricts the aggregates below joins in `root` (see the module docs);
+/// with `preserved`, also the preserved sides of outer joins below them
+/// (`krishiv.optimizer.preservedSideSemiJoin`, module docs). Estimates start
+/// from `memo` and are left in it.
 pub(crate) fn restrict(
     root: Arc<LogicalPlan>,
     stats: &dyn Statistics,
     propagate: bool,
+    preserved: bool,
+    memo: &mut Memo,
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
     let mut r = Restrict {
-        est: Estimator::with_propagation(stats, propagate),
+        est: Estimator::resume(stats, propagate, std::mem::take(memo)),
         root: Arc::clone(&root),
         next: None,
+        preserved,
+        reaches: Default::default(),
     };
-    dag::rewrite_up(root, &mut |p| Ok(r.join(p)))
+    let out = dag::rewrite_up(root, &mut |p| Ok(r.join(p)));
+    *memo = r.est.into_memo();
+    out
 }
 
 struct Restrict<'a> {
@@ -111,6 +162,11 @@ struct Restrict<'a> {
     /// One past every attribute id the plan holds, Shift ranges included:
     /// computed at the first restriction (most plans have none).
     next: Option<u64>,
+    /// Whether the preserved side of an outer join is a target too.
+    preserved: bool,
+    /// Per relation (kept alive, so its address stays unique): whether
+    /// [`Self::side`]'s descent can reach a target from it.
+    reaches: crate::expr::AddrMap<LogicalPlan, (Arc<LogicalPlan>, bool)>,
 }
 
 /// One restricting equality: `agg = other`, each over its own side.
@@ -143,6 +199,13 @@ impl Restrict<'_> {
             JoinKind::RightOuter => (true, false),
             _ => (false, false),
         };
+        // Most sides hold no aggregate the descent reaches: those skip
+        // collecting either side's outputs.
+        let r = r && self.reaches(right);
+        let l = l && self.reaches(left);
+        if !l && !r {
+            return p;
+        }
         let conj = conjuncts(cond);
         let mut out_left = Arc::clone(left);
         let mut out_right = Arc::clone(right);
@@ -161,6 +224,33 @@ impl Restrict<'_> {
             *right = out_right;
         }
         Arc::new(node)
+    }
+
+    /// Whether [`Self::side`]'s descent from `p` can reach a target: an
+    /// aggregate or, when [`Self::preserved`], an outer join, through
+    /// filters, projections and inner joins only (either input of a join,
+    /// so a superset of what the descent follows).
+    fn reaches(&mut self, p: &Arc<LogicalPlan>) -> bool {
+        if let Some((_, r)) = self.reaches.get(&Arc::as_ptr(p)) {
+            return *r;
+        }
+        let r = match &p.node {
+            PlanNode::Aggregate { .. } => true,
+            PlanNode::Join {
+                kind: JoinKind::LeftOuter | JoinKind::RightOuter,
+                ..
+            } => self.preserved,
+            PlanNode::Filter { input, .. } | PlanNode::Project { input, .. } => self.reaches(input),
+            PlanNode::Join {
+                left,
+                right,
+                kind: JoinKind::Inner | JoinKind::Cross,
+                ..
+            } => self.reaches(left) || self.reaches(right),
+            _ => false,
+        };
+        self.reaches.insert(Arc::as_ptr(p), (Arc::clone(p), r));
+        r
     }
 
     /// `side` with the aggregate at its top restricted to `other`'s keys
@@ -218,6 +308,30 @@ impl Restrict<'_> {
             }
             match &at.node {
                 PlanNode::Aggregate { .. } => break,
+                // The preserved side of an outer join: every row of it reaches
+                // the join's output with its own values, so one whose keys
+                // meet no value of `other` only feeds rows the join above
+                // drops.
+                PlanNode::Join {
+                    left,
+                    right,
+                    kind: kind @ (JoinKind::LeftOuter | JoinKind::RightOuter),
+                    ..
+                } if self.preserved => {
+                    let (kept, nulls) = if matches!(kind, JoinKind::LeftOuter) {
+                        (left, right)
+                    } else {
+                        (right, left)
+                    };
+                    let within = output_ids(kept)
+                        .is_some_and(|o| keys.iter().all(|k| references(k).is_subset(&o)));
+                    if !within {
+                        return None;
+                    }
+                    let (kept, nulls) = (Arc::clone(kept), Arc::clone(nulls));
+                    path.push(at);
+                    return self.preserved_side(&path, &kept, &nulls, &pairs, &keys, other);
+                }
                 PlanNode::Filter { input, .. } => {
                     let next = Arc::clone(input);
                     path.push(at);
@@ -254,7 +368,7 @@ impl Restrict<'_> {
                     at = next;
                 }
                 PlanNode::Project { input, exprs } => {
-                    let map: HashMap<AttrId, Arc<Expr>> = exprs
+                    let map: AttrMap<Arc<Expr>> = exprs
                         .iter()
                         .filter_map(|e| {
                             let out = crate::expr::output_of(e)?;
@@ -279,7 +393,7 @@ impl Restrict<'_> {
             _ => return None,
         };
         // Each grouping key's output attribute, to its expression.
-        let by_output: HashMap<AttrId, Arc<Expr>> = aggregates
+        let by_output: AttrMap<Arc<Expr>> = aggregates
             .iter()
             .filter_map(|a| {
                 let g = groups.iter().find(|g| same(strip_alias(a), g))?;
@@ -336,6 +450,97 @@ impl Restrict<'_> {
         {
             return None;
         }
+        let semi = self.semi(input, &kept, inner, domain, &want, &rename)?;
+        // The semi join may restrict an aggregate below it in turn (one
+        // pass, so the result is a fixed point).
+        let semi = self.join(semi);
+        let out = with_input(&at, semi);
+        Some(rebuild(&path, at, out))
+    }
+
+    /// The target of [`Self::side`] when its walk meets an outer join whose
+    /// preserved input `kept` holds the keys (`path` ends at that join):
+    /// `kept` semi-joined to `other`'s domain, when the reduction lets the
+    /// physical planner build `kept` instead of `nulls`, the outer join's
+    /// other input (TPC-DS q40, q80: a small filtered fact against all of
+    /// its returns).
+    fn preserved_side(
+        &mut self,
+        path: &[Arc<LogicalPlan>],
+        kept: &Arc<LogicalPlan>,
+        nulls: &Arc<LogicalPlan>,
+        pairs: &[Pair<'_>],
+        keys: &[Arc<Expr>],
+        other: &Arc<LogicalPlan>,
+    ) -> Option<Arc<LogicalPlan>> {
+        // `other`'s domain is computed twice, so it must agree with itself;
+        // `kept` need not be deterministic: the semi join sits above it and
+        // only drops rows computed once (module docs).
+        if !repeatable(other) {
+            return None;
+        }
+        // Each key is evaluated on every row of `kept` (the join above reads
+        // them all, as the outer join keeps them), the domain side on rows of
+        // the domain the join may never read: neither may raise.
+        let mut inner = Vec::new();
+        let mut kept_pairs = Vec::new();
+        for (pair, key) in pairs.iter().zip(keys) {
+            let typed = crate::expr::data_type(key).is_some_and(|t| key_type(&t));
+            if typed && cannot_raise(key) && cannot_raise(pair.other) {
+                inner.push(Arc::clone(key));
+                kept_pairs.push(pair);
+            }
+        }
+        if kept_pairs.is_empty() || reduced(kept, &inner) {
+            return None;
+        }
+        let mut want = Attrs::default();
+        for p in &kept_pairs {
+            want.extend(references(p.other));
+        }
+        let Domain {
+            plan: domain,
+            want,
+            rename,
+        } = self.domain(other, &want)?;
+        if !repeatable(&domain) {
+            return None;
+        }
+        // The domain drops most of what it reads (a whole table's keys
+        // restrict nothing) and reads no more than `kept` does.
+        let dom_est = self.est.plan(&domain);
+        let dom_scanned = self.scanned(&domain);
+        if dom_est.rows_for_costing() * LOPSIDED > dom_scanned || dom_scanned > self.scanned(kept) {
+            return None;
+        }
+        let next = self.next;
+        let semi = self.semi(kept, &kept_pairs, inner, domain, &want, &rename)?;
+        // Pays off: the semi join keeps at most a quarter of `kept`, and
+        // the outer join's other input is then at least twice as large, so the
+        // planner can build the reduced side.
+        let before = self.est.plan(kept).rows_for_costing();
+        let after = self.est.plan(&semi).rows_for_costing();
+        let nulls_rows = self.est.plan(nulls).rows_for_costing();
+        if after * PRESERVED_KEEP > before || nulls_rows < after * PRESERVED_FLIP {
+            // The ids taken for the refused instance are given back.
+            self.next = next;
+            return None;
+        }
+        let at = Arc::clone(kept);
+        Some(rebuild(path, at, semi))
+    }
+
+    /// `input ⋉ Shift(π_want(domain))` on the equalities of `kept`, each
+    /// pair's aggregate side as `inner` reads it over `input`.
+    fn semi(
+        &mut self,
+        input: &Arc<LogicalPlan>,
+        kept: &[&Pair<'_>],
+        inner: Vec<Arc<Expr>>,
+        domain: Arc<LogicalPlan>,
+        want: &Attrs,
+        rename: &AttrMap<Arc<Expr>>,
+    ) -> Option<Arc<LogicalPlan>> {
         // Fresh ids for the domain's instance.
         let offset = match self.next {
             Some(n) => n,
@@ -366,43 +571,15 @@ impl Restrict<'_> {
             recall(
                 p.eq,
                 Builtin::Eq,
-                vec![i, shift(&substitute(p.other, &rename), offset)],
+                vec![i, shift(&substitute(p.other, rename), offset)],
             )
         }))?;
-        let semi = Arc::new(LogicalPlan::new(PlanNode::Join {
+        Some(Arc::new(LogicalPlan::new(PlanNode::Join {
             left: Arc::clone(input),
             right: shifted,
             kind: JoinKind::LeftSemi,
             condition: JoinCondition::On(cond),
-        }));
-        // The semi join may restrict an aggregate below it in turn (one
-        // pass, so the result is a fixed point).
-        let semi = self.join(semi);
-        let mut out = with_input(&at, semi);
-        let mut below = at;
-        for node in path.iter().rev() {
-            let rebuilt = match &node.node {
-                PlanNode::Join { left, right, .. } => {
-                    let mut join = LogicalPlan::clone(node);
-                    if let PlanNode::Join {
-                        left: l, right: r, ..
-                    } = &mut join.node
-                    {
-                        if Arc::ptr_eq(left, &below) {
-                            *l = out;
-                        } else {
-                            debug_assert!(Arc::ptr_eq(right, &below));
-                            *r = out;
-                        }
-                    }
-                    Arc::new(join)
-                }
-                _ => with_input(node, out),
-            };
-            below = Arc::clone(node);
-            out = rebuilt;
-        }
-        Some(out)
+        })))
     }
 
     /// The deepest subtree of `p` that holds every value the attributes
@@ -420,9 +597,11 @@ impl Restrict<'_> {
         loop {
             // The subtrees the domain may move into, each with the columns
             // an equality of the join renames `want` to there.
-            let mut next: Vec<(Arc<LogicalPlan>, HashMap<AttrId, BoundColumn>)> = Vec::new();
+            let mut next: Vec<(Arc<LogicalPlan>, AttrMap<BoundColumn>)> = Vec::new();
             match &at.node {
-                PlanNode::Filter { input, .. } => next.push((Arc::clone(input), HashMap::new())),
+                PlanNode::Filter { input, .. } => {
+                    next.push((Arc::clone(input), AttrMap::default()));
+                }
                 // Only columns passed through unchanged.
                 PlanNode::Project { input, exprs } => {
                     let through: Attrs = exprs
@@ -433,7 +612,7 @@ impl Restrict<'_> {
                         })
                         .collect();
                     if want.is_subset(&through) {
-                        next.push((Arc::clone(input), HashMap::new()));
+                        next.push((Arc::clone(input), AttrMap::default()));
                     }
                 }
                 // A side's columns hold its values or NULL, which matches
@@ -450,9 +629,9 @@ impl Restrict<'_> {
                         JoinKind::LeftSemi | JoinKind::LeftAnti | JoinKind::Existence(_)
                     ) && output_ids(right).is_some_and(|o| want.is_subset(&o));
                     if in_left {
-                        next.push((Arc::clone(left), HashMap::new()));
+                        next.push((Arc::clone(left), AttrMap::default()));
                     } else if in_right {
-                        next.push((Arc::clone(right), HashMap::new()));
+                        next.push((Arc::clone(right), AttrMap::default()));
                     }
                     // Through an inner join's equalities into the other
                     // input: a row of the join has `w = y`, so the join's
@@ -513,7 +692,7 @@ impl Restrict<'_> {
 
     /// The estimated rows the scans of `p` read.
     fn scanned(&mut self, p: &Arc<LogicalPlan>) -> f64 {
-        let mut seen = HashSet::new();
+        let mut seen = crate::expr::AddrSet::default();
         let mut stack = vec![Arc::clone(p)];
         let mut total = 0.0;
         while let Some(x) = stack.pop() {
@@ -528,13 +707,45 @@ impl Restrict<'_> {
     }
 }
 
+/// `path` (from the joined side down to the node above `below`) rebuilt over
+/// `out` in place of `below`.
+fn rebuild(
+    path: &[Arc<LogicalPlan>],
+    mut below: Arc<LogicalPlan>,
+    mut out: Arc<LogicalPlan>,
+) -> Arc<LogicalPlan> {
+    for node in path.iter().rev() {
+        let rebuilt = match &node.node {
+            PlanNode::Join { left, right, .. } => {
+                let mut join = LogicalPlan::clone(node);
+                if let PlanNode::Join {
+                    left: l, right: r, ..
+                } = &mut join.node
+                {
+                    if Arc::ptr_eq(left, &below) {
+                        *l = out;
+                    } else {
+                        debug_assert!(Arc::ptr_eq(right, &below));
+                        *r = out;
+                    }
+                }
+                Arc::new(join)
+            }
+            _ => with_input(node, out),
+        };
+        below = Arc::clone(node);
+        out = rebuilt;
+    }
+    out
+}
+
 /// The domain of a restriction: the subtree, the columns it holds the keys
 /// in, and the columns `other` reads that it holds as others (moved by
 /// join equalities, `w` to `y` of `w = y`).
 struct Domain {
     plan: Arc<LogicalPlan>,
     want: Attrs,
-    rename: HashMap<AttrId, Arc<Expr>>,
+    rename: AttrMap<Arc<Expr>>,
 }
 
 /// For every column of `want` (none of them in `side`), a column of `side`
@@ -545,7 +756,7 @@ fn partners(
     cond: &Arc<Expr>,
     want: &Attrs,
     side: &Arc<LogicalPlan>,
-) -> Option<HashMap<AttrId, BoundColumn>> {
+) -> Option<AttrMap<BoundColumn>> {
     let cols = output(side)?;
     if want.iter().any(|w| cols.iter().any(|c| c.id == *w)) {
         return None;
@@ -554,7 +765,7 @@ fn partners(
         ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.clone()),
         _ => None,
     };
-    let mut map = HashMap::new();
+    let mut map = AttrMap::default();
     for c in conjuncts(cond) {
         let Some((Builtin::Eq, [a, b], _)) = builtin(&c) else {
             continue;
@@ -626,6 +837,45 @@ fn restricted(input: &Arc<LogicalPlan>, keys: &[Arc<Expr>]) -> bool {
     }
 }
 
+/// Whether the preserved input `kept` already holds a semi join on `keys`:
+/// [`restricted`], also through inner joins into the input holding the keys
+/// (where `LatePayloadJoin` leaves its key-only semi join), so neither rule
+/// adds a second one and the plan stays a fixed point.
+fn reduced(kept: &Arc<LogicalPlan>, keys: &[Arc<Expr>]) -> bool {
+    let mut at = kept;
+    loop {
+        if restricted(at, keys) {
+            return true;
+        }
+        match &at.node {
+            PlanNode::Filter { input, .. } | PlanNode::Project { input, .. } => at = input,
+            PlanNode::Join {
+                kind: JoinKind::LeftAnti | JoinKind::Existence(_) | JoinKind::LeftSemi,
+                left,
+                ..
+            } => at = left,
+            PlanNode::Join {
+                kind: JoinKind::Inner | JoinKind::Cross,
+                left,
+                right,
+                ..
+            } => {
+                let holds = |c: &Arc<LogicalPlan>| {
+                    output_ids(c).is_some_and(|o| keys.iter().all(|k| references(k).is_subset(&o)))
+                };
+                if holds(left) {
+                    at = left;
+                } else if holds(right) {
+                    at = right;
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// Whether evaluating `e` can never raise: a column, or a widening of an
 /// integral value to a wider integral type (deterministic by construction).
 pub(crate) fn cannot_raise(e: &Arc<Expr>) -> bool {
@@ -687,7 +937,7 @@ fn node_exprs_deterministic(p: &LogicalPlan) -> bool {
 /// shift does not renumber), deterministic expressions (subquery plans
 /// included) and no outer references.
 pub(crate) fn repeatable(p: &Arc<LogicalPlan>) -> bool {
-    let mut seen = HashSet::new();
+    let mut seen = crate::expr::AddrSet::default();
     let mut stack = vec![Arc::clone(p)];
     while let Some(x) = stack.pop() {
         if seen.insert(Arc::as_ptr(&x)) {
@@ -804,7 +1054,7 @@ pub(crate) fn max_id(
 pub(crate) fn subquery_plans(e: &Arc<Expr>) -> Vec<Arc<LogicalPlan>> {
     let mut out = Vec::new();
     let mut stack = vec![Arc::clone(e)];
-    let mut seen = HashSet::new();
+    let mut seen = crate::expr::AddrSet::default();
     while let Some(x) = stack.pop() {
         if !seen.insert(Arc::as_ptr(&x)) {
             continue;

@@ -22,13 +22,17 @@
 //! The statement runs in-process: a hidden provider table gets no splits
 //! (`QueryCatalog`'s split planning), so a distributed stage would read it whole in every task.
 //!
-//! A Delta table refuses a condition with a subquery (`DELTA_UNSUPPORTED_SUBQUERY`, as
-//! delta-spark's `PreprocessTableDelete`/`PreprocessTableUpdate` do) and wraps an error raised
-//! while the rewrite writes its rows in `TASK_WRITE_FAILED` (Spark's `FileFormatWriter`); the
-//! conflict check's read set is the table's (the Delta connector reads the condition's partition
-//! conjuncts).
+//! The table raises its own errors through [`RowLevelTable::error`] (a Delta table refuses a
+//! condition with a subquery, `DELTA_UNSUPPORTED_SUBQUERY`, and wraps an error raised while the
+//! rewrite writes its rows in `TASK_WRITE_FAILED`); the planner holds no table format's code.
+//! The conflict check's read set is the table's (the Delta connector reads the condition's
+//! partition conjuncts).
 //!
-//! Not here yet: `MERGE` (PR-37c), merge-on-read (PR-37d), `SET c = DEFAULT`, the
+//! `MERGE` is `merge.rs` (PR-37c), over the same hidden tables. Merge-on-read (PR-37d, `RowLevelTable::merge_on_read`): the
+//! rewrite reads only the rows the condition holds for, with their row ids and
+//! `__krishiv_row_write` (an `UPDATE` writes their new values, a `DELETE` none), and the
+//! request carries `MERGE_ON_READ_OPTION`; a `MERGE` writes only the rows a clause fires for.
+//! Not here yet: `SET c = DEFAULT`, the
 //! CHAR/VARCHAR write checks of an `UPDATE`, and a condition that names the table by a
 //! qualified name longer than its own (`db.t.c`: the target is read under its last name part or
 //! the statement's alias).
@@ -40,14 +44,13 @@ use arrow_array::{Array, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use futures::StreamExt;
 use krishiv_common::error::{
-    DeltaCastOverflowInTableWrite, DeltaUnsupportedSubquery, DuplicateAssignments,
-    IncompatibleDataForTableCannotSafelyCast, KrishivError, KrishivUnsupportedFeature,
-    TaskWriteFailed,
+    DuplicateAssignments, IncompatibleDataForTableCannotSafelyCast, KrishivError,
+    KrishivUnsupportedFeature,
 };
 use krishiv_exec::physical::{PhysNode, TableWriteRequest};
 use krishiv_exec::planner::{
-    RowLevelCounts, RowLevelOperation, RowLevelTable, RowLevelWrite, TableProvider,
-    TableProviderResolver as _,
+    MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, RowLevelCounts, RowLevelOperation, RowLevelProblem,
+    RowLevelTable, RowLevelWrite, TableProvider, TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown};
 use krishiv_plan::analyzer::TableColumn;
@@ -71,19 +74,50 @@ pub(crate) const SCAN_MS_OPTION: &str = "__krishiv_row_level_scan_ms";
 /// else the table's last name part): the qualifier the condition's column names may carry.
 pub(crate) const ALIAS_OPTION: &str = "__krishiv_row_level_alias";
 
+/// The session configuration delta-spark reads a commit's `userMetadata` from when the
+/// statement has no `userMetadata` option (`DeltaSQLConf.DELTA_USER_METADATA`): every Delta
+/// commit reads it, the data writes', `DELETE`'s, `UPDATE`'s, `MERGE`'s and an empty `CREATE`'s
+/// (`DML-USER-METADATA.json`, `CATALOG-OPTIONS.json`). A table that is not Delta ignores the
+/// option.
+pub(crate) const USER_METADATA_CONF: &str = "spark.databricks.delta.commitInfo.userMetadata";
+
+/// `options` with the session's [`USER_METADATA_CONF`] as `userMetadata` when they name none:
+/// the option wins, as in delta-spark (`CATALOG-OPTIONS.json` `option_and_conf_user_metadata`).
+/// `insertInto` reaches here with no `userMetadata` option even when the writer set one: it
+/// reads no Delta write option, so its options were dropped before
+/// (`insert_into.option_and_conf_user_metadata` records the conf's value).
+pub(crate) fn with_conf_user_metadata(
+    mut options: std::collections::BTreeMap<String, String>,
+    conf: &krishiv_common::config::Config,
+) -> std::collections::BTreeMap<String, String> {
+    if !options
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("userMetadata"))
+        && let Some(v) = crate::conf::get(conf, USER_METADATA_CONF)
+    {
+        options.insert("userMetadata".to_owned(), v);
+    }
+    options
+}
+
 /// A column of the statement's `SET` list: the column and the value's SQL text (`None`:
 /// `DEFAULT`).
+#[derive(Debug, Clone)]
 pub(crate) struct Assignment {
+    /// The column's name parts joined by `.` (one part for a top-level column, whose name may
+    /// itself hold a `.` when it was quoted).
     pub(crate) column: String,
+    /// The key names a nested field (more than one name part).
+    pub(crate) nested: bool,
     pub(crate) value: Option<String>,
 }
 
 /// The target as a provider: the one row-level table, read whole or restricted to `files`.
 #[derive(Debug)]
-struct Target {
-    table: Arc<dyn RowLevelTable>,
-    op: RowLevelOperation,
-    files: Option<Vec<Vec<u8>>>,
+pub(super) struct Target {
+    pub(super) table: Arc<dyn RowLevelTable>,
+    pub(super) op: RowLevelOperation,
+    pub(super) files: Option<Vec<Vec<u8>>>,
 }
 
 impl TableProvider for Target {
@@ -100,12 +134,12 @@ impl TableProvider for Target {
 }
 
 /// `name` as SQL text: a backquoted identifier.
-fn ident(name: &str) -> String {
+pub(super) fn ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
 /// The first scan of `node`, depth first.
-fn first_scan(node: &PhysNode) -> Option<krishiv_plan::Scan> {
+pub(super) fn first_scan(node: &PhysNode) -> Option<krishiv_plan::Scan> {
     match node {
         PhysNode::Scan(s) => Some(s.scan.clone()),
         _ => node.children().into_iter().find_map(first_scan),
@@ -133,7 +167,7 @@ impl Session {
         else {
             return Ok(None);
         };
-        let Ok((_, physical)) = plain.physical(&probe.analyzed, &probe.env).await else {
+        let Ok((_, physical)) = plain.physical_probe(&probe.analyzed, &probe.env).await else {
             return Ok(None);
         };
         let Some(scan) = first_scan(physical.root()) else {
@@ -145,12 +179,25 @@ impl Session {
         let Some(table) = provider.row_level(op) else {
             return Ok(None);
         };
+        // A table whose commit records the key takes it; any other refuses it here, before any scan or
+        // path split (E34).
+        let caps = table.capabilities();
+        // The validated key travels with the statement: the rewrite's own config snapshot is never read
+        // for it, so a `conf().set` between the two cannot commit under another key.
+        let mut key_options = std::collections::BTreeMap::new();
+        if caps.idempotent_commit {
+            // An empty key is refused here, before the find scan.
+            apply_idempotency_key(&probe.env.config, &mut key_options)?;
+        } else {
+            refuse_idempotency_key(&probe.env.config)?;
+        }
+        // The texts are read again under the statement's parser options (as MERGE does), so a
+        // double-quoted name under `spark.sql.ansi.doubleQuotedIdentifiers` stays a column.
+        let parser = &probe.env.parser;
         // A Delta table's root as delta-spark's errors name it (`file:/..`), for a table by path
         // and for a catalog table over a Delta location alike (its scan keeps the table's name).
         #[cfg(feature = "delta")]
         let delta_root = probe.env.catalog.delta_root(&scan).transpose()?;
-        #[cfg(not(feature = "delta"))]
-        let delta_root: Option<String> = None;
         let columns: Vec<TableColumn> = probe
             .analyzed
             .output
@@ -221,22 +268,19 @@ impl Session {
             nullable: false,
             char_varchar: None,
         });
-        // delta-spark refuses any subquery in the condition after resolution
-        // (`PreprocessTableDelete.scala:35-45`, `PreprocessTableUpdate.scala:44`;
-        // `delete.allowExistsSubquery` is off by default and not read here).
-        if delta_root.is_some()
-            && let Some(c) = condition
-            && has_subquery(&crate::functions::expr(c)?.expr)
+        // A table may refuse a subquery in the condition (delta-spark does, after resolution:
+        // `PreprocessTableDelete.scala:35-45`, `PreprocessTableUpdate.scala:44`).
+        if let Some(c) = condition
+            && has_subquery(&crate::functions::expr_with(c, parser)?.expr)
+            && let Some(e) = table.error(
+                op,
+                &RowLevelProblem::Subquery {
+                    what: "condition",
+                    condition: c,
+                },
+            )
         {
-            return Err(DeltaUnsupportedSubquery {
-                operation: match op {
-                    RowLevelOperation::Update => "UPDATE",
-                    _ => "DELETE",
-                }
-                .to_owned(),
-                cond: c.to_owned(),
-            }
-            .into());
+            return Err(e);
         }
         let hit =
             condition.map_or_else(|| "true".to_owned(), |c| format!("coalesce(({c}), false)"));
@@ -264,6 +308,8 @@ impl Session {
                     &columns,
                     &with_row_id,
                     assignments,
+                    parser,
+                    &key_options,
                 )
                 .await;
         }
@@ -280,9 +326,9 @@ impl Session {
         let found = self
             .hidden_frame(&whole, whole_entry, &with_row_id)
             .alias(alias)
-            .filter(crate::functions::expr(&hit)?)
+            .filter(crate::functions::expr_with(&hit, parser)?)
             .group_by([crate::functions::col(ROW_FILE_COLUMN)])
-            .agg([crate::functions::expr("count(*)")?]);
+            .agg([crate::functions::expr_with("count(*)", parser)?]);
         let find_started = std::time::Instant::now();
         let batches = found.collect().await?;
         let scan_ms = find_started.elapsed().as_millis();
@@ -299,6 +345,68 @@ impl Session {
         );
         let column_of =
             |name: &str| crate::functions::expr(&format!("{}.{}", ident(alias), ident(name)));
+        // Merge-on-read (the table records changed rows as deletes, `RowLevelTable::
+        // merge_on_read`): the rewrite reads only the rows the condition holds for, each with
+        // its row id; an `UPDATE` writes their new values, a `DELETE` nothing.
+        let parsed = match condition {
+            Some(c) => Some(crate::functions::expr_with(c, parser)?.expr),
+            None => None,
+        };
+        let merge_on_read = table.merge_on_read(parsed.as_ref(), Some(alias));
+        if merge_on_read {
+            let mut select = Vec::with_capacity(columns.len() + 3);
+            for c in &columns {
+                let value = match (
+                    op,
+                    assignments
+                        .iter()
+                        .find(|a| a.column.eq_ignore_ascii_case(&c.name)),
+                ) {
+                    (RowLevelOperation::Delete, _) => {
+                        crate::Column::new(krishiv_plan::Expr::literal(
+                            krishiv_plan::Literal::Null(Some(c.data_type.clone())),
+                        ))
+                    }
+                    (_, Some(a)) => {
+                        crate::functions::expr_with(a.value.as_deref().unwrap_or("NULL"), parser)?
+                            .cast_ansi(c.data_type.clone())
+                    }
+                    (_, None) => column_of(&c.name)?,
+                };
+                select.push(value.alias(&c.name));
+            }
+            select.push(column_of(ROW_FILE_COLUMN)?.alias(ROW_FILE_COLUMN));
+            select.push(column_of(ROW_POSITION_COLUMN)?.alias(ROW_POSITION_COLUMN));
+            select.push(
+                crate::functions::lit(op != RowLevelOperation::Delete).alias(ROW_WRITE_COLUMN),
+            );
+            let rewrite = self
+                .hidden_frame(&part, part_entry, &with_row_id)
+                .alias(alias)
+                .filter(crate::functions::expr_with(&hit, parser)?)
+                .select(select);
+            return self
+                .finish_row_level(RowLevelRun {
+                    op,
+                    quoted,
+                    alias,
+                    condition,
+                    rewrite,
+                    touched,
+                    affected,
+                    scan_ms,
+                    merge_on_read: true,
+                    table: &table,
+                    columns: &columns,
+                    value_types: &value_types,
+                    source: &scan.source,
+                    #[cfg(feature = "delta")]
+                    delta_root: delta_root.as_deref(),
+                    parser,
+                    key_options: &key_options,
+                })
+                .await;
+        }
         let mut select = Vec::with_capacity(columns.len());
         for c in &columns {
             let value = match assignments
@@ -310,8 +418,8 @@ impl Session {
                 Some(a) => crate::functions::call_function(
                     "if",
                     [
-                        crate::functions::expr(&hit)?,
-                        crate::functions::expr(a.value.as_deref().unwrap_or("NULL"))?
+                        crate::functions::expr_with(&hit, parser)?,
+                        crate::functions::expr_with(a.value.as_deref().unwrap_or("NULL"), parser)?
                             .cast_ansi(c.data_type.clone()),
                         column_of(&c.name)?,
                     ],
@@ -324,9 +432,55 @@ impl Session {
             .hidden_frame(&part, part_entry, &with_row_id)
             .alias(alias);
         if op == RowLevelOperation::Delete {
-            rewrite = rewrite.filter(crate::functions::expr(&format!("NOT {hit}"))?);
+            rewrite = rewrite.filter(crate::functions::expr_with(&format!("NOT {hit}"), parser)?);
         }
         let rewrite = rewrite.select(select);
+        self.finish_row_level(RowLevelRun {
+            op,
+            quoted,
+            alias,
+            condition,
+            rewrite,
+            touched,
+            affected,
+            scan_ms,
+            merge_on_read: false,
+            table: &table,
+            columns: &columns,
+            value_types: &value_types,
+            source: &scan.source,
+            #[cfg(feature = "delta")]
+            delta_root: delta_root.as_deref(),
+            parser,
+            key_options: &key_options,
+        })
+        .await
+    }
+
+    /// Runs `run`'s rewrite into the table's rewriter and gives the statement's result.
+    async fn finish_row_level(
+        &self,
+        run: RowLevelRun<'_>,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let RowLevelRun {
+            op,
+            quoted,
+            alias,
+            condition,
+            rewrite,
+            touched,
+            affected,
+            scan_ms,
+            merge_on_read,
+            table,
+            columns,
+            value_types,
+            source,
+            #[cfg(feature = "delta")]
+            delta_root,
+            parser,
+            key_options,
+        } = run;
         let analysis = rewrite.action_analysis().await?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root())
@@ -335,18 +489,17 @@ impl Session {
         // (or a view's) read of the table. A Delta target is compared by its resolved root, so
         // `/t`, `/t/`, `file:/t` and the catalog table over that location are one table.
         #[cfg(feature = "delta")]
-        let rereads_target = match &delta_root {
+        let rereads_target = match delta_root {
             Some(root) => crate::catalog::reads_delta_root(
                 analysis.analyzed.plan.root(),
                 root,
                 &analysis.env.catalog,
             ),
-            None => crate::catalog::reads_source(analysis.analyzed.plan.root(), &scan.source),
+            None => crate::catalog::reads_source(analysis.analyzed.plan.root(), source),
         };
         #[cfg(not(feature = "delta"))]
-        let rereads_target =
-            crate::catalog::reads_source(analysis.analyzed.plan.root(), &scan.source);
-        let read_filter = read_filter(condition, rereads_target)?;
+        let rereads_target = crate::catalog::reads_source(analysis.analyzed.plan.root(), source);
+        let read_filter = read_filter(condition, rereads_target, parser)?;
         #[cfg(test)]
         tests::READ_FILTERS
             .lock()
@@ -369,11 +522,21 @@ impl Session {
         request
             .options
             .insert(ALIAS_OPTION.to_owned(), alias.to_owned());
+        if merge_on_read {
+            request
+                .options
+                .insert(MERGE_ON_READ_OPTION.to_owned(), "true".to_owned());
+        }
         if let Some(c) = condition {
             request
                 .options
                 .insert(CONDITION_OPTION.to_owned(), c.to_owned());
         }
+        request
+            .options
+            .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
+        request.options =
+            with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
         let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
         let written = async {
             let mut stream = self.run(&plan, &analysis.env).await?;
@@ -384,10 +547,7 @@ impl Session {
         }
         .await;
         if let Err(e) = written {
-            return Err(match &delta_root {
-                Some(root) => delta_task_write_failed(e, root, &columns, &value_types),
-                None => e,
-            });
+            return Err(write_failed(table, op, e, columns, value_types));
         }
         self.refresh_files();
 
@@ -400,6 +560,29 @@ impl Session {
             None => self.empty_frame().await.map(Some),
         }
     }
+}
+
+/// The rewrite of a `DELETE` or `UPDATE` and what its request and result need.
+struct RowLevelRun<'a> {
+    op: RowLevelOperation,
+    quoted: &'a str,
+    alias: &'a str,
+    condition: Option<&'a str>,
+    rewrite: DataFrame,
+    touched: Vec<Vec<u8>>,
+    affected: u64,
+    scan_ms: u128,
+    merge_on_read: bool,
+    table: &'a Arc<dyn RowLevelTable>,
+    columns: &'a [TableColumn],
+    value_types: &'a [(String, DataType)],
+    /// The statement's target as its scan reads it (a re-read of it widens the read set).
+    source: &'a krishiv_plan::ReadSource,
+    /// A Delta target's resolved root, which a re-read is compared by.
+    #[cfg(feature = "delta")]
+    delta_root: Option<&'a str>,
+    parser: &'a krishiv_sql::ParserOptions,
+    key_options: &'a std::collections::BTreeMap<String, String>,
 }
 
 impl Session {
@@ -420,6 +603,8 @@ impl Session {
         columns: &[TableColumn],
         with_row_id: &[TableColumn],
         assignments: &[Assignment],
+        parser: &krishiv_sql::ParserOptions,
+        key_options: &std::collections::BTreeMap<String, String>,
     ) -> Result<Option<DataFrame>, KrishivError> {
         let (whole, whole_entry) = self.state.catalog.put_hidden_provider(
             with_row_id.to_vec(),
@@ -438,8 +623,10 @@ impl Session {
                     .iter()
                     .find(|a| a.column.eq_ignore_ascii_case(&c.name))
                 {
-                    Some(a) => crate::functions::expr(a.value.as_deref().unwrap_or("NULL"))?
-                        .cast_ansi(c.data_type.clone()),
+                    Some(a) => {
+                        crate::functions::expr_with(a.value.as_deref().unwrap_or("NULL"), parser)?
+                            .cast_ansi(c.data_type.clone())
+                    }
                     None => column_of(&c.name)?,
                 };
                 select.push(value.alias(&c.name));
@@ -450,7 +637,7 @@ impl Session {
         let frame = self
             .hidden_frame(&whole, whole_entry, with_row_id)
             .alias(alias)
-            .filter(crate::functions::expr(hit)?)
+            .filter(crate::functions::expr_with(hit, parser)?)
             .select(select);
         let analysis = frame.action_analysis().await?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
@@ -459,6 +646,9 @@ impl Session {
         let mut request =
             RowLevelWrite::new(op, quoted, Arc::clone(physical.schema()), Vec::new(), None);
         request.write_id = Some(crate::session::job_uuid());
+        request
+            .options
+            .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
         let mut stream = self.run(&plan, &analysis.env).await?;
         while let Some(batch) = stream.next().await {
@@ -553,7 +743,7 @@ impl Session {
 
     /// A frame reading the hidden table `name` (`columns`), which owns `entry`: a resolved
     /// scan, as a script result's frame reads its table, since no SQL text names it.
-    fn hidden_frame(
+    pub(super) fn hidden_frame(
         &self,
         name: &str,
         entry: Arc<crate::catalog::TempTable>,
@@ -584,6 +774,52 @@ impl Session {
     }
 }
 
+/// `fut`, after which (on completion, failure or drop: a cancelled statement too) the hidden
+/// tables nothing holds any more go from `catalog`: a row-level statement's target scans and
+/// its source copy (a spill file) do not wait for the catalog's next change. The future is
+/// dropped before the sweep, so the entries it held are free by then.
+pub(super) struct Swept<F> {
+    fut: Option<std::pin::Pin<Box<F>>>,
+    catalog: Arc<crate::catalog::SessionCatalog>,
+}
+
+impl<F: Future> Swept<F> {
+    pub(super) fn new(catalog: Arc<crate::catalog::SessionCatalog>, fut: F) -> Self {
+        Self {
+            fut: Some(Box::pin(fut)),
+            catalog,
+        }
+    }
+}
+
+impl<F: Future> Future for Swept<F> {
+    type Output = F::Output;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.get_mut();
+        let Some(fut) = this.fut.as_mut() else {
+            return std::task::Poll::Pending;
+        };
+        let out = fut.as_mut().poll(cx);
+        if out.is_ready() {
+            this.fut = None;
+            this.catalog.sweep_hidden();
+        }
+        out
+    }
+}
+
+impl<F> Drop for Swept<F> {
+    fn drop(&mut self) {
+        if self.fut.take().is_some() {
+            self.catalog.sweep_hidden();
+        }
+    }
+}
+
 /// What the statement read, for the table's conflict check: the condition (the parsed,
 /// unresolved expression: column names as written), or `None` for every row. A statement whose
 /// subquery (in an assignment, or through a view) reads the target table again reads every row:
@@ -594,12 +830,13 @@ impl Session {
 fn read_filter(
     condition: Option<&str>,
     rereads_target: bool,
+    parser: &krishiv_sql::ParserOptions,
 ) -> Result<Option<Arc<krishiv_plan::Expr>>, KrishivError> {
     if rereads_target {
         return Ok(None);
     }
     condition
-        .map(|c| Ok(Arc::new(crate::functions::expr(c)?.expr)))
+        .map(|c| Ok(Arc::new(crate::functions::expr_with(c, parser)?.expr)))
         .transpose()
 }
 
@@ -615,77 +852,55 @@ fn has_subquery(e: &krishiv_plan::Expr) -> bool {
     false
 }
 
-/// An error raised while a Delta `DELETE`/`UPDATE` writes its rows, as delta-spark raises it:
-/// Spark's `FileFormatWriter` wraps whatever a write task raises in `TASK_WRITE_FAILED` (the
-/// table's root). An arithmetic error under an `UPDATE`'s store-assignment cast is
-/// delta-spark's `DELTA_CAST_OVERFLOW_IN_TABLE_WRITE` naming the column
-/// ([`store_assignment_overflow`]); any other error is the cause as it came. Errors that
-/// are not the task's (the commit's `DELTA_*` conflicts, Krishiv's own refusals and limits,
-/// internal errors, cancellation) are returned as they came. `value_types` are the assigned
-/// columns and their new values' types.
-fn delta_task_write_failed(
+/// An error raised while a row-level rewrite writes its rows, as the table raises it
+/// ([`RowLevelProblem::WriteFailed`]; delta-spark wraps it in `TASK_WRITE_FAILED`), else as it
+/// came. `value_types` are the assigned columns and their new values' types.
+pub(super) fn write_failed(
+    table: &Arc<dyn RowLevelTable>,
+    op: RowLevelOperation,
     e: KrishivError,
-    root: &str,
     columns: &[TableColumn],
     value_types: &[(String, DataType)],
 ) -> KrishivError {
-    let class = e.error_class().name();
-    if class.starts_with("DELTA_")
-        || class.starts_with("KRISHIV_")
-        || class.starts_with("UNSUPPORTED_FEATURE")
-        || class == "INTERNAL_ERROR"
-        || e.sql_state() == Some("HY008")
-    {
-        return e;
-    }
-    let cause = store_assignment_overflow(&e, columns, value_types).unwrap_or(e);
-    KrishivError::from(TaskWriteFailed {
-        path: root.to_owned(),
-    })
-    .with_cause(cause)
+    let overflow = store_assignment_overflow(&e, columns, value_types);
+    table
+        .error(
+            op,
+            &RowLevelProblem::WriteFailed {
+                error: &e,
+                overflow,
+            },
+        )
+        .unwrap_or(e)
 }
 
-/// `DELTA_CAST_OVERFLOW_IN_TABLE_WRITE` for an arithmetic error `e` (SQLSTATE 22003 or 22012:
-/// Spark's `ArithmeticException`s, such as `CAST_OVERFLOW`, `ARITHMETIC_OVERFLOW` and
-/// `DIVIDE_BY_ZERO`) raised in a new value whose store-assignment cast can overflow:
-/// delta-spark's `CheckOverflowInTableWrite` (`UpdateExpressionsSupport.scala:735-757`) catches
-/// any `ArithmeticException` of the value under such a cast (a column whose type holds an
-/// integral or decimal type, at any depth, and that the value's type does not `Cast.canUpCast`
-/// to, `:719-732`) and names the column and the cast's types.
-/// Krishiv cannot tell which value raised: the first such column in table order is named.
-fn store_assignment_overflow(
+/// The assigned column an arithmetic error `e` (SQLSTATE 22003 or 22012: Spark's
+/// `ArithmeticException`s, such as `CAST_OVERFLOW`, `ARITHMETIC_OVERFLOW` and
+/// `DIVIDE_BY_ZERO`) may come from: one whose store-assignment cast can overflow (a column
+/// whose type holds an integral or decimal type, at any depth, and that the value's type does
+/// not `Cast.canUpCast` to; delta-spark's `CheckOverflowInTableWrite`,
+/// `UpdateExpressionsSupport.scala:719-757`), with the value's and the column's types. Krishiv
+/// cannot tell which value raised: the first such column in table order.
+fn store_assignment_overflow<'a>(
     e: &KrishivError,
-    columns: &[TableColumn],
-    value_types: &[(String, DataType)],
-) -> Option<KrishivError> {
+    columns: &'a [TableColumn],
+    value_types: &'a [(String, DataType)],
+) -> Option<(&'a str, &'a DataType, &'a DataType)> {
     if !matches!(e.sql_state(), Some("22003" | "22012")) {
         return None;
     }
     // delta-spark's `canCauseCastOverflow` (`:729-732`).
     let can_overflow = |from: &DataType, to: &DataType| {
-        contains_integral_or_decimal(to) && !crate::view_schema::can_up_cast(from, to)
+        contains_integral_or_decimal(to) && !krishiv_plan::analyzer::can_up_cast(from, to)
     };
-    let sql = |t: &DataType| format!("\"{}\"", t.catalog_string().to_uppercase());
-    let (column, value) = columns.iter().find_map(|c| {
+    columns.iter().find_map(|c| {
         value_types
             .iter()
             .find(|(name, value)| {
                 name.eq_ignore_ascii_case(&c.name) && can_overflow(value, &c.data_type)
             })
-            .map(|(_, value)| (c, value))
-    })?;
-    Some(
-        DeltaCastOverflowInTableWrite {
-            source_type: sql(value),
-            target_type: sql(&column.data_type),
-            column_name: format!("`{}`", column.name.replace('`', "``")),
-            store_assignment_policy_flag: "spark.sql.storeAssignmentPolicy".to_owned(),
-            update_and_merge_casting_follows_ansi_enabled_flag:
-                "spark.databricks.delta.updateAndMergeCastingFollowsAnsiEnabledFlag".to_owned(),
-            ansi_enabled_flag: "spark.sql.ansi.enabled".to_owned(),
-        }
-        .into(),
-    )
+            .map(|(_, value)| (c.name.as_str(), value, &c.data_type))
+    })
 }
 
 /// delta-spark's `containsIntegralOrDecimalType` (`UpdateExpressionsSupport.scala:719-727`).
@@ -752,7 +967,68 @@ fn the_delta_connector_reads_the_same_option_keys() {
     assert_eq!(CONDITION_OPTION, d::ROW_LEVEL_CONDITION_OPTION);
     assert_eq!(SCAN_MS_OPTION, d::ROW_LEVEL_SCAN_MS_OPTION);
     assert_eq!(ALIAS_OPTION, d::ROW_LEVEL_ALIAS_OPTION);
+    assert_eq!("userMetadata", d::USER_METADATA_OPTION);
 }
 
+pub(crate) mod rewrite_files;
+mod rewrite_scan;
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+/// A table whose commit records no key (`idempotent_commit` false) does not take
+/// `krishiv.write.idempotencyKey` (E34): a set key is refused instead of deduplicating on some table
+/// formats only.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` when the session setting names a key.
+pub(super) fn refuse_idempotency_key(
+    config: &krishiv_common::config::Config,
+) -> Result<(), KrishivError> {
+    match config
+        .get(&krishiv_common::config::WRITE_IDEMPOTENCY_KEY)
+        .and_then(krishiv_common::config::ConfigValue::as_str)
+    {
+        Some(_) => Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "krishiv.write.idempotencyKey on UPDATE, DELETE or MERGE; unset it for this statement"
+                .to_owned(),
+        }
+        .into()),
+        None => Ok(()),
+    }
+}
+
+/// Puts `krishiv.write.idempotencyKey` into a write's `options` when it names none (the per-write
+/// option wins over the session setting). E34.
+///
+/// # Errors
+/// `INVALID_CONF_VALUE` for an empty key.
+pub(super) fn apply_idempotency_key(
+    config: &krishiv_common::config::Config,
+    options: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), KrishivError> {
+    use krishiv_exec::planner::{IDEMPOTENCY_KEY_OPTION, idempotency_key_option};
+    let key = match idempotency_key_option(options) {
+        Some(k) => k,
+        None => {
+            match config
+                .get(&krishiv_common::config::WRITE_IDEMPOTENCY_KEY)
+                .and_then(krishiv_common::config::ConfigValue::as_str)
+            {
+                Some(k) => k.to_owned(),
+                None => return Ok(()),
+            }
+        }
+    };
+    if key.is_empty() {
+        return Err(krishiv_common::error::KrishivInvalidConfigValue {
+            key: IDEMPOTENCY_KEY_OPTION.to_owned(),
+            value: key,
+            reason: "an idempotency key must not be empty".to_owned(),
+        }
+        .into());
+    }
+    options.retain(|k, _| !k.eq_ignore_ascii_case(IDEMPOTENCY_KEY_OPTION));
+    options.insert(IDEMPOTENCY_KEY_OPTION.to_owned(), key);
+    Ok(())
+}

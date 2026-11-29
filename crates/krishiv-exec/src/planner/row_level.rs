@@ -15,6 +15,7 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, FieldRef, Schema, SchemaRef};
 use futures::future::BoxFuture;
+use krishiv_common::error::KrishivError;
 use krishiv_io::{ColumnPath, FilterId};
 use krishiv_plan::Expr;
 use krishiv_types::batch::Batch;
@@ -65,9 +66,13 @@ pub enum CardinalityRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RowLevelCapabilities {
-    /// Changed rows can be recorded as deletes (Delta deletion vectors, Iceberg position deletes)
-    /// instead of rewriting their files.
+    /// A `DELETE` or `UPDATE` records its changed rows as deletes in one query over the snapshot,
+    /// without a find query (Iceberg position deletes; krishiv-session `run_merge_on_read`).
+    /// Delta's deletion vectors use [`RowLevelTable::merge_on_read`] instead.
     pub merge_on_read: bool,
+    /// The table's commit records the write's `krishiv.write.idempotencyKey` and a commit whose key
+    /// the snapshot already has writes nothing (E34); a table without it refuses a key.
+    pub idempotent_commit: bool,
     /// `MERGE`'s multiple-match check.
     pub cardinality: CardinalityRule,
 }
@@ -78,10 +83,21 @@ impl RowLevelCapabilities {
     pub fn copy_on_write(cardinality: CardinalityRule) -> Self {
         Self {
             merge_on_read: false,
+            idempotent_commit: false,
             cardinality,
         }
     }
 }
+
+/// The rewrite option that marks a merge-on-read rewrite (value `true`; see
+/// [`RowLevelTable::merge_on_read`]).
+pub const MERGE_ON_READ_OPTION: &str = "__krishiv_row_level_merge_on_read";
+
+/// The last column of a merge-on-read rewrite's rows (`BOOLEAN`, never NULL): whether the row's
+/// table columns are written as a new row. It follows [`ROW_FILE_COLUMN`] and
+/// [`ROW_POSITION_COLUMN`], which name the target row the statement deletes or replaces (both
+/// NULL for an inserted row).
+pub const ROW_WRITE_COLUMN: &str = "__krishiv_row_write";
 
 /// The counts of one row-level statement, for its result rows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -151,7 +167,59 @@ impl RowLevelWrite {
     }
 }
 
+/// A problem a row-level statement found, for the table to raise in its own terms
+/// ([`RowLevelTable::error`]): a table format may raise its own classes where Spark's
+/// analyzer would raise another (delta-spark's `DELTA_*` classes).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RowLevelProblem<'a> {
+    /// A name of the statement that does not resolve: the analyzer's error.
+    Unresolved(&'a KrishivError),
+    /// A non-deterministic condition: `what` names it as delta-spark does (`search condition`,
+    /// `DELETE condition`), `condition` is its text as written.
+    NonDeterministic {
+        /// The condition's role.
+        what: &'a str,
+        /// The condition as written.
+        condition: &'a str,
+    },
+    /// A condition holding a subquery.
+    Subquery {
+        /// The condition's role.
+        what: &'a str,
+        /// The condition as written.
+        condition: &'a str,
+    },
+    /// A `MERGE` `UPDATE` clause sets a column twice: the repeated keys as written, in order
+    /// (Spark's `DUPLICATE_ASSIGNMENTS` by default).
+    DuplicateAssignment {
+        /// The repeated keys.
+        columns: &'a [String],
+    },
+    /// A `MERGE` `INSERT` clause names a column twice (refused by default).
+    DuplicateInsertColumn,
+    /// An error raised while the rewrite ran: `overflow` is the assigned column whose
+    /// store-assignment cast can overflow, when the error is arithmetic (SQLSTATE 22003 or
+    /// 22012).
+    WriteFailed {
+        /// The error as it came.
+        error: &'a KrishivError,
+        /// The column, the new value's type and the column's type.
+        overflow: Option<(
+            &'a str,
+            &'a krishiv_types::DataType,
+            &'a krishiv_types::DataType,
+        )>,
+    },
+}
+
 impl RowLevelWrite {
+    /// The caller's `krishiv.write.idempotencyKey` (E34), carried in the options.
+    #[must_use]
+    pub fn idempotency_key(&self) -> Option<String> {
+        super::write::idempotency_key_option(&self.options)
+    }
+
     /// [`Self::read_filter`] as a typed predicate over the input's columns by name, for a
     /// table's conflict check: a superset of the rows it keeps (an untranslatable conjunct is
     /// left out), `None` when there is no filter or nothing of it translates (every row).
@@ -188,6 +256,26 @@ pub(super) fn bound_columns(e: &Expr, out: &mut Vec<krishiv_plan::BoundColumn>) 
     }
 }
 
+/// The `RowLevelWrite` option carrying a compaction group's output file size ceiling in bytes.
+pub const REWRITE_WRITE_MAX_OPTION: &str = "__krishiv_rewrite_write_max_file_size";
+
+/// The `RowLevelWrite` option marking a `rewrite_data_files` group: the write goes to the table's
+/// [`RowLevelTable::group_rewriter`], not its statement rewriter.
+pub const REWRITE_GROUP_OPTION: &str = "__krishiv_rewrite_group";
+
+/// One file group of a `rewrite_data_files` plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewriteGroup {
+    /// The group's files (values of `_krishiv_row_file`, for [`RowLevelTable::scan_files`]).
+    pub files: Vec<Vec<u8>>,
+    /// The group's input bytes.
+    pub input_bytes: i64,
+    /// The size ceiling of an output file.
+    pub write_max_file_size: i64,
+    /// How many files the group is expected to write.
+    pub expected_output_files: usize,
+}
+
 /// One table, at the version a row-level statement read, that the statement can change.
 pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// What the table can do.
@@ -221,10 +309,77 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for an operation the table refuses.
     fn rewriter(&self, request: &RowLevelWrite) -> Result<Arc<dyn Sink>>;
 
+    /// The sink of one file-compaction group (`rewrite_data_files`): `request.touched` are the
+    /// group's files and the sink's rows are theirs unchanged, committed as a rewrite (a
+    /// concurrent append is no conflict). A table that cannot compact refuses.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` unless the table overrides it.
+    fn group_rewriter(&self, request: &RowLevelWrite) -> Result<Arc<dyn Sink>> {
+        let _ = request;
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "rewriting data files of this table".to_owned(),
+        }
+        .into())
+    }
+
+    /// The file groups a `rewrite_data_files` call with `options` compacts, planned over the
+    /// table's snapshot (nothing is read or written).
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a bad option; `UNSUPPORTED_FEATURE` unless the
+    /// table overrides it.
+    fn plan_rewrite(&self, options: &BTreeMap<String, String>) -> Result<Vec<RewriteGroup>> {
+        let _ = options;
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "rewriting data files of this table".to_owned(),
+        }
+        .into())
+    }
+
+    /// How many live data files the table holds now (what a `rewrite_data_files` result's added
+    /// count is read from: files after, less files before, plus the files it replaced).
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE` unless the table supports `rewrite_data_files`.
+    fn live_data_files(&self) -> Result<usize> {
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "rewriting data files of this table".to_owned(),
+        }
+        .into())
+    }
+
+    /// Whether a statement of this table's operation with `condition` (parsed, unresolved;
+    /// `None`: every row) records its changed rows as deletes instead of rewriting their files
+    /// (merge-on-read). `qualifier` is the name the statement reads the table under, which the
+    /// condition's column names may carry.     ///
+    /// A merge-on-read rewrite ([`MERGE_ON_READ_OPTION`] set in its request) receives the rows
+    /// the statement changes or inserts, never the rows it keeps: the table's columns, then
+    /// [`ROW_FILE_COLUMN`] and [`ROW_POSITION_COLUMN`] (the target row deleted or replaced, NULL
+    /// for an insert) and [`ROW_WRITE_COLUMN`] (whether the table columns are written).
+    ///
+    /// This is the find-then-mark path (Delta deletion vectors). A table whose
+    /// [`RowLevelCapabilities::merge_on_read`] is set takes the session's one-query path instead
+    /// (Iceberg position deletes) for `DELETE` and `UPDATE`, and never reaches this method there.
+    /// The default is `false`: copy-on-write.
+    fn merge_on_read(&self, condition: Option<&Expr>, qualifier: Option<&str>) -> bool {
+        let _ = (condition, qualifier);
+        false
+    }
+
     /// The statement's result rows from its counts; `None` gives an empty result, as Spark does
     /// for a v2 table.
     fn output(&self, counts: &RowLevelCounts) -> Option<RecordBatch> {
         let _ = counts;
+        None
+    }
+
+    /// The error the table raises for `problem` of `op`; `None` leaves the planner's own
+    /// (Spark's): the analyzer's error, the rewrite's error as it came, a refusal of a
+    /// non-deterministic condition and of a `MERGE` condition with a subquery (a subquery in a
+    /// `DELETE` or `UPDATE` condition runs).
+    fn error(&self, op: RowLevelOperation, problem: &RowLevelProblem<'_>) -> Option<KrishivError> {
+        let _ = (op, problem);
         None
     }
 }
@@ -726,5 +881,36 @@ mod tests {
         assert_eq!(RowLevelOperation::Merge.name(), "MERGE INTO");
         let c = RowLevelCapabilities::copy_on_write(CardinalityRule::SparkMergeCardinality);
         assert!(!c.merge_on_read);
+    }
+
+    #[derive(Debug)]
+    struct Caps(RowLevelCapabilities);
+
+    impl RowLevelTable for Caps {
+        fn capabilities(&self) -> RowLevelCapabilities {
+            self.0
+        }
+        fn scan(&self) -> Result<Arc<dyn ScanPushdown>> {
+            Err(crate::error::internal("no scan".to_owned()))
+        }
+        fn scan_files(&self, _files: &[Vec<u8>]) -> Result<Arc<dyn ScanPushdown>> {
+            Err(crate::error::internal("no scan".to_owned()))
+        }
+        fn rewriter(&self, _request: &RowLevelWrite) -> Result<Arc<dyn Sink>> {
+            Err(crate::error::internal("no sink".to_owned()))
+        }
+    }
+
+    #[test]
+    fn merge_on_read_is_off_by_default_whatever_the_capabilities() {
+        let cow = RowLevelCapabilities::copy_on_write(CardinalityRule::SparkMergeCardinality);
+        assert!(!Caps(cow).merge_on_read(None, None));
+        let mut one_query = cow;
+        one_query.merge_on_read = true;
+        // The one-query path (Iceberg) is its own: it never turns on find-then-mark.
+        assert!(!Caps(one_query).merge_on_read(None, Some("t")));
+        // The rewrite's marker column follows the row id columns.
+        assert_ne!(ROW_WRITE_COLUMN, ROW_FILE_COLUMN);
+        assert!(MERGE_ON_READ_OPTION.starts_with("__krishiv_"));
     }
 }

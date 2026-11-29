@@ -62,6 +62,10 @@ jobs:
     needs: guard
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    # No debug info in the test build (no test reads DWARF): the all-features build filled the runner's disk.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "false"
+      CARGO_PROFILE_TEST_DEBUG: "false"
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -93,14 +97,26 @@ jobs:
         # cases per PR).
         env:
           KRISHIV_TIGHT_MEMORY_CASES: "256"
-        run: cargo nextest run --workspace --all-features --locked --no-tests=pass
+        shell: bash
+        # Staged by target, each stage's executables deleted before the next (2026-11-24 run 45456612558: "No space
+        # left on device" building the archives; the PR test job's fix, #1012).
+        run: set -o pipefail; META_ARGS=--all-features bash .github/scripts/nextest-staged.sh --all-features --profile nightly 2>&1 | tee "$RUNNER_TEMP/nextest.log"
+      # The run above uses the `nightly` profile (every test retried once; a command-line `--retries` would
+      # replace the five per-test overrides), so so a test that passed only on a retry shows as FLAKY. It must
+      # be in tests/quarantine.toml (owner, issue, deadline) or this step fails and prints the stanza; the
+      # five tests the default profile retries on purpose (.config/nextest.toml) are exempt.
+      - name: flaky tests are quarantined
+        if: always()
+        # No log means an earlier step failed before nextest ran; that failure is the job's.
+        run: if [ -f "$RUNNER_TEMP/nextest.log" ]; then cargo xtask quarantine --flaky "$RUNNER_TEMP/nextest.log"; fi
       # Needs Java 21 or Docker and the network (the driver jar), so it is ignored in the
       # workspace run above (P3-T101 note §17). The Java toolcache is removed above; the
-      # script falls back to Docker.
+      # script falls back to Docker. jdbc_flight_sql_tpch_all also needs tpchgen-cli, which the runner lacks (run
+      # 45574109863 failed there with "tpchgen-cli runs"), so it stays a manual run.
       - name: Flight SQL JDBC end to end
         run: >-
           cargo nextest run -p krishiv-cli --features flight-sql --locked --test flight_sql
-          --run-ignored only -E 'test(jdbc)'
+          --run-ignored only -E 'test(jdbc) and not test(jdbc_flight_sql_tpch_all)'
       - name: doctests (all features)
         run: cargo test --workspace --doc --all-features --locked
       - name: docs (all features)
@@ -200,6 +216,13 @@ jobs:
       # DWARF, so no debug info at all.
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      # 2026-11-23: full again (ld Bus error linking krishiv-session tests, 119 GB free): about 300
+      # krishiv-session test binaries of 341 MB each, 136 MB of that the symbol table. Coverage reads
+      # its own sections (`__llvm_covfun`, `__llvm_prf_*`), not symbols: the lcov export of a
+      # stripped binary is byte-identical, and the binary is 206 MB. Backtraces of a failing test
+      # here lose function names; the all-features job runs the same tests unstripped.
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -242,6 +265,14 @@ jobs:
         env:
           KRISHIV_TEST_UDF_PYTHON: ${{ runner.temp }}/udf-python/bin/python
           KRISHIV_UDF_POOL_REQUIRED: "1"
+      # Where the disk went, also when the run failed (as coverage.yml's PR job reports it).
+      - name: Coverage disk use
+        if: always()
+        run: |
+          df -h /
+          du -sh target/llvm-cov-target target/llvm-cov-target/debug/deps target/llvm-cov-target/debug/build 2> /dev/null || true
+          find target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' 2> /dev/null \
+            | awk '{ n++; s += $1 } END { printf "profraw: %d files, %.1f GB\n", n, s / 1e9 }'
       - name: Per-crate summary
         run: cargo xtask coverage-summary --markdown | tee -a "$GITHUB_STEP_SUMMARY"
       # The newest coverage-report artifact is the previous nightly's (this run uploads its own
@@ -311,7 +342,7 @@ jobs:
           uv venv --python 3.11 "$RUNNER_TEMP/venv"
           # Interop versions are pinned in python/ci-interop-constraints.txt.
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" "maturin>=1.9.4,<2" pytest \
-            pyarrow polars duckdb \
+            pyarrow polars duckdb pandas numpy \
             --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt"
           # Exports RUSTFLAGS, LLVM_PROFILE_FILE and the instrumented target dir.
           # shellcheck source=/dev/null
@@ -502,6 +533,8 @@ jobs:
     needs: guard
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -538,6 +571,8 @@ jobs:
     needs: guard
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -574,6 +609,8 @@ jobs:
     needs: guard
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -663,6 +700,92 @@ jobs:
         env:
           KRISHIV_CONNECT_URL: sc://127.0.0.1:15002
         run: cargo test --locked --manifest-path tests/rust-client/Cargo.toml -- --ignored --skip blocked_ --test-threads=1
+
+  # Spark's own PySpark Connect tests against `krishiv server` (P3-T030, PR-01/PR-01b). Downloaded
+  # test code runs here, in the hosted-runner sandbox only. Each version runs the suite, then the
+  # pass-list ratchet against `tests/pyspark/summary/<ver>.json`: a recorded pass that fails fails
+  # the job. `min_rate` is the blocking floor (percent); empty = report-only. 4.0.5 and 4.1.4 take
+  # 75 once the owner freezes the manifest, a first run is committed AND the denominator excludes the
+  # run's JVM-only conditional skips (this job passes no --oracle-junit; `ratchet` refuses --min-rate
+  # whenever `counts.skip > 0`, even with oracle exclusions: the run must have no remaining skips before
+  # the floor is enabled); 3.5.7 stays report-only.
+  pyspark-suite:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: "4.3.0", sha: "98bc0212c947", python: "3.12", deps: "pandas numpy pyarrow", min_rate: "", pyspark: "pyspark[connect]" }
+          - { version: "4.2.1", sha: "617618396087", python: "3.12", deps: "pandas numpy pyarrow", min_rate: "", pyspark: "pyspark[connect]" }
+          - { version: "4.1.4", sha: "45b9b176e6e2", python: "3.12", deps: "pandas numpy pyarrow", min_rate: "", pyspark: "pyspark[connect]" }
+          - { version: "4.0.5", sha: "b472a3aa3c4b", python: "3.12", deps: "pandas numpy pyarrow", min_rate: "", pyspark: "pyspark[connect]" }
+          - { version: "3.5.7", sha: "ed00d046951a", python: "3.11", deps: "pandas<2.3 numpy<2 pyarrow<18", min_rate: "", pyspark: "pyspark[connect]", report_only: "1" }
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: protoc
+        run: sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - name: Build the server
+        run: cargo build --locked --release -p krishiv-cli --features server
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Spark test sources (sparse checkout of the tag)
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA: ${{ matrix.sha }}
+        run: |
+          git clone --no-checkout --filter=blob:none --depth 1 --branch "v${VERSION}" https://github.com/apache/spark.git "$RUNNER_TEMP/spark"
+          git -C "$RUNNER_TEMP/spark" sparse-checkout set python/pyspark/sql/tests python/pyspark/testing python/test_support
+          # The tests are downloaded code: refuse a moved or re-created tag.
+          case "$(git -C "$RUNNER_TEMP/spark" rev-parse "v${VERSION}^{commit}")" in "$SHA"*) ;; *) echo "tag v${VERSION} is not at $SHA"; exit 1 ;; esac
+          git -C "$RUNNER_TEMP/spark" checkout
+      - name: Python venv for the version
+        env:
+          VERSION: ${{ matrix.version }}
+          PYSPARK: ${{ matrix.pyspark }}
+          PYTHON: ${{ matrix.python }}
+          DEPS: ${{ matrix.deps }}
+        run: |
+          uv venv --python "$PYTHON" "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" "${PYSPARK}==${VERSION}" pytest pytest-timeout ${DEPS} \
+            grpcio grpcio-status googleapis-common-protos zstandard
+      - name: Run the suite
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          cd tests/scripts
+          # The server's Python workers default to `python3`: put the version venv first on PATH.
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pyspark_suite run --version "$VERSION" --checkout "$RUNNER_TEMP/spark" \
+            --out "$RUNNER_TEMP/out" --port 15002 --server-cmd "$GITHUB_WORKSPACE/target/release/krishiv" server --port 0 --connect-port 15002
+      # `run --out` leaves the committed summary alone; the ratchet compares the fresh one with it.
+      - name: Pass-list ratchet
+        env:
+          VERSION: ${{ matrix.version }}
+          MIN_RATE: ${{ matrix.min_rate }}
+          REPORT_ONLY: ${{ matrix.report_only }}
+        run: |
+          args=(--version "$VERSION" --current "$RUNNER_TEMP/out/${VERSION}.json")
+          [ -n "$MIN_RATE" ] && args+=(--min-rate "$MIN_RATE")
+          [ -n "$REPORT_ONLY" ] && args+=(--report-only)
+          cd tests/scripts
+          python3 -m pyspark_suite ratchet "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pyspark-suite-${{ matrix.version }}
+          path: ${{ runner.temp }}/out
 
   # The vendored Spark Connect protos still equal apache/spark at their tags (P3-T010).
   connect-proto-upstream:
@@ -797,14 +920,15 @@ jobs:
             diff -u "crates/$crate/public-api.txt" "$RUNNER_TEMP/$crate.txt"
           done
 
-  # Breaking changes against the last release (docs/concepts/stability.md). Non-blocking until the 0.2
-  # release exists to compare against; then drop continue-on-error and set the baseline.
+  # Breaking changes against the last release tag (docs/concepts/stability.md). Blocking. Below 1.0 a
+  # minor bump may break (0.2.0 -> 0.3.0), so the check runs as a major release then and the list of
+  # breaks goes to the job summary for the CHANGELOG "Breaking" section; a patch release (0.3.0 ->
+  # 0.3.1) may not break, and the job fails on any break.
   semver-checks:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    continue-on-error: true
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -824,8 +948,25 @@ jobs:
         run: |
           base=$(git tag --list 'v*' --sort=-v:refname | grep -v -- '-' | head -n1 || true)
           if [ -z "$base" ]; then echo "no released version yet; nothing to compare"; exit 0; fi
-          cargo semver-checks check-release -p krishiv -p krishiv-session -p krishiv-udf-sdk --baseline-rev "$base"
-
+          now=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          type=patch
+          [ "${base#v}" != "$now" ] && [ "$(echo "${base#v}" | cut -d. -f1-2)" != "$(echo "$now" | cut -d. -f1-2)" ] && type=major
+          # A pending breaking fragment (changelog.d/*.breaking.md) is a break the next release carries: check as a
+          # 0.x minor (major) so the job is not red every night between the fragment and the version bump.
+          if [ "$type" = patch ] && ls changelog.d/*.breaking.md > /dev/null 2>&1; then type=major; fi
+          echo "baseline $base, workspace $now, checked as a $type release"
+          set +e
+          cargo semver-checks check-release -p krishiv -p krishiv-session -p krishiv-udf-sdk \
+            --baseline-rev "$base" --release-type "$type" 2>&1 | tee semver.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          # The breaks of a 0.x minor are expected: list them for the CHANGELOG "Breaking" section.
+          if [ "$type" = major ]; then
+            cargo semver-checks check-release -p krishiv -p krishiv-session -p krishiv-udf-sdk \
+              --baseline-rev "$base" --release-type patch 2>&1 | tee breaking.txt || true
+            { echo "### Breaking changes since $base (CHANGELOG \"Breaking\")"; echo '```'; { grep -E "^(--- failure|  )" breaking.txt || true; }; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
   # The generated reference under docs/reference/ is what the generators print (SQL, Python, Rust).
   docs-reference:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
@@ -848,12 +989,13 @@ jobs:
           tool: sccache@0.18.0
       - name: Install rustdoc-md
         run: cargo install rustdoc-md --version 0.2.0 --locked
-      - name: SQL, Python, Rust and configuration pages match the generators
+      - name: SQL, Python, Rust, error-class and configuration pages match the generators
         run: |
           cargo xtask docs-analyze --check --base origin/main
           cargo xtask docs-sql --check
           cargo xtask docs-examples --check
           cargo xtask docs-python --check
+          cargo xtask docs-errors --check
           cargo xtask docs-rust --check
           cargo xtask docs-config "$RUNNER_TEMP/configuration.md"
           diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"

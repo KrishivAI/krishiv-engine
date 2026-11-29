@@ -45,6 +45,7 @@ use krishiv_plan::{
 use crate::cache::{RelationCache, is_cache_name};
 
 mod declared;
+pub(crate) use declared::confined_inputs;
 #[cfg(test)]
 mod declared_tests;
 mod file_tables;
@@ -62,6 +63,16 @@ pub(crate) use self::scans::{reads_delta_root, reads_files_at};
 
 /// The session catalog's name, as Spark names it.
 pub(crate) const CATALOG: &str = "spark_catalog";
+/// `SCHEMA_NOT_FOUND` for `namespace` of the session catalog. Spark names the schema with its
+/// catalog in every statement and Catalog API call that can miss one (4.3.0 run, acceptance
+/// R1-D-20): `` `spark_catalog`.`dummy` ``.
+pub(crate) fn schema_not_found(namespace: &str) -> KrishivError {
+    krishiv_common::error::SchemaNotFound {
+        schema_name: format!("{}.{}", quote(CATALOG), quote(namespace)),
+    }
+    .into()
+}
+
 /// The namespace temporary tables live in.
 pub(crate) const NAMESPACE: &str = "default";
 /// The namespace global temporary views live in.
@@ -297,6 +308,8 @@ pub(crate) struct QueryCatalog {
     scans: FileScans,
     /// Entries loaded by this query, by lower-case name.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
+    /// The reads scans that decide once bound to this query's plans (no rows, no reservation).
+    bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
     opened: Mutex<Vec<(FilesKey, Arc<FileTable>)>>,
     epoch: u64,
@@ -370,6 +383,7 @@ impl QueryCatalog {
             delta,
             scans,
             loaded: Mutex::new(HashMap::new()),
+            bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             epoch,
             namespace,
@@ -496,6 +510,18 @@ impl QueryCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .any(|t| matches!(&**t, TempTable::Files { .. }))
+    }
+
+    /// Whether a physical plan decided a scan against this catalog. Each
+    /// plan binds its own scans and the list is never trimmed, so an
+    /// analysis that holds some is not reused: a repeated action would
+    /// grow the list for the life of the frame.
+    pub(crate) fn has_bound_scans(&self) -> bool {
+        !self
+            .bound_scans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
     }
 
     /// Every file table opened for the query, in opening order.
@@ -1055,6 +1081,37 @@ impl Catalog for QueryCatalog {
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
+            // `information_schema.<view>`: rows built from the store, listed as `SHOW TABLES` does.
+            if let [namespace] = id.namespace.as_slice()
+                && namespace.eq_ignore_ascii_case(crate::information_schema::NAMESPACE)
+                && crate::information_schema::is_view(&id.name)
+                && let Some(source) = &self.system.information
+                && let Some((columns, table)) = source.provider(&id.name).await?
+            {
+                let name = id.name.to_lowercase();
+                self.loaded
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(
+                        format!("{}.{name}", crate::information_schema::NAMESPACE),
+                        Arc::new(TempTable::Memory {
+                            columns: columns.clone(),
+                            table,
+                        }),
+                    );
+                return Ok(Some(TableMeta {
+                    ident: TableIdent {
+                        catalog: CATALOG.to_owned(),
+                        namespace: vec![crate::information_schema::NAMESPACE.to_owned()],
+                        name,
+                    },
+                    columns,
+                    version: None,
+                    kind: TableKind::Table,
+                    file_metadata: FileMetadata::None,
+                    column_comments: BTreeMap::new(),
+                }));
+            }
             // Temporary views resolve for unqualified names only: Spark
             // finds `v` but not `default.v` or `spark_catalog.default.v`.
             let found = if form.qualified {
@@ -1136,6 +1193,35 @@ impl CatalogResolver for QueryCatalogs {
 }
 
 impl TableProviderResolver for QueryCatalog {
+    fn bind_scan(
+        &self,
+        bound: Arc<dyn krishiv_exec::BoundScan>,
+    ) -> Result<krishiv_exec::BoundScanId, KrishivError> {
+        let mut list = self.bound_scans.lock().map_err(|_| InternalError {
+            message: "a poisoned bound-scan list".to_owned(),
+        })?;
+        let id = u32::try_from(list.len()).map_err(|_| InternalError {
+            message: "too many bound scans".to_owned(),
+        })?;
+        list.push(bound);
+        Ok(krishiv_exec::BoundScanId(id))
+    }
+
+    fn bound_scan(
+        &self,
+        id: krishiv_exec::BoundScanId,
+    ) -> Result<Arc<dyn krishiv_exec::BoundScan>, KrishivError> {
+        let list = self.bound_scans.lock().map_err(|_| InternalError {
+            message: "a poisoned bound-scan list".to_owned(),
+        })?;
+        list.get(id.0 as usize).cloned().ok_or_else(|| {
+            InternalError {
+                message: format!("no bound scan {}", id.0),
+            }
+            .into()
+        })
+    }
+
     fn provider(&self, scan: &Scan) -> Result<Arc<dyn TableProvider>, KrishivError> {
         let kind = match &scan.source {
             ReadSource::Table { name, .. } if crate::system::is_system_table(name) => {
@@ -1399,6 +1485,8 @@ pub(crate) struct Expansion {
     pub(crate) keeps: Vec<Keep>,
     /// Every stored view inlined, at any depth (review r10 M10).
     pub(crate) reached: Vec<ReachedView>,
+    /// The inlined query of each temporary view read (`AnalysisContext::temp_view_texts`).
+    pub(crate) temp_texts: Vec<Arc<LogicalPlan>>,
 }
 
 /// Whether creating the temporary view `name` over `plan` would close a
@@ -1733,9 +1821,24 @@ fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
+/// A SQL path as Spark quotes it in `searchPath`: `[`a`.`b`, `c`]`.
+pub(crate) fn render_search_path(path: &[Vec<String>]) -> String {
+    let entries: Vec<String> = path.iter().map(|e| quote_parts(e)).collect();
+    format!("[{}]", entries.join(", "))
+}
+
+fn quote_parts(parts: &[String]) -> String {
+    parts.iter().map(|p| quote(p)).collect::<Vec<_>>().join(".")
+}
+
 /// Spark's search path, as analysis reports it for a missing table.
-pub(crate) fn search_path() -> String {
-    format!("[`system`.`builtin`, `system`.`session`, `{CATALOG}`.`{NAMESPACE}`]")
+///
+/// The last entry is the current namespace, as `USE` left it.
+pub(crate) fn search_path_in(namespace: &str) -> String {
+    format!(
+        "[`system`.`builtin`, `system`.`session`, `{CATALOG}`.`{}`]",
+        namespace.replace('`', "``")
+    )
 }
 
 /// `name` rejected as a temporary table or view name: it starts with the

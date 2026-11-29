@@ -56,7 +56,7 @@ use super::{
 };
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, internal};
-use crate::hash::PARTITIONS;
+use crate::hash::partitions_at;
 use crate::sync::lock;
 
 /// One final-phase task.
@@ -129,7 +129,7 @@ impl Task {
                 *at = (t, p + 1, 0);
                 continue;
             }
-            let end = (row + CHUNK).min(len);
+            let end = row + input.state_rows(p, row..(row + CHUNK).min(len));
             let chunk = input.merge_chunk(p, row..end)?;
             let want = table.projected_merge(&chunk);
             if let Err(missing) = reserve_to(reservation, want) {
@@ -214,7 +214,15 @@ impl HashAggregate {
         let spill = self.spiller(ctx);
         // Tests: any final stall also refuses the widening.
         let refuse = self.refused(usize::MAX);
-        if !Self::widen_inputs(&mut inputs, &mut held, spill.is_some(), refuse).await? {
+        if !Self::widen_inputs(
+            &self.counters,
+            &mut inputs,
+            &mut held,
+            spill.is_some(),
+            refuse,
+        )
+        .await?
+        {
             // No memory to widen the narrow tables: everything goes to disk.
             if let Some(s) = &spill {
                 self.spill_inputs(g, ctx, s, inputs, held).await?;
@@ -448,6 +456,7 @@ impl HashAggregate {
     /// [`final_queue`](Self::final_queue)), which needs no copy. `refuse`
     /// (a test hook) refuses every reservation.
     async fn widen_inputs(
+        counters: &super::Counters,
         inputs: &mut [RowTable],
         held: &mut [Reservation],
         spill: bool,
@@ -465,7 +474,10 @@ impl HashAggregate {
                 // widths and merge in one task.
                 return Ok(!spill);
             }
+            let rows = t.len();
             t.widen()?;
+            bump(&counters.row_widens_late, 1);
+            bump(&counters.row_widened_rows, rows as u64);
             if t.part_count() != wide {
                 return Err(internal(
                     "driver tables of different radix partitions".to_owned(),
@@ -506,7 +518,7 @@ impl HashAggregate {
         let mut inner = lock(&g.inner);
         inner.busy = false;
         inner.disk = true;
-        tasks_of(runs, 0, &mut inner.tasks);
+        tasks_of(runs, 0, &mut inner.tasks)?;
         Ok(())
     }
 
@@ -656,7 +668,7 @@ impl HashAggregate {
         inner.spill_asked = false;
         inner.disk = true;
         inner.out = out;
-        tasks_of(runs, 0, &mut inner.tasks);
+        tasks_of(runs, 0, &mut inner.tasks)?;
         Ok(())
     }
 }
@@ -787,7 +799,15 @@ impl Spiller {
                 tasks
                     .into_iter()
                     .enumerate()
-                    .map(|(i, t)| (i, t, (0..PARTITIONS).map(|_| None).collect()))
+                    .map(|(i, t)| {
+                        (
+                            i,
+                            t,
+                            (0..partitions_at(0, self.level0_bits))
+                                .map(|_| None)
+                                .collect(),
+                        )
+                    })
                     .collect(),
             ),
             runs: Mutex::new((0..n).map(|_| None).collect()),

@@ -14,6 +14,7 @@ Paths are relative to this crate.
 - `src/config/registry/runtime_filter.rs` the core `krishiv.runtimeFilter.*` entries (enabled, IN-list and exact-set sizes, Bloom caps, adaptive pass rate), re-exported by `registry.rs` (same reason)
 - `src/config/registry/runtime_filter_bloom.rs` the at-scale runtime Bloom entries (`krishiv.runtimeFilter.bloom.atScale`, `memoryTier`), re-exported by `registry.rs` (same reason)
 - `src/config/registry/server.rs` the `krishiv.server.*` and Connect listener entries, and `krishiv.workload.resourceGroups.file` (moved here to keep `registry.rs` under 2,000 lines)
+- `src/config/registry_join.rs` join entries re-exported by `config`: hash join (`rowLayout`, `fuseProbeSelect`, `idleSpillAfter`, `coalesceInput`), sort-merge join (`strategy`, `smj.bufferBytes`), Spark 4.3 ASOF JOIN (`spark.sql.join.asofJoin.enabled`, `sortMergeAsOfJoin.enabled`)
 - `src/config/mod.rs` configuration types and lookup
 - `src/experimental.rs` `krishiv.experimental.*` gating
 - `src/error/mod.rs` error type carrying a Spark error class and SQLSTATE; `src/error/template.rs` message templates; `src/error/render.rs` `render_with_context` (message plus the SQL span: the summary text is engine-defined, the offsets follow the Spark 4.2.0 goldens)
@@ -26,7 +27,8 @@ Paths are relative to this crate.
 
 ## Extension points
 - New config key: register it in `src/config/registry.rs`, then `cargo xtask docs-config`.
-- New error class: add it to `krishiv-error-classes.json` (or refresh the vendored Spark file), then `cargo xtask docs-errors`.
+- New error class: add it to `krishiv-error-classes.json` (or refresh the vendored Spark file), then `cargo xtask docs-errors` and commit
+  `docs/reference/errors/`.
 - New experimental behaviour: a `krishiv.experimental.*` key in `src/experimental.rs`, never a Cargo feature.
 
 ## Invariants

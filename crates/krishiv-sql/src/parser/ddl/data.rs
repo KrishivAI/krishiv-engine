@@ -287,6 +287,7 @@ impl Parser<'_> {
                 target_alias: None,
                 target_options,
                 columns,
+                columns_span: None,
                 partition,
                 if_not_exists,
                 replace_where: None,
@@ -319,6 +320,31 @@ impl Parser<'_> {
         } else {
             false
         };
+        // `INSERT INTO t (a, b) REPLACE WHERE ..` (Spark 4.3): a column list goes where `BY NAME`
+        // does, and is one only when `REPLACE` follows it (else it is the insert's own list).
+        let mut columns_before = Vec::new();
+        let mut columns_span = None;
+        if !by_name_before && self.sym_at(0, Sym::LParen) {
+            let cp = self.checkpoint();
+            let list_at = self.start();
+            match self.paren_list(Self::column_name) {
+                Ok(c) if self.kw_at(0, "REPLACE") && !self.kw_at(1, "USING") => {
+                    if !self.opts.spark_4_3_grammar {
+                        // Spark 4.2 reads `(id, name)` as the insert's own list and fails at `REPLACE`.
+                        let at = self.pos;
+                        self.far = at;
+                        self.matched = None;
+                        self.extra = None;
+                        self.missing = None;
+                        return Err(Fail::Syntax);
+                    }
+                    columns_span = Some(self.span_from(list_at));
+                    self.commit(cp);
+                    columns_before = c;
+                }
+                _ => self.restore(cp),
+            }
+        }
         if self.kw_at(0, "REPLACE") {
             let replace_kw_at = self.pos;
             self.pos += 1;
@@ -344,7 +370,8 @@ impl Parser<'_> {
                     name,
                     target_alias,
                     target_options,
-                    columns: Vec::new(),
+                    columns: columns_before,
+                    columns_span,
                     partition: None,
                     if_not_exists: false,
                     replace_where,
@@ -376,7 +403,8 @@ impl Parser<'_> {
                     name,
                     target_alias,
                     target_options,
-                    columns: Vec::new(),
+                    columns: columns_before,
+                    columns_span,
                     partition: None,
                     if_not_exists: false,
                     replace_where: None,
@@ -408,6 +436,7 @@ impl Parser<'_> {
                     name,
                     target_alias,
                     target_options,
+                    columns_span: None,
                     columns: Vec::new(),
                     partition: None,
                     if_not_exists: false,
@@ -479,6 +508,7 @@ impl Parser<'_> {
             target_alias: None,
             target_options,
             columns,
+            columns_span: None,
             partition,
             if_not_exists,
             replace_where: None,
@@ -517,11 +547,13 @@ impl Parser<'_> {
             p.expect_kw_or_missing("FROM", "'FROM'", follows)?;
             let table = p.ddl_name()?;
             let alias = p.stmt_alias("WHERE")?;
+            let options = p.table_options()?;
             let where_clause = p.opt_clause("WHERE")?;
             let span = p.span_from(start);
             p.command_end()?;
             Ok(Statement::Delete(Delete {
                 table,
+                options,
                 alias,
                 where_clause,
                 span,
@@ -536,6 +568,7 @@ impl Parser<'_> {
             p.expect_kw("UPDATE")?;
             let table = p.ddl_name()?;
             let alias = p.stmt_alias("SET")?;
+            let options = p.table_options()?;
             p.expect_kw("SET")?;
             let mut assignments = vec![p.update_assignment()?];
             while p.eat_sym(Sym::Comma) {
@@ -546,6 +579,7 @@ impl Parser<'_> {
             p.command_end()?;
             Ok(Statement::Update(Box::new(Update {
                 table,
+                options,
                 alias,
                 assignments,
                 where_clause,
@@ -575,6 +609,7 @@ impl Parser<'_> {
             p.expect_kw("INTO")?;
             let target = p.ddl_name()?;
             let target_alias = p.stmt_alias("USING")?;
+            let options = p.table_options()?;
             p.expect_kw("USING")?;
             let source = p.merge_source()?;
             p.expect_kw("ON")?;
@@ -592,8 +627,27 @@ impl Parser<'_> {
                     span,
                 });
             }
+            // Spark's builder, over the statement: an `INSERT (columns) VALUES (...)` with a
+            // different number of values (Spark 4.2.0 + delta-spark 4.4.1 run, 2026-11-22).
+            for c in &clauses {
+                if let MergeAction::Insert(MergeInsert::Values {
+                    columns, values, ..
+                }) = &c.action
+                    && columns.len() != values.len()
+                {
+                    return Self::fatal(ParseError {
+                        error: MergeInsertValueCountMismatch {
+                            actual_count: values.len().to_string(),
+                            expected_count: columns.len().to_string(),
+                        }
+                        .into(),
+                        span,
+                    });
+                }
+            }
             Ok(Statement::Merge(Box::new(Merge {
                 target,
+                options,
                 target_alias,
                 source,
                 on,
@@ -617,9 +671,11 @@ impl Parser<'_> {
             })
         } else {
             let name = self.ddl_name()?;
+            let options = self.table_options()?;
             let alias = self.stmt_alias("ON")?;
             Ok(MergeSource::Table {
                 name,
+                options,
                 alias,
                 span: self.span_from(start),
             })

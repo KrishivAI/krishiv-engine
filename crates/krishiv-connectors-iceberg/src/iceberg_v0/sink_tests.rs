@@ -69,7 +69,7 @@ impl Catalog {
 
     /// A catalog over the metadata file at `location`.
     pub(super) fn at(location: &str) -> Arc<Self> {
-        let bytes = std::fs::read(location.strip_prefix("file://").unwrap()).unwrap();
+        let bytes = std::fs::read(super::sink_tests::local_path(location)).unwrap();
         Arc::new(Self {
             state: Mutex::new((
                 serde_json::from_slice(&bytes).unwrap(),
@@ -143,16 +143,24 @@ impl CommitTable for Catalog {
     async fn load(&self, _all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
         Ok(self.metadata())
     }
+
+    async fn load_located(
+        &self,
+        _all_snapshots: bool,
+    ) -> Result<(TableMetadata, Option<String>), KrishivError> {
+        let (m, l) = self.state();
+        Ok((m, Some(l)))
+    }
 }
 
 /// The local path of a `file://`, `file:` or bare absolute location (Spark's Hadoop catalog records a bare path
 /// as the table location).
-pub(super) fn local_path(location: &str) -> &str {
-    location
-        .strip_prefix("file://")
-        .or_else(|| location.strip_prefix("file:"))
-        .or_else(|| location.starts_with('/').then_some(location))
-        .unwrap_or_else(|| panic!("not a local location: {location}"))
+pub(super) fn local_path(location: &str) -> std::path::PathBuf {
+    assert!(
+        location.starts_with("file:") || location.starts_with('/'),
+        "not a local location: {location}"
+    );
+    krishiv_exec::files::native_path(location)
 }
 
 /// The source side of the test's write node: no rows.
@@ -425,7 +433,8 @@ pub(super) fn parquet_files(env: &Env, settle: bool) -> Vec<String> {
             if p.is_dir() {
                 walk(&p, out);
             } else if p.extension().is_some_and(|x| x == "parquet") {
-                out.push(p.display().to_string());
+                // `/` separators on every platform, so the tests' `/00000-` checks hold on Windows.
+                out.push(p.display().to_string().replace('\\', "/"));
             }
         }
     }
@@ -527,6 +536,57 @@ fn append_into_an_unpartitioned_table_and_again() {
 #[test]
 fn append_into_a_partitioned_table_and_again() {
     append_twice(true);
+}
+
+/// E34: a statement retried with a new write id and the same `krishiv.write.idempotencyKey`
+/// appends once and leaves no file; another key appends.
+#[test]
+fn a_retried_append_with_the_same_idempotency_key_commits_once() {
+    let env = env();
+    let t = create(&env, ixn_schema(), false, &[]);
+    let catalog = Catalog::new(&t);
+    let keyed = |id: &str, key: &str| {
+        let mut r = request(Some(id));
+        r.options
+            .insert("krishiv.write.idempotencyKey".to_owned(), key.to_owned());
+        r
+    };
+    let append = |req: &WriteRequest, rows: std::ops::Range<i64>| {
+        let p = provider(&env, &catalog.location(), &catalog);
+        let sink = p.writer(req).unwrap();
+        let input = Batches::new(
+            input_schema(),
+            vec![Batch::new(range(rows.start, rows.end))],
+        );
+        let (out, pool, _runner) = run(&env, sink, input, None);
+        out.unwrap();
+        assert_eq!(pool.reserved(), 0);
+    };
+    append(&keyed("w-1", "job-7"), 0..10);
+    let m = catalog.metadata();
+    assert_eq!(
+        m.current_snapshot()
+            .unwrap()
+            .summary()
+            .additional_properties
+            .get(super::append::IDEMPOTENCY_KEY_PROP)
+            .map(String::as_str),
+        Some("job-7")
+    );
+    let files = parquet_files(&env, false).len();
+
+    append(&keyed("w-2", "job-7"), 0..10);
+    assert_eq!(catalog.metadata().snapshots().count(), 1);
+    assert_eq!(
+        parquet_files(&env, true).len(),
+        files,
+        "the retry's files are gone"
+    );
+    assert_eq!(read_back(&env, &catalog), expected(0..10));
+
+    append(&keyed("w-3", "job-8"), 10..20);
+    assert_eq!(catalog.metadata().snapshots().count(), 2);
+    assert_eq!(read_back(&env, &catalog), expected(0..20));
 }
 
 /// `ixn_schema` with `id` required.

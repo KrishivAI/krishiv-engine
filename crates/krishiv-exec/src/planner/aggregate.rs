@@ -327,23 +327,25 @@ impl Planner<'_> {
             if matches!(l.function, AggregateFunction::Udf(_)) {
                 return Err(unsupported("a partial aggregate of an aggregate UDF"));
             }
-            arg_at.push(wanted.len()..wanted.len() + l.args.len());
-            wanted.extend(l.args);
-            functions.push(l.function);
+            // A call over `StateInput` merges a previous partial's states and
+            // emits them again (the partial merge of `distinct_phases`; a
+            // rollup level computed from its parent, `rollup_chain`).
+            let merge = state_input(f);
+            let args = merge.map_or(l.args, |(columns, _)| columns.to_vec());
+            arg_at.push(wanted.len()..wanted.len() + args.len());
+            wanted.extend(args);
+            functions.push((l.function, merge.map(|(_, raw)| raw.clone())));
             names.push(e.to_string());
         }
         let (input, columns) = self.with_columns(input, &wanted)?;
         let k = keys.len();
         let mut aggregates = Vec::with_capacity(calls.len());
-        for ((function, at), name) in functions.into_iter().zip(arg_at).zip(&names) {
+        for (((function, raw), at), name) in functions.into_iter().zip(arg_at).zip(&names) {
             let args = columns[at].to_vec();
-            aggregates.push(aggregate_expr(
-                function,
-                args,
-                None,
-                &input.schema,
-                name.clone(),
-            )?);
+            aggregates.push(match raw {
+                Some(raw) => merging_expr(function, args, &raw, &input.schema, name.clone())?,
+                None => aggregate_expr(function, args, None, &input.schema, name.clone())?,
+            });
         }
         let plan = AggregatePlan {
             group_by: columns[..k].to_vec(),
@@ -483,6 +485,22 @@ pub(super) fn check_constants(f: &ResolvedFunction) -> Result<()> {
         };
         krishiv_functions::sketch::hll::check_lg_k(i32::try_from(v).unwrap_or(i32::MAX))?;
     }
+    // Theta: `THETA_LG_NOM_ENTRIES_MUST_BE_CONSTANT` for a size that is not a literal, `SKETCH_INVALID_LG_NOM_ENTRIES`
+    // for one outside `4..=26` (a NULL is 0), named after the aggregate.
+    // Built-ins only: a native aggregate UDF may carry the same name.
+    if matches!(f.id, FunctionId::Registry { .. })
+        && matches!(f.id.name(), "theta_sketch_agg" | "theta_union_agg")
+        && let Some(k) = f.args.get(1)
+    {
+        let name = f.id.name();
+        let Some(v) = integer_literal(k) else {
+            return Err(krishiv_common::error::ThetaLgNomEntriesMustBeConstant {
+                function: format!("`{name}`"),
+            }
+            .into());
+        };
+        krishiv_functions::sketch::theta::check_lg_nom(i32::try_from(v).unwrap_or(i32::MAX), name)?;
+    }
     Ok(())
 }
 
@@ -591,6 +609,23 @@ pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
                 AggregateFunction::HllSketchAgg { lg_k },
                 vec![Arc::clone(&f.args[0])],
             )
+        }
+        "theta_sketch_agg" if f.args.len() == 2 => {
+            let lg_nom = u8::try_from(integer_literal(&f.args[1])?).ok()?;
+            (
+                AggregateFunction::ThetaSketchAgg { lg_nom },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "theta_union_agg" if f.args.len() == 2 => {
+            let lg_nom = u8::try_from(integer_literal(&f.args[1])?).ok()?;
+            (
+                AggregateFunction::ThetaUnionAgg { lg_nom },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "theta_intersection_agg" if f.args.len() == 1 => {
+            (AggregateFunction::ThetaIntersectionAgg, f.args.clone())
         }
         "hll_union_agg" if f.args.len() == 2 => {
             // A NULL flag reads as false (Spark's `null.asInstanceOf[Boolean]`).

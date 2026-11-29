@@ -52,6 +52,7 @@ mod map;
 mod math;
 mod mersenne;
 mod misc;
+mod nanos;
 mod number;
 mod predicate;
 mod protobuf;
@@ -62,6 +63,7 @@ mod shuffle;
 mod string;
 mod r#struct;
 mod text43;
+mod theta;
 mod time_window;
 mod udf;
 mod url;
@@ -506,6 +508,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (collection::NAMES, collection::bind),
     (string::NAMES, string::bind),
     (datetime::NAMES, datetime::bind),
+    (nanos::NAMES, nanos::bind_family),
     (math::NAMES, math::bind),
     (regex::NAMES, regex::bind),
     (arith::NAMES, arith::bind),
@@ -513,6 +516,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (aes::NAMES, aes::bind),
     (bitmap::NAMES, bitmap::bind),
     (hll::NAMES, hll::bind),
+    (theta::NAMES, theta::bind),
     (interval::NAMES, interval::bind),
     (avro::NAMES, avro::bind),
     (protobuf::NAMES, protobuf::bind),
@@ -627,6 +631,9 @@ pub fn bind_scalar(
             "{lower}: a literal argument of {} rows",
             a.len()
         )));
+    }
+    if let Some(bound) = nanos::bind(&lower, args, opts) {
+        return bound;
     }
     let Some((name, binding)) = FAMILIES
         .iter()

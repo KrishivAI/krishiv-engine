@@ -1104,6 +1104,7 @@ fn foreign_op(c: &Case, name: &str, x: i32, id: i64, op: &'static str) -> Foreig
                 branch: "main",
                 write_id: &uuid,
                 query_id: None,
+                idempotency_key: None,
             };
             let a = prepare_attempt(&io, &m, &mut new, ids, ts, MAX)
                 .await
@@ -1250,7 +1251,7 @@ fn a_moved_branch_after_an_unknown_answer_is_validated() {
 
 /// Removes the file at `url`.
 fn remove(url: &str) {
-    std::fs::remove_file(url.strip_prefix("file://").unwrap()).unwrap();
+    std::fs::remove_file(super::sink_tests::local_path(url)).unwrap();
 }
 
 /// `f`, whose snapshot's manifest list is removed once it is built: the

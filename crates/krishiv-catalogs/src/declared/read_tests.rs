@@ -63,7 +63,11 @@ fn loads(server: &Server) -> usize {
         .count()
 }
 
-fn session_with(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
+pub(super) fn session_with(
+    mode: DeclMode,
+    pairs: &[(&str, &str)],
+    config: &[(&str, &str)],
+) -> Session {
     let mut setup = CatalogSetup::new(mode).factory(Arc::new(IcebergRestFactory));
     for (k, v) in pairs {
         setup = setup.setting(*k, *v);
@@ -79,7 +83,7 @@ fn session_with(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)])
 }
 
 /// An embedded session with `lake` on `server` (and `storage`, when given).
-fn session(server: &Server, storage: Option<&str>) -> Session {
+pub(super) fn session(server: &Server, storage: Option<&str>) -> Session {
     let mut pairs = vec![
         ("krishiv.catalog.lake.type", "iceberg-rest"),
         ("krishiv.catalog.lake.uri", server.base.as_str()),
@@ -96,7 +100,7 @@ fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivE
 }
 
 /// `(id, name)` rows of `sql`, sorted.
-fn rows(s: &Session, sql: &str) -> Vec<(i64, String)> {
+pub(super) fn rows(s: &Session, sql: &str) -> Vec<(i64, String)> {
     let mut out = Vec::new();
     for b in run(s, sql).unwrap() {
         let ids = b.column(0).as_primitive::<Int64Type>();
@@ -114,7 +118,7 @@ fn rows(s: &Session, sql: &str) -> Vec<(i64, String)> {
     out
 }
 
-fn pairs(v: &[(i64, &str)]) -> Vec<(i64, String)> {
+pub(super) fn pairs(v: &[(i64, &str)]) -> Vec<(i64, String)> {
     v.iter().map(|(i, s)| (*i, (*s).to_owned())).collect()
 }
 
@@ -229,27 +233,28 @@ fn declared_table_read_restrictions_refused_before_data() {
     assert!(e.to_string().contains("read restrictions"), "{e}");
 }
 
+/// Design §4.1 "no fallback": `storage = vended` and an answer with no credential is a catalog fault before any
+/// storage request; the server's own (here: local) access is never tried.
 #[test]
-fn declared_vended_table_refused_in_this_build() {
+fn no_ambient_fallback_when_vending_returns_none() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();
     let server = catalog(body(&table, "{}", ""));
     let s = session(&server, Some("vended"));
-    // Metadata is shown; a read is refused at planning, before any storage request.
+    // Metadata is shown; a read is refused at planning.
     block_on(
         block_on(s.sql("SELECT id FROM lake.db.t"))
             .unwrap()
             .schema(),
     )
     .unwrap();
-    std::fs::rename(dir.path().join("db/t"), dir.path().join("moved")).unwrap();
     let e = run(&s, "SELECT id FROM lake.db.t").unwrap_err();
     assert_eq!(
         e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
+        ErrorClass::KrishivCatalogLocationRefused,
         "{e}"
     );
-    assert!(e.to_string().contains("vended credentials"), "{e}");
+    assert!(e.to_string().contains("no vended credential"), "{e}");
     // The catalog was asked for vended credentials.
     let seen = server.seen();
     let load = seen
@@ -260,6 +265,30 @@ fn declared_vended_table_refused_in_this_build() {
         load.header("x-iceberg-access-delegation"),
         Some("vended-credentials")
     );
+}
+
+/// Design §4.1: the table's files (here local, the manifest list first) lie outside every prefix the catalog
+/// vended credentials for, so the read is refused before any of them is opened.
+#[test]
+fn a_table_file_outside_the_vended_prefixes_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let creds = r#", "storage-credentials": [{"prefix": "s3://bucket/wh", "config": {"s3.access-key-id": "AKIA-canary", "s3.secret-access-key": "secret-canary"}}]"#;
+    let server = catalog(body(&table, "{}", creds));
+    let s = session(&server, Some("vended"));
+    std::fs::rename(dir.path().join("db/t"), dir.path().join("moved")).unwrap();
+    let e = run(&s, "SELECT id FROM lake.db.t").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+    let text = e.to_string();
+    assert!(
+        text.contains("outside the vended credential prefixes"),
+        "{text}"
+    );
+    assert!(!text.contains("canary"), "{text}");
 }
 
 #[test]
@@ -359,7 +388,13 @@ fn declared_metadata_cache_ttl_and_refresh() {
     )
     .unwrap();
     let ttl = Duration::from_millis(300);
-    let built = super::RestCatalog::new(&d, Arc::new(client), ttl);
+    let built = super::RestCatalog::new(
+        &d,
+        Arc::new(client),
+        ttl,
+        false,
+        super::vended::VendedCache::global(),
+    );
     let caller = CatalogCaller::server("lake");
     let t: TableIdent = ident(&["db"], "t");
     let load = || {
@@ -405,6 +440,74 @@ fn declared_metadata_cache_ttl_and_refresh() {
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound);
     let e = run(&s, "REFRESH TABLE lake.db.missing").unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound);
+}
+
+/// Review 766503696 (#930): a `REFRESH TABLE` that lands while a load is in flight (here: any table's, served inside
+/// the `loadTable` request) keeps that load out of the table cache, so the next load asks the catalog again; a load
+/// with no refresh across it is kept. Fails if `loaded` stops reading `drops` before the request.
+#[test]
+fn a_load_across_a_refresh_table_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let load = body(&table, "{}", "");
+    let vended = Arc::new(super::vended::VendedCache::default());
+    let refreshes = Arc::clone(&vended);
+    let mut answered = 0_usize;
+    let server = serve(move |r| match path(r) {
+        "/v1/config" => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+        "/v1/namespaces/db/tables/t" => {
+            answered += 1;
+            if answered == 1 {
+                refreshes.drop_table(u64::MAX, &["other".to_owned()], "x");
+            }
+            Reply::Json(200, load.clone())
+        }
+        _ => Reply::Json(404, NO_TABLE.into()),
+    });
+    let d = decl(
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+        ],
+        DeclMode::Embedded,
+    );
+    let config =
+        IcebergRestFactory::config(&d, &deps(DeclMode::Embedded, PrivateAddresses::Allow), true)
+            .unwrap();
+    let client = crate::iceberg_rest::RestClient::new(
+        "lake",
+        config,
+        Arc::new(super::table::EmbeddedLocations::default()),
+    )
+    .unwrap();
+    let built = super::RestCatalog::new(
+        &d,
+        Arc::new(client),
+        super::table::METADATA_TTL,
+        false,
+        vended,
+    );
+    let caller = CatalogCaller::server("lake");
+    let t: TableIdent = ident(&["db"], "t");
+    let load = || {
+        block_on(built.load_table(&caller, &t, None, FORM))
+            .unwrap()
+            .unwrap()
+    };
+    load();
+    assert_eq!(loads(&server), 1);
+    load();
+    assert_eq!(
+        loads(&server),
+        2,
+        "the load across the refresh was not kept"
+    );
+    load();
+    assert_eq!(
+        loads(&server),
+        2,
+        "a load with no refresh across it is kept"
+    );
 }
 
 #[test]
@@ -574,5 +677,112 @@ fn embedded_locations_take_plain_absolute_file_paths_only() {
     assert_eq!(
         policy.check_scheme("ftp"),
         Err(LocationRule::SchemeNotAllowed)
+    );
+}
+
+/// A read option that would choose another snapshot of a declared Iceberg table (Spark's
+/// `versionAsOf` / `timestampAsOf`, Iceberg's `snapshot-id`, `branch`, ...) is refused, in any
+/// case, rather than ignored: the current snapshot is all a declared table reads yet, and
+/// reading it instead returns the wrong rows (snapshot 1 holds 2 rows, the current one 3).
+#[test]
+fn snapshot_choosing_read_options_are_refused_not_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = catalog(body(&table, "{}", ""));
+    let s = session(&server, None);
+    let first = table.snapshots[0];
+    let travel = |opt: &str, value: &str| {
+        let q = format!("SELECT id, name FROM lake.db.t WITH ('{opt}' = '{value}')");
+        let e = run(&s, &q).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTimeTravel,
+            "{q}: {e}"
+        );
+        assert!(e.to_string().contains("`lake`.`db`.`t`"), "{q}: {e}");
+    };
+    travel("versionAsOf", &first.to_string());
+    travel("VERSIONASOF", &first.to_string());
+    travel("timestampAsOf", "1970-01-02 00:00:00");
+    for opt in [
+        "snapshot-id",
+        "Snapshot-Id",
+        "as-of-timestamp",
+        "branch",
+        "tag",
+        "start-snapshot-id",
+        "end-snapshot-id",
+        "start-timestamp",
+        "end-timestamp",
+        "scan-task-set-id",
+    ] {
+        let q = format!("SELECT id, name FROM lake.db.t WITH ('{opt}' = '{first}')");
+        let e = run(&s, &q).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{q}: {e}"
+        );
+        assert!(e.to_string().contains(opt), "{q}: {e}");
+    }
+    // Other options still read the current snapshot.
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT id, name FROM lake.db.t WITH ('split-size' = '1048576')"
+        ),
+        pairs(&[(1, "a"), (2, "b"), (3, "c")])
+    );
+}
+
+/// The SQL clause on a declared table is refused naming the table as written, not as a
+/// `spark_catalog` table.
+#[test]
+fn the_time_travel_clause_names_the_declared_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = catalog(body(&table, "{}", ""));
+    let s = session(&server, None);
+    let first = table.snapshots[0];
+    for q in [
+        format!("SELECT id, name FROM lake.db.t VERSION AS OF {first}"),
+        "SELECT id, name FROM lake.db.t TIMESTAMP AS OF '1970-01-02 00:00:00'".to_owned(),
+    ] {
+        let e = run(&s, &q).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTimeTravel,
+            "{q}: {e}"
+        );
+        assert!(e.to_string().contains("`lake`.`db`.`t`"), "{q}: {e}");
+    }
+}
+
+/// The options are refused by an analysis-only call (`schema`, as Connect's `AnalyzePlan` on a
+/// `NamedTable` with options), not only by an action, and one side of a self-join carrying the
+/// option is enough.
+#[test]
+fn schema_calls_and_one_sided_self_joins_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = catalog(body(&table, "{}", ""));
+    let s = session(&server, None);
+    let first = table.snapshots[0];
+    for (opt, class) in [
+        ("versionAsOf", ErrorClass::UnsupportedFeatureTimeTravel),
+        ("snapshot-id", ErrorClass::KrishivUnsupportedFeature),
+    ] {
+        let q = format!("SELECT id, name FROM lake.db.t WITH ('{opt}' = '{first}')");
+        let e = block_on(async { s.sql(&q).await?.schema().await }).unwrap_err();
+        assert_eq!(e.error_class(), class, "{opt} schema: {e}");
+    }
+    let q = format!(
+        "SELECT a.id FROM lake.db.t a JOIN lake.db.t WITH ('snapshot-id' = '{first}') b ON a.id = b.id"
+    );
+    let e = run(&s, &q).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
     );
 }

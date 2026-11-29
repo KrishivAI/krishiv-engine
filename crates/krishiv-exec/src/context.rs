@@ -58,11 +58,16 @@ pub struct ExecConfig {
     pub agg_direct_keys: bool,
     /// Collect the costlier metrics of a detailed profile (`EXPLAIN
     /// ANALYZE`): per-lookup hash-table probe lengths. The always-on
-    /// counters do not depend on it.
+    /// counters do not depend on it. A hash join's direct index
+    /// (`krishiv.exec.join.directIndex`) is off under it, so a detailed
+    /// profile times the hashed probe, not the direct one.
     pub detailed_metrics: bool,
     /// Hash joins use the row layout and its size-adaptive index
     /// (`krishiv.exec.join.rowLayout`; P2-T158).
     pub join_row_layout: bool,
+    /// A tiny build with one integer key is probed through an array indexed
+    /// by the key (`krishiv.exec.join.directIndex`; perf lever J1).
+    pub join_direct_index: bool,
     /// Level-0 radix bits of a row-layout join build
     /// (`krishiv.exec.join.radixBits`, 3 to 6).
     pub join_radix_bits: u32,
@@ -94,6 +99,9 @@ pub struct ExecConfig {
     /// operators of its pipeline that do (`krishiv.exec.coalesceInput`;
     /// Polars item 2, J1).
     pub coalesce_input: bool,
+    /// A pipeline group starts once every pipeline it depends on has ended,
+    /// not when the whole wave before it has (`krishiv.exec.dataflowScheduling`).
+    pub dataflow_scheduling: bool,
 }
 
 /// The key-hash seed of `krishiv.deterministicOrder` when `krishiv.exec.seed`
@@ -114,6 +122,7 @@ impl Default for ExecConfig {
             agg_direct_keys: true,
             detailed_metrics: false,
             join_row_layout: true,
+            join_direct_index: true,
             join_radix_bits: 3,
             sort_hash_buckets: true,
             join_merge_buffer_bytes: 0,
@@ -122,6 +131,7 @@ impl Default for ExecConfig {
             deterministic_order: false,
             union_output_partitioning: true,
             coalesce_input: true,
+            dataflow_scheduling: true,
         }
     }
 }
@@ -145,6 +155,10 @@ impl ExecConfig {
             .unwrap_or(true);
         let join_row_layout = config
             .get(&EXEC_JOIN_ROW_LAYOUT)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(true);
+        let join_direct_index = config
+            .get(&krishiv_common::config::EXEC_JOIN_DIRECT_INDEX)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
             .unwrap_or(true);
         let join_radix_bits = config
@@ -182,6 +196,10 @@ impl ExecConfig {
             .get(&krishiv_common::config::EXEC_COALESCE_INPUT)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
             .unwrap_or(true);
+        let dataflow_scheduling = config
+            .get(&krishiv_common::config::EXEC_DATAFLOW_SCHEDULING)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(false);
         // Under `krishiv.deterministicOrder` the key hashes are seeded too
         // (`krishiv.exec.seed` when set, else a fixed seed): spill partitions
         // follow the seeded hash, so a random seed per query would order the
@@ -199,12 +217,14 @@ impl ExecConfig {
             agg_row_layout,
             agg_direct_keys,
             join_row_layout,
+            join_direct_index,
             join_radix_bits,
             join_merge_buffer_bytes,
             shared_broadcast_bytes,
             join_idle_spill_after,
             union_output_partitioning,
             coalesce_input,
+            dataflow_scheduling,
             ..Self::default()
         }
     }
@@ -698,7 +718,7 @@ impl QueryContext {
     /// The error a driver stopped by cancellation ends with: the reason's
     /// error of a [`Self::cancel_with`] cancellation, else
     /// `OPERATION_CANCELED`.
-    pub(crate) fn cancellation(&self) -> KrishivError {
+    pub fn cancellation(&self) -> KrishivError {
         self.cancel_error.get().cloned().unwrap_or_else(cancelled)
     }
 

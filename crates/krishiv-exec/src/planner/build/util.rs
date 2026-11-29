@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Plan-building helpers: carrier casts, projections, naming and error constructors.
+//! Plan-building helpers: carrier casts, projections, naming, sampling and error constructors.
 
 use super::*;
 
@@ -131,7 +131,7 @@ pub(super) fn union_carriers(
 /// carrier: some branch holds it in a binary Arrow type, whose bytes are not
 /// necessarily valid UTF-8, so the validating `STRING` cast is not a way to
 /// meet the branches.
-pub(super) fn is_binary_safe_string<'a>(
+pub(crate) fn is_binary_safe_string<'a>(
     spark: &krishiv_types::DataType,
     mut stored: impl Iterator<Item = &'a arrow_schema::DataType>,
 ) -> bool {
@@ -150,7 +150,7 @@ pub(super) fn is_binary_safe_string<'a>(
 /// the column's own Spark type — unless the carrier is a binary-safe
 /// `string` union's `BinaryView`, whose Spark type is `binary`, so the cast
 /// is a byte-preserving reinterpretation, never a validating string cast.
-pub(super) fn carrier_cast_target(
+pub(crate) fn carrier_cast_target(
     spark: &krishiv_types::DataType,
     carrier: &arrow_schema::DataType,
 ) -> krishiv_types::DataType {
@@ -411,4 +411,96 @@ pub(super) fn narrow_scan(
         output,
         ..scan.clone()
     })
+}
+
+impl Planner<'_> {
+    /// A scan whose filter has a conjunct that may raise gets no runtime
+    /// filter: Spark evaluates its runtime filter as the last conjunct of
+    /// the filter over the scan, so it never keeps that conjunct from
+    /// seeing a row (it raises on a row whose key matches nothing, even
+    /// alone in its file). Dropping the scan's sites keeps joins above from
+    /// targeting it.
+    pub(in crate::planner) fn no_runtime_filters_before(
+        &self,
+        scan: &mut Planned,
+        predicate: &Expr,
+    ) {
+        if krishiv_plan::may_raise(predicate, self.env.ansi) {
+            scan.sites.clear();
+        }
+    }
+
+    /// Each row `count` times (`INTERSECT ALL` / `EXCEPT ALL`).
+    pub(in crate::planner) fn replicate(
+        &mut self,
+        input: Planned,
+        count: &Expr,
+    ) -> Result<Planned> {
+        let prepared = self.prepare(&[count])?;
+        let e = prepared
+            .exprs
+            .first()
+            .cloned()
+            .ok_or_else(|| internal("a replication without a count"))?;
+        let op = replicate_op(&input.schema, &input.layout, &e, &self.values(&prepared))?;
+        let layout = input.layout.clone();
+        let mut planned = Self::attach(
+            input,
+            prepared,
+            op.schema(),
+            layout,
+            ("ReplicateRows", count.to_string()),
+            |input, layout, subqueries| PhysNode::ReplicateRows {
+                input,
+                layout,
+                count: e,
+                subqueries,
+            },
+        );
+        // The replication count is computed over groups the filter cuts.
+        planned.sites.clear();
+        Ok(planned)
+    }
+}
+
+/// `TABLESAMPLE` over `input` (Spark's `SampleExec`) with its resolved
+/// seed. Rows still pass in order, but which ones depends on every row below
+/// reaching the sample: no runtime filter or top-N bound reaches through it.
+pub(super) fn sample(input: Planned, lower: f64, upper: f64, seed: i64) -> Planned {
+    let schema = Arc::clone(&input.schema);
+    let layout = input.layout.clone();
+    let mut planned = input.wrap(
+        |input| PhysNode::Sample {
+            input,
+            lower,
+            upper,
+            seed,
+        },
+        schema,
+        layout,
+        ("Sample", format!("{lower:?}, {upper:?}, false, {seed}")),
+    );
+    planned.sites.clear();
+    planned
+}
+
+/// The seed of the `n`th unseeded sample, in `0..1000` as Spark's
+/// `(math.random * 1000).toLong`: from the query's sample salt
+/// ([`PlanningContext::sample_salt`](crate::planner::PlanningContext::sample_salt)),
+/// so every plan of one DataFrame draws the same seeds, as Spark's executed
+/// plan of one Dataset does; without a salt, from the process's random
+/// hasher keys.
+pub(super) fn unseeded_sample_seed(salt: Option<u64>, n: u64) -> i64 {
+    use std::hash::BuildHasher as _;
+    let draw = match salt {
+        // SplitMix64's finalizer of the salt and the sample's number.
+        Some(salt) => {
+            let mut z = salt ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        None => std::collections::hash_map::RandomState::new().hash_one(n),
+    };
+    (draw % 1000).cast_signed()
 }

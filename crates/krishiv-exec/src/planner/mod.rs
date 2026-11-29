@@ -26,8 +26,10 @@
 //! merge their drivers' states at `finalize`.
 
 mod aggregate;
+mod barrier;
 mod build;
 mod build_project;
+mod decide;
 pub(crate) mod eval;
 mod explain;
 mod file_table;
@@ -44,9 +46,11 @@ pub(crate) mod pushdown;
 mod python_relation;
 mod python_udf;
 mod python_udtf;
+mod residual_bound;
 mod row_level;
 mod runtime_filter;
 mod scan_facts;
+mod source_filter;
 pub(crate) mod subquery;
 mod table;
 mod window;
@@ -66,14 +70,17 @@ pub use file_table::FileTable;
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
 pub use ndv_sample::{SampleOptions, SampleOutcome, SampleResult};
 pub use row_level::{
-    CardinalityRule, RowIdScan, RowLevelCapabilities, RowLevelCounts, RowLevelOperation,
-    RowLevelTable, RowLevelWrite,
+    CardinalityRule, MERGE_ON_READ_OPTION, REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION,
+    ROW_WRITE_COLUMN, RewriteGroup, RowIdScan, RowLevelCapabilities, RowLevelCounts,
+    RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
 };
 pub use table::{
     MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
     TableProviderResolver,
 };
-pub use write::{TableCapabilities, WriteMode, WriteRequest};
+pub use write::{
+    IDEMPOTENCY_KEY_OPTION, TableCapabilities, WriteMode, WriteRequest, idempotency_key_option,
+};
 
 use crate::error::Result;
 pub use crate::physical::PhysicalPlan;
@@ -120,6 +127,14 @@ pub struct PlanningContext {
     /// executes, such as `QUERY_ONLY_CORRUPT_RECORD_COLUMN` (raised by the file format's reader), are
     /// skipped.
     pub inspect: bool,
+    /// The Spark release whose behaviour the kernels and function bindings reproduce (the
+    /// session's profile). Plan data: a version other than 4.2 travels in
+    /// [`ExprEnv::spark_version`](crate::physical::ExprEnv::spark_version).
+    pub spark_version: krishiv_kernels::SparkVersion,
+    /// Whether a scan that decides once (`ScanPushdown::decides_once`) is asked to decide. On for plans that
+    /// run and for inspected plans (`EXPLAIN` asks the source once, as Spark's does); off only for
+    /// `physical_counted` and `physical_probe`, which run no user code.
+    pub decisions: bool,
 }
 
 impl PlanningContext {
@@ -133,13 +148,29 @@ impl PlanningContext {
             query_start_micros: None,
             sample_salt: None,
             inspect: false,
+            spark_version: krishiv_kernels::SparkVersion::default(),
+            decisions: true,
         }
+    }
+
+    /// The same context reproducing Spark `version`.
+    #[must_use]
+    pub fn with_spark_version(mut self, version: krishiv_kernels::SparkVersion) -> Self {
+        self.spark_version = version;
+        self
     }
 
     /// The same context for a plan that is only inspected when `inspect`.
     #[must_use]
     pub fn with_inspection(mut self, inspect: bool) -> Self {
         self.inspect = inspect;
+        self
+    }
+
+    /// The same context asking deciding scans to decide only when `decisions`.
+    #[must_use]
+    pub fn with_decisions(mut self, decisions: bool) -> Self {
+        self.decisions = decisions;
         self
     }
 

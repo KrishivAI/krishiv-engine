@@ -535,6 +535,11 @@ async fn row_layout_metrics() {
         .unwrap();
     assert!(extra(&m, "HashAggregate", "row_abandons") > 0);
     assert!(extra(&m, "HashAggregate", "row_final_tasks") > 1);
+    // Several final tasks need wide tables: some widened, copying rows.
+    let widens = extra(&m, "HashAggregate", "row_widens_early")
+        + extra(&m, "HashAggregate", "row_widens_late");
+    assert!(widens > 0);
+    assert!(extra(&m, "HashAggregate", "row_widened_rows") > 0);
     assert_eq!(extra(&m, "HashAggregate", "row_final_spills"), 0);
     assert_eq!(extra(&m, "HashAggregate", "row_final_flushes"), 0);
     assert_eq!(extra(&m, "HashAggregate", "groups"), 90_000);
@@ -785,6 +790,7 @@ async fn a_cancel_during_a_result_spill_releases_everything() {
         io_threads: 1,
         blocking_threads: 1,
         io_blocking_threads: 2,
+        release_when_idle: true,
     })
     .unwrap();
     let runner = QueryRunner::new(executor);

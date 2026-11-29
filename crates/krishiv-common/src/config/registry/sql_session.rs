@@ -32,6 +32,36 @@ pub static SESSION_TIME_ZONE: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.session.timeZone"),
 };
 
+/// How many fraction digits a `TIME` read from a CSV or JSON file keeps.
+pub static IO_TEXT_TIME_NANOS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.timeNanos",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a `TIME` value read from a CSV or JSON file keeps nine fraction digits (Spark \
+          4.3.0) or is cut to six (Spark 4.2 with the default `TIME` grammar; a `timeFormat` pattern keeps every digit it reads). The session \
+          sets it from its Spark profile: `true` under the 4.3 profile, `false` under older ones.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Whether CSV and JSON file-read schema inference may give `TIME`.
+pub static IO_TEXT_INFER_TIME: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.inferTime",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether CSV and JSON file-read schema inference may \
+          give `TIME` while `spark.sql.timeType.enabled` is on (Spark 4.3.0); Spark 4.2 infers a \
+          time-only string as `TIMESTAMP` either way. The session sets it from its Spark profile: \
+          `true` under the 4.3 profile, `false` under older ones. `schema_of_csv` follows the \
+          session's Spark profile directly.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
 /// Whether `SET PATH` is allowed.
 pub static SQL_PATH_ENABLED: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.path.enabled",
@@ -58,6 +88,22 @@ pub static SCHEMA_LEVEL_COLLATIONS_ENABLED: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.2.0",
     spark_alias: Some("spark.sql.collation.schemaLevel.enabled"),
+};
+
+/// Whether a table name may carry a time travel suffix (`name@v123`, `name@20240101000000000`).
+pub static TIME_TRAVEL_AT_SYNTAX_ENABLED: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.timeTravel.atSyntax.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a table name in a query can carry a time travel suffix: `name@v123` (a version) or \
+          `name@20240101000000000` (yyyyMMddHHmmssSSS). This setting only enables parsing the \
+          suffix: reading an older version or timestamp is not supported yet, so a read with a \
+          suffix is `UNSUPPORTED_FEATURE.TIME_TRAVEL`. Off, `@` in a table name is \
+          `UNSUPPORTED_FEATURE.TIME_TRAVEL_AT_SYNTAX` at parse time (Spark 4.3).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.2.0",
+    spark_alias: Some("spark.sql.timeTravel.atSyntax.enabled"),
 };
 
 /// What `DEFAULT_PATH` expands to.

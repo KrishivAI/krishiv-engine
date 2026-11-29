@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Snapshot check of the eight UI pages at phone, tablet and desktop widths, dark and light, of the pages the
+"""Snapshot check of the ten UI pages at phone, tablet and desktop widths, dark and light, of the pages the
 embedded and the profiles console show, and of TPC-H Q9's profile in the console and in the offline viewer.
 
     uv run --with playwright python ui/tests/check_pages.py [SHOT_DIR]
@@ -9,7 +9,8 @@ origin, logs a console error, lacks the self-hosted Red Hat fonts, loses its key
 under 40 px on a phone (the responsive checks ask for 44 px on touch screens). With SHOT_DIR it also writes a PNG per page and view (the visual record; the assertions
 are the check, since pixels differ between machines). It ends with the responsive and device checks of
 `check_responsive.py` (13 screen sizes from a phone to an ultrawide monitor, touch targets, the SQL editor on a
-phone, text size, motion), whose pictures go to SHOT_DIR/responsive.
+phone, text size, motion), whose pictures go to SHOT_DIR/responsive, and the @krishiv/ui gallery check of
+`check_gallery.py` (the gallery is built by `pnpm -C ui test`).
 """
 
 from __future__ import annotations
@@ -21,13 +22,14 @@ import tempfile
 import threading
 from html import escape
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from playwright.sync_api import Page, expect, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 sys.path.insert(0, str(Path(__file__).parent))
 import fixture_server
+from check_gallery import gallery_checks
 from check_responsive import responsive_checks
 
 # "small" is the narrowest width the spec names (360 px); it is checked but not photographed.
@@ -57,7 +59,34 @@ PAGES = [
         ],
     ),
     ("history", "#/history", ["History", "DIVIDE_BY_ZERO", "Compare the two selected"]),
-    ("resources", "#/resources", ["Memory", "Caches", "root/query-1"]),
+    (
+        "sessions",
+        "#/sessions",
+        ["Sessions", "End session", "3 open", "ADBC Flight SQL", "for bi-gateway"],
+    ),
+    (
+        "workload",
+        "#/workload",
+        ["Workload", "interactive", "nightly", "by priority · 2", "4 / 4", "removed"],
+    ),
+    (
+        "advisor",
+        "#/advisor",
+        ["Advisor", "Partition by", "event_date", "100 of 120", "83.1%"],
+    ),
+    (
+        "resources",
+        "#/resources",
+        [
+            "Memory",
+            "Caches",
+            "root/query-1",
+            "Python UDF workers",
+            "5 of 64 worker processes, 3 busy",
+            "5d0c7a52-etl",
+            "acme",
+        ],
+    ),
     ("catalog", "#/catalog", ["Catalog", "spark_catalog", "Schemas", "Tables"]),
     ("sql", "#/sql", ["SQL", "Run", "Cancel"]),
     ("environment", "#/environment", ["Environment", "krishiv.auth.token", "***"]),
@@ -132,6 +161,14 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
             problems.append(
                 "deep link: the header's Queries link does not show the query list"
             )
+        # A hash that is not `#/...` is an anchor inside the page, not a route: the page stays the path's.
+        page.goto(f"{origin}/queries/{QID}?token=fixture#operators")
+        try:
+            page.get_by_text("HashJoin").first.wait_for(timeout=5000)
+        except PlaywrightTimeout:
+            problems.append(
+                "deep link /queries/{id}#operators: an anchor was read as a route"
+            )
         page.goto(f"{origin}/sql?token=fixture")
         page.get_by_role("link", name="Environment").first.click()
         try:
@@ -193,6 +230,25 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
                     f"{view}: {m}" for m in log if m.startswith(("error", "warning"))
                 ]
                 ctx.close()
+
+        # 2b. A link that names its query's session: the view sends the session with its read (the server signed
+        # the link with it), and the same link without the session is not valid.
+        for src, valid in (
+            (f"{link}-session&session={quote(fixture_server.EMBED_SESSION)}", True),
+            (f"{link}-session", False),
+            # An empty qualifier is not "no qualifier": the view sends it and the server refuses it.
+            (f"{link}&session=", False),
+        ):
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            ctx.route("http://parent.test/**", serve_html(parent_html(src)))
+            page = ctx.new_page()
+            page.goto("http://parent.test/")
+            want = "HashJoin" if valid else "This link is not valid"
+            try:
+                page.frame_locator("#f").get_by_text(want).first.wait_for(timeout=10000)
+            except PlaywrightTimeout:
+                problems.append(f"embed link {src!r}: {want!r} is not shown")
+            ctx.close()
 
         # 3. Framed from an origin that is not allowed: the browser blocks it (CSP frame-ancestors).
         ctx = browser.new_context()
@@ -281,6 +337,33 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
             )
         if not any("not in krishiv.ui.allowedOrigins" in m for m in log):
             problems.append(f"a message from a disallowed origin was not logged: {log}")
+        ctx.close()
+
+        # 4b. The allowed origins cannot be read: a theme sent as the frame loads is refused and logged, not held.
+        ctx = browser.new_context()
+        log = []
+        ctx.route(
+            "http://parent.test/**",
+            lambda r: r.fulfill(
+                status=200,
+                content_type="text/html",
+                body=parent_html(link, message({"tokens": {"accent": "#00ff00"}})),
+            ),
+        )
+        ctx.route("**/api/internal/embed/config", lambda r: r.fulfill(status=500))
+        page = ctx.new_page()
+        _console(page, log)
+        page.goto("http://parent.test/")
+        page.frame_locator("#f").get_by_text("HashJoin").first.wait_for(timeout=10000)
+        page.wait_for_timeout(500)
+        if accent_of(page) == "#00ff00":
+            problems.append(
+                "a theme was applied although the allowed origins were not read"
+            )
+        if not any("not in krishiv.ui.allowedOrigins" in m for m in log):
+            problems.append(
+                f"a theme message held while the origins read failed was not logged: {log}"
+            )
         ctx.close()
 
         # 5. A theme in the link that is not valid is ignored and logged.
@@ -441,7 +524,7 @@ def page_checks(origin: str) -> list[str]:
         )
         page.goto(f"{origin}/?token=fixture")
         # Ready: the shell shows its navigation and the token has left the address.
-        page.wait_for_function("!location.search.includes('token')", timeout=10000)
+        page.wait_for_function("() => !location.search.includes('token')", timeout=10000)
         page.get_by_role("navigation").first.wait_for(timeout=10000)
         # Session: the token left the address and no script can read it.
         if "token" in page.url:
@@ -503,6 +586,34 @@ def page_checks(origin: str) -> list[str]:
         page.evaluate("window.location.hash = '#/sql'")
         editor = page.locator(".cm-content")
         editor.wait_for(timeout=10000)
+        # Typing over a selection must not make the browser write a style attribute, which the policy blocks.
+        blocked: list[str] = []
+        page.on(
+            "console",
+            lambda m: blocked.append(m.text) if m.type == "error" else None,
+        )
+        editor.click()
+        page.keyboard.press("Control+A")
+        page.keyboard.type("SELECT 'typed over'")
+        page.wait_for_timeout(300)
+        typed = editor.inner_text().strip()
+        if typed != "SELECT 'typed over'":
+            problems.append(f"sql: typing over the selection left {typed!r}")
+        problems += [f"sql: typing over a selection logs: {e}" for e in blocked]
+        # Ctrl + Enter runs the statement, as the page says; it must not add a line to it instead.
+        editor.click()
+        page.keyboard.press("Control+A")
+        page.keyboard.type("SELECT 1")
+        page.keyboard.press("Control+Enter")
+        try:
+            page.get_by_text("finished", exact=True).first.wait_for(timeout=5000)
+        except PlaywrightTimeout:
+            problems.append("sql: Ctrl + Enter did not run the statement")
+        kept = editor.inner_text().strip()
+        if kept != "SELECT 1":
+            problems.append(f"sql: Ctrl + Enter changed the statement to {kept!r}")
+        page.reload()
+        editor.wait_for(timeout=10000)
         for text, outcome in (("SELECT 1", "finished"), ("boom", "failed")):
             editor.click()
             page.keyboard.press("Control+A")
@@ -537,6 +648,29 @@ def page_checks(origin: str) -> list[str]:
             shown = row.locator("span.mono").nth(1).inner_text().strip()
             if shown != "***":
                 problems.append(f"environment: {key} shows {shown!r}, not '***'")
+        # A setting is found by its Spark name too, and a filter that matches nothing says so.
+        box = page.get_by_placeholder("spark.sql")
+        box.fill("spark.sql.shuffle")
+        if not page.get_by_text(
+            "krishiv.sql.shuffle.partitionsHint", exact=True
+        ).first.is_visible():
+            problems.append("environment: the Spark name does not find its setting")
+        box.fill("no-such-setting")
+        if not page.get_by_text("No setting matches.").first.is_visible():
+            problems.append("environment: a filter with no match does not say so")
+        box.fill("")
+        # Pools of one name are one row on Resources.
+        page.evaluate("window.location.hash = '#/resources'")
+        page.locator("[data-pools]").first.wait_for(timeout=10000)
+        named = page.locator(
+            "tr", has=page.get_by_text("process/relation_cache", exact=True)
+        ).count()
+        pools = page.locator("[data-pools]").first.get_attribute("data-pools")
+        row = page.locator("tr", has=page.locator("[data-pools]")).first.inner_text()
+        if named != 1 or pools != "3" or "3.0 MiB" not in row or "8.0 MiB" not in row:
+            problems.append(
+                f"resources: relation_cache is {named} rows of {pools} pools: {row!r}"
+            )
         # Accessibility: no serious or critical axe violation on the four pages.
         if not AXE.exists():
             problems.append(
@@ -587,9 +721,18 @@ MODE_PAGES = {
         ),
         ("#/queries", ["SELECT l_returnflag", "Cancel"], ["Principal"]),
         ("#/history", ["DIVIDE_BY_ZERO", "State"], ["Principal"]),
-        ("#/resources", ["Memory pools and caches of this process"], []),
+        (
+            "#/resources",
+            ["Memory pools and caches of this process"],
+            ["Python UDF workers"],
+        ),
         ("#/sql", ["Statements run in your session", "Run"], []),
         ("#/environment", ["The settings of this session", "***"], []),
+        # The sessions of every client, the resource groups and the advice folded from every principal's
+        # queries are a server's: their addresses open the first page.
+        ("#/sessions", ["This process and the session"], ["End session"]),
+        ("#/workload", ["This process and the session"], ["Scheduling"]),
+        ("#/advisor", ["This process and the session"], ["Partition by"]),
     ],
     # Every address but a query's own page opens the history: the mode has no other page.
     "profiles": [
@@ -598,6 +741,9 @@ MODE_PAGES = {
         ("#/queries", ["DIVIDE_BY_ZERO"], ["Refreshes once a second"]),
         ("#/sql", ["DIVIDE_BY_ZERO"], ["Ctrl or Cmd"]),
         ("#/environment", ["DIVIDE_BY_ZERO"], ["Secrets show"]),
+        ("#/sessions", ["DIVIDE_BY_ZERO"], ["End session"]),
+        ("#/workload", ["DIVIDE_BY_ZERO"], ["Scheduling"]),
+        ("#/advisor", ["DIVIDE_BY_ZERO"], ["Partition by"]),
         (
             "#/queries/01932a40-1a00-7a01-8001-aaaaaaaaaa02",
             ["HashJoin", "← History"],
@@ -606,7 +752,17 @@ MODE_PAGES = {
     ],
 }
 # The requests a console over stored profiles never makes: the pages behind them are not in the mode.
-PROFILES_NEVER = ("/events", "/environment", "/catalog", "/sql", "/resources")
+PROFILES_NEVER = (
+    "/events",
+    "/environment",
+    "/catalog",
+    "/sql",
+    "/resources",
+    "/sessions",
+    "/groups",
+    "/advice",
+    "/udf-workers",
+)
 
 
 def mode_checks() -> list[str]:
@@ -667,7 +823,8 @@ def mode_checks() -> list[str]:
                         problems.append(
                             f"profiles: the menu lists {links}, not only History"
                         )
-                    if mode == "embedded" and len(links) != len(PAGES) - 1:
+                    # Every page but a query's own, and but the three a server alone has.
+                    if mode == "embedded" and len(links) != len(PAGES) - 4:
                         problems.append(f"embedded: the menu lists {links}")
                     tail = fixture_server.SESSION_ID[-8:]
                     if mode == "embedded" and tail not in page.inner_text("header"):
@@ -676,6 +833,14 @@ def mode_checks() -> list[str]:
                         )
                 problems += [f"{mode} {label}: page error: {e}" for e in errors]
                 ctx.close()
+            if mode == "embedded":
+                problems += [
+                    f"embedded: the page asked for {path}"
+                    for path in sorted(set(server.asked))
+                    if path.endswith(
+                        ("/sessions", "/groups", "/advice", "/udf-workers")
+                    )
+                ]
             if mode == "profiles":
                 problems += [
                     f"profiles: the page asked for {path}"
@@ -716,10 +881,12 @@ def start_checks() -> list[str]:
 
 def filter_checks() -> list[str]:
     """History's filters by client type and tag: a server console has them and they narrow the list; the console
-    of one session has neither."""
+    of one session has neither. Both filter by a part of the statement."""
     problems: list[str] = []
     # One link per listed query; the layout for the other width is in the page too, hidden.
     rows = "main a[href^='#/queries/']:visible"
+    # Zero row links also describes "Loading…" and a failed read: no rows counts only once the list has loaded empty.
+    loaded_empty = "main :text-is('No finished queries match.'):visible"
     with sync_playwright() as p:
         browser = p.chromium.launch()
         for mode in ("server", "embedded"):
@@ -734,6 +901,9 @@ def filter_checks() -> list[str]:
             page.evaluate("window.location.hash = '#/history'")
             page.locator(rows).first.wait_for(timeout=10000)
             fields = [page.get_by_label(n, exact=True) for n in ("Client", "Tag")]
+            statement = page.get_by_label("Statement", exact=True)
+            if statement.count() != 1:
+                problems.append(f"{mode}: History has no Statement filter")
             if mode == "embedded":
                 if any(f.count() for f in fields):
                     problems.append("embedded: History has a Client or Tag filter")
@@ -751,6 +921,10 @@ def filter_checks() -> list[str]:
                     field.fill(typed)
                     # Counted through a locator: the console's policy refuses a script given as text.
                     try:
+                        if want == 0:
+                            expect(page.locator(loaded_empty).first).to_be_visible(
+                                timeout=5000
+                            )
                         expect(page.locator(rows)).to_have_count(want, timeout=5000)
                     except AssertionError:
                         got = page.locator(rows).count()
@@ -759,10 +933,477 @@ def filter_checks() -> list[str]:
                         )
                     field.fill("")
                     expect(page.locator(rows)).to_have_count(4, timeout=5000)
+            # Any part of a statement, in either case and whatever the space around it, in every console.
+            for typed, want in (
+                ("LINEITEM", 2),
+                (" from events ", 1),
+                ("no such statement", 0),
+            ):
+                statement.fill(typed)
+                try:
+                    if want == 0:
+                        expect(page.locator(loaded_empty).first).to_be_visible(
+                            timeout=5000
+                        )
+                    expect(page.locator(rows)).to_have_count(want, timeout=5000)
+                except AssertionError:
+                    got = page.locator(rows).count()
+                    problems.append(
+                        f"{mode} history: statement {typed!r} lists {got} queries, not {want}"
+                    )
+                statement.fill("")
+                expect(page.locator(rows)).to_have_count(4, timeout=5000)
             problems += [f"{mode} filters: page error: {e}" for e in errors]
             page.close()
             server.shutdown()
         browser.close()
+    return problems
+
+
+def compare_checks() -> list[str]:
+    """History's comparison: two selected runs are compared, each named by its id and its session (two sessions
+    may have run a query under one id); a run stored without a session is named by its id alone; a number one
+    of the runs lacks has no change; a third selection replaces the older one and clears the table."""
+    problems: list[str] = []
+    runs = fixture_server.DATA["history"]
+    session = runs[0]["session_id"]
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        server = fixture_server.serve(mode="server")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(f"http://127.0.0.1:{server.server_address[1]}/?token=fixture")
+        page.locator("header nav a").first.wait_for(timeout=10000)
+        page.evaluate("window.location.hash = '#/history'")
+
+        def pick(run: dict) -> None:
+            # The layout for the other width is in the page too, hidden.
+            box = page.locator(
+                f"main input[type=checkbox][aria-label*='({run['query_id'][-8:]})']:visible"
+            )
+            box.first.wait_for(timeout=10000)
+            box.first.check()
+
+        button = page.get_by_role("button", name="Compare the two selected")
+        table = page.locator("main h2", has_text="Comparison")
+        pick(runs[0])
+        if not button.is_disabled():
+            problems.append("compare: the button is enabled with one run selected")
+        pick(runs[1])
+        button.click()
+        # (label, A, B, B - A) of the two runs of one session; the fixture's numbers.
+        want = ("Wall time", "1.8 s", "2.6 s", "+770 ms")
+        try:
+            table.wait_for(timeout=5000)
+            row = page.locator("main tr", has_text=want[0]).first.inner_text()
+            if [c.strip() for c in row.split("\t")] != list(want):
+                problems.append(f"compare: the wall time row is {row!r}")
+        except PlaywrightTimeout:
+            problems.append("compare: no comparison of two selected runs is shown")
+        asked = parse_qs(server.compares[-1]) if server.compares else {}
+        if asked != {
+            "a": [runs[0]["query_id"]],
+            "b": [runs[1]["query_id"]],
+            "a_session": [session],
+            "b_session": [session],
+        }:
+            problems.append(f"compare: two runs of a session were asked as {asked}")
+        # A third selection drops the oldest; the stored run without a session is named by its id alone, and
+        # it has no CPU time, so that row has no change.
+        pick(runs[2])
+        if table.count() != 0:
+            problems.append(
+                "compare: the old comparison stays after the selection changed"
+            )
+        button.click()
+        try:
+            table.wait_for(timeout=5000)
+            row = page.locator("main tr", has_text="CPU time").first.inner_text()
+            if [c.strip() for c in row.split("\t")][2:] != ["–", "–"]:
+                problems.append(f"compare: the CPU time row is {row!r}")
+            if (
+                "−2.6 s"
+                not in page.locator("main tr", has_text="Wall time").first.inner_text()
+            ):
+                problems.append("compare: a faster run B shows no negative change")
+        except PlaywrightTimeout:
+            problems.append("compare: no comparison with a run that has no session")
+        asked = parse_qs(server.compares[-1]) if server.compares else {}
+        if asked != {
+            "a": [runs[1]["query_id"]],
+            "b": [runs[2]["query_id"]],
+            "a_session": [session],
+        }:
+            problems.append(f"compare: a run without a session was asked as {asked}")
+        problems += [f"compare: page error: {e}" for e in errors]
+        page.close()
+        server.shutdown()
+        browser.close()
+    return problems
+
+
+def editor_colour_checks() -> list[str]:
+    """The SQL editor's syntax colours: a keyword, a string, a number and a comment each have their own colour,
+    and every piece of the statement has a contrast of at least 4.5 against the editor's background, in dark and
+    in light (CodeMirror's default colours are chosen for a white page)."""
+    problems: list[str] = []
+    statement = "SELECT 'a', 12 FROM t -- note"
+    read = """el => {
+        const rgb = c => (c.match(/[\\d.]+/g) || []).slice(0, 3).map(Number);
+        const lum = c => {
+            const [r, g, b] = rgb(c).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const back = getComputedStyle(el.closest('.cm-editor')).backgroundColor;
+        const ratio = c => { const a = lum(c), b = lum(back); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+        const base = getComputedStyle(el).color;
+        const parts = [...el.querySelectorAll('.cm-line span')].map(s => {
+            const c = getComputedStyle(s).color;
+            return { text: s.textContent, colour: c, ratio: ratio(c) };
+        });
+        return { back, base, baseRatio: ratio(base), parts };
+    }"""
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        server = fixture_server.serve(mode="server")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        for scheme in ("dark", "light"):
+            page = browser.new_page(
+                viewport={"width": 1440, "height": 900}, color_scheme=scheme
+            )
+            page.goto(f"http://127.0.0.1:{server.server_address[1]}/?token=fixture")
+            page.locator("header nav a").first.wait_for(timeout=10000)
+            page.evaluate("window.location.hash = '#/sql'")
+            editor = page.locator(".cm-content")
+            editor.wait_for(timeout=10000)
+            editor.click()
+            page.keyboard.press("Control+A")
+            page.keyboard.type(statement)
+            found = editor.evaluate(read)
+            if found["baseRatio"] < 4.5:
+                problems.append(
+                    f"editor {scheme}: plain text {found['base']} on {found['back']} has contrast {found['baseRatio']:.2f}"
+                )
+            colours = {}
+            for part in found["parts"]:
+                colours[part["text"].strip()] = part["colour"]
+                if part["ratio"] < 4.5:
+                    problems.append(
+                        f"editor {scheme}: {part['text']!r} {part['colour']} on {found['back']} has contrast {part['ratio']:.2f}"
+                    )
+            wanted = ["SELECT", "'a'", "12", "-- note"]
+            missing = [w for w in wanted if w not in colours]
+            if missing:
+                problems.append(f"editor {scheme}: no coloured piece for {missing}")
+            else:
+                seen = [colours[w] for w in wanted]
+                if len(set(seen)) != len(seen) or found["base"] in seen:
+                    problems.append(
+                        f"editor {scheme}: keyword, string, number and comment colours are {seen}, plain text {found['base']}"
+                    )
+                if colours["SELECT"] != colours.get("FROM"):
+                    problems.append(
+                        f"editor {scheme}: SELECT and FROM differ in colour"
+                    )
+            page.close()
+        server.shutdown()
+        browser.close()
+    return problems
+
+
+def workload_checks() -> list[str]:
+    """A server console's Sessions and Workload pages and the filter of the live list: the ended sessions are
+    off the list until asked for, the filter narrows it, ending a session takes two presses and says what was
+    cancelled, a session's query count opens History on that session; the groups are indented under their
+    parents and a server with none says so."""
+    problems: list[str] = []
+    server = fixture_server.serve()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # One row per session or group: the table's rows at this width (the cards for a narrower one are hidden),
+    # without the one row an empty table shows its text in.
+    rows = "main table tbody tr:visible:not(:has(td[colspan]))"
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on(
+            "dialog", lambda d: (errors.append(f"dialog: {d.message}"), d.dismiss())
+        )
+        page.goto(f"http://127.0.0.1:{server.server_address[1]}/?token=fixture")
+        page.locator("header nav a").first.wait_for(timeout=10000)
+
+        def count(what: str, want: int) -> None:
+            try:
+                expect(page.locator(rows)).to_have_count(want, timeout=5000)
+            except AssertionError:
+                got = page.locator(rows).count()
+                problems.append(f"{what}: {got} rows, not {want}")
+
+        page.evaluate("window.location.hash = '#/sessions'")
+        count("sessions: the open sessions", 3)
+        if page.get_by_role("button", name="End session").count() != 2 or not shows(
+            page, ["The console's editor"], "main"
+        ):
+            problems.append(
+                "sessions: the editor's session is not marked, or offers End session"
+            )
+        if "idle_timeout" in page.inner_text("main"):
+            problems.append(
+                "sessions: an ended session is listed before it is asked for"
+            )
+        filter_box = page.get_by_label("Filter", exact=True)
+        for typed, want in (("flight", 1), ("TEAM=RISK", 1), ("no-such-client", 0)):
+            filter_box.fill(typed)
+            count(f"sessions: the filter {typed!r}", want)
+        filter_box.fill("")
+        page.get_by_label("Show ended sessions").check()
+        count("sessions: with the ended ones", 4)
+        if not shows(page, ["expired", "idle_timeout"], "main"):
+            problems.append("sessions: an ended session does not say how it ended")
+        page.get_by_label("Show ended sessions").uncheck()
+        count("sessions: the open sessions again", 3)
+
+        # Ending a session: the first press asks, "Keep" takes it back, the second press ends it.
+        bob = page.locator(rows).filter(has_text="bob")
+        bob.get_by_role("button", name="End session").click()
+        if server.closed:
+            problems.append("sessions: one press ended a session")
+        bob.get_by_role("button", name="Keep").click()
+        if bob.get_by_role("button", name="End session").count() != 1:
+            problems.append("sessions: Keep does not take the question back")
+        bob.get_by_role("button", name="End session").click()
+        bob.get_by_role("button", name="End it and cancel 1 running").click()
+        if not shows(page, ["Ended the session of bob and cancelled 1 query."], "main"):
+            problems.append("sessions: the page does not say what ending a session did")
+        count("sessions: after one was ended", 2)
+        if server.closed != [fixture_server.SESSION_B]:
+            problems.append(f"sessions: the page ended {server.closed}")
+
+        # A session's query count opens History on that session's queries.
+        ann = page.locator(rows).filter(has_text="ann")
+        ann.get_by_role(
+            "button", name="The 14 queries of this session in History"
+        ).click()
+        page.wait_for_function("() => location.hash === '#/history'", timeout=5000)
+        history_rows = "main a[href^='#/queries/']:visible"
+        try:
+            expect(page.locator(history_rows)).to_have_count(2, timeout=5000)
+        except AssertionError:
+            got = page.locator(history_rows).count()
+            problems.append(f"history of a session: {got} queries, not 2")
+        session_box = page.get_by_label("Session", exact=True)
+        if session_box.input_value() != fixture_server.SESSION_A:
+            problems.append("history of a session: the Session filter does not show it")
+        session_box.fill("")
+        expect(page.locator(history_rows)).to_have_count(4, timeout=5000)
+        # The id was read once: coming back to History later lists everything.
+        page.evaluate("window.location.hash = '#/health'")
+        shows(page, ["uptime"], "main")
+        page.evaluate("window.location.hash = '#/history'")
+        expect(page.locator(history_rows)).to_have_count(4, timeout=5000)
+
+        # The live list: the filter finds a query by its principal, its text or its session.
+        page.evaluate("window.location.hash = '#/queries'")
+        live = len(fixture_server.DATA["live"])
+        count("queries: the live list", live)
+        filter_box = page.get_by_label("Filter", exact=True)
+        for typed, want in (
+            ("bob", 1),
+            ("L_RETURNFLAG", 1),
+            (fixture_server.SESSION_A, 2),
+            ("no-such-query", 0),
+        ):
+            filter_box.fill(typed)
+            count(f"queries: the filter {typed!r}", want)
+            shown = page.locator("[data-query-count]")
+            if shown.inner_text() != f"{want} of {live} shown":
+                problems.append(
+                    f"queries: {typed!r} says {shown.inner_text()!r}, not '{want} of {live} shown'"
+                )
+        if not shows(page, ["No running query matches."], "main"):
+            problems.append("queries: an empty filtered list is not said to be one")
+        filter_box.fill("")
+        count("queries: the live list again", live)
+
+        # The groups: a parent before its children, each indented under it, a limit reached in bold.
+        page.evaluate("window.location.hash = '#/workload'")
+        count("workload: the groups", len(fixture_server.GROUPS))
+        depths = page.locator("main table [data-depth]").evaluate_all(
+            "es => es.map(e => [e.textContent.trim(), Number(e.dataset.depth), e.title])"
+        )
+        want_depths = [
+            ["root", 0, "root"],
+            ["interactive", 1, "root.interactive"],
+            ["etl", 1, "root.etl"],
+            ["nightly", 2, "root.etl.nightly"],
+            ["adhoc", 1, "root.adhoc"],
+        ]
+        if depths != want_depths:
+            problems.append(f"workload: the groups are {depths}")
+        bold = page.locator("main table td span.font-bold").all_inner_texts()
+        # `root.etl` runs as many as it may; `root.etl.nightly` also holds as many waiting as it may. A group
+        # that may hold none waiting (`root.adhoc`, 0 / 0) is not "at its limit".
+        if bold != ["4 / 4", "2 / 2", "5 / 5"]:
+            problems.append(f"workload: the limits shown as reached are {bold}")
+        problems += [f"workload: page error: {e}" for e in errors]
+        if page.evaluate("window.__xss"):
+            problems.append("workload: markup in a session's row ran")
+        browser.close()
+    server.shutdown()
+
+    # A server started with no resource-group file: the page says so and shows no table.
+    server = fixture_server.serve(groups=False)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(
+            f"http://127.0.0.1:{server.server_address[1]}/?token=fixture#/workload"
+        )
+        try:
+            page.locator("[data-no-groups]").wait_for(timeout=10000)
+        except PlaywrightTimeout:
+            problems.append("workload: a server with no groups does not say so")
+        if page.locator("main table, main ul li").count():
+            problems.append("workload: a server with no groups shows a list")
+        browser.close()
+    server.shutdown()
+    return problems
+
+
+def advisor_checks() -> list[str]:
+    """A server console's Advisor page and the session a query's link carries: one row a table with its best
+    column and the other candidates, a filter over the tables, the history read when the page opens and when
+    asked (never on a timer), a server with no advice saying so; and a listed query's page and its Cancel name
+    the row's session."""
+    problems: list[str] = []
+    server = fixture_server.serve()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    rows = "main table tbody tr:visible:not(:has(td[colspan]))"
+    advice_path = "/api/internal/advice"
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(f"http://127.0.0.1:{server.server_address[1]}/?token=fixture")
+        page.locator("header nav a").first.wait_for(timeout=10000)
+
+        def count(what: str, want: int) -> None:
+            try:
+                expect(page.locator(rows)).to_have_count(want, timeout=5000)
+            except AssertionError:
+                got = page.locator(rows).count()
+                problems.append(f"{what}: {got} rows, not {want}")
+
+        page.evaluate("window.location.hash = '#/advisor'")
+        tables = fixture_server.ADVICE
+        count("advisor: one row a table", len(tables))
+        first = page.locator(rows).first.inner_text()
+        for shown in (
+            "spark_catalog.default.events",
+            "event_date",
+            "100 of 120",
+            "365",
+        ):
+            if shown not in first:
+                problems.append(f"advisor: the first table's row lacks {shown!r}")
+        others = page.locator("main table [data-other-candidates] li").all_inner_texts()
+        if (
+            len(others) != 2
+            or "region · 20 queries · 3 partitions · 11.1%" not in others[0]
+        ):
+            problems.append(f"advisor: the other candidates are {others}")
+        # A share too small for one decimal still reads as a number, not as markup or an exponent.
+        if len(others) == 2 and "0.1%" not in others[1]:
+            problems.append(f"advisor: a small share reads {others[1]!r}")
+        filter_box = page.get_by_label("Filter", exact=True)
+        for typed, want in (("ORDERS", 1), ("spark_catalog", 2), ("no-such-table", 0)):
+            filter_box.fill(typed)
+            count(f"advisor: the filter {typed!r}", want)
+            said = page.locator("[data-advice-count]").inner_text()
+            if said != f"{want} of {len(tables)} tables shown":
+                problems.append(f"advisor: {typed!r} says {said!r}")
+        if not shows(page, ["No table matches."], "main"):
+            problems.append("advisor: an empty filtered list is not said to be one")
+        filter_box.fill("")
+        count("advisor: the tables again", len(tables))
+        # Reading the advice reads the history store: once for the page, and once more only when asked.
+        page.wait_for_timeout(2500)
+        if server.asked.count(advice_path) != 1:
+            problems.append(
+                f"advisor: the page read the advice {server.asked.count(advice_path)} times unasked"
+            )
+        page.get_by_role("button", name="Read the history again").click()
+        try:
+            page.wait_for_function(
+                "() => !document.querySelector('main button[disabled]')", timeout=5000
+            )
+        except PlaywrightTimeout:
+            problems.append("advisor: the page never finished reading again")
+        if server.asked.count(advice_path) != 2:
+            problems.append("advisor: asking again did not read the advice once more")
+        if page.evaluate("window.__xss"):
+            problems.append("advisor: markup in a column's name ran")
+
+        # A listed query's page and its Cancel name the row's session: two sessions may share a query id.
+        page.evaluate("window.location.hash = '#/queries'")
+        bob = page.locator(rows).filter(has_text="bob")
+        bob.get_by_role("button", name="Cancel").click()
+        want = f"/cancel?session={fixture_server.SESSION_B}"
+        if not shows(page, ["Cancelled "], "main"):
+            problems.append("queries: Cancel never answered")
+        if len(server.cancels) != 1 or not server.cancels[0].endswith(want):
+            problems.append(f"queries: Cancel asked for {server.cancels}")
+        bob.locator("a[href^='#/queries/']").click()
+        if not shows(page, ["Operators"], "main"):
+            problems.append("queries: a row's link does not open the query's page")
+        want = f"?session={fixture_server.SESSION_B}"
+        if not server.query_reads or not all(
+            r.endswith(want) for r in server.query_reads
+        ):
+            problems.append(f"queries: the query's page read {server.query_reads}")
+        # A row with no session (a profile stored before a restart) links the id alone, as before.
+        try:
+            with page.expect_response(
+                lambda r: r.url.endswith(f"/api/internal/queries/{QID}"), timeout=5000
+            ) as unqualified:
+                page.evaluate(f"window.location.hash = '#/queries/{QID}'")
+            read = unqualified.value.ok
+        except PlaywrightTimeout:
+            read = False
+        if (
+            not read
+            or not shows(page, ["Operators"], "main")
+            or "?" in server.query_reads[-1]
+        ):
+            problems.append(
+                f"queries: a link without a session read {server.query_reads}"
+            )
+        problems += [f"advisor: page error: {e}" for e in errors]
+        browser.close()
+    server.shutdown()
+
+    # A server whose history has no advice: the page says where advice comes from and shows no table.
+    server = fixture_server.serve(advice=False)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(
+            f"http://127.0.0.1:{server.server_address[1]}/?token=fixture#/advisor"
+        )
+        try:
+            page.locator("[data-no-advice]").wait_for(timeout=10000)
+        except PlaywrightTimeout:
+            problems.append("advisor: a server with no advice does not say so")
+        if page.locator("main table, main ul li, main input").count():
+            problems.append("advisor: a server with no advice shows a list or a filter")
+        browser.close()
+    server.shutdown()
     return problems
 
 
@@ -975,6 +1616,12 @@ def heatmap_checks(origin: str) -> list[str]:
         problems += [f"operator table: no row for {name}" for name in want_cells]
         if page.get_by_test_id("no-plan").count():
             problems.append("heatmap: a query with a plan says it has none")
+        # An id two sessions ran a query under: no operators are given, and the page says why.
+        page.goto(f"{origin}/?token=fixture#/queries/{fixture_server.SHARED_ID}")
+        if not shows(page, ["Another session ran a query under this id"], "main"):
+            problems.append("query detail: withheld operators are not explained")
+        if shows(page, ["No operator metrics recorded"], "main", timeout=500):
+            problems.append("query detail: withheld operators read as none recorded")
         # No plan tree: the operators in id order, at one depth, and a sentence that says why.
         page.goto(f"{origin}/?token=fixture#/queries/{fixture_server.NO_PLAN_ID}")
         page.get_by_test_id("no-plan").wait_for(timeout=10000)
@@ -1182,14 +1829,22 @@ if __name__ == "__main__":
     found += role_checks()
     found += start_checks()
     found += filter_checks()
+    found += compare_checks()
+    found += editor_colour_checks()
+    found += workload_checks()
+    found += advisor_checks()
     found += heatmap_checks(f"http://127.0.0.1:{server.server_address[1]}")
     found += q9_checks(shots)
     found += responsive_checks(shots / "responsive" if shots is not None else None)
+    # The @krishiv/ui gallery: CSP with every popover kind open, axe per component (shared-UI note section 4).
+    found += gallery_checks()
     print(
         "\n".join(found)
         if found
-        else "ui pages: ok (8 pages x 4 widths x dark/light, xss, session, cancel, redaction, axe, deep links, embed, "
-        "embedded and profiles consoles, operator, history filters, the plan heatmap, TPC-H Q9's profile, "
-        "responsive: 3 consoles x 13 screen sizes, touch targets, SQL editor on a phone, text size, motion)"
+        else "ui pages: ok (11 pages x 4 widths x dark/light, xss, session, cancel, redaction, axe, deep links, embed, "
+        "embedded and profiles consoles, operator, history filters and comparison, sessions and workload, the advisor and session links, the plan heatmap, "
+        "TPC-H Q9's profile, "
+        "responsive: 3 consoles x 13 screen sizes, touch targets, SQL editor on a phone, text size, motion; "
+        "the @krishiv/ui gallery under the CSP with its popovers open, axe per component)"
     )
     sys.exit(1 if found else 0)

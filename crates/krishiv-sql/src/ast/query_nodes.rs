@@ -740,6 +740,14 @@ pub enum TableFactorKind {
     Nested(Box<Relation>),
     /// `VALUES ...` (its alias is the factor's alias).
     Values(Vec<Expr>),
+    /// `UNNEST(array, ...) [WITH ORDINALITY]` (Spark 4.3): one row per element, the arrays side by
+    /// side padded with NULLs, the 1-based position last with `ORDINALITY`.
+    Unnest {
+        /// The array arguments.
+        args: Vec<Expr>,
+        /// `WITH ORDINALITY`.
+        ordinality: bool,
+    },
     /// A table-valued function call.
     TableFunction {
         /// The function name.
@@ -891,6 +899,20 @@ pub struct TemporalClause {
     pub value: Expr,
     /// Source text.
     pub span: Span,
+    /// A fact Spark's `AstBuilder` checks after the whole statement parsed; `validate` raises it.
+    pub fault: Option<TemporalFault>,
+}
+
+/// What is wrong with a [`TemporalClause`], raised after syntax parsing (as Spark's `AstBuilder` does).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TemporalFault {
+    /// The `@` suffix with `spark.sql.timeTravel.atSyntax.enabled` off; the span is name and suffix.
+    AtSyntaxDisabled(Span),
+    /// An `@` timestamp that is not `yyyyMMddHHmmssSSS`: the digits written, and name and suffix.
+    InvalidAtTimestamp(String, Span),
+    /// A second time travel specification beside the suffix: the span of the clause.
+    Multiple(Span),
 }
 
 /// A table option, `key [=] value`. Keys and values keep their spans, so
@@ -948,6 +970,32 @@ pub enum JoinConstraint {
     Using(Vec<Ident>),
     /// `[APPROX | EXACT] NEAREST [k] BY DISTANCE | SIMILARITY expr`.
     NearestBy(NearestBy),
+    /// `MATCH_CONDITION (expr) [ON expr | USING (columns)]` after `ASOF JOIN`
+    /// (Spark 4.3).
+    AsOf(Box<AsOfCriteria>),
+}
+
+/// The criteria of an `[INNER | LEFT [OUTER]] ASOF JOIN` (Spark 4.3's
+/// `asofJoinCriteria`). The match condition is kept as written: Spark's
+/// `AstBuilder` checks its operator after parsing (`validate/`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AsOfCriteria {
+    /// The expression inside `MATCH_CONDITION (...)`.
+    pub match_condition: Expr,
+    /// The `ON` condition or `USING` columns, if written.
+    pub filter: Option<AsOfFilter>,
+    /// Source text, from `MATCH_CONDITION`.
+    pub span: Span,
+}
+
+/// The equality part of an [`AsOfCriteria`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AsOfFilter {
+    /// `ON expr`.
+    On(Expr),
+    /// `USING (columns)`.
+    Using(Vec<Ident>),
 }
 
 /// The ranking clause of a top-k join.
@@ -1235,6 +1283,10 @@ pub struct DataTypeSpec {
     pub collation: Option<ObjectName>,
     /// Source text.
     pub span: Span,
+    /// The nanosecond timestamp types are on where this was parsed
+    /// (`spark.sql.timestampNanosTypes.enabled` under the Spark 4.3 grammar): `TIMESTAMP[_NTZ|_LTZ](7..=9)`
+    /// builds them in [`Self::to_data_type`].
+    pub nanos_types: bool,
 }
 
 /// The kinds of [`DataTypeSpec`].

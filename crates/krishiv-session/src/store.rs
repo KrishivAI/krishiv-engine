@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use krishiv_common::error::{KrishivError, SchemaNotFound, TableOrViewAlreadyExists};
+use krishiv_common::error::{KrishivError, TableOrViewAlreadyExists};
 use krishiv_types::DataType;
 use std::sync::Arc;
 
@@ -47,6 +47,27 @@ pub(crate) struct StoreColumn {
     /// `__CHAR_VARCHAR_TYPE_STRING` field metadata). The column's type is `string`: the length lives here only,
     /// and the analyzer reads it for the write check and the padding rule (design P2-T001b).
     pub(crate) char_varchar: Option<String>,
+    /// A metric view's column (P3 4.2-MV): whether it is a dimension or a measure and its
+    /// expression as written (Spark's `metric_view.type` / `metric_view.expr` field metadata).
+    pub(crate) metric: Option<MetricColumn>,
+}
+
+/// [`StoreColumn::metric`]: what a metric view's column is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetricColumn {
+    /// A dimension or a measure.
+    pub(crate) kind: MetricColumnKind,
+    /// The YAML `expr`, as written.
+    pub(crate) expr: String,
+}
+
+/// A metric view's column kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MetricColumnKind {
+    /// Computed per source row; the view's grouping keys.
+    Dimension,
+    /// An aggregate, read through `measure(..)`.
+    Measure,
 }
 
 impl StoreColumn {
@@ -91,6 +112,7 @@ impl StoreColumn {
             default,
             comment,
             char_varchar,
+            metric: None,
         })
     }
 
@@ -103,6 +125,7 @@ impl StoreColumn {
             default: None,
             comment: None,
             char_varchar: None,
+            metric: None,
         }
     }
 }
@@ -140,6 +163,12 @@ pub(crate) struct ViewDef {
     /// resolves its text under them): the view's own `WITH`s resolve under it, never the reader's
     /// (review r4 Y1). `None` (a view stored without it) reads as `CORRECTED`, Spark's default.
     pub(crate) cte_precedence: Option<krishiv_plan::analyzer::CtePrecedencePolicy>,
+    /// Whether `spark.sql.timestampType` was `TIMESTAMP_NTZ` when the view was created or its
+    /// query last replaced: its text parses under it, so a bare `TIMESTAMP` in it keeps the type
+    /// it had then whatever the reader's setting (Spark's `view.sqlConfig.*`; a view created
+    /// with the setting at its default reads `TIMESTAMP_LTZ`, as a Spark 4.2.0 run shows).
+    /// `None` (a view stored without it) reads as `TIMESTAMP_LTZ`.
+    pub(crate) timestamp_ntz: Option<bool>,
     /// For a `SQL SECURITY DEFINER` view (`Some`, `None` for `INVOKER`): its functions, bound
     /// when its query was created or last replaced (review r8 item 1, ADR 0048 A1). Every name
     /// its text calls bare (scalar or table) that no built-in answers was resolved then, through
@@ -155,6 +184,39 @@ pub(crate) struct ViewDef {
     /// The principal who wrote this version of the text (created, replaced or altered it); kept
     /// with [`Self::revision`].
     pub(crate) author: String,
+    /// A SQL view, or a metric view whose [`Self::sql`] is its YAML body (P3 4.2-MV).
+    pub(crate) kind: ViewKind,
+}
+
+impl ViewDef {
+    /// Whether this is a metric view (Spark's table type `METRIC_VIEW`), whose [`Self::sql`] is YAML.
+    pub(crate) const fn is_metric(&self) -> bool {
+        matches!(self.kind, ViewKind::Metric(_))
+    }
+}
+
+/// [`ViewDef::kind`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ViewKind {
+    /// `CREATE VIEW .. AS query`.
+    Sql,
+    /// `CREATE VIEW .. WITH METRICS LANGUAGE YAML AS $$..$$` (Spark's table type `METRIC_VIEW`). Only
+    /// `sql`, `written`, `namespace`, `path`, `revision` and `author` of the [`ViewDef`] apply; the
+    /// YAML is read again at each read, as Spark does, under the parse options captured here.
+    Metric(MetricViewDef),
+}
+
+/// [`ViewKind::Metric`]: what a metric view keeps beside its YAML text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetricViewDef {
+    /// The parse options when the view was created (Spark's captured `view.sqlConfig.*` apply only
+    /// while its YAML and expressions are parsed, design note `P3-metric-views.md` §4).
+    pub(crate) parser: krishiv_sql::ParserOptions,
+    /// `spark.sql.ansi.enabled` when the view was created: the operators and casts its YAML
+    /// expressions write (`+`, `/`, `CAST`, which Spark's parser builds with the mode it parses
+    /// under) evaluate in it at every read; functions resolved at a read (`sum`) and the casts the
+    /// analyzer inserts follow the reader's mode (design note `P3-metric-views.md`, golden results 1).
+    pub(crate) ansi: bool,
 }
 
 /// [`ViewDef::functions`]: what a definer view bound when it was created or last altered.
@@ -733,10 +795,7 @@ impl CatalogStore for InMemoryCatalogStore {
         let mut state = self.lock();
         // Checked under the lock the insert takes, so a namespace dropped meanwhile cannot be left holding a table.
         if !state.namespaces.contains_key(&table.namespace) {
-            return Err(SchemaNotFound {
-                schema_name: format!("`{}`", table.namespace),
-            }
-            .into());
+            return Err(crate::catalog::schema_not_found(&table.namespace));
         }
         match (state.tables.contains_key(&key), mode) {
             (true, CreateMode::ErrorIfExists) => {
@@ -844,10 +903,7 @@ impl CatalogStore for InMemoryCatalogStore {
             return Ok(None);
         }
         if !state.namespaces.contains_key(&new.0) {
-            return Err(SchemaNotFound {
-                schema_name: format!("`{}`", new.0),
-            }
-            .into());
+            return Err(crate::catalog::schema_not_found(&new.0));
         }
         if state.tables.contains_key(&new) {
             return Err(TableOrViewAlreadyExists {
@@ -952,7 +1008,7 @@ impl Warehouse {
 /// `spark.sql.warehouse.dir` as a path, when set and not empty.
 fn configured_dir(configured: Option<&str>) -> Option<PathBuf> {
     let dir = configured.filter(|d| !d.is_empty())?;
-    Some(PathBuf::from(dir.strip_prefix("file:").unwrap_or(dir)))
+    Some(krishiv_exec::files::native_path(dir))
 }
 
 impl OwnDir {
@@ -1008,6 +1064,7 @@ mod tests {
                 default: None,
                 comment: None,
                 char_varchar: None,
+                metric: None,
             }],
             options: BTreeMap::new(),
             properties: BTreeMap::new(),
@@ -1128,9 +1185,11 @@ mod tests {
                 schema_mode: None,
                 definer: None,
                 cte_precedence: None,
+                timestamp_ntz: None,
                 functions: None,
                 revision: 0,
                 author: author.into(),
+                kind: ViewKind::Sql,
             });
             t
         };

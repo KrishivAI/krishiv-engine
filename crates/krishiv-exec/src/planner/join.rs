@@ -46,6 +46,8 @@ use crate::physical::{
 };
 use crate::values::Producer;
 
+mod asof;
+
 impl Planner<'_> {
     pub(crate) fn join(
         &mut self,
@@ -331,12 +333,19 @@ impl Planner<'_> {
                 .iter()
                 .map(|&k| probe.schema.field(k).data_type().clone())
                 .collect();
-            let rf = self.runtime_filters(
+            let mut rf = self.runtime_filters(
                 &probe,
                 &probe_exprs,
                 &key_types,
                 &build.node,
                 (build_rows, distribution == JoinDistribution::Partitioned),
+            );
+            // Bounds from the comparison conjuncts (design P3-0.3.1 D2).
+            self.residual_bounds(
+                (&probe, &build),
+                (&probe_exprs, &residual),
+                build_rows,
+                &mut rf,
             );
             published = rf.explain;
             runtime_filters = rf.filters;
@@ -447,6 +456,7 @@ impl Planner<'_> {
                 null_safe,
                 residual: filter,
                 single_match,
+                as_of: None,
             };
             // Validates the join and gives its schema.
             let schema =

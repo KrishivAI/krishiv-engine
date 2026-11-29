@@ -114,6 +114,19 @@ pub static CONNECT_SESSION_TOMBSTONES: ConfigEntry = startup(
     Some("spark.connect.session.manager.closedSessionsTombstonesSize"),
 );
 
+/// The Spark profile of the server's sessions (ADR 0003 update 2026-11-27, issue S4M-3).
+pub static CONNECT_SPARK_PROFILE: ConfigEntry = startup(
+    "krishiv.connect.sparkProfile",
+    ValueType::Enum(&["auto", "3.5", "4.0", "4.1", "4.2", "4.3"]),
+    ConfigValue::String(std::borrow::Cow::Borrowed("auto")),
+    "The Spark release whose behaviour the server's sessions follow (the default of \
+     `spark.sql.ansi.enabled`, for one). `auto` gives a Spark Connect session the release its \
+     client declares when the session is created (a PySpark 3.5 client gets 3.5), and sessions \
+     of clients that declare none, Flight SQL sessions and console sessions the newest; a release \
+     line (`3.5` to `4.3`) applies to every session.",
+    None,
+);
+
 /// Live sessions in the server.
 pub static CONNECT_MAX_SESSIONS: ConfigEntry = startup(
     "krishiv.connect.maxSessions",
@@ -335,6 +348,23 @@ pub static SERVER_SHUTDOWN_TIMEOUT: ConfigEntry = startup(
     None,
 );
 
+/// Whether SQL text in a served session reads the server's environment through `${env:NAME}` and
+/// `${system:NAME}`.
+pub static SERVER_SQL_SUBSTITUTE_ENVIRONMENT: ConfigEntry = startup(
+    "krishiv.server.sql.substituteEnvironment",
+    ValueType::Bool,
+    ConfigValue::Bool(false),
+    "Whether `${env:NAME}` and `${system:NAME}` in the SQL text of a `krishiv server` session (Spark \
+     Connect, Flight SQL, the console's editor) are replaced from the server process's environment, \
+     as Spark's variable substitution does. Off by default, a recorded difference from Spark: any \
+     signed-in client could otherwise read every secret the process holds (`AWS_SECRET_ACCESS_KEY`, \
+     the `env:` references of `krishiv.auth.*` and catalog tokens), so a served session leaves such \
+     a reference as written, like an unknown name. `${name}` of a configuration value is substituted \
+     as before. Embedded sessions (`krishiv sql`, the Python and Rust APIs) always read the \
+     environment. A startup setting: `SET` cannot change it.",
+    None,
+);
+
 /// How often the server re-runs its readiness checks.
 pub static SERVER_READINESS_INTERVAL: ConfigEntry = startup(
     "krishiv.server.readiness.interval",
@@ -534,3 +564,19 @@ pub static FLIGHT_SQL_MAX_HANDLE_BYTES_PER_PRINCIPAL: ConfigEntry = startup(
     "The most bytes (SQL text, bound literals, schemas and stored command results) one principal's Arrow Flight SQL handles hold; past it the principal's oldest idle statement tickets are released, and a new handle is `KRISHIV_FLIGHT_SQL_HANDLE_LIMIT` when none is idle.",
     None,
 );
+
+/// `krishiv.connect.pythonFunctions.catalog` (P3-T072c).
+pub static CONNECT_PYTHON_FUNCTIONS_CATALOG: ConfigEntry = ConfigEntry {
+    key: "krishiv.connect.pythonFunctions.catalog",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Path of the SQLite catalog file that keeps the Python UDFs a client persists with the \
+          `krishiv.v1.PersistPythonFunction` command, per tenant: later sessions of the same tenant \
+          find them, also after a restart. Made when it is not there. Needs a `krishiv` binary built with the \
+          `python-function-catalog` feature; when unset, nothing is persisted and the \
+          command is refused.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};

@@ -111,7 +111,7 @@ fn parts(name: &str) -> Vec<String> {
 /// `key=value` directories, following the first one at each level. Empty for a path that is not a local
 /// directory.
 fn partition_keys(location: &str) -> Vec<String> {
-    let mut dir = std::path::PathBuf::from(location.strip_prefix("file:").unwrap_or(location));
+    let mut dir = krishiv_exec::files::native_path(location);
     let mut keys: Vec<String> = Vec::new();
     loop {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -328,7 +328,7 @@ impl Catalog<'_> {
                 } else {
                     wh.join(format!("{name}.db"))
                 };
-                format!("file:{}", dir.display())
+                krishiv_exec::files::file_display(&dir)
             }),
         }
     }
@@ -380,7 +380,7 @@ impl Catalog<'_> {
     }
 
     /// The namespaces of the embedded catalog `spark_catalog` whatever the current catalog is,
-    /// sorted by name: the Arrow Flight SQL `GetDbSchemas` listing (design P3-T101 §5), which
+    /// sorted by name: the Arrow Flight SQL `GetDbSchemas` listing, which
     /// names its catalog rather than following `USE`.
     ///
     /// # Errors
@@ -445,10 +445,28 @@ impl Catalog<'_> {
         }
     }
 
-    /// `SCHEMA_NOT_FOUND` for the namespace `name`.
+    /// `SCHEMA_NOT_FOUND` for the namespace `name`. A leading `spark_catalog` of a name of two or
+    /// more parts is the catalog, at every length; every other part is kept (Spark 4.3.0:
+    /// `getDatabase("a.b")` names `` `spark_catalog`.`a`.`b` ``, `getDatabase("spark_catalog.a.b")`
+    /// the same, `getDatabase("nocat.a.b")` `` `spark_catalog`.`nocat`.`a`.`b` `` and
+    /// `` getDatabase("`a.b`") `` `` `spark_catalog`.`a.b` ``).
     fn database_not_found(name: &str) -> KrishivError {
+        let p = parts(name);
+        let namespace = match p.as_slice() {
+            [cat, rest @ ..]
+                if !rest.is_empty() && cat.eq_ignore_ascii_case(crate::catalog::CATALOG) =>
+            {
+                rest
+            }
+            all => all,
+        };
+        if let [one] = namespace {
+            return crate::catalog::schema_not_found(one);
+        }
+        let mut all = vec![quote(crate::catalog::CATALOG)];
+        all.extend(namespace.iter().map(|part| quote(part)));
         krishiv_common::error::SchemaNotFound {
-            schema_name: quote(&Self::bare_database(name)),
+            schema_name: all.join("."),
         }
         .into()
     }
@@ -460,9 +478,9 @@ impl Catalog<'_> {
             [cat, _] if self.is_declared(cat) => return Err(Self::refuse_declared(cat)),
             _ => {}
         }
-        let bare = Self::bare_database(name);
-        let name = bare.as_str();
-        let want = self.fold(name);
+        // The error names `name` as written: its parts are read again there, and the bare form of
+        // a quoted name with a dot would read as two parts.
+        let want = self.fold(&Self::bare_database(name));
         self.session
             .state
             .catalog
@@ -487,7 +505,14 @@ impl Catalog<'_> {
     }
 
     fn table_of(t: &CatalogTable) -> Table {
-        let table_type = if t.view.is_some() {
+        // `CatalogImpl.makeTable` gives `tableType.name`.
+        let table_type = if t
+            .view
+            .as_ref()
+            .is_some_and(crate::store::ViewDef::is_metric)
+        {
+            "METRIC_VIEW"
+        } else if t.view.is_some() {
             "VIEW"
         } else if t.managed {
             "MANAGED"
@@ -645,22 +670,22 @@ impl Catalog<'_> {
             && let Some(stored) = self.session.state.catalog.store.table(ns, &table.name)
             && self.session.hidden(&Session::relation_securable(&stored))
         {
-            return Err(Self::table_not_found(name));
+            return Err(self.table_not_found(name));
         }
         Ok(table)
     }
 
     /// `TABLE_OR_VIEW_NOT_FOUND` for `name`.
-    fn table_not_found(name: &str) -> KrishivError {
+    fn table_not_found(&self, name: &str) -> KrishivError {
         krishiv_common::error::TableOrViewNotFound {
             relation_name: quoted(name),
-            search_path: crate::catalog::search_path(),
+            search_path: self.session.search_path(),
         }
         .into()
     }
 
     fn lookup_table(&self, name: &str) -> Result<Table, KrishivError> {
-        let not_found = || Self::table_not_found(name);
+        let not_found = || self.table_not_found(name);
         let catalog = &self.session.state.catalog;
         let cs = self.case_sensitive();
         let p = parts(name);
@@ -763,7 +788,7 @@ impl Catalog<'_> {
             .ok_or_else(|| -> KrishivError {
                 krishiv_common::error::TableOrViewNotFound {
                     relation_name: quoted(name),
-                    search_path: crate::catalog::search_path(),
+                    search_path: self.session.search_path(),
                 }
                 .into()
             })?;
@@ -821,6 +846,21 @@ impl Catalog<'_> {
         database: Option<&str>,
         pattern: Option<&str>,
     ) -> Result<Vec<Function>, KrishivError> {
+        Ok(self
+            .list_functions_tagged(database, pattern)
+            .await?
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect())
+    }
+
+    /// `list_functions_in`, each function with whether it is a built-in (its origin, not its name: a session
+    /// function may share a built-in's name).
+    pub(crate) async fn list_functions_tagged(
+        &self,
+        database: Option<&str>,
+        pattern: Option<&str>,
+    ) -> Result<Vec<(Function, bool)>, KrishivError> {
         self.authorize_as("SHOW FUNCTIONS").await?;
         let db = match database {
             Some(d) => self.get_database(d).await?.name,
@@ -828,9 +868,9 @@ impl Catalog<'_> {
         };
         // A stored function is listed only to a principal that may see it (P3-T062 §2.4).
         let mut out = Vec::new();
-        for f in self.functions(&db, pattern) {
+        for (f, builtin) in self.functions_tagged(&db, pattern) {
             if self.function_listed(&f).await {
-                out.push(f);
+                out.push((f, builtin));
             }
         }
         Ok(out)
@@ -854,11 +894,27 @@ impl Catalog<'_> {
     }
 
     fn functions(&self, db: &str, pattern: Option<&str>) -> Vec<Function> {
+        self.functions_tagged(db, pattern)
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect()
+    }
+
+    fn functions_tagged(&self, db: &str, pattern: Option<&str>) -> Vec<(Function, bool)> {
+        let profile = self.session.state.profile;
         let keep = |n: &str| pattern.is_none_or(|p| crate::introspection::matches(p, n));
         let mut out: Vec<Function> = krishiv_functions::registry::builtins()
             .functions()
             .into_iter()
-            .filter(|d| keep(d.name))
+            // Only the names Spark itself lists: the engine's internal helpers (`__subscript`, ...) and the
+            // grammar-owned `timestampadd` are no catalog functions.
+            .filter(|d| {
+                keep(d.name)
+                    && profile >= d.since
+                    && krishiv_functions::registry::builtins()
+                        .spark_function(d.name)
+                        .is_some()
+            })
             .map(|d| Function {
                 name: d.name.to_owned(),
                 catalog: None,
@@ -914,7 +970,10 @@ impl Catalog<'_> {
             }
         }
         out[builtin..].sort_by(|a, b| a.name.cmp(&b.name));
-        out
+        out.into_iter()
+            .enumerate()
+            .map(|(i, f)| (f, i < builtin))
+            .collect()
     }
 
     /// The function `name`.
@@ -926,7 +985,7 @@ impl Catalog<'_> {
         let not_found = || -> KrishivError {
             krishiv_common::error::UnresolvedRoutine {
                 routine_name: quoted(name),
-                search_path: crate::catalog::search_path(),
+                search_path: self.session.search_path(),
             }
             .into()
         };

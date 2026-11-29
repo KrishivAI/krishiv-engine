@@ -10,12 +10,15 @@
     reason = "test helpers sit outside #[test] fns; the TPC-H runs print their timings"
 )]
 
+mod asof_sites;
+mod barrier;
 mod broadcast_reuse;
 mod build_projection;
 mod conditionals;
 mod correlated_or;
 mod cse;
 mod date_arith;
+mod decided_scan;
 mod derived_keys;
 mod eager_aggregate;
 mod exchanges;
@@ -35,13 +38,18 @@ mod partial_aggregate;
 mod payload_above;
 mod physical;
 mod plan_stats;
+mod pre_expand;
 mod prefix_cache;
 mod python_relations;
+mod residual_bounds;
+mod rollup_chain;
 mod rule_differential;
 mod runtime_filters;
 mod scan_instance;
 mod scan_row_drop;
 mod semantics;
+mod share_literal;
+mod share_scan;
 mod share_subtree;
 mod shared;
 mod splits;
@@ -274,6 +282,14 @@ thread_local! {
     /// as `KRISHIV_AGG_ROW_LAYOUT=0` does for every test
     /// (`KRISHIV_JOIN_ROW_LAYOUT=0` turns the join's row layout off).
     static AGG_ROW_LAYOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// `krishiv.exec.coalesceInput` of a run (on by default): off, a hash
+    /// probe holds no sparse batch's rows either (`join/probe/held.rs`).
+    static COALESCE_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// `krishiv.exec.batchSize` of a run (`None`: the default).
+    static BATCH_SIZE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// `ExecConfig::join_direct_index` for [`run_in`] on this thread (J1/P3;
+    /// `krishiv.exec.join.directIndex`).
+    static DIRECT_INDEX: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// Runs `plan` to completion as a query of `root`; also returns the query
@@ -300,6 +316,9 @@ fn run_on(
         ExecConfig {
             agg_row_layout,
             join_row_layout: !std::env::var("KRISHIV_JOIN_ROW_LAYOUT").is_ok_and(|v| v == "0"),
+            coalesce_input: COALESCE_INPUT.get(),
+            join_direct_index: DIRECT_INDEX.get(),
+            batch_size: BATCH_SIZE.get().unwrap_or(krishiv_exec::DEFAULT_BATCH_SIZE),
             ..ExecConfig::default()
         },
         root.child("q", None),
@@ -312,6 +331,10 @@ fn run_on(
         .build()
         .unwrap();
     let out = rt.block_on(async {
+        // The session reads decided scans before it submits; so does this harness.
+        plan.worker
+            .fill_reads(&plan.plan, std::future::pending())
+            .await?;
         let mut stream = runner
             .submit(plan.plan.clone(), plan.worker.clone(), Arc::clone(&query))
             .await?;

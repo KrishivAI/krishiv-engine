@@ -12,7 +12,7 @@
 //! | `date` | `Date32` | |
 //! | `timestamp` | `Timestamp(Microsecond, "UTC")` | |
 //! | `timestamp_ntz` | `Timestamp(Microsecond, None)` | |
-//! | `time(p)` | `Time64(Nanosecond)`, tagged when `p < 6` | |
+//! | `time(p)` | `Time64(Nanosecond)`, tagged when `p != 6` | |
 //! | `interval year to month` | `Interval(YearMonth)`, tagged for other fields | |
 //! | `interval day to second` | `Duration(Microsecond)`, tagged for other fields | |
 //! | `interval` | `Struct<months: Int32, days: Int32, microseconds: Int64>`, children non-null and marked with [`CALENDAR_CHILD_METADATA_KEY`] (Spark's `CalendarInterval`) | `Interval(MonthDayNano)` (the session edges convert to and from it) |
@@ -312,6 +312,11 @@ impl DataType {
                 Some(Arc::from(TIMESTAMP_ARROW_TIME_ZONE)),
             ),
             Self::TimestampNtz => ArrowType::Timestamp(TimeUnit::Microsecond, None),
+            Self::TimestampNanos { .. } => ArrowType::Timestamp(
+                TimeUnit::Nanosecond,
+                Some(Arc::from(TIMESTAMP_ARROW_TIME_ZONE)),
+            ),
+            Self::TimestampNtzNanos { .. } => ArrowType::Timestamp(TimeUnit::Nanosecond, None),
             Self::Time { .. } => ArrowType::Time64(TimeUnit::Nanosecond),
             Self::YearMonthInterval { .. } => ArrowType::Interval(IntervalUnit::YearMonth),
             Self::DayTimeInterval { .. } => ArrowType::Duration(TimeUnit::Microsecond),
@@ -383,6 +388,14 @@ impl DataType {
             ArrowType::Date32 => Self::Date,
             ArrowType::Timestamp(TimeUnit::Microsecond, Some(_)) => Self::Timestamp,
             ArrowType::Timestamp(TimeUnit::Microsecond, None) => Self::TimestampNtz,
+            // An Arrow nanosecond timestamp is the widest precision: a narrower one is not
+            // recoverable from the Arrow type, so the plan keeps the SQL type.
+            ArrowType::Timestamp(TimeUnit::Nanosecond, Some(_)) => Self::TimestampNanos {
+                precision: Self::TIME_MAX_PRECISION,
+            },
+            ArrowType::Timestamp(TimeUnit::Nanosecond, None) => Self::TimestampNtzNanos {
+                precision: Self::TIME_MAX_PRECISION,
+            },
             ArrowType::Time64(TimeUnit::Nanosecond) => Self::Time {
                 precision: Self::TIME_DEFAULT_PRECISION,
             },
@@ -442,6 +455,8 @@ impl DataType {
             (Self::Timestamp, ArrowType::Timestamp(..))
             | (
                 Self::Time { .. }
+                | Self::TimestampNanos { .. }
+                | Self::TimestampNtzNanos { .. }
                 | Self::Geometry { .. }
                 | Self::Geography { .. }
                 | Self::Variant
@@ -477,7 +492,7 @@ impl DataType {
 
     /// A field of the canonical Arrow type, tagged with the Spark type when
     /// the Arrow type alone does not determine it (`decimal(0,0)`, `time(p)`
-    /// below precision 6, intervals with other than the default fields,
+    /// of a precision other than 6, intervals with other than the default fields,
     /// geometry, geography and variant).
     pub fn to_arrow_field(&self, name: impl Into<String>, nullable: bool) -> Field {
         self.tagged_field(name, self.to_arrow(), nullable)
@@ -559,7 +574,9 @@ impl DataType {
                     // The tag is the engine's own `json()`, which writes INDETERMINATE as `string collate null`.
                     Self::from_canonical_json(tag)?
                 } else {
-                    crate::parse_data_type(tag)?
+                    // A tag names a type something already stored, so the nanosecond types read
+                    // whatever the session's flag says (the reader of the column decides).
+                    crate::parse_data_type_in(tag, crate::TypeGrammar::V4_3Nanos)?
                 };
                 if depth + t.nesting_depth() > Self::MAX_NESTING_DEPTH {
                     return Err(error::too_deep());

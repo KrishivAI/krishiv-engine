@@ -131,6 +131,14 @@ pub struct ExprEnv {
     /// feature: binary_output_style
     #[prost(string, optional, tag = "11")]
     pub binary_output_style: ::core::option::Option<::prost::alloc::string::String>,
+    /// The Spark release line ("4.0", "4.1", "4.3") whose behaviour the kernels and function
+    /// bindings reproduce (the session's profile). Absent means Spark 4.2, what every plan
+    /// written before the feature ran, so a 0.2 writer's plan keeps its meaning; a 0.3 session
+    /// on its default 4.3 profile sets "4.3", and a worker without the feature (which would run
+    /// it as Spark 4.2) refuses it.
+    /// feature: spark_version
+    #[prost(string, optional, tag = "12")]
+    pub spark_version: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExplainNode {
@@ -1190,6 +1198,34 @@ pub struct SortMergeJoinNode {
     pub residual: ::core::option::Option<Residual>,
     #[prost(bool, tag = "8")]
     pub single_match: bool,
+    /// feature: as_of_join
+    #[prost(message, optional, tag = "9")]
+    pub as_of: ::core::option::Option<AsOfMerge>,
+}
+/// feature: as_of_join
+/// An as-of join's match: the as-of column of each input, the direction and whether an equal
+/// value matches.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AsOfMerge {
+    /// feature: as_of_join
+    #[prost(uint64, tag = "1")]
+    pub left_column: u64,
+    /// feature: as_of_join
+    #[prost(uint64, tag = "2")]
+    pub right_column: u64,
+    /// feature: as_of_join
+    #[prost(enumeration = "AsOfMergeDirection", tag = "3")]
+    pub direction: i32,
+    /// feature: as_of_join
+    #[prost(bool, tag = "4")]
+    pub allow_exact: bool,
+    /// feature: as_of_join
+    #[prost(message, optional, tag = "5")]
+    pub distance: ::core::option::Option<Residual>,
+    /// feature: as_of_join
+    /// The distance counts on every passing pair, in both directions (Spark's Connect form).
+    #[prost(bool, tag = "6")]
+    pub distance_on_every_pair: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NestedLoopJoinNode {
@@ -1210,6 +1246,11 @@ pub struct JoinFilter {
     pub key: u64,
     #[prost(message, optional, tag = "3")]
     pub options: ::core::option::Option<KeyFilterOptions>,
+    /// feature: join_filter_bound
+    /// A build column the filter is collected from instead of the key `key`
+    /// (a bound from a comparison conjunct of the join's residual).
+    #[prost(uint64, optional, tag = "4")]
+    pub bound_column: ::core::option::Option<u64>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct KeyFilterOptions {
@@ -1238,6 +1279,9 @@ pub struct KeyFilterOptions {
     /// `bloom_max_items` or one that sheds its hashes to spill (a range only).
     #[prost(uint32, optional, tag = "10")]
     pub bloom_spill_bytes: ::core::option::Option<u32>,
+    /// feature: join_filter_bound
+    #[prost(enumeration = "RangeSide", tag = "11")]
+    pub side: i32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct UnionNode {
@@ -1713,7 +1757,11 @@ pub struct PythonUdfFunction {
 pub struct DataType {
     #[prost(enumeration = "data_type::Kind", tag = "1")]
     pub kind: i32,
-    /// `KIND_DECIMAL` and `KIND_TIME` only.
+    /// `KIND_DECIMAL`, `KIND_TIME`, `KIND_TIMESTAMP_NANOS` and
+    /// `KIND_TIMESTAMP_NTZ_NANOS` only. A `KIND_TIME` precision of 7 to 9
+    /// (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos; the two
+    /// nanosecond timestamp kinds (Spark 4.3's `TIMESTAMP_LTZ(p)` and
+    /// `TIMESTAMP_NTZ(p)`) hold 7 to 9.
     #[prost(uint32, tag = "2")]
     pub precision: u32,
     /// `KIND_DECIMAL` only.
@@ -1804,6 +1852,10 @@ pub mod data_type {
         Variant = 23,
         /// feature: udt_type
         Udt = 24,
+        /// feature: timestamp_nanos_types
+        TimestampNanos = 25,
+        /// feature: timestamp_nanos_types
+        TimestampNtzNanos = 26,
     }
     impl Kind {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -1837,6 +1889,8 @@ pub mod data_type {
                 Self::CollatedString => "KIND_COLLATED_STRING",
                 Self::Variant => "KIND_VARIANT",
                 Self::Udt => "KIND_UDT",
+                Self::TimestampNanos => "KIND_TIMESTAMP_NANOS",
+                Self::TimestampNtzNanos => "KIND_TIMESTAMP_NTZ_NANOS",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1867,6 +1921,8 @@ pub mod data_type {
                 "KIND_COLLATED_STRING" => Some(Self::CollatedString),
                 "KIND_VARIANT" => Some(Self::Variant),
                 "KIND_UDT" => Some(Self::Udt),
+                "KIND_TIMESTAMP_NANOS" => Some(Self::TimestampNanos),
+                "KIND_TIMESTAMP_NTZ_NANOS" => Some(Self::TimestampNtzNanos),
                 _ => None,
             }
         }
@@ -2424,6 +2480,15 @@ pub enum AggregateFunction {
     /// `hll_union_agg(sketch, allowDifferentLgConfigK)`: the folded flag is `hll_precision` (0 or 1).
     /// feature: hll_sketch_aggregates
     HllUnionAgg = 54,
+    /// `theta_sketch_agg(x, lgNomEntries)`: the folded lgNomEntries is `hll_precision` (4 to 26).
+    /// feature: theta_sketch_aggregates
+    ThetaSketchAgg = 55,
+    /// `theta_union_agg(sketch, lgNomEntries)`: the folded lgNomEntries is `hll_precision` (4 to 26).
+    /// feature: theta_sketch_aggregates
+    ThetaUnionAgg = 56,
+    /// `theta_intersection_agg(sketch)`.
+    /// feature: theta_sketch_aggregates
+    ThetaIntersectionAgg = 57,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2487,6 +2552,9 @@ impl AggregateFunction {
             Self::BitmapAndAgg => "AGGREGATE_FUNCTION_BITMAP_AND_AGG",
             Self::HllSketchAgg => "AGGREGATE_FUNCTION_HLL_SKETCH_AGG",
             Self::HllUnionAgg => "AGGREGATE_FUNCTION_HLL_UNION_AGG",
+            Self::ThetaSketchAgg => "AGGREGATE_FUNCTION_THETA_SKETCH_AGG",
+            Self::ThetaUnionAgg => "AGGREGATE_FUNCTION_THETA_UNION_AGG",
+            Self::ThetaIntersectionAgg => "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2547,6 +2615,11 @@ impl AggregateFunction {
             "AGGREGATE_FUNCTION_BITMAP_AND_AGG" => Some(Self::BitmapAndAgg),
             "AGGREGATE_FUNCTION_HLL_SKETCH_AGG" => Some(Self::HllSketchAgg),
             "AGGREGATE_FUNCTION_HLL_UNION_AGG" => Some(Self::HllUnionAgg),
+            "AGGREGATE_FUNCTION_THETA_SKETCH_AGG" => Some(Self::ThetaSketchAgg),
+            "AGGREGATE_FUNCTION_THETA_UNION_AGG" => Some(Self::ThetaUnionAgg),
+            "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG" => {
+                Some(Self::ThetaIntersectionAgg)
+            }
             _ => None,
         }
     }
@@ -2643,6 +2716,36 @@ impl JoinType {
         }
     }
 }
+/// feature: as_of_join
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AsOfMergeDirection {
+    Unspecified = 0,
+    Backward = 1,
+    Forward = 2,
+}
+impl AsOfMergeDirection {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "AS_OF_MERGE_DIRECTION_UNSPECIFIED",
+            Self::Backward => "AS_OF_MERGE_DIRECTION_BACKWARD",
+            Self::Forward => "AS_OF_MERGE_DIRECTION_FORWARD",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AS_OF_MERGE_DIRECTION_UNSPECIFIED" => Some(Self::Unspecified),
+            "AS_OF_MERGE_DIRECTION_BACKWARD" => Some(Self::Backward),
+            "AS_OF_MERGE_DIRECTION_FORWARD" => Some(Self::Forward),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum JoinDistribution {
@@ -2668,6 +2771,37 @@ impl JoinDistribution {
             "JOIN_DISTRIBUTION_UNSPECIFIED" => Some(Self::Unspecified),
             "JOIN_DISTRIBUTION_BROADCAST" => Some(Self::Broadcast),
             "JOIN_DISTRIBUTION_PARTITIONED" => Some(Self::Partitioned),
+            _ => None,
+        }
+    }
+}
+/// feature: join_filter_bound
+/// Which end of the collected min/max range drops rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum RangeSide {
+    Both = 0,
+    Upper = 1,
+    Lower = 2,
+}
+impl RangeSide {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Both => "RANGE_SIDE_BOTH",
+            Self::Upper => "RANGE_SIDE_UPPER",
+            Self::Lower => "RANGE_SIDE_LOWER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "RANGE_SIDE_BOTH" => Some(Self::Both),
+            "RANGE_SIDE_UPPER" => Some(Self::Upper),
+            "RANGE_SIDE_LOWER" => Some(Self::Lower),
             _ => None,
         }
     }

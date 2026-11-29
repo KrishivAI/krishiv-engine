@@ -24,6 +24,18 @@ impl Resolver<'_> {
         let Some(info) = agg.agg.clone() else {
             return Err(unsupported("a plan shape", agg.plan.origin));
         };
+        // Spark rewrites a metric-view aggregate only once it holds an aggregate: until then an
+        // `ORDER BY` or `HAVING` reads the view's measures (`metric_view.rs`).
+        let deferred;
+        let mut pin = None;
+        let exprs = match &info.metric {
+            Some(m) if matches!(op, "Sort" | "Filter") && !info.has_windows() => {
+                deferred = self.deferred_measures(m, exprs, env, op)?;
+                pin = m.pin.as_ref().map(|_| Arc::clone(m));
+                deferred.as_slice()
+            }
+            _ => exprs,
+        };
         let rels = [agg];
         let mut cx = Self::cx(&agg.out, &rels, env, op);
         cx.extra = Some(&info.keys);
@@ -51,6 +63,8 @@ impl Resolver<'_> {
             .collect();
         let visible: HashSet<AttrId> = agg.out.iter().map(|a| a.col.id).collect();
         let mut grown = (*info).clone();
+        // Once it holds one, Spark has rewritten it: a later clause reads the rewrite.
+        grown.metric = None;
         // What the aggregate adds to the output it shows.
         let mut pass: Vec<Attr> = Vec::new();
         let mut bounds = Vec::new();
@@ -131,6 +145,17 @@ impl Resolver<'_> {
                 }
                 _ => Ok(x),
             })?;
+        }
+        // A deferred clause's measures are the view's text: their operators keep the creator's
+        // mode, in the clause and in the aggregates it adds (review 60b9e05fb finding 1).
+        if let Some(p) = pin.as_ref().and_then(|m| m.pin.as_ref()) {
+            for b in &mut bounds {
+                b.expr = p.expr(&b.expr);
+            }
+            let added = info.aggregates.len();
+            for e in st.grown.aggregates.iter_mut().skip(added) {
+                *e = p.expr(e);
+            }
         }
         self.having_subqueries(&mut bounds, &mut st, agg.plan.origin)?;
         // An aggregate call over a merged-away `USING` column
@@ -598,6 +623,12 @@ impl Resolver<'_> {
         // group id) and two ordinary aggregates. Over grouping sets the
         // aggregation already reads an expansion, which this rewrite
         // does not combine with.
+        // Spark checks an inlined SQL function call by its inputs before any
+        // rewrite: in items computed above the aggregate (windows, lateral
+        // aliases), and before the DISTINCT rewrite can replace a body by a
+        // grouping column.
+        let rewrites = analytics.is_none() && Self::needs_distinct_rewrite(items);
+        self.check_call_inputs(items, &group, rewrites, origin, global)?;
         if analytics.is_some() {
             if Self::needs_distinct_rewrite(items) {
                 return Err(unsupported(
@@ -608,12 +639,13 @@ impl Resolver<'_> {
         } else if let Some(r) = self.rewrite_distinct(origin, c, &group, items, global, env)? {
             return Ok(r);
         }
+        // Physical keys: lifting matches what the aggregate computes, so an
+        // inlined call is keyed by its body here (never by `call_keys`).
         let mut memo = HashMap::new();
         let gkeys: Vec<(u128, ArgType)> = group
             .iter()
             .map(|b| (semantic_key(&b.expr, &mut memo), b.ty.clone()))
             .collect();
-        let key_set: HashSet<u128> = gkeys.iter().map(|(k, _)| *k).collect();
         // Items with lateral aliases or windows are computed above the
         // aggregate, over its output.
         let base: Vec<Bound> = items
@@ -621,7 +653,15 @@ impl Resolver<'_> {
             .filter(|b| b.lateral.is_empty() && b.win.is_none())
             .cloned()
             .collect();
-        self.check_aggregation(&base, &key_set, &mut memo, origin, global)?;
+        {
+            let mut checked = HashMap::new();
+            let calls = self.call_keys(&mut checked);
+            let keys: HashSet<u128> = group
+                .iter()
+                .map(|b| semantic_key(&b.expr, &mut checked))
+                .collect();
+            self.check_aggregation(&base, &keys, &mut checked, &calls, origin, global)?;
+        }
         // Over grouping sets, the grouping attributes are the expansion's.
         let (keys, scope): (Vec<Attr>, Vec<Attr>) = match &analytics {
             Some(a) => (
@@ -655,6 +695,7 @@ impl Resolver<'_> {
             analytics,
             having: None,
             distinct_rewritten: false,
+            metric: None,
         };
         if base.len() == items.len() {
             return self.aggregate_rel(origin, info, &[]);

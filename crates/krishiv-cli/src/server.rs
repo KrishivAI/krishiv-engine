@@ -33,18 +33,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use krishiv_common::config::{
-    CONNECT_ADDRESS, CONNECT_PORT, Config, ConfigValue, IO_EGRESS_PRIVATE_ADDRESSES,
-    METRICS_ENABLED, SERVER_ALLOW_CORE_DUMPS, SERVER_METRICS_PUBLIC,
+    CONNECT_ADDRESS, CONNECT_PORT, CONNECT_SPARK_PROFILE, Config, ConfigValue,
+    IO_EGRESS_PRIVATE_ADDRESSES, METRICS_ENABLED, SERVER_ALLOW_CORE_DUMPS, SERVER_METRICS_PUBLIC,
     SERVER_READINESS_FAILURE_THRESHOLD, SERVER_READINESS_INTERVAL, SERVER_READINESS_REQUIRED,
     SERVER_READINESS_TIMEOUT, SERVER_SHUTDOWN_TIMEOUT, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS,
     UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
 };
 use krishiv_connect_server::{
-    ConnectAuth, ConnectServer, ConnectServerConfig, SessionLimits, SessionManager, host,
-    role_sessions,
+    ConnectAuth, ConnectServer, ConnectServerConfig, ExtraProvider, ProfileChoice, SessionFactory,
+    SessionLimits, SessionManager, host, provider_sessions,
 };
 use krishiv_server::guard::{Guard, TokenGuard};
 use krishiv_server::session_guard::SessionGuard;
+use krishiv_server::udf_workers::UdfWorkersProvider;
 use krishiv_session::auth::{
     AuthConfig, Authenticated, ServerAuth, ServerTls, TlsConfig, check_listener, is_auth_key,
 };
@@ -53,6 +54,117 @@ use krishiv_session::catalog_registry::CatalogSetup;
 use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+
+/// Each authenticated caller's session factory: the role matrix, joined by the `external`
+/// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
+/// Unset, the role matrix alone (the server's caller sessions carry no grants). `grants` is not
+/// wired into the server yet, so any list naming it is refused at startup rather than run without
+/// the grants it asks for.
+fn caller_sessions(
+    base: Session,
+    config: &Config,
+    denials: Arc<krishiv_session::auth::DeniedCounts>,
+) -> Result<Box<SessionFactory>, String> {
+    use krishiv_server::access_external::{ExternalAccess, ExternalConfig};
+    use krishiv_session::grants::{AccessProvider, access_providers};
+    // Unset is `roles` here (not the authenticated default `grants`): that is what the sessions
+    // below enforce.
+    let providers = access_providers(config, false).map_err(|e| e.to_string())?;
+    if providers.contains(&AccessProvider::Grants) {
+        return Err(
+            "krishiv.access.provider: the grants provider is not available in `krishiv server` yet, so \
+             a list naming grants is refused; use `roles`, `external` or `roles+external`"
+                .to_owned(),
+        );
+    }
+    if !providers.contains(&AccessProvider::External) {
+        return provider_sessions(base, config, denials, None).map_err(|e| e.to_string());
+    }
+    // One provider per engine runtime: the Connect sessions and the UI editor of one server share
+    // its channel, version and counts (review m8). The configuration is read and checked on every
+    // call; a second server in the process (another runtime) gets its own provider (review D6).
+    let external = ExternalConfig::from_config(config).map_err(|e| e.to_string())?;
+    let access = shared_external(base.runtime(), &external, || {
+        ExternalAccess::new(&external).map_err(|e| e.to_string())
+    })?;
+    let extra = ExtraProvider {
+        policy: Arc::new(move || {
+            Arc::new(access.policy()) as Arc<dyn krishiv_session::AccessPolicy>
+        }),
+        roles_decide_data: providers.contains(&AccessProvider::Roles),
+    };
+    provider_sessions(base, config, denials, Some(extra)).map_err(|e| e.to_string())
+}
+
+/// The `external` provider of `runtime` with the settings `config`, made by `make` the first
+/// time that runtime asks with them: one runtime asked with other settings (another server over
+/// it) gets a provider of its own (G6 review r3). Entries of dropped runtimes go at the next call.
+fn shared_external(
+    runtime: &Arc<krishiv_session::EngineRuntime>,
+    config: &krishiv_server::access_external::ExternalConfig,
+    make: impl FnOnce() -> Result<Arc<krishiv_server::access_external::ExternalAccess>, String>,
+) -> Result<Arc<krishiv_server::access_external::ExternalAccess>, String> {
+    type Entry = (
+        std::sync::Weak<krishiv_session::EngineRuntime>,
+        krishiv_server::access_external::ExternalConfig,
+        Arc<krishiv_server::access_external::ExternalAccess>,
+    );
+    static SHARED: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
+    let mut shared = SHARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    shared.retain(|(r, _, _)| r.strong_count() > 0);
+    if let Some((_, _, access)) = shared
+        .iter()
+        .find(|(r, c, _)| c == config && r.upgrade().is_some_and(|r| Arc::ptr_eq(&r, runtime)))
+    {
+        return Ok(Arc::clone(access));
+    }
+    let access = make()?;
+    shared.push((Arc::downgrade(runtime), config.clone(), Arc::clone(&access)));
+    Ok(access)
+}
+
+/// A server without authentication has no principal for a policy service to decide about.
+fn refuse_unauthenticated_providers(config: &Config) -> Result<(), String> {
+    use krishiv_session::grants::{AccessProvider, access_providers};
+    let providers = access_providers(config, false).map_err(|e| e.to_string())?;
+    // `grants` and `external` both decide about a principal; without authentication the server
+    // would run every caller as the base session and enforce neither (review: grants on an
+    // unauthenticated server started silently).
+    for provider in [AccessProvider::Grants, AccessProvider::External] {
+        if providers.contains(&provider) {
+            return Err(format!(
+                "krishiv.access.provider: the {} provider needs authentication (krishiv.auth.*)",
+                provider.as_str()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `krishiv.connect.sparkProfile` (ADR 0003 update 2026-11-27): how the Connect manager picks a
+/// session's Spark profile.
+fn profile_choice(config: &Config) -> Result<ProfileChoice, String> {
+    let value = config
+        .get(&CONNECT_SPARK_PROFILE)
+        .and_then(ConfigValue::as_str)
+        .unwrap_or("auto");
+    ProfileChoice::parse(value)
+        .ok_or_else(|| format!("{}: unknown value `{value}`", CONNECT_SPARK_PROFILE.key))
+}
+
+/// `builder` under a pinned profile: the base sessions' profile is what Flight SQL, console and
+/// undeclaring Connect clients get, so a pinned value reaches every transport.
+fn profiled(
+    builder: krishiv_session::SessionBuilder,
+    choice: ProfileChoice,
+) -> krishiv_session::SessionBuilder {
+    match choice {
+        ProfileChoice::Pinned(p) => builder.profile(p),
+        ProfileChoice::Base | ProfileChoice::Auto => builder,
+    }
+}
 
 /// The command's arguments.
 #[derive(Debug, clap::Args)]
@@ -71,6 +183,10 @@ pub(crate) struct ServerArgs {
     /// Run even as uid 0.
     #[arg(long)]
     allow_root: bool,
+    /// The Spark release the sessions follow: `auto` (each Spark Connect session takes its
+    /// client's declared release) or `3.5` to `4.3`; `krishiv.connect.sparkProfile`, default `auto`.
+    #[arg(long = "spark-profile", value_parser = ["auto", "3.5", "4.0", "4.1", "4.2", "4.3"])]
+    spark_profile: Option<String>,
     /// Engine setting, `KEY=VALUE` (repeatable).
     #[arg(long = "conf", value_parser = crate::common::key_value)]
     conf: Vec<(String, String)>,
@@ -89,9 +205,13 @@ impl ServerArgs {
     pub(crate) fn port(&self) -> u16 {
         self.port
     }
-    /// The `--conf` settings.
-    pub(crate) fn conf(&self) -> &[(String, String)] {
-        &self.conf
+    /// The `--conf` settings, then `--spark-profile` as `krishiv.connect.sparkProfile` (the flag wins).
+    pub(crate) fn conf(&self) -> Vec<(String, String)> {
+        let mut conf = self.conf.clone();
+        if let Some(p) = &self.spark_profile {
+            conf.push((CONNECT_SPARK_PROFILE.key.to_owned(), p.clone()));
+        }
+        conf
     }
     /// `--allow-root`.
     pub(crate) fn allow_root(&self) -> bool {
@@ -105,6 +225,7 @@ impl ServerArgs {
             connect_port: Some(0),
             host: None,
             allow_root: false,
+            spark_profile: None,
             conf: conf
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -229,10 +350,17 @@ pub(crate) fn check_host(host: IpAddr, settings: &Settings) -> Result<(), String
 }
 
 fn serve(args: &ServerArgs) -> Result<(), String> {
-    let settings = load_settings(&args.conf)?;
+    let settings = load_settings(&args.conf())?;
     let mut builder = EngineRuntime::builder();
     let host = resolve_host(args.host, &settings.config)?;
     check_host(host, &settings)?;
+    // The `krishiv.auth.*` settings as given (references, never resolved), for the admin `GetConfig`.
+    let startup_auth: Vec<(String, String)> = args
+        .conf
+        .iter()
+        .filter(|(k, _)| is_auth_key(k))
+        .cloned()
+        .collect();
     let Settings {
         config,
         auth: auth_config,
@@ -280,6 +408,7 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
         run_listeners(
             runtime,
             &config,
+            startup_auth,
             auth,
             tls,
             SocketAddr::new(host, connect_port),
@@ -291,6 +420,41 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     // the tokio runtime ends the tasks that were left.
     drop(tokio);
     result
+}
+
+/// Keeps persisted Python UDFs in the SQLite catalog named by `krishiv.connect.pythonFunctions.catalog` (P3-T072c).
+///
+/// # Errors
+/// The file cannot be opened, or the key is set in a build without the `python-function-catalog` feature.
+fn with_function_catalog(
+    manager: SessionManager,
+    config: &Config,
+) -> Result<SessionManager, String> {
+    let Some(path) = config
+        .get(&krishiv_common::config::CONNECT_PYTHON_FUNCTIONS_CATALOG)
+        .and_then(krishiv_common::config::ConfigValue::as_str)
+    else {
+        return Ok(manager);
+    };
+    #[cfg(feature = "python-function-catalog")]
+    {
+        let catalog = krishiv_catalogs::sqlite::SqliteCatalog::open(
+            "python_functions",
+            std::path::Path::new(path),
+            false,
+        )
+        .map_err(|e| format!("cannot open the Python function catalog: {e}"))?;
+        Ok(
+            manager.with_function_store(Arc::new(
+                krishiv_connect_server::SqliteFunctionStore::new(Arc::new(catalog)),
+            )),
+        )
+    }
+    #[cfg(not(feature = "python-function-catalog"))]
+    {
+        let _ = (manager, path);
+        Err("krishiv.connect.pythonFunctions.catalog needs a build with the `python-function-catalog` feature".to_owned())
+    }
 }
 
 /// The declared catalogs' setup in server mode, with the factories this build compiles in.
@@ -395,40 +559,47 @@ fn duration(
 async fn run_listeners(
     runtime: Arc<EngineRuntime>,
     config: &Config,
+    startup_auth: Vec<(String, String)>,
     auth: ServerAuth,
     tls: Option<ServerTls>,
     connect_addr: SocketAddr,
     admin_addr: SocketAddr,
 ) -> Result<(), String> {
-    let base = Session::builder()
-        .runtime(Arc::clone(&runtime))
+    let profiles = profile_choice(config)?;
+    let base = profiled(Session::builder().runtime(Arc::clone(&runtime)), profiles)
         .build()
         .map_err(|e| e.to_string())?;
+    // Every client's session is built from this one and none runs in it: the console does not list it.
+    let template = base.id().to_owned();
     let authenticated = auth.is_enabled();
     let auth = Arc::new(auth);
     // One denial counter for the guards and every caller's session (ADR 0046 §8).
     let denials = auth.denials();
     let limits = SessionLimits::from_config(config);
     let manager = if authenticated {
-        SessionManager::new(
-            role_sessions(base, config, Arc::clone(&denials)).map_err(|e| e.to_string())?,
-            limits,
-        )
+        SessionManager::new(caller_sessions(base, config, Arc::clone(&denials))?, limits)
     } else {
+        refuse_unauthenticated_providers(config)?;
         SessionManager::from_base(base, limits)
-    };
+    }
+    .with_profile_choice(profiles);
     // One Python UDF worker pool per server (P3-T014): every Connect session's UDFs run on it, in
     // workers of their own owner, once the session passed the `Usage` check on `System("udf")`.
     // Starting it runs each listed interpreter once and writes the worker package: off the async workers.
+    #[cfg(not(target_os = "linux"))]
+    let udf_workers: Option<UdfWorkersProvider> = None;
     #[cfg(target_os = "linux")]
-    let manager = {
+    let (manager, udf_workers) = {
         let pool_config = krishiv_udf_pool::PoolConfig::from_config(config);
         let pool = tokio::task::spawn_blocking(move || krishiv_udf_pool::Pool::new(pool_config))
             .await
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?;
-        manager.with_udf_host(Arc::new(pool))
+        // The console's Resources page lists the workers through a view that does not keep the pool.
+        let udf_workers = Some(udf_workers_of(pool.monitor()));
+        (manager.with_udf_host(Arc::new(pool)), udf_workers)
     };
+    let manager = with_function_catalog(manager, config)?;
     let manager = Arc::new(manager);
     let connect_listener = TcpListener::bind(connect_addr)
         .await
@@ -511,9 +682,12 @@ async fn run_listeners(
         guard,
         authenticated.then(|| Arc::clone(&auth)),
         &ops,
+        startup_auth,
         admin_bound,
         tls.is_some(),
         Arc::clone(&late_metrics),
+        udf_workers,
+        template,
     )?;
     let mut connect_config = ConnectServerConfig::from_config(config);
     connect_config.shutdown_timeout = Duration::ZERO;
@@ -641,6 +815,34 @@ async fn run_listeners(
     served
 }
 
+/// What the console's Resources page reads of the Python UDF worker pool: its workers now, and nothing once
+/// the pool is gone (the server is stopping).
+#[cfg(target_os = "linux")]
+fn udf_workers_of(pool: krishiv_udf_pool::PoolMonitor) -> UdfWorkersProvider {
+    use krishiv_server::udf_workers::{UdfWorkerOwner, UdfWorkers};
+    let n = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    Arc::new(move || {
+        pool.snapshot().map(|now| UdfWorkers {
+            live: n(now.live),
+            idle: n(now.idle),
+            max_total: n(now.max_total),
+            max_per_session: n(now.max_per_session),
+            max_per_tenant: n(now.max_per_tenant),
+            owners: now
+                .owners
+                .into_iter()
+                .map(|o| UdfWorkerOwner {
+                    principal: o.owner.principal,
+                    session_id: o.owner.session,
+                    tenant: o.owner.tenant,
+                    live: n(o.live),
+                    idle: n(o.idle),
+                })
+                .collect(),
+        })
+    })
+}
+
 /// Samples another service adds to `/metrics` once it exists (the Flight SQL service is built
 /// after the admin router).
 type LateMetrics =
@@ -656,9 +858,12 @@ fn admin_router(
     guard: Arc<dyn Guard>,
     auth: Option<Arc<ServerAuth>>,
     ops: &Arc<krishiv_server::admin_v1::DrainOps>,
+    startup_auth: Vec<(String, String)>,
     bound: SocketAddr,
     tls: bool,
     late: LateMetrics,
+    udf_workers: Option<UdfWorkersProvider>,
+    template: String,
 ) -> Result<axum::Router, String> {
     let authenticated = auth.is_some();
     let denials = auth.as_ref().map(|a| a.denials());
@@ -705,6 +910,7 @@ fn admin_router(
         Arc::new(
             krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
                 .with_denials(admin_denials)
+                .with_startup_auth(startup_auth)
                 .with_ops(Arc::clone(ops)),
         ),
         Arc::clone(&guard),
@@ -714,23 +920,31 @@ fn admin_router(
         let source = krishiv_server::session_source::SessionSource::new(Arc::clone(runtime))
             .map_err(|e| e.to_string())?;
         let mut source = with_stored_history(source, config);
+        if let Some(read) = udf_workers {
+            source = source.with_udf_workers(read);
+        }
+        let mut templates = vec![template];
         if let Some(denials) = denials {
             // The editor runs a statement as the authenticated caller, in the session a Spark Connect session of
             // that caller gets: the same role matrix and path confinement.
-            let base = Session::builder()
-                .runtime(Arc::clone(runtime))
-                .build()
-                .map_err(|e| e.to_string())?;
+            let base = profiled(
+                Session::builder().runtime(Arc::clone(runtime)),
+                profile_choice(config)?,
+            )
+            .build()
+            .map_err(|e| e.to_string())?;
+            templates.push(base.id().to_owned());
             // The editor's sessions are UI sessions: their denials count under the `ui` surface, where the
             // statement arrived (P3-T101 §2 H3).
-            let factory = role_sessions(base, config, denials).map_err(|e| e.to_string())?;
+            let factory = caller_sessions(base, config, denials)?;
             source = source.with_caller_sessions(Arc::new(move |caller: &Authenticated| {
-                let session = factory(caller, Transport::Ui)?;
+                let session = factory(caller, Transport::Ui, None)?;
                 // `system.sessions` shows the transport the denials count under.
                 session.set_client_info(Transport::Ui, None, None, None);
                 Ok(session)
             }));
         }
+        let source = source.with_template_sessions(templates);
         // The `Host` allowlist (DNS rebinding, T-W5): on a loopback address the loopback names and
         // `krishiv.ui.allowedHosts`; on another address only when names are configured. The environment variable
         // `KRISHIV_UI_ALLOWED_HOSTS` adds names to either.
@@ -890,10 +1104,34 @@ async fn reload_on_hangup(tls: ServerTls, hangups: Hangups) {
 async fn watch_signals(mut signals: Signals, drainer: Arc<Drainer>, grace: Duration) {
     signals.next().await;
     eprintln!("krishiv server: draining (a second signal exits at once)");
+    signal_action(&format!(
+        "grace {}s, exit_when_drained true",
+        grace.as_secs()
+    ));
     drainer.start(grace, true);
     signals.next().await;
     eprintln!("krishiv server: second signal, exiting");
+    signal_action("second signal, exit at once");
     std::process::exit(130);
+}
+
+/// The action record (`krishiv::admin_action`) for a drain the operating system asked for, so the
+/// log shows every drain, not only the ones made through `admin.v1` (design P3-T066 §5.6). The
+/// caller is the process's own signal handler: no principal, no secret.
+fn signal_action(target: &str) {
+    krishiv_server::admin_v1::action::record(&krishiv_server::admin_v1::action::Action {
+        principal: "signal",
+        role: "none",
+        auth_method: "none",
+        rpc: "Drain",
+        transport: "signal",
+        target,
+        own: false,
+        request_id: "",
+        result: "ok",
+        error_class: "",
+        replay: false,
+    });
 }
 
 /// What starts, drives and undoes a drain: the signal handler and the admin API's `Drain` /
@@ -1110,6 +1348,36 @@ mod tests {
         assert!(!metrics_need_token(&public, lo));
         assert!(metrics_need_token(&public, any));
         assert!(!metrics_need_token(&config(&[]), lo));
+    }
+
+    /// G6 review r3: one runtime asked with other `external` settings gets a provider of its own;
+    /// the same settings share one.
+    #[tokio::test]
+    async fn the_external_provider_is_shared_per_runtime_and_settings() {
+        use krishiv_server::access_external::{ExternalAccess, ExternalConfig};
+        let runtime = EngineRuntime::builder().build().unwrap();
+        let settings = |endpoint: &str| {
+            ExternalConfig::from_config(&config(&[("krishiv.access.external.endpoint", endpoint)]))
+                .unwrap()
+        };
+        let a = settings("http://127.0.0.1:1");
+        let b = settings("http://127.0.0.1:2");
+        let get = |c: &ExternalConfig| {
+            shared_external(&runtime, c, || {
+                ExternalAccess::new(c).map_err(|e| e.to_string())
+            })
+            .unwrap()
+        };
+        let first = get(&a);
+        assert!(Arc::ptr_eq(&first, &get(&a)));
+        assert!(!Arc::ptr_eq(&first, &get(&b)));
+        // Another runtime with the same settings gets its own too.
+        let other = EngineRuntime::builder().build().unwrap();
+        let theirs = shared_external(&other, &a, || {
+            ExternalAccess::new(&a).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert!(!Arc::ptr_eq(&first, &theirs));
     }
 
     /// Design P3-T066 §5.1: a drain refuses new queries at once, gives a stuck one the grace

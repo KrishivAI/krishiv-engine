@@ -13,6 +13,8 @@
 //! | neither | `PATH_NOT_FOUND`, the path qualified (`file:/abs/path`) |
 //! | no file left | `UNABLE_TO_INFER_SCHEMA` |
 //!
+//! A subdirectory that is not `name=value` is skipped with its files (Spark 4.2.0), or
+//! `CONFLICTING_DIRECTORY_STRUCTURES` beside partition directories.
 //! `name=value` directories under a path are partition columns (Spark's
 //! partition discovery, `krishiv_io::partition_columns`): typed by
 //! inference, appended after the data columns, read from the path of each
@@ -28,10 +30,7 @@
 //! all of them. Local paths and cloud URLs (`s3://`, `s3a://`, `gs://`,
 //! `abfs://`, `abfss://`, `az://`, resolved by [`ObjectPaths`] through the
 //! [`StoreRegistry`]) are supported. Not yet supported, failing with
-//! `KRISHIV_UNSUPPORTED_FEATURE`: subdirectories that are
-//! not `name=value` partition directories in a read by path (a catalog
-//! table reads its registered partitions only and skips other directories,
-//! as Spark's `CatalogFileIndex`), paths with any other scheme, file sources Spark
+//! `KRISHIV_UNSUPPORTED_FEATURE`: paths with any other scheme, file sources Spark
 //! knows but the engine has no [`FileFormat`] for, and merging the files'
 //! schemas (`mergeSchema`). A name Spark does not know at all fails with
 //! Spark's `DATA_SOURCE_NOT_FOUND`.
@@ -44,8 +43,9 @@ use arrow_schema::{FieldRef, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    CannotMergeIncompatibleDataType, FailedReadFileUnsupportedFileSystem, InvalidEmptyLocation,
-    KrishivError, KrishivUnsupportedFeature, PathNotFound, UnableToInferSchema,
+    CannotMergeIncompatibleDataType, ErrorClass, FailedReadFileUnsupportedFileSystem,
+    InvalidEmptyLocation, KrishivError, KrishivUnsupportedFeature, PathNotFound,
+    UnableToInferSchema,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{
@@ -55,13 +55,17 @@ use krishiv_io::{
 };
 use krishiv_plan::analyzer::{FileSchemaResolver, SourceKind, TableColumn};
 use krishiv_types::{DataType, StructType};
-use object_store::path::Path;
+use object_store::path::{Path, PathPart};
 
 use crate::error::Result;
 use crate::operators::PathRoots;
 use crate::operators::spark_dir_text;
 
+mod local_url;
+mod nanos_pin;
 mod user_schema;
+mod windows_path;
+pub use local_url::{file_display, file_url, native_path};
 use user_schema::{UserPartitions, check_user_schema, user_schema_columns};
 
 /// Spark 4.2's built-in data sources that read no files:
@@ -128,19 +132,33 @@ pub struct LocalPaths {
     cwd: String,
 }
 
+/// How often a read lists again when a commit log appears during its listing.
+const READ_RELISTS: u32 = 3;
+
 impl LocalPaths {
     /// Paths in `store`, relative ones under the absolute directory `cwd`.
     #[must_use]
     pub fn new(store: StoreId, cwd: impl Into<String>) -> Self {
         Self {
             store,
-            cwd: cwd.into(),
+            cwd: local_text(&cwd.into()),
         }
+    }
+}
+
+/// A local path's text in the locator's form: on Windows `\` separators and drive letters are
+/// normalized (`files/windows_path.rs`), elsewhere unchanged. Local paths only, never object-store URLs.
+fn local_text(path: &str) -> String {
+    if cfg!(windows) {
+        windows_path::normalize(path)
+    } else {
+        path.to_owned()
     }
 }
 
 impl PathLocator for LocalPaths {
     fn locate(&self, path: &str) -> Result<LocatedPath> {
+        let path = &local_text(path);
         let local = if let Some(rest) = path.strip_prefix("file://") {
             // `file:///a` and `file://localhost/a`; another host is remote.
             let at = rest.find('/').unwrap_or(rest.len());
@@ -158,10 +176,19 @@ impl PathLocator for LocalPaths {
         } else {
             format!("{}/{path}", self.cwd)
         };
+        // On Windows a `//` lead after normalizing is a UNC share or device path: refused.
+        if cfg!(windows) && local.starts_with("//") {
+            return Err(unsupported("UNC and device paths".to_owned()));
+        }
         let mut parts: Vec<&str> = Vec::new();
         for part in local.split('/') {
             match part {
                 "" | "." => {}
+                // On Windows a drive (`C:/../x`) is the root of its path, as `C:\..\x` is `C:\x`:
+                // a `..` never removes it.
+                ".." if cfg!(windows)
+                    && parts.len() == 1
+                    && windows_path::drive_led(parts[0]).is_some() => {}
                 ".." => {
                     parts.pop();
                 }
@@ -169,9 +196,16 @@ impl PathLocator for LocalPaths {
             }
         }
         let display = format!("file:/{}", parts.join("/"));
+        // On Windows `/data/x` is on the working directory's drive; the display keeps Hadoop's
+        // `file:/data/x`.
+        if cfg!(windows)
+            && let Some(on_drive) = windows_path::on_drive_of(&parts, &self.cwd)
+        {
+            parts = on_drive;
+        }
         Ok(LocatedPath {
             store: self.store.clone(),
-            path: Path::from_iter(parts),
+            path: krishiv_io::local_object_path(&parts)?,
             display,
         })
     }
@@ -267,6 +301,10 @@ impl PathLocator for ObjectPaths {
 /// The URL scheme of `path` (`s3a` in `s3a://b/k`), if it has one.
 fn scheme(path: &str) -> Option<&str> {
     let (scheme, _) = path.split_once(':')?;
+    // On Windows `C:` is a drive, never a scheme (Hadoop's `Path` reads it so too).
+    if cfg!(windows) && windows_path::is_drive(path) {
+        return None;
+    }
     let mut chars = scheme.chars();
     let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
@@ -325,6 +363,8 @@ pub struct FileReads {
     formats: Arc<FormatRegistry>,
     paths: Arc<dyn PathLocator>,
     session: Arc<Config>,
+    /// The session's Spark release has the nanosecond timestamp types (4.3 on).
+    nanos_types_known: bool,
     listed: Mutex<Vec<(ReadKey, Arc<FileListing>)>>,
 }
 
@@ -352,6 +392,7 @@ impl FileReads {
             formats,
             paths,
             session,
+            nanos_types_known: true,
             listed: Mutex::new(Vec::new()),
         }
     }
@@ -492,10 +533,36 @@ impl FileReads {
             };
             // `hf://` has no listing: a directory or a glob is refused with how to name files.
             krishiv_io::check_hf_file_path(text)?;
+            // On Windows a local path is read in the locator's form before the glob check and the prefix
+            // split: `C:\data\*.csv` lists `C:/data` (a `\` is a separator, not a glob escape), and a
+            // verbatim path (`\\?\C:\x`, what `canonicalize` returns) is no glob, its `?` being part of
+            // the prefix. Cloud URLs keep their text.
+            let local;
+            let text =
+                if cfg!(windows) && scheme(text).is_none_or(|s| s.eq_ignore_ascii_case("file")) {
+                    local = local_text(text);
+                    local.as_str()
+                } else {
+                    text
+                };
             if krishiv_io::partition::glob::has_glob(text) {
                 // Boxed, as the listing below: these futures sit on the recursion of nested scripts, where a
                 // larger one overflows the stack (`script_nesting_is_bounded_at_the_limit`).
-                let at = Box::pin(self.list_glob(text, options, &mode, &mut listed)).await?;
+                // A log that appears while a read lists is not the reader's conflict: list again.
+                let keep = listed.len();
+                let mut tries = 0;
+                let at = loop {
+                    match Box::pin(self.list_glob(text, options, &mode, &mut listed)).await {
+                        Err(e)
+                            if e.error_class() == ErrorClass::KrishivConcurrentCommit
+                                && tries < READ_RELISTS =>
+                        {
+                            tries += 1;
+                            listed.truncate(keep);
+                        }
+                        other => break other?,
+                    }
+                };
                 roots.extend(spark_root(&at));
                 continue;
             }
@@ -503,7 +570,20 @@ impl FileReads {
             // (plans stay pure data): the read's `fs.*` options override
             // the session configuration.
             let at = self.paths.locate_with_options(text, options)?;
-            Box::pin(self.list_path(&at, &mode, known.is_some(), &mut listed)).await?;
+            let keep = listed.len();
+            let mut tries = 0;
+            loop {
+                match Box::pin(self.list_path(&at, &mode, known.is_some(), &mut listed)).await {
+                    Err(e)
+                        if e.error_class() == ErrorClass::KrishivConcurrentCommit
+                            && tries < READ_RELISTS =>
+                    {
+                        tries += 1;
+                        listed.truncate(keep);
+                    }
+                    other => break other?,
+                }
+            }
             roots.extend(spark_root(&at));
         }
         let path_roots = PathRoots::new(roots);
@@ -550,16 +630,17 @@ impl FileReads {
         }
         let format = match self.formats.get(format) {
             Ok(format) => format,
-            Err(e) => {
-                if is_spark_file_source(format) {
-                    return Err(unsupported(format!("the {format} file format")));
-                }
-                return Err(e);
+            Err(_) if is_spark_file_source(format) => {
+                return Err(unsupported(format!("the {format} file format")));
             }
+            Err(e) => return Err(e),
         };
         let merge = self.merges_schemas(format.name(), options);
         let ignore_invalid_partition_paths = self.ignores_invalid_partition_paths(options);
-        let (options, _) = format.options().parse(options, &self.session)?;
+        let given = format.options().without_session_confs(options);
+        // The pin goes after the session-only options are dropped, so nothing a user wrote undoes it.
+        let options = self.nanos_pin(format.options(), &given);
+        let (options, _) = format.options().parse(&options, &self.session)?;
         // A read's layout is checked per leaf directory as Spark's partition discovery checks it; files
         // beside its partition directories are not read. A catalog table's listing kept its own files.
         // The data schema is still inferred from every listed file, as Spark's `allFiles()` keeps the
@@ -912,6 +993,7 @@ impl FileReads {
             logged: outer,
             skip_foreign_dirs: mode.skip_foreign_dirs,
             skip_all_dirs: mode.skip_all_dirs,
+            ignore_invalid: mode.ignore_invalid,
         };
         for (names, path) in matched {
             let display = format!("{}/{}", at.display.trim_end_matches('/'), names.join("/"));
@@ -951,6 +1033,7 @@ impl FileReads {
             logged: None,
             skip_foreign_dirs: false,
             skip_all_dirs: false,
+            ignore_invalid: self.ignores_invalid_partition_paths(options),
         })
     }
 
@@ -1018,11 +1101,11 @@ impl FileReads {
             Arc<BTreeMap<String, krishiv_io::commit_log::AddedFile>>,
         )>,
     > {
-        let mut parts: Vec<String> = at.path.parts().map(|p| p.as_ref().to_owned()).collect();
+        let mut parts: Vec<PathPart<'_>> = at.path.parts().collect();
         let mut display = at.display.clone();
         while parts
             .last()
-            .is_some_and(|name| parse_segment(name).is_some())
+            .is_some_and(|name| parse_segment(name.as_ref()).is_some())
         {
             parts.pop();
             display = display
@@ -1030,7 +1113,7 @@ impl FileReads {
                 .map_or_else(String::new, |(head, _)| head.to_owned());
             let parent = LocatedPath {
                 store: at.store.clone(),
-                path: Path::from_iter(parts.iter().map(String::as_str)),
+                path: Path::from_iter(parts.iter().cloned()),
                 display: display.clone(),
             };
             if let Some(files) = Box::pin(self.committed_files(&parent)).await? {
@@ -1141,9 +1224,17 @@ impl FileReads {
         };
         let mut seen = 0;
         let mut seen_inherited = 0;
+        let first_out = out.len();
+        let mut foreign_dir = false;
+        let mut nested_partitions = false;
         for meta in self.io.list(&at.store, &at.path).await? {
             let below: Vec<_> = meta.location.parts().skip(base).collect();
             if below.iter().any(|p| hidden(p.as_ref())) {
+                continue;
+            }
+            // `_metadata` and `_common_metadata` are listed for schema inference but are not data
+            // (`isDataPath`), and a directory holding only them is no leaf of the layout.
+            if below.last().is_some_and(|p| !is_data_path(p.as_ref())) {
                 continue;
             }
             if let Some(files) = &committed {
@@ -1184,8 +1275,28 @@ impl FileReads {
             {
                 continue;
             }
+            // A read by path (Spark 4.2.0): the files of a directory that is not a `name=value`
+            // partition directory are not read; beside partition directories it is
+            // `CONFLICTING_DIRECTORY_STRUCTURES`.
+            if !mode.recursive && names.iter().any(|d| parse_segment(d).is_none()) {
+                foreign_dir = true;
+                // Partition directories below the foreign one are a second base of the layout.
+                if let Some(at) = names.iter().position(|d| parse_segment(d).is_none()) {
+                    nested_partitions |= names[at + 1..].iter().any(|d| parse_segment(d).is_some());
+                }
+                continue;
+            }
             let segments = Self::base_segments(at, mode, &names)?;
             out.push((FileRef::from_meta(at.store.clone(), &meta), segments));
+        }
+        if foreign_dir
+            && !mode.ignore_invalid
+            && (nested_partitions || out[first_out..].iter().any(|(_, segs)| !segs.is_empty()))
+        {
+            return Err(krishiv_common::error::ConflictingDirectoryStructures {
+                discovered_base_paths: format!("\n\t{}\n", at.display),
+            }
+            .into());
         }
         if committed.is_none() && inherited.is_none() && self.log_appeared(at, mode).await? {
             return Err(krishiv_common::error::KrishivConcurrentCommit {
@@ -1270,6 +1381,13 @@ fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<Field
     use arrow_schema::DataType as Arrow;
     let nullable = a.is_nullable() || b.is_nullable();
     let data_type = match (a.data_type(), b.data_type()) {
+        // TIMESTAMP(p) and TIMESTAMP_NTZ(p) share one Arrow type and differ in field metadata;
+        // Spark 4.3 merges only equal precisions (`StructType.mergeInternal`, no widening case).
+        (x @ Arrow::Timestamp(arrow_schema::TimeUnit::Nanosecond, _), y)
+            if x == y && nanos_precision(a) != nanos_precision(b) =>
+        {
+            return Err(merge_refusal(a, x, b, y).into());
+        }
         (x, y) if x == y => x.clone(),
         (Arrow::Struct(x), Arrow::Struct(y)) => {
             Arrow::Struct(merge_fields(x, y, case_sensitive)?.into())
@@ -1282,17 +1400,7 @@ fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<Field
         (Arrow::Map(x, sorted), Arrow::Map(y, _)) => {
             Arrow::Map(merge_field(x, y, case_sensitive)?, *sorted)
         }
-        (x, y) => {
-            let sql = |f: &FieldRef, t: &Arrow| {
-                DataType::from_arrow_field(&arrow_schema::Field::new(f.name(), t.clone(), true))
-                    .map_or_else(|_| format!("{t}"), |d| d.sql())
-            };
-            return Err(CannotMergeIncompatibleDataType {
-                left: format!("\"{}\"", sql(a, x)),
-                right: format!("\"{}\"", sql(b, y)),
-            }
-            .into());
-        }
+        (x, y) => return Err(merge_refusal(a, x, b, y).into()),
     };
     Ok(Arc::new(
         a.as_ref()
@@ -1300,6 +1408,35 @@ fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<Field
             .with_data_type(data_type)
             .with_nullable(nullable),
     ))
+}
+
+/// The precision of a TIMESTAMP(p) / TIMESTAMP_NTZ(p) field (`None` for any other field).
+fn nanos_precision(f: &FieldRef) -> Option<u8> {
+    match DataType::from_arrow_field(f) {
+        Ok(DataType::TimestampNanos { precision } | DataType::TimestampNtzNanos { precision }) => {
+            Some(precision)
+        }
+        _ => None,
+    }
+}
+
+/// `CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE` for fields `a` (type `x`) and `b` (type `y`), each
+/// type in its SQL form (the field's metadata gives a timestamp its precision).
+fn merge_refusal(
+    a: &FieldRef,
+    x: &arrow_schema::DataType,
+    b: &FieldRef,
+    y: &arrow_schema::DataType,
+) -> CannotMergeIncompatibleDataType {
+    let sql = |f: &FieldRef, t: &arrow_schema::DataType| {
+        let field =
+            arrow_schema::Field::new(f.name(), t.clone(), true).with_metadata(f.metadata().clone());
+        DataType::from_arrow_field(&field).map_or_else(|_| format!("{t}"), |d| d.sql())
+    };
+    CannotMergeIncompatibleDataType {
+        left: format!("\"{}\"", sql(a, x)),
+        right: format!("\"{}\"", sql(b, y)),
+    }
 }
 
 /// How a read lists files: `recursiveFileLookup` (every file below the
@@ -1320,6 +1457,9 @@ struct ListMode {
     /// An unpartitioned catalog table's listing: every subdirectory is
     /// skipped, `name=value` ones too (its files are its root's).
     skip_all_dirs: bool,
+    /// `ignoreInvalidPartitionPaths`: a directory that is not `name=value` beside partition
+    /// directories is skipped without `CONFLICTING_DIRECTORY_STRUCTURES` (Spark 4.2.0).
+    ignore_invalid: bool,
 }
 
 /// The partition columns of a permanent table and the partitions its
@@ -1554,11 +1694,21 @@ fn check_sql_location(text: &str) -> Result<()> {
     .into())
 }
 
-/// Whether Spark skips a file or directory named `name`.
+/// Whether Spark skips a file or directory named `name`: `HadoopFSUtils.shouldFilterOutPathName`
+/// (v4.2.0): names starting with `_` (unless they hold `=`) or `.`, and `._COPYING_` files, except
+/// the names starting with `_common_metadata` or `_metadata`.
 fn hidden(name: &str) -> bool {
-    name.starts_with('.')
-        || name.starts_with('_') && !name.contains('=')
-        || name.ends_with("._COPYING_")
+    let exclude = name.starts_with('_') && !name.contains('=')
+        || name.starts_with('.')
+        || name.ends_with("._COPYING_");
+    let include = name.starts_with("_common_metadata") || name.starts_with("_metadata");
+    exclude && !include
+}
+
+/// Spark's `PartitioningAwareFileIndex.isDataPath`: not a name starting with `_` (unless it holds `=`)
+/// or `.`.
+fn is_data_path(name: &str) -> bool {
+    !(name.starts_with('_') && !name.contains('=') || name.starts_with('.'))
 }
 
 /// A format as Spark names it in messages (`Parquet`, `JSON`).
@@ -1579,293 +1729,4 @@ fn unsupported(feature: String) -> KrishivError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_overlapped_data_column_keeps_its_place_as_the_partition_column() {
-        use arrow_schema::{DataType as A, Field, Schema};
-        let files: SchemaRef = Arc::new(Schema::new(vec![
-            Field::new("a", A::Utf8View, true),
-            Field::new("K", A::Utf8View, true),
-            Field::new("v", A::Utf8View, true),
-        ]));
-        let parts: Vec<FieldRef> = vec![
-            Arc::new(Field::new("k", A::Int32, true)),
-            Arc::new(Field::new("j", A::Int32, true)),
-        ];
-        let names = |s: &SchemaRef| {
-            s.fields()
-                .iter()
-                .map(|f| format!("{}:{}", f.name(), f.data_type()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            names(&with_partition_columns(&files, &parts, false)),
-            ["a:Utf8View", "k:Int32", "v:Utf8View", "j:Int32"]
-        );
-        assert_eq!(
-            names(&with_partition_columns(&files, &parts, true)),
-            [
-                "a:Utf8View",
-                "K:Utf8View",
-                "v:Utf8View",
-                "k:Int32",
-                "j:Int32"
-            ]
-        );
-    }
-
-    fn locate(path: &str) -> Result<LocatedPath> {
-        LocalPaths::new(StoreId::new("file"), "/work/dir").locate(path)
-    }
-
-    #[test]
-    fn local_paths_are_qualified_like_hadoop() {
-        for (input, path, display) in [
-            ("/a/b.parquet", "a/b.parquet", "file:/a/b.parquet"),
-            ("nope", "work/dir/nope", "file:/work/dir/nope"),
-            ("../x/./y/", "work/x/y", "file:/work/x/y"),
-            ("file:/a/b", "a/b", "file:/a/b"),
-            ("file:///a/b", "a/b", "file:/a/b"),
-            ("file://localhost/a", "a", "file:/a"),
-            ("/", "", "file:/"),
-        ] {
-            let at = locate(input).unwrap();
-            assert_eq!(at.path.as_ref(), path, "{input}");
-            assert_eq!(at.display, display, "{input}");
-            assert_eq!(at.store, StoreId::new("file"));
-            assert_eq!(locate(&at.display).unwrap(), at, "{input}");
-        }
-        for input in ["s3a://bucket/k", "ftp://x/y", "file://other/a"] {
-            let e = locate(input).unwrap_err();
-            assert_eq!(
-                e.error_class().name(),
-                "KRISHIV_UNSUPPORTED_FEATURE",
-                "{input}"
-            );
-        }
-        // A colon later in a name is no scheme.
-        assert_eq!(locate("/a:b").unwrap().display, "file:/a:b");
-        assert_eq!(locate("1a:b").unwrap().display, "file:/work/dir/1a:b");
-    }
-
-    fn object_paths() -> ObjectPaths {
-        use krishiv_common::config::Config;
-        use krishiv_io::{IoConfig, IoScheduler, StoreRegistry};
-
-        let config = Config::new();
-        ObjectPaths::new(
-            StoreId::new("file"),
-            "/work/dir",
-            IoScheduler::new(IoConfig::from_config(&config)),
-            Arc::new(StoreRegistry::new(Arc::new(config))),
-        )
-    }
-
-    /// Qualifying never builds a store: cloud paths print their canonical
-    /// form whatever the build, local paths print as `LocalPaths` does, and
-    /// local locating is the same through the options form.
-    #[test]
-    fn object_paths_qualify_without_building_stores() {
-        let paths = object_paths();
-        for (input, display) in [
-            ("s3a://bucket/k", "s3a://bucket/k"),
-            ("gs://bucket/k", "gs://bucket/k"),
-            ("/a/b.parquet", "file:/a/b.parquet"),
-            ("rel", "file:/work/dir/rel"),
-            ("file:/a/b", "file:/a/b"),
-        ] {
-            assert_eq!(paths.qualified_display(input).unwrap(), display, "{input}");
-        }
-        assert_eq!(
-            paths
-                .qualified_display("ftp://x/y")
-                .unwrap_err()
-                .error_class()
-                .name(),
-            "KRISHIV_UNSUPPORTED_FEATURE"
-        );
-        let options = BTreeMap::new();
-        assert_eq!(
-            paths.locate_with_options("/a/b", &options).unwrap(),
-            paths.locate("/a/b").unwrap()
-        );
-    }
-
-    /// Without the `cloud` feature a cloud path locates to the unsupported
-    /// error rather than a store, with or without per-read options.
-    #[cfg(not(feature = "cloud"))]
-    #[test]
-    fn cloud_paths_need_the_cloud_feature_to_locate() {
-        let paths = object_paths();
-        let options = BTreeMap::new();
-        for e in [
-            paths.locate("s3://bucket/k").unwrap_err(),
-            paths
-                .locate_with_options("s3://bucket/k", &options)
-                .unwrap_err(),
-        ] {
-            assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-        }
-    }
-
-    #[cfg(feature = "cloud")]
-    #[test]
-    fn cloud_urls_locate_in_their_bucket_stores() {
-        use krishiv_common::config::Config;
-        use krishiv_io::{IoConfig, IoScheduler, StoreRegistry};
-
-        let (config, _) = Config::from_pairs([
-            ("fs.s3a.endpoint", "http://127.0.0.1:9000"),
-            ("fs.azure.account.name", "acct"),
-            (
-                "fs.azure.account.key.acct",
-                "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==",
-            ),
-        ])
-        .unwrap();
-        let sched = IoScheduler::new(IoConfig::from_config(&config));
-        let paths = ObjectPaths::new(
-            StoreId::new("file"),
-            "/work/dir",
-            sched,
-            Arc::new(StoreRegistry::new(Arc::new(config))),
-        );
-        for (input, store, path, display) in [
-            ("s3a://bucket/k", "s3://bucket", "k", "s3a://bucket/k"),
-            ("s3://bucket/", "s3://bucket", "", "s3://bucket"),
-            ("gs://bucket/k", "gs://bucket", "k", "gs://bucket/k"),
-            (
-                "abfss://cont@acct.dfs.core.windows.net/k",
-                "abfss://cont@acct.dfs.core.windows.net",
-                "k",
-                "abfss://cont@acct.dfs.core.windows.net/k",
-            ),
-            ("az://cont/k", "abfss://cont", "k", "az://cont/k"),
-            ("/a/b.parquet", "file", "a/b.parquet", "file:/a/b.parquet"),
-        ] {
-            let at = paths.locate(input).unwrap();
-            // A store built from `fs.*` settings is registered as
-            // `<store>#cfg:<hash>`; its display is the location.
-            assert_eq!(
-                at.store.to_string(),
-                StoreId::new(store).to_string(),
-                "{input}"
-            );
-            if store == "file" {
-                assert_eq!(at.store, StoreId::new(store), "{input}");
-            } else {
-                assert!(
-                    at.store.key().contains("#cfg:"),
-                    "{input}: {}",
-                    at.store.key()
-                );
-            }
-            assert_eq!(at.path.as_ref(), path, "{input}");
-            assert_eq!(at.display, display, "{input}");
-            assert_eq!(paths.locate(&at.display).unwrap(), at, "{input}");
-        }
-        for input in ["ftp://x/y", "s3a://AKIA:secret@bucket/k"] {
-            let e = paths.locate(input).unwrap_err();
-            assert_eq!(
-                e.error_class().name(),
-                "KRISHIV_UNSUPPORTED_FEATURE",
-                "{input}"
-            );
-        }
-    }
-
-    #[test]
-    fn hidden_names_follow_spark() {
-        for name in [".x", "_SUCCESS", "_temporary", "a._COPYING_"] {
-            assert!(hidden(name), "{name}");
-        }
-        for name in ["a.parquet", "_k=1", "k=_1"] {
-            assert!(!hidden(name), "{name}");
-        }
-        assert_eq!(display_name("parquet"), "Parquet");
-        assert_eq!(display_name("avro"), "Avro");
-        assert_eq!(display_name("json"), "JSON");
-        assert_eq!(display_name("mock"), "mock");
-    }
-
-    #[cfg(feature = "cloud")]
-    #[test]
-    fn cloud_locating_honours_per_read_options() {
-        use std::collections::BTreeMap;
-
-        use krishiv_common::config::Config;
-        use krishiv_io::{IoConfig, IoScheduler, StoreRegistry};
-
-        fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, OptionValue> {
-            pairs
-                .iter()
-                .map(|&(k, v)| (k.to_owned(), OptionValue::from_user(k, v)))
-                .collect()
-        }
-
-        // An invalid session flag fails a plain locate ...
-        let (config, _) = Config::from_pairs([("fs.s3a.path.style.access", "banana")]).unwrap();
-        let sched = IoScheduler::new(IoConfig::from_config(&config));
-        let paths = ObjectPaths::new(
-            StoreId::new("file"),
-            "/work/dir",
-            sched,
-            Arc::new(StoreRegistry::new(Arc::new(config))),
-        );
-        let error = paths.locate("s3://bucket/k").unwrap_err();
-        assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
-        // ... but a valid per-read option overrides it, and an invalid
-        // per-read option beats a valid session value the other way.
-        let at = paths
-            .locate_with_options(
-                "s3://bucket/k",
-                &options(&[("fs.s3a.path.style.access", "true")]),
-            )
-            .unwrap();
-        assert_eq!(at.display, "s3://bucket/k");
-        let (good, _) = Config::from_pairs([("fs.s3a.path.style.access", "true")]).unwrap();
-        let sched = IoScheduler::new(IoConfig::from_config(&good));
-        let paths = ObjectPaths::new(
-            StoreId::new("file"),
-            "/work/dir",
-            sched,
-            Arc::new(StoreRegistry::new(Arc::new(good))),
-        );
-        let error = paths
-            .locate_with_options(
-                "s3://bucket/k",
-                &options(&[("fs.s3a.path.style.access", "banana")]),
-            )
-            .unwrap_err();
-        assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
-        assert!(!error.to_string().contains("banana"));
-        // Qualifying never builds a store: it succeeds despite the invalid
-        // session flag, and unknown schemes still fail as before.
-        assert_eq!(
-            paths.qualified_display("s3://bucket/k").unwrap(),
-            "s3://bucket/k"
-        );
-        for input in ["ftp://x/y", "s3a://AKIA:secret@bucket/k"] {
-            assert_eq!(
-                paths
-                    .locate_with_options(input, &options(&[]))
-                    .unwrap_err()
-                    .error_class()
-                    .name(),
-                "KRISHIV_UNSUPPORTED_FEATURE",
-                "{input}"
-            );
-            assert_eq!(
-                paths
-                    .qualified_display(input)
-                    .unwrap_err()
-                    .error_class()
-                    .name(),
-                "KRISHIV_UNSUPPORTED_FEATURE",
-                "{input}"
-            );
-        }
-    }
-}
+mod tests;

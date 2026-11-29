@@ -161,6 +161,7 @@ fn capabilities_has_one_row_per_fact() {
             krishiv_exec::TokioExecutor::new(&krishiv_exec::ExecutorConfig::default()).unwrap(),
         )),
         catalogs: Default::default(),
+        information: None,
     };
     assert!(provider("capabilities", &sources).unwrap().is_some());
     assert!(provider("nope", &sources).unwrap().is_none());
@@ -321,6 +322,7 @@ fn a_history_copy_shares_the_operator_rows() {
     let id = log.begin(None, None);
     let op = OperatorRow {
         query_id: id.clone(),
+        session_id: String::new(),
         operator_id: 0,
         node_id: None,
         name: "Scan".to_owned(),

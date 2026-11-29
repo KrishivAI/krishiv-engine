@@ -160,12 +160,15 @@ pub(super) fn same_shape(a: &ArrowType, b: &ArrowType) -> bool {
                     .zip(y.iter())
                     .all(|(p, q)| p.name() == q.name() && same_shape(p.data_type(), q.data_type()))
         }
+        // The binding builds plain carriers inside a nested value (`struct(a)` of a string is
+        // `Struct<Utf8>`); the analyzer types a string there as a view.
+        (ArrowType::Utf8, ArrowType::Utf8View) | (ArrowType::Binary, ArrowType::BinaryView) => true,
         _ => a == b,
     }
 }
 
 /// `array` with the nested field flags of `to` (see [`same_shape`]).
-pub(super) fn relabeled(array: &ArrayRef, to: &ArrowType) -> Result<ArrayRef> {
+pub(crate) fn relabeled(array: &ArrayRef, to: &ArrowType) -> Result<ArrayRef> {
     match to {
         ArrowType::List(f) if array.data_type() != to => {
             let list = array
@@ -216,7 +219,22 @@ pub(super) fn relabeled(array: &ArrayRef, to: &ArrowType) -> Result<ArrayRef> {
                     .map_err(|e| internal(&e.to_string()))?,
             ))
         }
+        ArrowType::Utf8View | ArrowType::BinaryView if array.data_type() != to => to_view(array),
         _ => Ok(Arc::clone(array)),
+    }
+}
+
+/// Whether `ir` is a NULL literal, or a cast / `parse_json` of one.
+fn folds_to_null(ir: &Expr) -> bool {
+    match &ir.node {
+        ExprNode::Literal(l) => matches!(l, krishiv_plan::Literal::Null(_)),
+        ExprNode::Cast { expr, .. } => folds_to_null(expr),
+        ExprNode::Resolved(krishiv_plan::ResolvedExpr::Function(g)) => {
+            matches!(&g.id, krishiv_plan::FunctionId::Registry { name, .. }
+                if matches!(name.to_ascii_lowercase().as_str(), "parse_json" | "try_parse_json" | "to_variant_object"))
+                && g.args.iter().any(|a| folds_to_null(a))
+        }
+        _ => false,
     }
 }
 
@@ -227,6 +245,18 @@ pub(super) fn compile(
     input: Input<'_>,
     e: &Expr,
 ) -> Result<Arc<dyn PhysExpr>> {
+    // A null-intolerant variant edit over an argument that is NULL (a NULL literal, possibly cast
+    // or parsed) is NULL before its path is parsed, as Spark folds it.
+    if matches!(
+        name.to_ascii_lowercase().trim_start_matches("try_"),
+        "variant_insert" | "variant_set" | "variant_array_append"
+    ) && f.args.iter().any(|a| folds_to_null(a))
+    {
+        let null = crate::planner::eval::Lit::new(&krishiv_plan::Literal::Null(Some(
+            f.data_type.clone(),
+        )))?;
+        return Ok(on_carrier(Arc::new(null), f.data_type.to_arrow()));
+    }
     let args = wide_args(args);
     let bind_args = f
         .args
@@ -285,6 +315,7 @@ pub(super) fn compile(
     let mut relabel = false;
     let view = match (function.return_type(), &out) {
         (a, b) if a == b => false,
+        (ArrowType::Utf8, ArrowType::Utf8View) | (ArrowType::Binary, ArrowType::BinaryView) => true,
         // The analyzer types a result nullable where the folded arguments
         // are not (a cast of a literal): the data is the same, so the
         // result takes the analyzer's field flags.
@@ -292,7 +323,6 @@ pub(super) fn compile(
             relabel = true;
             false
         }
-        (ArrowType::Utf8, ArrowType::Utf8View) | (ArrowType::Binary, ArrowType::BinaryView) => true,
         (a, b) => {
             return Err(internal(&format!(
                 "{name} returns {a} where the analyzer typed {b}"
