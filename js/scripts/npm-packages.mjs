@@ -2,7 +2,7 @@
 // Packs the npm packages of `krishiv` (design/node-engine-napi.md; publish-js.yml). Nothing is published here.
 //
 //   node scripts/npm-packages.mjs platform <platform> <krishiv.node> <out dir>
-//       packs `@krishiv/engine-<platform>` (js/npm/<platform>) with the given addon binary and the
+//       packs `@krishivai/engine-<platform>` (js/npm/<platform>) with the given addon binary and the
 //       THIRD-PARTY-NOTICES.txt beside it (.github/scripts/third_party_notices.py for krishiv-node)
 //   node scripts/npm-packages.mjs main <out dir>
 //       packs `krishiv` itself (run `npm run build` first), its optionalDependencies naming every platform package
@@ -82,7 +82,7 @@ function packMain(out) {
   // committed entry would break `npm ci` in the repository.
   pkg.optionalDependencies = {
     ...pkg.optionalDependencies,
-    ...Object.fromEntries(platforms().map((p) => [`@krishiv/engine-${p}`, version])),
+    ...Object.fromEntries(platforms().map((p) => [`@krishivai/engine-${p}`, version])),
   };
   writeJson(join(dir, "package.json"), pkg);
   return pack(dir, out);

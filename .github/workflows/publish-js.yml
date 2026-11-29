@@ -1,7 +1,7 @@
 name: Publish JS (dry run)
 
 # The npm packages of `krishiv` (design/node-engine-napi.md, design/engine-js-ts.md): `krishiv` itself (TypeScript,
-# remote + embedded mode) and one `@krishiv/engine-<platform>` package per addon binary (js/npm/<platform>), which
+# remote + embedded mode) and one `@krishivai/engine-<platform>` package per addon binary (js/npm/<platform>), which
 # `krishiv` names as optionalDependencies so npm installs only the one that matches the machine. The packages are
 # built, packed and tested from the packed tarballs in a scratch project (Node 22 and 24 on every target; Bun and
 # Deno on Linux x64 glibc). NOTHING IS PUBLISHED: publishing to npm is the owner's step (a hard stop; the first
@@ -72,8 +72,8 @@ jobs:
           tar -xzf npm-out/krishiv-*.tgz -O package/package.json > "$RUNNER_TEMP/pkg.json"
           node -e '
             const p = require(process.argv[1]);
-            const want = require("fs").readdirSync("js/npm").map((d) => `@krishiv/engine-${d}`).sort();
-            const got = Object.keys(p.optionalDependencies).filter((n) => n.startsWith("@krishiv/engine-")).sort();
+            const want = require("fs").readdirSync("js/npm").map((d) => `@krishivai/engine-${d}`).sort();
+            const got = Object.keys(p.optionalDependencies).filter((n) => n.startsWith("@krishivai/engine-")).sort();
             if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`optionalDependencies ${got} != ${want}`);
             for (const n of got) if (p.optionalDependencies[n] !== p.version) throw new Error(`${n} is not ${p.version}`);
           ' "$RUNNER_TEMP/pkg.json"
@@ -83,7 +83,7 @@ jobs:
           path: npm-out/*.tgz
           if-no-files-found: error
 
-  # One addon per platform, packed as `@krishiv/engine-<platform>`. One job per runner: workflow-lint bans
+  # One addon per platform, packed as `@krishivai/engine-<platform>`. One job per runner: workflow-lint bans
   # expression runner labels.
   addon-linux-x64:
     runs-on: ubuntu-24.04

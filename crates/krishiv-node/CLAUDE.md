@@ -6,7 +6,7 @@
 ## Purpose
 The embedded engine of the npm package `krishiv`: a Node-API addon (napi-rs 3) that `js/src/embedded.ts` wraps as the
 package's embedded backend. Built by `napi build` from `js/` into `krishiv.<platform>.node`, shipped in the
-per-platform packages `@krishiv/engine-<platform>`. `publish = false`: never on crates.io. An FFI crate under
+per-platform packages `@krishivai/engine-<platform>`. `publish = false`: never on crates.io. An FFI crate under
 ADR 0029: the `#[napi]` macros generate the `unsafe` glue; hand-written `unsafe` needs a `// SAFETY:` comment and
 a reason here.
 

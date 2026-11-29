@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Installs the packed `krishiv` tarball and one `@krishiv/engine-<platform>` tarball from IN into a scratch project
+# Installs the packed `krishiv` tarball and one `@krishivai/engine-<platform>` tarball from IN into a scratch project
 # outside the repository and runs js/smoke/smoke.mjs under each RUNTIME (publish-js.yml); under Node also
 # js/smoke/smoke.cjs, the CommonJS build.
 #

@@ -1,5 +1,5 @@
 {
-  "name": "@krishiv/engine-darwin-arm64",
+  "name": "@krishivai/engine-darwin-arm64",
   "version": "0.0.0",
   "description": "The embedded Krishiv engine for the npm package krishiv: macOS arm64 (11.0 or newer). Install krishiv, not this package.",
   "license": "Apache-2.0",

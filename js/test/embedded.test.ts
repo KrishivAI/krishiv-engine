@@ -195,18 +195,18 @@ describe("embedded backend (fake addon)", () => {
 
 describe("loading the addon", () => {
   it("names the platform package", () => {
-    expect(platformPackage("linux", "x64", true)).toBe("@krishiv/engine-linux-x64-gnu");
-    expect(platformPackage("linux", "arm64", false)).toBe("@krishiv/engine-linux-arm64-musl");
-    expect(platformPackage("darwin", "arm64")).toBe("@krishiv/engine-darwin-arm64");
-    expect(platformPackage("win32", "x64")).toBe("@krishiv/engine-win32-x64-msvc");
+    expect(platformPackage("linux", "x64", true)).toBe("@krishivai/engine-linux-x64-gnu");
+    expect(platformPackage("linux", "arm64", false)).toBe("@krishivai/engine-linux-arm64-musl");
+    expect(platformPackage("darwin", "arm64")).toBe("@krishivai/engine-darwin-arm64");
+    expect(platformPackage("win32", "x64")).toBe("@krishivai/engine-win32-x64-msvc");
   });
 
   it("refuses a platform package of another version", () => {
-    expect(() => checkVersion("@krishiv/engine-linux-x64-gnu", "0.0.0-test", "0.2.1")).toThrow(
+    expect(() => checkVersion("@krishivai/engine-linux-x64-gnu", "0.0.0-test", "0.2.1")).toThrow(
       /is version 0\.0\.0-test but krishiv is 0\.2\.1/,
     );
     try {
-      checkVersion("@krishiv/engine-linux-x64-gnu", "0.0.0-test", "0.2.1");
+      checkVersion("@krishivai/engine-linux-x64-gnu", "0.0.0-test", "0.2.1");
     } catch (e) {
       expect((e as KrishivError).errorClass).toBe("KRISHIV_NATIVE_ENGINE_UNAVAILABLE");
     }

@@ -25,15 +25,15 @@ export interface NativeAddon {
 /** Set to the path of a `.node` file to load it instead of the platform package (local builds, CI). */
 export const NATIVE_ENGINE_ENV = "KRISHIV_NATIVE_ENGINE";
 
-/** The platform package for this process, e.g. `@krishiv/engine-linux-x64-gnu`. */
+/** The platform package for this process, e.g. `@krishivai/engine-linux-x64-gnu`. */
 export function platformPackage(
   platform: string = process.platform,
   arch: string = process.arch,
   glibc: boolean = isGlibc(),
 ): string {
-  if (platform === "linux") return `@krishiv/engine-linux-${arch}-${glibc ? "gnu" : "musl"}`;
-  if (platform === "win32") return `@krishiv/engine-win32-${arch}-msvc`;
-  return `@krishiv/engine-${platform}-${arch}`;
+  if (platform === "linux") return `@krishivai/engine-linux-${arch}-${glibc ? "gnu" : "musl"}`;
+  if (platform === "win32") return `@krishivai/engine-win32-${arch}-msvc`;
+  return `@krishivai/engine-${platform}-${arch}`;
 }
 
 function isGlibc(): boolean {
@@ -265,7 +265,7 @@ export class EmbeddedBackend implements Backend {
   }
 }
 
-/** The embedded engine: the napi addon from the optional package `@krishiv/engine-<os>-<arch>[-<libc>]`. */
+/** The embedded engine: the napi addon from the optional package `@krishivai/engine-<os>-<arch>[-<libc>]`. */
 export async function embeddedBackend(conf: Record<string, string>, addon?: NativeAddon): Promise<Backend> {
   const a = addon ?? loadAddon();
   return new EmbeddedBackend(native(() => a.NativeSession.open(conf)));

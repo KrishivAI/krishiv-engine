@@ -100,6 +100,19 @@ pub(crate) fn js_versions(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The npm scope of the platform packages (`@krishivai/engine-<platform>`, one per `js/npm/<platform>`); the
+/// main package is unscoped `krishiv` (the `@krishiv` scope belongs to someone else).
+pub(crate) const NPM_SCOPE: &str = "@krishivai";
+
+/// The `name` of an npm `package.json`.
+fn npm_name(text: &str) -> Result<String, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    v.get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "no name".to_owned())
+}
+
 /// The workspace version from the root manifest.
 pub(crate) fn workspace_version(root_manifest: &str) -> Result<String, String> {
     let doc: toml::Table = toml::from_str(root_manifest).map_err(|e| format!("Cargo.toml: {e}"))?;
@@ -255,6 +268,28 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
                 !found.is_empty() && found.iter().all(|v| *v == current),
                 format!("{f} version is the workspace's {current} (found {found:?})"),
             );
+        }
+    }
+
+    if root.join("js/package.json").is_file() {
+        let name =
+            npm_name(&read("js/package.json")?).map_err(|e| format!("js/package.json: {e}"))?;
+        r.check(
+            name == "krishiv",
+            format!("js/package.json is the unscoped package krishiv (found {name})"),
+        );
+    }
+    if let Ok(entries) = std::fs::read_dir(root.join("js/npm")) {
+        let mut platforms: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        platforms.sort();
+        for platform in platforms {
+            let f = format!("js/npm/{platform}/package.json");
+            let name = npm_name(&read(&f)?).map_err(|e| format!("{f}: {e}"))?;
+            let want = format!("{NPM_SCOPE}/engine-{platform}");
+            r.check(name == want, format!("{f} is {want} (found {name})"));
         }
     }
 
@@ -509,6 +544,45 @@ mod tests {
         assert!(run(d.path(), &["1", "2"]).is_err());
     }
 
+    #[test]
+    fn the_npm_packages_carry_their_names() {
+        let d = fixture("0.3.0", "krishiv-a\nkrishiv-b\n", "krishiv-a = \"1\"");
+        let w = |p: &str, name: &str| {
+            let f = d.path().join(p);
+            std::fs::create_dir_all(f.parent().expect("parent")).expect("mkdir");
+            std::fs::write(
+                f,
+                format!("{{\"name\": \"{name}\", \"version\": \"0.3.0\"}}"),
+            )
+            .expect("write");
+        };
+        w("js/package.json", "krishiv");
+        w(
+            "js/npm/linux-x64-gnu/package.json",
+            "@krishivai/engine-linux-x64-gnu",
+        );
+        assert!(failures(&d).is_empty(), "{:?}", failures(&d));
+        // The scope someone else holds, or a package named after another platform, fails.
+        w(
+            "js/npm/darwin-arm64/package.json",
+            "@krishiv/engine-darwin-arm64",
+        );
+        let fails = failures(&d);
+        assert_eq!(fails.len(), 1, "{fails:?}");
+        assert!(
+            fails[0].contains("is @krishivai/engine-darwin-arm64"),
+            "{fails:?}"
+        );
+        w(
+            "js/npm/darwin-arm64/package.json",
+            "@krishivai/engine-darwin-arm64",
+        );
+        w("js/package.json", "@krishivai/krishiv");
+        let fails = failures(&d);
+        assert_eq!(fails.len(), 1, "{fails:?}");
+        assert!(fails[0].contains("unscoped package krishiv"), "{fails:?}");
+    }
+
     /// The `FAIL` lines of a tree.
     fn failures(d: &tempfile::TempDir) -> Vec<String> {
         let (_, r) = check(d.path(), &[]).expect("checks ran");
@@ -563,7 +637,11 @@ mod tests {
         one(failures(&d), "fragments are readable");
         let d = fixture("0.3.0", "krishiv-a\nkrishiv-b\n", "krishiv-a = \"1\"");
         std::fs::create_dir_all(d.path().join("js")).expect("mkdir");
-        std::fs::write(d.path().join("js/package.json"), r#"{"version": "0.3.0"}"#).expect("write");
+        std::fs::write(
+            d.path().join("js/package.json"),
+            r#"{"name": "krishiv", "version": "0.3.0"}"#,
+        )
+        .expect("write");
         std::fs::write(
             d.path().join("js/package-lock.json"),
             r#"{"version": "0.3.0", "packages": {"": {"version": "0.3.1"}}}"#,

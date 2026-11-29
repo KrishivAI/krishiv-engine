@@ -45,10 +45,10 @@ one optional package, at the same version as `krishiv`:
 
 | Platform | Package |
 |---|---|
-| Linux x64, glibc 2.28+ | `@krishiv/engine-linux-x64-gnu` |
-| Linux arm64, glibc 2.28+ | `@krishiv/engine-linux-arm64-gnu` |
-| Linux x64, musl (Alpine) | `@krishiv/engine-linux-x64-musl` |
-| macOS arm64, 11.0+ | `@krishiv/engine-darwin-arm64` |
+| Linux x64, glibc 2.28+ | `@krishivai/engine-linux-x64-gnu` |
+| Linux arm64, glibc 2.28+ | `@krishivai/engine-linux-arm64-gnu` |
+| Linux x64, musl (Alpine) | `@krishivai/engine-linux-x64-musl` |
+| macOS arm64, 11.0+ | `@krishivai/engine-darwin-arm64` |
 
 The engine loads only when a session uses embedded mode, never at import. Without a binary for your platform (or
 with `--omit=optional`), `getOrCreate()` throws a `KrishivError` with class `KRISHIV_NATIVE_ENGINE_UNAVAILABLE`; use
