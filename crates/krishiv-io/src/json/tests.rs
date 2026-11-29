@@ -370,11 +370,15 @@ fn tokenizer_reads_flat_values() {
         r#"{"a":t}"#,
         r#"{"a":nul}"#,
         r#"{"a":"x"#,
-        r#"{"a":'x'}"#,
         "{a:1}",
     ] {
         assert!(parse_line(bad, s).is_err(), "{bad:?} is malformed");
     }
+    // Single quotes are on by default (`JSONOptions`, Spark 4.2.1 / 4.3.0
+    // runs), off only when asked.
+    assert!(parse_line(r#"{"a":'x'}"#, s).is_ok());
+    let no_quotes = syntax_of(&serde_json::json!({"allowSingleQuotes": "false"}));
+    assert!(parse_line(r#"{"a":'x'}"#, no_quotes).is_err());
     // Top-level arrays and scalars parse (the decoder reads an array's
     // objects as rows and treats anything else as a malformed record).
     assert!(matches!(parse_line("[1]", s), Ok(Top::Array(_))));
@@ -905,6 +909,12 @@ fn decimal_merges_fall_back_to_double_past_38_digits() {
     // 30 integer digits next to 10 fractional ones needs 40 digits.
     assert_eq!(
         ty("{\"a\":12345678901234567890.1234567890}\n{\"a\":123456789012345678901234567890.5}\n"),
+        DataType::Float64
+    );
+    // One float of 41 digits is DOUBLE by itself (Spark 4.2.1 / 4.3.0 runs:
+    // `struct<a:double>`).
+    assert_eq!(
+        ty(&format!("{{\"a\":1.{}}}\n", "1".repeat(40))),
         DataType::Float64
     );
     // A long next to a decimal merges as DECIMAL(20, 0).
@@ -1602,6 +1612,21 @@ fn read_path_option_negatives() {
     let e = super::options::JsonOptions::new(&options(&serde_json::json!({"lineSep": ""})), false)
         .expect_err("empty lineSep");
     assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
+    // Only `Locale.US` reads decimals with the US rule; any other locale is
+    // refused, on reads and writes alike.
+    for writing in [false, true] {
+        let e = super::options::JsonOptions::new(
+            &options(&serde_json::json!({"locale": "de-DE"})),
+            writing,
+        )
+        .expect_err("de-DE");
+        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+        super::options::JsonOptions::new(
+            &options(&serde_json::json!({"locale": "en-us"})),
+            writing,
+        )
+        .expect("en-US");
+    }
 }
 
 #[test]
