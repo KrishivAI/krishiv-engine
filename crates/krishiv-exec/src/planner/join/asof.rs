@@ -361,6 +361,8 @@ fn keeps_order(
         return true;
     }
     match (from, to) {
+        // An untyped `NULL` (Spark's `NullType`) is null in every row: no order to break.
+        (A::Null, _) => true,
         (f, t) if int_width(f).is_some() => {
             int_width(t).is_some_and(|w| int_width(f).is_some_and(|v| v <= w))
                 || decimal(t)

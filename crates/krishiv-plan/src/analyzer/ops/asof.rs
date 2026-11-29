@@ -187,8 +187,8 @@ impl Resolver<'_> {
         // Spark's `CheckAnalysis` reaches the distance after the comparison, so a comparison
         // type error wins; a subtraction that does not resolve is reported as Spark reports it.
         // Connect's ordering subtraction (`makeOrderingExpr`) is built for every type and is coerced
-        // like any subtraction: `'2'` against `1` runs, a pair no coercion subtracts (two STRINGs
-        // with ANSI, BOOLEANs, structs) is that subtraction's `DATATYPE_MISMATCH`, `"(a - b)"`
+        // like any subtraction: `'2'` against `1` runs, a pair no coercion subtracts (two strings
+        // with ANSI, booleans, structs) is that subtraction's `DATATYPE_MISMATCH`, `"(a - b)"`
         // backward and nearest, `"(b - a)"` forward (Spark 4.3.0 `_joinAsOf`, `rev-f1-spark/delta90a`,
         // `rev-f2-asof-ref4/c3.out`). The SQL form builds it only where the left type subtracts.
         let distance = if !m.as_written || subtracts(left.ty.data_type.as_ref()) {
