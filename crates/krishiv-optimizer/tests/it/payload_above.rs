@@ -378,7 +378,9 @@ fn fires(sql: &str, stats: &dyn Statistics) -> (String, String) {
     let plan = resolve(sql);
     let (_, text, notes) = check(&plan, stats, &dbs(false));
     let m = moved(&notes);
-    assert_eq!(m.len(), 1, "{sql}\n{notes:?}\n{text}");
+    // A second join of the plan may move as well (a narrow one whose
+    // aggregate reduces); the first is the one the caller asks about.
+    assert!(!m.is_empty(), "{sql}\n{notes:?}\n{text}");
     (text, m[0].clone())
 }
 
@@ -506,17 +508,39 @@ fn a_floating_point_key_refuses() {
     );
 }
 
-/// A floating-point `sum` or `avg` would round differently once the join below
-/// it is gone (summation order), so it never moves.
+/// A floating-point `sum` or `avg` raises on no row: it moves, and each new
+/// group folds the rows the old one folded (the moments: unit tests in
+/// `src/payload_above/tests.rs`, which this evaluator does not run).
 #[test]
-fn a_floating_point_sum_refuses() {
+fn floating_point_sums_and_moments_move() {
     for call in ["sum(fd)", "avg(fd)"] {
-        refused(
+        fires(
             &format!("SELECT dk, dname, {call} FROM f, d WHERE fk = dk GROUP BY dk, dname"),
             &facts(),
-            "not known to accumulate",
         );
     }
+}
+
+/// `corr` raises `DIVIDE_BY_ZERO` under ANSI over a constant column, which a
+/// group the join drops may be: it stays above the join.
+#[test]
+fn corr_refuses() {
+    refused(
+        "SELECT dk, dname, corr(fd, fv) FROM f, d WHERE fk = dk GROUP BY dk, dname",
+        &facts(),
+        "not known to accumulate",
+    );
+}
+
+/// Grouped by the dimension's key alone there is no payload to carry: the move
+/// pays only where the aggregate reduces its input (the join then probes
+/// groups), so it moves here (`fk` has far fewer values than `f` rows).
+#[test]
+fn a_narrow_payload_moves_where_the_aggregate_reduces() {
+    fires(
+        "SELECT dk, count(fv) FROM f, d WHERE fk = dk GROUP BY dk",
+        &facts(),
+    );
 }
 
 #[test]

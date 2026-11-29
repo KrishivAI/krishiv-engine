@@ -31,7 +31,8 @@
 //! asked for ([`Statistics::want_unique`]: a request, never a fact, design
 //! P2b A5 (d)) and the rule refuses with an "awaiting a key count" note. The
 //! session may count the columns (`krishiv.optimizer.discoverKeys`) and
-//! optimize once more, when the answer is a fact like any other.
+//! optimize again, when the answer is a fact like any other (again while a
+//! round proves a key: a move can ask for another dimension's key, q39).
 //!
 //! # Absorption
 //!
@@ -58,13 +59,24 @@
 //!   absorbed condition, call argument and `FILTER` must run on any row
 //!   (`runs_on_any_row`: cannot raise, or exact decimal arithmetic), the calls
 //!   are the built-in (registry, never a session UDAF of the same name)
-//!   `count`, `min`, `max`, and integer or decimal `sum` and `avg` (floating
-//!   point never: the summation order changes), and every `sum` and `avg`
+//!   `count`, `min`, `max`, integer or decimal `sum` and `avg`, whose every
 //!   buffer is proven not to overflow (integer `avg`: its double sum stays
 //!   below 2^53) from the argument's range times the rows of `Path'(X)`,
-//!   estimated from statistics only, with eager aggregation's 8× margin;
-//! - `P` holds a variable-width column or at least
-//!   [`MIN_PAYLOAD_BYTES`] a row;
+//!   estimated from statistics only, with eager aggregation's 8× margin, and
+//!   floating-point `sum` and `avg` and the one-argument moments (`stddev*`,
+//!   `var*`, `variance`, `skewness`, `kurtosis`), which raise on no row.
+//!   Each new group folds exactly the rows its old group folded; only their
+//!   order can change, as under any join reorder, and a float aggregate's
+//!   last bits already depend on the partitioning (as in Spark). `corr` and
+//!   the covariances stay (`corr` raises `DIVIDE_BY_ZERO` under ANSI over a
+//!   constant column, which a group the join drops may be);
+//! - `P` holds a variable-width column or at least [`MIN_PAYLOAD_BYTES`] a
+//!   row, or, for a narrower `P` (none at all where only `d` is grouped), the
+//!   new aggregate reduces `Path'(X)`'s rows at least eager aggregation's
+//!   `MIN_REDUCTION` times, so the join probes groups instead of rows (TPC-DS
+//!   q39's `item`): the distinct counts of every new key must be known, and
+//!   the bound is the largest of them, or their product under
+//!   `krishiv.deterministicOrder` (eager aggregation's `GroupsBound`);
 //! - the join keeps at least [`MIN_RETENTION`] of `X`'s rows, both estimated
 //!   from statistics (a selective `D'` pruned `X` before the aggregate);
 //! - no node the rule rebuilds or moves is read by another parent;
@@ -115,7 +127,10 @@ use krishiv_plan::{
 use krishiv_types::DataType;
 
 use crate::dag;
-use crate::eager::{MIN_RETENTION, distinct_calls, replace_calls};
+use crate::eager::{
+    GroupsBound, MIN_REDUCTION, MIN_RETENTION, distinct_calls, groups_of, least_groups_of,
+    replace_calls,
+};
 use crate::estimate::Estimator;
 use crate::expr::{
     Attrs, builtin, column, conjuncts, has_outer_reference, has_subquery, is_deterministic,
@@ -150,12 +165,14 @@ pub(crate) fn rewrite(
     root: Arc<LogicalPlan>,
     stats: &dyn Statistics,
     propagate: bool,
+    bound: GroupsBound,
 ) -> Result<(Arc<LogicalPlan>, Vec<String>), KrishivError> {
     let mut ctx = Context {
         next: max_id(&root, &mut crate::expr::AddrMap::default()).saturating_add(1),
         notes: Vec::new(),
         shared: shared_nodes(&root),
         stats,
+        bound,
     };
     let mut est = Estimator::with_propagation(stats, propagate);
     let out = dag::rewrite_up(root, &mut |p| {
@@ -181,13 +198,18 @@ pub(crate) struct Probe<'a> {
 
 impl<'a> Probe<'a> {
     /// A probe over the plan `root`.
-    pub(crate) fn new(root: &Arc<LogicalPlan>, stats: &'a dyn Statistics) -> Self {
+    pub(crate) fn new(
+        root: &Arc<LogicalPlan>,
+        stats: &'a dyn Statistics,
+        bound: GroupsBound,
+    ) -> Self {
         Self {
             ctx: Context {
                 next: max_id(root, &mut crate::expr::AddrMap::default()).saturating_add(1),
                 notes: Vec::new(),
                 shared: shared_nodes(root),
                 stats,
+                bound,
             },
         }
     }
@@ -210,6 +232,9 @@ struct Context<'a> {
     shared: AddrSet<LogicalPlan>,
     /// Where key facts come from.
     stats: &'a dyn Statistics,
+    /// Which bound on the new aggregate's groups the reduction gate of a
+    /// narrow payload reads (eager aggregation's, `GroupsBound`).
+    bound: GroupsBound,
 }
 
 impl Context<'_> {
@@ -668,12 +693,10 @@ fn try_candidate(
         .cloned()
         .collect();
     let width: Option<usize> = payload.iter().map(|p| fixed_width(&p.data_type)).sum();
-    if width.is_some_and(|w| w < MIN_PAYLOAD_BYTES) {
-        return refuse(format!(
-            "a payload of {} B a row is under {MIN_PAYLOAD_BYTES} B",
-            width.unwrap_or(0)
-        ));
-    }
+    // A narrow payload saves no carriage; the move pays only where the new
+    // aggregate reduces its input, so the join probes groups, not rows
+    // (gate below, once the new aggregate's keys and input are known).
+    let narrow = width.filter(|w| *w < MIN_PAYLOAD_BYTES);
 
     // FD2.
     let proof = match unique(join.dim, &d_ids, ctx.stats) {
@@ -770,6 +793,13 @@ fn try_candidate(
         if !group_cols.iter().any(|g| g.id == x.id) {
             group_cols.push(x.clone());
         }
+    }
+    if let Some(w) = narrow
+        && let Err(why) = reduces(&group_cols, &path_est, ctx.bound)
+    {
+        return refuse(format!(
+            "a payload of {w} B a row is under {MIN_PAYLOAD_BYTES} B and {why}"
+        ));
     }
     let first = ctx.next;
     let Some(next) = first
@@ -903,7 +933,8 @@ fn call_reads_x(f: &ResolvedFunction, dcols: &Attrs) -> Result<(), String> {
 }
 
 /// Why `f`'s accumulation may raise over `rel`'s rows: a call outside
-/// `count`, `min`, `max`, `sum`, `avg`, or a sum buffer whose bound is not
+/// `count`, `min`, `max`, `sum`, `avg` and the one-argument moments, or an
+/// integer or decimal sum buffer whose bound is not
 /// proven (argument magnitude × rows × 8 below the buffer's limit).
 fn accumulates_safely(f: &ResolvedFunction, rel: &RelStats) -> Result<(), String> {
     let name = f.id.name();
@@ -916,11 +947,19 @@ fn accumulates_safely(f: &ResolvedFunction, rel: &RelStats) -> Result<(), String
     let arg = f.args.first();
     let arg_type = arg.and_then(|a| crate::expr::data_type(a));
     let limit = match (name, &arg_type) {
-        // No buffer that raises and no order-dependent rounding: `count`,
-        // `min`, `max`. Floating-point `sum` and `avg` never move: removing
-        // the join changes the summation order, and so the rounding (as
-        // `eager.rs` rule 2).
-        ("count" | "min" | "max", _) => return Ok(()),
+        // No buffer that raises: `count`, `min`, `max`. Floating-point `sum` and `avg` and the one-argument moments raise
+        // on no row under ANSI or not (no overflow check; a moment without
+        // rows or spread is NULL, or NaN under the legacy flag; only `corr`,
+        // not listed, raises). Each new group folds exactly the rows the old
+        // one folded; only their order can differ, as under any join reorder
+        // the optimizer makes, and the engine's float aggregates already
+        // depend on the partitioning, as Spark's do (`moments.rs`).
+        (
+            "count" | "min" | "max" | "stddev" | "std" | "stddev_samp" | "stddev_pop" | "variance"
+            | "var_samp" | "var_pop" | "skewness" | "kurtosis",
+            _,
+        )
+        | ("sum" | "avg" | "mean", Some(DataType::Float | DataType::Double)) => return Ok(()),
         // `avg` of integers sums in a double: exact, so order-free, while
         // every partial sum stays below 2^53.
         (
@@ -959,6 +998,25 @@ fn accumulates_safely(f: &ResolvedFunction, rel: &RelStats) -> Result<(), String
             rel.rows
         ))
     }
+}
+
+/// Why the new aggregate over `rel`'s rows, grouped by `keys`, would not
+/// reduce them [`MIN_REDUCTION`] times, read from statistics only: the
+/// distinct counts of every key must be known, and `bound` picks the fewest
+/// groups the keys can make or their product (as eager aggregation's gate).
+fn reduces(keys: &[BoundColumn], rel: &RelStats, bound: GroupsBound) -> Result<(), String> {
+    let most = groups_of(keys, rel)?;
+    let groups = match bound {
+        GroupsBound::Least => least_groups_of(keys, rel),
+        GroupsBound::Product => most,
+    };
+    if rel.rows < MIN_REDUCTION * groups {
+        return Err(format!(
+            "the aggregate reduces {:.0} rows to {groups:.0} groups, below {MIN_REDUCTION}",
+            rel.rows
+        ));
+    }
+    Ok(())
 }
 
 /// The largest magnitude a value of `t` holds, for integers and decimals.

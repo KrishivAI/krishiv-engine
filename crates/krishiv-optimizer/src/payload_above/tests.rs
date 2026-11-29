@@ -15,6 +15,7 @@ use krishiv_plan::{
 use krishiv_types::DataType;
 
 use super::rewrite;
+use crate::eager::GroupsBound;
 use crate::expr::{call, column};
 use crate::stats::{ColumnStats, Statistics, TableStats};
 
@@ -184,7 +185,11 @@ fn base_join() -> Arc<LogicalPlan> {
 }
 
 fn notes_of(root: Arc<LogicalPlan>) -> Vec<String> {
-    rewrite(root, &Stats, true).unwrap().1
+    notes_with(root, GroupsBound::Least)
+}
+
+fn notes_with(root: Arc<LogicalPlan>, bound: GroupsBound) -> Vec<String> {
+    rewrite(root, &Stats, true, bound).unwrap().1
 }
 
 fn moved(notes: &[String]) -> bool {
@@ -352,5 +357,160 @@ fn uniqueness_is_proven_through_a_shift() {
         aggregates: vec![column(&dk), column(&dname), count_of(&fk, registry_count())],
     }));
     let notes = notes_of(agg);
+    assert!(moved(&notes), "{notes:?}");
+}
+
+/// `name(arg) AS v#21` of the registry, typed `result`.
+fn call_named(name: &str, args: &[BoundColumn], result: DataType) -> Arc<Expr> {
+    let f = ResolvedFunction {
+        id: FunctionId::Registry {
+            name: name.to_owned(),
+            id: 0,
+        },
+        kind: FunctionKind::Aggregate,
+        args: args.iter().map(column).collect(),
+        distinct: false,
+        filter: None,
+        within_group: Vec::new(),
+        data_type: result,
+        nullable: true,
+        deterministic: true,
+    };
+    alias(
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f)))),
+        col(21, "v", DataType::Double),
+    )
+}
+
+fn double(id: u64, name: &str) -> BoundColumn {
+    col(id, name, DataType::Double)
+}
+
+/// `f` with a double measure `fv` and `fw`, and `dname`, a second key of
+/// 1,000 distinct values on the fact side.
+fn f_wide() -> Arc<LogicalPlan> {
+    scan(
+        "f",
+        vec![
+            int(0, "fk"),
+            string(1, "fs"),
+            double(10, "fv"),
+            double(11, "fw"),
+            int(9, "dname"),
+        ],
+    )
+}
+
+/// `Aggregate[keys](f_wide ⋈ d)` with the one call `agg`.
+fn grouped(keys: &[BoundColumn], agg: Arc<Expr>) -> Arc<LogicalPlan> {
+    let input = join(
+        &f_wide(),
+        &d(),
+        JoinKind::Inner,
+        eq(&int(0, "fk"), &int(3, "dk")),
+    );
+    let mut outputs: Vec<Arc<Expr>> = keys.iter().map(column).collect();
+    outputs.push(agg);
+    Arc::new(LogicalPlan::new(PlanNode::Aggregate {
+        input,
+        grouping: Grouping::GroupBy(keys.iter().map(column).collect()),
+        aggregates: outputs,
+    }))
+}
+
+fn by_dimension() -> Vec<BoundColumn> {
+    vec![int(3, "dk"), string(4, "dname")]
+}
+
+#[test]
+fn floating_point_sums_and_one_argument_moments_move() {
+    let fv = double(10, "fv");
+    for name in [
+        "sum",
+        "avg",
+        "mean",
+        "stddev",
+        "std",
+        "stddev_samp",
+        "stddev_pop",
+        "variance",
+        "var_samp",
+        "var_pop",
+        "skewness",
+        "kurtosis",
+    ] {
+        let notes = notes_of(grouped(
+            &by_dimension(),
+            call_named(name, std::slice::from_ref(&fv), DataType::Double),
+        ));
+        assert!(moved(&notes), "{name}: {notes:?}");
+    }
+}
+
+#[test]
+fn corr_and_the_covariances_do_not_move() {
+    // `corr` raises `DIVIDE_BY_ZERO` under ANSI over a constant column, which
+    // a group the join drops may be; the pair statistics stay out alike.
+    let (fv, fw) = (double(10, "fv"), double(11, "fw"));
+    for name in ["corr", "covar_samp", "covar_pop"] {
+        refused(
+            grouped(
+                &by_dimension(),
+                call_named(name, &[fv.clone(), fw.clone()], DataType::Double),
+            ),
+            "is not known to accumulate without raising",
+        );
+    }
+}
+
+#[test]
+fn a_narrow_payload_moves_where_the_aggregate_reduces() {
+    // Grouped by the key alone: no payload, 1M rows into 1,000 groups.
+    let notes = notes_of(grouped(
+        &[int(3, "dk")],
+        call_named("count", &[int(0, "fk")], DataType::Long),
+    ));
+    assert!(moved(&notes), "{notes:?}");
+}
+
+#[test]
+fn a_narrow_payload_refuses_where_the_aggregate_does_not_reduce() {
+    // `fs` has a distinct value per row: the join would probe as many groups
+    // as it now probes rows.
+    refused(
+        grouped(
+            &[int(3, "dk"), string(1, "fs")],
+            call_named("count", &[int(0, "fk")], DataType::Long),
+        ),
+        "a payload of 0 B a row is under 16 B and the aggregate reduces 1000000 rows to 1000000 groups",
+    );
+}
+
+#[test]
+fn a_narrow_payload_reads_the_product_of_distinct_counts_in_deterministic_mode() {
+    // Two keys of 1,000 values each: at least 1,000 groups, at most 1M.
+    let root = grouped(
+        &[int(3, "dk"), int(9, "dname")],
+        call_named("count", &[int(0, "fk")], DataType::Long),
+    );
+    assert!(moved(&notes_with(Arc::clone(&root), GroupsBound::Least)));
+    let notes = notes_with(root, GroupsBound::Product);
+    assert!(!moved(&notes), "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("reduces 1000000 rows to 1000000 groups")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_wide_payload_moves_without_a_reduction() {
+    // `dname` is variable width: the move carries it above the aggregate,
+    // whatever the aggregate reduces.
+    let notes = notes_of(grouped(
+        &[int(3, "dk"), string(4, "dname"), string(1, "fs")],
+        call_named("count", &[int(0, "fk")], DataType::Long),
+    ));
     assert!(moved(&notes), "{notes:?}");
 }

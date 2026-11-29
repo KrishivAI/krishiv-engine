@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// The most times a plan is optimized again after key counts proved a new key
+/// (each move a proven key allows may ask for another dimension's key).
+const KEY_ROUNDS: usize = 3;
+
 /// Now, as microseconds since the epoch.
 fn query_start_micros() -> i64 {
     std::time::SystemTime::now()
@@ -169,15 +173,23 @@ impl Session {
         };
         // Key counts (design P2b A5 (d)): the optimizer asks for the keys it
         // could use; with `krishiv.optimizer.discoverKeys` on they are
-        // counted and, when one is proven, the plan is optimized once more
-        // (never again). A withheld plan never counts: it must not depend on
-        // the data, and its providers record no request.
+        // counted and, when one is proven, the plan is optimized again. A
+        // move a proven key allows can make another dimension a candidate
+        // whose key is asked for only then (TPC-DS q39: `item` once
+        // `warehouse` moved), so this repeats while a round proves a key, at
+        // most `KEY_ROUNDS` times; a key is counted once (`FileTable`'s
+        // facts), so each round counts only keys no round asked before. A
+        // withheld plan never counts: it must not depend on the data, and its
+        // providers record no request.
         if !withheld {
             env.catalog.clear_key_requests();
         }
         let (mut optimized, mut steps) = optimize()?;
-        // Boxed: the count's future would deepen every caller's (layout depth).
-        if !withheld && Box::pin(env.catalog.discover_keys()).await {
+        for _ in 0..KEY_ROUNDS {
+            // Boxed: the count's future would deepen every caller's (layout depth).
+            if withheld || !Box::pin(env.catalog.discover_keys()).await {
+                break;
+            }
             (optimized, steps) = optimize()?;
         }
         let cx = PlanningContext::new(tables, Arc::clone(&env.config))
