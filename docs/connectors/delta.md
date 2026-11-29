@@ -4,7 +4,7 @@ description: "Read and write Delta Lake tables: what is supported, DML, limits, 
 
 # Delta Lake
 
-**Source: yes. Sink: yes.** Batch only. **Artifacts:** the Python wheel and the Docker image; not the `krishiv` release binary (a build
+**Source: yes. Sink: yes.** Batch only. **Artifacts:** the Python wheel, the Docker image and the `krishiv` release binary (a build
 without the `delta` feature refuses a Delta table with `DATA_SOURCE_NOT_FOUND`).
 
 ```python

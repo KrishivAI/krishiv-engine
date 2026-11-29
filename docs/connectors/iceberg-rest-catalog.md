@@ -5,7 +5,7 @@ description: "Declare an Iceberg REST catalog: every setting, authentication mod
 # Iceberg REST catalog
 
 **Source: yes (read-only catalog). Sink: no.** **Artifacts:** the Docker image; the Python wheel from 0.3.1 (on the session builder); in a
-server built with the `catalog-iceberg-rest` feature. The release binary does not have it.
+server built with the `catalog-iceberg-rest` feature. The 0.3.0 release binary has it.
 
 A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session. The same keys under
 Spark's `spark.sql.catalog.<name>` prefix are accepted. Declaring never connects: a catalog that is down does not stop the server.

@@ -12,12 +12,12 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 
 | Connector | Source | Sink | Mode | Python wheel | `krishiv` binary | Docker image | Page |
 |---|---|---|---|---|---|---|---|
-| Delta Lake tables | yes | yes | batch | yes | no | yes | [Delta](delta.md) |
-| Iceberg tables | yes (through a declared REST catalog) | no | batch | yes (0.3.1) | no | yes | [Iceberg](iceberg.md) |
-| Iceberg REST catalog | yes | no | n/a | yes (0.3.1) | no | yes | [Iceberg REST catalog](iceberg-rest-catalog.md) |
+| Delta Lake tables | yes | yes | batch | yes | yes | yes | [Delta](delta.md) |
+| Iceberg tables | yes (through a declared REST catalog) | no | batch | yes (0.3.1) | yes | yes | [Iceberg](iceberg.md) |
+| Iceberg REST catalog | yes | no | n/a | yes (0.3.1) | yes | yes | [Iceberg REST catalog](iceberg-rest-catalog.md) |
 | Hive metastore catalog | declared, not served | no | n/a | no | no | no | [Hive metastore](hive-metastore.md) |
 | Unity Catalog | declared, not served | no | n/a | no | no | no | [Unity Catalog](unity-catalog.md) |
-| Object stores: S3, GCS, Azure | yes | yes | batch | yes | no | yes | [Object stores](object-stores.md) |
+| Object stores: S3, GCS, Azure | yes | yes | batch | yes | yes | yes | [Object stores](object-stores.md) |
 | `hf://` Hugging Face datasets | yes | no | batch | yes | no | yes | [Object stores](object-stores.md#hugging-face-datasets-hf) |
 | `http://`, `https://` | limited | no | batch | yes | no | yes | [Object stores](object-stores.md#http-and-https) |
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
@@ -37,8 +37,8 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Artifact | Delta | Iceberg | Iceberg REST catalogs | Cloud stores | Flight SQL |
 |---|---|---|---|---|---|
 | Python wheel (`pip install krishiv`) | yes | yes, from 0.3.1 (0.3.0: no) | yes, from 0.3.1, declared on the session builder | yes | no |
-| `krishiv` release binary (`server`, `ui`) | no | no | no | no | no |
+| `krishiv` release binary (0.3.0) | yes | yes | yes | yes | yes |
 | Docker image | yes | yes | yes | yes | yes |
 
-A build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). Building the `krishiv` binary from source with the
+The 0.3.0 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no `oidc`, no Kafka). A build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). Building the `krishiv` binary from source with the
 `delta`, `iceberg`, `catalog-iceberg-rest`, `cloud` and `flight-sql` features gives the Docker image's set.

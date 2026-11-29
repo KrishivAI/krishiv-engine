@@ -9,6 +9,7 @@ on:
     paths:
       - "docs/**"
       - "xtask/src/docs_*.rs"
+      - "crates/krishiv-io/**"
       - "tests/scripts/gen_python_docs.py"
       - "tests/scripts/gen_compat_matrix.py"
       - "crates/krishiv-cli/src/check_compat/functions.json"

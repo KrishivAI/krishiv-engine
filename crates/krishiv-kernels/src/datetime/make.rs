@@ -47,7 +47,7 @@ pub struct TimestampFields<'a> {
 /// which is the wall clock itself. An invalid field is
 /// `DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION` (`INVALID_FRACTION_OF_SECOND`
 /// for 60 with a fraction) when `fail_on_error`, else NULL; `version` picks the error class
-/// (`.WITH_SUGGESTION` before Spark 4.3, `.WITHOUT_SUGGESTION` since).
+/// (`.WITH_SUGGESTION` in Spark 4.1 and 4.2, `.WITHOUT_SUGGESTION` since).
 ///
 /// # Errors
 /// As above; `INTERNAL_ERROR` for inputs of different lengths or a seconds

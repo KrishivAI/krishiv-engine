@@ -56,7 +56,7 @@ session setting an unset option falls back to), so they cannot drift from the co
 | `overwrite` | everything under the path is replaced (with `partitionOverwriteMode=dynamic`, only the partitions the write produces); a write that fails before its commit keeps the old data where the commit log is active |
 
 A write creates a directory: `part-*` data files, a `_SUCCESS` marker and a `_krishiv_log/` directory that records each commit
-(`krishiv.sql.files.commitProtocol`, default `AUTO`; `NONE` writes without the log, and then a failed overwrite can leave old files
+(`krishiv.sql.files.commitProtocol`, default `AUTO`; `NONE` writes without the log (a directory that already has `_krishiv_log/` keeps being written through it whatever the setting), and then a failed overwrite can leave old files
 already deleted). See [known differences](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory).
 
 ## Partitioned writes and reads

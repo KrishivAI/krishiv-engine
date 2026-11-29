@@ -4,8 +4,7 @@ description: "Read Apache Iceberg tables through a declared REST catalog: what i
 
 # Apache Iceberg tables
 
-**Source: yes. Sink: no.** Batch only. **Artifacts:** the Docker image, and the Python wheel from 0.3.1 (the 0.3.0 wheel and the `krishiv`
-release binary do not have it).
+**Source: yes. Sink: no.** Batch only. **Artifacts:** the Docker image, the `krishiv` release binary, and the Python wheel from 0.3.1 (the 0.3.0 wheel does not have it).
 
 An Iceberg table is read through a [declared REST catalog](iceberg-rest-catalog.md): there is no `read.format("iceberg").load(path)` on a
 metadata file. Point a declared catalog at an Iceberg REST catalog you run, then:

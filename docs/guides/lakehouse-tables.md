@@ -25,8 +25,8 @@ SELECT region, sum(amount) FROM delta.`s3://bucket/trips` GROUP BY region;
 | Deletion vectors on write | not written; rows are rewritten |
 | Change data feed read | not yet |
 
-Delta support is the `delta` cargo feature. Of the release artifacts, the Docker image and the Python wheel are built
-with it; the release `krishiv` binary is not (see [What each artifact
+Delta support is the `delta` cargo feature. Of the release artifacts, the Docker image, the Python wheel and the release `krishiv` binary are built
+with it (see [What each artifact
 includes](../get-started/install.md#what-each-artifact-includes)). A build without it refuses a Delta table with
 `DATA_SOURCE_NOT_FOUND`: write one small table to check yours.
 
@@ -56,7 +56,7 @@ see [the known difference](../concepts/known-differences.md#a-declared-schema-on
 ## Iceberg tables
 
 An Iceberg table is read through a [declared catalog](#declare-a-catalog) (`SELECT * FROM lake.sales.orders`).
-Iceberg is in the Docker image and, from 0.3.1, in the Python wheel (the 0.3.0 wheel and the release binary do not have it), and 0.3 reads only a table of a
+Iceberg is in the Docker image and, from 0.3.1, in the Python wheel (the 0.3.0 wheel does not have it; the release binary does), and 0.3 reads only a table of a
 declared REST catalog: there is no `read.format("iceberg").load(path)` on a metadata file, so there is no local-file
 example. To try it, point a declared catalog at an Iceberg REST catalog you run. Reads cover position deletes, deletion vectors and equality deletes.
 
