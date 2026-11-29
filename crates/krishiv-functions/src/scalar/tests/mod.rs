@@ -119,6 +119,18 @@ fn case_and_lengths() {
         owned(&[Some("abc")])
     );
     assert_eq!(int_values(&run("length", &[&a])), [Some(3), None, Some(6)]);
+    // Each string carrier is counted in place, with the same answer.
+    let view: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("abc"),
+        None,
+        Some("straße, a value past the inline twelve bytes"),
+    ]));
+    let large: ArrayRef = Arc::new(LargeStringArray::from(vec![Some("😀é"), None]));
+    assert_eq!(
+        int_values(&run("length", &[&view])),
+        [Some(3), None, Some(44)]
+    );
+    assert_eq!(int_values(&run("char_length", &[&large])), [Some(2), None]);
     let b = bytes(&[Some(b"\xff\x00"), None]);
     assert_eq!(int_values(&run("char_length", &[&b])), [Some(2), None]);
     // The Unicode data follows the Spark version (U+A7CE maps only in 4.2).
