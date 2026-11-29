@@ -1129,6 +1129,15 @@ fn prune_and_tidy(
 }
 
 /// Eager aggregation, then join ordering again when it moved an aggregate.
+///
+/// When the rewrite moves nothing it runs once more over the column-pruned
+/// plan: an aggregate call nothing above reads (a subquery's `count(*)` the
+/// outer query drops) refuses it on the null-supplying side of an outer join,
+/// pruning later removes that call, and a second optimization would then push
+/// the aggregate the first left (not a fixed point). The pruned plan is kept
+/// only when that second try moves something; plans the first try rewrote are
+/// not pruned here (pruned, TPC-DS q38's distinct over `INTERSECT` would keep
+/// an aggregate above its semi joins).
 fn eager_pass(
     root: &Arc<LogicalPlan>,
     stats: &dyn Statistics,
@@ -1138,13 +1147,25 @@ fn eager_pass(
     joins: join_order::Settings,
     t: &mut Trace,
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
-    let (after, notes) = eager::rewrite(
-        Arc::clone(root),
-        stats,
-        options.stats_propagation,
-        settings,
-        yields,
-    )?;
+    let rewrite = |plan: &Arc<LogicalPlan>| {
+        eager::rewrite(
+            Arc::clone(plan),
+            stats,
+            options.stats_propagation,
+            settings,
+            yields,
+        )
+    };
+    let (mut after, mut notes) = rewrite(root)?;
+    if Arc::ptr_eq(&after, root) {
+        let pruned = prune::prune(root, Some(stats));
+        if !Arc::ptr_eq(&pruned, root) {
+            let (again, again_notes) = rewrite(&pruned)?;
+            if !Arc::ptr_eq(&again, &pruned) {
+                (after, notes) = (again, again_notes);
+            }
+        }
+    }
     t.notes("EagerAggregate", &after, notes);
     // The moved aggregate changes what its join's inputs estimate, and so
     // their canonical order.

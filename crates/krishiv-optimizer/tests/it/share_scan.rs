@@ -368,6 +368,34 @@ fn a_generated_four_way_self_join_is_a_fixed_point() {
     assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
 }
 
+/// A seed of the proptest below (CI run 46239064769): the subquery's
+/// `count(*)`, which nothing reads, refused eager aggregation on the
+/// null-supplying side of its outer join; pruning then dropped it, and a
+/// second optimization pushed the distinct that was left.
+#[test]
+fn an_unread_count_over_an_outer_join_does_not_hold_back_eager_aggregation() {
+    let sql = "SELECT * FROM (SELECT x1.a AS c0, count(*) AS c1 FROM t AS x1 \
+         JOIN (SELECT x3.c AS c0, count(*) AS c1 FROM t AS x3 \
+         RIGHT JOIN u AS x4 ON x3.c = x4.a AND x4.d IS NULL GROUP BY x3.c) AS x2 \
+         ON x1.a = x2.c0 AND x1.a <= 2 GROUP BY x1.a) ORDER BY c0, c1 LIMIT 3";
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+    assert!(
+        once.root().to_string().contains("PartialAggregate [c#"),
+        "{}",
+        once.root()
+    );
+    let db = data::small(7);
+    assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
