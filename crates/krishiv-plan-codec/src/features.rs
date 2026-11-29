@@ -175,6 +175,7 @@ registry! {
     (rust_udaf, RustUdaf, POST_MIGRATION_READER_VERSION, Semantic, "A call of a session-registered native Rust aggregate UDF (`UdafCall`, by name and version, with its argument and state columns)."),
     (rust_udf, RustUdf, POST_MIGRATION_READER_VERSION, Semantic, "A call of a session-registered native Rust UDF (`UdfFunction`, by name and version)."),
     (sample, Sample, POST_MIGRATION_READER_VERSION, Semantic, "The `Sample` node (`TABLESAMPLE`: Spark's Bernoulli sample of each input partition from `XORShiftRandom(seed + partition)`)."),
+    (second_offsets, SecondOffsets, POST_MIGRATION_READER_VERSION, Semantic, "A call of `to_json`, `to_csv` or `to_xml` under `spark.sql.files.supportSecondOffsetFormat = true` (the Spark 4 default): the default `timestampFormat` keeps the seconds of a zone offset (`[XXXXX]`). A reader without the feature would drop them (`XXX`), as every plan written before it did."),
     (session_zone_name, SessionZoneName, POST_MIGRATION_READER_VERSION, Semantic, "The configured session time zone name (`spark.sql.session.timeZone`) where it differs from the rendered offset; without it a worker shows the offset in `current_timezone()` and `VV`/`z` patterns."),
     (shared_subplan, SharedSubplan, POST_MIGRATION_READER_VERSION, Semantic, "Subplans run once per query and read by several `SharedRead` nodes (`WITH` bodies computed once)."),
     (sort_merge_join, SortMergeJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `SortMergeJoin` node: a join of its inputs sorted on the keys (a `MERGE` hint or `krishiv.exec.join.strategy`)."),
@@ -1180,6 +1181,28 @@ fn functions_in<'a>(e: &'a Arc<Expr>, f: &mut impl FnMut(Construct<'a>)) {
     }
 }
 
+/// Whether a plan under `roots` calls `to_json`, `to_csv` or `to_xml`: the functions whose
+/// default `timestampFormat` the `second_offsets` setting picks.
+pub(crate) fn formats_offsets<'a>(roots: impl IntoIterator<Item = &'a PhysNode>) -> bool {
+    let mut found = false;
+    let mut stack: Vec<&PhysNode> = roots.into_iter().collect();
+    while let Some(node) = stack.pop() {
+        constructs_of(node, &mut |c| {
+            if let Construct::Function(FunctionId::Registry { name, .. }) = c
+                && matches!(name.as_str(), "to_json" | "to_csv" | "to_xml")
+            {
+                found = true;
+            }
+        });
+        if found {
+            return true;
+        }
+        stack.extend(node.children());
+        stack.extend(node.measure());
+    }
+    false
+}
+
 /// The features `plan` uses: a pure function of its content. Subquery plans
 /// count; nothing recurses. The expression environment counts too, but only
 /// around a moment aggregate: a plan whose session sets
@@ -1198,6 +1221,9 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
     }
     if plan.env().legacy_time_parser {
         out.insert(Feature::LegacyTimeParser);
+    }
+    if !plan.env().no_second_offsets && formats_offsets(plan.roots()) {
+        out.insert(Feature::SecondOffsets);
     }
     if plan.env().binary_output_style.is_some() {
         out.insert(Feature::BinaryOutputStyle);
