@@ -39,11 +39,12 @@ use krishiv_plan::{
 use krishiv_sql::ast::{
     Cache, CacheKind, ColumnDef, ColumnName, CreateFunction, CreateView, DataTypeSpec, DdlName,
     DeclareVariable, DropFunction, DropVariable, Expr, ExprKind, FunctionBodyKind,
-    FunctionReturnsKind, Ident, ObjectName, Query, Refresh, RefreshKind, Reset, Set, SetExprKind,
-    SetKind, SetVariable, SetVariableKind, Span, SqlDataAccess, TimeZone,
+    FunctionReturnsKind, Ident, ObjectName, Refresh, RefreshKind, Reset, Set, SetKind, SetVariable,
+    SetVariableKind, Span, SqlDataAccess, TimeZone,
 };
 use krishiv_types::DataType;
 
+use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
 use crate::catalog::TempTable;
@@ -1926,60 +1927,6 @@ fn map_variable_error(
 }
 /// Whether `e` is exactly the bare `DEFAULT` keyword (through
 /// parentheses): `SET var = DEFAULT` reads the variable's default.
-/// The text of the row query `query` (`inner`) with each bare `DEFAULT` of its select list replaced by
-/// the default of the variable it is assigned to; `None` unless the query is a plain `SELECT` with one
-/// item per target and at least one bare `DEFAULT`.
-fn default_row_query(query: &Query, inner: &str, stored: &[StoredVariable]) -> Option<String> {
-    // The expressions that may hold a bare `DEFAULT`: a select list, or the one row of `VALUES`.
-    let exprs: Vec<&Expr> = match &query.body.kind {
-        SetExprKind::Select(select) => select.projection.iter().map(|i| &i.expr).collect(),
-        SetExprKind::Values(values) if values.rows.len() == 1 && stored.len() == 1 => {
-            vec![&values.rows[0]]
-        }
-        _ => return None,
-    };
-    if exprs.len() != stored.len() || !exprs.iter().any(|e| is_bare_default(e)) {
-        return None;
-    }
-    let mut text = inner.to_owned();
-    if matches!(query.body.kind, SetExprKind::Values(_)) {
-        // `VALUES` cannot hold the default's scalar subquery: a one-row `SELECT` reads it.
-        let var = &stored[0];
-        return Some(match &var.default_query {
-            Some(q) => format!("SELECT ({q})"),
-            None => format!("SELECT CAST(NULL AS {})", var.data_type.simple_string()),
-        });
-    }
-    for (expr, var) in exprs.into_iter().zip(stored).rev() {
-        if !is_bare_default(expr) {
-            continue;
-        }
-        let replacement = match &var.default_query {
-            Some(q) => format!("({q})"),
-            None => format!("CAST(NULL AS {})", var.data_type.simple_string()),
-        };
-        let start = expr.span.start.checked_sub(query.span.start)?;
-        let end = expr.span.end.checked_sub(query.span.start)?;
-        if !text.is_char_boundary(start) || !text.is_char_boundary(end) || start > end {
-            return None;
-        }
-        text.replace_range(start..end, &replacement);
-    }
-    Some(text)
-}
-
-/// Whether the row query's select list holds a `DEFAULT` that is part of an expression: Spark
-/// raises `DEFAULT_PLACEMENT_INVALID` for it.
-fn row_query_has_embedded_default(query: &Query) -> bool {
-    let SetExprKind::Select(select) = &query.body.kind else {
-        return false;
-    };
-    select
-        .projection
-        .iter()
-        .any(|i| !is_bare_default(&i.expr) && contains_default(&i.expr))
-}
-
 pub(crate) use krishiv_sql::is_bare_default;
 
 /// Whether any node of the top-level expression tree `e` (windows
@@ -2015,6 +1962,7 @@ pub(crate) fn contains_subquery(e: &Expr) -> bool {
     })
 }
 
+mod default_row;
 mod drop_view;
 mod frames;
 mod persisted_function;
