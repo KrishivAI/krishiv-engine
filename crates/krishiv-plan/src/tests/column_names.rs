@@ -626,11 +626,9 @@ fn a_source_column_resolves_after_a_using_join() {
             ColumnNamesOp::ToDf(strings(&["course", "year", "earnings"])),
             |_| plan,
         );
-        assert!(
-            r.is_ok(),
-            "{kind:?} side {side} {column}: {:?}",
-            r.err().map(|e| e.to_string())
-        );
+        let plan = r.unwrap_or_else(|e| panic!("{kind:?} side {side} {column}: {e}"));
+        assert_eq!(plan.output.len(), 1, "{kind:?} side {side} {column}");
+        assert_eq!(plan.output[0].name, column, "{kind:?} side {side} {column}");
     }
 }
 
@@ -663,10 +661,9 @@ fn a_source_column_resolves_after_chained_using_joins() {
                 ColumnNamesOp::ToDf(strings(&["course", "year", "earnings"])),
                 |_| plan,
             );
-            println!(
-                "{kind:?} side {side} {column}: {:?}",
-                r.err().map(|e| e.to_string())
-            );
+            let plan = r.unwrap_or_else(|e| panic!("{kind:?} side {side} {column}: {e}"));
+            assert_eq!(plan.output.len(), 1, "{kind:?} side {side} {column}");
+            assert_eq!(plan.output[0].name, column, "{kind:?} side {side} {column}");
         }
     }
 }
