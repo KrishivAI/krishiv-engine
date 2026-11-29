@@ -48,11 +48,14 @@ impl TopBound {
     }
 
     /// The test of the bound as it is now: whether a row whose first key is
-    /// the value given may still be in the top-N.
-    pub(crate) fn test(&self) -> impl Fn(i64) -> bool + use<> {
+    /// the value given may still be in the top-N. `None` while the bound is
+    /// still its initial value (no offer has tightened it), which passes
+    /// every value, so a caller skips the test.
+    pub(crate) fn test(&self) -> Option<impl Fn(i64) -> bool + use<>> {
         let best = self.best.load(Ordering::Relaxed);
         let descending = self.descending;
-        move |v| if descending { v >= best } else { v <= best }
+        let initial = if descending { i64::MIN } else { i64::MAX };
+        (best != initial).then_some(move |v| if descending { v >= best } else { v <= best })
     }
 }
 
@@ -63,8 +66,7 @@ mod tests {
     #[test]
     fn a_new_bound_passes_every_value() {
         for descending in [false, true] {
-            let pass = TopBound::new(descending).test();
-            assert!(pass(i64::MIN) && pass(0) && pass(i64::MAX));
+            assert!(TopBound::new(descending).test().is_none());
         }
     }
 
@@ -74,7 +76,7 @@ mod tests {
         b.offer(5);
         b.offer(9);
         b.offer(7);
-        let pass = b.test();
+        let pass = b.test().unwrap();
         assert!(!pass(8));
         assert!(pass(9));
         assert!(pass(10));
@@ -86,7 +88,7 @@ mod tests {
         b.offer(5);
         b.offer(-2);
         b.offer(3);
-        let pass = b.test();
+        let pass = b.test().unwrap();
         assert!(!pass(-1));
         assert!(pass(-2));
         assert!(pass(i64::MIN));
@@ -95,10 +97,21 @@ mod tests {
     #[test]
     fn a_test_taken_before_an_offer_keeps_its_bound() {
         let b = TopBound::new(true);
-        let before = b.test();
+        b.offer(0);
+        let before = b.test().unwrap();
         b.offer(4);
         assert!(before(0));
-        assert!(!b.test()(0));
+        assert!(!b.test().unwrap()(0));
+    }
+
+    #[test]
+    fn an_offer_of_the_initial_value_leaves_the_test_unset() {
+        let b = TopBound::new(true);
+        b.offer(i64::MIN);
+        assert!(b.test().is_none());
+        let b = TopBound::new(false);
+        b.offer(i64::MAX);
+        assert!(b.test().is_none());
     }
 
     #[test]
@@ -113,7 +126,7 @@ mod tests {
         for t in threads {
             t.join().unwrap();
         }
-        let pass = b.test();
+        let pass = b.test().unwrap();
         assert!(pass(7_999));
         assert!(!pass(7_998));
     }

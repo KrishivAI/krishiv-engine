@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, RecordBatch};
+use arrow_buffer::BooleanBuffer;
 use arrow_schema::SchemaRef;
 use arrow_select::filter::{filter, prep_null_mask_filter};
 
@@ -98,17 +99,18 @@ impl OutputBound {
                     self.column
                 ))
             })?;
-        let pass = self.bound.test();
-        let mask: BooleanArray = match column.nulls() {
-            None => column.values().iter().map(|&v| Some(pass(v))).collect(),
-            Some(valid) => column
-                .values()
-                .iter()
-                .zip(valid.iter())
-                .map(|(&v, valid)| Some(!valid || pass(v)))
-                .collect(),
+        // Until an offer tightens the bound every row passes: no mask.
+        let Some(pass) = self.bound.test() else {
+            return Ok(None);
         };
-        Ok((mask.true_count() < rows).then_some(mask))
+        let values = column.values();
+        let kept = match column.nulls() {
+            None => BooleanBuffer::collect_bool(values.len(), |i| pass(values[i])),
+            Some(valid) => {
+                BooleanBuffer::collect_bool(values.len(), |i| !valid.is_valid(i) || pass(values[i]))
+            }
+        };
+        Ok((kept.count_set_bits() < rows).then(|| BooleanArray::new(kept, None)))
     }
 }
 

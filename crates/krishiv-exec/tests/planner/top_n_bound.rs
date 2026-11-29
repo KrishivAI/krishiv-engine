@@ -47,7 +47,7 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
     write(dir.path(), "t.parquet", &table(&mut rng, 60_000, 30_000, 5));
     let sources = [("t", vec!["t.parquet".to_owned()])];
     let t = parquet_files(dir.path(), &sources, true, &rt);
-    // (query, whether the aggregate takes the bound)
+    // (query, whether the bound drops groups at the aggregate)
     let cases = [
         (
             "SELECT k64, count(*) AS c FROM t GROUP BY k64 ORDER BY c DESC, k64 LIMIT 10",
@@ -118,10 +118,30 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
             "SELECT k64, max(d51) AS m FROM t GROUP BY k64 ORDER BY m DESC, k64 LIMIT 10",
             false,
         ),
+        // `LIMIT 0`: no bound is attached (design section 7).
+        (
+            "SELECT k64, count(*) AS c FROM t GROUP BY k64 ORDER BY c DESC, k64 LIMIT 0",
+            false,
+        ),
+        // More rows kept than there are groups: the top-N never fills, so it
+        // offers no bound and every group passes.
+        (
+            "SELECT k64, count(*) AS c FROM t GROUP BY k64 ORDER BY c DESC, k64 LIMIT 100000",
+            false,
+        ),
     ];
     // Small output batches (the query's batch size), so every driver reads
     // several and the bound of its first ones meets the later ones.
     super::BATCH_SIZE.set(Some(512));
+    // Reset on every exit, a failed assertion included, so no later test on
+    // this thread runs with the small batches.
+    struct ResetBatchSize;
+    impl Drop for ResetBatchSize {
+        fn drop(&mut self) {
+            super::BATCH_SIZE.set(None);
+        }
+    }
+    let _reset = ResetBatchSize;
     // The worker's configuration (instantiation reads the key there).
     let mut off = krishiv_common::config::Config::new();
     off.set("krishiv.exec.agg.topNBound", "false").unwrap();
@@ -144,12 +164,11 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
         }
         let (got, on_in) = run(&plan);
         assert_eq!(got, want, "{q}\n{plan}");
-        assert!(!want.is_empty(), "{q}");
+        assert_eq!(want.is_empty(), q.ends_with("LIMIT 0"), "{q}");
         if applies {
             assert!(on_in < off_in / 2, "{q}: {on_in} of {off_in}\n{plan}");
         } else {
             assert_eq!(on_in, off_in, "{q}\n{plan}");
         }
     }
-    super::BATCH_SIZE.set(None);
 }
