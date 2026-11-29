@@ -941,8 +941,13 @@ pub(crate) fn refusal_of_call(
         _ => false,
     };
     if !order_free {
+        let over = match &source {
+            Some(Some(t)) => t.to_string(),
+            Some(None) => "an argument of unknown type".to_owned(),
+            None => "no argument".to_owned(),
+        };
         return Err(format!(
-            "{name} over {source:?} can depend on the order of its rows"
+            "{name} over {over} can depend on the order of its rows"
         ));
     }
     // The registry's other aggregates, `DISTINCT`, `FILTER`, ordered sets.
