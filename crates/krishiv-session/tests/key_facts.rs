@@ -282,15 +282,10 @@ fn refresh_of_a_path_forgets_the_facts() {
     assert!(note().contains("discovered unique"));
 }
 
-/// TPC-DS q39's shape (N5): `sales(s_item, s_store, qty)` joined with
-/// `items(i_key)`, grouped by its key alone (no payload), and `stores(st_key,
-/// st_name)`, whose name is a payload. The narrow `items` move becomes a
-/// candidate only once `stores` has moved (its keys are then all of the fact
-/// side), so its key is asked for one optimization after `stores`'s: the
-/// session counts and optimizes again while a count proves a new key.
-#[test]
-fn a_key_asked_for_after_another_move_is_counted_and_used() {
-    let dir = tempfile::tempdir().unwrap();
+/// Writes q39's shape (see the test below) under `dir`: `items(i_key)` (1,000
+/// keys), `stores(st_key, st_name)` (10) and `sales(s_item, s_store, qty)`
+/// (40,000 rows over every key).
+fn write_q39_tables(dir: &std::path::Path) {
     let s = Session::builder().build().unwrap();
     for (t, q) in [
         ("items", "SELECT id AS i_key FROM range(1, 1001)"),
@@ -305,44 +300,67 @@ fn a_key_asked_for_after_another_move_is_counted_and_used() {
         ),
     ] {
         let df = block_on(s.sql(q)).unwrap();
-        block_on(df.write().parquet(dir.path().join(t).to_str().unwrap())).unwrap();
+        block_on(df.write().parquet(dir.join(t).to_str().unwrap())).unwrap();
     }
-    let query = "SELECT st_name, st_key, i_key, stddev_samp(qty) AS sd, avg(qty) AS m \
-                 FROM sales, items, stores WHERE s_item = i_key AND s_store = st_key \
-                 GROUP BY st_name, st_key, i_key";
-    let open = |rule: bool| {
-        let s = Session::builder().build().unwrap();
-        let on = if rule { "true" } else { "false" };
-        s.conf()
-            .set("krishiv.optimizer.payloadAboveAggregate", on)
-            .unwrap();
-        s.conf()
-            .set("krishiv.optimizer.discoverKeys", "true")
-            .unwrap();
-        for t in ["items", "stores", "sales"] {
-            block_on(s.sql(&format!(
-                "CREATE TEMPORARY VIEW {t} USING parquet OPTIONS (path '{}')",
-                sql_path(&dir.path().join(t))
-            )))
-            .unwrap();
-        }
-        s
-    };
-    let on = open(true);
-    let plan = text(&on, &format!("EXPLAIN EXTENDED {query}"));
+}
+
+const Q39_SHAPE: &str = "SELECT st_name, st_key, i_key, stddev_samp(qty) AS sd, avg(qty) AS m \
+                         FROM sales, items, stores WHERE s_item = i_key AND s_store = st_key \
+                         GROUP BY st_name, st_key, i_key";
+
+/// A session over the q39 tables, key counts on, the rule on or off.
+fn q39_session(dir: &std::path::Path, rule: bool) -> Session {
+    let s = Session::builder().build().unwrap();
+    let on = if rule { "true" } else { "false" };
+    s.conf()
+        .set("krishiv.optimizer.payloadAboveAggregate", on)
+        .unwrap();
+    s.conf()
+        .set("krishiv.optimizer.discoverKeys", "true")
+        .unwrap();
+    for t in ["items", "stores", "sales"] {
+        block_on(s.sql(&format!(
+            "CREATE TEMPORARY VIEW {t} USING parquet OPTIONS (path '{}')",
+            sql_path(&dir.join(t))
+        )))
+        .unwrap();
+    }
+    s
+}
+
+/// The optimized plan's aggregate line of `query`.
+fn aggregate_line(s: &Session, query: &str) -> String {
+    let plan = text(s, &format!("EXPLAIN EXTENDED {query}"));
     let optimized = plan
         .split("== Optimized Logical Plan ==")
         .nth(1)
         .and_then(|p| p.split("== Physical Plan ==").next())
         .unwrap_or_else(|| panic!("no optimized plan in\n{plan}"));
-    let agg = optimized
+    optimized
         .lines()
         .find(|l| l.contains("Aggregate ["))
-        .unwrap_or_else(|| panic!("no aggregate in\n{optimized}"));
+        .unwrap_or_else(|| panic!("no aggregate in\n{optimized}"))
+        .to_owned()
+}
+
+/// TPC-DS q39's shape (N5): `sales(s_item, s_store, qty)` joined with
+/// `items(i_key)`, grouped by its key alone (no payload), and `stores(st_key,
+/// st_name)`, whose name is a payload. The narrow `items` move becomes a
+/// candidate only once `stores` has moved (its keys are then all of the fact
+/// side), so its key is asked for one optimization after `stores`'s: the
+/// session counts and optimizes again while a count proves a new key.
+#[test]
+fn a_key_asked_for_after_another_move_is_counted_and_used() {
+    let dir = tempfile::tempdir().unwrap();
+    write_q39_tables(dir.path());
+    let query = Q39_SHAPE;
+    let open = |rule: bool| q39_session(dir.path(), rule);
+    let on = open(true);
+    let agg = aggregate_line(&on, query);
     // Both dimensions moved: the aggregate groups by the fact side's columns.
     assert!(
         agg.contains("s_item#") && agg.contains("s_store#") && !agg.contains("st_name"),
-        "{optimized}"
+        "{agg}"
     );
     // Same rows as the rule off (the moments rounded: their last bits follow
     // the partitioning either way).
@@ -366,4 +384,63 @@ fn a_key_asked_for_after_another_move_is_counted_and_used() {
     // `s_item` determines `s_store` (`id % 1000` fixes `id % 10`): 1,000 groups.
     assert_eq!(want.len(), 1_000);
     assert_eq!(rows(&on), want);
+}
+
+/// The rounds of one planning share one counting budget (review nit of #1100):
+/// with `stores`'s key already known (an earlier query counted it) and no
+/// counting time, the first round proves `stores` from the cache, so planning
+/// optimizes again, and that second round asks for `items`'s key and finds no
+/// time left. `stores` moves, `items` stays, and the rows equal the rule off.
+#[test]
+fn a_later_round_with_no_time_left_counts_nothing_and_the_rows_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    write_q39_tables(dir.path());
+    let s = q39_session(dir.path(), true);
+    // Counts `stores` alone (its name is the payload), with the default budget.
+    let warm = "SELECT st_name, st_key, sum(qty) AS q FROM sales, stores \
+                WHERE s_store = st_key GROUP BY st_name, st_key";
+    let warm_verbose = text(&s, &format!("EXPLAIN VERBOSE {warm}"));
+    assert!(
+        warm_verbose.contains("discoverKeys: stores: key [st_key]: discovered unique"),
+        "{warm_verbose}"
+    );
+    assert!(
+        !warm_verbose.contains("discoverKeys: items"),
+        "{warm_verbose}"
+    );
+    s.conf()
+        .set("krishiv.optimizer.discoverKeys.timeout", "0ms")
+        .unwrap();
+    let verbose = text(&s, &format!("EXPLAIN VERBOSE {Q39_SHAPE}"));
+    assert!(
+        verbose.contains("discoverKeys: stores: key [st_key]: cached unique"),
+        "{verbose}"
+    );
+    assert!(
+        verbose.contains("discoverKeys: items: key [i_key]: unknown, no counting time left"),
+        "{verbose}"
+    );
+    let agg = aggregate_line(&s, Q39_SHAPE);
+    // `stores` moved (its name is gone from the aggregate), `items` did not
+    // (the aggregate still groups by its key).
+    assert!(!agg.contains("st_name") && agg.contains("i_key#"), "{agg}");
+    let rounded = format!(
+        "SELECT st_name, st_key, i_key, round(sd, 9), round(m, 9) FROM ({Q39_SHAPE}) ORDER BY i_key, st_key"
+    );
+    let rows = |s: &Session| {
+        let batches = block_on(async { s.sql(&rounded).await.unwrap().collect().await.unwrap() });
+        let mut out = Vec::new();
+        for b in &batches {
+            for i in 0..b.num_rows() {
+                let row: Vec<String> = (0..b.num_columns())
+                    .map(|c| arrow_cast::display::array_value_to_string(b.column(c), i).unwrap())
+                    .collect();
+                out.push(row.join("|"));
+            }
+        }
+        out
+    };
+    let want = rows(&q39_session(dir.path(), false));
+    assert_eq!(want.len(), 1_000);
+    assert_eq!(rows(&s), want);
 }
