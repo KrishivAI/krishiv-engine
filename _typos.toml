@@ -24,6 +24,9 @@ extend-exclude = [
     "python/krishiv/_udf/pandas_utils.py",
     "python/krishiv/_udf/typehints.py",
     "python/krishiv/_udf/loose_version.py",
+    # the pool worker's symlink to `python/krishiv/_udf` (the same files by a second path)
+    "crates/krishiv-udf-pool/worker/krishiv/_udf",
+    "crates/krishiv-udf-pool/worker/krishiv/_udf/**",
     # adapted PySpark 4.2.0 tests and their golden tables (NOTICE)
     "python/tests/pyspark_udf/test_udf.py",
     "python/tests/pyspark_udf/test_pandas_udf_scalar.py",
