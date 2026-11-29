@@ -24,8 +24,12 @@ pub(crate) struct CountMinAcc {
     shape: Shape,
     /// The values each group has counted.
     totals: Vec<i64>,
-    /// `shape.cells()` per group.
+    /// `shape.cells()` per group, for the groups up to the last one touched; later groups are all zeros and
+    /// get their counters on first use, after the memory for them was reserved (a global aggregate's one group
+    /// exists before any input, so allocating it up front would bypass the budget).
     counters: Vec<i64>,
+    /// How many groups exist.
+    groups: usize,
 }
 
 impl CountMinAcc {
@@ -43,6 +47,7 @@ impl CountMinAcc {
             shape,
             totals: Vec::new(),
             counters: Vec::new(),
+            groups: 0,
         })
     }
 
@@ -57,15 +62,18 @@ impl CountMinAcc {
     /// Adds groups up to `n` with empty sketches.
     pub(crate) fn resize(&mut self, n: usize) {
         self.totals.resize(n, 0);
-        self.counters
-            .resize(n.saturating_mul(self.shape.cells()), 0);
+        self.groups = n;
     }
 
     /// Room for `new` more groups.
     pub(crate) fn reserve(&mut self, new: usize) {
         self.totals.reserve(new);
+        let want = self
+            .groups
+            .saturating_add(new)
+            .saturating_mul(self.shape.cells());
         self.counters
-            .reserve(new.saturating_mul(self.shape.cells()));
+            .reserve(want.saturating_sub(self.counters.len()));
     }
 
     /// The shape's coefficient buffer, one `i64` per row.
@@ -85,12 +93,20 @@ impl CountMinAcc {
     /// The size after adding `new` groups, counting the capacity `Vec::reserve` may grow to (twice the current
     /// one, or the length needed).
     pub(crate) fn projected(&self, new: usize) -> usize {
-        let grown = |len: usize, cap: usize| len.max(cap.saturating_mul(2));
+        // `Vec::reserve` keeps a buffer that already fits and otherwise grows to the length needed or twice the
+        // capacity.
+        let grown = |len: usize, cap: usize| {
+            if len <= cap {
+                cap
+            } else {
+                len.max(cap.saturating_mul(2))
+            }
+        };
         let totals = self.totals.len().saturating_add(new);
         let counters = self
-            .counters
-            .len()
-            .saturating_add(new.saturating_mul(self.shape.cells()));
+            .groups
+            .saturating_add(new)
+            .saturating_mul(self.shape.cells());
         let after = grown(totals, self.totals.capacity())
             .saturating_add(grown(counters, self.counters.capacity()))
             .saturating_mul(size_of::<i64>())
@@ -110,6 +126,12 @@ impl CountMinAcc {
     /// The shape beside group `g`'s total and counters.
     fn group(&mut self, g: usize) -> Result<(&Shape, &mut i64, &mut [i64])> {
         let cells = self.shape.cells();
+        if g < self.groups {
+            let end = g.saturating_add(1).saturating_mul(cells);
+            if self.counters.len() < end {
+                self.counters.resize(end, 0);
+            }
+        }
         let total = self.totals.get_mut(g);
         let counters = self
             .counters
@@ -223,16 +245,19 @@ impl CountMinAcc {
         let mut bytes = 0_usize;
         for &i in ids {
             let at = i as usize;
-            let (Some(&total), Some(counters)) = (
-                self.totals.get(at),
-                self.counters
-                    .get(at.saturating_mul(cells)..at.saturating_add(1).saturating_mul(cells)),
-            ) else {
+            let Some(&total) = self.totals.get(at) else {
                 return Err(internal(
                     "a count-min group past the accumulator's groups".to_owned(),
                 ));
             };
-            let row = self.shape.serialize(total, counters);
+            let row = match self
+                .counters
+                .get(at.saturating_mul(cells)..at.saturating_add(1).saturating_mul(cells))
+            {
+                Some(counters) => self.shape.serialize(total, counters),
+                // A group never touched has only zeros.
+                None => self.shape.serialize(total, &vec![0; cells]),
+            };
             // A `binary` column's offsets are 32-bit, and `from_iter_values` does not check them.
             bytes = bytes.saturating_add(row.len());
             if i32::try_from(bytes).is_err() {

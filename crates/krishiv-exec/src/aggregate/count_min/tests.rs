@@ -152,3 +152,40 @@ fn a_count_min_only_batch_of_states_splits_by_bytes() {
     // About 16 MB a group: four fit under 64 MiB.
     assert_eq!(n, 4);
 }
+
+#[test]
+fn a_group_that_exists_allocates_no_counters_until_it_is_reserved_and_used() {
+    let mut acc = acc_of(4, 1000, 1);
+    acc.resize(1);
+    // The global aggregate's one group, before any input: nothing beyond the totals is held.
+    assert!(acc.size() < 4 * 1000 * 8, "{}", acc.size());
+    // The charge a batch asks for covers the counters it is about to fill.
+    let projected = acc.projected(0);
+    assert!(projected >= 4 * 1000 * 8, "{projected}");
+    acc.reserve(0);
+    let arg = column(arrow_array::Int64Array::from(vec![1_i64, 2, 3]));
+    acc.update(&[0, 0, 0], &arg, |_| true).expect("update");
+    assert!(acc.size() >= 4 * 1000 * 8 && acc.size() <= projected);
+    // An untouched group still serializes as the empty sketch.
+    let mut fresh = acc_of(4, 1000, 1);
+    fresh.resize(1);
+    let empty = acc_of(4, 1000, 1);
+    let mut oracle = empty;
+    oracle.resize(1);
+    oracle.counters.resize(4 * 1000, 0);
+    assert_eq!(
+        fresh.rows(&[0]).expect("rows"),
+        oracle.rows(&[0]).expect("rows")
+    );
+}
+
+#[test]
+fn the_charge_keeps_the_capacity_a_batch_without_new_groups_already_has() {
+    let mut acc = acc_of(2, 16, 1);
+    acc.reserve(3);
+    acc.resize(3);
+    let arg = column(arrow_array::Int64Array::from(vec![1_i64, 2, 3]));
+    acc.update(&[0, 1, 2], &arg, |_| true).expect("update");
+    let size = acc.size();
+    assert_eq!(acc.projected(0), size);
+}
