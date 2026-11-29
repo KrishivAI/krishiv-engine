@@ -328,14 +328,7 @@ jobs:
         run: Set-TimeZone -Id "W. Europe Standard Time"
       - name: The default session zone is the system zone
         run: |
-          "$(uv python find 3.11)" -m venv "$RUNNER_TEMP/zone"
-          py="$RUNNER_TEMP/zone/Scripts/python.exe"
-          # --no-deps: the wheel's own dependencies (pyarrow, and tzdata on Windows, whose IANA zones pyarrow
-          # needs to convert a zoned timestamp) come from the constraints below.
-          "$py" -m pip install --quiet --no-deps dist/*.whl
-          "$py" -m pip install --quiet --only-binary :all: --constraint python/ci-interop-constraints.txt pyarrow tzdata
-          cd "$RUNNER_TEMP"
-          env -u TZ "$py" - <<'PY'
+          cat > "$RUNNER_TEMP/zone.py" <<'PY'
           from datetime import datetime
 
           import krishiv
@@ -351,18 +344,23 @@ jobs:
           assert s == "2024-07-01 12:00:00", s
           print("session zone", zone, t, s)
           PY
-      # Diagnostic (review of #1061, P1 #2), not a gate yet: the three pool tests skipped on Windows, run anyway
-      # with each call's thread and times in the failure message. Removed once the cause is fixed.
-      - name: Windows UDF pool tests (diagnostic)
-        continue-on-error: true
-        timeout-minutes: 10
-        run: |
-          py="$RUNNER_TEMP/zone/Scripts/python.exe"
-          "$py" -m pip install --quiet pytest
-          repo=$PWD
-          cd "$RUNNER_TEMP"
-          KRISHIV_TEST_WINDOWS_POOL=1 "$py" -m pytest -v -p no:cacheprovider "$repo/python/tests/test_python_udf_runtime.py" \
-            -k "thread_safe or interrupt" -o faulthandler_timeout=120
+          # The pinned pyarrow and the floor of python/pyproject.toml (pyarrow>=16): both must find the IANA zones
+          # of the tzdata package on Windows by themselves.
+          for arrow in pinned 16; do
+            venv="$RUNNER_TEMP/zone-$arrow"
+            "$(uv python find 3.11)" -m venv "$venv"
+            py="$venv/Scripts/python.exe"
+            # --no-deps: the wheel's own dependencies (pyarrow, and tzdata on Windows, whose IANA zones pyarrow
+            # needs to convert a zoned timestamp) are installed next.
+            "$py" -m pip install --quiet --no-deps dist/*.whl
+            if [ "$arrow" = pinned ]; then
+              "$py" -m pip install --quiet --only-binary :all: --constraint python/ci-interop-constraints.txt pyarrow tzdata
+            else
+              "$py" -m pip install --quiet --only-binary :all: "pyarrow==16.*" "numpy<2" tzdata
+            fi
+            # Java on Windows never reads TZ (TimeZone_md.c): a TZ that differs from the system zone is ignored.
+            (cd "$RUNNER_TEMP" && TZ=America/New_York "$py" zone.py)
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-windows-x86_64-abi3

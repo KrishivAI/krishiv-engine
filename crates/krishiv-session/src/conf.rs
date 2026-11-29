@@ -292,7 +292,7 @@ impl ConfStore {
 /// The zone Java's `TimeZone.getDefault` gives on this host, which is the
 /// default of `spark.sql.session.timeZone`.
 pub(crate) fn local_zone() -> String {
-    let tz = std::env::var("TZ").ok();
+    let tz = zone_env(cfg!(windows), std::env::var("TZ").ok());
     let link = std::fs::read_link("/etc/localtime").ok();
     let file = std::fs::read_to_string("/etc/timezone").ok();
     let system = system_zone();
@@ -304,8 +304,20 @@ pub(crate) fn local_zone() -> String {
     )
 }
 
+/// The `TZ` that decides the zone: none on Windows, where the JDK reads the
+/// zone Windows is set to (`GetDynamicTimeZoneInformation` mapped through
+/// `tzmappings`, `TimeZone_md.c`) and never `TZ`. From the JDK source, not a
+/// Spark run on Windows; the Windows wheel job sets a `TZ` that differs from
+/// the system zone and checks the system zone wins.
+fn zone_env(windows: bool, tz: Option<String>) -> Option<String> {
+    tz.filter(|_| !windows)
+}
+
 /// The IANA name of the zone Windows is set to (Windows has no
-/// `/etc/localtime`; Java maps the registry's zone the same way).
+/// `/etc/localtime`). Java maps the Windows zone through its own
+/// `tzmappings`, so for the same zone and region the name can differ from
+/// Java's (a legacy alias such as `Asia/Calcutta`, or another city of the
+/// same zone); [`java_zone_id`] keeps or drops the name as it is.
 #[cfg(windows)]
 fn system_zone() -> Option<String> {
     iana_time_zone::get_timezone().ok()
@@ -583,7 +595,7 @@ mod tests {
 
     use krishiv_common::config::Config;
 
-    use super::{ConfStore, get, local_zone_from};
+    use super::{ConfStore, get, local_zone_from, zone_env};
     use krishiv_common::config::PYTHON_UDTF_ARROW_ENABLED;
     use krishiv_plan::analyzer::SparkProfile;
 
@@ -717,6 +729,21 @@ mod tests {
         let link = Some("/usr/share/zoneinfo/Asia/Dubai");
         assert_eq!(local_zone_from(None, link, None, berlin), "Asia/Dubai");
         assert_eq!(local_zone_from(None, None, None, Some("Mars/Base")), "UTC");
+    }
+
+    #[test]
+    fn windows_ignores_tz_like_the_jdk() {
+        let ny = || Some("America/New_York".to_owned());
+        assert_eq!(zone_env(true, ny()), None);
+        assert_eq!(zone_env(false, ny()).as_deref(), Some("America/New_York"));
+        assert_eq!(zone_env(false, None), None);
+        // A Windows host set to Berlin with an inherited TZ: Berlin, as Java.
+        let berlin = Some("Europe/Berlin");
+        let tz = zone_env(true, ny());
+        assert_eq!(
+            local_zone_from(tz.as_deref(), None, None, berlin),
+            "Europe/Berlin"
+        );
     }
 
     #[test]
