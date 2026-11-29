@@ -133,7 +133,7 @@ pub(crate) fn rewrite(
         notes: Vec::new(),
         probe: yields
             .payload_above
-            .then(|| payload_above::Probe::new(&root, stats)),
+            .then(|| payload_above::Probe::new(&root, stats, bound)),
         group_code: yields.group_code,
         expand,
         bound,
@@ -958,7 +958,7 @@ pub(crate) fn contains_floating(t: &DataType) -> bool {
 
 /// The combined distinct count of `keys` limited to the side's rows, or which
 /// key's count is only a guess.
-fn groups_of(keys: &[BoundColumn], side: &RelStats) -> Result<f64, String> {
+pub(crate) fn groups_of(keys: &[BoundColumn], side: &RelStats) -> Result<f64, String> {
     let mut groups = 1.0_f64;
     for k in keys {
         // Values that compare equal but can be told apart above the join (`-0.0` and `0.0`, strings equal under a
@@ -981,7 +981,7 @@ fn groups_of(keys: &[BoundColumn], side: &RelStats) -> Result<f64, String> {
 /// The largest distinct count of one of `keys` limited to the side's rows: the
 /// fewest groups the keys can make. Read after [`groups_of`], which refuses a
 /// key whose count is a guess.
-fn least_groups_of(keys: &[BoundColumn], side: &RelStats) -> f64 {
+pub(crate) fn least_groups_of(keys: &[BoundColumn], side: &RelStats) -> f64 {
     keys.iter()
         .filter_map(|k| side.cols.get(&k.id).filter(|c| c.ndv_known()))
         .map(|c| c.ndv)
