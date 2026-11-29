@@ -1645,7 +1645,7 @@ async fn slow_first_batch_is_not_idle() {
         release: Arc::new(Mutex::new(held)),
     };
     let setup = Setup {
-        factory: Some(Box::new(move |caller, _transport| {
+        factory: Some(Box::new(move |caller, _transport, _| {
             let session = Session::builder()
                 .principal(caller.principal.clone())
                 .build()?;
