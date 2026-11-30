@@ -435,6 +435,7 @@ impl<'a> Shape<'a> {
             keys: keys.iter().map(column).collect(),
             aggregates: calls.iter().map(|(c, _)| Arc::clone(c)).collect(),
             states: states.clone(),
+            merged: false,
         }));
         let (new_left, new_right) = if left_side {
             (partial, Arc::clone(right))

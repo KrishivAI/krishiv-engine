@@ -194,6 +194,7 @@ fn rewrite(
         keys: p_keys,
         aggregates: p_calls,
         states,
+        merged: false,
     } = &below.node
     else {
         return None;
@@ -415,6 +416,7 @@ fn rewrite(
                     keys,
                     aggregates: calls,
                     states: new_states,
+                    merged: false,
                 })
                 .with_origin(p.origin),
             );

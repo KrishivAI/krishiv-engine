@@ -412,6 +412,7 @@ impl<'a> Planner<'a> {
                 keys,
                 aggregates,
                 states,
+                ..
             } => {
                 let input = self.plan(input)?;
                 self.partial_aggregate(input, keys, aggregates, states)

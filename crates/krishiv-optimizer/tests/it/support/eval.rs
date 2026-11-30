@@ -368,6 +368,7 @@ impl Interp<'_> {
                 keys,
                 aggregates,
                 states,
+                ..
             } => {
                 let rel = self.plan(input, outer);
                 let ix = index(&rel.cols);

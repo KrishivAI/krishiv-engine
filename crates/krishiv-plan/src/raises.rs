@@ -278,6 +278,12 @@ pub fn is_deterministic(e: &Expr) -> bool {
                     nondeterministic = true;
                     return std::ops::ControlFlow::Break(());
                 }
+                ExprNode::Resolved(ResolvedExpr::FinalizeState { function, .. })
+                    if !function.deterministic =>
+                {
+                    nondeterministic = true;
+                    return std::ops::ControlFlow::Break(());
+                }
                 _ => {}
             }
         }
@@ -330,6 +336,10 @@ fn never_raises(e: &Expr, ansi: bool) -> bool {
                 && f.args.iter().all(|a| never_raises(a, ansi))
                 && function_never_raises(&f.id, &f.args, ansi)
         }
+        // A finalisation is the final step of its aggregate call, which may
+        // raise (decimal and interval `sum`/`avg` overflow under ANSI, a
+        // UDAF's own error); every `FinalizeState` counts as raising here,
+        // the conservative side of the final call's own classification.
         _ => false,
     }
 }
@@ -456,6 +466,9 @@ pub(crate) fn type_of(e: &Expr) -> Option<DataType> {
             ResolvedExpr::Field { data_type, .. } | ResolvedExpr::EvalMode { data_type, .. },
         ) => Some(data_type.clone()),
         ExprNode::Resolved(ResolvedExpr::Function(f)) => Some(f.data_type.clone()),
+        ExprNode::Resolved(ResolvedExpr::FinalizeState { function, .. }) => {
+            Some(function.data_type.clone())
+        }
         ExprNode::Cast { to, .. } => Some(to.clone()),
         ExprNode::Literal(l) => literal_type(l),
         _ => None,

@@ -119,6 +119,7 @@
 //! | `ResolvedExpr::Alias` | R | - | - |
 //! | `ResolvedExpr::Field` | R | - | - |
 //! | `ResolvedExpr::StateInput` | R | - | - |
+//! | `ResolvedExpr::FinalizeState` | R | - | - |
 //! | `ResolvedExpr::EvalMode` | R | - | - |
 //!
 //! `ReadSource::Local` (Spark's `LocalRelation`, see [`LocalRelation`]) is a
@@ -182,7 +183,7 @@ pub use function::{
 pub use literal::{DayTimeField, Literal, YearMonthField};
 pub use local::LocalRelation;
 pub use origin::{Origin, PlanId, SourceId, Span};
-pub use partial::partial_state_columns;
+pub use partial::{contains_finalize_state, partial_state_columns};
 pub use select_generators::{select_with_generators, with_column_generator};
 /// The call lowering gives a generator for `UNNEST(arrays)` in `FROM`; the analyzer expands it
 /// into `inline` over an array of structs (as it does `stack`). Not a function a query can name.

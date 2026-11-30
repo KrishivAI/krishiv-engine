@@ -72,7 +72,7 @@ use crate::{
 };
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 12;
+pub const ENCODING_VERSION: u16 = 13;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -158,6 +158,7 @@ pub(crate) fn expr_tag(node: &ExprNode) -> u8 {
         ExprNode::Collate { .. } => 40,
         ExprNode::StoredField { .. } => 41,
         ExprNode::Resolved(ResolvedExpr::EvalMode { .. }) => 42,
+        ExprNode::Resolved(ResolvedExpr::FinalizeState { .. }) => 43,
     }
 }
 
@@ -853,6 +854,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 keys,
                 aggregates,
                 states,
+                merged,
                 ..
             } => {
                 self.exprs(keys);
@@ -861,6 +863,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 for c in states {
                     self.bound(c);
                 }
+                self.u8(u8::from(*merged));
             }
             PlanNode::Sql { query, args } => {
                 self.str(query);
@@ -1724,6 +1727,29 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.expr(base);
             }
             ExprNode::Resolved(ResolvedExpr::StateInput { columns, raw_type }) => {
+                self.data_type(raw_type);
+                self.exprs(columns);
+            }
+            // The call's arguments, `FILTER` and `WITHIN GROUP` are empty:
+            // the states carry them.
+            ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function,
+                columns,
+                raw_type,
+            }) => {
+                let ResolvedFunction {
+                    id,
+                    kind,
+                    distinct,
+                    data_type,
+                    nullable,
+                    ..
+                } = &**function;
+                self.function_id(id);
+                self.u8(kind.code());
+                self.data_type(data_type);
+                self.bool(*nullable);
+                self.bool(*distinct);
                 self.data_type(raw_type);
                 self.exprs(columns);
             }
