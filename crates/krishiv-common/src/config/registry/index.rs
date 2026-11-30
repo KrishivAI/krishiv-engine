@@ -535,6 +535,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &NDV_SAMPLING_TIMEOUT,
     ),
     (
+        "krishiv.optimizer.semiJoinThroughJoin",
+        &SEMI_JOIN_THROUGH_JOIN,
+    ),
+    (
         "krishiv.sql.repl.eagerEval.maxNumRows",
         &REPL_EAGER_EVAL_MAX_NUM_ROWS,
     ),

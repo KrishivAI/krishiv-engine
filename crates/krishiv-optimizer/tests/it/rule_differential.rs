@@ -58,7 +58,7 @@ type Rule = (&'static str, Off);
 type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
 
 /// The switched rules.
-const RULES: [Rule; 9] = [
+const RULES: [Rule; 10] = [
     ("cse", Off::Option(|o| o.cse = false)),
     (
         "stats_propagation",
@@ -79,6 +79,10 @@ const RULES: [Rule; 9] = [
     (
         "preserved_side_semi_join",
         Off::Option(|o| o.preserved_side_semi_join = false),
+    ),
+    (
+        "semi_join_through_join",
+        Off::Option(|o| o.semi_join_through_join = false),
     ),
     ("group_key_code", Off::Option(|o| o.group_key_code = false)),
     (
