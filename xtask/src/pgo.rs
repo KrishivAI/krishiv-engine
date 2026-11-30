@@ -188,11 +188,10 @@ pub fn crate_id(bytes: &[u8], name: &str) -> Option<String> {
             (&bytes[start..start + 2] == b"Cs" && dis.iter().all(u8::is_ascii_alphanumeric))
                 .then(|| &bytes[start..at + tail.len()])
         });
-        // The next byte must not extend the name (`_15krishiv_kernelsx` is not it).
-        let ends = bytes
-            .get(at + tail.len())
-            .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
-        if let (Some(id), true) = (id, ends) {
+        // No check of the next byte: the length prefix already fixes the
+        // name, and a v0 symbol continues with the next identifier's length
+        // (`_15krishiv_kernels4kern`), so that byte is often a digit.
+        if let Some(id) = id {
             *counts.entry(id).or_default() += 1;
         }
         i = at + 1;
@@ -1193,9 +1192,10 @@ mod tests {
     #[test]
     fn crate_ids_are_read_from_symbols() {
         let sym = |dis: &str| format!("_RNvCs{dis}_15krishiv_kernels4kern\0");
-        // The crate's own id is the most frequent; a longer name is not it.
+        // The crate's own id is the most frequent; a longer name (another
+        // length prefix) is not it.
         let bytes = format!(
-            "{}{}{}_RNvCsQq_15krishiv_kernelsx\0",
+            "{}{}{}_RNvCsQq_16krishiv_kernelsx3foo\0",
             sym("hS9SKiKa2YY").repeat(3),
             sym("Other"),
             "Cs_15krishiv_kernels"
