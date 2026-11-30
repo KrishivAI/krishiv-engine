@@ -1208,7 +1208,7 @@ fn round8(n: usize) -> usize {
 
 /// K1 prototype switch (`KRISHIV_K1=0` turns the one-key encode off; never
 /// merged in this form).
-fn k1_on() -> bool {
+pub(crate) fn k1_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KRISHIV_K1").is_none_or(|v| v != "0"))
 }

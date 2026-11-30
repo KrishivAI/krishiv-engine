@@ -70,11 +70,22 @@ impl RowTable {
         limit: usize,
     ) -> Result<()> {
         let mut count = ProbeCount::default();
+        let fixed = if self.views.is_none() && crate::rows::k1_on() {
+            self.stride
+        } else {
+            0
+        };
         match (self.views.is_some(), self.probes.is_some()) {
-            (true, false) => self.probe_rows::<true, false>(keys, refs, limit, &mut count)?,
-            (false, false) => self.probe_rows::<false, false>(keys, refs, limit, &mut count)?,
-            (true, true) => self.probe_rows::<true, true>(keys, refs, limit, &mut count)?,
-            (false, true) => self.probe_rows::<false, true>(keys, refs, limit, &mut count)?,
+            (false, false) if fixed == 16 => {
+                self.probe_rows::<false, false, 16>(keys, refs, limit, &mut count)?;
+            }
+            (false, false) if fixed == 24 => {
+                self.probe_rows::<false, false, 24>(keys, refs, limit, &mut count)?;
+            }
+            (true, false) => self.probe_rows::<true, false, 0>(keys, refs, limit, &mut count)?,
+            (false, false) => self.probe_rows::<false, false, 0>(keys, refs, limit, &mut count)?,
+            (true, true) => self.probe_rows::<true, true, 0>(keys, refs, limit, &mut count)?,
+            (false, true) => self.probe_rows::<false, true, 0>(keys, refs, limit, &mut count)?,
         }
         if let Some(totals) = &self.probes
             && count.lookups > 0
@@ -92,7 +103,7 @@ impl RowTable {
     /// [`PREFETCH_ROWS`] rows' first tag-matching rows are prefetched
     /// before the rows are resolved in order; a candidate that an insert or
     /// a clear in between made stale is only a wasted prefetch.
-    pub(super) fn probe_rows<const VIEWS: bool, const COUNT: bool>(
+    pub(super) fn probe_rows<const VIEWS: bool, const COUNT: bool, const S: usize>(
         &mut self,
         keys: &EncodedKeys,
         refs: &mut Vec<u32>,
@@ -126,12 +137,17 @@ impl RowTable {
                 let key = keys.row(k);
                 if let Some((ph, pkey, pr)) = prev
                     && ph == h
-                    && pkey == key
+                    && (if S > 0 {
+                        same_key_n::<S>(pkey, key)
+                    } else {
+                        pkey == key
+                    })
                 {
                     refs.push(pr);
                     continue;
                 }
-                let r = self.find_or_insert::<VIEWS, COUNT>(key, heap, (h, g), limit, count)?;
+                let r =
+                    self.find_or_insert_n::<VIEWS, COUNT, S>(key, heap, (h, g), limit, count)?;
                 prev = Some((h, key, r));
                 refs.push(r);
             }
@@ -147,6 +163,21 @@ impl RowTable {
     /// `COUNT`: the lookup's key comparisons are added to `count`.
     #[inline(always)]
     pub(super) fn find_or_insert<const VIEWS: bool, const COUNT: bool>(
+        &mut self,
+        key: &[u8],
+        key_heap: &[u8],
+        hg: (u64, u64),
+        limit: usize,
+        count: &mut ProbeCount,
+    ) -> Result<u32> {
+        self.find_or_insert_n::<VIEWS, COUNT, 0>(key, key_heap, hg, limit, count)
+    }
+
+    /// [`find_or_insert`](Self::find_or_insert) for rows of a constant
+    /// stride `S` (0: the table's stride): the compare is `S / 8` word
+    /// compares with no loop (K1 step 2a prototype).
+    #[inline(always)]
+    pub(super) fn find_or_insert_n<const VIEWS: bool, const COUNT: bool, const S: usize>(
         &mut self,
         key: &[u8],
         key_heap: &[u8],
@@ -183,6 +214,7 @@ impl RowTable {
                         let (row, heap) = row_heap_at(parts, stride, *refs, r);
                         !row.is_empty() && l.eq(row, heap, key, key_heap)
                     }
+                    _ if S > 0 => same_key_n::<S>(row_at(parts, S, *refs, r), key),
                     _ => same_key(row_at(parts, stride, *refs, r), key, stride),
                 }
             })
@@ -221,5 +253,21 @@ impl RowTable {
             (key, key_heap),
             h,
         )
+    }
+}
+
+/// Whether the first `S` bytes of `row` and `key` are equal, as `S / 8`
+/// word compares (`S` a multiple of 8; a shorter slice is unequal).
+#[inline(always)]
+fn same_key_n<const S: usize>(row: &[u8], key: &[u8]) -> bool {
+    match (row.first_chunk::<S>(), key.first_chunk::<S>()) {
+        (Some(a), Some(b)) => {
+            let (a, _) = a.as_chunks::<8>();
+            let (b, _) = b.as_chunks::<8>();
+            a.iter().zip(b).fold(true, |eq, (x, y)| {
+                eq & (u64::from_ne_bytes(*x) == u64::from_ne_bytes(*y))
+            })
+        }
+        _ => false,
     }
 }
