@@ -145,6 +145,24 @@ const PYTHON_EXCEPTION: &[&str] = classes!(
     "java.lang.RuntimeException",
 );
 
+/// The class Spark throws for `CAST_INVALID_INPUT`, which depends on the
+/// target type (`QueryExecutionErrors`, v4.3.0): `invalidInputSyntaxForBooleanError`
+/// is a `SparkRuntimeException`, a datetime target a `SparkDateTimeException`,
+/// every other target a `SparkNumberFormatException`.
+fn cast_input_classes(parameters: &[(&'static str, String)]) -> &'static [&'static str] {
+    let target = parameters
+        .iter()
+        .find(|(name, _)| *name == "targetType")
+        .map_or("", |(_, value)| value.trim_matches('"'));
+    if target == "BOOLEAN" {
+        SPARK_RUNTIME_EXCEPTION
+    } else if target.starts_with("DATE") || target.starts_with("TIME") {
+        SPARK_DATE_TIME_EXCEPTION
+    } else {
+        SPARK_NUMBER_FORMAT_EXCEPTION
+    }
+}
+
 /// The Java class hierarchy Spark would raise for `class`, as
 /// `ErrorUtils.allClasses` lists it. PySpark 4.3.0
 /// (`pyspark/errors/exceptions/connect.py`, `EXCEPTION_CLASS_MAPPING`) picks
@@ -153,8 +171,14 @@ const PYTHON_EXCEPTION: &[&str] = classes!(
 /// `NumberFormatException`, ... Krishiv does not carry the thrown class, so
 /// it is chosen from the class name and SQLSTATE with the rules of the
 /// Python facade (`python/krishiv/errors.py`, `_class_for`).
-pub(crate) fn exception_classes(class: ErrorClass) -> &'static [&'static str] {
+pub(crate) fn exception_classes(
+    class: ErrorClass,
+    parameters: &[(&'static str, String)],
+) -> &'static [&'static str] {
     let name = class.name();
+    if name == "CAST_INVALID_INPUT" {
+        return cast_input_classes(parameters);
+    }
     let state = class.sql_state();
     let by_prefix: &[(&str, &[&str])] = &[
         ("INVALID_HANDLE.", SPARK_SQL_EXCEPTION),
@@ -200,13 +224,31 @@ pub(crate) fn exception_classes(class: ErrorClass) -> &'static [&'static str] {
         // reason, so the same exception class as a cancel; `errorClass` tells them apart.
         ("KRISHIV_QUERY_TIMEOUT", SPARK_SQL_EXCEPTION),
         ("KRISHIV_QUERY_KILLED", SPARK_SQL_EXCEPTION),
-        ("CAST_INVALID_INPUT", SPARK_NUMBER_FORMAT_EXCEPTION),
         (
             "INCONSISTENT_BEHAVIOR_CROSS_VERSION",
             SPARK_UPGRADE_EXCEPTION,
         ),
         ("INVALID_ARRAY_INDEX", SPARK_ARRAY_INDEX_EXCEPTION),
+        // `QueryExecutionErrors.invalidRegexGroupIndexError` (v4.3.0).
+        (
+            "INVALID_PARAMETER_VALUE.REGEX_GROUP_INDEX",
+            SPARK_RUNTIME_EXCEPTION,
+        ),
         ("INVALID_PARAMETER_VALUE", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
+        // Classes whose SQLSTATE does not say which exception Spark 4.3.0
+        // throws, each seen on a Spark 4.3.0 server.
+        ("INVALID_INTERVAL_FORMAT", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
+        ("INVALID_TIMEZONE", SPARK_DATE_TIME_EXCEPTION),
+        // A file that cannot be read is a `SparkException`
+        // (`QueryExecutionErrors.cannotReadFilesError`, v4.3.0); so is
+        // Krishiv's own class for a store that refused the read.
+        ("FAILED_READ_FILE", SPARK_EXCEPTION),
+        ("KRISHIV_OBJECT_STORE_REQUEST_FAILED", SPARK_EXCEPTION),
+        ("MALFORMED_RECORD_IN_PARSING", SPARK_EXCEPTION),
+        ("SCALAR_SUBQUERY_TOO_MANY_ROWS", SPARK_EXCEPTION),
+        ("STAR_GROUP_BY_POS", ANALYSIS_EXCEPTION),
+        ("UNSUPPORTED_TIME_TYPE", ANALYSIS_EXCEPTION),
+        ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", ANALYSIS_EXCEPTION),
         ("PARSE_", PARSE_EXCEPTION),
         ("UNSUPPORTED_DATATYPE", PARSE_EXCEPTION),
         ("INVALID_SQL_SYNTAX", PARSE_EXCEPTION),
@@ -245,7 +287,7 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
     };
     let error = error.error();
     let class = error.error_class();
-    let classes = exception_classes(class);
+    let classes = exception_classes(class, error.message_parameters());
     let mut metadata = BTreeMap::new();
     metadata.insert("classes".to_owned(), json_array(classes));
     if let Some(state) = error.sql_state() {
