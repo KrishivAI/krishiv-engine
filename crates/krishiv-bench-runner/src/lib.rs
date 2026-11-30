@@ -111,10 +111,13 @@ pub const BUILD_INFO: &str = concat!(
 /// `krishiv_alloc::remap::THRESHOLD` bytes and more as mappings on Linux (the
 /// threshold is part of the name), or mimalloc counted under `heap-stats`.
 /// Must match the `#[global_allocator]` cfgs in `main.rs`.
-#[cfg(all(not(feature = "heap-stats"), target_os = "linux"))]
+#[cfg(all(not(feature = "heap-stats"), target_os = "linux", target_env = "gnu"))]
 pub const ALLOCATOR: &str = "mimalloc+remap-8MiB";
 /// See the Linux variant.
-#[cfg(all(not(feature = "heap-stats"), not(target_os = "linux")))]
+#[cfg(all(
+    not(feature = "heap-stats"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
 pub const ALLOCATOR: &str = "mimalloc";
 /// See the Linux variant.
 #[cfg(feature = "heap-stats")]

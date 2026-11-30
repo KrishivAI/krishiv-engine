@@ -11,12 +11,15 @@ use krishiv_bench_runner::{Runner, RunnerConfig, serve};
 
 /// mimalloc, with blocks of `krishiv_alloc::remap::THRESHOLD` bytes and more
 /// as their own mappings, grown by `mremap` (Linux; perf gate L5 C3).
-#[cfg(all(not(feature = "heap-stats"), target_os = "linux"))]
+#[cfg(all(not(feature = "heap-stats"), target_os = "linux", target_env = "gnu"))]
 #[global_allocator]
 static GLOBAL: krishiv_alloc::remap::Binary<mimalloc::MiMalloc> =
     krishiv_alloc::remap::Remap(mimalloc::MiMalloc);
 
-#[cfg(all(not(feature = "heap-stats"), not(target_os = "linux")))]
+#[cfg(all(
+    not(feature = "heap-stats"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

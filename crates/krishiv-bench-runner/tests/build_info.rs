@@ -47,12 +47,15 @@ fn build_info_names_the_profile_the_target_cpu_the_branch_alignment_and_the_allo
     // results before and after a threshold change stay apart.
     #[cfg(feature = "heap-stats")]
     let allocator = "mimalloc+heap-stats".to_owned();
-    #[cfg(all(not(feature = "heap-stats"), target_os = "linux"))]
+    #[cfg(all(not(feature = "heap-stats"), target_os = "linux", target_env = "gnu"))]
     let allocator = format!(
         "mimalloc+remap-{}MiB",
         krishiv_alloc::remap::THRESHOLD >> 20
     );
-    #[cfg(all(not(feature = "heap-stats"), not(target_os = "linux")))]
+    #[cfg(all(
+        not(feature = "heap-stats"),
+        not(all(target_os = "linux", target_env = "gnu"))
+    ))]
     let allocator = "mimalloc".to_owned();
     assert_eq!(
         fields.next(),

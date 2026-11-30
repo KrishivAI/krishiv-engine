@@ -19,7 +19,7 @@ Paths are relative to this crate.
 - `release` the pressure release hook (`mi_collect(true)`)
 - `install` links the constructor and returns `release` for `krishiv_memory::set_release_hook`
 - `src/heap.rs` (feature `heap-stats`) `Counting<A>`, a global-allocator wrapper that counts live and peak heap bytes for memory measurements; `tests/heap_stats.rs` covers it
-- `src/remap.rs` (Linux) `Remap<A, const T>`, the binaries' global allocator (`Binary<A>` = `Remap<A, THRESHOLD>`, 8 MiB): blocks of at least T bytes and alignment at most a page are their own anonymous mappings, grown by `mremap(MAYMOVE)` with no copy; others go to `A` (mimalloc). Huge pages are offered from 2 MiB unless `bounded()` (perf gate L5 C3, `design/perf-c3-remap-realloc.md` in krishiv-internal)
+- `src/remap.rs` (Linux) `Remap<A, const T>`, the binaries' global allocator on Linux glibc only (musl has no constructor, so `bounded()` and the THP policy are unknown there; musl binaries keep plain mimalloc, which honours `MIMALLOC_ALLOW_THP=0`) (`Binary<A>` = `Remap<A, THRESHOLD>`, 8 MiB): blocks of at least T bytes and alignment at most a page are their own anonymous mappings, grown by `mremap(MAYMOVE)` with no copy; others go to `A` (mimalloc). Huge pages are offered from 2 MiB unless `bounded()` (perf gate L5 C3, `design/perf-c3-remap-realloc.md` in krishiv-internal)
 - `cpu_check` (x86-64 glibc, `.preinit_array`) runs `krishiv_common::cpu::check_cpuid_or_exit` before `init`, which is compiled for the build's CPU level
 - `Cargo.toml` depends on `libmimalloc-sys` (`extended`) and `krishiv-common`, and on Linux glibc on `rustix` (the constructor's file reads)
 

@@ -54,7 +54,91 @@ impl<A, const T: usize> Remap<A, T> {
     }
 }
 
-/// A fresh anonymous mapping of `size` bytes (zeroed), or null.
+impl<A: GlobalAlloc, const T: usize> Remap<A, T> {
+    /// [`GlobalAlloc::realloc`] when the old or the new size is mapped (out
+    /// of line, see [`map`]).
+    ///
+    /// # Safety
+    /// [`GlobalAlloc::realloc`]'s contract, for a block this allocator made.
+    #[cold]
+    #[inline(never)]
+    unsafe fn realloc_mapped(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let align = layout.align();
+        let old_size = layout.size();
+        match (Self::mapped(old_size, align), Self::mapped(new_size, align)) {
+            (false, false) => {
+                // SAFETY: forwarded unchanged (see the impl).
+                unsafe { self.0.realloc(ptr, layout, new_size) }
+            }
+            (true, true) => {
+                // SAFETY: `ptr` is a mapping of `old_size` bytes owned here;
+                // MAYMOVE lets the kernel move it, and on failure the old
+                // mapping is left intact (the caller keeps it).
+                match unsafe {
+                    rustix::mm::mremap(ptr.cast(), old_size, new_size, MremapFlags::MAYMOVE)
+                } {
+                    Ok(p) => {
+                        if new_size > old_size {
+                            advise(p, new_size);
+                        }
+                        p.cast()
+                    }
+                    Err(_) => ptr::null_mut(),
+                }
+            }
+            (false, true) => {
+                let p = map(new_size);
+                if !p.is_null() {
+                    // SAFETY: `ptr` holds `old_size` initialised-or-not bytes
+                    // of the caller's block, `p` is a fresh disjoint mapping
+                    // of `new_size > old_size` bytes; then the old block is
+                    // returned to `A` with its own layout.
+                    unsafe {
+                        ptr::copy_nonoverlapping(ptr, p, old_size);
+                        self.0.dealloc(ptr, layout);
+                    }
+                }
+                p
+            }
+            (true, false) => {
+                // SAFETY: `new_size` with the block's alignment was a valid
+                // layout for the caller (GlobalAlloc::realloc's contract).
+                let new = unsafe { Layout::from_size_align_unchecked(new_size, align) };
+                // SAFETY: forwarded to `A` with a valid non-zero layout
+                // (`new_size > 0` by realloc's contract).
+                let p = unsafe { self.0.alloc(new) };
+                if !p.is_null() {
+                    // SAFETY: the first `new_size < old_size` bytes of the
+                    // mapping are copied to a fresh disjoint block, then the
+                    // mapping (owned here) is released.
+                    unsafe {
+                        ptr::copy_nonoverlapping(ptr, p, new_size);
+                        let _ = rustix::mm::munmap(ptr.cast(), old_size);
+                    }
+                }
+                p
+            }
+        }
+    }
+}
+
+/// Releases a mapping of `size` bytes (out of line, see [`map`]).
+///
+/// # Safety
+/// `ptr..ptr+size` is a whole mapping this module made, not used afterwards.
+#[cold]
+#[inline(never)]
+unsafe fn unmap(ptr: *mut u8, size: usize) {
+    // SAFETY: the caller's contract.
+    let _ = unsafe { rustix::mm::munmap(ptr.cast(), size) };
+}
+
+/// A fresh anonymous mapping of `size` bytes (zeroed), or null. Out of line
+/// and cold, like every mapped path here: the global allocator's methods are
+/// inlined at each allocation site, so only the size check and the forward to
+/// `A` may stay inline (inlined, these paths grew the `dist` binary by 5%).
+#[cold]
+#[inline(never)]
 fn map(size: usize) -> *mut u8 {
     map_with(size, crate::bounded())
 }
@@ -126,7 +210,7 @@ unsafe impl<A: GlobalAlloc, const T: usize> GlobalAlloc for Remap<A, T> {
         if Self::mapped(layout.size(), layout.align()) {
             // SAFETY: `ptr` is a mapping of `layout.size()` bytes made by
             // `map` or `mremap` here (the invariant), freed once by the caller.
-            let _ = unsafe { rustix::mm::munmap(ptr.cast(), layout.size()) };
+            unsafe { unmap(ptr, layout.size()) };
             return;
         }
         // SAFETY: forwarded unchanged (see the impl).
@@ -135,62 +219,12 @@ unsafe impl<A: GlobalAlloc, const T: usize> GlobalAlloc for Remap<A, T> {
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let align = layout.align();
-        let old_size = layout.size();
-        match (Self::mapped(old_size, align), Self::mapped(new_size, align)) {
-            (false, false) => {
-                // SAFETY: forwarded unchanged (see the impl).
-                unsafe { self.0.realloc(ptr, layout, new_size) }
-            }
-            (true, true) => {
-                // SAFETY: `ptr` is a mapping of `old_size` bytes owned here;
-                // MAYMOVE lets the kernel move it, and on failure the old
-                // mapping is left intact (the caller keeps it).
-                match unsafe {
-                    rustix::mm::mremap(ptr.cast(), old_size, new_size, MremapFlags::MAYMOVE)
-                } {
-                    Ok(p) => {
-                        if new_size > old_size {
-                            advise(p, new_size);
-                        }
-                        p.cast()
-                    }
-                    Err(_) => ptr::null_mut(),
-                }
-            }
-            (false, true) => {
-                let p = map(new_size);
-                if !p.is_null() {
-                    // SAFETY: `ptr` holds `old_size` initialised-or-not bytes
-                    // of the caller's block, `p` is a fresh disjoint mapping
-                    // of `new_size > old_size` bytes; then the old block is
-                    // returned to `A` with its own layout.
-                    unsafe {
-                        ptr::copy_nonoverlapping(ptr, p, old_size);
-                        self.0.dealloc(ptr, layout);
-                    }
-                }
-                p
-            }
-            (true, false) => {
-                // SAFETY: `new_size` with the block's alignment was a valid
-                // layout for the caller (GlobalAlloc::realloc's contract).
-                let new = unsafe { Layout::from_size_align_unchecked(new_size, align) };
-                // SAFETY: forwarded to `A` with a valid non-zero layout
-                // (`new_size > 0` by realloc's contract).
-                let p = unsafe { self.0.alloc(new) };
-                if !p.is_null() {
-                    // SAFETY: the first `new_size < old_size` bytes of the
-                    // mapping are copied to a fresh disjoint block, then the
-                    // mapping (owned here) is released.
-                    unsafe {
-                        ptr::copy_nonoverlapping(ptr, p, new_size);
-                        let _ = rustix::mm::munmap(ptr.cast(), old_size);
-                    }
-                }
-                p
-            }
+        if !Self::mapped(layout.size(), layout.align()) && !Self::mapped(new_size, layout.align()) {
+            // SAFETY: forwarded unchanged (see the impl).
+            return unsafe { self.0.realloc(ptr, layout, new_size) };
         }
+        // SAFETY: the caller's realloc contract, passed on unchanged.
+        unsafe { self.realloc_mapped(ptr, layout, new_size) }
     }
 }
 

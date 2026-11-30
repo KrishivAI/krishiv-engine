@@ -11,7 +11,11 @@ fn long_version_reports_allocator() {
         .expect("run krishiv --version");
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).expect("utf-8 output");
-    let expected = if cfg!(all(feature = "mimalloc", target_os = "linux")) {
+    let expected = if cfg!(all(
+        feature = "mimalloc",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
         "allocator=mimalloc+remap-8MiB"
     } else if cfg!(feature = "mimalloc") {
         "allocator=mimalloc"
