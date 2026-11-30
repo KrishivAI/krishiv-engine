@@ -70,8 +70,9 @@ fn optimized(t: &Tpch, text: &str, on: bool) -> (Plan, Vec<RuleStep>) {
     .unwrap()
 }
 
-/// TPC-H q10, other grouping keys of the fact side, and a dimension grouped
-/// by a key it holds once per nation: with the rule on and off.
+/// TPC-H q10, other grouping keys of the fact side, a dimension grouped by a
+/// key it holds once per nation, floating-point calls and a dimension grouped
+/// by its key alone: with the rule on and off.
 #[test]
 fn moved_payloads_return_the_rows_of_the_rule_off() {
     let rt = runtime();
@@ -86,6 +87,17 @@ fn moved_payloads_return_the_rows_of_the_rule_off() {
             .to_owned(),
         "SELECT n_nationkey, n_name, count(*), sum(c_acctbal), min(c_phone) \
          FROM customer, nation WHERE c_nationkey = n_nationkey GROUP BY n_nationkey, n_name"
+            .to_owned(),
+        // Floating-point calls (N5): sums of whole doubles are exact in any
+        // order; the moments are rounded, as their last bits follow the
+        // partitioning with the rule on or off.
+        "SELECT s_suppkey, s_name, sum(CAST(l_quantity AS DOUBLE)), \
+         avg(CAST(l_quantity AS DOUBLE)), round(stddev_samp(l_quantity), 6) \
+         FROM lineitem, supplier WHERE l_suppkey = s_suppkey GROUP BY s_suppkey, s_name"
+            .to_owned(),
+        // No payload: only the key is grouped, and 60k rows make 100 groups.
+        "SELECT s_suppkey, round(var_pop(l_quantity), 6), round(kurtosis(l_quantity), 6) \
+         FROM lineitem, supplier WHERE l_suppkey = s_suppkey GROUP BY s_suppkey"
             .to_owned(),
     ];
     for q in &queries {
