@@ -652,6 +652,10 @@ fn states_of(
 /// `ShareLiteralInstances` merges q04/q11/q74's years into one body, the
 /// `customer_id` equality between the years reaches the body as
 /// `isnotnull(c_customer_id)`, a column without nulls.
+///
+/// This only decides whether the rule fires: the filter stays in the plan
+/// (the other side is kept as it is), so statistics that are stale or wrong
+/// can choose a slower plan but never change the rows.
 fn read_whole(p: &LogicalPlan, keys: &Attrs, not_null: &Attrs, stats: &dyn Statistics) -> bool {
     match &p.node {
         // A projection renaming a key or a not-NULL column (`c#1 AS c#2`)

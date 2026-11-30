@@ -224,6 +224,20 @@ fn a_null_filter_on_a_column_without_nulls_reads_the_dimension_whole() {
     assert!(r.fired(), "{:?}\n{}", r.notes, r.on.root());
 }
 
+/// D2 through a projection renaming the tested column: `isnotnull(b)` over `a AS b` is tested as
+/// `a` at the scan, so the dimension is read whole where `a` counts no nulls and refused where its
+/// null count is unknown.
+#[test]
+fn a_no_null_filter_on_a_renamed_column_reads_the_dimension_whole() {
+    let sql = "SELECT b, sum(v) FROM f JOIN \
+               (SELECT k, b FROM (SELECT k, a AS b FROM item) WHERE b IS NOT NULL) i \
+               ON f.k = i.k GROUP BY b";
+    let r = run(sql);
+    assert!(r.fired(), "{:?}\n{}", r.notes, r.on.root());
+    let r = run_over(sql, &Stats { a_nulls: None });
+    assert!(!r.fired(), "{:?}\n{}", r.notes, r.on.root());
+}
+
 /// A filter that drops rows with a key, or tests a column the join does not compare (one with
 /// nulls, or whose null count is unknown), keeps the refusal: its runtime filter can prune the fact.
 #[test]
