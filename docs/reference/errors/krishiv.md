@@ -112,6 +112,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The commit log of <root> cannot be read: <reason>. Nothing was changed; a missing or damaged entry under "_krishiv_log" needs the directory restored from a copy.
 ~~~
 
+## KRISHIV_COMPRESSED_CHUNK_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+One chunk of a <codec> compressed file inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files.
+~~~
+
 ## KRISHIV_CONCURRENT_COMMIT
 
 SQLSTATE `40001`. Only operators see its details: a server sends a client the message with its values replaced.

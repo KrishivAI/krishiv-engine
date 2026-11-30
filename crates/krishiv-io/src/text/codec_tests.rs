@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests for the compression codecs of text files: round trips, concatenated members, size limits and corrupt input.
 use bytes::Bytes;
+use krishiv_common::error::ErrorClass;
 
 use super::LineSep;
 use super::codec::{
@@ -148,12 +149,38 @@ fn joined_streams_are_all_read() {
 
 #[test]
 fn a_chunk_that_inflates_past_the_limit_is_an_error() {
-    let zeros = vec![0u8; 150 << 20];
-    for codec in [Codec::Gzip, Codec::Deflate] {
-        let packed = pack(codec, &zeros, zeros.len());
+    // 13 streams of 10 MiB in one chunk: the last step passes the limit and
+    // takes the last input byte.
+    let zeros = vec![0u8; 10 << 20];
+    for codec in [Codec::Gzip, Codec::Deflate, Codec::Bzip2] {
+        let packed = pack(codec, &zeros, zeros.len()).repeat(13);
         assert!(packed.len() < 1 << 20);
-        assert!(unpack(codec, &packed, packed.len()).is_err(), "{codec:?}");
+        let e = unpack(codec, &packed, packed.len())
+            .map(|out| out.len())
+            .expect_err("past the limit");
+        assert_too_large(&e);
     }
+}
+
+/// The limit is a resource error, not `Corrupt`: the file may be valid, so
+/// `ignoreCorruptFiles` must not skip it.
+fn assert_too_large(e: &FormatError) {
+    assert!(
+        matches!(e, FormatError::Other(k)
+            if k.error_class() == ErrorClass::KrishivCompressedChunkTooLarge),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_push_over_a_paused_decoder_is_an_internal_error() {
+    let packed = zst(&vec![b'a'; 32 << 20]);
+    let mut d = Decompressor::new(Codec::Zstd);
+    let mut out = Vec::new();
+    d.push(&packed, &mut out).expect("first piece");
+    assert!(d.pending());
+    let e = d.push(&packed, &mut out).expect_err("paused");
+    assert!(matches!(e, FormatError::Other(_)), "{e:?}");
 }
 
 #[test]
@@ -275,15 +302,16 @@ fn a_repetitive_zstd_chunk_is_decoded_in_pieces() {
     assert!((1..64 << 20).contains(&held), "{held}");
 }
 
-/// One record, or one whole file, past the limit from a single chunk is a
-/// bomb.
+/// One record, or one whole file, past the limit from a single chunk is
+/// refused, also by a lenient reader.
 #[test]
 fn a_zstd_bomb_is_an_error() {
     let packed = zst(&vec![b'a'; MAX_PUSH_OUTPUT + (16 << 20)]);
     let size = packed.len() as u64;
     let bytes = Bytes::from(packed);
     let mut lines = LineReader::new(size, ByteRange::new(0, size), false, LineSep::Default)
-        .compressed(Some(Codec::Zstd));
+        .compressed(Some(Codec::Zstd))
+        .lenient(true);
     let e = loop {
         match lines.next_line() {
             Ok(ReadChunk::NeedData(range)) => lines.push(&range, &bytes).expect("push"),
@@ -291,11 +319,25 @@ fn a_zstd_bomb_is_an_error() {
             Err(e) => break e,
         }
     };
-    assert!(matches!(e, FormatError::Corrupt(_)), "{e:?}");
+    assert_too_large(&e);
     let mut whole = WholeReader::new(size, ByteRange::new(0, size)).compressed(Some(Codec::Zstd));
     let range = whole.need().expect("range");
     let e = whole.push(&range, &bytes).expect_err("bomb");
+    assert_too_large(&e);
+}
+
+/// A few header bytes cannot make the decoder allocate more than zstd's
+/// default window: a frame declaring 256 MiB is refused before it is held.
+#[test]
+fn a_zstd_window_past_the_limit_is_corrupt() {
+    // Magic, a descriptor without the single-segment flag, window 0x90
+    // (256 MiB), then an empty last raw block.
+    let frame = [0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x90, 0x01, 0x00, 0x00];
+    let mut d = Decompressor::new(Codec::Zstd);
+    let mut out = Vec::new();
+    let e = d.push(&frame, &mut out).expect_err("window");
     assert!(matches!(e, FormatError::Corrupt(_)), "{e:?}");
+    assert!(d.buffered() < 8 << 20, "{}", d.buffered());
 }
 
 #[test]

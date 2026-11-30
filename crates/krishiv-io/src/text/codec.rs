@@ -15,6 +15,7 @@
 use std::io::Write;
 
 use bytes::Bytes;
+use krishiv_common::error::KrishivCompressedChunkTooLarge;
 
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Encoder, WrittenFile};
@@ -155,6 +156,19 @@ fn corrupt(codec: Codec, what: impl std::fmt::Display) -> FormatError {
     FormatError::Corrupt(format!("{} file: {what}", codec.suffix()))
 }
 
+/// A chunk that inflates past [`MAX_PUSH_OUTPUT`]: a resource limit, not
+/// [`FormatError::Corrupt`] (the file may be valid), so `ignoreCorruptFiles`
+/// does not skip it.
+fn too_large(codec: Codec) -> FormatError {
+    FormatError::Other(
+        KrishivCompressedChunkTooLarge {
+            codec: codec.suffix().trim_start_matches('.').to_owned(),
+            limit: MAX_PUSH_OUTPUT.to_string(),
+        }
+        .into(),
+    )
+}
+
 enum Dec {
     Gzip(Box<flate2::write::MultiGzDecoder<Vec<u8>>>),
     Deflate(Multi<flate2::Decompress>),
@@ -192,8 +206,21 @@ impl Decompressor {
         }
     }
 
+    /// The error for a chunk that inflates past [`MAX_PUSH_OUTPUT`].
+    pub(crate) fn too_large(&self) -> FormatError {
+        too_large(self.codec)
+    }
+
     /// Decompresses `input`, appending the plain bytes to `out`.
+    ///
+    /// # Errors
+    /// `Corrupt` for broken input, `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` past
+    /// [`MAX_PUSH_OUTPUT`], an internal error while [`Self::pending`].
     pub(crate) fn push(&mut self, input: &[u8], out: &mut Vec<u8>) -> FormatResult<()> {
+        if self.pending() {
+            // The input a paused run kept would be lost.
+            return Err(FormatError::Other(internal("push over a paused decoder")));
+        }
         let codec = self.codec;
         let Some(dec) = self.dec.as_mut() else {
             return Err(FormatError::Other(internal("push after finish")));
@@ -210,7 +237,7 @@ impl Decompressor {
                     return Err(io(e));
                 }
                 if d.get_ref().len() > MAX_PUSH_OUTPUT {
-                    return Err(corrupt(codec, "a chunk inflates past the size limit"));
+                    return Err(too_large(codec));
                 }
                 out.append(d.get_mut());
             }
@@ -272,6 +299,12 @@ trait Stream {
     /// Decompresses from `input` into the spare capacity of `out`; the bytes
     /// consumed and whether the stream ended.
     fn step(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<(usize, bool), String>;
+
+    /// Readies the decoder for the next stream after one ended; `false` when
+    /// a new decoder is needed.
+    fn reuse(&mut self) -> bool {
+        false
+    }
 }
 
 impl Stream for flate2::Decompress {
@@ -294,8 +327,8 @@ impl Stream for bzip2::Decompress {
     }
 }
 
-/// One Zstandard frame's decoder; its context is made at the first byte, with
-/// zstd's default window limit (128 MiB).
+/// The decoder of a file's Zstandard frames; its context is made at the first
+/// byte, with zstd's default window limit (128 MiB), and kept across frames.
 #[derive(Default)]
 struct ZstdFrame(Option<zstd::zstd_safe::DCtx<'static>>);
 
@@ -322,11 +355,20 @@ impl Stream for ZstdFrame {
             .map_err(|code| get_error_name(code).to_owned())?;
         Ok((source.pos(), left == 0))
     }
+
+    fn reuse(&mut self) -> bool {
+        use zstd::zstd_safe::ResetDirective;
+        self.0
+            .as_mut()
+            .is_none_or(|ctx| ctx.reset(ResetDirective::SessionOnly).is_ok())
+    }
 }
 
-/// Most plain bytes one pushed chunk may inflate to: gzip and zlib cannot
-/// exceed ~1032:1, so a chunk of [`COMPRESSED_CHUNK`] bytes stays within it;
-/// a bomb is an error, not an allocation.
+/// Most plain bytes one pushed chunk may inflate to (for Zstandard, whose
+/// output is handed over in pieces: into one record, or into one file read
+/// whole). gzip and zlib cannot exceed ~1032:1, so a chunk of
+/// [`COMPRESSED_CHUNK`] bytes stays within it; bzip2 and Zstandard can pass
+/// it. A bomb is an error, not an allocation.
 pub(crate) const MAX_PUSH_OUTPUT: usize = 128 << 20;
 
 /// A decoder of consecutive streams.
@@ -374,9 +416,6 @@ impl<D: Stream> Multi<D> {
                 self.paused = true;
                 return Ok(());
             }
-            if out.len() - start > MAX_PUSH_OUTPUT {
-                return Err(corrupt(codec, "a chunk inflates past the size limit"));
-            }
             self.open = true;
             let (before_out, spare) = (out.len(), out.capacity() - out.len());
             if spare < (64 << 10) {
@@ -384,9 +423,16 @@ impl<D: Stream> Multi<D> {
             }
             let (used, ended) = self.dec.step(input, out).map_err(|e| corrupt(codec, e))?;
             input = &input[used.min(input.len())..];
+            // Checked after the step: one step can pass the limit and take the
+            // last input byte.
+            if out.len() - start > MAX_PUSH_OUTPUT {
+                return Err(too_large(codec));
+            }
             full = false;
             if ended {
-                self.dec = (self.make)();
+                if !self.dec.reuse() {
+                    self.dec = (self.make)();
+                }
                 self.open = false;
             } else if used == 0 && out.len() == before_out {
                 if !input.is_empty() {

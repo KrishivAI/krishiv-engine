@@ -140,9 +140,7 @@ impl Feed {
             // One range that inflates to one record past the limit, or to a
             // whole file past it: a bomb is an error, not an allocation.
             if self.burst.min(self.buf.len()) > MAX_PUSH_OUTPUT {
-                res = Err(FormatError::Corrupt(
-                    "compressed file: a chunk inflates past the size limit".to_owned(),
-                ));
+                res = Err(d.too_large());
             } else if self.fetched >= self.size && !d.pending() {
                 res = d.finish(&mut self.buf);
             }
