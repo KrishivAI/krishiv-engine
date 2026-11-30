@@ -328,6 +328,25 @@ fn q39_session(dir: &std::path::Path, rule: bool) -> Session {
     s
 }
 
+/// The rows of the q39 shape, moments rounded to 9 places (their last bits
+/// follow the partitioning), ordered, one `|`-joined string per row.
+fn q39_rows(s: &Session) -> Vec<String> {
+    let rounded = format!(
+        "SELECT st_name, st_key, i_key, round(sd, 9), round(m, 9) FROM ({Q39_SHAPE}) ORDER BY i_key, st_key"
+    );
+    let batches = block_on(async { s.sql(&rounded).await.unwrap().collect().await.unwrap() });
+    let mut out = Vec::new();
+    for b in &batches {
+        for i in 0..b.num_rows() {
+            let row: Vec<String> = (0..b.num_columns())
+                .map(|c| arrow_cast::display::array_value_to_string(b.column(c), i).unwrap())
+                .collect();
+            out.push(row.join("|"));
+        }
+    }
+    out
+}
+
 /// The optimized plan's aggregate line of `query`.
 fn aggregate_line(s: &Session, query: &str) -> String {
     let plan = text(s, &format!("EXPLAIN EXTENDED {query}"));
@@ -364,26 +383,10 @@ fn a_key_asked_for_after_another_move_is_counted_and_used() {
     );
     // Same rows as the rule off (the moments rounded: their last bits follow
     // the partitioning either way).
-    let rounded = format!(
-        "SELECT st_name, st_key, i_key, round(sd, 9), round(m, 9) FROM ({query}) ORDER BY i_key, st_key"
-    );
-    let rows = |s: &Session| {
-        let batches = block_on(async { s.sql(&rounded).await.unwrap().collect().await.unwrap() });
-        let mut out = Vec::new();
-        for b in &batches {
-            for i in 0..b.num_rows() {
-                let row: Vec<String> = (0..b.num_columns())
-                    .map(|c| arrow_cast::display::array_value_to_string(b.column(c), i).unwrap())
-                    .collect();
-                out.push(row.join("|"));
-            }
-        }
-        out
-    };
-    let want = rows(&open(false));
+    let want = q39_rows(&open(false));
     // `s_item` determines `s_store` (`id % 1000` fixes `id % 10`): 1,000 groups.
     assert_eq!(want.len(), 1_000);
-    assert_eq!(rows(&on), want);
+    assert_eq!(q39_rows(&on), want);
 }
 
 /// The rounds of one planning share one counting budget (review nit of #1100):
@@ -424,23 +427,7 @@ fn a_later_round_with_no_time_left_counts_nothing_and_the_rows_stay() {
     // `stores` moved (its name is gone from the aggregate), `items` did not
     // (the aggregate still groups by its key).
     assert!(!agg.contains("st_name") && agg.contains("i_key#"), "{agg}");
-    let rounded = format!(
-        "SELECT st_name, st_key, i_key, round(sd, 9), round(m, 9) FROM ({Q39_SHAPE}) ORDER BY i_key, st_key"
-    );
-    let rows = |s: &Session| {
-        let batches = block_on(async { s.sql(&rounded).await.unwrap().collect().await.unwrap() });
-        let mut out = Vec::new();
-        for b in &batches {
-            for i in 0..b.num_rows() {
-                let row: Vec<String> = (0..b.num_columns())
-                    .map(|c| arrow_cast::display::array_value_to_string(b.column(c), i).unwrap())
-                    .collect();
-                out.push(row.join("|"));
-            }
-        }
-        out
-    };
-    let want = rows(&q39_session(dir.path(), false));
+    let want = q39_rows(&q39_session(dir.path(), false));
     assert_eq!(want.len(), 1_000);
-    assert_eq!(rows(&s), want);
+    assert_eq!(q39_rows(&s), want);
 }
