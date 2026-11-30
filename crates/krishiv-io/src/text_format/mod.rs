@@ -2,7 +2,7 @@
 //! Spark's `text` format: [`TextFormat`], lines (or a whole file) into one
 //! `value` string column, and an encoder for one string column. Files in the
 //! Hadoop codecs (`.gz`, `.deflate`, `.bz2`, `.lz4`, `.snappy`) read and write as in Spark,
-//! and Zstandard files read from the Spark 4.1 profile ([`crate::text::codec`]).
+//! and Zstandard files read from the Spark 4.1 profile (`text::codec`).
 
 mod convert;
 mod decode;
