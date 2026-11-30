@@ -2,10 +2,14 @@
 //! Schema inference (Spark's `JsonInferSchema`), with `samplingRatio`
 //! reproducing Spark's row sampling.
 
+use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use bytes::Bytes;
 use futures::future::BoxFuture;
+use futures::{StreamExt, TryStreamExt};
 use krishiv_kernels::datetime_pattern::Purpose;
 use krishiv_kernels::json::decimal::{
     LONG_DECIMAL, NumberDecimal, is_not_decimal, merge_decimals, number_decimal, string_decimal,
@@ -21,6 +25,7 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
 use crate::text::Datetimes;
+use crate::text::drive::{InferPartition, infer_partition};
 use crate::text::reader::{LineReader, ReadChunk, WholeReader};
 use krishiv_common::error::{
     ColumnAlreadyExists, InvalidJsonRecordType, MalformedRecordInParsingWithoutSuggestion,
@@ -395,63 +400,120 @@ fn arrow_type(t: &Ty) -> DataType {
     }
 }
 
-/// The JSON records of `file` from `range`, calling `f` with each parsed
-/// object until it returns `false`.
+/// One file read whole (`multiLine`).
 struct Ctx<'a> {
     io: &'a IoContext,
     file: &'a FileRef,
     o: &'a JsonOptions,
 }
 
-/// Reads `range` of `ctx.file` record by record, calling `f` with each
-/// object until it returns `false`.
-async fn for_each_line(
-    ctx: &Ctx<'_>,
-    range: ByteRange,
+/// What every partition's type inference reads, owned so that a partition
+/// can run on a blocking thread.
+struct Shared {
+    opts: JsonOptions,
+    dt: Datetimes,
     syntax: Syntax,
-    mut f: impl FnMut(&Result<Top, Reason>) -> FormatResult<bool>,
-) -> FormatResult<()> {
-    let codec = crate::text::codec::Codec::of_path(ctx.file.path.as_ref());
+    time_type: bool,
+    default_ntz: bool,
+    legacy: bool,
+}
+
+impl Shared {
+    fn infer(&self) -> Infer<'_> {
+        Infer {
+            prefers_decimal: self.opts.prefers_decimal,
+            primitives_as_string: self.opts.primitives_as_string,
+            infer_timestamp: self.opts.infer_timestamp,
+            time_type: self.time_type,
+            default_ntz: self.default_ntz,
+            legacy: self.legacy,
+            dt: &self.dt,
+        }
+    }
+
+    fn root(&self) -> Root<'_> {
+        Root {
+            mode: self.opts.mode,
+            corrupt: &self.opts.corrupt_column,
+        }
+    }
+}
+
+/// The type inference of one partition of line-delimited JSON: its splits'
+/// records in order, sampled as Spark samples the partition.
+struct Part {
+    /// The splits not started yet, in order.
+    splits: VecDeque<(FileRef, ByteRange)>,
+    /// The split being read and its file.
+    reading: Option<(FileRef, LineReader)>,
+    sampler: Option<Sampler>,
+    /// No type before the partition's first record ([`Root::absorb`]).
+    ty: Option<Ty>,
+}
+
+fn line_reader(file: &FileRef, range: ByteRange, o: &JsonOptions) -> LineReader {
+    let codec = crate::text::codec::Codec::of_path(file.path.as_ref());
     let range = if codec.is_some() {
-        ByteRange::whole(ctx.file.size)
+        ByteRange::whole(file.size)
     } else {
         range
     };
-    let mut r = LineReader::new(ctx.file.size, range, true, ctx.o.line_sep.clone())
+    LineReader::new(file.size, range, true, o.line_sep.clone())
         .compressed(codec)
-        .lenient(ctx.o.ignore_corrupt_files);
-    loop {
-        match r.next_line().map_err(|e| e.at(&ctx.file.display_path()))? {
-            ReadChunk::End => return Ok(()),
-            ReadChunk::Line(line, at) => {
-                let line = if at == 0 {
-                    line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
-                } else {
-                    &line[..]
+        .lenient(o.ignore_corrupt_files)
+}
+
+impl InferPartition for Part {
+    type Shared = Shared;
+
+    fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+        let (inf, root) = (sh.infer(), sh.root());
+        loop {
+            let Some((file, r)) = &mut self.reading else {
+                let Some((file, range)) = self.splits.pop_front() else {
+                    return Ok(None);
                 };
-                if line
-                    .iter()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                {
-                    continue;
+                let r = line_reader(&file, range, &sh.opts);
+                self.reading = Some((file, r));
+                continue;
+            };
+            match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+                ReadChunk::End => self.reading = None,
+                ReadChunk::NeedData(need) => return Ok(Some((file.clone(), need))),
+                ReadChunk::Line(line, at) => {
+                    let line = if at == 0 {
+                        line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
+                    } else {
+                        &line[..]
+                    };
+                    if line
+                        .iter()
+                        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+                    {
+                        continue;
+                    }
+                    if let Some(sm) = &mut self.sampler
+                        && !sm.take()
+                    {
+                        continue;
+                    }
+                    let text = sh.opts.charset.decode(line).into_owned();
+                    let rec = parse_line(&text, sh.syntax);
+                    self.ty = root.absorb(&inf, self.ty.take(), &rec)?;
                 }
-                let text = ctx.o.charset.decode(line).into_owned();
-                if !f(&parse_line(&text, syntax))? {
-                    return Ok(());
-                }
-            }
-            ReadChunk::NeedData(need) => {
-                let got = ctx
-                    .io
-                    .get_ranges(ctx.file, std::slice::from_ref(&need))
-                    .await?;
-                let bytes = got
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-                r.push(&need, &bytes)?;
             }
         }
+    }
+
+    fn push(&mut self, range: &Range<u64>, bytes: &Bytes) -> FormatResult<()> {
+        match &mut self.reading {
+            Some((_, r)) => r.push(range, bytes),
+            None => Err(FormatError::Other(internal("bytes for no split"))),
+        }
+    }
+
+    fn buffered_bytes(&self) -> usize {
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
     }
 }
 
@@ -602,34 +664,39 @@ pub(crate) fn infer<'a>(
                 })
                 .collect();
             let parts = plan(&split_config(o)?, &listing);
-            let run_part = |p: &crate::split::FilePartition| {
-                let p = p.clone();
-                let (inf, rm, ctx_of) = (&inf, rm, &ctx_of);
-                async move {
-                    let mut sampler = (ratio <= 0.99).then(|| Sampler::new(ratio, p.index));
-                    let mut part = None;
-                    for s in &p.splits {
-                        let file = &files[s.file];
-                        let ctx = ctx_of(file);
-                        for_each_line(&ctx, s.range, syntax, |rec| {
-                            if let Some(sm) = &mut sampler
-                                && !sm.take()
-                            {
-                                return Ok(true);
-                            }
-                            part = rm.absorb(inf, part.take(), rec)?;
-                            Ok(true)
-                        })
-                        .await?;
-                    }
-                    FormatResult::Ok(part)
-                }
-            };
-            // Each partition is independent (Spark's per-partition reduce), so they run on
-            // threads of their own, at most one per core, and fold in partition order.
-            let results = run_partitions(&parts, &run_part).await?;
-            for part in results {
-                root = rm.fold(std::mem::replace(&mut root, Ty::Null), part?)?;
+            let jobs: Vec<Part> = parts
+                .iter()
+                .map(|p| Part {
+                    splits: p
+                        .splits
+                        .iter()
+                        .map(|s| (files[s.file].clone(), s.range))
+                        .collect(),
+                    reading: None,
+                    sampler: (ratio <= 0.99).then(|| Sampler::new(ratio, p.index)),
+                    ty: None,
+                })
+                .collect();
+            let shared = Arc::new(Shared {
+                opts: opts.clone(),
+                dt: Datetimes::new(o, Purpose::Parse)?,
+                syntax,
+                time_type: inf.time_type,
+                default_ntz: inf.default_ntz,
+                legacy: inf.legacy,
+            });
+            let lanes = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            // Each partition is independent (Spark's per-partition reduce):
+            // they are inferred together, folded in partition order, and the
+            // error is that of the first failing partition.
+            let mut typed = futures::stream::iter(jobs)
+                .map(|part| {
+                    let shared = Arc::clone(&shared);
+                    async move { infer_partition(io, &shared, part).await }
+                })
+                .buffered(lanes);
+            while let Some(part) = typed.try_next().await? {
+                root = rm.fold(std::mem::replace(&mut root, Ty::Null), part.ty)?;
             }
         }
         // Fields are sorted by name, as Spark's inference sorts them.
@@ -657,154 +724,4 @@ pub(crate) fn infer<'a>(
         }
         Ok(Arc::new(Schema::new(fields)))
     })
-}
-
-/// Runs `run` over `parts`, results in `parts` order. On a multi-thread tokio runtime the partitions
-/// run on up to `available_parallelism` scoped threads under `block_in_place`, each driving its futures
-/// with the runtime handle (so the runtime's I/O and timer drivers keep serving the reads). On a
-/// current-thread runtime, or with one partition or core, they are awaited one after another on the
-/// caller's task: blocking a current-thread runtime would stall the reads it must wake.
-async fn run_partitions<P: Sync, F, Fut>(
-    parts: &[P],
-    run: &F,
-) -> FormatResult<Vec<FormatResult<Option<Ty>>>>
-where
-    F: Fn(&P) -> Fut + Sync,
-    Fut: std::future::Future<Output = FormatResult<Option<Ty>>>,
-{
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(parts.len());
-    let handle = tokio::runtime::Handle::try_current().ok();
-    let parallel = threads > 1
-        && handle
-            .as_ref()
-            .is_none_or(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-    if !parallel {
-        let mut out = Vec::with_capacity(parts.len());
-        for p in parts {
-            out.push(run(p).await);
-        }
-        return Ok(out);
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let work = || {
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut done = Vec::new();
-                        loop {
-                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(p) = parts.get(i) else { break };
-                            let r = match &handle {
-                                Some(h) => h.block_on(run(p)),
-                                None => futures::executor::block_on(run(p)),
-                            };
-                            done.push((i, r));
-                        }
-                        done
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .flat_map(|w| w.join().unwrap_or_default())
-                .collect::<Vec<_>>()
-        })
-    };
-    let mut out = if handle.is_some() {
-        tokio::task::block_in_place(work)
-    } else {
-        work()
-    };
-    out.sort_by_key(|(i, _)| *i);
-    if out.len() != parts.len() {
-        return Err(FormatError::Other(internal(
-            "a JSON inference thread panicked",
-        )));
-    }
-    Ok(out.into_iter().map(|(_, r)| r).collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn partitions_come_back_in_order_on_many_threads() {
-        let parts: Vec<usize> = (0..64).collect();
-        let run = |p: &usize| {
-            let p = *p;
-            async move {
-                // Later partitions finish first, so an unordered join would show.
-                std::thread::sleep(std::time::Duration::from_micros((64 - p as u64) * 50));
-                FormatResult::Ok(Some(if p.is_multiple_of(2) {
-                    Ty::Long
-                } else {
-                    Ty::Str
-                }))
-            }
-        };
-        let out = futures::executor::block_on(run_partitions(&parts, &run)).expect("no panic");
-        assert_eq!(out.len(), 64);
-        for (i, r) in out.into_iter().enumerate() {
-            let ty = r.expect("ok").expect("some");
-            assert!(matches!(ty, Ty::Long) == (i % 2 == 0), "partition {i}");
-        }
-    }
-
-    #[test]
-    fn a_partition_error_stays_in_its_slot() {
-        let parts: Vec<usize> = (0..8).collect();
-        let run = |p: &usize| {
-            let p = *p;
-            async move {
-                if p == 5 {
-                    Err(FormatError::Other(internal("boom")))
-                } else {
-                    Ok(None)
-                }
-            }
-        };
-        let out = futures::executor::block_on(run_partitions(&parts, &run)).expect("no panic");
-        assert!(out[5].is_err());
-        assert_eq!(out.iter().filter(|r| r.is_err()).count(), 1);
-    }
-
-    #[test]
-    fn a_panicking_partition_is_an_error_not_an_abort() {
-        let parts: Vec<usize> = (0..8).collect();
-        let run = |p: &usize| {
-            let p = *p;
-            async move {
-                assert!(p != 3, "partition 3 panics");
-                Ok(None)
-            }
-        };
-        assert!(futures::executor::block_on(run_partitions(&parts, &run)).is_err());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_current_thread_runtime_is_awaited_not_blocked() {
-        let parts: Vec<usize> = (0..8).collect();
-        // A read that needs the runtime to wake it would hang if the runtime thread were blocked.
-        let run = |_: &usize| async {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            FormatResult::Ok(None)
-        };
-        let out = run_partitions(&parts, &run).await.expect("ok");
-        assert_eq!(out.len(), 8);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn a_multi_thread_runtime_still_serves_timers() {
-        let parts: Vec<usize> = (0..8).collect();
-        let run = |_: &usize| async {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            FormatResult::Ok(None)
-        };
-        let out = run_partitions(&parts, &run).await.expect("ok");
-        assert_eq!(out.len(), 8);
-    }
 }

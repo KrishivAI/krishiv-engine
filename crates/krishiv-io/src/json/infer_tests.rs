@@ -234,3 +234,111 @@ fn failfast_names_a_top_level_timestamp_ntz() {
     let e = infer(b"\"2024-01-02T03:04:05\"\n", &o).expect_err("FAILFAST");
     assert_eq!(named(&e), "TIMESTAMP_NTZ");
 }
+
+/// A runtime of four threads, as the compute runtime is for a statement.
+fn four_threads() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("runtime")
+}
+
+/// Inference over `refs` on a runtime of four threads (as the compute
+/// runtime is for a statement), so partitions infer on its blocking threads
+/// side by side.
+fn infer_threaded(
+    io: &crate::io::IoContext,
+    refs: &[FileRef],
+    o: &crate::options::FormatOptions,
+) -> Result<arrow_schema::SchemaRef, KrishivError> {
+    four_threads()
+        .block_on(JsonFormat.infer_schema(io, refs, o))
+        .map_err(|e| e.into_error("f.json"))
+}
+
+#[test]
+fn partitions_inferred_together_widen_as_one_pass_does() {
+    // 16 files: `a` turns into a double and `b` into a string only in late
+    // files, so a lost or reordered partition would change the schema.
+    let files: Vec<(String, String)> = (0..16)
+        .map(|f| {
+            let mut text = String::new();
+            for r in 0..200 {
+                let a = if f == 11 && r == 7 { "1.5" } else { "1" };
+                let b = if f == 15 && r == 199 { "\"x\"" } else { "2" };
+                text.push_str(&format!("{{\"a\":{a},\"b\":{b},\"f{f}\":true}}\n"));
+            }
+            (format!("{f:02}.json"), text)
+        })
+        .collect();
+    let staged: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_bytes()))
+        .collect();
+    let (_rt, sched, refs) = stage(&staged);
+    let io = sched.context();
+    let one = options(&serde_json::json!({
+        "inferenceMaxPartitionBytes": "1000000000",
+        "inferenceMinPartitionNum": "1",
+    }));
+    let many = options(&serde_json::json!({
+        "inferenceMaxPartitionBytes": "512",
+        "inferenceOpenCostInBytes": "1",
+    }));
+    let one = infer_threaded(&io, &refs, &one).expect("one partition");
+    let many = infer_threaded(&io, &refs, &many).expect("many partitions");
+    assert_eq!(one, many);
+    let ty = |n: &str| many.field_with_name(n).expect("field").data_type().clone();
+    assert_eq!(ty("a"), arrow_schema::DataType::Float64);
+    assert_eq!(ty("b"), arrow_schema::DataType::Utf8View);
+    assert_eq!(many.fields().len(), 18);
+}
+
+#[test]
+fn the_error_is_that_of_the_first_failing_partition() {
+    // Both bad files fail FAILFAST, naming different types; the one earlier
+    // in partition order is reported however the partitions finish.
+    let mut good = String::new();
+    for _ in 0..5_000 {
+        good.push_str("{\"a\":1}\n");
+    }
+    let mut slow = good.clone();
+    slow.push_str("5\n");
+    let (_rt, sched, refs) = stage(&[
+        ("a.json", good.as_bytes()),
+        ("b.json", slow.as_bytes()),
+        ("c.json", b"\"s\"\n{\"a\":1}\n"),
+    ]);
+    let io = sched.context();
+    let o = options(&serde_json::json!({
+        "mode": "FAILFAST",
+        "inferenceMaxPartitionBytes": "100000000",
+        "inferenceOpenCostInBytes": "100000000",
+    }));
+    let e = infer_threaded(&io, &refs, &o).expect_err("FAILFAST");
+    assert_eq!(named(&e), "BIGINT");
+}
+
+#[test]
+fn inference_reserves_what_its_readers_hold() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let mut text = String::new();
+    for r in 0..100_000 {
+        text.push_str(&format!("{{\"a\":{r}}}\n"));
+    }
+    let (_rt, sched, refs) = stage(&[("a.json", text.as_bytes()), ("b.json", b"{\"a\":1}\n")]);
+    let o = options(&serde_json::json!({}));
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    infer_threaded(&io, &refs, &o).expect("infer");
+    assert_eq!(query.reserved(), 0, "everything is released");
+    let tiny = TreePool::new(&MemoryConfig {
+        limit: Some(1 << 10),
+        ..MemoryConfig::default()
+    });
+    let io = sched.context().with_memory(tiny.child("q", None));
+    let e = infer_threaded(&io, &refs, &o).expect_err("a 1 KiB pool cannot hold a chunk");
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+}
