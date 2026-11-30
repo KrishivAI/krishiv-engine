@@ -92,7 +92,7 @@ async fn frame_of_relation(
     relation: Option<&pb::Relation>,
 ) -> Result<DataFrame, KrishivError> {
     let empty = pb::Relation::default();
-    request_relation(entry, relation.unwrap_or(&empty))
+    request_relation(entry, relation.unwrap_or(&empty), options)
         .await?
         .frame(entry.session(), options.clone())
         .await
@@ -109,7 +109,7 @@ async fn frame(
     limits: &ExecuteLimits,
 ) -> Result<DataFrame, KrishivError> {
     let empty = pb::Plan::default();
-    request_plan(entry, plan.unwrap_or(&empty), limits)
+    request_plan(entry, plan.unwrap_or(&empty), limits, options)
         .await?
         .frame(entry.session(), options.clone())
         .await
@@ -161,7 +161,8 @@ async fn analyze(
             // translated plan; SQL `VALUES` is SQL text until analysis and answers false. The
             // plan is still analyzed so that an invalid one fails as in Spark.
             let empty = pb::Plan::default();
-            let requested = request_plan(entry, l.plan.as_ref().unwrap_or(&empty), limits).await?;
+            let requested =
+                request_plan(entry, l.plan.as_ref().unwrap_or(&empty), limits, options).await?;
             let is_local = matches!(
                 requested.plan.root().node,
                 PlanNode::InlineTable { .. } | PlanNode::Read(ReadSource::Local(_))
