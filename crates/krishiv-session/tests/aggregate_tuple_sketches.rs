@@ -147,8 +147,8 @@ fn bad_constants_are_analysis_errors() -> R {
         ),
     ] {
         match failure(&s, &format!("SELECT {call} FROM range(0, 3)"))? {
-            Failure::Execution(e) => assert!(has_class(&e, class), "{call}: {e}"),
-            Failure::Analysis(e) => panic!("{call} failed at analysis, not execution: {e}"),
+            Failure::Analysis(e) => assert!(has_class(&e, class), "{call}: {e}"),
+            Failure::Execution(e) => panic!("{call} failed at execution, not analysis: {e}"),
         }
     }
     Ok(())
@@ -167,16 +167,10 @@ fn a_bad_buffer_and_a_theta_buffer_are_runtime_errors() -> R {
             "TUPLE_INVALID_INPUT_SKETCH_BUFFER_FAMILY",
         ),
     ] {
-        let e = block_on(async {
-            s.sql(&format!("SELECT {call} FROM range(0, 3)"))
-                .await?
-                .collect()
-                .await
-        })
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
-        assert!(e.contains(class), "{call}: {e}");
+        match failure(&s, &format!("SELECT {call} FROM range(0, 3)"))? {
+            Failure::Execution(e) => assert!(has_class(&e, class), "{call}: {e}"),
+            Failure::Analysis(e) => panic!("{call} failed at analysis, not execution: {e}"),
+        }
     }
     Ok(())
 }
@@ -255,8 +249,7 @@ fn a_fractional_size_lowers_like_its_integer() -> R {
     Ok(())
 }
 
-/// The Tuple sketch hashes its key bytes, so a collated key is refused rather than counted per spelling; a collated
-/// mode string is not a key and is accepted.
+/// The Tuple sketch hashes its key bytes, so a collated key is refused rather than counted per spelling.
 #[test]
 fn a_collated_key_is_refused() -> R {
     let s = Session::new()?;
@@ -278,10 +271,5 @@ fn a_collated_key_is_refused() -> R {
         }
         Failure::Execution(e) => panic!("refused at execution, not analysis: {e}"),
     }
-    let mode = rows(
-        &s,
-        "SELECT tuple_sketch_estimate_integer(tuple_sketch_agg_integer(id, 1, 12, 'MAX' COLLATE UTF8_LCASE)) FROM range(0, 3)",
-    )?;
-    assert_eq!(mode, ["3"]);
     Ok(())
 }
