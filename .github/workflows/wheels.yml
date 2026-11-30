@@ -82,6 +82,8 @@ jobs:
         run: |
           mkdir -p target/pgo
           zstd -q -d -f pgo/krishiv-x86_64.profdata.zst -o target/pgo/krishiv-x86_64.profdata
+          sha=$(sed -n 's/^sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' pgo/krishiv-x86_64.provenance.toml)
+          echo "${sha:?no sha256 in pgo/krishiv-x86_64.provenance.toml}  target/pgo/krishiv-x86_64.profdata" | sha256sum -c -
           echo "PGO_PROFILE=$GITHUB_WORKSPACE/target/pgo/krishiv-x86_64.profdata" >> "$GITHUB_ENV"
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -176,6 +178,8 @@ jobs:
         run: |
           mkdir -p target/pgo
           zstd -q -d -f pgo/krishiv-x86_64.profdata.zst -o target/pgo/krishiv-x86_64.profdata
+          sha=$(sed -n 's/^sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' pgo/krishiv-x86_64.provenance.toml)
+          echo "${sha:?no sha256 in pgo/krishiv-x86_64.provenance.toml}  target/pgo/krishiv-x86_64.profdata" | sha256sum -c -
           echo "PGO_PROFILE=$GITHUB_WORKSPACE/target/pgo/krishiv-x86_64.profdata" >> "$GITHUB_ENV"
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0

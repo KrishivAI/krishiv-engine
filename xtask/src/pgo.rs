@@ -10,8 +10,9 @@
 //! `llvm-profdata` and writes them zstd-compressed to [`PROFILE`], with its
 //! provenance in [`PROVENANCE`]. `use` decompresses that file under
 //! `target/pgo/`, refuses unless its sha256 is the one [`PROVENANCE`] records,
-//! and prints the `RUSTFLAGS` of a profiled build ([`use_rustflags`]). `runner` builds the profiled dist
-//! `krishiv-bench-runner` the bench harness measures (`target/dist/`).
+//! and prints the `RUSTFLAGS` of a profiled build ([`use_rustflags`]).
+//! `runner` builds the profiled dist `krishiv-bench-runner` the bench harness
+//! measures (`target/dist/`).
 //!
 //! A profile older than the source is not an error: rustc warns about the
 //! functions whose hashes changed and builds them without profile data, which
@@ -221,6 +222,11 @@ pub fn sha256_hex(sha256sum_out: &str) -> Option<&str> {
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }
 
+/// Whether `git status --porcelain` output lists any change (tracked or untracked).
+pub fn tree_is_dirty(porcelain: &str) -> bool {
+    porcelain.lines().any(|l| !l.trim().is_empty())
+}
+
 /// The CPU model from `/proc/cpuinfo` text.
 pub fn cpu_model(cpuinfo: &str) -> Option<&str> {
     cpuinfo
@@ -325,6 +331,14 @@ fn run_use(root: &Path) -> Result<PathBuf, String> {
 }
 
 fn run_train(root: &Path, sf: u32) -> Result<(), String> {
+    // Before anything is built or written: training rewrites the tracked
+    // profile, so a later status would always be dirty.
+    let dirty = tree_is_dirty(&capture(
+        Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(root),
+        "git status",
+    )?);
     let rustc_vv = capture(Command::new("rustc").arg("-vV"), "rustc -vV")?;
     let host = host_triple(&rustc_vv).ok_or("rustc -vV printed no host line")?;
     if host != TARGET {
@@ -408,14 +422,6 @@ fn run_train(root: &Path, sf: u32) -> Result<(), String> {
             .current_dir(root),
         "git rev-parse",
     )?;
-    let dirty = !capture(
-        Command::new("git")
-            .args(["status", "--porcelain"])
-            .current_dir(root),
-        "git status",
-    )?
-    .trim()
-    .is_empty();
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let prov = Provenance {
         commit: format!("{}{}", head.trim(), if dirty { "+dirty" } else { "" }),
@@ -498,9 +504,6 @@ mod tests {
         assert!(check_train_output("nothing").is_err());
     }
 
-    /// The release builds use the flags `pgo use` prints: binaries.yml runs it;
-    /// wheels.yml and the Docker image spell them out (no Rust toolchain on the
-    /// wheel host; no xtask in the image), each `-Cprofile-use=` with the flag.
     /// The lines of the `- artifact: <row>` matrix entry, up to the next entry or `steps:`.
     fn matrix_row<'a>(text: &'a str, row: &str) -> &'a str {
         let head = format!("- artifact: {row}\n");
@@ -546,6 +549,14 @@ mod tests {
     }
 
     #[test]
+    fn dirty_tree_is_any_porcelain_entry() {
+        assert!(!tree_is_dirty(""));
+        assert!(!tree_is_dirty("\n"));
+        assert!(tree_is_dirty(" M xtask/src/pgo.rs\n"));
+        assert!(tree_is_dirty("?? scratch.txt\n"));
+    }
+
+    #[test]
     fn checked_in_profile_has_a_provenance_record() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let text = std::fs::read_to_string(root.join(PROVENANCE)).unwrap_or_default();
@@ -561,6 +572,9 @@ mod tests {
         assert_eq!(matrix_row(t, "c"), "");
     }
 
+    /// The release builds use the flags `pgo use` prints: binaries.yml runs it;
+    /// wheels.yml and the Docker image spell them out (no Rust toolchain on the
+    /// wheel host; no xtask in the image), each `-Cprofile-use=` with the flag.
     #[test]
     fn release_builds_use_the_profile_flags() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
