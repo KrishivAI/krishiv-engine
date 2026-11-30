@@ -55,6 +55,14 @@ pub(crate) struct SchemaOptions {
     /// `datetimeRebaseMode` is `LEGACY`: a file not written by Spark is read
     /// as if in the legacy calendar (`calendar::rebased_datetime_roots`).
     pub(crate) legacy_rebase: bool,
+    /// `spark.sql.legacy.parquet.nanosAsLong`: an `INT64 TIMESTAMP(NANOS)`
+    /// column is a `bigint` of its stored nanoseconds, unless the footer's
+    /// Spark schema types it (a Spark 4.3 file), as Spark reads them.
+    pub(crate) nanos_as_long: bool,
+    /// The session's Spark release has the nanosecond timestamp types (4.3 on). Before it, a footer
+    /// Spark schema that names one fails to parse there and is not used: the Parquet types decide
+    /// (`ParquetFileFormat.deserializeSchemaString` swallows the failure).
+    pub(crate) nanos_types_known: bool,
 }
 
 /// One row group as planned and pruned.
@@ -92,6 +100,11 @@ pub struct ParquetMetadata {
     pub(crate) variants: super::variant::Variants,
     /// The top-level columns that are geometries or geographies (see [`super::geo`]).
     pub(crate) geos: super::geo::Geos,
+    /// The footer's Spark schema holds a nanosecond timestamp type (Spark
+    /// 4.3's `timestamp_ntz(p)` / `timestamp_ltz(p)`, `p` 7..=9): a session
+    /// without `spark.sql.timestampNanosTypes.enabled` may not infer it
+    /// (`FEATURE_NOT_ENABLED`, [`super::ParquetFormat`]'s `infer_schema`).
+    pub(crate) footer_nanos: bool,
     statistics: FileStatistics,
     heap: usize,
 }
@@ -248,8 +261,37 @@ fn describe_checked(
     options: SchemaOptions,
 ) -> FormatResult<ParquetMetadata> {
     let row_groups = check(meta, size)?;
-    let inferred = ArrowReaderMetadata::try_new(Arc::clone(meta), ArrowReaderOptions::new())
-        .map_err(footer_error)?;
+    let footer_names_nanos = super::intervals::footer_schema(
+        meta.file_metadata().key_value_metadata(),
+    )
+    .is_some_and(|t| {
+        t.any_type(&|t| {
+            matches!(
+                t,
+                krishiv_types::DataType::TimestampNanos { .. }
+                    | krishiv_types::DataType::TimestampNtzNanos { .. }
+            )
+        })
+    });
+    let footer_nanos = footer_names_nanos && options.nanos_types_known;
+    // A footer schema an earlier release cannot parse is not read at all: every reader of it below
+    // (collations, intervals, variants, geometries) takes `key_values`, and the Arrow schema a Krishiv
+    // writer embeds beside it (which Spark never reads) is skipped too, so only the Parquet types decide.
+    let footer_dropped = footer_names_nanos && !options.nanos_types_known;
+    let key_values = if footer_dropped {
+        None
+    } else {
+        meta.file_metadata().key_value_metadata()
+    };
+    let options = SchemaOptions {
+        nanos_as_long: options.nanos_as_long && !footer_nanos,
+        ..options
+    };
+    let inferred = ArrowReaderMetadata::try_new(
+        Arc::clone(meta),
+        ArrowReaderOptions::new().with_skip_arrow_metadata(footer_dropped),
+    )
+    .map_err(footer_error)?;
     let descr = meta.file_metadata().schema_descr();
     let hint = Arc::new(Schema::new_with_metadata(
         inferred
@@ -260,7 +302,7 @@ fn describe_checked(
             .collect::<Vec<_>>(),
         inferred.schema().metadata().clone(),
     ));
-    let hint = match super::collation::restore(&hint, meta.file_metadata().key_value_metadata()) {
+    let hint = match super::collation::restore(&hint, key_values) {
         Some(restored) => Arc::new(restored),
         None => hint,
     };
@@ -274,15 +316,15 @@ fn describe_checked(
             .iter()
             .map(|f| Arc::new(spark_read_field(f)))
             .collect::<Vec<FieldRef>>(),
-        meta.file_metadata().key_value_metadata(),
+        key_values,
     );
-    let (fields, variants) = super::variant::Variants::engine_fields(
-        descr,
-        meta.file_metadata().key_value_metadata(),
-        &typed,
-    );
-    let (fields, geos) =
-        super::geo::Geos::engine_fields(descr, meta.file_metadata().key_value_metadata(), fields)?;
+    let typed = if options.nanos_as_long {
+        super::intervals::nanos_as_long(typed, descr)
+    } else {
+        typed
+    };
+    let (fields, variants) = super::variant::Variants::engine_fields(descr, key_values, &typed);
+    let (fields, geos) = super::geo::Geos::engine_fields(descr, key_values, fields)?;
     let schema = Arc::new(Schema::new_with_metadata(
         fields,
         reader.schema().metadata().clone(),
@@ -338,6 +380,7 @@ fn describe_checked(
         legacy_writer,
         variants,
         geos,
+        footer_nanos,
         statistics,
         heap,
     })
@@ -689,9 +732,14 @@ fn file_statistics(row_groups: &[RowGroup]) -> FileStatistics {
     for (i, rg) in row_groups.iter().enumerate() {
         for c in &rg.statistics.columns {
             match columns.iter_mut().find(|m| m.path == c.path) {
-                None if i == 0 => columns.push(c.clone()),
+                None if i == 0 => {
+                    let mut c = c.clone();
+                    c.unit_width_sum = unit_width(&c);
+                    columns.push(c);
+                }
                 None => {}
                 Some(m) => {
+                    m.unit_width_sum = m.unit_width_sum.zip(unit_width(c)).map(|(a, b)| a + b);
                     m.null_count = sum(&m.null_count, &c.null_count);
                     m.nan_count = sum(&m.nan_count, &c.nan_count);
                     m.min = bound(&m.min, &c.min, std::cmp::Ordering::Less);
@@ -711,6 +759,24 @@ fn file_statistics(row_groups: &[RowGroup]) -> FileStatistics {
         bytes: Precision::Exact(bytes),
         columns,
     }
+}
+
+/// A unit's `max - min` for an integer or date column with exact bounds.
+fn unit_width(c: &ColumnStatistics) -> Option<f64> {
+    let (lo, hi) = (integral(c.min.exact()?)?, integral(c.max.exact()?)?);
+    #[expect(clippy::cast_precision_loss, reason = "a costing statistic")]
+    Some(hi.saturating_sub(lo).max(0) as f64)
+}
+
+/// An integer or date bound as an integer.
+fn integral(v: &ScalarValue) -> Option<i128> {
+    Some(match v {
+        ScalarValue::Int8(x) => i128::from(*x),
+        ScalarValue::Int16(x) => i128::from(*x),
+        ScalarValue::Int32(x) | ScalarValue::Date32(x) => i128::from(*x),
+        ScalarValue::Int64(x) => i128::from(*x),
+        _ => return None,
+    })
 }
 
 fn sum(a: &Precision<u64>, b: &Precision<u64>) -> Precision<u64> {

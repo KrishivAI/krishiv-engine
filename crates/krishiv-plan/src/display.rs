@@ -442,6 +442,9 @@ impl Display for NodeLine<'_> {
                     }
                     Ok(())
                 }
+                crate::ColumnNamesOp::Deduplicate { subset } => {
+                    write!(f, "Deduplicate {}", Names(subset))
+                }
                 crate::ColumnNamesOp::DropNa {
                     subset,
                     min_non_nulls,
@@ -524,6 +527,7 @@ impl Display for NodeLine<'_> {
                 (crate::SetOperation::Except, false) => f.write_str("Except false"),
                 (crate::SetOperation::Except, true) => f.write_str("Except All true"),
             },
+            PlanNode::Zip { .. } => f.write_str("Zip"),
             PlanNode::ReplicateRows { count, .. } => {
                 write!(f, "Generate replicaterows({})", Text(count))
             }

@@ -11,6 +11,10 @@ use krishiv_optimizer::{ColumnStats, NoStatistics, Statistics, TableStats, optim
 use krishiv_plan::{Literal, LogicalPlan, Plan, PlanNode, ReadSource, Scan};
 use krishiv_udf_sdk::UdfLibrary;
 
+use proptest::prelude::*;
+
+use crate::props::Gen;
+use crate::support::{data, eval};
 use crate::{support, tpcds};
 
 /// `store_sales` at TPC-DS SF10 with `ss_quantity` in 1..=100, as the
@@ -309,4 +313,161 @@ fn a_scan_read_inside_a_barrier_is_not_shared() {
     }
     // Control: the same three filters with no barrier share one scan.
     assert_eq!(shared(&guarded(&[])), 3);
+}
+
+/// Every table ten million rows with every column from statistics (`u` of the
+/// generated-query tests at scale).
+#[derive(Debug)]
+struct Large;
+
+impl Statistics for Large {
+    fn table(&self, scan: &Scan) -> Option<TableStats> {
+        let ReadSource::Table { .. } = &scan.source else {
+            return None;
+        };
+        Some(TableStats {
+            rows: 10_000_000,
+            columns: scan
+                .output
+                .iter()
+                .map(|c| {
+                    (
+                        c.name.clone(),
+                        ColumnStats {
+                            distinct: Some(1_000_000),
+                            nulls: Some(100),
+                            min: Some(Literal::Integer(-1_000_000)),
+                            max: Some(Literal::Integer(1_000_000)),
+                            ..ColumnStats::default()
+                        },
+                    )
+                })
+                .collect(),
+        })
+    }
+}
+
+/// Seed 49 of perf-4's generated-query test (D1a): not a fixed point.
+#[test]
+fn a_generated_four_way_self_join_is_a_fixed_point() {
+    let sql = "SELECT x1.d AS c0, x1.a + 1 AS c1 FROM u AS x1 \
+         JOIN u AS x2 ON x1.a = x2.a AND x1.a IS NULL \
+         JOIN u AS x3 ON x2.a = x3.a AND coalesce(x3.a, -2) = -2 \
+         JOIN u AS x4 ON x1.a = x4.a AND NOT (x1.a IS NOT NULL) WHERE x1.a IN (2, 2)";
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+    assert!(shared(&once) > 0, "{}", once.root());
+    let db = data::small(49);
+    assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
+}
+
+/// A seed of the proptest below (CI run 46239064769): the subquery's
+/// `count(*)`, which nothing reads, refused eager aggregation on the
+/// null-supplying side of its outer join; pruning then dropped it, and a
+/// second optimization pushed the distinct that was left.
+#[test]
+fn an_unread_count_over_an_outer_join_does_not_hold_back_eager_aggregation() {
+    let sql = "SELECT * FROM (SELECT x1.a AS c0, count(*) AS c1 FROM t AS x1 \
+         JOIN (SELECT x3.c AS c0, count(*) AS c1 FROM t AS x3 \
+         RIGHT JOIN u AS x4 ON x3.c = x4.a AND x4.d IS NULL GROUP BY x3.c) AS x2 \
+         ON x1.a = x2.c0 AND x1.a <= 2 GROUP BY x1.a) ORDER BY c0, c1 LIMIT 3";
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+    assert!(
+        once.root().to_string().contains("PartialAggregate [c#"),
+        "{}",
+        once.root()
+    );
+    let db = data::small(7);
+    assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
+}
+
+/// The seed above beside an aggregate the first eager try moves (review of
+/// eb4eefc18): a retry only when nothing moved left the seed's distinct for a
+/// second optimization; the pruned rounds move both.
+#[test]
+fn an_unread_count_is_no_hold_back_beside_an_aggregate_that_moves() {
+    let branch = |join: &str| {
+        format!(
+            "SELECT x1.a AS c0, count(*) AS c1 FROM t AS x1 \
+             JOIN (SELECT x3.c AS c0, count(*) AS c1 FROM t AS x3 \
+             {join} u AS x4 ON x3.c = x4.a AND x4.d IS NULL GROUP BY x3.c) AS x2 \
+             ON x1.a = x2.c0 AND x1.a <= 2 GROUP BY x1.a"
+        )
+    };
+    // Eager aggregation moves this one as the plan is given: `count(x3.c)`
+    // counts a column, which the null-supplying side may pre-count.
+    let moves = "SELECT x3.c AS c0, count(x3.c) AS c1 FROM t AS x3 \
+         RIGHT JOIN u AS x4 ON x3.c = x4.a AND x4.d IS NULL GROUP BY x3.c";
+    let sql = format!(
+        "SELECT * FROM ({} UNION ALL {moves}) ORDER BY c0, c1 LIMIT 3",
+        branch("RIGHT JOIN"),
+    );
+    let plan = support::resolve(&sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+    let db = data::small(7);
+    assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
+    let shown = once.root().to_string();
+    assert_eq!(shown.matches("PartialAggregate [c#").count(), 2, "{shown}");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Generated queries over large tables, the rule on: a fixed point, the same rows.
+    #[test]
+    fn generated_queries_with_shared_scans_are_fixed_points(seed in any::<u64>()) {
+        let sql = Gen::new(seed).top();
+        let plan = support::resolve(&sql, &support::ctx());
+        let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+        let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+        prop_assert!(
+            again.structurally_eq(&once),
+            "{sql}: not a fixed point:\n{}\n{}",
+            once.root(),
+            again.root()
+        );
+        let db = data::small(seed);
+        prop_assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()), "{}", sql);
+    }
+}
+
+/// The generator gives the proptest above queries the rule shares: without
+/// them it would test nothing. About 3% do (2 of seeds 0..64), so its 256
+/// cases meet several.
+#[test]
+fn generated_queries_share_scans() {
+    let fired = (0..64_u64)
+        .filter(|&seed| {
+            let plan = support::resolve(&Gen::new(seed).top(), &support::ctx());
+            let once =
+                optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+            shared(&once) > 0
+        })
+        .count();
+    assert!(
+        fired >= 2,
+        "only {fired} of 64 generated queries share a scan"
+    );
 }

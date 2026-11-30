@@ -150,6 +150,14 @@ pub enum ColumnNamesOp {
         /// The least count of values that count.
         min_non_nulls: Option<u32>,
     },
+    /// `dropDuplicates(subset)`: one row per group of equal `subset` columns, the other columns
+    /// from the first row of the group (Spark's `Deduplicate`, planned as an aggregate with
+    /// `first`); the columns keep the input's order. A name that matches no column is
+    /// `UNRESOLVED_COLUMN`.
+    Deduplicate {
+        /// The key columns.
+        subset: Vec<String>,
+    },
     /// `na.fill`: a NULL (and a NaN, in a float or double column) becomes the value, in the
     /// columns whose type the value's matches (Spark's `DataFrameNaFunctions.fillValue`: a
     /// number fills a numeric column, a string a string column, a boolean a boolean column; the
@@ -457,6 +465,16 @@ pub enum PlanNode {
         /// times on the right appears `min(m, n)` times (intersect) or
         /// `max(m - n, 0)` times (except).
         all: bool,
+    },
+    /// DataFrame `zip` (Spark 4.3's `Zip`): the columns of `left` followed by those of `right`, row
+    /// by row. Both sides derive from one base through projection chains; the analyzer merges them
+    /// into one [`PlanNode::Project`] chain over that base (`ZIP_PLANS_NOT_MERGEABLE` when they
+    /// do not). Unresolved plans only.
+    Zip {
+        /// The columns that come first.
+        left: Arc<LogicalPlan>,
+        /// The columns that follow.
+        right: Arc<LogicalPlan>,
     },
     /// Window functions over `input` (Spark's `Window`): every input row,
     /// with one column per window expression after the input's. Resolved
@@ -1179,6 +1197,7 @@ impl LogicalPlan {
             PlanNode::Join { left, right, .. }
             | PlanNode::AsOfJoin { left, right, .. }
             | PlanNode::SetOp { left, right, .. }
+            | PlanNode::Zip { left, right }
             | PlanNode::CoGroupMap { left, right, .. } => {
                 f(left);
                 f(right);
@@ -1250,6 +1269,7 @@ impl LogicalPlan {
             PlanNode::Join { left, right, .. }
             | PlanNode::AsOfJoin { left, right, .. }
             | PlanNode::SetOp { left, right, .. }
+            | PlanNode::Zip { left, right }
             | PlanNode::CoGroupMap { left, right, .. } => {
                 f(left);
                 f(right);
@@ -1291,6 +1311,7 @@ impl LogicalPlan {
             | PlanNode::JoinHint { .. }
             | PlanNode::Union { .. }
             | PlanNode::SetOp { .. }
+            | PlanNode::Zip { .. }
             | PlanNode::Sample { .. }
             | PlanNode::MapPartitions { .. }
             | PlanNode::Distinct { .. }
@@ -1309,7 +1330,8 @@ impl LogicalPlan {
                 ColumnNamesOp::ToDf(_)
                 | ColumnNamesOp::Rename(_)
                 | ColumnNamesOp::Drop { .. }
-                | ColumnNamesOp::DropNa { .. } => {}
+                | ColumnNamesOp::DropNa { .. }
+                | ColumnNamesOp::Deduplicate { .. } => {}
             },
             PlanNode::Sql { args, .. } => match args {
                 SqlArgs::None => {}
@@ -1417,6 +1439,7 @@ impl LogicalPlan {
             | PlanNode::JoinHint { .. }
             | PlanNode::Union { .. }
             | PlanNode::SetOp { .. }
+            | PlanNode::Zip { .. }
             | PlanNode::Sample { .. }
             | PlanNode::MapPartitions { .. }
             | PlanNode::Distinct { .. }
@@ -1435,7 +1458,8 @@ impl LogicalPlan {
                 ColumnNamesOp::ToDf(_)
                 | ColumnNamesOp::Rename(_)
                 | ColumnNamesOp::Drop { .. }
-                | ColumnNamesOp::DropNa { .. } => {}
+                | ColumnNamesOp::DropNa { .. }
+                | ColumnNamesOp::Deduplicate { .. } => {}
             },
             PlanNode::Sql { args, .. } => match args {
                 SqlArgs::None => {}
@@ -1724,6 +1748,7 @@ impl LogicalPlan {
                 | PlanNode::ColumnNames { .. }
                 | PlanNode::PipeOperator { .. }
                 | PlanNode::SetOp { .. }
+                | PlanNode::Zip { .. }
                 | PlanNode::Pivot { .. }
                 | PlanNode::Unpivot { .. }
                 | PlanNode::InlineTable { .. }
@@ -1782,7 +1807,7 @@ impl LogicalPlan {
         self: Arc<Self>,
         f: &mut impl FnMut(Arc<Self>) -> Result<Arc<Self>, E>,
     ) -> Result<Arc<Self>, E> {
-        self.up(f, &mut Memo::new())
+        self.up(f, &mut Memo::default())
     }
 
     fn up<E>(
@@ -1808,7 +1833,7 @@ impl LogicalPlan {
         self: Arc<Self>,
         f: &mut impl FnMut(Arc<Self>) -> Result<Arc<Self>, E>,
     ) -> Result<Arc<Self>, E> {
-        self.down(f, &mut Memo::new())
+        self.down(f, &mut Memo::default())
     }
 
     fn down<E>(

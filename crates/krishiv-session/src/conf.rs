@@ -4,13 +4,13 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use krishiv_common::config::{
-    Config, ConfigEntry, ConfigValue, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope,
-    ValueType, lookup,
+    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS,
+    IO_TEXT_TIME_NANOS, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyStaticConfig, InvalidConfValueRequirement, InvalidConfValueTimeZone, KrishivError,
 };
-use krishiv_common::redact::is_redacted_setting;
+use krishiv_common::redact::{REDACTED, is_redacted_option, is_redacted_setting};
 use krishiv_kernels::cast::FixedOffset;
 use krishiv_kernels::datetime::{resolve_zone, zone_id};
 use krishiv_plan::analyzer::SparkProfile;
@@ -44,12 +44,36 @@ pub(crate) struct ConfStore {
     profile: SparkProfile,
 }
 
+/// The entries whose Spark default differs by release ([`profile_default`]).
+static PROFILE_KEYS: [&ConfigEntry; 5] = [
+    &ANSI_ENABLED,
+    &PYTHON_UDTF_ARROW_ENABLED,
+    &IO_TEXT_TIME_NANOS,
+    &IO_TEXT_INFER_TIME,
+    &IO_TEXT_SECOND_OFFSETS,
+];
+
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
-/// `spark.sql.execution.pythonUDTF.arrow.enabled` is `false` before 4.2 (`SQLConf.scala` at v3.5.6, v4.0.0 and
-/// v4.1.0; `true` at v4.2.0).
+/// `spark.sql.ansi.enabled` is `false` before 4.0 (`SQLConf.scala`: `SPARK_ANSI_SQL_MODE == "true"` at v3.5.6 and
+/// v3.5.10, `!= "false"` at v4.0.0; Krishiv does not read that variable), and
+/// `spark.sql.execution.pythonUDTF.arrow.enabled` is `false` before 4.2 (v3.5.6, v4.0.0 and v4.1.0; `true` at
+/// v4.2.0); the text-file `TIME` switches are `false` before 4.3, and `spark.sql.files.supportSecondOffsetFormat`
+/// before 4.0.
 fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigValue> {
-    let before_4_2 = profile < SparkProfile::V4_2;
-    (entry.key == PYTHON_UDTF_ARROW_ENABLED.key && before_4_2).then_some(ConfigValue::Bool(false))
+    // Spark 4.2 reads a `TIME` of a CSV or JSON file in the default grammar as microseconds; 4.3 keeps
+    // nanoseconds (a `timeFormat` pattern keeps every digit in both). Only 4.3's text inference gives `TIME`.
+    let off = if entry.key == ANSI_ENABLED.key {
+        profile < SparkProfile::V4_0
+    } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
+        profile < SparkProfile::V4_2
+    } else if entry.key == IO_TEXT_SECOND_OFFSETS.key {
+        // `spark.sql.files.supportSecondOffsetFormat` (default true) came in Spark 4.0; 3.5 writes `[XXX]`.
+        profile < SparkProfile::V4_0
+    } else {
+        (entry.key == IO_TEXT_TIME_NANOS.key || entry.key == IO_TEXT_INFER_TIME.key)
+            && profile < SparkProfile::V4_3
+    };
+    off.then_some(ConfigValue::Bool(false))
 }
 
 /// Fails when `key` is one of the switches the engine refuses and `value` sets it to the refused value.
@@ -79,11 +103,30 @@ const UNSUPPORTED_CHAR_VARCHAR_SWITCHES: &[(&str, &str)] = &[
     ("spark.sql.legacy.noCharPaddingInPredicate", "true"),
 ];
 
-/// The builder's initial settings, checked as `SET` checks a runtime one.
+/// The builder's initial settings, checked as `SET` checks a runtime one: the
+/// refused switches, and a time zone resolved against the time zone database
+/// (the registry checks only its form), so an unknown or padded zone fails
+/// when the session is built, as Spark's `SQLConf` check fails it.
 pub(crate) fn check_pairs(pairs: &[(String, String)]) -> Result<(), KrishivError> {
-    pairs
-        .iter()
-        .try_for_each(|(k, v)| refuse_unsupported_switch(k, v))
+    pairs.iter().try_for_each(|(k, v)| {
+        refuse_unsupported_switch(k, v)?;
+        check_time_zone(k, v)
+    })
+}
+
+/// `INVALID_CONF_VALUE.TIME_ZONE` when `key` is a time zone setting (its
+/// canonical key or the Spark alias) and `value`, as given, is no zone.
+fn check_time_zone(key: &str, value: &str) -> Result<(), KrishivError> {
+    if lookup(key).is_some_and(|e| e.value_type == ValueType::TimeZone)
+        && resolve_zone(value).is_err()
+    {
+        return Err(InvalidConfValueTimeZone {
+            conf_name: key.to_owned(),
+            conf_value: value.to_owned(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// Spark switches for collation features the engine refuses (ADR 0043 Decision 7 and 9): the
@@ -152,7 +195,7 @@ impl ConfStore {
     pub(crate) fn query_snapshot(&self) -> (Arc<Config>, u64) {
         let (config, version) = self.versioned_snapshot();
         let zone_unset = config.get(&SESSION_TIME_ZONE).is_none();
-        let profile_keys: Vec<(&ConfigEntry, ConfigValue)> = [&PYTHON_UDTF_ARROW_ENABLED]
+        let profile_keys: Vec<(&ConfigEntry, ConfigValue)> = PROFILE_KEYS
             .into_iter()
             .filter(|entry| !config.is_set(entry))
             .filter_map(|entry| Some((entry, profile_default(entry, self.profile)?)))
@@ -181,6 +224,15 @@ impl ConfStore {
 
     pub(crate) fn snapshot(&self) -> Arc<Config> {
         self.versioned_snapshot().0
+    }
+
+    /// The configuration as a query sees it ([`Self::query_snapshot`] without its version): the
+    /// reader for any key whose unset value depends on the session's Spark profile
+    /// (`spark.sql.ansi.enabled` and the parser options it gates), so a parse outside a query
+    /// agrees with the query and with `conf.get`. `${..}` substitution reads [`Self::snapshot`]:
+    /// Spark substitutes only keys that are set, never a default.
+    pub(crate) fn effective(&self) -> Arc<Config> {
+        self.query_snapshot().0
     }
 
     /// Whether `config` gives a server-scoped store key (`krishiv_io::is_server_scoped_option`:
@@ -458,18 +510,10 @@ impl RuntimeConf {
         // Collation switches the engine does not honour yet (ADR 0043): turning one on would
         // change results silently, so it is refused.
         refuse_unsupported_switch(key, value)?;
-        // A time zone setting (under its canonical key or the Spark alias)
-        // is resolved against the time zone database, which `krishiv-common`
-        // has not: the text as given, as Spark's `ZoneId.of` takes it.
-        if lookup(key).is_some_and(|e| e.value_type == ValueType::TimeZone)
-            && resolve_zone(value).is_err()
-        {
-            return Err(InvalidConfValueTimeZone {
-                conf_name: key.to_owned(),
-                conf_value: value.to_owned(),
-            }
-            .into());
-        }
+        // A time zone setting is resolved against the time zone database,
+        // which `krishiv-common` has not: the text as given, as Spark's
+        // `ZoneId.of` takes it.
+        check_time_zone(key, value)?;
         if lookup(key).is_some_and(|e| std::ptr::eq(e, &krishiv_common::config::SQL_DEFAULT_PATH))
             && krishiv_common::sql_path::parse_conf(value).is_none()
         {
@@ -544,6 +588,17 @@ impl RuntimeConf {
     }
 }
 
+/// The value `SET` and `SET key` print for a pair: Spark's `SQLConf.redactOptions` hides it when
+/// the key or the value looks like a secret or names a URL
+/// ([`is_redacted_option`]). Only the echo of `SET key = value` shows such a value.
+pub(crate) fn shown(key: &str, value: String) -> String {
+    if is_redacted_option(key, &value) {
+        REDACTED.to_owned()
+    } else {
+        value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -551,7 +606,7 @@ mod tests {
     use krishiv_common::config::Config;
 
     use super::{ConfStore, get, local_zone_from};
-    use krishiv_common::config::PYTHON_UDTF_ARROW_ENABLED;
+    use krishiv_common::config::{ANSI_ENABLED, PYTHON_UDTF_ARROW_ENABLED};
     use krishiv_plan::analyzer::SparkProfile;
 
     /// What a query's configuration holds for a key whose Spark default differs by release is the profile's
@@ -573,6 +628,85 @@ mod tests {
             assert_eq!(
                 config.get(key).map(ToString::to_string).as_deref(),
                 Some("true")
+            );
+        }
+    }
+
+    /// `spark.sql.ansi.enabled` defaults to `false` on the 3.5 profile and `true` from 4.0 (`SQLConf.scala` at
+    /// v3.5.10 and v4.0.0, issue S4M-3); a set value wins on either.
+    #[test]
+    fn the_ansi_default_follows_the_profile() {
+        let key = &ANSI_ENABLED;
+        for (profile, want) in [
+            (SparkProfile::V3_5, "false"),
+            (SparkProfile::V4_0, "true"),
+            (SparkProfile::V4_3, "true"),
+        ] {
+            let store = ConfStore::new(Config::default()).with_profile(profile);
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config.get(key).map(ToString::to_string).as_deref(),
+                Some(want),
+                "{profile:?}"
+            );
+            assert_eq!(store.value("spark.sql.ansi.enabled").as_deref(), Some(want));
+            assert!(store.explicit_entries().iter().all(|(k, _)| k != key.key));
+            let flipped = if want == "true" { "false" } else { "true" };
+            store.update(|c| c.set(key.key, flipped).map(drop)).unwrap();
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config.get(key).map(ToString::to_string).as_deref(),
+                Some(flipped)
+            );
+            assert_eq!(
+                store.value("spark.sql.ansi.enabled").as_deref(),
+                Some(flipped)
+            );
+        }
+    }
+
+    /// A `TIME` read from a CSV or JSON file keeps nanoseconds, and inference gives `TIME`, under the 4.3 profile
+    /// only: Spark 4.2 reads every `TIME` as microseconds and infers `TIMESTAMP` (`krishiv-session/tests/time_file_scan.rs`).
+    #[test]
+    fn text_time_nanos_follows_the_profile() {
+        for key in [
+            &krishiv_common::config::IO_TEXT_TIME_NANOS,
+            &krishiv_common::config::IO_TEXT_INFER_TIME,
+        ] {
+            for (profile, want) in [
+                (SparkProfile::V4_1, "false"),
+                (SparkProfile::V4_2, "false"),
+                (SparkProfile::V4_3, "true"),
+            ] {
+                let store = ConfStore::new(Config::default()).with_profile(profile);
+                let (config, _) = store.query_snapshot();
+                assert_eq!(
+                    config.get(key).map(ToString::to_string).as_deref(),
+                    Some(want),
+                    "{profile:?}"
+                );
+            }
+        }
+    }
+
+    /// CSV and JSON writes keep an offset's seconds from the 4.0 profile on
+    /// (`spark.sql.files.supportSecondOffsetFormat`, new in Spark 4.0).
+    #[test]
+    fn text_second_offsets_follow_the_profile() {
+        for (profile, want) in [
+            (SparkProfile::V3_5, "false"),
+            (SparkProfile::V4_0, "true"),
+            (SparkProfile::V4_3, "true"),
+        ] {
+            let store = ConfStore::new(Config::default()).with_profile(profile);
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config
+                    .get(&krishiv_common::config::IO_TEXT_SECOND_OFFSETS)
+                    .map(ToString::to_string)
+                    .as_deref(),
+                Some(want),
+                "{profile:?}"
             );
         }
     }

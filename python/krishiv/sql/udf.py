@@ -77,10 +77,63 @@ _RUNNABLE = {
 }
 
 
-def _engine_ddl(dt: DataType) -> str:
-    """``dt`` as a DDL string the engine parses (struct field names backquoted)."""
+#: The relation kinds an embedded session runs (design P3-T085 PR-48a): map, grouped map, cogrouped map and
+#: grouped aggregate. Each runs as itself (``krishiv._udf.relations``); window aggregates and scalar iterators
+#: (PR-48b) are not run yet.
+_RELATION_RUNNABLE = frozenset(
+    {
+        PythonEvalType.SQL_GROUPED_MAP_PANDAS_UDF,
+        PythonEvalType.SQL_GROUPED_AGG_PANDAS_UDF,
+        PythonEvalType.SQL_MAP_PANDAS_ITER_UDF,
+        PythonEvalType.SQL_COGROUPED_MAP_PANDAS_UDF,
+        PythonEvalType.SQL_MAP_ARROW_ITER_UDF,
+        PythonEvalType.SQL_GROUPED_MAP_ARROW_UDF,
+        PythonEvalType.SQL_COGROUPED_MAP_ARROW_UDF,
+        PythonEvalType.SQL_GROUPED_MAP_ARROW_ITER_UDF,
+        PythonEvalType.SQL_GROUPED_MAP_PANDAS_ITER_UDF,
+        PythonEvalType.SQL_GROUPED_AGG_PANDAS_ITER_UDF,
+        PythonEvalType.SQL_GROUPED_AGG_ARROW_UDF,
+        PythonEvalType.SQL_GROUPED_AGG_ARROW_ITER_UDF,
+    }
+)
+
+
+#: The grouped-aggregate kinds: they run in ``groupBy().agg``; over a window (PR-48b) they are not run yet.
+_AGG_EVAL_TYPES = frozenset(
+    {
+        PythonEvalType.SQL_GROUPED_AGG_PANDAS_UDF,
+        PythonEvalType.SQL_GROUPED_AGG_PANDAS_ITER_UDF,
+        PythonEvalType.SQL_GROUPED_AGG_ARROW_UDF,
+        PythonEvalType.SQL_GROUPED_AGG_ARROW_ITER_UDF,
+    }
+)
+
+
+class _AggregateCall(Column):
+    """A grouped-aggregate UDF's call: ``agg`` runs it, ``over`` refuses until window aggregates run (PR-48b)."""
+
+    __slots__ = ()
+
+    def over(self, window: Any) -> Column:
+        raise PySparkNotImplementedError(
+            errorClass="NOT_IMPLEMENTED",
+            messageParameters={"feature": "Python UDFs of eval type 203 (window aggregates)"},
+        )
+
+
+def _engine_ddl(dt: DataType, *, not_null: bool = False) -> str:
+    """``dt`` as a DDL string the engine parses (struct field names backquoted). ``not_null`` keeps ``NOT NULL`` on the
+    top-level struct's fields (a relation's result columns) only: nested fields stay nullable, as Spark's
+    Arrow check does not compare them, and the DDL has no syntax for ``containsNull=False``."""
     if isinstance(dt, StructType):
-        fields = ",".join("`" + f.name.replace("`", "``") + "`:" + _engine_ddl(f.dataType) for f in dt.fields)
+        fields = ",".join(
+            "`"
+            + f.name.replace("`", "``")
+            + "`:"
+            + _engine_ddl(f.dataType)
+            + (" not null" if not_null and not f.nullable else "")
+            for f in dt.fields
+        )
         return f"struct<{fields}>"
     if isinstance(dt, ArrayType):
         return f"array<{_engine_ddl(dt.elementType)}>"
@@ -93,8 +146,16 @@ def _engine_registration(
     func: Callable[..., Any], return_type: DataType, eval_type: int
 ) -> tuple[int, str, Callable[..., Any]]:
     """What the engine registers a UDF with: the eval type it runs, the return type's DDL and the wrapper.
-    The wrapper sees the return type as the engine declares it (from the DDL; results are nullable)."""
+    The wrapper sees the return type as the engine declares it (from the DDL). A relation kind's result columns
+    keep their ``NOT NULL``, which the engine enforces; the other kinds' results are nullable."""
     from krishiv._udf.worker import make_wrapper
+
+    if eval_type in _RELATION_RUNNABLE:
+        # A relation kind's "wrapper" is its runner: frames in, result batches out (the engine's task calls it).
+        from krishiv._udf.relations import make_relation
+
+        ddl = _engine_ddl(return_type, not_null=True)
+        return eval_type, ddl, make_relation(func, eval_type, _parse_datatype_string(ddl))
 
     run = _RUNNABLE.get(eval_type)
     if run is None:
@@ -128,6 +189,7 @@ def _create_py_udf(
 ) -> Any:
     """Create a regular/Arrow-optimized Python UDF."""
     is_arrow_enabled = False
+    missing_dependency: str | None = None
     if useArrow is None:
         from krishiv.sql import session as _session
 
@@ -144,14 +206,9 @@ def _create_py_udf(
         try:
             require_minimum_pandas_version()
             require_minimum_pyarrow_version()
-        except ImportError:
+        except ImportError as missing:
             is_arrow_enabled = False
-            warnings.warn(
-                "Arrow optimization failed to enable because PyArrow or Pandas is not installed. "
-                "Falling back to a non-Arrow-optimized UDF.",
-                RuntimeWarning,
-                stacklevel=3,
-            )
+            missing_dependency = str(missing)
 
     eval_type: int | None = None
     if useArrow is None:
@@ -172,8 +229,15 @@ def _create_py_udf(
             # Fallback to Regular Python UDF
             eval_type = PythonEvalType.SQL_BATCHED_UDF
             # Krishiv: the pickled-row path is not implemented (design owner question 2).
+            # One warning: a missing optional dependency, when that is why Arrow optimization is off.
+            reason = (
+                f"Arrow optimization is off because {missing_dependency} "
+                "(install it with `pip install 'krishiv[pandas]'`). "
+                if missing_dependency
+                else ""
+            )
             warnings.warn(
-                "Krishiv runs Python UDFs on the Arrow path only: this UDF (evalType SQL_BATCHED_UDF) runs "
+                f"{reason}Krishiv runs Python UDFs on the Arrow path only: this UDF (evalType SQL_BATCHED_UDF) runs "
                 "Arrow-batched, whose result coercion differs from Spark's pickled path in some cases.",
                 UserWarning,
                 stacklevel=3,
@@ -308,7 +372,10 @@ class UserDefinedFunction:
                 errorClass="NOT_IMPLEMENTED",
                 messageParameters={"feature": "keyword arguments of Python UDFs"},
             )
-        return Column(self._handle_for_call().call([_named(arg, "col") for arg in args]))
+        call = self._handle_for_call().call([_named(arg, "col") for arg in args])
+        if self.evalType in _AGG_EVAL_TYPES:
+            return _AggregateCall(call)
+        return Column(call)
 
     def _handle_for_call(self) -> Any:
         """The handle a call uses: the plain one, or, when ``spark.sql.pyspark.udf.profiler`` is ``perf`` or

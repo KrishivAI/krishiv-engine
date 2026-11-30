@@ -393,6 +393,7 @@ __all__ = [
     "timestamp_diff",
     "timestamp_micros",
     "timestamp_millis",
+    "timestamp_nanos",
     "timestamp_seconds",
     "toDegrees",
     "toRadians",
@@ -471,6 +472,7 @@ __all__ = [
     "unix_date",
     "unix_micros",
     "unix_millis",
+    "unix_nanos",
     "unix_seconds",
     "upper",
     "url_decode",
@@ -487,6 +489,13 @@ __all__ = [
     "variant_insert",
     "variant_set",
     "variant_strip_nulls",
+    "vector_avg",
+    "vector_cosine_similarity",
+    "vector_inner_product",
+    "vector_l2_distance",
+    "vector_norm",
+    "vector_normalize",
+    "vector_sum",
     "version",
     "weekday",
     "weekofyear",
@@ -2540,6 +2549,11 @@ def timestamp_millis(col: ColumnOrName) -> Column:
     return _call("timestamp_millis", _named(col, "col"))
 
 
+def timestamp_nanos(col: ColumnOrName) -> Column:
+    """Calls the registry function ``timestamp_nanos``."""
+    return _call("timestamp_nanos", _named(col, "col"))
+
+
 def timestamp_seconds(col: ColumnOrName) -> Column:
     """Calls the registry function ``timestamp_seconds``."""
     return _call("timestamp_seconds", _named(col, "col"))
@@ -3021,6 +3035,11 @@ def unix_millis(col: ColumnOrName) -> Column:
     return _call("unix_millis", _named(col, "col"))
 
 
+def unix_nanos(col: ColumnOrName) -> Column:
+    """Calls the registry function ``unix_nanos``."""
+    return _call("unix_nanos", _named(col, "col"))
+
+
 def unix_seconds(col: ColumnOrName) -> Column:
     """Calls the registry function ``unix_seconds``."""
     return _call("unix_seconds", _named(col, "col"))
@@ -3105,6 +3124,41 @@ def variant_set(v: ColumnOrName, path: Column | str, value: ColumnOrName, create
 def variant_strip_nulls(v: ColumnOrName, include_arrays: bool = True) -> Column:
     """Calls the registry function ``variant_strip_nulls``."""
     return _call("variant_strip_nulls", _named(v, "v"), _lit(include_arrays, "include_arrays"))
+
+
+def vector_avg(col: ColumnOrName) -> Column:
+    """Calls the registry function ``vector_avg``."""
+    return _call("vector_avg", _named(col, "col"))
+
+
+def vector_cosine_similarity(left: ColumnOrName, right: ColumnOrName) -> Column:
+    """Calls the registry function ``vector_cosine_similarity``."""
+    return _call("vector_cosine_similarity", _named(left, "left"), _named(right, "right"))
+
+
+def vector_inner_product(left: ColumnOrName, right: ColumnOrName) -> Column:
+    """Calls the registry function ``vector_inner_product``."""
+    return _call("vector_inner_product", _named(left, "left"), _named(right, "right"))
+
+
+def vector_l2_distance(left: ColumnOrName, right: ColumnOrName) -> Column:
+    """Calls the registry function ``vector_l2_distance``."""
+    return _call("vector_l2_distance", _named(left, "left"), _named(right, "right"))
+
+
+def vector_norm(vector: ColumnOrName, degree: ColumnOrName | None = None) -> Column:
+    """Calls the registry function ``vector_norm``."""
+    return _call("vector_norm", _named(vector, "vector"), *_opt(_named, degree, "degree"))
+
+
+def vector_normalize(vector: ColumnOrName, degree: ColumnOrName | None = None) -> Column:
+    """Calls the registry function ``vector_normalize``."""
+    return _call("vector_normalize", _named(vector, "vector"), *_opt(_named, degree, "degree"))
+
+
+def vector_sum(col: ColumnOrName) -> Column:
+    """Calls the registry function ``vector_sum``."""
+    return _call("vector_sum", _named(col, "col"))
 
 
 def version() -> Column:

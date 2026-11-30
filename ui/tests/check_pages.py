@@ -9,7 +9,8 @@ origin, logs a console error, lacks the self-hosted Red Hat fonts, loses its key
 under 40 px on a phone (the responsive checks ask for 44 px on touch screens). With SHOT_DIR it also writes a PNG per page and view (the visual record; the assertions
 are the check, since pixels differ between machines). It ends with the responsive and device checks of
 `check_responsive.py` (13 screen sizes from a phone to an ultrawide monitor, touch targets, the SQL editor on a
-phone, text size, motion), whose pictures go to SHOT_DIR/responsive.
+phone, text size, motion), whose pictures go to SHOT_DIR/responsive, and the @krishiv/ui gallery check of
+`check_gallery.py` (the gallery is built by `pnpm -C ui test`).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 sys.path.insert(0, str(Path(__file__).parent))
 import fixture_server
+from check_gallery import gallery_checks
 from check_responsive import responsive_checks
 
 # "small" is the narrowest width the spec names (360 px); it is checked but not photographed.
@@ -158,6 +160,14 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
         except PlaywrightTimeout:
             problems.append(
                 "deep link: the header's Queries link does not show the query list"
+            )
+        # A hash that is not `#/...` is an anchor inside the page, not a route: the page stays the path's.
+        page.goto(f"{origin}/queries/{QID}?token=fixture#operators")
+        try:
+            page.get_by_text("HashJoin").first.wait_for(timeout=5000)
+        except PlaywrightTimeout:
+            problems.append(
+                "deep link /queries/{id}#operators: an anchor was read as a route"
             )
         page.goto(f"{origin}/sql?token=fixture")
         page.get_by_role("link", name="Environment").first.click()
@@ -329,6 +339,33 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
             problems.append(f"a message from a disallowed origin was not logged: {log}")
         ctx.close()
 
+        # 4b. The allowed origins cannot be read: a theme sent as the frame loads is refused and logged, not held.
+        ctx = browser.new_context()
+        log = []
+        ctx.route(
+            "http://parent.test/**",
+            lambda r: r.fulfill(
+                status=200,
+                content_type="text/html",
+                body=parent_html(link, message({"tokens": {"accent": "#00ff00"}})),
+            ),
+        )
+        ctx.route("**/api/internal/embed/config", lambda r: r.fulfill(status=500))
+        page = ctx.new_page()
+        _console(page, log)
+        page.goto("http://parent.test/")
+        page.frame_locator("#f").get_by_text("HashJoin").first.wait_for(timeout=10000)
+        page.wait_for_timeout(500)
+        if accent_of(page) == "#00ff00":
+            problems.append(
+                "a theme was applied although the allowed origins were not read"
+            )
+        if not any("not in krishiv.ui.allowedOrigins" in m for m in log):
+            problems.append(
+                f"a theme message held while the origins read failed was not logged: {log}"
+            )
+        ctx.close()
+
         # 5. A theme in the link that is not valid is ignored and logged.
         ctx = browser.new_context()
         log = []
@@ -487,7 +524,9 @@ def page_checks(origin: str) -> list[str]:
         )
         page.goto(f"{origin}/?token=fixture")
         # Ready: the shell shows its navigation and the token has left the address.
-        page.wait_for_function("!location.search.includes('token')", timeout=10000)
+        page.wait_for_function(
+            "() => !location.search.includes('token')", timeout=10000
+        )
         page.get_by_role("navigation").first.wait_for(timeout=10000)
         # Session: the token left the address and no script can read it.
         if "token" in page.url:
@@ -549,6 +588,34 @@ def page_checks(origin: str) -> list[str]:
         page.evaluate("window.location.hash = '#/sql'")
         editor = page.locator(".cm-content")
         editor.wait_for(timeout=10000)
+        # Typing over a selection must not make the browser write a style attribute, which the policy blocks.
+        blocked: list[str] = []
+        page.on(
+            "console",
+            lambda m: blocked.append(m.text) if m.type == "error" else None,
+        )
+        editor.click()
+        page.keyboard.press("Control+A")
+        page.keyboard.type("SELECT 'typed over'")
+        page.wait_for_timeout(300)
+        typed = editor.inner_text().strip()
+        if typed != "SELECT 'typed over'":
+            problems.append(f"sql: typing over the selection left {typed!r}")
+        problems += [f"sql: typing over a selection logs: {e}" for e in blocked]
+        # Ctrl + Enter runs the statement, as the page says; it must not add a line to it instead.
+        editor.click()
+        page.keyboard.press("Control+A")
+        page.keyboard.type("SELECT 1")
+        page.keyboard.press("Control+Enter")
+        try:
+            page.get_by_text("finished", exact=True).first.wait_for(timeout=5000)
+        except PlaywrightTimeout:
+            problems.append("sql: Ctrl + Enter did not run the statement")
+        kept = editor.inner_text().strip()
+        if kept != "SELECT 1":
+            problems.append(f"sql: Ctrl + Enter changed the statement to {kept!r}")
+        page.reload()
+        editor.wait_for(timeout=10000)
         for text, outcome in (("SELECT 1", "finished"), ("boom", "failed")):
             editor.click()
             page.keyboard.press("Control+A")
@@ -583,6 +650,29 @@ def page_checks(origin: str) -> list[str]:
             shown = row.locator("span.mono").nth(1).inner_text().strip()
             if shown != "***":
                 problems.append(f"environment: {key} shows {shown!r}, not '***'")
+        # A setting is found by its Spark name too, and a filter that matches nothing says so.
+        box = page.get_by_placeholder("spark.sql")
+        box.fill("spark.sql.shuffle")
+        if not page.get_by_text(
+            "krishiv.sql.shuffle.partitionsHint", exact=True
+        ).first.is_visible():
+            problems.append("environment: the Spark name does not find its setting")
+        box.fill("no-such-setting")
+        if not page.get_by_text("No setting matches.").first.is_visible():
+            problems.append("environment: a filter with no match does not say so")
+        box.fill("")
+        # Pools of one name are one row on Resources.
+        page.evaluate("window.location.hash = '#/resources'")
+        page.locator("[data-pools]").first.wait_for(timeout=10000)
+        named = page.locator(
+            "tr", has=page.get_by_text("process/relation_cache", exact=True)
+        ).count()
+        pools = page.locator("[data-pools]").first.get_attribute("data-pools")
+        row = page.locator("tr", has=page.locator("[data-pools]")).first.inner_text()
+        if named != 1 or pools != "3" or "3.0 MiB" not in row or "8.0 MiB" not in row:
+            problems.append(
+                f"resources: relation_cache is {named} rows of {pools} pools: {row!r}"
+            )
         # Accessibility: no serious or critical axe violation on the four pages.
         if not AXE.exists():
             problems.append(
@@ -1099,7 +1189,7 @@ def workload_checks() -> list[str]:
         ann.get_by_role(
             "button", name="The 14 queries of this session in History"
         ).click()
-        page.wait_for_function("location.hash === '#/history'", timeout=5000)
+        page.wait_for_function("() => location.hash === '#/history'", timeout=5000)
         history_rows = "main a[href^='#/queries/']:visible"
         try:
             expect(page.locator(history_rows)).to_have_count(2, timeout=5000)
@@ -1748,12 +1838,15 @@ if __name__ == "__main__":
     found += heatmap_checks(f"http://127.0.0.1:{server.server_address[1]}")
     found += q9_checks(shots)
     found += responsive_checks(shots / "responsive" if shots is not None else None)
+    # The @krishiv/ui gallery: CSP with every popover kind open, axe per component (shared-UI note section 4).
+    found += gallery_checks()
     print(
         "\n".join(found)
         if found
         else "ui pages: ok (11 pages x 4 widths x dark/light, xss, session, cancel, redaction, axe, deep links, embed, "
         "embedded and profiles consoles, operator, history filters and comparison, sessions and workload, the advisor and session links, the plan heatmap, "
         "TPC-H Q9's profile, "
-        "responsive: 3 consoles x 13 screen sizes, touch targets, SQL editor on a phone, text size, motion)"
+        "responsive: 3 consoles x 13 screen sizes, touch targets, SQL editor on a phone, text size, motion; "
+        "the @krishiv/ui gallery under the CSP with its popovers open, axe per component)"
     )
     sys.exit(1 if found else 0)

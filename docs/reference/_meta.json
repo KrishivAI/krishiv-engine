@@ -4,11 +4,14 @@
   "python": "Python",
   "rust": "Rust",
   "config": "Configuration",
+  "errors": "Error classes",
   "connect": "Spark Connect",
   "metrics-v1": "Metrics",
   "explain-analyze": "EXPLAIN ANALYZE",
   "query-profile-v1.schema": "Query profile schema",
   "result-cache": "Result cache",
   "python-package": "Python package",
-  "rust-udfs": "Rust UDFs"
+  "rust-udfs": "Rust UDFs",
+  "admin-api": "Admin API",
+  "system-tables": "System tables"
 }

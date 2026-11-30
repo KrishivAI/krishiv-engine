@@ -4,7 +4,7 @@ name: Release artifacts
 # no registry upload, no tag, no GitHub Release (RELEASING.md, ADR 0031; xtask/tests/policy.rs
 # `release_publishing_is_manual_and_gated` keeps publish steps out of this file).
 #
-# Manual only, on main or a `v*` tag. Produces one workflow artifact, `release-bundle`, holding:
+# Manual only, on main, a `release/*` branch (the RC dry run) or a `v*` tag. Produces one workflow artifact, `release-bundle`, holding:
 #   - the wheels (krishiv and krishiv-compat) from wheels.yml,
 #   - the Linux CLI binaries from binaries.yml and a macOS arm64 binary built here,
 #   - SHA256SUMS over all of them,
@@ -15,6 +15,11 @@ name: Release artifacts
 # jobs consuming this bundle (environment `release`, OIDC trusted publishing, no tokens).
 on:
   workflow_dispatch:
+    inputs:
+      nightly_waiver:
+        description: 'One-time owner waiver: "run=<id> jobs=<a,b> reason=<text>" (the run must be a Nightly (heavy) on an ancestor of this commit on a release/ branch; every job not named must be green). Empty = no waiver.'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -29,7 +34,7 @@ env:
 
 jobs:
   nightly-green:
-    if: github.repository == 'KrishivAI/krishiv-engine' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.repository == 'KrishivAI/krishiv-engine' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -46,6 +51,7 @@ jobs:
       - name: Latest scheduled CI run is green on this commit
         env:
           GH_TOKEN: ${{ github.token }}
+          NIGHTLY_WAIVER: ${{ inputs.nightly_waiver }}
         run: .github/scripts/require-green-nightly.sh
 
   wheels:
@@ -61,6 +67,8 @@ jobs:
       contents: read
       actions: read
     uses: $/.github/workflows/binaries.yml
+    with:
+      nightly_waiver: ${{ inputs.nightly_waiver }}
 
   bundle:
     needs: [wheels, binaries]

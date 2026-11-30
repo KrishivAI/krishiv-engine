@@ -231,6 +231,7 @@ fn class_of(
             }
         }
         Statement::CreateTableLike(_)
+        | Statement::CreatePersistedFunction(_)
         | Statement::CreatePipelineDataset(_)
         | Statement::CreateFlow(_)
         | Statement::DropTable(_)
@@ -242,7 +243,7 @@ fn class_of(
         | Statement::AlterNamespace(_)
         | Statement::Repair(_)
         | Statement::CreateMetricView(_) => StatementClass::Ddl,
-        // `ANALYZE TABLE` writes the table's statistics.
+        // `ANALYZE TABLE` and `ANALYZE TABLES` write table statistics.
         Statement::Insert(_)
         | Statement::Delete(_)
         | Statement::Update(_)
@@ -250,7 +251,8 @@ fn class_of(
         | Statement::Truncate(_)
         | Statement::LoadData(_)
         | Statement::InsertDirectory(_)
-        | Statement::Analyze(_) => StatementClass::Write,
+        | Statement::Analyze(_)
+        | Statement::AnalyzeTables(_) => StatementClass::Write,
         Statement::Cache(c) => match &c.kind {
             CacheKind::Cache { .. } | CacheKind::Uncache { .. } => StatementClass::Session,
             // cluster-scope: CLEAR CACHE drops the cached data of every session.
@@ -264,9 +266,10 @@ fn class_of(
         // process.
         // cluster-scope: shared caches, process-wide code loading, and the grants and roles
         // that decide every principal's access (P3-T062).
-        Statement::Refresh(_) | Statement::AddResource(_) | Statement::AccessControl(_) => {
-            StatementClass::Admin
-        }
+        Statement::Refresh(_)
+        | Statement::AddResource(_)
+        | Statement::Call(_)
+        | Statement::AccessControl(_) => StatementClass::Admin,
     }
 }
 
@@ -412,6 +415,7 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::Reset(_)
         | Statement::DropView(_)
         | Statement::CreateFunction(_)
+        | Statement::CreatePersistedFunction(_)
         | Statement::DropFunction(_)
         | Statement::CreateTableLike(_)
         | Statement::DropTable(_)
@@ -426,8 +430,10 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::Show(_)
         | Statement::Refresh(_)
         | Statement::Analyze(_)
+        | Statement::AnalyzeTables(_)
         | Statement::Repair(_)
         | Statement::AddResource(_)
+        | Statement::Call(_)
         | Statement::LoadData(_)
         | Statement::ListResource(_)
         | Statement::AccessControl(_) => Vec::new(),
@@ -551,6 +557,13 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         // also `DROP` on it), dropping it `DROP` on it.
         Statement::CreateFunction(f) if f.temporary => Vec::new(),
         Statement::CreateFunction(f) => {
+            let mut out = vec![t(O::ParentOfFunction(&f.name), Create)];
+            if f.or_replace {
+                out.push(t(O::Function(&f.name), Drop));
+            }
+            out
+        }
+        Statement::CreatePersistedFunction(f) => {
             let mut out = vec![t(O::ParentOfFunction(&f.name), Create)];
             if f.or_replace {
                 out.push(t(O::Function(&f.name), Drop));
@@ -724,6 +737,14 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         }
         // Statistics are written from the rows read.
         Statement::Analyze(a) => vec![t(O::Table(&a.table), Select), t(O::Table(&a.table), Modify)],
+        // The same, of every table of the schema.
+        Statement::AnalyzeTables(a) => {
+            let object = a
+                .namespace
+                .as_ref()
+                .map_or(O::CurrentNamespace, O::Namespace);
+            vec![t(object, Select), t(object, Modify)]
+        }
         Statement::Show(s) => match &s.kind {
             ShowKind::Tables { namespace, .. }
             | ShowKind::Views { namespace, .. }
@@ -789,7 +810,9 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             }
             RefreshKind::Function { .. } | RefreshKind::Path { .. } => vec![t(O::Cluster, Manage)],
         },
-        Statement::AddResource(_) => vec![t(O::Cluster, Manage)],
+        // A procedure changes tables the engine cannot name from the call (the table is an
+        // argument the procedure resolves), so a call needs the cluster right.
+        Statement::AddResource(_) | Statement::Call(_) => vec![t(O::Cluster, Manage)],
     }
 }
 

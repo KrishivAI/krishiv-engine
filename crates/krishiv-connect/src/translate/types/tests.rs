@@ -320,7 +320,13 @@ fn time_and_spatial_kinds() {
         data_type(&time(Some(0))),
         Ok(DataType::Time { precision: 0 })
     );
-    for bad in [7, -1] {
+    // The wire type takes Spark 4.3's 0..=9; under an older profile the analyzer refuses 7..=9
+    // (`unexecutable::check_known`, `UNSUPPORTED_TIME_PRECISION`), as the SQL path does.
+    assert_eq!(
+        data_type(&time(Some(9))),
+        Ok(DataType::Time { precision: 9 })
+    );
+    for bad in [10, -1] {
         let e = data_type(&time(Some(bad))).expect_err("out of range");
         assert_eq!(e.error_class(), ErrorClass::UnsupportedTimePrecision);
         assert_eq!(e.message_parameters()[0].1, bad.to_string());
@@ -424,4 +430,55 @@ fn a_connect_udt_maps_with_its_classes_and_storage_type() {
         e.error_class(),
         ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSet
     );
+}
+
+/// As Spark 4.3's `TimestampNanosTypeConnectOps`: no precision is 9, 7 to 9 make the type, anything else
+/// is `INVALID_TIMESTAMP_PRECISION` naming the precision and the type.
+#[test]
+fn nanosecond_timestamp_kinds() {
+    let ntz = |precision| {
+        proto_type(Kind::TimestampNtzNanos(dt::TimestampNtzNanos {
+            precision,
+            ..dt::TimestampNtzNanos::default()
+        }))
+    };
+    let ltz = |precision| {
+        proto_type(Kind::TimestampLtzNanos(dt::TimestampLtzNanos {
+            precision,
+            ..dt::TimestampLtzNanos::default()
+        }))
+    };
+    assert_eq!(
+        data_type(&ntz(None)),
+        Ok(DataType::TimestampNtzNanos { precision: 9 })
+    );
+    assert_eq!(
+        data_type(&ltz(None)),
+        Ok(DataType::TimestampNanos { precision: 9 })
+    );
+    for p in 7..=9_u8 {
+        assert_eq!(
+            data_type(&ntz(Some(i32::from(p)))),
+            Ok(DataType::TimestampNtzNanos { precision: p })
+        );
+        assert_eq!(
+            data_type(&ltz(Some(i32::from(p)))),
+            Ok(DataType::TimestampNanos { precision: p })
+        );
+    }
+    for bad in [6, 10, -1, 0] {
+        for (t, name) in [
+            (ntz(Some(bad)), "TIMESTAMP_NTZ"),
+            (ltz(Some(bad)), "TIMESTAMP_LTZ"),
+        ] {
+            let e = data_type(&t).expect_err("out of range");
+            assert_eq!(e.error_class(), ErrorClass::InvalidTimestampPrecision);
+            let params = e.message_parameters();
+            assert!(
+                params.contains(&("precision", bad.to_string()))
+                    && params.contains(&("type", name.to_owned())),
+                "{params:?}"
+            );
+        }
+    }
 }

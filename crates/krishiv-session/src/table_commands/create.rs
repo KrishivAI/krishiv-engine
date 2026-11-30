@@ -182,10 +182,7 @@ impl Session {
         if provider.eq_ignore_ascii_case(crate::delta::DELTA)
             && !self.state.catalog.store.has_namespace(&name.namespace)
         {
-            return Err(SchemaNotFound {
-                schema_name: format!("`spark_catalog`.`{}`", name.namespace),
-            }
-            .into());
+            return Err(crate::catalog::schema_not_found(&name.namespace));
         }
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
@@ -298,10 +295,7 @@ impl Session {
         if self.state.catalog.store.has_namespace(&name.namespace) {
             Ok(())
         } else {
-            Err(SchemaNotFound {
-                schema_name: format!("`{}`", name.namespace),
-            }
-            .into())
+            Err(crate::catalog::schema_not_found(&name.namespace))
         }
     }
 
@@ -525,6 +519,13 @@ impl Session {
                     "bucketBy",
                 ));
             }
+            // The kernel's create writes no `description`, where delta-spark writes the comment.
+            if table.comment.is_some() {
+                return Err(super::delta::delta_write_refused(
+                    quoted(&table.namespace, &table.name),
+                    "CREATE TABLE ... COMMENT on a new Delta table",
+                ));
+            }
             // Version 0 of a new Delta table with the rows (design section 4.1, "CTAS").
             drop(pre.take());
             let source =
@@ -583,7 +584,11 @@ impl Session {
         } else {
             "errorifexists"
         };
-        let dirs = self.write_table_rows(&table, &df, write_mode, pre).await?;
+        let key =
+            super::explicit_key(&table.options, |v: &String| Some(v.as_str())).map(str::to_owned);
+        let dirs = self
+            .write_table_rows(&table, &df, write_mode, key.as_deref(), pre)
+            .await?;
         if let Some(owned) = owned {
             owned.keep();
         }
@@ -688,7 +693,7 @@ impl Session {
         };
         let external = t.location.is_some();
         let location = match &t.location {
-            Some(l) => PathBuf::from(l.strip_prefix("file:").unwrap_or(l)),
+            Some(l) => krishiv_exec::files::native_path(l),
             None => managed_location(&warehouse, &name.namespace, &name.name),
         };
         let table = CatalogTable {
@@ -915,6 +920,18 @@ impl Session {
         self.empty_frame().await
     }
 
+    /// `ANALYZE TABLES [(FROM | IN) schema] COMPUTE STATISTICS [NOSCAN]`.
+    ///
+    /// The schema must exist, as in Spark. Spark records each table's size and skips a table it
+    /// cannot analyze; the engine keeps no table-level statistics, so nothing else happens.
+    pub(crate) async fn exec_analyze_tables(
+        &self,
+        a: &AnalyzeTables,
+    ) -> Result<DataFrame, KrishivError> {
+        self.show_namespace(a.namespace.as_ref()).await?;
+        self.empty_frame().await
+    }
+
     /// `DELETE FROM`, `UPDATE` and `MERGE INTO` a file-source table: Spark's
     /// v1 tables support none of them, and says so once the table resolves.
     pub(crate) async fn exec_row_level_change(
@@ -1064,7 +1081,7 @@ impl Session {
         let by_path = match crate::access::ddl_parts(table, env)?.as_slice() {
             [format, path]
                 if format.eq_ignore_ascii_case("delta")
-                    && path.contains('/')
+                    && super::delta_writes::is_delta_path(path)
                     && self
                         .state
                         .catalog
@@ -1224,7 +1241,7 @@ pub(super) fn new_table_location(
             }
             .into());
         }
-        Some(l) => PathBuf::from(l.strip_prefix("file:").unwrap_or(l)),
+        Some(l) => krishiv_exec::files::native_path(l),
         None => managed_location(warehouse, &name.namespace, &name.name),
     };
     Ok((external, location))

@@ -94,7 +94,6 @@ pub(super) fn two_file_table(env: &Env, partitions: &[&str]) {
     clippy::too_many_arguments,
     reason = "test helper: the request's parts"
 )]
-#[expect(clippy::needless_pass_by_value, reason = "test helper")]
 fn rewrite(
     env: &Env,
     rl: &Arc<dyn RowLevelTable>,
@@ -104,6 +103,58 @@ fn rewrite(
     condition: Option<(&str, Expr)>,
     affected: u64,
     write_id: &str,
+) -> Result<(), KrishivError> {
+    rewrite_with(
+        env,
+        rl,
+        op,
+        touched,
+        batches,
+        condition,
+        affected,
+        write_id,
+        &[],
+    )
+}
+
+/// [`rewrite`] under `krishiv.write.idempotencyKey` = `key` (E34).
+#[expect(clippy::too_many_arguments, reason = "a test helper over one request")]
+fn rewrite_keyed(
+    env: &Env,
+    rl: &Arc<dyn RowLevelTable>,
+    op: RowLevelOperation,
+    touched: Vec<Vec<u8>>,
+    batches: Vec<RecordBatch>,
+    condition: Option<(&str, Expr)>,
+    affected: u64,
+    write_id: &str,
+    key: Option<&str>,
+) -> Result<(), KrishivError> {
+    let extra: Vec<(&str, &str)> = key
+        .map(|k| ("krishiv.write.idempotencyKey", k))
+        .into_iter()
+        .collect();
+    rewrite_with(
+        env, rl, op, touched, batches, condition, affected, write_id, &extra,
+    )
+}
+
+/// [`rewrite`] with `extra` options on the request.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper: the request's parts"
+)]
+#[expect(clippy::needless_pass_by_value, reason = "test helper")]
+fn rewrite_with(
+    env: &Env,
+    rl: &Arc<dyn RowLevelTable>,
+    op: RowLevelOperation,
+    touched: Vec<Vec<u8>>,
+    batches: Vec<RecordBatch>,
+    condition: Option<(&str, Expr)>,
+    affected: u64,
+    write_id: &str,
+    extra: &[(&str, &str)],
 ) -> Result<(), KrishivError> {
     let mut request = RowLevelWrite::new(
         op,
@@ -126,6 +177,9 @@ fn rewrite(
         request
             .options
             .insert(ROW_LEVEL_CONDITION_OPTION.to_owned(), text.to_owned());
+    }
+    for (k, v) in extra {
+        request.options.insert((*k).to_owned(), (*v).to_owned());
     }
     let sink = rl.rewriter(&request)?;
     let input = krishiv_exec::planner::MemoryTable::new(
@@ -260,6 +314,36 @@ fn a_row_level_delete_removes_the_touched_file_and_adds_its_other_rows() {
     let out = rl.output(&RowLevelCounts::affected(1)).unwrap();
     assert_eq!(out.schema().field(0).name(), "num_affected_rows");
     assert_eq!(out.column(0).as_primitive::<Int64Type>().value(0), 1);
+}
+
+/// E34: the table takes the statement's key; a retry under it commits nothing and claims no rows.
+#[test]
+fn a_keyed_row_level_delete_retried_commits_nothing_and_claims_no_rows() {
+    let env = Env::new();
+    two_file_table(&env, &[]);
+    let table = env.open().unwrap();
+    let rl = table.row_level(RowLevelOperation::Delete).unwrap();
+    assert!(rl.capabilities().idempotent_commit);
+    let touched = the_file_of(&row_files(&env, &table, RowLevelOperation::Delete), 2);
+    let delete = |write_id: &str| {
+        rewrite_keyed(
+            &env,
+            &rl,
+            RowLevelOperation::Delete,
+            vec![touched.clone()],
+            rows(&[(1, "a", Some("x")), (3, "c", Some("y"))]),
+            Some(("id = 2", eq("id", Literal::Long(2)))),
+            1,
+            write_id,
+            Some("job-1"),
+        )
+    };
+    delete("dml-key-1").unwrap();
+    let version = env.latest();
+    delete("dml-key-2").unwrap();
+    assert_eq!(env.latest(), version, "the retry committed nothing");
+    let out = rl.output(&RowLevelCounts::affected(1)).unwrap();
+    assert_eq!(out.column(0).as_primitive::<Int64Type>().value(0), 0);
 }
 
 #[test]
@@ -957,4 +1041,42 @@ fn a_delta_rewrite_error_is_task_write_failed_caused_by_it() {
         param(out.cause().unwrap(), "columnName").as_deref(),
         Some("```d```")
     );
+}
+
+#[test]
+fn a_row_level_commit_carries_the_user_metadata_option() {
+    for (op, batches) in [
+        (
+            RowLevelOperation::Delete,
+            rows(&[(1, "a", Some("x")), (3, "c", Some("y"))]),
+        ),
+        (
+            RowLevelOperation::Update,
+            rows(&[
+                (1, "a", Some("x")),
+                (2, "z", Some("x")),
+                (3, "c", Some("y")),
+            ]),
+        ),
+    ] {
+        let env = Env::new();
+        two_file_table(&env, &[]);
+        let table = env.open().unwrap();
+        let files = row_files(&env, &table, op);
+        let rl = table.row_level(op).unwrap();
+        rewrite_with(
+            &env,
+            &rl,
+            op,
+            vec![the_file_of(&files, 2)],
+            batches,
+            Some(("id = 2", eq("id", Literal::Long(2)))),
+            1,
+            "dml-user-metadata",
+            &[(crate::write::dml::USER_METADATA_OPTION, "m")],
+        )
+        .unwrap();
+        let info = commit_info(&env.log(env.latest()));
+        assert_eq!(info["userMetadata"], "m", "{op:?}: {info}");
+    }
 }

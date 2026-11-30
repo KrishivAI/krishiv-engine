@@ -89,16 +89,16 @@ mod udf;
 mod write;
 
 pub use udf::{
-    CheckpointSpec, Command, PythonUdf, SQL_BATCHED_UDF, UdfCallName, UdfHost, python_udf,
-    translate_command,
+    CheckpointSpec, Command, PythonUdf, SQL_BATCHED_UDF, UdfCallName, UdfHost, ViewSpec,
+    python_udf, translate_command,
 };
 
 pub use write::{WriteSpec, WriteTarget, WriteV2Spec, write_spec, write_v2_spec};
 
 pub use cached::{CACHED_REMOTE_NAMESPACE, CachedRemoteIds, cached_remote_table};
 pub use catalog::{CatalogCall, CreateTable, catalog_call};
-pub use local::{LocalRelations, LocalRequest, cached_request};
-pub use schema::{parse_datatype_string, parse_local_schema, parse_table_schema};
+pub use local::{Built, LocalRelations, LocalRequest, cached_request};
+pub use schema::{parse_datatype_string, parse_local_schema, parse_table_schema, parse_user_type};
 
 use krishiv_common::error::{FailedToParseTooComplex, KrishivError};
 use krishiv_plan::{Expr, MAX_DEPTH, Plan};
@@ -120,6 +120,9 @@ pub struct TranslateConf {
     /// The session settings that change how SQL text parses; an
     /// `ExpressionString` (`expr()`, `selectExpr`) is parsed with them.
     pub parser: krishiv_sql::ParserOptions,
+    /// `spark.sql.caseSensitive`: whether column names that differ in case are different columns
+    /// (a pivot's grouping keys are told apart by it).
+    pub case_sensitive: bool,
     /// The local relations of the plan (`createDataFrame`), built by the host.
     pub local_relations: LocalRelations,
     /// Where the ids of the plan's cached remote relations are recorded (the host resolves them).
@@ -132,6 +135,7 @@ impl Default for TranslateConf {
         Self {
             default_data_source: "parquet".to_owned(),
             parser: krishiv_sql::ParserOptions::default(),
+            case_sensitive: false,
             local_relations: LocalRelations::default(),
             cached_remote: CachedRemoteIds::default(),
         }
@@ -320,14 +324,18 @@ pub(crate) struct Translator<'c> {
     hops: usize,
     /// Local relations met so far: the ordinal of the next one's request.
     locals: usize,
+    /// The parameter names of the lambdas whose bodies are being translated, outermost first.
+    lambda_params: Vec<String>,
 }
 
 /// The most threads one translation starts for deep subtrees. A plan needs
 /// one per subtree that reaches [`INLINE_LEVELS`] levels and is itself
 /// composite (a plan with a thousand such columns is unusual), and the cap
 /// keeps a hostile plan of millions of them from spending its time on
-/// thread creation.
-const MAX_HOPS: usize = 10_000;
+/// thread creation. The cap was 10,000 when the first hop came at 32 levels;
+/// a hop now comes at [`INLINE_LEVELS`] levels, so the cap scales with it and
+/// a plan that translated then still does.
+const MAX_HOPS: usize = 10_000 * 32 / INLINE_LEVELS;
 
 impl<'c> Translator<'c> {
     const fn new(conf: &'c TranslateConf) -> Self {
@@ -338,6 +346,7 @@ impl<'c> Translator<'c> {
             nodes: 0,
             hops: 0,
             locals: 0,
+            lambda_params: Vec::new(),
         }
     }
 

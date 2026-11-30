@@ -551,6 +551,17 @@ fn spark_aliases_map_to_krishiv_keys() {
     assert_eq!(c.set("spark.sql.ansi.enabled", "false").unwrap(), None);
     assert_eq!(c.get(&ANSI_ENABLED), Some(&ConfigValue::Bool(false)));
     assert_eq!(
+        c.get(&IO_TEXT_SECOND_OFFSETS),
+        Some(&ConfigValue::Bool(true))
+    );
+    c.set("spark.sql.files.supportSecondOffsetFormat", "false")
+        .unwrap();
+    assert_eq!(
+        c.get(&IO_TEXT_SECOND_OFFSETS),
+        Some(&ConfigValue::Bool(false))
+    );
+    assert!(c.set("krishiv.io.text.secondOffsets", "maybe").is_err());
+    assert_eq!(
         lookup("spark.sql.session.timeZone").map(|e| e.key),
         Some(SESSION_TIME_ZONE.key)
     );
@@ -712,6 +723,10 @@ fn session_time_zone_is_validated() {
         "+8:0",
         "1/2",
         "a//b",
+        " UTC ",
+        "UTC ",
+        " +01:00",
+        "Europe/Paris\t",
     ] {
         let e = c.set("spark.sql.session.timeZone", bad).unwrap_err();
         assert_eq!(
@@ -863,6 +878,26 @@ fn io_blocking_threads_parses_and_defaults() {
 }
 
 #[test]
+fn release_at_query_end_defaults_on_and_parses() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&MEMORY_RELEASE_AT_QUERY_END)
+            .and_then(ConfigValue::as_bool)
+    };
+    assert_eq!(get(&c), Some(true));
+    c.set("krishiv.memory.releaseAtQueryEnd", "false").unwrap();
+    assert_eq!(get(&c), Some(false));
+    let e = c
+        .set("krishiv.memory.releaseAtQueryEnd", "sometimes")
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("krishiv.memory.releaseAtQueryEnd"),
+        "{e}"
+    );
+    assert_eq!(get(&c), Some(false), "a rejected value leaves the setting");
+}
+
+#[test]
 fn agent_gate_defaults_to_one_gib_and_parses_sizes() {
     let mut c = Config::new();
     assert_eq!(
@@ -929,53 +964,7 @@ mod connect;
 mod delta;
 mod derived_keys;
 mod iceberg;
-
-#[test]
-fn share_filtered_scans_defaults_on_and_parses() {
-    let mut c = Config::new();
-    assert_eq!(
-        c.get(&SHARE_FILTERED_SCANS).and_then(ConfigValue::as_bool),
-        Some(true)
-    );
-    c.set("krishiv.optimizer.shareFilteredScans", "false")
-        .unwrap();
-    assert_eq!(
-        c.get(&SHARE_FILTERED_SCANS).and_then(ConfigValue::as_bool),
-        Some(false)
-    );
-    assert!(
-        c.set("krishiv.optimizer.shareFilteredScans", "maybe")
-            .is_err()
-    );
-}
-
-#[test]
-fn group_key_code_defaults_off_and_parses() {
-    let mut c = Config::new();
-    assert_eq!(
-        c.get(&GROUP_KEY_CODE).and_then(ConfigValue::as_bool),
-        Some(false)
-    );
-    c.set("krishiv.optimizer.groupKeyCode", "true").unwrap();
-    assert_eq!(
-        c.get(&GROUP_KEY_CODE).and_then(ConfigValue::as_bool),
-        Some(true)
-    );
-    assert!(c.set("krishiv.optimizer.groupKeyCode", "maybe").is_err());
-}
-
-#[test]
-fn group_key_code_force_is_experimental_and_off() {
-    let mut c = Config::new();
-    assert!(!crate::experimental::is_enabled(&c, "groupKeyCodeForce"));
-    c.set("krishiv.experimental.groupKeyCodeForce", "true")
-        .unwrap();
-    assert!(crate::experimental::is_enabled(&c, "groupKeyCodeForce"));
-    assert!(
-        c.set("krishiv.experimental.groupKeyCodeForce", "maybe")
-            .is_err()
-    );
-}
+mod optimizer_sharing;
 
 #[test]
 fn semi_anti_join_order_defaults_on_and_is_user_settable() {
@@ -1895,6 +1884,21 @@ fn exec_coalesce_input_defaults_on_and_parses() {
     assert_eq!(EXEC_COALESCE_INPUT.scope, Scope::Session);
 }
 
+/// The dataflow pipeline scheduler is on by default and takes a boolean.
+#[test]
+fn exec_dataflow_scheduling_defaults_on_and_parses() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&EXEC_DATAFLOW_SCHEDULING)
+            .and_then(ConfigValue::as_bool)
+    };
+    assert_eq!(get(&c), Some(true));
+    c.set("krishiv.exec.dataflowScheduling", "false").unwrap();
+    assert_eq!(get(&c), Some(false));
+    assert!(c.set("krishiv.exec.dataflowScheduling", "often").is_err());
+    assert_eq!(EXEC_DATAFLOW_SCHEDULING.scope, Scope::Session);
+}
+
 #[test]
 fn scan_instance_projection_defaults_on_and_parses_booleans() {
     let mut c = Config::new();
@@ -1970,4 +1974,22 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
     assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some("false"));
     c.reset_key("spark.sql.repl.eagerEval.enabled", &baseline);
     assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some(" TRUE "));
+}
+
+#[test]
+fn the_connect_spark_profile_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&CONNECT_SPARK_PROFILE)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    for v in ["3.5", "4.0", "4.1", "4.2", "4.3", "auto"] {
+        c.set("krishiv.connect.sparkProfile", v).unwrap();
+        assert_eq!(get(&c).as_deref(), Some(v));
+    }
+    for bad in ["3.4", "4", "4.4", "latest", ""] {
+        assert!(c.set("krishiv.connect.sparkProfile", bad).is_err(), "{bad}");
+    }
 }

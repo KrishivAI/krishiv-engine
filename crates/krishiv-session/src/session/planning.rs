@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// The most times a plan is optimized again after key counts proved a new key
+/// (each move a proven key allows may ask for another dimension's key).
+const KEY_ROUNDS: usize = 3;
+
 /// Now, as microseconds since the epoch.
 fn query_start_micros() -> i64 {
     std::time::SystemTime::now()
@@ -97,6 +101,8 @@ impl Session {
         Ok((optimized, physical))
     }
 
+    /// A plan made to run adds its planning time to the query's clock (`system.queries.planning_ns`,
+    /// MODES-2); one only inspected (EXPLAIN, estimates) does not, nor does a planning that fails.
     async fn physical_with(
         &self,
         analyzed: &AnalyzedPlan,
@@ -106,6 +112,7 @@ impl Session {
         inspected: bool,
         decisions: bool,
     ) -> Result<(Plan, PhysicalPlan, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
+        let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
         // A metric-view read no aggregate rewrote, or a `measure(..)` left over, is analyzable but
         // never plannable (design note `P3-metric-views.md` §4).
@@ -166,15 +173,25 @@ impl Session {
         };
         // Key counts (design P2b A5 (d)): the optimizer asks for the keys it
         // could use; with `krishiv.optimizer.discoverKeys` on they are
-        // counted and, when one is proven, the plan is optimized once more
-        // (never again). A withheld plan never counts: it must not depend on
-        // the data, and its providers record no request.
+        // counted and, when one is proven, the plan is optimized again. A
+        // move a proven key allows can make another dimension a candidate
+        // whose key is asked for only then (TPC-DS q39: `item` once
+        // `warehouse` moved), so this repeats while a round proves a key, at
+        // most `KEY_ROUNDS` times; a key is counted once (`FileTable`'s
+        // facts), so each round counts only keys no round asked before. A
+        // withheld plan never counts: it must not depend on the data, and its
+        // providers record no request.
         if !withheld {
             env.catalog.clear_key_requests();
         }
         let (mut optimized, mut steps) = optimize()?;
-        // Boxed: the count's future would deepen every caller's (layout depth).
-        if !withheld && Box::pin(env.catalog.discover_keys()).await {
+        // One budget for every round's counts (`discoverKeys.timeout` is per query).
+        let mut key_deadline = None;
+        for _ in 0..KEY_ROUNDS {
+            // Boxed: the count's future would deepen every caller's (layout depth).
+            if withheld || !Box::pin(env.catalog.discover_keys(&mut key_deadline)).await {
+                break;
+            }
             (optimized, steps) = optimize()?;
         }
         let cx = PlanningContext::new(tables, Arc::clone(&env.config))
@@ -183,6 +200,7 @@ impl Session {
             .with_user(self.state.principal.name.as_str())
             .with_udfs(Arc::clone(&self.state.udfs))
             .with_inspection(inspected)
+            .with_spark_version(self.state.profile.kernel_version())
             .with_decisions(decisions);
         // Planning recurses on a `krishiv-deep` thread this worker joins, and a data source's
         // `decide` may run user code there: tell the runtime the worker is blocked so its core
@@ -212,6 +230,9 @@ impl Session {
         // warnings; `DataFrame::warnings` returns them too.
         for w in analyzed.warnings.iter().chain(physical.warnings()) {
             tracing::warn!(target: "krishiv::session::warnings", "{w}");
+        }
+        if !inspected {
+            env.planning.add(began.elapsed());
         }
         Ok((optimized, physical, steps))
     }

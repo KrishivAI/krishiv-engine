@@ -131,6 +131,23 @@ pub struct ExprEnv {
     /// feature: binary_output_style
     #[prost(string, optional, tag = "11")]
     pub binary_output_style: ::core::option::Option<::prost::alloc::string::String>,
+    /// The Spark release line ("4.0", "4.1", "4.3") whose behaviour the kernels and function
+    /// bindings reproduce (the session's profile). Absent means Spark 4.2, what every plan
+    /// written before the feature ran, so a 0.2 writer's plan keeps its meaning; a 0.3 session
+    /// on its default 4.3 profile sets "4.3", and a worker without the feature (which would run
+    /// it as Spark 4.2) refuses it.
+    /// feature: spark_version
+    #[prost(string, optional, tag = "12")]
+    pub spark_version: ::core::option::Option<::prost::alloc::string::String>,
+    /// `spark.sql.files.supportSecondOffsetFormat`: whether the default `timestampFormat` of
+    /// `to_json`, `to_csv` and `to_xml` keeps an offset's seconds (`\[XXXXX\]`, true, the Spark 4
+    /// default) or drops them (`XXX`, false, the 3.5 profile). True is written only for a plan that
+    /// calls one of them, and lists the feature: a reader without it would drop the seconds. Absent
+    /// means what every plan written before the field meant: false for a plan that calls one of them
+    /// (the seconds are dropped), true for any other plan (where it changes nothing).
+    /// feature: second_offsets
+    #[prost(bool, optional, tag = "13")]
+    pub second_offsets: ::core::option::Option<bool>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExplainNode {
@@ -1238,6 +1255,11 @@ pub struct JoinFilter {
     pub key: u64,
     #[prost(message, optional, tag = "3")]
     pub options: ::core::option::Option<KeyFilterOptions>,
+    /// feature: join_filter_bound
+    /// A build column the filter is collected from instead of the key `key`
+    /// (a bound from a comparison conjunct of the join's residual).
+    #[prost(uint64, optional, tag = "4")]
+    pub bound_column: ::core::option::Option<u64>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct KeyFilterOptions {
@@ -1266,6 +1288,9 @@ pub struct KeyFilterOptions {
     /// `bloom_max_items` or one that sheds its hashes to spill (a range only).
     #[prost(uint32, optional, tag = "10")]
     pub bloom_spill_bytes: ::core::option::Option<u32>,
+    /// feature: join_filter_bound
+    #[prost(enumeration = "RangeSide", tag = "11")]
+    pub side: i32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct UnionNode {
@@ -1741,7 +1766,11 @@ pub struct PythonUdfFunction {
 pub struct DataType {
     #[prost(enumeration = "data_type::Kind", tag = "1")]
     pub kind: i32,
-    /// `KIND_DECIMAL` and `KIND_TIME` only.
+    /// `KIND_DECIMAL`, `KIND_TIME`, `KIND_TIMESTAMP_NANOS` and
+    /// `KIND_TIMESTAMP_NTZ_NANOS` only. A `KIND_TIME` precision of 7 to 9
+    /// (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos; the two
+    /// nanosecond timestamp kinds (Spark 4.3's `TIMESTAMP_LTZ(p)` and
+    /// `TIMESTAMP_NTZ(p)`) hold 7 to 9.
     #[prost(uint32, tag = "2")]
     pub precision: u32,
     /// `KIND_DECIMAL` only.
@@ -1832,6 +1861,10 @@ pub mod data_type {
         Variant = 23,
         /// feature: udt_type
         Udt = 24,
+        /// feature: timestamp_nanos_types
+        TimestampNanos = 25,
+        /// feature: timestamp_nanos_types
+        TimestampNtzNanos = 26,
     }
     impl Kind {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -1865,6 +1898,8 @@ pub mod data_type {
                 Self::CollatedString => "KIND_COLLATED_STRING",
                 Self::Variant => "KIND_VARIANT",
                 Self::Udt => "KIND_UDT",
+                Self::TimestampNanos => "KIND_TIMESTAMP_NANOS",
+                Self::TimestampNtzNanos => "KIND_TIMESTAMP_NTZ_NANOS",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1895,6 +1930,8 @@ pub mod data_type {
                 "KIND_COLLATED_STRING" => Some(Self::CollatedString),
                 "KIND_VARIANT" => Some(Self::Variant),
                 "KIND_UDT" => Some(Self::Udt),
+                "KIND_TIMESTAMP_NANOS" => Some(Self::TimestampNanos),
+                "KIND_TIMESTAMP_NTZ_NANOS" => Some(Self::TimestampNtzNanos),
                 _ => None,
             }
         }
@@ -2743,6 +2780,37 @@ impl JoinDistribution {
             "JOIN_DISTRIBUTION_UNSPECIFIED" => Some(Self::Unspecified),
             "JOIN_DISTRIBUTION_BROADCAST" => Some(Self::Broadcast),
             "JOIN_DISTRIBUTION_PARTITIONED" => Some(Self::Partitioned),
+            _ => None,
+        }
+    }
+}
+/// feature: join_filter_bound
+/// Which end of the collected min/max range drops rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum RangeSide {
+    Both = 0,
+    Upper = 1,
+    Lower = 2,
+}
+impl RangeSide {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Both => "RANGE_SIDE_BOTH",
+            Self::Upper => "RANGE_SIDE_UPPER",
+            Self::Lower => "RANGE_SIDE_LOWER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "RANGE_SIDE_BOTH" => Some(Self::Both),
+            "RANGE_SIDE_UPPER" => Some(Self::Upper),
+            "RANGE_SIDE_LOWER" => Some(Self::Lower),
             _ => None,
         }
     }

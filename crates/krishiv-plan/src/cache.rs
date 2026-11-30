@@ -968,6 +968,13 @@ impl Encoder {
                             self.text(n);
                         }
                     }
+                    crate::ColumnNamesOp::Deduplicate { subset } => {
+                        self.num(6);
+                        self.num(subset.len() as u64);
+                        for n in subset {
+                            self.text(n);
+                        }
+                    }
                     crate::ColumnNamesOp::DropNa {
                         subset,
                         min_non_nulls,
@@ -1084,6 +1091,11 @@ impl Encoder {
             PlanNode::Distinct { input } => {
                 self.tag("Distinct");
                 self.plan(input, bias);
+            }
+            PlanNode::Zip { left, right } => {
+                self.tag("Zip");
+                self.plan(left, bias);
+                self.plan(right, bias);
             }
             PlanNode::SetOp {
                 left,

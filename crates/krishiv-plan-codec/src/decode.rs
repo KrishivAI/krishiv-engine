@@ -315,6 +315,14 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
     {
         return Err(corrupt("an unknown binary output style"));
     }
+    // Likewise the version: absent means Spark 4.2 (every plan written before the feature), so
+    // an encoder never sends "4.2". The lines are `krishiv_kernels::SparkVersion::ALL` but 4.2
+    // (`spark_version_lines_match_the_kernels` keeps them equal).
+    if let Some(line) = env.spark_version.as_deref()
+        && !matches!(line, "4.0" | "4.1" | "4.3")
+    {
+        return Err(corrupt("an unknown Spark version"));
+    }
     let env = ExprEnv {
         ansi: env.ansi,
         // The wire carries the flag for the `legacy_statistical_aggregate`
@@ -331,7 +339,15 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         legacy_java_charsets: env.legacy_java_charsets.unwrap_or(false),
         legacy_coding_error_action: env.legacy_coding_error_action.unwrap_or(false),
         legacy_time_parser: env.legacy_time_parser.unwrap_or(false),
+        // Absent: a plan written before the field, whose calls dropped an offset's seconds (or a
+        // plan without the calls, where the flag changes nothing and false round-trips).
+        no_second_offsets: !env.second_offsets.unwrap_or_else(|| {
+            !crate::features::formats_offsets(
+                std::iter::once(&root).chain(shared.iter().map(|s| &s.plan)),
+            )
+        }),
         binary_output_style: env.binary_output_style.as_deref().map(std::sync::Arc::from),
+        spark_version: env.spark_version.as_deref().map(std::sync::Arc::from),
     };
     if !env.zone_name_matches_zone() {
         return Err(corrupt("a session zone name that is not its offset"));
@@ -976,6 +992,7 @@ impl Decoder {
                         id: f.id,
                         key: 0,
                         options: f.options,
+                        bound_column: None,
                     })?
                     .options;
                     Ok(ExchangeFilterPlan {
@@ -1514,6 +1531,11 @@ fn partitioning(p: &pb::Partitioning) -> Result<Partitioning> {
 
 fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
     let o = required(&f.options, "filter options")?;
+    // A bound column is one side of a residual's comparison: a two-sided
+    // range over it would drop probe rows the residual keeps.
+    if f.bound_column.is_some() && o.side == pb::RangeSide::Both as i32 {
+        return Err(corrupt("a bound column on a two-sided range"));
+    }
     Ok(JoinFilterPlan {
         id: FilterId(f.id),
         key: usize_of(f.key)?,
@@ -1528,7 +1550,14 @@ fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
             bloom_max_fpp: o.bloom_max_fpp,
             bloom_bytes: o.bloom_bytes,
             bloom_spill_bytes: o.bloom_spill_bytes,
+            side: match pb::RangeSide::try_from(o.side) {
+                Ok(pb::RangeSide::Both) => krishiv_io::RangeSide::Both,
+                Ok(pb::RangeSide::Upper) => krishiv_io::RangeSide::Upper,
+                Ok(pb::RangeSide::Lower) => krishiv_io::RangeSide::Lower,
+                Err(_) => return Err(corrupt("an unknown range side")),
+            },
         },
+        column: f.bound_column.map(usize_of).transpose()?,
     })
 }
 
@@ -1632,6 +1661,15 @@ fn write_plan(m: &pb::WritePlan) -> Result<WritePlan> {
     })
 }
 
+/// The precision of a nanosecond timestamp kind: 7 to 9 (a lower one is the
+/// microsecond kind, so it never travels as these).
+fn nanos_precision(p: u32) -> Result<u8> {
+    match u8::try_from(p) {
+        Ok(p @ 7..=9) => Ok(p),
+        _ => Err(corrupt("an invalid nanosecond timestamp type")),
+    }
+}
+
 fn spark_type(t: &pb::DataType) -> Result<DataType> {
     use pb::data_type::Kind;
     let data_type = enum_map!(Kind, t.kind, "type", {
@@ -1651,6 +1689,12 @@ fn spark_type(t: &pb::DataType) -> Result<DataType> {
         TimestampNtz => DataType::TimestampNtz,
         Nested => nested(t)?,
         Time => DataType::time(t.precision).map_err(|_| corrupt("an invalid time type"))?,
+        TimestampNanos => DataType::TimestampNanos {
+            precision: nanos_precision(t.precision)?,
+        },
+        TimestampNtzNanos => DataType::TimestampNtzNanos {
+            precision: nanos_precision(t.precision)?,
+        },
         Geometry => DataType::geometry(Srid::from_i32(t.srid))
             .map_err(|_| corrupt("an invalid geometry type"))?,
         Geography => DataType::geography(Srid::from_i32(t.srid))
@@ -1664,7 +1708,9 @@ fn spark_type(t: &pb::DataType) -> Result<DataType> {
     })?;
     let (precision, scale, srid) = match data_type {
         DataType::Decimal(_) => (true, true, false),
-        DataType::Time { .. } => (true, false, false),
+        DataType::Time { .. }
+        | DataType::TimestampNanos { .. }
+        | DataType::TimestampNtzNanos { .. } => (true, false, false),
         DataType::Geometry { .. } | DataType::Geography { .. } => (false, false, true),
         _ => (false, false, false),
     };

@@ -243,6 +243,12 @@ pub(super) struct Resolver<'a> {
     pub(super) in_stored_view: bool,
     /// SQL function calls inlined so far in this analysis (a budget).
     pub(super) sql_calls: usize,
+    /// The inlined SQL function calls in the order they were inlined (an inner call before the
+    /// call around it): each call's own node, kept alive here, its function's qualified name
+    /// and its arguments. Spark checks the arguments as the call's children
+    /// (`SQLFunctionExpression`) and compares the whole call with the grouping expressions
+    /// (`Resolver::call_keys`).
+    pub(super) inlined_calls: Vec<(Arc<Expr>, String, Vec<Arc<Expr>>)>,
     /// The first aggregate over a nondeterministic argument: Spark checks
     /// it after the operators' other rules, so any other error wins.
     pub(super) pending_nondeterministic: Option<AnalysisError>,
@@ -314,6 +320,7 @@ pub(super) fn resolve(
         view_nodes: HashSet::new(),
         in_stored_view: false,
         sql_calls: 0,
+        inlined_calls: Vec::new(),
         pending_nondeterministic: None,
         built_ids: std::collections::HashSet::new(),
         declared: HashMap::new(),
@@ -457,6 +464,14 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         return Err(AnalysisError::new(FailedToParseTooComplex {}, root.origin));
     }
     Ok(next)
+}
+
+/// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
+fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
+    if let Some(id) = id {
+        Arc::make_mut(&mut r.carriers).insert(id, vec![Arc::clone(&r.out)]);
+    }
+    r
 }
 
 pub(super) fn hull(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
@@ -990,6 +1005,7 @@ impl Resolver<'_> {
             } => self.set_op(p, left, right, *op, *all, env),
             PlanNode::InlineTable { rows, columns } => self.inline_table(p, rows, columns, env),
             PlanNode::WithColumns { input, columns } => self.with_columns(p, input, columns, env),
+            PlanNode::Zip { left, right } => self.zip_relations(p, left, right, env),
             PlanNode::Limit { input, limit } => {
                 self.limit_node(p, input, limit, LimitKind::Limit, env)
             }
@@ -1112,7 +1128,9 @@ impl Resolver<'_> {
                 let root = self.b.sql.get(&addr(&**p)).cloned();
                 let env0 = self.root_env.clone();
                 match (root, env0) {
-                    (Some(root), Some(env0)) => self.rel(&root, &env0),
+                    // The `SQL` relation's `plan_id` names its query's columns: a client's
+                    // `df["k"]` on `spark.sql(..)` carries it.
+                    (Some(root), Some(env0)) => Ok(carrying(self.rel(&root, &env0)?, o.plan_id)),
                     _ => Err(unsupported("SQL text", o)),
                 }
             }
@@ -1303,6 +1321,7 @@ impl Resolver<'_> {
             | PlanNode::Pivot { .. }
             | PlanNode::Unpivot { .. }
             | PlanNode::SetOp { .. }
+            | PlanNode::Zip { .. }
             | PlanNode::TableFunction { .. }
             | PlanNode::InlineTable { .. }
             | PlanNode::Generate { .. }
@@ -1411,7 +1430,7 @@ impl Resolver<'_> {
             rels.push(r);
         }
         if defs.is_empty() {
-            return self.rel(input, env);
+            return Ok(carrying(self.rel(input, env)?, o.plan_id));
         }
         let e = self.env(visible, scope, env.outer.clone());
         let i = self.rel(input, &e)?;
@@ -1423,7 +1442,7 @@ impl Resolver<'_> {
         kids.push(&i);
         let mut r = self.make(o, node, i.out.to_vec(), &kids);
         r.carriers = Arc::clone(&i.carriers);
-        Ok(r)
+        Ok(carrying(r, o.plan_id))
     }
 
     /// The tables of an unused CTE definition, checked as Spark checks

@@ -379,6 +379,19 @@ impl SessionPython {
         }
     }
 
+    /// The principal that stored the tenant's function `name`; `None` when there is none or the server has no
+    /// function catalog.
+    ///
+    /// # Errors
+    /// The catalog's failure.
+    pub(crate) async fn stored_owner(&self, name: &str) -> Result<Option<String>, KrishivError> {
+        let Some(store) = self.store.clone() else {
+            return Ok(None);
+        };
+        let (key, name) = (self.store_key(), name.to_owned());
+        blocking(move || store.owner(key.as_deref(), &name)).await
+    }
+
     /// `PersistPythonFunction`: keeps the session's registered UDF `name` for the tenant, or removes the tenant's
     /// stored one (`drop`).
     ///
@@ -649,12 +662,28 @@ impl<'a> InlineUdfs<'a> {
     ///
     /// # Errors
     /// [`SessionPython::grant`]'s.
-    pub(crate) fn grant(self, session: &Session) -> Result<(), KrishivError> {
+    pub(crate) fn grant(mut self, session: &Session) -> Result<(), KrishivError> {
         if !self.seen || self.analysis {
             return Ok(());
         }
+        self.install(session)
+    }
+
+    /// [`Self::grant`] for a query that runs before the plan is finished (a pivot's values): the
+    /// UDFs new so far are registered and no longer pending. Call only after the privilege check.
+    ///
+    /// # Errors
+    /// [`SessionPython::grant`]'s.
+    pub(crate) fn register_pending(&mut self, session: &Session) -> Result<(), KrishivError> {
+        if self.analysis || self.pending.is_empty() {
+            return Ok(());
+        }
+        self.install(session)
+    }
+
+    fn install(&mut self, session: &Session) -> Result<(), KrishivError> {
         let runtime = self.udfs.grant(session)?;
-        for (digest, version, udf) in self.pending {
+        for (digest, version, udf) in std::mem::take(&mut self.pending) {
             runtime.register(&udf.name, version, &udf);
             let mut state = self.udfs.lock();
             state.anonymous.insert(digest, version);
@@ -734,3 +763,44 @@ impl TranslateHost for InlineUdfs<'_> {
 
 #[cfg(test)]
 mod tests;
+
+/// The session's persisted-function hook (P3-T072d): SQL `CREATE FUNCTION ... USING PYTHON` and `DROP FUNCTION`
+/// over the same catalog and checks as the `PersistPythonFunction` command.
+pub(crate) struct SqlPersist(pub(crate) Arc<SessionPython>);
+
+impl krishiv_session::PersistedFunctions for SqlPersist {
+    fn persist<'a>(
+        &'a self,
+        session: &'a Session,
+        registered: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            crate::auth::enforce(&crate::auth::client_code(), session).await?;
+            self.0.persist(session, registered, false).await
+        })
+    }
+
+    fn exists<'a>(
+        &'a self,
+        session: &'a Session,
+        name: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, KrishivError>> {
+        // No privilege check: a name that is no stored function is `ROUTINE_NOT_FOUND` for every caller, and
+        // `DROP` was checked by the statement already.
+        Box::pin(async move {
+            let _ = session;
+            self.0.stored_owner(name).await.map(|o| o.is_some())
+        })
+    }
+
+    fn remove<'a>(
+        &'a self,
+        session: &'a Session,
+        name: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            crate::auth::enforce(&crate::auth::client_code(), session).await?;
+            self.0.persist(session, name, true).await
+        })
+    }
+}

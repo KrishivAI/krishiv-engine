@@ -740,6 +740,14 @@ pub enum TableFactorKind {
     Nested(Box<Relation>),
     /// `VALUES ...` (its alias is the factor's alias).
     Values(Vec<Expr>),
+    /// `UNNEST(array, ...) [WITH ORDINALITY]` (Spark 4.3): one row per element, the arrays side by
+    /// side padded with NULLs, the 1-based position last with `ORDINALITY`.
+    Unnest {
+        /// The array arguments.
+        args: Vec<Expr>,
+        /// `WITH ORDINALITY`.
+        ordinality: bool,
+    },
     /// A table-valued function call.
     TableFunction {
         /// The function name.
@@ -1275,6 +1283,10 @@ pub struct DataTypeSpec {
     pub collation: Option<ObjectName>,
     /// Source text.
     pub span: Span,
+    /// The nanosecond timestamp types are on where this was parsed
+    /// (`spark.sql.timestampNanosTypes.enabled` under the Spark 4.3 grammar): `TIMESTAMP[_NTZ|_LTZ](7..=9)`
+    /// builds them in [`Self::to_data_type`].
+    pub nanos_types: bool,
 }
 
 /// The kinds of [`DataTypeSpec`].

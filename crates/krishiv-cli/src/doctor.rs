@@ -116,7 +116,7 @@ pub(crate) fn run(args: &DoctorArgs) -> i32 {
 /// Every check, in the order the server's own startup meets them.
 pub(crate) fn diagnose(args: &ServerArgs) -> Vec<Check> {
     let mut out = Vec::new();
-    let settings = match load_settings(args.conf()) {
+    let settings = match load_settings(&args.conf()) {
         Ok(s) => {
             out.push(Check::ok(
                 "config",
@@ -554,6 +554,38 @@ mod tests {
             assert_eq!(c.status, Status::Fail, "{conf:?}: {}", render_text(&checks));
             assert!(c.detail.contains(text), "{conf:?}: {}", c.detail);
         }
+    }
+
+    /// The mode matrix (T070): every registered key that has a typed value refuses a value of
+    /// the wrong shape at startup, and the refusal names the key. A key whose type accepts any
+    /// string has no such value and is skipped.
+    #[test]
+    fn every_typed_key_refuses_a_value_of_the_wrong_shape() {
+        use krishiv_common::config::{REGISTRY, ValueType};
+        let mut checked = 0;
+        for entry in REGISTRY {
+            let bad = match entry.value_type {
+                ValueType::Bool => "maybe",
+                ValueType::Int | ValueType::SignedSize | ValueType::Int32 { .. } => "twelve",
+                ValueType::PositiveInt => "0",
+                ValueType::Size => "12 parsecs",
+                ValueType::Duration | ValueType::Millis => "soon",
+                ValueType::TimeZone => "+99:99:99:99",
+                ValueType::Enum(_) | ValueType::ExactEnum(_) => "__no_such_value__",
+                ValueType::String => continue,
+            };
+            let conf = vec![(entry.key.to_owned(), bad.to_owned())];
+            let Err(e) = load_settings(&conf) else {
+                panic!("{} = {bad:?} was accepted at startup", entry.key);
+            };
+            assert!(
+                e.contains(entry.key),
+                "{}: the error does not name the key: {e}",
+                entry.key
+            );
+            checked += 1;
+        }
+        assert!(checked > 50, "only {checked} typed keys were checked");
     }
 
     #[test]

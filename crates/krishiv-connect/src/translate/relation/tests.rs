@@ -850,12 +850,71 @@ fn an_aliased_grouping_key_groups_by_the_bare_expression() {
     );
 }
 
+fn pivot_of(values: Vec<Expression>) -> Relation {
+    relation(RelType::Aggregate(Box::new(pb::Aggregate {
+        input: input(),
+        group_type: 4,
+        grouping_expressions: vec![attr("a")],
+        aggregate_expressions: vec![func("sum", vec![attr("c")])],
+        pivot: Some(pb::aggregate::Pivot {
+            col: Some(attr("b")),
+            values: values
+                .into_iter()
+                .map(|v| match v.expr_type {
+                    Some(ExprType::Literal(l)) => l,
+                    other => panic!("not a literal: {other:?}"),
+                })
+                .collect(),
+        }),
+        ..pb::Aggregate::default()
+    })))
+}
+
+#[test]
+fn a_pivot_narrows_its_input_to_the_keys_the_pivot_column_and_what_the_aggregates_read() {
+    let shown = show(&pivot_of(vec![
+        lit(LiteralType::Integer(1)),
+        lit(LiteralType::Integer(2)),
+    ]));
+    assert!(shown.starts_with("Pivot"), "{shown}");
+    assert!(
+        shown.contains("Project [a, b AS __krishiv_pivot, c]"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("+- Read t\n"), "{shown}");
+    // The explicit values stay, in order (not [2, 1], not dropped).
+    let PlanNode::Pivot { values, .. } = node(&pivot_of(vec![
+        lit(LiteralType::Integer(1)),
+        lit(LiteralType::Integer(2)),
+    ])) else {
+        panic!("not a pivot")
+    };
+    let kept: Vec<String> = values
+        .iter()
+        .map(|v| {
+            format!(
+                "{:?}",
+                v.exprs.iter().map(ToString::to_string).collect::<Vec<_>>()
+            )
+        })
+        .collect();
+    assert_eq!(kept, [r#"["1"]"#, r#"["2"]"#]);
+}
+
+#[test]
+fn a_pivot_without_values_is_refused_without_a_host() {
+    let e = fails(translate(&pivot_of(vec![])));
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(e.message().contains("pivot without values"));
+}
+
 #[test]
 fn aggregate_errors() {
     let pivot = aggregate_of(4, vec![attr("a")], vec![]);
-    let e = fails(translate(&pivot));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.message().contains("pivot"));
+    assert_eq!(
+        code(&pivot),
+        ErrorClass::ConnectInvalidPlanAggregateWithPivotRequiresPivot
+    );
     let unspecified = aggregate_of(0, vec![], vec![]);
     assert_eq!(
         code(&unspecified),
@@ -912,6 +971,65 @@ fn with_columns_errors() {
     assert!(message(&with_columns(vec![alias_of(&["a", "b"], None)])).contains("[a, b]"));
     let metadata = with_columns(vec![alias_of(&["x"], Some("{\"k\":1}"))]);
     assert_eq!(code(&metadata), ErrorClass::KrishivUnsupportedFeature);
+}
+
+// ---- generators in select lists and withColumn ----------------------------------------------
+
+#[test]
+fn a_project_lifts_its_generators_like_the_dataframe_api() {
+    let r = project(vec![attr("a"), func("explode", vec![attr("b")])]);
+    let PlanNode::Project { input, exprs } = node(&r) else {
+        panic!("not Project")
+    };
+    assert!(matches!(input.node, PlanNode::Generate { .. }), "{input:?}");
+    assert_eq!(exprs.len(), 2);
+    // Two generators chain, a cross product.
+    let two = project(vec![
+        func("explode", vec![attr("b")]),
+        func("posexplode", vec![attr("b")]),
+    ]);
+    let PlanNode::Project { input, .. } = node(&two) else {
+        panic!("not Project")
+    };
+    let PlanNode::Generate { input: below, .. } = &input.node else {
+        panic!("not Generate")
+    };
+    assert!(matches!(below.node, PlanNode::Generate { .. }));
+    // Beside an aggregate the list is a global aggregation, whose generators the analyzer extracts.
+    let agg = project(vec![
+        func("explode", vec![attr("b")]),
+        func("count", vec![lit(LiteralType::Integer(1))]),
+    ]);
+    assert!(matches!(node(&agg), PlanNode::Aggregate { .. }));
+    // No generator: the plain projection.
+    assert!(matches!(
+        node(&project(vec![attr("a")])),
+        PlanNode::Project { .. }
+    ));
+}
+
+#[test]
+fn with_columns_lifts_a_generator_column() {
+    let mut generated = alias_of(&["x"], None);
+    generated.expr = Some(Box::new(func("explode", vec![attr("b")])));
+    let r = with_columns(vec![generated]);
+    let PlanNode::Project { input, .. } = node(&r) else {
+        panic!("not Project")
+    };
+    let PlanNode::WithColumns { input: below, .. } = &input.node else {
+        panic!("not WithColumns")
+    };
+    assert!(matches!(below.node, PlanNode::Generate { .. }));
+}
+
+#[test]
+fn with_columns_refuses_a_generator_beside_an_alias_reading_a_replaced_column() {
+    let mut generated = alias_of(&["x"], None);
+    generated.expr = Some(Box::new(func("explode", vec![attr("b")])));
+    let mut reader = alias_of(&["y"], None);
+    reader.expr = Some(Box::new(attr("x")));
+    let r = with_columns(vec![generated, reader]);
+    assert_eq!(code(&r), ErrorClass::KrishivUnsupportedFeature);
 }
 
 // ---- plan ids, unsupported relations ---------------------------------------------------------
@@ -1221,12 +1339,20 @@ fn deduplicate_over_all_columns_is_distinct() {
         code(&bad_input),
         ErrorClass::ConnectInvalidPlanDeduplicateRequiresColumnsOrAll
     );
-    for unsupported in [
-        dedup(None, &["a"], None),
-        dedup(Some(true), &[], Some(true)),
-    ] {
-        assert_eq!(code(&unsupported), ErrorClass::KrishivUnsupportedFeature);
-    }
+    // A subset is a node the analyzer lowers over the input's columns.
+    let PlanNode::ColumnNames { op, .. } = node(&dedup(None, &["a"], None)) else {
+        panic!("a subset is a ColumnNames node");
+    };
+    assert_eq!(
+        op,
+        ColumnNamesOp::Deduplicate {
+            subset: vec!["a".to_owned()]
+        }
+    );
+    assert_eq!(
+        code(&dedup(Some(true), &[], Some(true))),
+        ErrorClass::KrishivUnsupportedFeature
+    );
 }
 
 #[test]

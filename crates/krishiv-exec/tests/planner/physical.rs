@@ -173,7 +173,9 @@ fn env_data() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        no_second_offsets: false,
         binary_output_style: None,
+        spark_version: None,
     }
 }
 
@@ -236,6 +238,7 @@ fn inconsistent_plans_are_internal_errors() {
                 id: FilterId(id),
                 key: 0,
                 options: KeyFilterOptions::default(),
+                column: None,
             }],
             distribution: JoinDistribution::Broadcast,
             select: None,
