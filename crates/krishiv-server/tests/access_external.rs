@@ -502,6 +502,31 @@ fn a_scripts_statements_are_checked_as_themselves() {
     // Each statement's checks are its own: the SET (`SESSION`), the condition and
     // the SELECT (`READ`), the INSERT (`WRITE`); before, every check named the script (`WRITE`).
     // A statement's checks carry its own id, never the script's operation id.
+    // A constituent's id is its own `system.queries` row's once that row exists, and empty before
+    // (`StatementContext::query_id`: a statement without an operation id is checked at analysis,
+    // before its row); never the script's id and never an id that is no query's row.
+    let rows: Vec<String> = {
+        use arrow_array::Array as _;
+        use arrow_array::cast::AsArray as _;
+        let sql = "SELECT query_id FROM system.queries";
+        w.tokio
+            .block_on(async { ana.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+            .iter()
+            .flat_map(|b| {
+                let ids = b.column(0).as_string::<i32>();
+                (0..ids.len())
+                    .map(|i| ids.value(i).to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    assert!(
+        checks
+            .iter()
+            .all(|(_, id)| id.is_empty() || rows.contains(id)),
+        "{checks:?} {rows:?}"
+    );
     let own = |class: &str| checks.iter().any(|(c, id)| c == class && id != op);
     assert!(own("SESSION") && own("READ") && own("WRITE"), "{checks:?}");
     assert!(

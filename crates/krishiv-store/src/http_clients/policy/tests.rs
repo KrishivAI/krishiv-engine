@@ -582,7 +582,9 @@ fn store_endpoint_at_provider_literal_refused_at_build() {
 }
 
 /// Runs this test binary's test `name` again with an empty system trust store (rustls-native-certs reads
-/// `SSL_CERT_FILE` / `SSL_CERT_DIR`), so the process environment of this one is never changed.
+/// `SSL_CERT_FILE` / `SSL_CERT_DIR`), so the process environment of this one is never changed. Linux
+/// only: elsewhere rustls-platform-verifier asks the OS trust store, which these variables do not empty.
+#[cfg(target_os = "linux")]
 fn rerun_without_system_roots(name: &str) {
     let dir = std::env::temp_dir().join(format!("krishiv-no-roots-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -603,6 +605,7 @@ fn rerun_without_system_roots(name: &str) {
     assert!(text.contains("1 passed"), "the child ran nothing: {text}");
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn no_system_roots() {
     if std::env::var_os("KRISHIV_TEST_NO_ROOTS").is_none() {

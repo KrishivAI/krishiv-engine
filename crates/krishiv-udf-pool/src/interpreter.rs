@@ -500,10 +500,17 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let pid_file = dir.path().join("pid");
         let stop = AtomicBool::new(false);
+        let finished = AtomicBool::new(false);
         let started = Instant::now();
         let err = std::thread::scope(|scope| {
+            // Ends once the pid is published (then stops the run), or once the run has ended or 20 s
+            // passed without it, so a script that never publishes it cannot hang the scope.
             scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(20);
                 while !pid_file.exists() {
+                    if finished.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                        return;
+                    }
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 stop.store(true, Ordering::SeqCst);
@@ -513,8 +520,10 @@ pub(crate) mod tests {
                 "sleep 30 & echo $! > '{0}.part' && mv '{0}.part' '{0}'; wait",
                 pid_file.display()
             );
-            super::run_with_timeout(&mut sh(&script), Duration::from_secs(30), 1024, &stop)
-                .expect_err("stopped")
+            let result =
+                super::run_with_timeout(&mut sh(&script), Duration::from_secs(30), 1024, &stop);
+            finished.store(true, Ordering::SeqCst);
+            result.expect_err("stopped")
         });
         assert_eq!(err.kind(), io::ErrorKind::Interrupted, "{err}");
         assert!(

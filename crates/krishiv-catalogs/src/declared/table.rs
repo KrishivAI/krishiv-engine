@@ -776,8 +776,8 @@ impl DeclaredTable for RestTable {
                     self.relation
                 )));
             }
-            // SK3 E2: the catalog's endpoint is never used; without a server endpoint the reads go to
-            // AWS S3, and a store that is not there fails with no hint of why.
+            // SK3 E2: the catalog's endpoint is never used; the store endpoint comes from fs.s3a.endpoint or
+            // the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
             if let Some(host) = &self.loaded.store_endpoint
                 && krishiv_store::StoreSettings::lookup(&*inputs.config, krishiv_store::S3_ENDPOINT)
                     .is_none()
@@ -788,8 +788,9 @@ impl DeclaredTable for RestTable {
                     table = self.relation.as_str(),
                     catalog_endpoint_host = host.as_str(),
                     "the catalog names an S3 endpoint for the table, which Krishiv does not use: the \
-                     store endpoint is server config (fs.s3a.endpoint), unset here, so the table's \
-                     reads go to AWS S3"
+                     store endpoint comes from server config (fs.s3a.endpoint, unset here) or the \
+                     server's AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 / AWS_ENDPOINT environment, \
+                     never from the catalog"
                 );
             }
             // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
