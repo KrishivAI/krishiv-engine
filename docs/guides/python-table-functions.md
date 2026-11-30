@@ -5,12 +5,17 @@ description: "Write a Python table function (UDTF), register it, and call it fro
 # Python table functions (UDTFs)
 
 A Python table function returns rows, zero or more for each call, where a scalar UDF returns one value. You write it as
-in PySpark (`@udtf`, `@udtf(useArrow=True)` or `@arrow_udtf`), register it with `spark.udtf.register`, and call it from
+in PySpark (`@udtf`, `@udtf(useArrow=True)` or `@arrow_udtf`), and call it from
 SQL. A Krishiv server runs it in a worker of the Python UDF pool, in the [sandbox](python-udf-sandbox.md). Its answers
 match PySpark 4.2.0's on the cases in `python/tests/pyspark_udf/udtf/goldens.json`, apart from the
 [known differences](../concepts/known-differences.md#python-table-functions-udtfs).
 
-## Write and register one
+**In 0.3, Python and Spark Connect clients cannot register a UDTF** (see
+[known differences](../concepts/known-differences.md#python-table-functions-udtfs)): `spark.udtf.register` raises.
+Only an embedded Rust session registers one, with `Session::register_python_udtf`. The examples below show the class
+forms and the PySpark registration that a later release accepts.
+
+## Write one
 
 ```python
 from pyspark.sql.functions import udtf

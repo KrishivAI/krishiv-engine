@@ -249,6 +249,12 @@ past the server's size limit fail the session's UDF calls with `KRISHIV_PYTHON_A
 
 ## Python table functions (UDTFs)
 
+A Python or Spark Connect client cannot register or define a UDTF yet: in an embedded Python session `F.udtf`,
+`F.arrow_udtf` and `spark.udtf` raise `NOT_IMPLEMENTED`, and a server refuses Connect's `register_table_function`
+and inline UDTF relations (`CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`). Only an embedded Rust
+session registers one (`Session::register_python_udtf`). From Python, use `mapInPandas` or `mapInArrow`, or a UDF
+that returns an array followed by `explode`. What follows describes UDTFs that are registered.
+
 Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
 `TABLE(t)` arguments with `PARTITION BY` / `ORDER BY` / `WITH SINGLE PARTITION`, `LATERAL f(..)`), with `analyze` at
 analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udtf/goldens.json`) except:
@@ -996,3 +1002,24 @@ marker. Krishiv ignores them (its log does not list them) and deletes them in th
 Spark reader that reads the directory before that next write counts them, so a count can be larger there than
 Krishiv's. A file that was still being uploaded is staged under a name starting with `.` and Spark skips it. Fix the
 state by writing the directory again, or check for `_SUCCESS` before reading a directory a writer may have died on.
+
+## Not in 0.3
+
+Each line names what does not work and what to use instead.
+
+- **`spark.newSession()` in an embedded Python session** sees no table, view or database of the first session; Spark
+  shares the catalog. Keep one session, or read the first session's data by its file path.
+- **`createDataFrame` with a `VARIANT` column** is refused. Create a string column of JSON and apply
+  `parse_json` (`df.selectExpr("parse_json(j) AS v")`).
+- **Artifacts in an embedded Python session:** `spark.addArtifact`, `addArtifacts` and `copyFromLocalToFs` raise
+  `NOT_IMPLEMENTED`. Make the module importable by the Python process itself. For a server, see
+  [Python artifacts in server mode](#python-artifacts-in-server-mode). (`addTag` works; see
+  [Tags and global views](#tags-and-global-views).)
+- **`spark.tvf`, `df.inputFiles()` and the XML and JDBC readers and writers** raise an error. Call table functions in
+  SQL, keep your own list of input paths, and exchange data through Parquet, CSV or JSON files.
+- **Streaming** (`spark.readStream`, `spark.streams`, `df.writeStream`, `withWatermark`,
+  `dropDuplicatesWithinWatermark`) raises `NOT_IMPLEMENTED`. Run batch queries over the data that has arrived.
+- **Python time functions** (`make_time`, `to_time`, `try_to_time`, `current_time` and the `time_*` functions) are
+  not available. Use timestamp columns, or format a time of day with `date_format`.
+- **Python spatial functions** (`st_asbinary`, `st_geomfromwkb`, `st_srid` and the other `st_*` functions) are not
+  available. Keep geometries as WKB in a `BINARY` column.
