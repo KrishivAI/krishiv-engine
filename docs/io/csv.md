@@ -50,6 +50,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `inferenceParallelism` | string | unset | `spark.sql.leafNodeDefaultParallelism` | Sampling: the split planning conf. |
 | `inferSchema` | boolean | `false` | — | Infer column types from the data. |
 | `krishiv.io.text.inferTime` | boolean | `true` | `krishiv.io.text.inferTime` | The session's `krishiv.io.text.inferTime` (from its Spark profile): inference may give `TIME` (Spark 4.3), never under 4.2. |
+| `krishiv.io.text.secondOffsets` | boolean | `true` | `krishiv.io.text.secondOffsets` | The session's `krishiv.io.text.secondOffsets` (`spark.sql.files.supportSecondOffsetFormat`, from its Spark profile): the default `timestampFormat` of a write keeps the seconds of a zone offset. |
 | `krishiv.io.text.timeNanos` | boolean | `true` | `krishiv.io.text.timeNanos` | The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six. |
 | `lineSep` | string | unset | — | The line separator (read: \r, \r\n, \n; write: \n). |
 | `locale` | string | unset | — | The locale of numbers (only en-US). |
@@ -61,9 +62,9 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `negativeInf` | string | unset | — | The text of -Infinity (default `-Inf`). |
 | `nullValue` | string | unset | — | The text that reads and writes as NULL (default empty). |
 | `positiveInf` | string | unset | — | The text of +Infinity (default `Inf`). |
-| `preferDate` | boolean | `true` | — | Inference: try a DATE (and a TIME) before a TIMESTAMP (always off under `timeParserPolicy=LEGACY`). |
-| `prefersDate` | boolean | `true` | — | Accepted, no effect: Spark 4.2 infers DATE. |
-| `prefersDecimal` | boolean | `false` | — | Accepted, no effect: Spark 4.2 infers DOUBLE. |
+| `preferDate` | string | unset | — | Inference: try a DATE (and a TIME) before a TIMESTAMP (default true; always off under `timeParserPolicy=LEGACY`, where any value is accepted). |
+| `prefersDate` | string | unset | — | Accepted, any value, no effect: not a `CSVOptions` name. |
+| `prefersDecimal` | string | unset | — | Accepted, any value, no effect: not a `CSVOptions` name. |
 | `quote` | string | unset | — | The quote character (default `"`, empty disables quoting). |
 | `quoteAll` | boolean | `false` | — | Write: quote every value. |
 | `samplingRatio` | string | unset | — | The fraction of lines inference reads (default 1.0). |

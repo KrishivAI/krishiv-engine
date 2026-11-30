@@ -27,7 +27,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `allowComments` | boolean | `false` | — | Allow `//` and `/* */` comments in records. |
 | `allowNonNumericNumbers` | boolean | `true` | — | Accept `NaN` and `Infinity` as numbers, and `NaN`, `Infinity`, `+INF`, `-INF` strings in float and double columns. |
 | `allowNumericLeadingZeros` | boolean | `false` | — | Allow numbers like `007`. |
-| `allowSingleQuotes` | boolean | `false` | — | Allow single-quoted strings. |
+| `allowSingleQuotes` | boolean | `true` | — | Allow single-quoted strings (Spark's default: on). |
 | `allowUnquotedControlChars` | boolean | `false` | — | Allow raw control characters in strings. |
 | `allowUnquotedFieldNames` | boolean | `false` | — | Allow unquoted field names. |
 | `charset` | string | unset | — | Alias of `encoding`. |
@@ -47,13 +47,17 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `inferenceParallelism` | string | unset | `spark.sql.leafNodeDefaultParallelism` | Sampling: the split planning conf. |
 | `inferTimestamp` | boolean | `false` | — | Inference reads timestamp-like strings as timestamps. |
 | `krishiv.io.text.inferTime` | boolean | `true` | `krishiv.io.text.inferTime` | The session's `krishiv.io.text.inferTime` (from its Spark profile): inference may give `TIME` (Spark 4.3), never under 4.2. |
+| `krishiv.io.text.secondOffsets` | boolean | `true` | `krishiv.io.text.secondOffsets` | The session's `krishiv.io.text.secondOffsets` (`spark.sql.files.supportSecondOffsetFormat`, from its Spark profile): the default `timestampFormat` of a write keeps the seconds of a zone offset. |
 | `krishiv.io.text.timeNanos` | boolean | `true` | `krishiv.io.text.timeNanos` | The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six. |
 | `lineSep` | string | unset | — | The line separator (read: \r, \r\n, \n; write: \n). |
+| `locale` | string | unset | — | The locale of decimals and dates (only en-US). |
 | `mode` | `PERMISSIVE`, `DROPMALFORMED`, `FAILFAST` | `PERMISSIVE` | — | How malformed records are handled. |
 | `multiLine` | boolean | `false` | — | Records may span lines (the file is read whole). |
 | `prefersDecimal` | boolean | `false` | — | Infer decimals instead of doubles. |
+| `pretty` | boolean | `false` | — | Write: indent records over several lines (refused when on: not implemented). |
 | `primitivesAsString` | boolean | `false` | — | Read every primitive value as a string. |
 | `samplingRatio` | string | unset | — | The fraction of records inference reads (default 1.0). |
+| `sortKeys` | boolean | `false` | — | Write: sort the fields of a record by name (refused when on: not implemented). |
 | `spark.sql.legacy.timeParserPolicy` | string | `EXCEPTION` | `spark.sql.legacy.timeParserPolicy` | The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback. |
 | `spark.sql.timestampType` | string | `TIMESTAMP_LTZ` | `spark.sql.timestampType` | The session's `spark.sql.timestampType`: with `TIMESTAMP_NTZ`, `inferTimestamp` infers a zone-less timestamp text as `TIMESTAMP_NTZ`. |
 | `spark.sql.timeType.enabled` | boolean | `false` | `spark.sql.timeType.enabled` | The session's `spark.sql.timeType.enabled`: inference may give `TIME`. |
@@ -61,5 +65,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `timestampFormat` | string | unset | — | The pattern of TIMESTAMP values. |
 | `timestampNTZFormat` | string | unset | — | The pattern of TIMESTAMP_NTZ values. |
 | `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | The time zone of timestamps without an offset. |
+| `useUnsafeRow` | boolean | `false` | — | Accepted, no effect (a Spark-internal read path). |
+| `writeNonAsciiCharacterAsCodePoint` | boolean | `false` | — | Write: escape non-ASCII characters as `\uXXXX` (refused when on: not implemented). |
 
 <!-- docs-io:options:end -->
