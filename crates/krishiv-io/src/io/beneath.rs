@@ -380,14 +380,14 @@ where
     }
 }
 
+/// The longest file name component Linux filesystems accept, in bytes.
+const MAX_COMPONENT: usize = 255;
+
 /// Creates the staging file `.<name>#<n>` next to the final name, exclusively
 /// and without following a link at that name. The leading dot hides an
 /// unfinished upload from Hadoop-style readers (Spark skips names starting
 /// with `.` or `_`), so a writer killed mid-upload leaves nothing they read
 /// (R1-V-2).
-/// The longest file name component Linux filesystems accept, in bytes.
-const MAX_COMPONENT: usize = 255;
-
 fn create_staging(parent: &OwnedFd, name: &str) -> Result<(File, String), Errno> {
     let mut n: u32 = 1;
     loop {
