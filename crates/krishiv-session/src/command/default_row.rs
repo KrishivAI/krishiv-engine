@@ -5,6 +5,7 @@
 use krishiv_sql::ast::{Expr, ExprKind, Query, SetExprKind};
 
 use super::{contains_default, is_bare_default};
+use crate::Session;
 use crate::variables::StoredVariable;
 
 /// The text of the row query `query` (`inner`) with each bare `DEFAULT` of its select list replaced by
@@ -62,9 +63,60 @@ pub(super) fn default_row_query(
     Some(text)
 }
 
+impl Session {
+    /// Whether `default` is no column of the row query `query` (`inner`): only then is an embedded
+    /// `DEFAULT` the keyword. A `VALUES` row reads no column. For a `SELECT`, `default` alone is
+    /// resolved over the rest of the query (an error's suggestion list names at most five columns).
+    pub(super) async fn default_is_unresolved(&self, query: &Query, inner: &str) -> bool {
+        if matches!(query.body.kind, SetExprKind::Values(_)) {
+            return true;
+        }
+        let Some(probe) = default_probe(query, inner) else {
+            return false;
+        };
+        let sql = super::padded_select("", &probe, query.span.start, "");
+        let Err(e) = self.analyze_variable_query(&sql).await else {
+            return false;
+        };
+        e.error_class().name().starts_with("UNRESOLVED_COLUMN")
+            && e.message_parameters()
+                .iter()
+                .any(|(k, v)| *k == "objectName" && v.eq_ignore_ascii_case("`default`"))
+    }
+}
+
+/// `inner` with the whole select list replaced by `default`.
+fn default_probe(query: &Query, inner: &str) -> Option<String> {
+    let SetExprKind::Select(select) = &query.body.kind else {
+        return None;
+    };
+    let start = select.projection.first()?.expr.span.start;
+    let end = select.projection.last()?.expr.span.end;
+    let start = start.checked_sub(query.span.start)?;
+    let end = end.checked_sub(query.span.start)?;
+    let mut text = inner.to_owned();
+    if !text.is_char_boundary(start) || !text.is_char_boundary(end) || start > end {
+        return None;
+    }
+    text.replace_range(start..end, "default");
+    Some(text)
+}
+
 /// Whether the row query's select list or `VALUES` rows hold a `DEFAULT` that is part of an
-/// expression: Spark raises `DEFAULT_PLACEMENT_INVALID` for it.
-pub(super) fn row_query_has_embedded_default(query: &Query) -> bool {
+/// expression: Spark raises `DEFAULT_PLACEMENT_INVALID` for it. In a row with more items than the
+/// `targets` variables, `DEFAULT` is no keyword (it is an unresolved column).
+pub(super) fn row_query_has_embedded_default(query: &Query, targets: usize) -> bool {
+    let too_wide = match &query.body.kind {
+        SetExprKind::Select(select) => select.projection.len() > targets,
+        SetExprKind::Values(values) => values.rows.iter().any(|row| match &row.kind {
+            ExprKind::Row(items) => items.len() > targets,
+            _ => false,
+        }),
+        _ => false,
+    };
+    if too_wide {
+        return false;
+    }
     let items: Vec<&Expr> = match &query.body.kind {
         SetExprKind::Select(select) => select.projection.iter().map(|i| &i.expr).collect(),
         SetExprKind::Values(values) => values

@@ -724,13 +724,17 @@ fn having_aggregate_over_a_grouping_expression_reads_the_input() {
         .filter(gt(f("sum", vec![add(c("a"), int(1))]), add(c("a"), int(1))));
     let a = run(plan, &ctx).unwrap();
     // Every `sum` reads the scan's `a`, never the grouping output.
-    let mut grouping = Vec::new();
+    let mut scan_a = None;
     let mut sum_reads = Vec::new();
     let _ = visit_distinct(Node::Plan(a.plan.root()), |node| {
         if let Node::Plan(p) = node
+            && let PlanNode::Scan(scan) = &p.node
+        {
+            scan_a = scan.output.iter().find(|c| c.name == "a").map(|c| c.id);
+        }
+        if let Node::Plan(p) = node
             && let PlanNode::Aggregate { aggregates, .. } = &p.node
         {
-            grouping.push(aggregates.first().cloned());
             for e in aggregates {
                 let _ = visit_distinct(Node::Expr(e), |n| {
                     if let Node::Expr(x) = n
@@ -742,7 +746,7 @@ fn having_aggregate_over_a_grouping_expression_reads_the_input() {
                                 if let Node::Expr(c) = c
                                     && let ExprNode::Resolved(ResolvedExpr::Column(col)) = &c.node
                                 {
-                                    sum_reads.push(col.name.clone());
+                                    sum_reads.push(col.id);
                                 }
                                 ControlFlow::Continue(())
                             });
@@ -754,10 +758,10 @@ fn having_aggregate_over_a_grouping_expression_reads_the_input() {
         }
         ControlFlow::Continue(())
     });
-    assert!(!grouping.is_empty());
+    let scan_a = scan_a.expect("the resolved scan of `t` has the column `a`");
     assert!(
-        !sum_reads.is_empty() && sum_reads.iter().all(|n| n == "a"),
-        "{sum_reads:?}"
+        !sum_reads.is_empty() && sum_reads.iter().all(|id| *id == scan_a),
+        "{scan_a:?} {sum_reads:?}"
     );
 }
 

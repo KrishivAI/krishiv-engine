@@ -106,11 +106,33 @@ fn a_default_inside_an_expression_of_a_variable_row_query() {
         let e = run(&[DECLARE, sql]).unwrap_err();
         assert!(e.contains("DEFAULT_PLACEMENT_INVALID"), "{sql}: {e}");
     }
-    // `default` is a column here: `missing` is what does not resolve.
-    let sql = "SET VAR (v) = (SELECT DEFAULT + missing FROM VALUES(1) AS t(default))";
+    let sql = "SET VAR (v) = (SELECT (DEFAULT + missing) AS x)";
     let e = run(&[DECLARE, sql]).unwrap_err();
-    assert!(
-        e.contains("UNRESOLVED_COLUMN") && e.contains("`missing`"),
-        "{e}"
-    );
+    assert!(e.contains("DEFAULT_PLACEMENT_INVALID"), "{sql}: {e}");
+    // More items than targets: `DEFAULT` is no keyword but an unresolved column.
+    for sql in [
+        "SET VAR (v) = (SELECT 1 AS one, DEFAULT + missing AS x FROM VALUES(1) AS t(a))",
+        "SET VAR (v) = (SELECT 1 AS one, DEFAULT + 1 AS x)",
+        "SET VAR (v) = (VALUES(1, DEFAULT + 1))",
+    ] {
+        let e = run(&[DECLARE, sql]).unwrap_err();
+        assert!(
+            e.contains("UNRESOLVED_COLUMN") && e.to_ascii_lowercase().contains("`default`"),
+            "{sql}: {e}"
+        );
+    }
+    // `missing` is what does not resolve: `default` is a column (also past the five suggested
+    // names), or the unresolved name is in the `WHERE` below the select list.
+    for sql in [
+        "SET VAR (v) = (SELECT DEFAULT + missing FROM VALUES(1) AS t(default))",
+        "SET VAR (v) = (SELECT DEFAULT + missing FROM VALUES(1,2,3,4,5,6,7) \
+         AS t(alpha,beta,gamma,delta,epsilon,zeta,default))",
+        "SET VAR (v) = (SELECT DEFAULT + 1 FROM VALUES(1) AS t(a) WHERE missing = 1)",
+    ] {
+        let e = run(&[DECLARE, sql]).unwrap_err();
+        assert!(
+            e.contains("UNRESOLVED_COLUMN") && e.contains("`missing`"),
+            "{sql}: {e}"
+        );
+    }
 }
