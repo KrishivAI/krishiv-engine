@@ -133,8 +133,10 @@ class KrishivEngine(Engine):
         return {"allocator": self._allocator, "runner": f"krishiv-bench-runner ({build['build_profile']})", **build}
 
     def _runner_build(self) -> dict[str, str]:
-        """The runner's own ``--build-info`` (``profile=dist target-cpu=x86-64-v3 branch-align=32B``), so a result says
-        what it measured. ``branch_align`` is present only when the runner reports it.
+        """The runner's own ``--build-info`` (``profile=dist target-cpu=x86-64-v3 branch-align=32B
+        kernel-target=x86_64v4``), so a result says what it measured. ``branch_align`` and ``kernel_target`` (the
+        kernel copies the run uses: the CPU's best, lowered by ``KRISHIV_KERNEL_TARGET``) are present only when the
+        runner reports them.
 
         ``unknown`` when the binary cannot say (missing, too old, or run on a CPU below its build level).
         """
@@ -142,7 +144,11 @@ class KrishivEngine(Engine):
             self._build = {"build_profile": "unknown", "target_cpu": "unknown"}
             try:
                 out = subprocess.run(
-                    [str(self.binary), "--build-info"], capture_output=True, text=True, timeout=30, check=True
+                    [*self.launcher, str(self.binary), "--build-info"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=True,
                 ).stdout
                 fields = dict(kv.split("=", 1) for kv in out.split() if "=" in kv)
                 self._build = {
@@ -154,6 +160,8 @@ class KrishivEngine(Engine):
                 if "profile" in fields:
                     # A runner that answers without the field predates it and ran plain mimalloc.
                     self._allocator = fields.get("allocator", "mimalloc")
+                if "kernel-target" in fields:
+                    self._build["kernel_target"] = fields["kernel-target"]
             except (OSError, subprocess.SubprocessError):
                 pass
         return self._build

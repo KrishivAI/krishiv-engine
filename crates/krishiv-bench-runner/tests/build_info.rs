@@ -11,12 +11,14 @@ fn build_info_names_the_profile_the_target_cpu_the_branch_alignment_and_the_allo
         .expect("runner starts");
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
+    // The run's kernel target follows the build fields; this test process sees the same environment.
     assert_eq!(
         text.trim_end(),
         format!(
-            "{} allocator={}",
+            "{} allocator={} kernel-target={}",
             krishiv_bench_runner::BUILD_INFO,
-            krishiv_bench_runner::ALLOCATOR
+            krishiv_bench_runner::ALLOCATOR,
+            krishiv_kernels::Target::best().name()
         )
     );
     // The profile is the cargo output directory the binary sits in (`debug`, `dist`, ...).
@@ -60,6 +62,13 @@ fn build_info_names_the_profile_the_target_cpu_the_branch_alignment_and_the_allo
     assert_eq!(
         fields.next(),
         Some(format!("allocator={allocator}").as_str()),
+        "{text}"
+    );
+    assert!(
+        fields.next().is_some_and(|f| f
+            .strip_prefix("kernel-target=")
+            .and_then(krishiv_kernels::Target::from_name)
+            .is_some()),
         "{text}"
     );
     assert_eq!(fields.next(), None, "{text}");
