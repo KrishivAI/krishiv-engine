@@ -165,6 +165,7 @@ fn a_chunk_that_inflates_past_the_limit_is_an_error() {
 /// The limit is a resource error, not `Corrupt`: the file may be valid, so
 /// `ignoreCorruptFiles` must not skip it. The error names the file.
 fn assert_too_large(e: &FormatError) {
+    assert!(e.to_string().contains("inflates past"), "{e}");
     let e = e.clone().into_error("file:/data/dir/big.zst");
     assert_eq!(
         e.error_class(),
