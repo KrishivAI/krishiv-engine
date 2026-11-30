@@ -26,6 +26,7 @@ the batch record in a pool worker), so one wrapper serves every session.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -114,6 +115,36 @@ def fail_on_stopiteration(f: Callable[..., Any]) -> Callable[..., Any]:
             ) from exc
 
     return wrapper
+
+
+#: The longest sleep of :func:`_map_on_pool` between two looks at a running row.
+_POOL_POLL_MAX = 0.01
+
+
+def _map_on_pool(udf_func: Callable[..., Any], rows: list[Any], workers: int) -> list[Any]:
+    """``pool.map`` (``spark.sql.execution.pythonUDF.arrow.concurrency.level``) that a cancel can end.
+
+    A cancelled query raises an asynchronous ``KeyboardInterrupt`` in this thread, which takes it only
+    when it runs bytecode. ``pool.map`` blocks it in a lock until a pool thread finishes, and on CPython
+    3.11 with a trace function set (coverage, a debugger) the other threads can spin while the exception
+    is pending, so neither side moves. Sleeping between looks lets this thread take it.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(udf_func, *row) for row in rows]
+        try:
+            results = []
+            for future in futures:
+                delay = 0.0001
+                while not future.done():
+                    time.sleep(delay)
+                    delay = min(delay * 2, _POOL_POLL_MAX)
+                results.append(future.result())
+            return results
+        finally:
+            for future in futures:
+                future.cancel()
 
 
 # --- ported from pyspark/worker.py:279-288 ---
@@ -267,10 +298,7 @@ def arrow_batched_wrapper(
     def _evaluate_batch_udf(udf_func: Callable[..., Any], rows: list[Any], conf: RunnerConf) -> list[Any]:
         if conf.arrow_concurrency_level <= 0:
             return [udf_func(*row) for row in rows]
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=conf.arrow_concurrency_level) as pool:
-            return list(pool.map(lambda row: udf_func(*row), rows))
+        return _map_on_pool(udf_func, rows, conf.arrow_concurrency_level)
 
     def func(*arrays: Any) -> Any:
         conf = _runner_conf()
@@ -345,10 +373,7 @@ def _arrow_batched_legacy(
     def _evaluate_batch_udf_legacy(udf_func: Callable[..., Any], rows: list[Any]) -> list[Any]:
         if conf.arrow_concurrency_level <= 0:
             return [udf_func(*row) for row in rows]
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=conf.arrow_concurrency_level) as pool:
-            return list(pool.map(lambda row: udf_func(*row), rows))
+        return _map_on_pool(udf_func, rows, conf.arrow_concurrency_level)
 
     num_rows = len(arrays[0]) if arrays else _zero_arg_rows()
     # --- Input: Arrow -> pandas columns --- (the engine sends no input schema: the types come from the arrays)
