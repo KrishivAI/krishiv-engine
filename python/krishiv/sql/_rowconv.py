@@ -340,7 +340,8 @@ def _pandas_instant(value: datetime.datetime, zone: datetime.tzinfo) -> datetime
     import pyarrow.compute as pc
 
     wall = pa.scalar(value, pa.timestamp("us"))
-    return pc.assume_timezone(wall, str(zone), nonexistent="latest").as_py()  # ty: ignore[unresolved-attribute]
+    end: datetime.datetime = pc.assume_timezone(wall, str(zone), nonexistent="latest").as_py()  # ty: ignore[unresolved-attribute]
+    return end
 
 
 def _check_struct_values(value: Any, values: list[Any], data_type: StructType) -> None:
