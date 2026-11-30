@@ -610,15 +610,20 @@ impl Resolver<'_> {
         let agg = ctx.agg || (!ctx.window_fn && self.is_aggregate(x));
         let cond = ctx.cond || Self::is_conditional(x);
         let mut kids = Vec::new();
+        // `false AND x` and `true OR x` fold without `x` (Spark 4.2.0 runs `x AND false`).
+        let mut skip_rest = false;
         x.for_each_child(&mut |c| {
             kids.push((
                 Arc::clone(c),
                 Ctx {
                     agg,
                     window_fn: false,
-                    cond,
+                    cond: cond || skip_rest,
                 },
             ));
+            if kids.len() == 1 {
+                skip_rest = Self::decides(x, c);
+            }
         });
         if let ExprNode::Window(_) = &x.node
             && let Some((_, first)) = kids.first_mut()
@@ -627,6 +632,19 @@ impl Resolver<'_> {
             first.window_fn = true;
         }
         kids
+    }
+
+    /// Whether the literal `first` alone decides the `AND` / `OR` `x`.
+    fn decides(x: &Expr, first: &Expr) -> bool {
+        let ExprNode::Function(f) = &x.node else {
+            return false;
+        };
+        let decider = match f.name.to_ascii_lowercase().as_str() {
+            "and" => false,
+            "or" => true,
+            _ => return false,
+        };
+        matches!(&first.node, ExprNode::Literal(Literal::Boolean(b)) if *b == decider)
     }
 
     /// Whether `x` is a conditional expression whose branches Spark folds lazily.

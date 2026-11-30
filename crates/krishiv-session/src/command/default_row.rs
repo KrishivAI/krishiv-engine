@@ -2,7 +2,7 @@
 //! `SET VAR` row queries that read a variable's default: a bare `DEFAULT` item rewritten to the
 //! default, and an embedded one refused.
 
-use krishiv_sql::ast::{Expr, Query, SetExprKind};
+use krishiv_sql::ast::{Expr, ExprKind, Query, SetExprKind};
 
 use super::{contains_default, is_bare_default};
 use crate::variables::StoredVariable;
@@ -62,14 +62,22 @@ pub(super) fn default_row_query(
     Some(text)
 }
 
-/// Whether the row query's select list holds a `DEFAULT` that is part of an expression: Spark
-/// raises `DEFAULT_PLACEMENT_INVALID` for it.
+/// Whether the row query's select list or `VALUES` rows hold a `DEFAULT` that is part of an
+/// expression: Spark raises `DEFAULT_PLACEMENT_INVALID` for it.
 pub(super) fn row_query_has_embedded_default(query: &Query) -> bool {
-    let SetExprKind::Select(select) = &query.body.kind else {
-        return false;
+    let items: Vec<&Expr> = match &query.body.kind {
+        SetExprKind::Select(select) => select.projection.iter().map(|i| &i.expr).collect(),
+        SetExprKind::Values(values) => values
+            .rows
+            .iter()
+            .flat_map(|row| match &row.kind {
+                ExprKind::Row(items) => items.iter().map(|i| &i.expr).collect(),
+                _ => vec![row],
+            })
+            .collect(),
+        _ => return false,
     };
-    select
-        .projection
-        .iter()
-        .any(|i| !is_bare_default(&i.expr) && contains_default(&i.expr))
+    items
+        .into_iter()
+        .any(|e| !is_bare_default(e) && contains_default(e))
 }

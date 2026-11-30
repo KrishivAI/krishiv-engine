@@ -815,7 +815,11 @@ impl Session {
                     && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
                 {
                     // An embedded `DEFAULT` is invalid even beside a bare one (which would read the default).
-                    if row_query_has_embedded_default(query) {
+                    // Where `default` is a column of the query, another name is the unresolved one.
+                    let has_column = e.message_parameters().iter().any(|(k, v)| {
+                        *k == "proposal" && v.to_ascii_lowercase().contains("`default`")
+                    });
+                    if !has_column && row_query_has_embedded_default(query) {
                         return Err(DefaultPlacementInvalid {}.into());
                     }
                     if let Some(rewritten) = default_row_query(query, inner, &stored) {

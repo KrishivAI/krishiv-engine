@@ -22,7 +22,7 @@ use std::sync::Arc;
 use krishiv_common::error::{
     FailedToParseTooComplex, InvalidRecursiveCte, KrishivError, KrishivUnsupportedFeature,
     MissingWindowSpecification, UnboundSqlParameter, UnionNotSupportedInRecursiveCte,
-    WrongNumArgsWithoutSuggestion,
+    UnrecognizedParameterName, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_common::stack::{STEP, on_big_stack};
@@ -1717,10 +1717,16 @@ fn row_field_name(e: &Expr) -> Option<String> {
         ExprKind::Nested(inner) => row_field_name(inner),
         ExprKind::Column(parts) => parts.last().map(|p| p.value.clone()),
         ExprKind::Field(_, f) => Some(f.value.clone()),
-        ExprKind::Subscript(_, key) => match &key.kind {
-            ExprKind::Literal(Literal::String(k)) => Some(k.clone()),
-            _ => None,
-        },
+        ExprKind::Subscript(_, key) => string_key(key),
+        _ => None,
+    }
+}
+
+/// A string literal lookup key, through any parentheses.
+fn string_key(key: &Expr) -> Option<String> {
+    match &key.kind {
+        ExprKind::Nested(inner) => string_key(inner),
+        ExprKind::Literal(Literal::String(k)) => Some(k.clone()),
         _ => None,
     }
 }

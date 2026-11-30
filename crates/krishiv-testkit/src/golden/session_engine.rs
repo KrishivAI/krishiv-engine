@@ -1317,8 +1317,21 @@ mod tests {
             .map_err(err)?;
         assert_eq!(out.rows, [["198", "324.78"]]);
         // `arraydata` has array columns: a temporary view over literals.
-        let out = e.execute("SELECT * FROM arraydata LIMIT 2").map_err(err)?;
-        assert_eq!(out.rows.len(), 2);
+        let out = e
+            .execute(
+                "SELECT *, typeof(arraycol), typeof(nestedarraycol) FROM arraydata \
+                 ORDER BY arraycol[0]",
+            )
+            .map_err(err)?;
+        // The values and types of `arraydata.json`.
+        let types = ["array<int>", "array<array<int>>"];
+        assert_eq!(
+            out.rows,
+            [
+                ["[1,2,3]", "[[1,2,3]]", types[0], types[1]],
+                ["[2,3,4]", "[[2,3,4]]", types[0], types[1]],
+            ]
+        );
         Ok(())
     }
 

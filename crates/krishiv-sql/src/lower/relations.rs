@@ -927,7 +927,17 @@ impl Lowerer {
                         None => false,
                     };
                     if let Some(a) = args.iter().find(named) {
-                        return Err(unsupported("table-valued functions", a.span));
+                        return Err(match &a.name {
+                            Some(n) if !n.value.eq_ignore_ascii_case(param) => err(
+                                UnrecognizedParameterName {
+                                    routine_name: format!("`{lname}`"),
+                                    argument_name: format!("`{}`", n.value),
+                                    proposal: format!("`{param}`"),
+                                },
+                                a.span,
+                            ),
+                            _ => unsupported("table-valued functions", a.span),
+                        });
                     }
                     let arg = &self.generator_arg(&name.parts[0], args, tf.span)?;
                     let one_row = self.node(PlanNode::OneRowRelation, tf.span);

@@ -132,6 +132,14 @@ impl Resolver<'_> {
                     }
                 }
                 ExprNode::Star(s) => {
+                    // This query's own struct column `t` comes before an outer `t`.
+                    if cx.outer && self.local_struct(s, cx) {
+                        for (_, field) in self.struct_star(s, cx, a.origin)? {
+                            args.push(field);
+                            arg_names.push(None);
+                        }
+                        continue;
+                    }
                     // `COALESCE(t.*)` in a subquery where `t` is the
                     // enclosing query's: the outer references to its columns.
                     if let Some(outer) = self.outer_star(s, cx, a.origin)? {
@@ -293,6 +301,25 @@ impl Resolver<'_> {
                 (name, expr)
             })
             .collect())
+    }
+
+    /// Whether `t.*` names a struct column of this query's scope (and no relation of it).
+    fn local_struct(&self, s: &Star, cx: &Cx<'_>) -> bool {
+        let cs = self.ctx.conf.case_sensitive;
+        let Some((name, prefix)) = s.qualifier.split_last() else {
+            return false;
+        };
+        s.plan_id.is_none()
+            && s.except.is_empty()
+            && !cx
+                .scope
+                .iter()
+                .any(|a| qualifier_matches(&a.qual, &s.qualifier, cs))
+            && cx.scope.iter().any(|a| {
+                same(&a.col.name, name, cs)
+                    && matches!(a.col.data_type, DataType::Struct(_))
+                    && (prefix.is_empty() || qualifier_matches(&a.qual, prefix, cs))
+            })
     }
 
     /// `t.*` in a subquery where `t` is no relation of its own scope but

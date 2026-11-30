@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Cases from the review of #1099; every expectation is Spark 4.2.0's.
+#![cfg(test)]
+
+use futures::executor::block_on;
+use krishiv_session::Session;
+
+/// The rows of the last of `statements`, each `|`-joined.
+fn run(statements: &[&str]) -> Result<Vec<String>, String> {
+    let session = Session::new().map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for sql in statements {
+        let batches = block_on(async { session.sql(sql).await?.collect().await })
+            .map_err(|e| e.to_string())?;
+        out.clear();
+        for b in batches {
+            for row in 0..b.num_rows() {
+                let cells = b
+                    .columns()
+                    .iter()
+                    .map(|a| {
+                        if a.is_null(row) {
+                            return Ok("NULL".to_owned());
+                        }
+                        arrow_cast::display::array_value_to_string(a, row)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                out.push(cells.join("|"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn rows(sql: &str, expected: &[&str]) {
+    assert_eq!(
+        run(&[sql]),
+        Ok(expected.iter().map(|r| (*r).to_owned()).collect()),
+        "{sql}"
+    );
+}
+
+#[test]
+fn a_deciding_literal_skips_a_bad_map_key() {
+    rows("SELECT false AND map(1L, true)['bad']", &["false"]);
+    rows("SELECT true OR map(1L, true)['bad']", &["true"]);
+    for sql in [
+        "SELECT map(1L, true)['bad'] AND false",
+        "SELECT CAST(NULL AS BOOLEAN) AND map(1L, true)['bad']",
+        "SELECT true AND map(1L, true)['bad'] FROM range(0)",
+    ] {
+        let e = run(&[sql]).unwrap_err();
+        assert!(e.contains("CAST_INVALID_INPUT"), "{sql}: {e}");
+    }
+}
+
+#[test]
+fn a_null_map_is_null_before_its_key_is_read() {
+    rows("SELECT CAST(NULL AS MAP<BIGINT, INT>)['abc']", &["NULL"]);
+}
+
+#[test]
+fn a_local_struct_star_comes_before_an_outer_one() {
+    rows(
+        "SELECT (SELECT coalesce(t.*) FROM VALUES (named_struct('x', 2)) AS u(t)) \
+         FROM VALUES (1) AS t(c)",
+        &["2"],
+    );
+}
+
+#[test]
+fn a_try_cast_correlation_key_is_nullable() {
+    rows(
+        "SELECT o.id, (SELECT i.y FROM VALUES ('bad', 10), ('1', 20) AS i(s, y) \
+         WHERE try_cast(i.s AS INT) = o.id) FROM VALUES (0), (1) AS o(id) ORDER BY o.id",
+        &["0|NULL", "1|20"],
+    );
+}
+
+#[test]
+fn a_parenthesized_lookup_key_names_the_field() {
+    rows(
+        "SELECT (s[('k')], 0).k FROM (SELECT named_struct('k', 7) AS s) q",
+        &["7"],
+    );
+}
+
+#[test]
+fn a_repeated_name_sorts_past_a_having_with_a_computed_column() {
+    rows(
+        "SELECT 1 AS a, 2 AS a, a + 10 AS c FROM VALUES (1, 1), (2, 2) t(a, g) \
+         GROUP BY a HAVING a > 1 ORDER BY a",
+        &["1|2|12"],
+    );
+}
+
+#[test]
+fn a_default_inside_an_expression_of_a_variable_row_query() {
+    const DECLARE: &str = "DECLARE OR REPLACE VARIABLE v INT DEFAULT 5";
+    for sql in [
+        "SET VAR (v) = (VALUES(DEFAULT + 1))",
+        "SET VAR (v) = (VALUES(missing + DEFAULT))",
+        "SET VAR (v) = (SELECT DEFAULT + missing)",
+    ] {
+        let e = run(&[DECLARE, sql]).unwrap_err();
+        assert!(e.contains("DEFAULT_PLACEMENT_INVALID"), "{sql}: {e}");
+    }
+    // `default` is a column here: `missing` is what does not resolve.
+    let sql = "SET VAR (v) = (SELECT DEFAULT + missing FROM VALUES(1) AS t(default))";
+    let e = run(&[DECLARE, sql]).unwrap_err();
+    assert!(
+        e.contains("UNRESOLVED_COLUMN") && e.contains("`missing`"),
+        "{e}"
+    );
+}

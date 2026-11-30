@@ -1270,8 +1270,11 @@ impl Resolver<'_> {
                 // The projection `restore` puts over a `HAVING` that read a
                 // grouping column its select list drops (`SELECT 1 AS a, 2 AS a
                 // ... GROUP BY a HAVING a > 1 ORDER BY a`).
-                Some(Widen::Project { input, .. })
+                Some(Widen::Project { input, exprs })
                     if past_restore
+                        && exprs.iter().all(|e| {
+                            matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)))
+                        })
                         && matches!(cur.plan.node, PlanNode::Project { .. })
                         && matches!(input.widen.as_deref(), Some(Widen::Through { .. }))
                         && input.agg.is_none() =>

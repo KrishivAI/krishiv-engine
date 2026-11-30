@@ -296,7 +296,30 @@ fn order_by_ordinal_counts_missing_columns_when_legacy() {
             ..ResolutionConf::default()
         },
     );
-    run(sorted(), &legacy).unwrap();
+    let a = run(sorted(), &legacy).unwrap();
+    assert_eq!(
+        a.output.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["a"]
+    );
+    // Both keys read the one column the second key added, `b`.
+    let mut keys = Vec::new();
+    let _ = visit_distinct(Node::Plan(a.plan.root()), |node| {
+        if let Node::Plan(p) = node
+            && let PlanNode::Sort { order, .. } = &p.node
+        {
+            for o in order {
+                if let ExprNode::Resolved(ResolvedExpr::Column(col)) = &o.expr.node {
+                    keys.push((col.name.clone(), col.id));
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    assert!(
+        matches!(&keys[..], [(first, x), (second, y)]
+            if first == "b" && second == "b" && x == y && *x != a.output[0].id),
+        "{keys:?}"
+    );
     // Nothing was added: still out of range.
     let none = LogicalPlan::table(["t"]).project(vec![c("a")]).sort(vec![
         crate::SortOrder::asc(c("a")),
@@ -699,7 +722,43 @@ fn having_aggregate_over_a_grouping_expression_reads_the_input() {
             vec![f("sum", vec![add(c("a"), int(1))])],
         )
         .filter(gt(f("sum", vec![add(c("a"), int(1))]), add(c("a"), int(1))));
-    assert!(run(plan, &ctx).is_ok());
+    let a = run(plan, &ctx).unwrap();
+    // Every `sum` reads the scan's `a`, never the grouping output.
+    let mut grouping = Vec::new();
+    let mut sum_reads = Vec::new();
+    let _ = visit_distinct(Node::Plan(a.plan.root()), |node| {
+        if let Node::Plan(p) = node
+            && let PlanNode::Aggregate { aggregates, .. } = &p.node
+        {
+            grouping.push(aggregates.first().cloned());
+            for e in aggregates {
+                let _ = visit_distinct(Node::Expr(e), |n| {
+                    if let Node::Expr(x) = n
+                        && let ExprNode::Resolved(ResolvedExpr::Function(call)) = &x.node
+                        && call.kind == crate::FunctionKind::Aggregate
+                    {
+                        for arg in &call.args {
+                            let _ = visit_distinct(Node::Expr(arg), |c| {
+                                if let Node::Expr(c) = c
+                                    && let ExprNode::Resolved(ResolvedExpr::Column(col)) = &c.node
+                                {
+                                    sum_reads.push(col.name.clone());
+                                }
+                                ControlFlow::Continue(())
+                            });
+                        }
+                    }
+                    ControlFlow::Continue(())
+                });
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    assert!(!grouping.is_empty());
+    assert!(
+        !sum_reads.is_empty() && sum_reads.iter().all(|n| n == "a"),
+        "{sum_reads:?}"
+    );
 }
 
 /// `ORDER BY` through a `HAVING` filter also resolves a grouping

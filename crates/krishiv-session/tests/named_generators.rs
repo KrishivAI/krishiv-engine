@@ -70,11 +70,18 @@ fn an_outer_generator_keeps_a_row_for_an_empty_or_null_collection() {
 
 #[test]
 fn a_generator_refuses_a_name_that_is_not_its_parameter() {
-    for sql in [
-        "SELECT * FROM explode(input => array(1, 2))",
-        "SELECT * FROM inline(collection => array(struct(1, 'a')))",
+    for (sql, name) in [
+        ("SELECT * FROM explode(input => array(1, 2))", "`input`"),
+        (
+            "SELECT * FROM inline(collection => array(struct(1, 'a')))",
+            "`collection`",
+        ),
     ] {
-        assert!(rows(sql).is_err(), "{sql} must not run");
+        let e = rows(sql).unwrap_err();
+        assert!(
+            e.contains("UNRECOGNIZED_PARAMETER_NAME") && e.contains(name),
+            "{sql}: {e}"
+        );
     }
 }
 
