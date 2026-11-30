@@ -462,6 +462,97 @@ async fn analyze_plan_uses_its_own_requests_token() {
     assert_eq!(loads, ["Bearer x-alice-jwt"]);
 }
 
+/// Review of #1071: a pivot without values runs its values query during translation; an
+/// AnalyzePlan's query carries its own request's token, not the session's latest stored one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn analyze_plan_of_a_pivot_runs_its_values_query_with_its_own_requests_token() {
+    use krishiv_connect::proto::v4_3::analyze_plan_request::{self as areq, Analyze};
+    let (base, seen) = fake_catalog(None);
+    let (manager, _) = manager(&base, DeclMode::Server, &[]);
+    let credential = |token: &str| {
+        InboundCredential::new(
+            CredentialKind::Oidc,
+            SecretString::new(token),
+            ExchangeClaims::with_audiences(vec!["krishiv".to_owned()]),
+            SystemTime::now() + Duration::from_secs(3600),
+        )
+    };
+    let alice = Authenticated::new(
+        Principal::new("alice", PrincipalKind::User),
+        Some(Role::Operator),
+        Method::Oidc,
+    )
+    .with_credential(Some(credential("alice-jwt")));
+    let entry = manager
+        .get_or_create(&alice, session_of("alice-jwt"), None, "alice")
+        .expect("session");
+    entry
+        .session()
+        .set_inbound_credential(Method::Oidc, Some(credential("stale-jwt")));
+    let attr = |name: &str| pb::Expression {
+        common: None,
+        expr_type: Some(pb::expression::ExprType::UnresolvedAttribute(
+            pb::expression::UnresolvedAttribute {
+                unparsed_identifier: name.to_owned(),
+                plan_id: None,
+                is_metadata_column: None,
+            },
+        )),
+    };
+    let input = pb::Relation {
+        common: None,
+        rel_type: Some(RelType::Sql(pb::Sql {
+            query: "SELECT * FROM lake.db.t".to_owned(),
+            ..Default::default()
+        })),
+    };
+    let pivot = pb::Relation {
+        common: None,
+        rel_type: Some(RelType::Aggregate(Box::new(pb::Aggregate {
+            input: Some(Box::new(input)),
+            group_type: pb::aggregate::GroupType::Pivot as i32,
+            grouping_expressions: vec![attr("id")],
+            aggregate_expressions: vec![attr("b")],
+            pivot: Some(pb::aggregate::Pivot {
+                col: Some(attr("a")),
+                values: Vec::new(),
+            }),
+            grouping_sets: Vec::new(),
+        }))),
+    };
+    let request = pb::AnalyzePlanRequest {
+        session_id: session_of("alice-jwt").to_owned(),
+        analyze: Some(Analyze::Schema(Box::new(areq::Schema {
+            plan: Some(pb::Plan {
+                op_type: Some(OpType::Root(Box::new(pivot))),
+            }),
+        }))),
+        ..Default::default()
+    };
+    let options = krishiv_session::QueryOptions::new()
+        .inbound_credential(Method::Oidc, Some(credential("alice-jwt")));
+    let r = krishiv_connect_server::analyze::analyze_plan(
+        &entry,
+        &request,
+        &krishiv_connect_server::ExecuteLimits::default(),
+        &options,
+    )
+    .await;
+    assert!(r.is_err(), "refused until the table provider exists");
+    let loads: Vec<String> = seen
+        .lock()
+        .expect("seen")
+        .iter()
+        .filter(|(p, _, _)| p == "/v1/namespaces/db/tables/t")
+        .map(|(_, a, _)| a.clone())
+        .collect();
+    assert!(!loads.is_empty(), "the catalog was asked");
+    assert!(
+        loads.iter().all(|a| a == "Bearer x-alice-jwt"),
+        "every load carries the request's own token: {loads:?}"
+    );
+}
+
 /// Rows of a declared table through Connect: Alice reads `lake.db.t` (a local Iceberg table the
 /// connector's `testing::write_table` wrote) with the token the IdP exchanged hers for; Bob, for
 /// whom the catalog has no such table, gets `TABLE_OR_VIEW_NOT_FOUND`. Embedded mode, as a
