@@ -16,6 +16,32 @@ fn query_start_micros() -> i64 {
         .unwrap_or_default()
 }
 
+/// The configuration a plan is optimized and planned under: `config`, with
+/// every optimization feature (`krishiv.plan.v1`, ADR 0040) that not every
+/// worker of the scheduler reads switched off (`readers`:
+/// [`krishiv_exec::Scheduler::reader_features`]; `None` reads every feature).
+/// A rolling upgrade then runs the equivalent plan an older worker reads
+/// instead of failing. Only planning sees the copy: `SET` and
+/// `spark.conf.get` keep showing the user's configuration.
+fn planning_config(
+    config: &Arc<Config>,
+    readers: Option<Vec<String>>,
+) -> Result<Arc<Config>, KrishivError> {
+    let Some(ids) = readers else {
+        return Ok(Arc::clone(config));
+    };
+    let reader = krishiv_plan_codec::ReaderFeatures::only(
+        ids.iter()
+            .filter_map(|id| krishiv_plan_codec::Feature::from_id(id)),
+    );
+    if krishiv_plan_codec::masked_features(&reader).is_empty() {
+        return Ok(Arc::clone(config));
+    }
+    Ok(Arc::new(krishiv_plan_codec::masked_config(
+        config, &reader,
+    )?))
+}
+
 impl Session {
     /// The physical plan of `analyzed`, once the files it scans are
     /// listed and their footers read.
@@ -153,20 +179,21 @@ impl Session {
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };
         let stats = ProviderStatistics(Arc::clone(&tables));
+        let config = planning_config(&env.config, self.state.runtime.scheduler.reader_features())?;
         let optimize = || {
             if trace {
                 krishiv_optimizer::optimize_traced_with_udfs(
                     &analyzed.plan,
                     &stats,
                     &self.state.udfs,
-                    &env.config,
+                    &config,
                 )
             } else {
                 krishiv_optimizer::optimize_with_udfs(
                     &analyzed.plan,
                     &stats,
                     &self.state.udfs,
-                    &env.config,
+                    &config,
                 )
                 .map(|p| (p, Vec::new()))
             }
@@ -194,7 +221,7 @@ impl Session {
             }
             (optimized, steps) = optimize()?;
         }
-        let cx = PlanningContext::new(tables, Arc::clone(&env.config))
+        let cx = PlanningContext::new(tables, Arc::clone(&config))
             .with_query_start(start)
             .with_sample_salt(env.sample_salt)
             .with_user(self.state.principal.name.as_str())
@@ -237,3 +264,6 @@ impl Session {
         Ok((optimized, physical, steps))
     }
 }
+
+#[cfg(test)]
+mod tests;

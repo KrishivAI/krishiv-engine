@@ -197,8 +197,8 @@ impl Suite {
 
     /// Plans `sql` as a planner does while some live worker reads only
     /// `reader`'s features: on [`masked_config`] of the suite's
-    /// configuration, eager aggregation following its switch (as a
-    /// session's optimizer does).
+    /// configuration, optimized on that configuration as a session's
+    /// optimizer is (`krishiv_session`'s `planning_config`).
     pub(crate) fn plan_for(
         &self,
         sql: &str,
@@ -209,19 +209,17 @@ impl Suite {
             krishiv_sql::parse_and_lower(sql, &krishiv_sql::ParserOptions::default(), SourceId(0))
                 .map_err(KrishivError::from)?;
         let plan: Plan = block_on(DefaultAnalyzer.analyze(&parsed, &self.ctx))?.plan;
-        let mut options = krishiv_optimizer::Options::default();
-        options.eager_aggregation = config
-            .get(&krishiv_common::config::EAGER_AGGREGATION)
-            .and_then(krishiv_common::config::ConfigValue::as_bool)
-            .unwrap_or(true);
+        // As a session optimizes: the switches (eager aggregation among them) read from `config`.
+        let udfs = krishiv_udf_sdk::UdfLibrary::new();
         let plan = if self.statistics {
             let stats = ProviderStatistics(Arc::clone(&self.tables) as _);
-            krishiv_optimizer::optimize_with_options(&plan, &stats, &options)?
+            krishiv_optimizer::optimize_with_udfs(&plan, &stats, &udfs, &config)?
         } else {
-            krishiv_optimizer::optimize_with_options(
+            krishiv_optimizer::optimize_with_udfs(
                 &plan,
                 &krishiv_optimizer::NoStatistics,
-                &options,
+                &udfs,
+                &config,
             )?
         };
         let cx = PlanningContext::new(Arc::clone(&self.tables) as _, config);

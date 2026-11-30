@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use krishiv_common::config::{Config, SYSTEM_QUERIES_CAPACITY, lookup};
 use krishiv_common::error::{CannotModifyStaticConfig, KrishivError};
 use krishiv_exec::{
-    Executor, ExecutorConfig, MetricsRegistry, QueryContext, QueryRunner, TokioExecutor,
+    Executor, ExecutorConfig, MetricsRegistry, QueryContext, QueryRunner, Scheduler, TokioExecutor,
     WorkloadClass,
 };
 use krishiv_io::{FormatRegistry, IoConfig, IoScheduler, StoreId};
@@ -55,7 +55,12 @@ pub struct EngineRuntime {
     /// and the configuration a child session starts from.
     pub(crate) config: Arc<Config>,
     pub(crate) executor: Arc<dyn Executor>,
-    pub(crate) runner: QueryRunner,
+    /// Where the session's queries are submitted: the in-process
+    /// [`QueryRunner`] unless a test
+    /// installs another [`Scheduler`] (`EngineRuntimeBuilder::scheduler`).
+    /// Planning masks the optimizations its [`Scheduler::reader_features`]
+    /// lacks (ADR 0040).
+    pub(crate) scheduler: Arc<dyn Scheduler>,
     /// The memory root: `krishiv.memory.limit` bounds the whole process.
     pub(crate) memory_tree: Arc<TreePool>,
     /// The engine's metrics registry: one scrape per process.
@@ -171,6 +176,8 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    #[cfg(test)]
+    scheduler: Option<Arc<dyn Scheduler>>,
 }
 
 impl fmt::Debug for EngineRuntimeBuilder {
@@ -224,7 +231,26 @@ impl EngineRuntimeBuilder {
     /// cannot start; every startup refusal of a catalog declaration
     /// ([`Self::catalogs`]).
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
-        EngineRuntime::new(self.pairs, self.executor, false, self.catalogs, self.sinks)
+        #[cfg(test)]
+        let scheduler = self.scheduler;
+        #[cfg(not(test))]
+        let scheduler = None;
+        EngineRuntime::new(
+            self.pairs,
+            self.executor,
+            false,
+            self.catalogs,
+            self.sinks,
+            scheduler,
+        )
+    }
+
+    /// Runs every query of the runtime through `scheduler` instead of the
+    /// in-process runner (tests of a distributed scheduler's feature mask).
+    #[cfg(test)]
+    pub(crate) fn scheduler(mut self, scheduler: Arc<dyn Scheduler>) -> Self {
+        self.scheduler = Some(scheduler);
+        self
     }
 
     /// Registers a consumer of the runtime's query events (P3 E9, [`crate::events`]): it gets every
@@ -292,6 +318,8 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            #[cfg(test)]
+            scheduler: None,
         }
     }
 
@@ -341,7 +369,7 @@ impl EngineRuntime {
         pairs: Vec<(String, String)>,
         executor: Option<Arc<dyn Executor>>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::new(pairs, executor, true, None, Vec::new())
+        Self::new(pairs, executor, true, None, Vec::new(), None)
     }
 
     fn new(
@@ -350,6 +378,7 @@ impl EngineRuntime {
         private: bool,
         catalogs: Option<crate::catalog_registry::CatalogSetup>,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        scheduler: Option<Arc<dyn Scheduler>>,
     ) -> Result<Arc<Self>, KrishivError> {
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
@@ -475,7 +504,8 @@ impl EngineRuntime {
         let runtime = Self {
             pairs,
             config: Arc::new(config),
-            runner: QueryRunner::new(Arc::clone(&executor)),
+            scheduler: scheduler
+                .unwrap_or_else(|| Arc::new(QueryRunner::new(Arc::clone(&executor)))),
             executor,
             memory_tree,
             metrics,

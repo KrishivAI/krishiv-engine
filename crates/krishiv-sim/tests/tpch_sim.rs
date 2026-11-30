@@ -274,8 +274,8 @@ impl Tpch {
 
 impl Tpch {
     /// As `plan_sql_with`, for a cluster whose workers read only `reader`'s
-    /// plan features: on `masked_config` of `config`, eager aggregation
-    /// following its switch (as a session's optimizer does).
+    /// plan features: on `masked_config` of `config`, optimized on that
+    /// configuration as a session's optimizer is.
     async fn plan_sql_for(
         &self,
         text: &str,
@@ -288,12 +288,9 @@ impl Tpch {
                 .map_err(KrishivError::from)?;
         let plan: Plan = DefaultAnalyzer.analyze(&plan, &self.ctx).await?.plan;
         let stats = ProviderStatistics(Arc::clone(&self.tables) as _);
-        let mut options = krishiv_optimizer::Options::default();
-        options.eager_aggregation = config
-            .get(&krishiv_common::config::EAGER_AGGREGATION)
-            .and_then(krishiv_common::config::ConfigValue::as_bool)
-            .unwrap_or(true);
-        let plan = krishiv_optimizer::optimize_with_options(&plan, &stats, &options)?;
+        // As a session optimizes: the switches (eager aggregation among them) read from `config`.
+        let udfs = krishiv_udf_sdk::UdfLibrary::new();
+        let plan = krishiv_optimizer::optimize_with_udfs(&plan, &stats, &udfs, &config)?;
         let cx = PlanningContext::new(Arc::clone(&self.tables) as _, config);
         DefaultPlanner.plan(&plan, &cx)
     }

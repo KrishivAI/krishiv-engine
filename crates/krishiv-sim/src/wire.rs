@@ -59,7 +59,8 @@ pub enum Reply {
     /// filter partials its exchange collected ([`crate::task`]'s
     /// `encode_partials`), empty for a `Release`.
     Done(Vec<u8>),
-    /// The request failed: the error's class and message.
+    /// The request failed: the error's class and message. A request of a
+    /// kind the worker does not know (one newer than its build) fails too.
     Failed(String),
     /// One batch of a fetched partition, as an Arrow IPC body.
     Frame(Vec<u8>),

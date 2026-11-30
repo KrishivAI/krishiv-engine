@@ -30,7 +30,7 @@ use krishiv_exec::physical::{
     planned_exchange_schemas,
 };
 use krishiv_exec::{ExecConfig, Executor, QueryContext, QueryId, QueryRunner, Scheduler};
-use krishiv_plan_codec::{CodecError, Feature, ReaderFeatures, plan_features};
+use krishiv_plan_codec::{CodecError, Feature, MIN_READER_VERSION, ReaderFeatures, plan_features};
 use krishiv_scheduler::{
     FragmentOptions, Partials, StageSplits, fragment_with, merge_partials, stage_tasks,
 };
@@ -133,10 +133,19 @@ impl Coordinator {
     /// worker lacks them, refuses before any task runs a fragment that
     /// uses a feature some worker lacks, and publishes the set
     /// ([`Scheduler::reader_features`]) for planners to mask the
-    /// optimization features in.
+    /// optimization features in. A worker that answers `Failed` predates the
+    /// probe and reads only the frozen format's features.
+    ///
+    /// The set is a snapshot: whoever owns membership probes again when a
+    /// worker joins (the sim's worker set is fixed). A probe between a
+    /// query's planning and its submission is fail-safe: the map-stage
+    /// check refuses a fragment that uses a feature the new set lacks
+    /// before any task runs, and a worker's own decode refuses one that
+    /// reaches it anyway; neither gives wrong rows. Workers are asked one
+    /// after another (a product port would ask them concurrently).
     ///
     /// # Errors
-    /// A worker that cannot be reached or answers with something else.
+    /// A worker that cannot be reached or answers with a stream.
     pub async fn probe_features(&self) -> Result<ReaderFeatures> {
         let mut common: Option<BTreeSet<Feature>> = None;
         for host in self.inner.workers.names.iter() {
@@ -148,14 +157,27 @@ impl Coordinator {
                 Reply::read(&mut stream).await
             }
             .await?;
-            let Reply::Done(ids) = reply else {
-                return Err(internal(format!(
-                    "{host} answered {reply:?} to a feature probe"
-                )));
+            let reads: BTreeSet<Feature> = match reply {
+                Reply::Done(ids) => {
+                    let ids = String::from_utf8_lossy(&ids).into_owned();
+                    // An id this build does not know is one no plan of it uses.
+                    ids.lines().filter_map(Feature::from_id).collect()
+                }
+                // A worker built before the probe answers it as an unknown
+                // request: it reads the frozen format and no feature added
+                // after it (a plan of those carries a `min_reader_version`
+                // above every frozen version).
+                Reply::Failed(_) => Feature::ALL
+                    .iter()
+                    .copied()
+                    .filter(|f| f.legacy_level() <= MIN_READER_VERSION)
+                    .collect(),
+                other => {
+                    return Err(internal(format!(
+                        "{host} answered {other:?} to a feature probe"
+                    )));
+                }
             };
-            let ids = String::from_utf8_lossy(&ids).into_owned();
-            // An id this build does not know is one no plan of it uses.
-            let reads: BTreeSet<Feature> = ids.lines().filter_map(Feature::from_id).collect();
             common = Some(match common {
                 Some(c) => c.intersection(&reads).copied().collect(),
                 None => reads,

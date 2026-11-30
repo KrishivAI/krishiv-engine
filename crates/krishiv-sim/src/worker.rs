@@ -63,6 +63,15 @@ pub trait HostSetup: Send + Sync + 'static {
         let _ = host;
         ReaderFeatures::all()
     }
+    /// Whether host `host` knows the feature probe (request kind 4); `true`
+    /// by default. A host that does not stands for a worker built before
+    /// the probe existed: it answers the probe as any unknown request, with
+    /// `Failed`, and the coordinator takes it to read only the features of
+    /// the frozen format (`Coordinator::probe_features`).
+    fn answers_feature_probe(&self, host: usize) -> bool {
+        let _ = host;
+        true
+    }
     /// The memory limit of each task this host runs (its query pool's
     /// limit); `None`, the default, leaves tasks unlimited. A scenario that
     /// makes tasks spill sets it and gives [`worker`](Self::worker)'s
@@ -111,6 +120,8 @@ struct Host {
     next_query: AtomicU64,
     /// The plan features this host reads.
     features: ReaderFeatures,
+    /// Whether it knows the feature probe ([`HostSetup::answers_feature_probe`]).
+    probe: bool,
 }
 
 /// What a host keeps of one job: its map outputs and its broadcast tables
@@ -139,8 +150,10 @@ pub async fn serve(
         TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock));
     let worker = setup.worker().await?;
     let features = setup.reader_features(index);
+    let probe = setup.answers_feature_probe(index);
     let host = Arc::new(Host {
         features,
+        probe,
         seed,
         index,
         workers: workers.clone(),
@@ -201,7 +214,17 @@ impl Host {
     }
 
     async fn answer(&self, mut stream: TcpStream) -> Result<()> {
-        match Request::read(&mut stream).await? {
+        // A request this host cannot read is answered `Failed`, so the
+        // requester learns the host does not know it (a newer request kind).
+        let request = match Request::read(&mut stream).await {
+            Ok(Request::Features) if !self.probe => Err(internal("a request of kind 4".to_owned())),
+            read => read,
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(e) => return Reply::Failed(failure(&e)).write(&mut stream).await,
+        };
+        match request {
             Request::Release { job } => {
                 let released = self
                     .jobs
@@ -430,6 +453,44 @@ mod tests {
         sim.run().unwrap();
     }
 
+    /// A host built before the feature probe.
+    struct PreProbe;
+
+    impl HostSetup for PreProbe {
+        fn worker(&self) -> BoxFuture<'static, Result<WorkerContext>> {
+            Empty.worker()
+        }
+
+        fn answers_feature_probe(&self, _host: usize) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_host_that_predates_the_probe_answers_it_failed() {
+        let mut sim = testing::sim();
+        sim.host("worker-0", || async {
+            let workers = testing::workers(&["worker-0"]);
+            serve(1, 0, workers, None, Arc::new(PreProbe), 1)
+                .await
+                .map_err(Into::into)
+        });
+        sim.client("coordinator", async {
+            let reply = ask(Request::Features).await;
+            assert!(
+                matches!(&reply, Reply::Failed(m) if m.contains("a request of kind 4")),
+                "{reply:?}"
+            );
+            // It still serves what it knows.
+            assert_eq!(
+                ask(Request::Release { job: 1 }).await,
+                Reply::Done(Vec::new())
+            );
+            Ok::<(), Box<dyn std::error::Error>>(())
+        });
+        sim.run().unwrap();
+    }
+
     #[tokio::test]
     async fn a_host_prints_its_executor() {
         let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
@@ -444,6 +505,7 @@ mod tests {
             pool: TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock)),
             jobs: Mutex::default(),
             features: ReaderFeatures::all(),
+            probe: true,
             worker: Empty.worker().await.unwrap(),
             next_query: AtomicU64::new(0),
         };

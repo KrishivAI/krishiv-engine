@@ -229,6 +229,83 @@ mod tests {
         }
     }
 
+    /// Worker 1 was built before the feature probe; worker 0 reads only the
+    /// semantic features.
+    struct Mixed;
+
+    impl HostSetup for Mixed {
+        fn worker(
+            &self,
+        ) -> futures::future::BoxFuture<'static, Result<WorkerContext, KrishivError>> {
+            Box::pin(async {
+                Ok(WorkerContext::new(Arc::new(
+                    krishiv_exec::planner::MemoryTables::new(),
+                )))
+            })
+        }
+
+        fn reader_features(&self, host: usize) -> krishiv_plan_codec::ReaderFeatures {
+            use krishiv_plan_codec::{Feature, FeatureKind, ReaderFeatures};
+            if host == 0 {
+                ReaderFeatures::only(
+                    Feature::ALL
+                        .iter()
+                        .copied()
+                        .filter(|f| f.kind() == FeatureKind::Semantic),
+                )
+            } else {
+                ReaderFeatures::all()
+            }
+        }
+
+        fn answers_feature_probe(&self, host: usize) -> bool {
+            host != 1
+        }
+    }
+
+    #[test]
+    fn a_worker_that_predates_the_probe_reads_only_the_frozen_format() {
+        use krishiv_exec::Scheduler as _;
+        use krishiv_plan_codec::{Feature, FeatureKind, MIN_READER_VERSION};
+
+        let config = ClusterConfig {
+            sim: SimConfig::with_seed(3),
+            workers: 2,
+            partitions: 2,
+            slots: 1,
+            fault: None,
+        };
+        let published = Arc::new(std::sync::Mutex::new(None));
+        let out = Arc::clone(&published);
+        simulate(
+            config,
+            Arc::new(Mixed),
+            move |coordinator: Coordinator, _| async move {
+                let reader = coordinator.probe_features().await?;
+                *out.lock().unwrap() = Some((reader, coordinator.reader_features()));
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let (reader, published) = published.lock().unwrap().take().unwrap();
+        let want: Vec<&str> = Feature::ALL
+            .iter()
+            .filter(|f| f.kind() == FeatureKind::Semantic && f.legacy_level() <= MIN_READER_VERSION)
+            .map(|f| f.id())
+            .collect();
+        let got: Vec<&str> = Feature::ALL
+            .iter()
+            .filter(|f| reader.contains(**f))
+            .map(|f| f.id())
+            .collect();
+        // The probe went on past the old worker: worker 0's set narrowed it.
+        assert_eq!(got, want);
+        assert_eq!(
+            published,
+            Some(want.iter().map(|id| (*id).to_owned()).collect())
+        );
+    }
+
     #[test]
     fn a_host_that_cannot_set_up_fails_the_simulation() {
         let config = ClusterConfig {
