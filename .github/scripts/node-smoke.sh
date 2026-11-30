@@ -12,7 +12,11 @@ set -euo pipefail
 in=$(cd "$1" && pwd)
 shift
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-app=$(mktemp -d)
+# One scratch parent for the app and the bun/deno installs, removed on every exit (success, failure or early exit).
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+app="$scratch/app"
+mkdir "$app"
 cp "$repo/js/smoke/smoke.mjs" "$repo/js/smoke/smoke.cjs" "$app/"
 cd "$app"
 echo '{"name": "krishiv-smoke", "private": true, "type": "module"}' > package.json
@@ -21,9 +25,14 @@ npm install --omit=optional --no-audit --no-fund "$in"/*.tgz
 unset KRISHIV_NATIVE_ENGINE
 for rt in "$@"; do
   case "$rt" in
-    node) node smoke.mjs && node smoke.cjs ;;
+    node)
+      # Two commands, not `a && b`: `set -e` does not stop on a failing non-final command of an && list.
+      node smoke.mjs
+      node smoke.cjs
+      ;;
     bun | deno)
-      tools=$(mktemp -d)
+      tools="$scratch/tools-$rt"
+      mkdir -p "$tools"
       # Major versions only: these are the runtimes a user installs; a new release breaking the addon is news.
       if [ "$rt" = bun ]; then pkg=bun@1; else pkg=deno@2; fi
       npm install --no-save --no-audit --no-fund --prefix "$tools" "$pkg"

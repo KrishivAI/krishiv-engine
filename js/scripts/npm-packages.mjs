@@ -10,7 +10,7 @@
 // The version of every package is the one of js/package.json (kept by `cargo xtask release-bump`): the platform
 // manifests carry 0.0.0 and are stamped here, so the packages always go out in lockstep, which the loader checks.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,31 +61,43 @@ function packPlatform(platform, binary, out) {
   // The addon links third-party crates statically: their licenses travel with it.
   const notices = join(dirname(binary), NOTICES);
   if (!existsSync(notices)) throw new Error(`no ${NOTICES} beside ${binary}`);
-  const dir = mkdtempSync(join(tmpdir(), `krishiv-${platform}-`));
-  cpSync(src, dir, { recursive: true });
-  const pkg = readJson(join(dir, "package.json"));
-  pkg.version = version;
-  writeJson(join(dir, "package.json"), pkg);
-  copyFileSync(binary, join(dir, "krishiv.node"));
-  copyFileSync(notices, join(dir, NOTICES));
-  copyLegal(dir);
-  return pack(dir, out, [...LEGAL, NOTICES]);
+  return staged(`krishiv-${platform}-`, (dir) => {
+    cpSync(src, dir, { recursive: true });
+    const pkg = readJson(join(dir, "package.json"));
+    pkg.version = version;
+    writeJson(join(dir, "package.json"), pkg);
+    copyFileSync(binary, join(dir, "krishiv.node"));
+    copyFileSync(notices, join(dir, NOTICES));
+    copyLegal(dir);
+    return pack(dir, out, [...LEGAL, NOTICES]);
+  });
+}
+
+/** `f` of a fresh staging directory, removed afterwards (the tarball is written outside it). */
+function staged(prefix, f) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    return f(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function packMain(out) {
   if (!existsSync(join(js, "dist", "index.js"))) throw new Error("no js/dist: run `npm run build` first");
-  const dir = mkdtempSync(join(tmpdir(), "krishiv-main-"));
-  for (const f of ["package.json", "README.md", "dist"]) cpSync(join(js, f), join(dir, f), { recursive: true });
-  copyLegal(dir);
-  const pkg = readJson(join(dir, "package.json"));
-  // Added only at pack time: the platform packages are not on the registry before the first publish, so a
-  // committed entry would break `npm ci` in the repository.
-  pkg.optionalDependencies = {
-    ...pkg.optionalDependencies,
-    ...Object.fromEntries(platforms().map((p) => [`@krishivai/engine-${p}`, version])),
-  };
-  writeJson(join(dir, "package.json"), pkg);
-  return pack(dir, out);
+  return staged("krishiv-main-", (dir) => {
+    for (const f of ["package.json", "README.md", "dist"]) cpSync(join(js, f), join(dir, f), { recursive: true });
+    copyLegal(dir);
+    const pkg = readJson(join(dir, "package.json"));
+    // Added only at pack time: the platform packages are not on the registry before the first publish, so a
+    // committed entry would break `npm ci` in the repository.
+    pkg.optionalDependencies = {
+      ...pkg.optionalDependencies,
+      ...Object.fromEntries(platforms().map((p) => [`@krishivai/engine-${p}`, version])),
+    };
+    writeJson(join(dir, "package.json"), pkg);
+    return pack(dir, out);
+  });
 }
 
 const [cmd, ...args] = process.argv.slice(2);

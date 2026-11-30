@@ -17,13 +17,16 @@ Paths are relative to this crate.
   `krishiv_session::Session` with its own runtime, source `krishiv-node`; configuration applied in sorted key order;
   the session is kept after `close()`, so a later call is the engine's `INVALID_HANDLE.SESSION_CLOSED` (as remote mode)
 - `src/query.rs` `NativeQuery` (`next()`, `cancel()`): the first `next()` analyzes and starts the statement and
-  returns the IPC schema message, then one chunk per batch, then the end-of-stream marker, then `null`; `Cancel`
+  returns the IPC schema message with the first batch (the header is that batch's schema, so it comes from the
+  same run; a result without rows takes `schema()`), then one chunk per batch, then the end-of-stream marker, then `null`; `Cancel`
   races every step against a cancel (dropping the step's future or the stream cancels the engine query); a failure
   or cancel ends the query
 - `src/exports.rs` the `#[napi]` methods of both classes: thin shells (panic guard, error to a JS `Error`) over
   the Rust side; built only outside `cfg(test)`, since a `napi::Error` or `Buffer` drops through Node-API and a test
   binary cannot link it. The JS tests and the package smoke run it; keep logic out of it
-- `src/ipc.rs` `Encoder`: one Arrow IPC stream handed out a message at a time (`StreamWriter` over a drained `Vec`)
+- `src/ipc.rs` `Encoder`: one Arrow IPC stream handed out a message at a time (`StreamWriter` over a drained `Vec`);
+  string and binary views (nested too) go out as `Utf8` / `Binary`, since Arrow JS releases in the peer range
+  (`>=15`, 21.0.0 among them) cannot decode a view type
 - `src/error.rs` engine errors as the JSON `{errorClass, sqlState, messageParameters, message}` a JS `Error` carries;
   `guarded` / `guarded_async` (`napi_guarded` is in `exports.rs`): a panic becomes `INTERNAL_ERROR` (`krishiv-node: panic: <message>`)
 - `src/tests.rs` the Rust side without Node (stream, errors, cancel, conf, close). Tests never build a `napi::Error`:

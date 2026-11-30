@@ -67,6 +67,8 @@ impl Cancel {
             return Err(OperationCanceled {}.into());
         }
         match select(pin!(work), notified).await {
+            // A cancel that came while `work` finished wins: the caller asked for the cancel, not the result.
+            Either::Left((_, _)) if self.is_set() => Err(OperationCanceled {}.into()),
             Either::Left((result, _)) => result,
             Either::Right(((), _)) => Err(OperationCanceled {}.into()),
         }
@@ -137,9 +139,19 @@ pub(crate) async fn advance(
     match std::mem::replace(state, State::Done) {
         State::Pending(sql) => {
             let frame = session.sql_boxed(&sql).await?;
-            let schema = frame.schema_boxed().await?;
-            let stream = frame.execute_stream_boxed().await?;
-            let (encoder, head) = Encoder::start(&schema)?;
+            let mut stream = frame.execute_stream_boxed().await?;
+            // The header comes from the run's own first batch: a separate `schema()` is a second analysis,
+            // which a `CREATE OR REPLACE TEMPORARY VIEW` between the two could answer with other column types.
+            let first = stream.next().await.transpose()?;
+            let schema = match &first {
+                Some(batch) => batch.schema(),
+                // No rows: there are no batches whose types the header could contradict.
+                None => frame.schema_boxed().await?,
+            };
+            let (mut encoder, mut head) = Encoder::start(&schema)?;
+            if let Some(batch) = &first {
+                head.extend(encoder.batch(batch)?);
+            }
             *state = State::Streaming(Box::new(Running { stream, encoder }));
             Ok(Some(head))
         }

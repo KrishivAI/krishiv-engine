@@ -71,20 +71,23 @@ fn bump_manifest(text: &str, new: &str, root: bool) -> Option<String> {
     changed.then_some(out)
 }
 
-/// `text` with its root `"version": "X"` lines set to `new` (the first one, and in a lockfile the one of
-/// `packages[""]`, the first after `"packages"`), or `None` when they already are. Dependency entries are untouched.
+/// `text` with its root `"version": "X"` lines set to `new` (the top-level `version`, and in a lockfile the one of
+/// `packages[""]`), or `None` when they already are. Lines are found by their JSON path, not by order, so a
+/// `scripts.version` or a dependency's `version` is untouched. npm writes one key per line, which this relies on.
 fn bump_js(text: &str, new: &str) -> Result<Option<String>, String> {
     let want = js_versions(text)?.len();
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
-    let mut in_packages = false;
+    // The keys of the objects the scan is inside (the root object is `[]`), and the last key read.
+    let mut path: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut key: Option<String> = None;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("\"packages\"") {
-            in_packages = true;
-        }
-        let root_entry = done == 0 && !in_packages || done == 1 && in_packages;
-        if root_entry && done < want && trimmed.starts_with("\"version\"") {
+        let at_root = depth == 1;
+        let at_lock_root =
+            depth == 3 && path.len() == 2 && path[0] == "packages" && path[1].is_empty();
+        if (at_root || at_lock_root) && trimmed.starts_with("\"version\"") {
             let indent = &line[..line.len() - trimmed.len()];
             let comma = if trimmed.trim_end().ends_with(',') {
                 ","
@@ -97,11 +100,57 @@ fn bump_js(text: &str, new: &str) -> Result<Option<String>, String> {
         } else {
             out.push_str(line);
         }
+        scan_json_line(line, &mut path, &mut depth, &mut key);
     }
     if done != want {
         return Err(format!("found {done} of {want} root version lines"));
     }
     Ok((out != text).then_some(out))
+}
+
+/// Advances the object nesting of a JSON scan over `line`: `{` enters the object of the last key read (an object
+/// in an array or the root enters with no key), `}` leaves it; `[`/`]` count as nesting with no key.
+fn scan_json_line(line: &str, path: &mut Vec<String>, depth: &mut usize, key: &mut Option<String>) {
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let mut s = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => {
+                            if let Some(n) = chars.next() {
+                                s.push(n);
+                            }
+                        }
+                        '"' => break,
+                        c => s.push(c),
+                    }
+                }
+                *key = Some(s);
+            }
+            '{' | '[' => {
+                if *depth > 0 {
+                    path.push(if c == '{' {
+                        key.take().unwrap_or_default()
+                    } else {
+                        String::new()
+                    });
+                }
+                *depth += 1;
+                *key = None;
+            }
+            '}' | ']' => {
+                *depth = depth.saturating_sub(1);
+                if *depth > 0 {
+                    path.pop();
+                }
+                *key = None;
+            }
+            ',' => *key = None,
+            _ => {}
+        }
+    }
 }
 
 /// Every `Cargo.toml` under `dir`, skipping build output and worktrees.
@@ -163,8 +212,11 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
     }
     for f in JS_VERSION_FILES {
         let path = root.join(f);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            // A checkout without the npm package has nothing to bump; any other failure is reported.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{f}: {e}")),
         };
         let Some(new_text) = bump_js(&text, version).map_err(|e| format!("{f}: {e}"))? else {
             continue;
@@ -210,6 +262,30 @@ mod tests {
             bumped,
             "{\n  \"name\": \"krishiv\",\n  \"version\": \"1.0.0\"\n}\n"
         );
+    }
+
+    #[test]
+    fn a_nested_version_before_the_root_one_stays() {
+        let pkg = "{\n  \"name\": \"krishiv\",\n  \"scripts\": {\n    \"version\": \"npm run build\"\n  },\n  \"files\": [\n    { \"version\": \"x\" }\n  ],\n  \"version\": \"0.2.1\"\n}\n";
+        let bumped = bump_js(pkg, "0.3.1").unwrap().unwrap();
+        assert_eq!(js_versions(&bumped).unwrap(), ["0.3.1"]);
+        assert!(bumped.contains("\"version\": \"npm run build\"\n"));
+        assert!(bumped.contains("{ \"version\": \"x\" }"));
+    }
+
+    #[test]
+    fn an_unreadable_npm_file_is_an_error_not_a_skip() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let root = dir.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.3.1\"\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        // A directory where the file should be: reading it fails with something other than NotFound.
+        std::fs::create_dir_all(root.join("js/package.json")).unwrap_or_else(|e| panic!("{e}"));
+        let err = run(root, &["0.3.1"]).unwrap_err();
+        assert!(err.starts_with("js/package.json: "), "{err}");
     }
 
     #[test]
