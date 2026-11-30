@@ -83,7 +83,62 @@ fn js_type(t: &DataType) -> DataType {
         DataType::FixedSizeList(f, n) => DataType::FixedSizeList(js_field(f), *n),
         DataType::Struct(fields) => DataType::Struct(js_fields(fields)),
         DataType::Map(f, sorted) => DataType::Map(js_field(f), *sorted),
+        DataType::Dictionary(k, v) => DataType::Dictionary(k.clone(), Box::new(js_type(v))),
+        DataType::Union(fields, mode) => DataType::Union(
+            fields.iter().map(|(id, f)| (id, js_field(f))).collect(),
+            *mode,
+        ),
         other => other.clone(),
+    }
+}
+
+/// `column` as type `to` ([`js_type`] of its own): a column that already matches keeps its buffers; a
+/// union is rebuilt from its converted children (`arrow_cast` casts no union), a struct too, so a union
+/// inside a struct converts; everything else is `arrow_cast`'s cast.
+fn to_js(column: &ArrayRef, to: &DataType) -> Result<ArrayRef, arrow_schema::ArrowError> {
+    use arrow_array::cast::AsArray as _;
+    use arrow_array::{Array as _, StructArray, UnionArray};
+    if column.data_type() == to {
+        return Ok(Arc::clone(column));
+    }
+    match to {
+        DataType::Union(fields, _) => {
+            let union = column
+                .as_any()
+                .downcast_ref::<UnionArray>()
+                .ok_or_else(|| {
+                    arrow_schema::ArrowError::CastError(format!(
+                        "{} is not a union",
+                        column.data_type()
+                    ))
+                })?;
+            let children = fields
+                .iter()
+                .map(|(id, f)| to_js(union.child(id), f.data_type()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let offsets = union.offsets().cloned();
+            Ok(Arc::new(UnionArray::try_new(
+                fields.clone(),
+                union.type_ids().clone(),
+                offsets,
+                children,
+            )?))
+        }
+        DataType::Struct(fields) => {
+            let st = column.as_struct();
+            let children = st
+                .columns()
+                .iter()
+                .zip(fields.iter())
+                .map(|(c, f)| to_js(c, f.data_type()))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Arc::new(StructArray::try_new(
+                fields.clone(),
+                children,
+                st.nulls().cloned(),
+            )?))
+        }
+        _ => arrow_cast::cast(column, to),
     }
 }
 
@@ -93,13 +148,7 @@ fn to_wire(batch: &RecordBatch, wire: &SchemaRef) -> Result<RecordBatch, arrow_s
         .columns()
         .iter()
         .zip(wire.fields())
-        .map(|(column, field)| {
-            if column.data_type() == field.data_type() {
-                Ok(Arc::clone(column))
-            } else {
-                arrow_cast::cast(column, field.data_type())
-            }
-        })
+        .map(|(column, field)| to_js(column, field.data_type()))
         .collect::<Result<Vec<ArrayRef>, _>>()?;
     RecordBatch::try_new_with_options(
         Arc::clone(wire),
@@ -217,6 +266,98 @@ mod tests {
         let first = l.value(0);
         let inner: Vec<_> = first.as_string::<i32>().iter().collect();
         assert_eq!(inner, [Some("a long string past twelve bytes"), None]);
+    }
+
+    #[test]
+    fn views_inside_dictionaries_and_unions_go_out_as_offset_arrays() {
+        use arrow_array::cast::AsArray as _;
+        use arrow_array::types::Int32Type;
+        use arrow_array::{Array as _, DictionaryArray, StringViewArray, UnionArray};
+        use arrow_schema::{UnionFields, UnionMode};
+
+        let dict = DictionaryArray::<Int32Type>::try_new(
+            vec![1, 0, 1].into(),
+            Arc::new(StringViewArray::from(vec![
+                "a",
+                "a value past twelve bytes",
+            ])),
+        )
+        .unwrap();
+        let union_fields = UnionFields::try_new(
+            [0, 1],
+            [
+                Field::new("s", DataType::Utf8View, true),
+                Field::new("i", DataType::Int64, true),
+            ],
+        )
+        .unwrap();
+        let union = UnionArray::try_new(
+            union_fields,
+            vec![0_i8, 1, 0].into(),
+            None,
+            vec![
+                Arc::new(StringViewArray::from(vec![Some("x"), None, Some("z")])),
+                Arc::new(Int64Array::from(vec![None, Some(7), None])),
+            ],
+        )
+        .unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("d", dict.data_type().clone(), true),
+            Field::new("u", union.data_type().clone(), false),
+        ]));
+        let batch =
+            RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(dict), Arc::new(union)])
+                .unwrap();
+        let (mut encoder, mut bytes) = Encoder::start(&schema).unwrap();
+        bytes.extend(encoder.batch(&batch).unwrap());
+        bytes.extend(encoder.finish().unwrap());
+
+        let reader = StreamReader::try_new(bytes.as_slice(), None).unwrap();
+        let read = reader.schema();
+        assert_eq!(
+            read.field(0).data_type(),
+            &DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8))
+        );
+        assert_eq!(
+            read.field(1).data_type(),
+            &DataType::Union(
+                UnionFields::try_new(
+                    [0, 1],
+                    [
+                        Field::new("s", DataType::Utf8, true),
+                        Field::new("i", DataType::Int64, true),
+                    ],
+                )
+                .unwrap(),
+                UnionMode::Sparse
+            )
+        );
+        let got: Vec<RecordBatch> = reader.map(Result::unwrap).collect();
+        let d = got[0].column(0).as_dictionary::<Int32Type>();
+        let values = d.values().as_string::<i32>();
+        let keys: Vec<_> = d
+            .keys()
+            .iter()
+            .map(|k| values.value(usize::try_from(k.unwrap()).unwrap()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "a value past twelve bytes",
+                "a",
+                "a value past twelve bytes"
+            ]
+        );
+        let u = got[0].column(1).as_union();
+        assert_eq!(u.type_ids().as_ref(), &[0, 1, 0]);
+        let s: Vec<_> = u.child(0).as_string::<i32>().iter().collect();
+        assert_eq!(s, [Some("x"), None, Some("z")]);
+        assert_eq!(
+            u.child(1)
+                .as_primitive::<arrow_array::types::Int64Type>()
+                .value(1),
+            7
+        );
     }
 
     #[test]

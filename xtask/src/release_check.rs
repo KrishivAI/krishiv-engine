@@ -279,13 +279,24 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
             format!("js/package.json is the unscoped package krishiv (found {name})"),
         );
     }
-    if let Ok(entries) = std::fs::read_dir(root.join("js/npm")) {
-        let mut platforms: Vec<_> = entries
-            .filter_map(Result::ok)
+    // `js/npm` is optional (no npm packages yet); any other failure to list it is an error, not a pass.
+    let platform_dir = match std::fs::read_dir(root.join("js/npm")) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("js/npm: {e}")),
+    };
+    if let Some(entries) = platform_dir {
+        let mut platforms = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("js/npm: {e}"))?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("js/npm/{}: {e}", entry.file_name().to_string_lossy()))?;
             // A platform is a directory: a stray file (a macOS `.DS_Store`) is not one.
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
+            if kind.is_dir() {
+                platforms.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
         platforms.sort();
         for platform in platforms {
             let f = format!("js/npm/{platform}/package.json");
@@ -586,6 +597,20 @@ mod tests {
         let fails = failures(&d);
         assert_eq!(fails.len(), 1, "{fails:?}");
         assert!(fails[0].contains("unscoped package krishiv"), "{fails:?}");
+    }
+
+    #[test]
+    fn an_unreadable_platform_directory_is_an_error() {
+        let d = fixture("0.3.0", "krishiv-a\nkrishiv-b\n", "krishiv-a = \"1\"");
+        // No `js/npm` at all: nothing to check, no failure.
+        assert!(failures(&d).is_empty(), "{:?}", failures(&d));
+        // A `js/npm` that cannot be listed (a file here) is never a silent pass.
+        std::fs::create_dir_all(d.path().join("js")).expect("mkdir");
+        std::fs::write(d.path().join("js/npm"), "x").expect("write");
+        let Err(err) = check(d.path(), &[]) else {
+            panic!("an unreadable js/npm passed");
+        };
+        assert!(err.starts_with("js/npm: "), "{err}");
     }
 
     /// The `FAIL` lines of a tree.
