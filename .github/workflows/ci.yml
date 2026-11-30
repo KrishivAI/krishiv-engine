@@ -11,8 +11,9 @@ on:
   workflow_call:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  # Only a pull request run is superseded by a newer push; main, merge-queue, release and nightly runs are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -98,7 +99,7 @@ jobs:
         run: |
           python=true
           if [ "$EVENT" = "pull_request" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(crates/krishiv-python/|python/|xtask/|\.github/workflows/ci\.yml$|\.github/workflows/wheels\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
+            | grep -qE '^(crates/krishiv-python/|python/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
@@ -845,6 +846,54 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --doc --locked
 
+  miri-utf8-avx2:
+    # A job of its own: it builds krishiv-kernels a second time under Miri with other
+    # RUSTFLAGS, which on a cold cache does not fit in miri-kernels' 45 minutes (#1092).
+    # Not in the merge queue, as miri-kernels.
+    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Path gate
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          run=true
+          if [ "$EVENT" = "pull_request" ]; then
+            if ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
+              | grep -qE '^(crates/krishiv-kernels/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "miri-utf8-avx2: run=$run"
+      # Dated nightly: Miri ships only on nightly; pinning keeps runs reproducible.
+      - name: Nightly toolchain with Miri
+        if: steps.gate.outputs.run == 'true'
+        run: rustup toolchain install nightly-2026-08-12 --profile minimal --component miri,rust-src
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: steps.gate.outputs.run == 'true'
+      # Miri reports every target feature not enabled at compile time as absent, so the
+      # miri-kernels run takes simdutf8's scalar fallback. With AVX2 on at compile time
+      # simdutf8 calls its AVX2 code, whose prefetch `unsafe_utf8::is_utf8` keeps in bounds; a simdutf8 release
+      # that prefetches further fails here.
+      - name: Miri (unsafe_utf8 on simdutf8's AVX2 path)
+        if: steps.gate.outputs.run == 'true'
+        env:
+          RUSTFLAGS: -Ctarget-feature=+avx2,+sse4.2
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --locked --target-dir target/miri-avx2 --lib unsafe_utf8
+
   miri-bridges:
     # Not in the merge queue (about 8 minutes; it ran on the pull request, and the nightly
     # run covers main). The check still reports there: a skipped job satisfies it.
@@ -1549,6 +1598,7 @@ jobs:
       - docs
       - release-dry-run
       - miri-kernels
+      - miri-utf8-avx2
       - miri-kernels-tests
       - miri-bridges
       - wheels
