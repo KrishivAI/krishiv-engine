@@ -612,6 +612,17 @@ def test_a_scalar_iterator_udf_may_yield_a_batch_in_two_halves_and_be_registered
 
 
 @needs_pandas
+def test_a_scalar_iterator_udf_may_return_a_struct(spark: SparkSession) -> None:
+    @F.pandas_udf("n long, s string")  # type: ignore[call-overload]
+    def pair(batches: Iterator[pd.Series]) -> Iterator[pd.DataFrame]:
+        for s in batches:
+            yield pd.DataFrame({"n": s * 2, "s": s.astype(str)})
+
+    rows = spark.range(1, 4).select(pair("id").alias("p")).selectExpr("p.n", "p.s").orderBy("n").collect()
+    assert [(r["n"], r["s"]) for r in rows] == [(2, "1"), (4, "2"), (6, "3")]
+
+
+@needs_pandas
 def test_a_scalar_iterator_udf_with_an_empty_input_returns_no_rows(spark: SparkSession) -> None:
     @F.pandas_udf("long")  # type: ignore[call-overload]
     def skip_empty(batches: Iterator[pd.Series]) -> Iterator[pd.Series]:
