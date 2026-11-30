@@ -161,6 +161,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Pattern matching over collated strings (`LIKE`, `RLIKE`)](../concepts/known-differences.md#pattern-matching-over-collated-strings-like-rlike) |
 | [`NEAREST BY` joins run as a ranked cross join](../concepts/known-differences.md#nearest-by-joins-run-as-a-ranked-cross-join) |
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
+| [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 
 ## Where it runs
 
