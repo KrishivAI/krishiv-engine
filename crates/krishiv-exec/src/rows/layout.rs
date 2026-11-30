@@ -485,6 +485,11 @@ impl RowLayout {
     /// `INTERNAL_ERROR` if a column does not have its key type, or a value
     /// is longer than 4 GiB.
     pub fn encode(&self, columns: &[ArrayRef]) -> Result<EncodedKeys> {
+        self.encode_with(columns, k1_on())
+    }
+
+    /// [`encode`](Self::encode), with the one-fixed-key pass (`one`) on or off.
+    fn encode_with(&self, columns: &[ArrayRef], one: bool) -> Result<EncodedKeys> {
         if columns.len() != self.columns.len() {
             return Err(internal(format!(
                 "{} key columns for a {}-key layout",
@@ -515,6 +520,27 @@ impl RowLayout {
             hashed: self.hashed,
             spares: Some(Arc::clone(&self.spares)),
         };
+        if self.hashed
+            && one
+            && let ([column], [array]) = (self.columns.as_slice(), columns)
+            && let Kind::Fixed(w @ (4 | 8)) = column.kind
+            && array.data_type() == &column.data_type
+            && array.len() == n
+        {
+            let nulls = array.logical_nulls();
+            if column.null_bit.is_none()
+                && !self.lenient
+                && nulls.as_ref().is_some_and(|v| v.null_count() > 0)
+            {
+                return Err(internal("NULL in a key declared non-nullable".to_owned()));
+            }
+            if w == 4 {
+                keys.put_one_fixed::<4>(column, self.validity_at, array, nulls.as_ref())?;
+            } else {
+                keys.put_one_fixed::<8>(column, self.validity_at, array, nulls.as_ref())?;
+            }
+            return Ok(keys);
+        }
         let strings = foldhash::fast::FixedState::with_seed(SEEDLESS);
         for (column, array) in self.columns.iter().zip(columns) {
             if array.len() != n {
@@ -866,6 +892,60 @@ impl EncodedKeys {
         Ok(())
     }
 
+    /// K1 prototype: a hashed layout's only key, a `W`-byte fixed value,
+    /// written in one pass (validity, value, finished `h` in the row and
+    /// in `hashes`), bit for bit what the general path writes.
+    fn put_one_fixed<const W: usize>(
+        &mut self,
+        column: &Column,
+        validity_at: usize,
+        array: &ArrayRef,
+        nulls: Option<&NullBuffer>,
+    ) -> Result<()> {
+        let data = array.to_data();
+        let bytes = data
+            .buffers()
+            .first()
+            .and_then(|b| {
+                b.as_slice()
+                    .get(data.offset() * W..(data.offset() + self.len) * W)
+            })
+            .ok_or_else(|| internal("fixed-width key buffer too short".to_owned()))?;
+        let (values, _) = bytes.as_chunks::<W>();
+        let offset = column.offset;
+        let null_at = column
+            .null_bit
+            .map(|bit| (validity_at + bit / 8, 1_u8 << (bit % 8)));
+        let h0 = fold(SEEDLESS, MIX);
+        let rows = self.rows.chunks_exact_mut(self.stride);
+        for (i, ((row, h), v)) in rows.zip(self.hashes.iter_mut()).zip(values).enumerate() {
+            let hv = if nulls.is_some_and(|n| n.is_null(i)) {
+                match null_at {
+                    Some((at, mask)) => {
+                        if let Some(b) = row.get_mut(at) {
+                            *b |= mask;
+                        }
+                        mix(h0, NULL_HASH)
+                    }
+                    None => h0,
+                }
+            } else {
+                if let Some(dst) = row.get_mut(offset..offset + W) {
+                    dst.copy_from_slice(v);
+                }
+                let mut word = [0u8; 8];
+                word[..W].copy_from_slice(v);
+                mix(h0, u64::from_le_bytes(word))
+            };
+            let f = fold(hv, FINISH);
+            *h = f;
+            if let Some(dst) = row.get_mut(..8) {
+                dst.copy_from_slice(&f.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+
     /// Copies `W`-byte values into the rows and mixes them into the hashes
     /// (one loop per width, no per-row bounds arithmetic).
     fn put_fixed<const W: usize>(
@@ -1126,6 +1206,13 @@ fn round8(n: usize) -> usize {
     n.div_ceil(8) * 8
 }
 
+/// K1 prototype switch (`KRISHIV_K1=0` turns the one-key encode off; never
+/// merged in this form).
+fn k1_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KRISHIV_K1").is_none_or(|v| v != "0"))
+}
+
 /// The folded multiply (foldhash's mixing step).
 #[inline]
 fn fold(a: u64, b: u64) -> u64 {
@@ -1160,6 +1247,65 @@ mod tests {
     /// zero-filled, so a reused set encodes exactly what a fresh one does
     /// (also after a batch whose long strings filled the heap and whose rows
     /// held NULL bits), and the allocation is reused.
+    #[test]
+    fn one_fixed_key_pass_matches_the_general_encode() {
+        use arrow_array::{Date32Array, Int32Array, Int64Array, TimestampMicrosecondArray};
+        let i32s = vec![
+            Some(0),
+            None,
+            Some(i32::MIN),
+            Some(i32::MAX),
+            Some(-1),
+            Some(7),
+            None,
+        ];
+        let i64s = vec![
+            Some(0),
+            None,
+            Some(i64::MIN),
+            Some(i64::MAX),
+            Some(-1),
+            Some(7),
+            None,
+        ];
+        let arrays: Vec<ArrayRef> = vec![
+            Arc::new(Int32Array::from(i32s.clone())),
+            Arc::new(Int64Array::from(i64s.clone())),
+            Arc::new(Date32Array::from(i32s.clone())),
+            Arc::new(TimestampMicrosecondArray::from(i64s)),
+            Arc::new(Int32Array::from(i32s).slice(2, 4)),
+        ];
+        for array in arrays {
+            let dense = arrow_select::filter::filter(
+                &array,
+                &arrow_array::BooleanArray::from(
+                    (0..array.len())
+                        .map(|i| array.is_valid(i))
+                        .collect::<Vec<_>>(),
+                ),
+            )
+            .unwrap();
+            for (nullable, cols) in [(true, vec![Arc::clone(&array)]), (false, vec![dense])] {
+                let layout = RowLayout::new(&[array.data_type().clone()], &[nullable]).unwrap();
+                let fast = layout.encode_with(&cols, true).unwrap();
+                let slow = layout.encode_with(&cols, false).unwrap();
+                assert_eq!(
+                    fast.rows,
+                    slow.rows,
+                    "{} nullable={nullable}",
+                    array.data_type()
+                );
+                assert_eq!(
+                    fast.hashes,
+                    slow.hashes,
+                    "{} nullable={nullable}",
+                    array.data_type()
+                );
+                assert_eq!(fast.len(), slow.len());
+            }
+        }
+    }
+
     #[test]
     fn encoded_buffers_are_reused_and_encode_as_fresh() {
         use arrow_array::{Int64Array, StringViewArray};
