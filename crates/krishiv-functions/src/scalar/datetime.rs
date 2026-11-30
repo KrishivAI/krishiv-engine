@@ -1259,10 +1259,8 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             })
         }
         ("from_utc_timestamp" | "to_utc_timestamp", [t, z]) if is_timestamp(t) && is_string(z) => {
-            // A literal zone the database does not know raises when a row is read, so an empty input is not
-            // an error. Spark 4.2.0 returns no rows for a pruned empty relation and with codegen off; with
-            // codegen on it also raises for a stage whose filter keeps no row (its stage start-up, which a
-            // per-batch kernel does not have).
+            // An unknown literal zone raises when a row is read, so an empty input is not an error (as Spark
+            // 4.2.0 with codegen off; with codegen on it also raises for a stage whose filter keeps no row).
             let zone = match zone_arg(args, 1) {
                 Ok(z) => z,
                 Err(e) => match args.get(1) {
