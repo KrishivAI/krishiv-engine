@@ -973,6 +973,8 @@ impl Decoder {
                 None => None,
                 Some(a) => Some(krishiv_exec::AsOfMergeSpec {
                     distance: self.residual(a.distance.as_ref())?,
+                    left_cast: self.residual(a.left_cast.as_ref())?,
+                    right_cast: self.residual(a.right_cast.as_ref())?,
                     ..crate::decode_asof::as_of_merge(a)?
                 }),
             },

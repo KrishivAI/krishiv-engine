@@ -7,7 +7,7 @@
 
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Int32Type, Int64Type};
+use arrow_array::types::{Float32Type, Float64Type, Int32Type, Int64Type};
 use arrow_schema::DataType;
 use futures::executor::block_on;
 use krishiv_session::Session;
@@ -36,6 +36,8 @@ fn cell(c: &dyn Array, row: usize) -> String {
     match c.data_type() {
         DataType::Int32 => c.as_primitive::<Int32Type>().value(row).to_string(),
         DataType::Int64 => c.as_primitive::<Int64Type>().value(row).to_string(),
+        DataType::Float32 => format!("{:?}", c.as_primitive::<Float32Type>().value(row)),
+        DataType::Float64 => format!("{:?}", c.as_primitive::<Float64Type>().value(row)),
         DataType::Utf8 => c.as_string::<i32>().value(row).to_owned(),
         DataType::Utf8View => c.as_string_view().value(row).to_owned(),
         other => format!("<{other}>"),
@@ -1187,17 +1189,42 @@ fn each_side_sorts_by_its_operand_as_written() {
         r(&format!("{date} (t.d <= q.ts)")),
         ["2024-01-02|2024-01-02 00:00:00", "2024-01-05|NULL"]
     );
-    // STOP: Spark's scan ends at '7' and never casts 'abc' (`["5|1"]`). Known gap (module doc of
-    // `krishiv-exec` `join/merge/asof.rs`): the comparison's values are computed below the sorts,
-    // so the ANSI cast of 'abc' raises here. When casts move into the scan, assert Spark's rows.
+    // STOP (design finding 7): the comparison casts per pair, so only the pairs the scan reaches
+    // raise. Spark's scan ends at '7' and never casts 'abc' (sorted as text after '7'), and key 2
+    // has no left row; a bad value the scan reaches raises; a left value that does not cast
+    // raises at its first right row, and not in an empty group (Spark 4.3.0,
+    // `opus1-sparkf/q.sql`, `q2.sql`).
     assert_eq!(
-        error(
-            &s,
+        r(
             "SELECT t.v, q.w FROM (SELECT * FROM VALUES (1, 5) a(k, v)) t ASOF JOIN \
            (SELECT * FROM VALUES (1,'1'), (1,'7'), (1,'abc'), (2,'zzz') r(k, w)) q \
            MATCH_CONDITION (t.v >= q.w) ON t.k = q.k"
         ),
+        ["5|1"]
+    );
+    assert_eq!(
+        r(
+            "SELECT t.v, q.w FROM (SELECT * FROM VALUES (1, 5), (3, 1) a(k, v)) t LEFT ASOF JOIN \
+           (SELECT * FROM VALUES (1,'1'), (2, 'x') r(k, w)) q MATCH_CONDITION (t.v >= q.w) \
+           ON t.k = q.k"
+        ),
+        ["1|NULL", "5|1"]
+    );
+    assert_eq!(
+        error(
+            &s,
+            "SELECT t.v, q.w FROM (SELECT * FROM VALUES (1, 5) a(k, v)) t ASOF JOIN \
+             (SELECT * FROM VALUES (1,'1'), (1,'2x'), (1,'7') r(k, w)) q \
+             MATCH_CONDITION (t.v >= q.w) ON t.k = q.k"
+        ),
         "CAST_INVALID_INPUT"
+    );
+    assert_eq!(
+        r(
+            "SELECT t.v, q.w FROM (SELECT * FROM VALUES (3, 'y') a(k, v)) t LEFT ASOF JOIN \
+           (SELECT * FROM VALUES (1, 1) r(k, w)) q MATCH_CONDITION (t.v >= q.w) ON t.k = q.k"
+        ),
+        ["y|NULL"]
     );
     // U7: a left value that does not cast raises, as in Spark.
     assert_eq!(
@@ -1262,6 +1289,26 @@ fn a_null_comparison_ends_the_scan_without_ansi() {
             "{sql} (Spark: {spark:?})"
         );
     }
+}
+
+/// Without ANSI an INT meets a FLOAT at FLOAT, an order-keeping cast (review of 7027ca4af,
+/// finding 1): backward runs by the two-pointer walk. Forward stays refused, as on main: a
+/// floating-point distance ranks unlike the values at the infinities (Spark 4.3.0 gives
+/// `1|2.5`, `3|4.0`, `5|NULL`). Spark 4.3.0 rows (`opus1-sparkf/q.sql`).
+#[test]
+fn an_integer_against_a_float_keeps_the_order_without_ansi() {
+    let s = session();
+    rows(&s, "SET spark.sql.ansi.enabled=false");
+    let q = |op: &str| {
+        format!(
+            "SELECT t.v, q.f FROM (SELECT * FROM VALUES (1), (3), (5) a(v)) t LEFT ASOF JOIN \
+             (SELECT * FROM VALUES (CAST(0.5 AS FLOAT)), (CAST(2.5 AS FLOAT)), \
+             (CAST(4.0 AS FLOAT)) r(f)) q MATCH_CONDITION (t.v {op} q.f)"
+        )
+    };
+    assert_eq!(rows(&s, &q(">=")), ["1|0.5", "3|2.5", "5|4.0"]);
+    assert_eq!(rows(&s, &q(">")), ["1|0.5", "3|2.5", "5|4.0"]);
+    assert_eq!(error(&s, &q("<=")), "KRISHIV_UNSUPPORTED_FEATURE");
 }
 
 /// TIMESTAMP_NTZ against TIMESTAMP in a zone with daylight saving is not monotone: a local time in

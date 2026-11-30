@@ -1113,7 +1113,8 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
             roots.extend(
                 j.as_of
                     .iter()
-                    .flat_map(|a| a.distance.iter())
+                    .flat_map(|a| [&a.distance, &a.left_cast, &a.right_cast])
+                    .flatten()
                     .flat_map(|d| &d.conjuncts),
             );
         }

@@ -126,7 +126,7 @@ pub use executor::{
 };
 pub use idle::{QueryRun, queries_running, query_run};
 pub use join::{
-    AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns, BroadcastKey,
+    AsOfChecks, AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns, BroadcastKey,
     BroadcastTables, HashJoin, HashJoinNode, JoinRuntimeFilter, JoinSpec, JoinType, NestedLoopJoin,
     NestedLoopJoinNode, NestedLoopSpec, SharedBuildJoinNode, SkewSplit, SortMergeJoin,
     SortMergeJoinNode, merge_join_supported, skew_split_sides,

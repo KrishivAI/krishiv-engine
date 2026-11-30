@@ -1239,6 +1239,16 @@ pub struct AsOfMerge {
     /// The columns the inputs sort by when they are not the as-of columns.
     #[prost(message, optional, tag = "7")]
     pub sort: ::core::option::Option<AsOfSortColumns>,
+    /// feature: as_of_join_sort_operands
+    /// Out of sort order: the left value's ANSI cast, raised on a left row whose try-mode value failed
+    /// when it meets its first right row.
+    #[prost(message, optional, tag = "8")]
+    pub left_cast: ::core::option::Option<Residual>,
+    /// feature: as_of_join_sort_operands
+    /// Out of sort order: the right value's ANSI cast, raised on a right row whose try-mode value
+    /// failed when the scan reaches it with a left row open.
+    #[prost(message, optional, tag = "9")]
+    pub right_cast: ::core::option::Option<Residual>,
 }
 /// feature: as_of_join_sort_operands
 /// The columns an as-of join's inputs sort by: Spark sorts by the operands before the comparison's

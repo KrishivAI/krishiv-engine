@@ -28,9 +28,12 @@
 //! each input sorts by its operand as written ([`AsOfMergeSpec::sort`], Spark's
 //! `matchSortExpressions`) and the as-of columns, the comparison's values, are no longer in order:
 //! then each left row reads its group from the first row, as Spark's `findBestBackward` does
-//! ([`Merge::as_of_scan`]; backward only, the planner refuses forward). The comparison's values are
-//! computed below the sorts, so a cast that raises (ANSI `'x'` as `BIGINT`) raises for any row of
-//! the input, also one past where Spark's scan stops.
+//! ([`Merge::as_of_scan`]; backward only, the planner refuses forward). Each right row costs the
+//! left rows still open, not the slice's width. Spark casts the values per pair, so there the
+//! values below the sorts are try-mode casts, and a value whose cast failed raises its ANSI error
+//! ([`AsOfMergeSpec::left_cast`], [`AsOfMergeSpec::right_cast`]) only where Spark's scan would
+//! compare it: a left one at its first right row, a right one when the scan reaches it with a
+//! left row open; never past where the scan stops, nor in a group no left row reads.
 //!
 //! Spark's distance ([`AsOfDistance`], planned only when it may raise) is evaluated where Spark
 //! evaluates it, over a narrow batch of the columns it reads. SQL (Spark's scan): forward only,
@@ -89,6 +92,27 @@ pub struct AsOfMergeSpec {
     /// The columns the inputs sort by when they are not the as-of columns: Spark sorts by the
     /// operands before the comparison's coercion. `None`: both sort by their as-of column.
     pub sort: Option<AsOfSortColumns>,
+    /// Out of sort order with ANSI casts (Spark's per-pair comparison, design finding 7): the
+    /// comparison's cast of the left sort operand, over the probe then build columns, whose as-of
+    /// column is the same cast in try mode. The scan evaluates it on a left row whose as-of value
+    /// is NULL and sort value is not, when the row meets its first right row, so it raises what
+    /// Spark's comparison raises there and nowhere else.
+    pub left_cast: Option<crate::physical::Residual>,
+    /// The same for the right sort operand: evaluated on a right row the scan reaches while a
+    /// left row is undecided.
+    pub right_cast: Option<crate::physical::Residual>,
+}
+
+/// The checks an as-of merge evaluates, compiled ([`AsOfMergeSpec::distance`],
+/// [`AsOfMergeSpec::left_cast`], [`AsOfMergeSpec::right_cast`]).
+#[derive(Debug, Clone, Default)]
+pub struct AsOfChecks {
+    /// Spark's distance.
+    pub distance: Option<AsOfDistance>,
+    /// The left value's ANSI cast.
+    pub left_cast: Option<AsOfDistance>,
+    /// The right value's ANSI cast.
+    pub right_cast: Option<AsOfDistance>,
 }
 
 /// The columns an as-of merge's inputs sort by ([`AsOfMergeSpec::sort`]).
@@ -137,6 +161,10 @@ pub(crate) struct AsOfMerge {
     distance: Option<AsOfDistance>,
     /// The distance counts on every passing pair ([`AsOfMergeSpec::distance_on_every_pair`]).
     every_pair: bool,
+    /// The as-of values' ANSI casts, out of sort order ([`AsOfMergeSpec::left_cast`]).
+    left_cast: Option<AsOfDistance>,
+    /// [`AsOfMergeSpec::right_cast`].
+    right_cast: Option<AsOfDistance>,
 }
 
 /// Whether sort rows of `a` and `b` compare as one type: equal but for nested field names and
@@ -166,8 +194,13 @@ impl AsOfMerge {
         left: &Schema,
         right: &Schema,
         spec: &AsOfMergeSpec,
-        distance: Option<AsOfDistance>,
+        checks: AsOfChecks,
     ) -> Result<Self> {
+        let AsOfChecks {
+            distance,
+            left_cast,
+            right_cast,
+        } = checks;
         let types = (
             left.fields().get(spec.left_column).map(|f| f.data_type()),
             right.fields().get(spec.right_column).map(|f| f.data_type()),
@@ -181,6 +214,11 @@ impl AsOfMerge {
             }
         }
         let scan = spec.sort.is_some_and(|s| !s.monotone);
+        if (left_cast.is_some() || right_cast.is_some()) && !scan {
+            return Err(internal(
+                "an as-of join's casts are checked only out of its sort order".to_owned(),
+            ));
+        }
         if scan && (spec.direction != AsOfMergeDirection::Backward || spec.distance_on_every_pair) {
             return Err(internal(
                 "an as-of join out of its sort order other than a SQL backward one".to_owned(),
@@ -209,6 +247,8 @@ impl AsOfMerge {
                 .then_some(distance)
                 .flatten(),
             every_pair: spec.distance_on_every_pair,
+            left_cast,
+            right_cast,
         })
     }
 
@@ -298,11 +338,12 @@ pub(crate) struct AsOfSlice {
     awaiting: Vec<usize>,
     /// The bytes reserved for the copied best rows (backward with a residual).
     held: usize,
-    /// Out of sort order ([`Merge::as_of_scan`]): per left row from `start`, whether its match is
-    /// decided.
-    done: Vec<bool>,
-    /// Out of sort order: the left rows not yet decided.
-    undone: usize,
+    /// Out of sort order ([`Merge::as_of_scan`]): the left rows not yet decided, from `start`, in no
+    /// order (a decided row is swapped out).
+    undecided: Vec<usize>,
+    /// Out of sort order: a left row from `start` whose value's cast failed (try mode) and whose
+    /// sort value is not NULL: Spark's comparison raises at its first right row.
+    failed: Option<usize>,
 }
 
 impl Merge {
@@ -321,21 +362,38 @@ impl Merge {
             .ok_or_else(|| internal("an as-of slice without a left batch".to_owned()))?;
         let values = a.left.encode(&l.batch.data().slice(start, end - start))?;
         let nulls = l.batch.data().column(a.left_column).logical_nulls();
+        let null = |i: usize| nulls.as_ref().is_some_and(|n| n.is_null(i));
         let mut next = start;
         // Out of sort order a NULL value may be anywhere: it is decided (unmatched) at once and
-        // emitted in its place with the others.
-        let done: Vec<bool> = if a.scan {
-            (start..end)
-                .map(|i| nulls.as_ref().is_some_and(|n| n.is_null(i)))
-                .collect()
+        // emitted in its place with the others. A NULL that a failed cast left (its sort value is
+        // not NULL) stays open: it raises when it meets a right row.
+        let mut failed = None;
+        let undecided: Vec<usize> = if a.scan {
+            let sort_nulls = a
+                .left_cast
+                .as_ref()
+                .map(|_| l.batch.data().column(a.sort_columns.0).logical_nulls());
+            let cast_failed = |i: usize| {
+                sort_nulls
+                    .as_ref()
+                    .is_some_and(|n| !n.as_ref().is_some_and(|n| n.is_null(i)))
+            };
+            let mut open = Vec::with_capacity(end - start);
+            for i in start..end {
+                if !null(i) {
+                    open.push(i - start);
+                } else if failed.is_none() && cast_failed(i) {
+                    failed = Some(i - start);
+                }
+            }
+            open
         } else {
-            while next < end && nulls.as_ref().is_some_and(|n| n.is_null(next)) {
+            while next < end && null(next) {
                 self.as_of_emit(next, None);
                 next += 1;
             }
             Vec::new()
         };
-        let undone = done.iter().filter(|&&d| !d).count();
         let filtered = self.shared.filter.is_some();
         if filtered || a.scan {
             // With a residual (or out of sort order) each slice reads the group from its first
@@ -362,8 +420,8 @@ impl Merge {
             reached: next,
             awaiting: Vec::new(),
             held: 0,
-            done,
-            undone,
+            undecided,
+            failed,
         })
     }
 
@@ -375,7 +433,7 @@ impl Merge {
         };
         let filtered = self.shared.filter.is_some();
         let decided = if a.scan {
-            slice.undone == 0
+            slice.undecided.is_empty() && slice.failed.is_none()
         } else if filtered && !a.backward {
             slice.open.is_empty() && slice.awaiting.is_empty()
         } else {
@@ -684,9 +742,11 @@ impl Merge {
     /// keeps) is its best so far; the first right row it does not pass once it has a best decides
     /// it; a pass the residual drops neither sets a best nor decides. A NULL right value passes
     /// nothing. The residual is evaluated only on pairs Spark evaluates it on: the rows' passing
-    /// pairs before their deciding row, [`PAIR_BATCH`] at a time; a row whose decision waits on
-    /// pairs not yet evaluated stops the chunk until they are. The right rows it moved past, as a
-    /// count.
+    /// pairs before their deciding row, about [`PAIR_BATCH`] at a time; a row whose decision waits
+    /// on pairs not yet evaluated stops the chunk until they are. Each right row costs the open
+    /// rows only. A value whose cast failed raises where Spark's comparison would: a left one at
+    /// its first right row, a right one when the scan reaches it with a row open. The right rows
+    /// it moved past, as a count.
     fn as_of_scan(
         &mut self,
         a: &AsOfMerge,
@@ -697,50 +757,72 @@ impl Merge {
         let Some(l) = self.left.current.clone() else {
             return Ok(0);
         };
+        if self.chunks.row < c.end
+            && let Some(k) = slice.failed.take()
+        {
+            // Spark evaluates the left operand first: its cast raises at the first right row.
+            if let Some(check) = &a.left_cast {
+                self.as_of_cast(check, l.batch.data(), slice.start + k, true)?;
+            }
+        }
         let filter = self.shared.filter.clone();
         let right_nulls = c.batch.data().column(a.right_column).logical_nulls();
-        let width = slice.end - slice.start;
+        let right_sort_nulls = a
+            .right_cast
+            .as_ref()
+            .map(|_| c.batch.data().column(a.sort_columns.1).logical_nulls());
         let pick = |r: usize| Pick {
             batch: Arc::clone(&c.batch),
             serial: c.serial,
             row: r,
         };
         let mut visited = 0;
-        // (left row, chunk row), in right-row order; the rows with a pair among them.
+        // (left row, chunk row), in right-row order; the rows with a pair among them (`pending`
+        // marks them, `waiting` lists them). A row with a pending pair is never decided before
+        // its pairs are evaluated (the `waits` break), so `waiting` rows stay open.
         let mut pairs: Vec<(usize, usize)> = Vec::new();
-        let mut pending = vec![false; width];
-        while self.chunks.row < c.end && slice.undone > 0 {
+        let mut pending = vec![false; slice.end - slice.start];
+        let mut waiting: Vec<usize> = Vec::new();
+        while self.chunks.row < c.end && !slice.undecided.is_empty() {
             let r = self.chunks.row;
-            let rv = (!right_nulls.as_ref().is_some_and(|n| n.is_null(r)))
-                .then(|| values.row(r - c.start));
+            let null = right_nulls.as_ref().is_some_and(|n| n.is_null(r));
+            let cast_failed = null
+                && right_sort_nulls
+                    .as_ref()
+                    .is_some_and(|n| !n.as_ref().is_some_and(|n| n.is_null(r)));
+            let rv = (!null).then(|| values.row(r - c.start));
             let passes =
                 |k: usize| rv.is_some_and(|v| a.passes(v.data(), slice.values.row(k).data()));
             if !pairs.is_empty() {
-                // A row this right row would decide waits on its pairs' residual; and the batch
-                // stays bounded.
-                let waits = (0..width).any(|k| !slice.done[k] && pending[k] && !passes(k));
-                if waits || pairs.len() + slice.undone > PAIR_BATCH {
+                // A row this right row would decide waits on its pairs' residual (and a right
+                // value that raises waits for the rows it may not reach); the batch stays
+                // bounded.
+                let waits = cast_failed || waiting.iter().any(|&k| !passes(k));
+                if waits || pairs.len() >= PAIR_BATCH {
                     break;
                 }
             }
-            #[expect(
-                clippy::needless_range_loop,
-                reason = "k indexes `slice.done`, `slice.best` and `pending` together and is the `passes` row"
-            )]
-            for k in 0..width {
-                if slice.done[k] {
-                    continue;
-                }
+            if cast_failed && let Some(check) = &a.right_cast {
+                // An open left row compares with this right row: Spark casts it there.
+                self.as_of_cast(check, c.batch.data(), r, false)?;
+            }
+            let mut j = 0;
+            while let Some(&k) = slice.undecided.get(j) {
                 if passes(k) {
                     if filter.is_some() {
                         pairs.push((slice.start + k, r));
-                        pending[k] = true;
+                        if !pending[k] {
+                            pending[k] = true;
+                            waiting.push(k);
+                        }
                     } else {
                         slice.best[k] = Some(pick(r));
                     }
+                    j += 1;
                 } else if slice.best[k].is_some() {
-                    slice.done[k] = true;
-                    slice.undone -= 1;
+                    slice.undecided.swap_remove(j);
+                } else {
+                    j += 1;
                 }
             }
             self.chunks.row += 1;
@@ -881,6 +963,28 @@ impl Merge {
         columns.extend(take(&rights, &right_idx, &distance.right_columns)?);
         let pairs = super::record(&distance.schema, columns, checks.len())?;
         distance.check.evaluate_in(&pairs, self.partition)?;
+        Ok(())
+    }
+
+    /// Raises the error of an as-of value's ANSI cast on `row` of `batch` (the left input's when
+    /// `left`), which its try-mode value showed failed. A cast that does not raise leaves the
+    /// value NULL, which matches nothing.
+    fn as_of_cast(
+        &self,
+        check: &AsOfDistance,
+        batch: &RecordBatch,
+        row: usize,
+        left: bool,
+    ) -> Result<()> {
+        let one = batch.slice(row, 1);
+        let columns = if left {
+            &check.left_columns
+        } else {
+            &check.right_columns
+        };
+        let columns = columns.iter().map(|&c| Arc::clone(one.column(c))).collect();
+        let pair = super::record(&check.schema, columns, 1)?;
+        check.check.evaluate_in(&pair, self.partition)?;
         Ok(())
     }
 

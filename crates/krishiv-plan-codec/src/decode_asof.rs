@@ -21,6 +21,8 @@ pub(crate) fn as_of_merge(a: &pb::AsOfMerge) -> Result<AsOfMergeSpec> {
         direction,
         allow_exact: a.allow_exact,
         distance: None,
+        left_cast: None,
+        right_cast: None,
         distance_on_every_pair: a.distance_on_every_pair,
         sort: match &a.sort {
             None => None,

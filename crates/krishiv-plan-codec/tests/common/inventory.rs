@@ -1536,6 +1536,8 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         distance: Some(residual()),
                         distance_on_every_pair: false,
                         sort: None,
+                        left_cast: None,
+                        right_cast: None,
                     }),
                 }
             }),
@@ -1563,6 +1565,8 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         distance: Some(residual()),
                         distance_on_every_pair: true,
                         sort: None,
+                        left_cast: None,
+                        right_cast: None,
                     }),
                 }
             }),
@@ -1594,6 +1598,8 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                             right: 1,
                             monotone: false,
                         }),
+                        left_cast: None,
+                        right_cast: Some(residual()),
                     }),
                 }
             }),

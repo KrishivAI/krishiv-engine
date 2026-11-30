@@ -67,8 +67,8 @@ use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::sync::{Event, Mutex, lock};
 
 mod asof;
+pub use asof::{AsOfChecks, AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns};
 use asof::{AsOfCursor, AsOfMerge, AsOfSlice};
-pub use asof::{AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns};
 
 /// Candidate pairs whose residual condition is evaluated at once.
 const PAIR_BATCH: usize = 1024;
@@ -1377,18 +1377,18 @@ impl SortMergeJoin {
     /// As [`SortMergeJoin::try_new`]'s; `KRISHIV_UNSUPPORTED_FEATURE` for an as-of join
     /// other than inner or left outer, or an as-of column the sort cannot order.
     pub fn try_new_as_of(spec: JoinSpec, as_of: Option<AsOfMergeSpec>) -> Result<Self> {
-        Self::try_new_with_distance(spec, as_of, None)
+        Self::try_new_with_checks(spec, as_of, AsOfChecks::default())
     }
 
-    /// [`SortMergeJoin::try_new_as_of`] with the compiled distance check of
-    /// [`AsOfMergeSpec::distance`].
+    /// [`SortMergeJoin::try_new_as_of`] with the compiled checks of [`AsOfMergeSpec::distance`]
+    /// and the as-of values' casts.
     ///
     /// # Errors
     /// As [`SortMergeJoin::try_new_as_of`]'s.
-    pub fn try_new_with_distance(
+    pub fn try_new_with_checks(
         spec: JoinSpec,
         as_of: Option<AsOfMergeSpec>,
-        distance: Option<AsOfDistance>,
+        checks: AsOfChecks,
     ) -> Result<Self> {
         if spec.join_type == JoinType::NullAwareAnti {
             return Err(super::unsupported("a null-aware anti sort-merge join"));
@@ -1407,7 +1407,7 @@ impl SortMergeJoin {
                 {
                     return Err(super::unsupported("an as-of join other than inner or left"));
                 }
-                let merge = AsOfMerge::new(&spec.probe_schema, &spec.build_schema, &a, distance)?;
+                let merge = AsOfMerge::new(&spec.probe_schema, &spec.build_schema, &a, checks)?;
                 // Spark sorts by the operands as written (the as-of columns unless a cast
                 // separates them).
                 lk.push(SortKey::asc(merge.sort_columns.0));

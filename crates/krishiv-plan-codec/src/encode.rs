@@ -717,6 +717,8 @@ impl Encoder {
                         right: s.right as u64,
                         monotone: s.monotone,
                     }),
+                    left_cast: self.residual(a.left_cast.as_ref())?,
+                    right_cast: self.residual(a.right_cast.as_ref())?,
                 }),
             },
         })

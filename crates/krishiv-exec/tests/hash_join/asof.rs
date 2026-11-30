@@ -210,8 +210,14 @@ impl Case {
             distance: None,
             distance_on_every_pair: distance.as_ref().is_some_and(|d| d.1),
             sort: None,
+            left_cast: None,
+            right_cast: None,
         };
-        SortMergeJoin::try_new_with_distance(spec, Some(as_of), distance.map(|d| d.0)).unwrap()
+        let checks = krishiv_exec::AsOfChecks {
+            distance: distance.map(|d| d.0),
+            ..krishiv_exec::AsOfChecks::default()
+        };
+        SortMergeJoin::try_new_with_checks(spec, Some(as_of), checks).unwrap()
     }
 }
 

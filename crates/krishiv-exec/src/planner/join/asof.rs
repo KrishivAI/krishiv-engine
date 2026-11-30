@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use krishiv_plan::{
-    AsOfDirection, AsOfMatch, AttrId, Expr, ExprNode, JoinCondition, JoinKind, Literal,
+    AsOfDirection, AsOfMatch, AttrId, CastMode, Expr, ExprNode, JoinCondition, JoinKind, Literal,
     LogicalPlan, ResolvedExpr,
 };
 use krishiv_types::DataType;
@@ -101,8 +101,32 @@ impl Planner<'_> {
         let (build, build_keys) = self.with_columns(build, &build_exprs)?;
         let (probe, probe_keys, build, build_keys) =
             self.unify_join_keys(probe, probe_keys, build, build_keys)?;
-        let (probe, probe_value) = self.with_columns(probe, std::slice::from_ref(&as_of.left))?;
-        let (build, build_value) = self.with_columns(build, std::slice::from_ref(&as_of.right))?;
+        // Spark sorts each side by its operand before the comparison's coercion
+        // (`matchSortExpressions`); the merge compares the coerced values. When both coercions keep
+        // the order, the coerced values are in sort order and the merge walks a group once;
+        // otherwise each left row reads its group from the first row, as Spark's scan does.
+        let monotone = match &as_of.sort {
+            None => true,
+            Some((l, r)) => {
+                let fixed_zone = matches!(
+                    self.env.zone_rules()?,
+                    krishiv_kernels::datetime::ZoneRef::Fixed(_)
+                );
+                let keeps =
+                    |from: &Expr, to: &Expr| match (from.resolved_type(), to.resolved_type()) {
+                        (Some(f), Some(t)) => keeps_order(&f, &t, fixed_zone),
+                        _ => false,
+                    };
+                keeps(l, &as_of.left) && keeps(r, &as_of.right)
+            }
+        };
+        // Out of sort order Spark casts a value per pair, only on the pairs its scan reaches (design
+        // finding 7): below the sorts a value is its cast in try mode, and the merge raises the
+        // ANSI cast's error on a row it reaches whose value failed.
+        let (left_value, left_cast) = try_mode(&as_of.left, monotone);
+        let (right_value, right_cast) = try_mode(&as_of.right, monotone);
+        let (probe, probe_value) = self.with_columns(probe, std::slice::from_ref(&left_value))?;
+        let (build, build_value) = self.with_columns(build, std::slice::from_ref(&right_value))?;
         // The values meet in one carrier as the keys do: the merge compares their sort rows.
         let (probe, probe_value, build, build_value) =
             self.unify_join_keys(probe, probe_value, build, build_value)?;
@@ -110,10 +134,6 @@ impl Planner<'_> {
         else {
             return Err(unsupported("an as-of join without its values"));
         };
-        // Spark sorts each side by its operand before the comparison's coercion
-        // (`matchSortExpressions`); the merge compares the coerced values. When both coercions keep
-        // the order, the coerced values are in sort order and the merge walks a group once;
-        // otherwise each left row reads its group from the first row, as Spark's scan does.
         let (probe, build, sort) = match &as_of.sort {
             None => (probe, build, None),
             Some((l, r)) => {
@@ -122,19 +142,6 @@ impl Planner<'_> {
                 let (Some(&left), Some(&right)) = (left.first(), right.first()) else {
                     return Err(unsupported("an as-of join without its sort operands"));
                 };
-                let fixed_zone = matches!(
-                    self.env.zone_rules()?,
-                    krishiv_kernels::datetime::ZoneRef::Fixed(_)
-                );
-                let keeps = |p: &Planned, from: usize, to: usize| {
-                    keeps_order(
-                        p.schema.field(from).data_type(),
-                        p.schema.field(to).data_type(),
-                        fixed_zone,
-                    )
-                };
-                let monotone =
-                    keeps(&probe, left, left_column) && keeps(&build, right, right_column);
                 (
                     probe,
                     build,
@@ -219,6 +226,9 @@ impl Planner<'_> {
             .as_deref()
             .filter(|d| krishiv_plan::may_raise(d, self.env.ansi))
             .and_then(|d| residual_of(&probe, &build, &[d]));
+        // The casts' checks read only their own side's sort column.
+        let cast_check = |c: Option<Arc<Expr>>| c.and_then(|c| residual_of(&probe, &build, &[&c]));
+        let (left_cast, right_cast) = (cast_check(left_cast), cast_check(right_cast));
         let null_safe = keys.iter().map(|k| k.2).collect();
         let mut layout = probe.layout.clone();
         layout.extend(&build.layout);
@@ -273,6 +283,8 @@ impl Planner<'_> {
                 distance,
                 distance_on_every_pair: as_of.distance_on_every_pair,
                 sort,
+                left_cast,
+                right_cast,
             }),
         };
         // Validates the join and gives its schema.
@@ -338,39 +350,111 @@ fn distance_is_floating(d: &Expr) -> bool {
 /// `TIMESTAMP` in a fixed-offset session zone (a region's DST gap moves local times forward). A cast
 /// may map two values to one (a large `BIGINT` to `DOUBLE`) and still keep the order: ties sort as
 /// Spark sorts them, by the value before the cast.
-fn keeps_order(
-    from: &arrow_schema::DataType,
-    to: &arrow_schema::DataType,
-    fixed_zone: bool,
-) -> bool {
-    use arrow_schema::DataType as A;
-    let int_width = |t: &A| match t {
-        A::Int8 => Some(1),
-        A::Int16 => Some(2),
-        A::Int32 => Some(4),
-        A::Int64 => Some(8),
+fn keeps_order(from: &DataType, to: &DataType, fixed_zone: bool) -> bool {
+    use DataType as T;
+    let int_width = |t: &T| match t {
+        T::Byte => Some(1),
+        T::Short => Some(2),
+        T::Integer => Some(4),
+        T::Long => Some(8),
         _ => None,
-    };
-    let decimal = |t: &A| {
-        matches!(
-            t,
-            A::Decimal32(..) | A::Decimal64(..) | A::Decimal128(..) | A::Decimal256(..)
-        )
     };
     if from == to {
         return true;
     }
     match (from, to) {
         // An untyped `NULL` (Spark's `NullType`) is null in every row: no order to break.
-        (A::Null, _) => true,
+        (T::Null, _) => true,
         (f, t) if int_width(f).is_some() => {
             int_width(t).is_some_and(|w| int_width(f).is_some_and(|v| v <= w))
-                || decimal(t)
-                || matches!(t, A::Float64)
+                // Without ANSI an INT meets a FLOAT at FLOAT: the cast rounds, never reverses.
+                || matches!(t, T::Decimal(_) | T::Float | T::Double)
         }
-        (f, t) if decimal(f) => decimal(t) || matches!(t, A::Float64),
-        (A::Float32, A::Float64) | (A::Date32, A::Timestamp(_, _)) => true,
-        (A::Timestamp(a, None), A::Timestamp(b, Some(_))) => a == b && fixed_zone,
+        (T::Decimal(a), T::Decimal(b)) => {
+            b.scale() >= a.scale()
+                && b.precision() - b.scale() >= a.precision().saturating_sub(a.scale())
+        }
+        (T::Decimal(_) | T::Float, T::Double)
+        | (T::Decimal(_), T::Float)
+        | (T::Date, T::Timestamp | T::TimestampNtz) => true,
+        (T::TimestampNtz, T::Timestamp) => fixed_zone,
+        // Anything else, a collation-only cast included (`Utf8View` either way, but a collated
+        // STRING orders by its collation), may reorder the values.
         _ => false,
+    }
+}
+
+/// `value` in try mode when the merge scans out of sort order and `value` is an ANSI cast, with
+/// the ANSI cast the merge evaluates on a row whose try-mode value failed.
+fn try_mode(value: &Arc<Expr>, monotone: bool) -> (Arc<Expr>, Option<Arc<Expr>>) {
+    match &value.node {
+        ExprNode::Cast {
+            expr,
+            to,
+            mode: CastMode::Ansi,
+        } if !monotone => (
+            Arc::new(Expr::new(ExprNode::Cast {
+                expr: Arc::clone(expr),
+                to: to.clone(),
+                mode: CastMode::Try,
+            })),
+            Some(Arc::clone(value)),
+        ),
+        _ => (Arc::clone(value), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_types::{Collation, DataType as T, DecimalType};
+
+    use super::keeps_order;
+
+    fn dec(p: u32, s: u32) -> T {
+        T::Decimal(DecimalType::try_new(p, s).unwrap())
+    }
+
+    /// The design's list of order-keeping coercions (unit 0), and casts that are not.
+    #[test]
+    fn keeps_order_follows_the_designs_list() {
+        let lcase = T::collated_string(Collation::parse("UTF8_LCASE").unwrap());
+        let keeps = [
+            (T::Integer, T::Integer, false),
+            (T::Null, T::String, false),
+            (T::Byte, T::Long, false),
+            (T::Short, T::Integer, false),
+            (T::Integer, dec(10, 0), false),
+            (T::Long, dec(20, 0), false),
+            (dec(5, 2), dec(10, 2), false),
+            (dec(5, 2), dec(10, 4), false),
+            (T::Integer, T::Float, false),
+            (T::Long, T::Double, false),
+            (dec(10, 2), T::Float, false),
+            (dec(10, 2), T::Double, false),
+            (T::Float, T::Double, false),
+            (T::Date, T::Timestamp, false),
+            (T::Date, T::TimestampNtz, false),
+            (T::TimestampNtz, T::Timestamp, true),
+        ];
+        for (from, to, fixed) in keeps {
+            assert!(keeps_order(&from, &to, fixed), "{from:?} -> {to:?}");
+        }
+        let breaks = [
+            (T::String, T::Long, true),
+            (T::Integer, T::String, true),
+            (T::Long, T::Integer, true),
+            (T::Double, T::Float, true),
+            (dec(10, 4), dec(10, 2), true),
+            (dec(10, 2), dec(11, 4), true),
+            (T::Timestamp, T::Date, true),
+            // A region's DST gap moves local times forward.
+            (T::TimestampNtz, T::Timestamp, false),
+            // A collated STRING orders by its collation, not its bytes.
+            (T::String, lcase.clone(), true),
+            (lcase, T::String, true),
+        ];
+        for (from, to, fixed) in breaks {
+            assert!(!keeps_order(&from, &to, fixed), "{from:?} -> {to:?}");
+        }
     }
 }
