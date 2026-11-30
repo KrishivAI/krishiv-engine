@@ -426,7 +426,7 @@ where
 /// `length(str)` over a view column: [`char_length`] in one pass per value.
 ///
 /// Each value's bytes are read straight from its view (inline, or its data buffer at its offset), and its length is
-/// its byte count less its UTF-8 continuation bytes; the count is branch-free, so it vectorizes.
+/// its byte count less its UTF-8 continuation bytes, counted a word at a time ([`utf8_char_count`]).
 #[must_use]
 pub fn char_length_view(a: &StringViewArray) -> Int32Array {
     let buffers = a.data_buffers();
@@ -453,12 +453,29 @@ pub fn char_length_view(a: &StringViewArray) -> Int32Array {
             })
         };
         // Validated views always resolve; a null slot's view may be empty.
-        let n = value.map_or(0, |b| {
-            n.saturating_sub(b.iter().filter(|&&x| x.cast_signed() < -0x40).count())
-        });
+        let n = value.map_or(0, utf8_char_count);
         i32::try_from(n).unwrap_or(i32::MAX)
     });
     Int32Array::new(lengths.collect(), a.nulls().cloned())
+}
+
+/// The number of code points in valid UTF-8 `bytes`: its length less its continuation bytes (`10xxxxxx`), counted
+/// eight bytes at a time. In a little-endian word `x`, bit 7 of each byte of `x & !(x << 1)` is that byte's bit 7 and
+/// not its bit 6, so the population count of those bits is the continuation-byte count; the tail is zero-padded
+/// (a zero byte is not a continuation byte).
+fn utf8_char_count(bytes: &[u8]) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let cont = |x: u64| (x & !x.wrapping_shl(1) & HIGH).count_ones();
+    let (words, rest) = bytes.as_chunks::<8>();
+    let mut n = words.iter().fold(0u32, |acc, w| {
+        acc.wrapping_add(cont(u64::from_le_bytes(*w)))
+    });
+    let mut tail = [0u8; 8];
+    if let Some(t) = tail.get_mut(..rest.len()) {
+        t.copy_from_slice(rest);
+    }
+    n = n.wrapping_add(cont(u64::from_le_bytes(tail)));
+    bytes.len().saturating_sub(n as usize)
 }
 
 /// The most bytes a string view holds inline (Arrow's `Utf8View` layout).
