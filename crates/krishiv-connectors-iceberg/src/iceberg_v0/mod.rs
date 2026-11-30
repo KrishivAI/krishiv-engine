@@ -85,6 +85,8 @@ mod rest_commit_tests;
 #[cfg(test)]
 mod rewrite_group_tests;
 #[cfg(test)]
+mod rewrite_manifests_tests;
+#[cfg(test)]
 mod rolling_tests;
 #[cfg(test)]
 mod roundtrip_tests;

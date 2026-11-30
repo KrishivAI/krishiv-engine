@@ -462,6 +462,16 @@ impl Charge {
         }
     }
 
+    /// Charges `bytes` more (an estimate the caller made). Past the pool it is refused (the
+    /// memory error), as [`Self::paths`].
+    pub(crate) async fn bytes(&mut self, bytes: usize) -> Result<(), KrishivError> {
+        let Some(r) = self.reservation.as_mut() else {
+            return Ok(());
+        };
+        r.grow_without_abort(bytes).await?;
+        Ok(())
+    }
+
     /// Charges `paths` held once more. Past the pool it is refused (the memory error), never
     /// made room for by aborting another of the session's queries (spec §6.5).
     pub(crate) async fn paths<'a>(

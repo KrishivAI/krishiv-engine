@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Iceberg maintenance procedures behind `CALL cat.system.<name>(..)` (design P3-T027
 //! PR-36e): [`procedure`] gives the four `system` procedures of the design, with Iceberg's
-//! parameter lists in Java's order; `expire_snapshots` runs (`expire.rs`), the others are refused
-//! by name until their units land.
+//! parameter lists in Java's order; `expire_snapshots` (`expire.rs`), `remove_orphan_files` and
+//! `rewrite_manifests` (`rewrite_manifests.rs`) run here, `rewrite_data_files` in the session;
+//! a name outside this build is refused.
 
 use std::fmt;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use super::table::IcebergTable;
 pub(crate) mod expire;
 pub(crate) mod orphans;
 pub(crate) mod paths;
+pub(crate) mod rewrite_manifests;
 pub(crate) mod rewrite_options;
 pub(crate) mod rewrite_plan;
 
@@ -254,6 +256,10 @@ impl Procedure for Maintenance {
             match self.name {
                 "expire_snapshots" => self.expire(table, &args, ctx.memory.as_ref()).await,
                 "rewrite_data_files" => self.open_for_rewrite(table).await,
+                "rewrite_manifests" => {
+                    self.rewrite_manifests(table, &args, ctx.memory.as_ref())
+                        .await
+                }
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 other => Err(unsupported(other)),
             }
@@ -271,6 +277,38 @@ impl Maintenance {
         let t = self.tables.open(table).await?;
         t.maintenance_parts(io_clock)?;
         Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
+    }
+
+    /// `rewrite_manifests`: one row, `rewritten_manifests_count`, `added_manifests_count`
+    /// (`int`, not null). `use_caching` is accepted and has no effect (it toggles a Spark
+    /// `cache()`).
+    async fn rewrite_manifests(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+        memory: Option<&Arc<dyn krishiv_memory::MemoryPool>>,
+    ) -> Result<RecordBatch, KrishivError> {
+        // The parameters, in the order of `REWRITE_MANIFESTS`.
+        let arg = |i: usize| args.get(i).unwrap_or(&ProcedureValue::Null);
+        let opts = rewrite_manifests::RewriteManifestsArgs {
+            spec_id: long(arg(2)),
+            sort_by: match arg(3) {
+                ProcedureValue::StringArray(names) => Some(names.clone()),
+                _ => None,
+            },
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let done = rewrite_manifests::rewrite_manifests(
+            committer.as_ref(),
+            &io,
+            clock.as_ref(),
+            t.max_metadata_bytes(),
+            &opts,
+            memory,
+        )
+        .await?;
+        rewrite_manifests_row(done)
     }
 
     /// `remove_orphan_files`: one row per orphan file (`orphan_file_location`).
@@ -423,6 +461,28 @@ impl Maintenance {
             .into()
         })
     }
+}
+
+/// The result row of `rewrite_manifests` (Java's two `int` columns, not null).
+fn rewrite_manifests_row(
+    done: rewrite_manifests::ManifestsRewritten,
+) -> Result<RecordBatch, KrishivError> {
+    let int = |n: usize| -> Result<ArrayRef, KrishivError> {
+        let n = i32::try_from(n).map_err(|_| krishiv_common::error::InternalError {
+            message: format!("a manifest count of {n} exceeds the int range"),
+        })?;
+        Ok(Arc::new(arrow_array::Int32Array::from(vec![n])))
+    };
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("rewritten_manifests_count", DataType::Int32, false),
+        Field::new("added_manifests_count", DataType::Int32, false),
+    ]));
+    RecordBatch::try_new(schema, vec![int(done.rewritten)?, int(done.added)?]).map_err(|e| {
+        krishiv_common::error::InternalError {
+            message: format!("the rewrite_manifests result: {e}"),
+        }
+        .into()
+    })
 }
 
 #[cfg(test)]
