@@ -165,6 +165,16 @@ fn the_cancel_guard_refuses_before_and_during_the_work() {
         during.unwrap_err().error_class().name(),
         "OPERATION_CANCELED"
     );
+    // Tripped by the time the work is ready: the cancel wins over the result.
+    let cancel = Cancel::default();
+    let raced = run(cancel.guard(async {
+        cancel.trip();
+        Ok(4)
+    }));
+    assert_eq!(
+        raced.unwrap_err().error_class().name(),
+        "OPERATION_CANCELED"
+    );
     // Already tripped: the work never starts.
     let before = run(cancel.guard(async { Ok(()) })).unwrap_err();
     assert_eq!(before.error_class().name(), "OPERATION_CANCELED");
@@ -181,4 +191,35 @@ fn an_ended_state_advances_to_nothing() {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn an_empty_result_still_has_its_schema_and_string_views_go_out_as_utf8() {
+    let session = open();
+    let query = NativeQuery::new(
+        session.session().unwrap(),
+        "SELECT 'x' AS s, id FROM range(3) WHERE id < 0".to_owned(),
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = run(query.step()).unwrap() {
+        bytes.extend(chunk);
+    }
+    let reader = StreamReader::try_new(bytes.as_slice(), None).unwrap();
+    let schema = reader.schema();
+    assert_eq!(schema.field(0).name(), "s");
+    assert_eq!(schema.field(0).data_type(), &arrow_schema::DataType::Utf8);
+    assert_eq!(
+        reader
+            .map(Result::unwrap)
+            .map(|b| b.num_rows())
+            .sum::<usize>(),
+        0
+    );
+
+    let query = NativeQuery::new(session.session().unwrap(), "SELECT 'x' AS s".to_owned());
+    let batches = drain(&query).unwrap();
+    assert_eq!(
+        batches[0].schema().field(0).data_type(),
+        &arrow_schema::DataType::Utf8
+    );
 }

@@ -26,6 +26,7 @@ delta = ["krishiv-session/delta"]
 
 [dependencies]
 arrow-array.workspace = true
+arrow-cast.workspace = true
 arrow-ipc.workspace = true
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["std"] }

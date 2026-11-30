@@ -282,6 +282,8 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
     if let Ok(entries) = std::fs::read_dir(root.join("js/npm")) {
         let mut platforms: Vec<_> = entries
             .filter_map(Result::ok)
+            // A platform is a directory: a stray file (a macOS `.DS_Store`) is not one.
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         platforms.sort();
@@ -561,6 +563,9 @@ mod tests {
             "js/npm/linux-x64-gnu/package.json",
             "@krishivai/engine-linux-x64-gnu",
         );
+        assert!(failures(&d).is_empty(), "{:?}", failures(&d));
+        // A stray file beside the platform directories is not a platform.
+        std::fs::write(d.path().join("js/npm/.DS_Store"), "x").expect("write");
         assert!(failures(&d).is_empty(), "{:?}", failures(&d));
         // The scope someone else holds, or a package named after another platform, fails.
         w(
