@@ -131,6 +131,14 @@ message ExprEnv {
   // it as Spark 4.2) refuses it.
   // feature: spark_version
   optional string spark_version = 12;
+  // `spark.sql.files.supportSecondOffsetFormat`: whether the default `timestampFormat` of
+  // `to_json`, `to_csv` and `to_xml` keeps an offset's seconds (`[XXXXX]`, true, the Spark 4
+  // default) or drops them (`XXX`, false, the 3.5 profile). True is written only for a plan that
+  // calls one of them, and lists the feature: a reader without it would drop the seconds. Absent
+  // means what every plan written before the field meant: false for a plan that calls one of them
+  // (the seconds are dropped), true for any other plan (where it changes nothing).
+  // feature: second_offsets
+  optional bool second_offsets = 13;
 }
 
 message ExplainNode {
