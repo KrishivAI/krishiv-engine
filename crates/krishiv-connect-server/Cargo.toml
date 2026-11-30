@@ -34,7 +34,7 @@ prost = { workspace = true, features = ["derive", "std"] }
 prost-types = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 sha2.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros"] }
 tokio-rustls.workspace = true
 tonic = { workspace = true, features = ["server", "router", "codegen"] }
 tower.workspace = true
