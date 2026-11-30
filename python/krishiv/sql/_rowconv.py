@@ -102,6 +102,15 @@ def pa_schema(struct: StructType, pa: Any) -> Any:
     return pa.schema([pa.field(f.name, pa_type(f.dataType, pa), nullable=f.nullable) for f in struct.fields])
 
 
+def holds_map(data_type: DataType) -> bool:
+    """Whether ``data_type`` is a map or has one at any depth."""
+    if isinstance(data_type, ArrayType):
+        return holds_map(data_type.elementType)
+    if isinstance(data_type, StructType):
+        return any(holds_map(f.dataType) for f in data_type.fields)
+    return isinstance(data_type, MapType)
+
+
 def _is_sequence(value: Any) -> bool:
     return isinstance(value, list | tuple | array.array)
 
@@ -333,6 +342,22 @@ def normalize_arrow_type(t: Any, pa: Any) -> Any:
     return t
 
 
+def _decoded_view_dictionary(column: Any, pa: Any) -> Any:
+    """A dictionary column of ``string_view`` or ``binary_view`` values (a Polars ``Categorical``) as a plain
+    column; any other column as it is. Arrow has no cast from such a dictionary."""
+    t = column.type
+    if not pa.types.is_dictionary(t):
+        return column
+    if t.value_type == pa.string_view():
+        plain = pa.string()
+    elif t.value_type == pa.binary_view():
+        plain = pa.binary()
+    else:
+        return column
+    chunks = [pa.array(c.dictionary.to_pylist(), plain).take(c.indices) for c in column.chunks]
+    return pa.chunked_array(chunks, type=plain)
+
+
 def normalize_arrow_table(
     table: Any, pa: Any, zone: str | None = None, wall_clock: frozenset[int] = frozenset()
 ) -> Any:
@@ -344,7 +369,8 @@ def normalize_arrow_table(
     import pyarrow.compute as pc
 
     columns = []
-    for index, column in enumerate(table.columns):
+    for index, source in enumerate(table.columns):
+        column = _decoded_view_dictionary(source, pa)
         if (
             zone is not None
             and index not in wall_clock

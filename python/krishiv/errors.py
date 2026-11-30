@@ -79,6 +79,7 @@ _TEMPLATES = {
         "Length mismatch: Expected axis has <expected_length> elements, new values have <actual_length> elements."
     ),
     "CANNOT_INFER_EMPTY_SCHEMA": "Can not infer schema from an empty dataset.",
+    "INVALID_NDARRAY_DIMENSION": "NumPy array input should be of <dimensions> dimensions.",
     "CANNOT_DETERMINE_TYPE": "Some of types cannot be determined after inferring.",
     "CANNOT_MERGE_TYPE": "Can not merge type `<data_type1>` and `<data_type2>`.",
     "INVALID_WHEN_USAGE": (

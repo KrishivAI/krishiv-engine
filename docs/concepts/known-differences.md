@@ -308,6 +308,19 @@ returning a result:
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
 
+## `createDataFrame` inputs in Python
+
+The embedded Python package checks and converts rows as classic PySpark does, which differs from the Spark Connect
+client in two places:
+
+- A list of scalar values or a string with no schema (`createDataFrame([1, 2, 3])`) raises
+  `CANNOT_INFER_SCHEMA_FOR_TYPE`; the Connect client makes one column of it. Pass a schema (`"int"`) or rows.
+- An `int` for a `DOUBLE` field raises `FIELD_DATA_TYPE_UNACCEPTABLE_WITH_NAME`, and is NULL with
+  `verifySchema=False`; the Connect client converts it.
+
+An Arrow producer other than a `pyarrow.Table` (a Polars result, categorical columns included) is accepted and its
+columns are matched to an explicit schema by position; PySpark does not read such objects as Arrow data.
+
 ## `describe`, `summary`, `freqItems` and sampling in Python
 
 - `describe`, `summary` and `freqItems` evaluate when called and return a local DataFrame (a snapshot: it is not

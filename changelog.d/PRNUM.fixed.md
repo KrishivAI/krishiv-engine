@@ -1,0 +1,1 @@
+Python: `createDataFrame` takes NumPy arrays and Polars categorical columns, builds maps from pandas dicts with only their own keys when the schema says `map`, and refuses a `pyarrow.Table` whose names differ from a struct schema, as PySpark does. `toArrow()` returns `string` and `binary` columns instead of Arrow view types.

@@ -32,6 +32,8 @@ from krishiv.storagelevel import StorageLevel
 _NativeSession = _native.Session
 
 if TYPE_CHECKING:
+    from datetime import tzinfo
+
     from krishiv._console import Console
     from krishiv._udf.profiler import Profile
     from krishiv.sql.datasource import DataSourceRegistration
@@ -330,7 +332,7 @@ class SparkSession:
     ) -> DataFrame:
         """A DataFrame of ``data``: an object with ``__arrow_c_stream__`` or
         ``__arrow_c_array__`` (a pyarrow Table, a Polars or DuckDB result, ...),
-        a pandas DataFrame, or rows (tuples, lists, dicts, :class:`Row`) with
+        a pandas DataFrame, a one- or two-dimensional NumPy array, or rows (tuples, lists, dicts, :class:`Row`) with
         an explicit ``schema``.
 
         ``schema`` is a :class:`StructType`, a DDL string (``"a int, b string"``),
@@ -370,6 +372,8 @@ class SparkSession:
 
         if isinstance(data, DataFrame):
             raise TypeError("createDataFrame does not take a DataFrame")
+        if _is_numpy(data):
+            return self._from_numpy(data, schema)
         if _is_pandas(data):
             # pandas also speaks the Arrow capsule protocol: check it first so
             # an explicit schema applies, as in PySpark.
@@ -378,7 +382,10 @@ class SparkSession:
             from krishiv.sql import _convert
 
             pa = _convert.require_pyarrow("createDataFrame")
-            return self._from_arrow(pa.table(data), schema, pa)
+            # PySpark casts a ``pyarrow.Table`` to a struct schema before it renames anything, so the names
+            # must be the table's. Other Arrow producers are matched by position.
+            by_name = isinstance(data, pa.Table) and _is_struct_schema(schema)
+            return self._from_arrow(pa.table(data), schema, pa, by_position=not by_name)
         rows = list(data)
         if schema is None or isinstance(schema, list | tuple):
             return self._create_from_rows(rows, schema, verifySchema)
@@ -391,15 +398,67 @@ class SparkSession:
         explicit = schema is not None and not isinstance(schema, list | tuple)
         if (data.shape[0] == 0 and not explicit) or data.shape[1] == 0:
             raise PySparkValueError(errorClass="CANNOT_INFER_EMPTY_SCHEMA")
-        table = pa.Table.from_pandas(data, preserve_index=False)
+        table = self._pandas_table(data, self._explicit_schema(schema) if explicit else None, pa)
         # Column labels that are not strings (``0``, ``1``) are named by their text.
         table = table.rename_columns([str(n) for n in table.column_names])
         return self._from_arrow(table, schema, pa)
 
-    def _from_arrow(self, table: Any, schema: Any, pa: Any) -> DataFrame:
+    def _pandas_table(self, data: Any, struct: StructType | None, pa: Any) -> Any:
+        """``data`` as an Arrow table. A column that the explicit schema ``struct`` types with a map is converted
+        value by value: Arrow would infer a struct from its dicts, with every key in every row."""
+        from krishiv.sql import _convert
+
+        mapped: dict[int, DataType] = {}
+        if struct is not None and len(struct.fields) == data.shape[1]:
+            mapped = {i: f.dataType for i, f in enumerate(struct.fields) if _rowconv.holds_map(f.dataType)}
+        if not mapped:
+            return pa.Table.from_pandas(data, preserve_index=False)
+
+        def zone() -> tzinfo:
+            return _convert.session_zone(_session_zone(self))
+
+        columns = []
+        for i in range(data.shape[1]):
+            if i not in mapped:
+                columns.append(pa.Table.from_pandas(data.iloc[:, [i]], preserve_index=False).column(0))
+                continue
+            series = data.iloc[:, i].astype(object)
+            values = [_rowconv.convert(v, mapped[i], zone) for v in series.where(series.notna(), None)]
+            columns.append(pa.array(values, type=_rowconv.pa_type(mapped[i], pa)))
+        return pa.table(columns, names=[str(n) for n in data.columns])
+
+    def _from_numpy(self, data: Any, schema: Any) -> DataFrame:
+        """A DataFrame of a one- or two-dimensional NumPy array, as PySpark's Connect client builds it: one
+        column is ``value``, several are ``_1``, ``_2``, ..., unless ``schema`` names them."""
+        from krishiv.sql import _convert
+
+        pa = _convert.require_pyarrow("createDataFrame")
+        if data.ndim not in (1, 2):
+            raise PySparkValueError(errorClass="INVALID_NDARRAY_DIMENSION", messageParameters={"dimensions": "1 or 2"})
+        names = list(schema) if isinstance(schema, list | tuple) else None
+        if len(data) == 0:
+            if schema is None or names is not None:
+                raise PySparkValueError(errorClass="CANNOT_INFER_EMPTY_SCHEMA")
+            return self.createDataFrame([], schema)
+        width = 1 if data.ndim == 1 else data.shape[1]
+        if names is not None:
+            if not all(isinstance(n, str) for n in names):
+                raise not_expected_type("schema", "list of str", schema)
+            if len(names) != width:
+                raise _axis_length_mismatch(len(names), width)
+            schema = None
+        elif width == 1:
+            names = ["value"]
+        else:
+            names = [f"_{i + 1}" for i in range(width)]
+        vectors = [data] if data.ndim == 1 else [data[:, i] for i in range(width)]
+        return self._from_arrow(pa.table([pa.array(v) for v in vectors], names=names), schema, pa)
+
+    def _from_arrow(self, table: Any, schema: Any, pa: Any, by_position: bool = True) -> DataFrame:
         """A DataFrame of an Arrow table: its columns taken as Spark types (see
         :func:`krishiv.sql._rowconv.normalize_arrow_table`), then renamed by a list of
-        names or cast to an explicit schema."""
+        names or cast to an explicit schema, whose fields name the columns by position unless
+        ``by_position`` is off (then pyarrow refuses names that differ)."""
         ntz = (self._conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "").strip().upper() == "TIMESTAMP_NTZ"
         # With ``spark.sql.timestampType=TIMESTAMP_NTZ`` a naive column is inferred as wall-clock time, but
         # an explicit ``TimestampType`` target localizes it in the session zone (and an explicit NTZ one never).
@@ -433,7 +492,7 @@ class SparkSession:
                 raise not_expected_type("schema", "list of str", schema)
             return DataFrame(self._native.create_dataframe(table.rename_columns(list(schema))), self)
         struct = self._explicit_schema(schema)
-        if len(struct.fields) == table.num_columns:
+        if by_position and len(struct.fields) == table.num_columns:
             table = table.rename_columns([f.name for f in struct.fields])
         try:
             return DataFrame(self._native.create_dataframe(table.cast(_pa_schema(struct, pa))), self)
@@ -648,6 +707,12 @@ class SparkSession:
             console, self._console = self._console, None
         if console is not None:
             console.stop()
+
+
+def _is_numpy(data: Any) -> bool:
+    # As for pandas: an array means NumPy is already imported.
+    np = sys.modules.get("numpy")
+    return np is not None and isinstance(data, np.ndarray)
 
 
 def _is_pandas(data: Any) -> bool:

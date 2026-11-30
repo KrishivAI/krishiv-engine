@@ -79,6 +79,47 @@ def holds_interval(simple_type: str) -> bool:
     return _HOLDS_INTERVAL.search(simple_type) is not None
 
 
+def _plain_type(t: Any, pa: Any) -> Any:
+    """``t`` with ``string_view`` as ``string`` and ``binary_view`` as ``binary``, at any depth."""
+
+    def plain(f: Any) -> Any:
+        return f.with_type(_plain_type(f.type, pa))
+
+    if t == pa.string_view():
+        return pa.string()
+    if t == pa.binary_view():
+        return pa.binary()
+    if pa.types.is_struct(t):
+        return pa.struct([plain(f) for f in t])
+    if pa.types.is_map(t):
+        return pa.map_(plain(t.key_field), plain(t.item_field), keys_sorted=t.keys_sorted)
+    if pa.types.is_list(t):
+        return pa.list_(plain(t.value_field))
+    if pa.types.is_large_list(t):
+        return pa.large_list(plain(t.value_field))
+    if pa.types.is_fixed_size_list(t):
+        return pa.list_(plain(t.value_field), t.list_size)
+    return t
+
+
+def without_views(table: Any) -> Any:
+    """``table`` with no Arrow view types: Spark hands out ``string`` and ``binary``, while the engine may
+    hold either as a view."""
+    pa = require_pyarrow("toArrow")
+    schema = pa.schema([f.with_type(_plain_type(f.type, pa)) for f in table.schema], metadata=table.schema.metadata)
+    if schema.equals(table.schema):
+        return table
+    columns = []
+    for column, field in zip(table.columns, schema, strict=True):
+        try:
+            columns.append(column.cast(field.type))
+        except pa.ArrowNotImplementedError:
+            # pyarrow before 18 has no cast from the view types.
+            chunks = [pa.array(c.to_pylist(), field.type) for c in column.chunks]
+            columns.append(pa.chunked_array(chunks, type=field.type))
+    return pa.table(columns, schema=schema)
+
+
 def rows_of(table: Any) -> list[Row]:
     """The rows of a pyarrow ``Table`` as ``Row``s, with Spark's Python types (structs as ``Row``, maps as ``dict``)."""
     names = list(table.schema.names)
