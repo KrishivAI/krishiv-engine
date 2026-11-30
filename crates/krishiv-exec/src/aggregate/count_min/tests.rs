@@ -157,8 +157,10 @@ fn a_count_min_only_batch_of_states_splits_by_bytes() {
 fn a_group_that_exists_allocates_no_counters_until_it_is_reserved_and_used() {
     let mut acc = acc_of(4, 1000, 1);
     acc.resize(1);
-    // The global aggregate's one group, before any input: nothing beyond the totals is held.
-    assert!(acc.size() < 4 * 1000 * 8, "{}", acc.size());
+    // The global aggregate's one group, before any input: no counters are held, but they are charged, since its
+    // output builds them.
+    assert_eq!(acc.counters.capacity(), 0);
+    assert!(acc.size() >= 4 * 1000 * 8, "{}", acc.size());
     // The charge a batch asks for covers the counters it is about to fill.
     let projected = acc.projected(0);
     assert!(projected >= 4 * 1000 * 8, "{projected}");

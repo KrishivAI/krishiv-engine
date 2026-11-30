@@ -180,3 +180,34 @@ fn a_sketch_past_what_a_binary_holds_or_with_empty_rows_is_refused() -> R {
     }
     Ok(())
 }
+
+/// A global aggregate whose one group no value reaches (no rows, or only NULLs) still builds its whole sketch for
+/// the output, so the sketch is reserved: past the memory limit the query fails instead of allocating it.
+#[test]
+fn an_untouched_sketch_past_the_memory_limit_is_refused() -> R {
+    let s = Session::builder()
+        .config("krishiv.memory.limit", "64m")
+        .build()?;
+    // About 40 MB a sketch fits no 64 MiB pool beside its state; 1.6 GB (the review's case) fits even less.
+    for rows in [
+        "SELECT id FROM range(0)",
+        "SELECT CAST(NULL AS BIGINT) AS id FROM range(10)",
+    ] {
+        let error = run(
+            &s,
+            &format!("SELECT count_min_sketch(id, 1e-8d, 0.5d, 1) FROM ({rows})"),
+        )
+        .expect_err("past the limit");
+        assert!(
+            error.contains("UNABLE_TO_ACQUIRE_MEMORY"),
+            "{rows}: {error}"
+        );
+    }
+    // A small one over the same inputs is the empty sketch.
+    let (_, got) = run(
+        &s,
+        "SELECT length(count_min_sketch(id, 0.5d, 0.5d, 1)) FROM range(0)",
+    )?;
+    assert_eq!(got.len(), 1);
+    Ok(())
+}

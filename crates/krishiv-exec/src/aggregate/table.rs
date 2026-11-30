@@ -406,6 +406,7 @@ impl AggTable {
             (0..u32::try_from(n).map_err(|_| internal("batch too large".to_owned()))?).collect();
         for a in &core.spec.aggregates {
             let mut acc = core.accumulator(a)?;
+            acc.reserve(n);
             acc.resize(n);
             acc.update(&ids, cols, batch.weights())?;
             out.extend(acc.state(&ids)?);

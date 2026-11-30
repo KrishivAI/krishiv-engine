@@ -86,7 +86,8 @@ def _opt(convert: Callable[[Any, str], _native.Column], value: Any, arg: str) ->
 
 
 def _random_int() -> int:
-    """A random 32-bit integer, as Spark draws the seed of ``count_min_sketch`` when none is given."""
+    """A random seed for ``count_min_sketch`` when none is given. PySpark draws up to ``sys.maxsize`` and only
+    the low 32 bits count, so a random 32-bit integer is the same kind of seed."""
     return random.randint(-(2**31), 2**31 - 1)
 
 

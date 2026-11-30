@@ -81,11 +81,13 @@ impl CountMinAcc {
         self.shape.depth().saturating_mul(size_of::<i64>())
     }
 
-    /// Bytes held.
+    /// Bytes to charge: those held, and every group's whole matrix. A group that no value reaches (empty or all-NULL
+    /// input) has no counters yet, but its output builds them, so they are reserved like any other group's.
     pub(crate) fn size(&self) -> usize {
+        let matrices = self.groups.saturating_mul(self.shape.cells());
         self.totals
             .capacity()
-            .saturating_add(self.counters.capacity())
+            .saturating_add(self.counters.capacity().max(matrices))
             .saturating_mul(size_of::<i64>())
             .saturating_add(self.coefficient_bytes())
     }

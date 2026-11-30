@@ -267,7 +267,13 @@ impl Operator for PartialAggregate {
         if let Some(b) = Self::drain_one(l)? {
             return Ok(Some(b));
         }
-        if !std::mem::replace(&mut l.finished, true) && l.table.len() > 0 {
+        if !l.finished && l.table.len() > 0 {
+            // A global aggregate's group exists with no input: reserve what its state builds.
+            let need = l.table.memory_size().saturating_sub(l.reservation.size());
+            if need > 0 {
+                l.reservation.try_grow(need)?;
+            }
+            l.finished = true;
             self.start_drain(l)?;
             return Self::drain_one(l);
         }

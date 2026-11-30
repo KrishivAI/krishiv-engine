@@ -1263,7 +1263,7 @@ impl HashAggregate {
             tables.swap(0, big);
         }
         if tables.len() <= 1 {
-            let (_, table, reservation) = match tables.pop() {
+            let (partition, table, mut reservation) = match tables.pop() {
                 Some(t) => t,
                 None => (
                     u32::MAX,
@@ -1271,6 +1271,15 @@ impl HashAggregate {
                     ctx.consumer().reservation(),
                 ),
             };
+            if self.core.keys() == 0 {
+                // A global aggregate's group exists with no input, so no batch has reserved what its output builds.
+                let granted: usize = inner.granted.iter().map(Reservation::size).sum();
+                let want = table.memory_size().saturating_sub(granted);
+                if let Err(need) = reserve_to(&mut reservation, want) {
+                    tables.push((partition, table, reservation));
+                    return Ok(Step::Grow(need));
+                }
+            }
             bump(&self.counters.groups, table.len() as u64);
             bump(&self.counters.hash_entries, table.len() as u64);
             bump(&self.counters.hash_buckets, table.buckets() as u64);

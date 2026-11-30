@@ -218,7 +218,7 @@ pub static PYSPARK_PLOTTING_MAX_ROWS: ConfigEntry = ConfigEntry {
     doc: "The most rows a `DataFrame.plot` shows. A top-n plot fetches one row more than this to tell whether it was cut, then trims to the limit; a sampled plot samples down to it; a KDE plot does not apply it. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
-    version_added: "0.3.0",
+    version_added: "0.3.1",
     spark_alias: Some("spark.sql.pyspark.plotting.max_rows"),
 };
 

@@ -153,8 +153,8 @@ impl Shape {
             .chunks_exact_mut((self.width as usize).max(1))
             .take(self.coefficients.len())
         {
-            // `h1 + i * h2` in Java's `int`, negated when negative. (Java leaves `Integer.MIN_VALUE` negative
-            // and fails on it; its magnitude is counted here.)
+            // `h1 + i * h2` in Java's `int`. Spark takes `Math.abs` of the remainder, which equals the
+            // remainder of the magnitude for every `int`, `Integer.MIN_VALUE` included.
             let at = combined.unsigned_abs() % self.width.max(1);
             if let Some(c) = row.get_mut(at as usize) {
                 *c = c.wrapping_add(1);

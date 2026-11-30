@@ -893,25 +893,25 @@ fn a_dropped_file_write_is_recorded_cancelled_or_finished_never_lost_or_doubled(
     drop(write);
     recorded_writes += 1;
     // A write dropped before its query was registered has nothing to record, so the count is not fixed; what must hold
-    // is that no entry is doubled and none is lost once it exists. Wait until the writer has taken everything (the
-    // cancelled entry is there and the count holds still for a second), not for a fixed time. A cancelled query records
-    // its entry only after its tasks end, which on a loaded machine can take longer than that second.
+    // is that no entry is doubled and none is lost once it exists. A query queues its history entry before its
+    // `system.queries` row ends, so once every row has ended, one flush has stored every entry.
     let history = rt.profile_history.as_ref().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut last = (usize::MAX, std::time::Instant::now());
-    let stored = loop {
-        history.flush();
-        let now = read_history(dir.path()).unwrap();
-        if now.len() != last.0 {
-            last = (now.len(), std::time::Instant::now());
-        }
-        let settled = last.1.elapsed() >= std::time::Duration::from_secs(1)
-            && now.iter().any(|q| q.state == "cancelled");
-        if settled || std::time::Instant::now() > deadline {
-            break now;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    };
+    while session
+        .state
+        .queries
+        .snapshot(true)
+        .iter()
+        .any(|q| ["queued", "running"].contains(&q.state))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a dropped write's query never ended"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    history.flush();
+    let stored = read_history(dir.path()).unwrap();
     assert!(
         stored.len() <= recorded_writes,
         "{} entries for {recorded_writes} dropped writes",
