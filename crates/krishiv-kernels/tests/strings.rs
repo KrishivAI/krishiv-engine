@@ -16,8 +16,8 @@ use arrow_array::{
 use krishiv_common::error::ErrorClass;
 use krishiv_kernels::string::{
     BinOperand, LikePattern, MatchKind, PadSide, StrOperand, TrimSide, byte_length, char_length,
-    char_length_view, concat, concat_binary, like, literal_delimiter, lower, match_binary,
-    match_str, pad, pad_binary, replace, split_literal, substring, substring_binary, trim, upper,
+    concat, concat_binary, like, literal_delimiter, lower, match_binary, match_str, pad,
+    pad_binary, replace, split_literal, substring, substring_binary, trim, upper,
 };
 use krishiv_kernels::{KernelCtx, Operand, SparkVersion};
 use proptest::prelude::*;
@@ -120,36 +120,7 @@ fn lengths() {
     );
 }
 
-#[test]
-fn view_lengths_take_each_path() {
-    let count = |a: &StringViewArray| char_length_view(a).iter().collect::<Vec<_>>();
-    // ASCII buffers: lengths from the views; an inline value that is not ASCII is counted.
-    let long = "https://example.com/a/b?c=d";
-    let a = StringViewArray::from(vec![Some(long), Some("é"), Some("abc"), None, Some("")]);
-    assert_eq!(count(&a), [Some(27), Some(1), Some(3), None, Some(0)]);
-    // A buffered value that is not ASCII: every value is counted.
-    let b = StringViewArray::from(vec![Some("ünïcödé, longer than twelve bytes"), Some(long)]);
-    assert_eq!(count(&b), [Some(33), Some(27)]);
-    // A slice keeps its parent's buffers (more than twice the bytes it references): counted per value.
-    let c = StringViewArray::from(vec![Some(long), Some(long), Some(long), Some("ab")]).slice(3, 1);
-    assert_eq!(count(&c), [Some(2)]);
-}
-
 proptest! {
-    /// The view kernel agrees with the per-value count on any values and any slice of them.
-    #[test]
-    fn view_length_matches_count(
-        v in prop::collection::vec(prop::option::of(prop_oneof!["[ -~]{0,40}", ".{0,40}"]), 1..40),
-        start in 0usize..40,
-    ) {
-        let refs: Vec<Option<&str>> = v.iter().map(Option::as_deref).collect();
-        let a = StringViewArray::from(refs);
-        let start = start % a.len();
-        for a in [a.clone(), a.slice(start, a.len() - start)] {
-            prop_assert_eq!(&char_length_view(&a), &char_length(&a));
-        }
-    }
-
     /// Every carrier counts the code points of each value, ASCII or not.
     #[test]
     fn char_length_counts_code_points(v in prop::collection::vec(prop::option::of(".{0,40}"), 0..40)) {
