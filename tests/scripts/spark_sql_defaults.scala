@@ -58,7 +58,8 @@ entries
     val (kind, value) = e.getClass.getSimpleName match {
       case "FallbackConfigEntry" =>
         val toKey = String.valueOf(call(field(e, "fallback"), "key"))
-        if (sqlKeys.contains(toKey)) ("fallback", toKey) else answer(key)
+        if (sqlKeys.contains(toKey)) ("fallback", toKey)
+        else { val (k, v) = answer(key); ("core-" + k + ":" + toKey, v) }
       case "ConfigEntryWithDefaultFunction" => ("function", answer(key)._2)
       case _ => answer(key)
     }

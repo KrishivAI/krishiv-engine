@@ -36,6 +36,9 @@ pub enum SparkDefault {
     NoValue,
     /// The entry reads this other key when unset.
     Fallback(&'static str),
+    /// The entry reads this key of an entry that is not a SQL one when unset; with that key unset too, it
+    /// answers the second field (`None`: no value).
+    CoreFallback(&'static str, Option<&'static str>),
 }
 
 /// A SQL config entry of the default profile's Spark release that Krishiv does not register.
@@ -148,11 +151,14 @@ mod tests {
                 .map(|(k, ..)| *k)
                 .chain(SPARK_SQL_DEFAULTS_BEFORE.iter().map(|(_, k, _)| *k));
             for key in keys {
-                if let Some(SparkEntry {
-                    default: SparkDefault::Fallback(to),
-                    ..
-                }) = spark_default(line, key)
-                {
+                let default = spark_default(line, key).map(|e| e.default);
+                if let Some(SparkDefault::CoreFallback(to, _)) = default {
+                    assert!(
+                        spark_default(line, to).is_none(),
+                        "{line}: {key}: {to} is a SQL entry"
+                    );
+                }
+                if let Some(SparkDefault::Fallback(to)) = default {
                     assert!(
                         spark_default(line, to).is_some() || super::super::lookup(to).is_some(),
                         "{line}: {key} falls back to the unregistered {to}"

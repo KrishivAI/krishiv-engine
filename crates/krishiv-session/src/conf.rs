@@ -540,6 +540,12 @@ impl RuntimeConf {
                 SparkDefault::Value(v) => return SparkConfValue::Value(v.to_owned()),
                 SparkDefault::NoValue => return SparkConfValue::NoValue,
                 SparkDefault::Fallback(next) => at = next,
+                SparkDefault::CoreFallback(core, unset) => {
+                    return self
+                        .get(core)
+                        .or_else(|| unset.map(str::to_owned))
+                        .map_or(SparkConfValue::NoValue, SparkConfValue::Value);
+                }
             }
         }
         SparkConfValue::NoValue

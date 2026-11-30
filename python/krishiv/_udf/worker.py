@@ -127,13 +127,17 @@ def _map_on_pool(udf_func: Callable[..., Any], rows: list[Any], workers: int) ->
     A cancelled query raises an asynchronous ``KeyboardInterrupt`` in this thread, which takes it only
     when it runs bytecode. ``pool.map`` blocks it in a lock until a pool thread finishes, and on CPython
     3.11 with a trace function set (coverage, a debugger) the other threads can spin while the exception
-    is pending, so neither side moves. Sleeping between looks lets this thread take it.
+    is pending, so neither side moves. Sleeping between looks lets this thread take it. The cancel drops
+    the rows still queued and then waits for the rows already running in the pool, which it does not
+    interrupt (as with ``pool.map``).
     """
     from concurrent.futures import ThreadPoolExecutor
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(udf_func, *row) for row in rows]
+        futures: list[Any] = []
         try:
+            for row in rows:
+                futures.append(pool.submit(udf_func, *row))
             results = []
             for future in futures:
                 delay = 0.0001

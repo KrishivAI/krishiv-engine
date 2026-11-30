@@ -1098,3 +1098,24 @@ fn an_unresolved_variable_error_names_the_current_namespace() {
         assert_eq!(found.as_deref(), Some(want), "{sql}");
     }
 }
+
+/// Spark 4.3.0 (spark-shell, 2026-11-30): a SQL entry that falls back to a core one answers the core key's set
+/// value (`spark.buffer.size=131072` through `spark.sql.execution.pandas.udf.buffer.size`), else its default.
+#[test]
+fn a_fallback_to_a_core_key_reads_the_value_set_for_it() {
+    use krishiv_session::SparkConfValue;
+    let s = Session::new().unwrap();
+    let key = "spark.sql.execution.pandas.udf.buffer.size";
+    let value = |v: &str| SparkConfValue::Value(v.to_owned());
+    assert_eq!(s.conf().get_as_spark(key), value("65536"));
+    let unset_optional = "spark.sql.redaction.string.regex";
+    assert_eq!(
+        s.conf().get_as_spark(unset_optional),
+        SparkConfValue::NoValue
+    );
+    block_on(s.sql("SET spark.sql.legacy.setCommandRejectsSparkCoreConfs=false")).unwrap();
+    block_on(s.sql("SET spark.buffer.size=131072")).unwrap();
+    block_on(s.sql("SET spark.redaction.string.regex=secret")).unwrap();
+    assert_eq!(s.conf().get_as_spark(key), value("131072"));
+    assert_eq!(s.conf().get_as_spark(unset_optional), value("secret"));
+}

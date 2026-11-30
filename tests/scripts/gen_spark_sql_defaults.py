@@ -68,9 +68,13 @@ def read_release(image: str) -> tuple[list[Row], list[str]]:
     cmd += ["/opt/spark/bin/spark-shell", "--master", "local[1]"]
     stderr = ""
     for _ in range(2):
-        done = subprocess.run(
-            cmd, input=SCALA.read_text(encoding="utf-8"), capture_output=True, text=True, check=False, timeout=900
-        )
+        try:
+            done = subprocess.run(
+                cmd, input=SCALA.read_text(encoding="utf-8"), capture_output=True, text=True, check=False, timeout=900
+            )
+        except subprocess.TimeoutExpired:
+            stderr = "timed out after 900 s"
+            continue
         stderr = done.stderr
         # the REPL echoes a prompt before a line (`scala> @@END`)
         lines = [ln[ln.index("@@") :] for ln in done.stdout.splitlines() if "@@" in ln]
@@ -110,6 +114,11 @@ def entry(key: str, kind: str, value: str, static: bool) -> str:
     """The Rust `(SparkDefault, static)` of a row."""
     if kind == "fallback":
         d = f"SparkDefault::Fallback({rust_str(value)})"
+    elif kind.startswith("core-"):
+        # `core-value:<target>` / `core-none:<target>`: a fallback to an entry that is not a SQL one.
+        answer, target = kind.removeprefix("core-").split(":", 1)
+        unset = f"Some({rust_str(value)})" if answer == "value" else "None"
+        d = f"SparkDefault::CoreFallback({rust_str(target)}, {unset})"
     elif kind == "none" or key in HOST_DEFAULTS:
         d = "SparkDefault::NoValue"
     else:
