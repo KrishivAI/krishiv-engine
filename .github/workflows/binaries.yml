@@ -30,7 +30,7 @@ on:
       - .github/scripts/console-smoke.sh
 
 concurrency:
-  group: binaries-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: binaries-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   # A superseded pull request run only; a release or manual run is never cancelled.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

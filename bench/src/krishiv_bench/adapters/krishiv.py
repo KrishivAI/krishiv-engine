@@ -140,7 +140,11 @@ class KrishivEngine(Engine):
             self._build = {"build_profile": "unknown", "target_cpu": "unknown"}
             try:
                 out = subprocess.run(
-                    [str(self.binary), "--build-info"], capture_output=True, text=True, timeout=30, check=True
+                    [*self.launcher, str(self.binary), "--build-info"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=True,
                 ).stdout
                 fields = dict(kv.split("=", 1) for kv in out.split() if "=" in kv)
                 self._build = {
