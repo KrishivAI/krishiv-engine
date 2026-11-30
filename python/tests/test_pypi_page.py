@@ -18,9 +18,7 @@ def _minor() -> str:
 
 def test_pypi_page_names_no_other_release() -> None:
     page = (ROOT / "python" / "PYPI.md").read_text(encoding="utf-8")
-    stale = sorted(
-        v for v in set(re.findall(r"\b0\.\d+\b(?!\.\d)", page)) if v != _minor()
-    )
+    stale = sorted(v for v in set(re.findall(r"\b0\.\d+\b(?!\.\d)", page)) if v != _minor())
     assert not stale, f"python/PYPI.md names release(s) {stale}; the build is {_minor()}"
 
 
