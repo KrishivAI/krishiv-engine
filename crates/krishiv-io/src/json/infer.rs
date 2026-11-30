@@ -614,17 +614,16 @@ pub(crate) fn infer<'a>(
             crate::text::check_plain(f.path.as_ref())?;
         }
         let opts = JsonOptions::new(o, false)?;
-        let dt = Datetimes::new(o, Purpose::Parse)?;
         let syntax = Syntax::from(&opts);
-        let inf = Infer {
-            prefers_decimal: opts.prefers_decimal,
-            primitives_as_string: opts.primitives_as_string,
-            infer_timestamp: opts.infer_timestamp,
+        let shared = Arc::new(Shared {
+            opts: opts.clone(),
+            dt: Datetimes::new(o, Purpose::Parse)?,
+            syntax,
             time_type: crate::text::infers_time(o),
             default_ntz: crate::text::default_ntz(o),
             legacy: crate::text::legacy_parser(o),
-            dt: &dt,
-        };
+        });
+        let inf = shared.infer();
         let ratio = sampling_ratio(o)?;
         let ctx_of = |file: &'a FileRef| Ctx { io, file, o: &opts };
         let rm = Root {
@@ -677,14 +676,6 @@ pub(crate) fn infer<'a>(
                     ty: None,
                 })
                 .collect();
-            let shared = Arc::new(Shared {
-                opts: opts.clone(),
-                dt: Datetimes::new(o, Purpose::Parse)?,
-                syntax,
-                time_type: inf.time_type,
-                default_ntz: inf.default_ntz,
-                legacy: inf.legacy,
-            });
             let lanes = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
             // Each partition is independent (Spark's per-partition reduce):
             // they are inferred together, folded in partition order, and the

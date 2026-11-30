@@ -32,10 +32,12 @@ pub(crate) trait InferPartition: Send + Sized + 'static {
 /// the caller's runtime (statements run on the compute runtime, whose pool is
 /// sized to the cores), one hop per chunk read, so partitions infer in
 /// parallel; never on the I/O runtime, whose bounded blocking threads serve
-/// every query's local reads. Without a runtime it runs on the caller's task.
-/// The bytes the reader holds are reserved from the query's pool, waiting for
-/// memory, so partitions in flight stay within the limit. A dropped future
-/// leaves at most the chunk being inferred to finish.
+/// every query's local reads. A hop also pushes the chunk, because a
+/// compressed chunk is inflated as it is pushed. Without a runtime it runs on
+/// the caller's task. The bytes the reader holds after a push are reserved
+/// from the query's pool, waiting for memory, so partitions in flight stay
+/// within the limit. A dropped future leaves at most the chunk being inferred
+/// to finish.
 pub(crate) async fn infer_partition<P: InferPartition>(
     io: &IoContext,
     shared: &Arc<P::Shared>,
@@ -43,24 +45,28 @@ pub(crate) async fn infer_partition<P: InferPartition>(
 ) -> FormatResult<P> {
     let rt = tokio::runtime::Handle::try_current().ok();
     let mut held = io.reservation();
+    let mut chunk = None;
     loop {
-        let need = match &rt {
+        let (peak, need) = match &rt {
             Some(rt) => {
                 let shared = Arc::clone(shared);
-                let (back, need) = rt
+                let (back, stepped) = rt
                     .spawn_blocking(move || {
-                        let need = part.run(&shared);
-                        (part, need)
+                        let stepped = step(&mut part, &shared, chunk);
+                        (part, stepped)
                     })
                     .await
                     .map_err(|e| {
                         FormatError::Other(internal(format!("schema inference failed: {e}")))
                     })?;
                 part = back;
-                need?
+                stepped?
             }
-            None => part.run(shared)?,
+            None => step(&mut part, shared, chunk)?,
         };
+        if let Some(bytes) = peak {
+            io.resize_reservation(&mut held, bytes).await?;
+        }
         let Some((file, need)) = need else {
             return Ok(part);
         };
@@ -69,8 +75,26 @@ pub(crate) async fn infer_partition<P: InferPartition>(
             .into_iter()
             .next()
             .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-        part.push(&need, &bytes)?;
-        io.resize_reservation(&mut held, part.buffered_bytes())
-            .await?;
+        chunk = Some((need, bytes));
     }
+}
+
+/// What the reader holds after a chunk was pushed (`None` without a chunk),
+/// and the range asked for next.
+type Stepped = (Option<usize>, Option<(FileRef, Range<u64>)>);
+
+/// Pushes `chunk`, if one was read, and infers up to the next read.
+fn step<P: InferPartition>(
+    part: &mut P,
+    shared: &P::Shared,
+    chunk: Option<(Range<u64>, Bytes)>,
+) -> FormatResult<Stepped> {
+    let peak = match chunk {
+        Some((range, bytes)) => {
+            part.push(&range, &bytes)?;
+            Some(part.buffered_bytes())
+        }
+        None => None,
+    };
+    Ok((peak, part.run(shared)?))
 }

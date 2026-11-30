@@ -5,14 +5,18 @@
 //! Spark 4.2.0 `spark-shell` run (`local[1]`; `local[*]` gives the same for
 //! one file).
 
+use std::ops::Range;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use krishiv_common::error::{ErrorClass, KrishivError};
 
 use super::JsonFormat;
 use super::tests::{classes_of, infer, options};
+use crate::error::FormatResult;
 use crate::format::FileFormat;
 use crate::io::{FileRef, IoConfig, IoScheduler, StoreId};
+use crate::text::drive::{InferPartition, infer_partition};
 
 fn failfast(multi_line: bool) -> crate::options::FormatOptions {
     options(&serde_json::json!({
@@ -260,7 +264,9 @@ fn infer_threaded(
 #[test]
 fn partitions_inferred_together_widen_as_one_pass_does() {
     // 16 files: `a` turns into a double and `b` into a string only in late
-    // files, so a lost or reordered partition would change the schema.
+    // files, and each file has a field of its own, so a lost partition would
+    // change the schema. (Merging is order-independent; the order shows in
+    // errors, below.)
     let files: Vec<(String, String)> = (0..16)
         .map(|f| {
             let mut text = String::new();
@@ -341,4 +347,107 @@ fn inference_reserves_what_its_readers_hold() {
     let io = sched.context().with_memory(tiny.child("q", None));
     let e = infer_threaded(&io, &refs, &o).expect_err("a 1 KiB pool cannot hold a chunk");
     assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+}
+
+#[test]
+fn several_partitions_infer_on_a_current_thread_runtime() {
+    // The caller's only thread drives the reads while the blocking pool
+    // infers: nothing may block that thread on a partition.
+    let files: Vec<(String, String)> = (0..8)
+        .map(|f| (format!("{f}.json"), format!("{{\"f{f}\":{f}}}\n")))
+        .collect();
+    let staged: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_bytes()))
+        .collect();
+    let (rt, sched, refs) = stage(&staged);
+    let io = sched.context();
+    let o = options(&serde_json::json!({
+        "inferenceMaxPartitionBytes": "1",
+        "inferenceOpenCostInBytes": "1",
+    }));
+    let schema = rt
+        .block_on(JsonFormat.infer_schema(&io, &refs, &o))
+        .expect("infer");
+    assert_eq!(schema.fields().len(), 8);
+}
+
+/// A partition that asks for its file once, noting the thread that pushes it,
+/// or panics.
+struct Probe {
+    ask: Option<FileRef>,
+    pushed_on: Option<std::thread::ThreadId>,
+    panics: bool,
+}
+
+impl InferPartition for Probe {
+    type Shared = ();
+
+    fn run(&mut self, (): &()) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+        assert!(!self.panics, "probe panic");
+        Ok(self.ask.take().map(|f| {
+            let all = 0..f.size;
+            (f, all)
+        }))
+    }
+
+    fn push(&mut self, _: &Range<u64>, _: &Bytes) -> FormatResult<()> {
+        self.pushed_on = Some(std::thread::current().id());
+        Ok(())
+    }
+
+    fn buffered_bytes(&self) -> usize {
+        0
+    }
+}
+
+#[test]
+fn a_chunk_is_pushed_on_the_blocking_pool() {
+    // A compressed chunk is inflated as it is pushed, so the push must not
+    // run on the caller's task, which every partition shares.
+    let (rt, sched, refs) = stage(&[("a", b"x")]);
+    let probe = Probe {
+        ask: refs.first().cloned(),
+        pushed_on: None,
+        panics: false,
+    };
+    let io = sched.context();
+    let done = rt
+        .block_on(infer_partition(&io, &Arc::new(()), probe))
+        .expect("probe");
+    let on = done.pushed_on.expect("pushed");
+    assert_ne!(on, std::thread::current().id());
+}
+
+#[test]
+fn a_panic_in_a_partition_is_an_error() {
+    let (rt, sched, _) = stage(&[]);
+    let probe = Probe {
+        ask: None,
+        pushed_on: None,
+        panics: true,
+    };
+    let io = sched.context();
+    let Err(e) = rt.block_on(infer_partition(&io, &Arc::new(()), probe)) else {
+        panic!("the panic is lost");
+    };
+    let e = e.into_error("f.json").to_string();
+    assert!(e.contains("schema inference failed"), "{e}");
+}
+
+#[test]
+fn without_a_runtime_a_partition_runs_on_the_callers_thread() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    let sched = IoScheduler::new(IoConfig::default());
+    let io = sched.context();
+    let shared = Arc::new(());
+    let probe = Probe {
+        ask: None,
+        pushed_on: None,
+        panics: false,
+    };
+    let mut done = std::pin::pin!(infer_partition(&io, &shared, probe));
+    let polled = done.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    assert!(matches!(polled, Poll::Ready(Ok(_))));
 }
