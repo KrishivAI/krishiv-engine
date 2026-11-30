@@ -779,6 +779,7 @@ fn run(
                         Arc::clone(&root),
                         stats,
                         options.stats_propagation,
+                        bound,
                     )?;
                     t.step(
                         "PayloadAboveAggregate",
@@ -1128,7 +1129,20 @@ fn prune_and_tidy(
     Ok(root)
 }
 
+/// Rounds of [`eager_pass`] over the column-pruned plan after its first rewrite.
+const EAGER_PRUNED_ROUNDS: usize = 4;
+
 /// Eager aggregation, then join ordering again when it moved an aggregate.
+///
+/// An aggregate call nothing above reads (a subquery's `count(*)` the outer
+/// query drops) holds eager aggregation back on the null-supplying side of an
+/// outer join; column pruning, later in the pipeline, removes that call, and a
+/// second optimization would then move the aggregate (not a fixed point). So
+/// after the first rewrite, the column-pruned result is rewritten again, per
+/// round, until a round moves nothing; a round that moves nothing keeps the
+/// unpruned plan. The first rewrite always reads the plan as given: pruned
+/// first, TPC-DS q38's distinct over `INTERSECT` would keep an aggregate above
+/// its semi joins.
 fn eager_pass(
     root: &Arc<LogicalPlan>,
     stats: &dyn Statistics,
@@ -1138,13 +1152,30 @@ fn eager_pass(
     joins: join_order::Settings,
     t: &mut Trace,
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
-    let (after, notes) = eager::rewrite(
-        Arc::clone(root),
-        stats,
-        options.stats_propagation,
-        settings,
-        yields,
-    )?;
+    let rewrite = |plan: &Arc<LogicalPlan>| {
+        eager::rewrite(
+            Arc::clone(plan),
+            stats,
+            options.stats_propagation,
+            settings,
+            yields,
+        )
+    };
+    let (mut after, mut notes) = rewrite(root)?;
+    // Each round moves at least one aggregate, so the bound only guards
+    // against a rewrite that keeps finding work.
+    for _ in 0..EAGER_PRUNED_ROUNDS {
+        let pruned = prune::prune(&after, Some(stats));
+        if Arc::ptr_eq(&pruned, &after) {
+            break;
+        }
+        let (again, more) = rewrite(&pruned)?;
+        if Arc::ptr_eq(&again, &pruned) {
+            break;
+        }
+        after = again;
+        notes.extend(more);
+    }
     t.notes("EagerAggregate", &after, notes);
     // The moved aggregate changes what its join's inputs estimate, and so
     // their canonical order.
