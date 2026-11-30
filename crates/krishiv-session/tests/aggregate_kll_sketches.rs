@@ -50,6 +50,31 @@ fn rows(s: &Session, sql: &str) -> R<Vec<String>> {
     })
 }
 
+/// Where a statement fails: the analysis error (`sql`) or, past it, the execution error (`collect`).
+enum Failure {
+    Analysis(String),
+    Execution(String),
+}
+
+fn failure(s: &Session, sql: &str) -> R<Failure> {
+    block_on(async {
+        match s.sql(sql).await {
+            Err(e) => Ok(Failure::Analysis(e.to_string())),
+            Ok(df) => match df.collect().await {
+                Err(e) => Ok(Failure::Execution(e.to_string())),
+                Ok(_) => Err(format!("{sql} did not fail").into()),
+            },
+        }
+    })
+}
+
+/// The class as a whole token: `CLASS` followed by no identifier character (`CLASS_FAMILY` does not match `CLASS`).
+fn has_class(message: &str, class: &str) -> bool {
+    message.match_indices(class).any(|(at, _)| {
+        !message[at + class.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 #[test]
 fn counts_and_quantiles_do_not_depend_on_partitions() -> R {
     let s = Session::new()?;
@@ -99,18 +124,13 @@ fn nulls_are_skipped_and_an_empty_group_is_the_empty_sketch() -> R {
 fn a_k_out_of_range_is_an_analysis_error() -> R {
     let s = Session::new()?;
     for k in [7, 65_536] {
-        let e = block_on(async {
-            s.sql(&format!(
-                "SELECT kll_sketch_agg_bigint(id, {k}) FROM range(0, 3)"
-            ))
-            .await?
-            .collect()
-            .await
-        })
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
-        assert!(e.contains("KLL_SKETCH_K_OUT_OF_RANGE"), "{e}");
+        match failure(
+            &s,
+            &format!("SELECT kll_sketch_agg_bigint(id, {k}) FROM range(0, 3)"),
+        )? {
+            Failure::Analysis(e) => assert!(has_class(&e, "KLL_SKETCH_K_OUT_OF_RANGE"), "{e}"),
+            Failure::Execution(e) => panic!("k={k} failed at execution, not analysis: {e}"),
+        }
     }
     Ok(())
 }
@@ -128,28 +148,33 @@ fn a_bad_buffer_and_a_rank_outside_zero_one_are_runtime_errors() -> R {
             "KLL_SKETCH_INVALID_QUANTILE_RANGE",
         ),
     ] {
-        let e = block_on(async {
-            s.sql(&format!("SELECT {call} FROM range(0, 3)"))
-                .await?
-                .collect()
-                .await
-        })
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
-        assert!(e.contains(class), "{call}: {e}");
+        match failure(&s, &format!("SELECT {call} FROM range(0, 3)"))? {
+            Failure::Execution(e) => assert!(has_class(&e, class), "{call}: {e}"),
+            Failure::Analysis(e) => panic!("{call} failed at analysis, not execution: {e}"),
+        }
     }
     Ok(())
+}
+
+/// The `K` line of a sketch's text and its item count, for the aggregate in `agg` over `range(0, 100)`.
+fn k_and_n(s: &Session, agg: &str) -> R<Vec<String>> {
+    rows(
+        s,
+        &format!(
+            "SELECT regexp_extract(kll_sketch_to_string_bigint(sk), 'K +: (\\\\d+)', 1), \
+             kll_sketch_get_n_bigint(sk) FROM (SELECT {agg} AS sk FROM range(0, 100))"
+        ),
+    )
 }
 
 #[test]
 fn a_folded_constant_k_lowers_like_its_literal() -> R {
     let s = Session::new()?;
-    let got = rows(
-        &s,
-        "SELECT kll_sketch_get_n_bigint(kll_sketch_agg_bigint(id, 100 + 100)) FROM range(0, 100)",
-    )?;
-    assert_eq!(got, ["100"]);
+    // `50 + 50` folds to 100, not the default 200: both the size and the count are asserted.
+    assert_eq!(
+        k_and_n(&s, "kll_sketch_agg_bigint(id, 50 + 50)")?,
+        ["100|100"]
+    );
     Ok(())
 }
 
@@ -196,10 +221,12 @@ fn a_folded_k_of_a_merge_aggregate_runs() -> R {
     let s = Session::new()?;
     let got = rows(
         &s,
-        "SELECT kll_sketch_get_n_bigint(kll_merge_agg_bigint(sk, length('12345678'))) FROM \
-         (SELECT kll_sketch_agg_bigint(id) AS sk FROM range(0, 5))",
+        "SELECT regexp_extract(kll_sketch_to_string_bigint(m), 'K +: (\\\\d+)', 1), kll_sketch_get_n_bigint(m) FROM \
+         (SELECT kll_merge_agg_bigint(sk, length('12345678')) AS m FROM \
+          (SELECT kll_sketch_agg_bigint(id) AS sk FROM range(0, 5)))",
     )?;
-    assert_eq!(got, ["5"]);
+    // The folded 8, not the input's 200.
+    assert_eq!(got, ["8|5"]);
     Ok(())
 }
 

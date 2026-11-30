@@ -6,8 +6,9 @@
 //! `kll_sketch_agg_*` keeps one sketch of `k` (default 200) per group, created with the group; NULLs are skipped, a
 //! `float` argument of the double aggregate is widened. `kll_merge_agg_*` keeps `None` per group until its first
 //! sketch (then a sketch of that sketch's `k`), or a sketch of the given `k` from the start. The partial state is the
-//! sketch's bytes (a `None` group writes the empty sketch of the default `k`, as Spark's `serialize`); merging reads
-//! empty bytes as no state. An empty group's result is the empty sketch of `k`, never NULL.
+//! sketch's bytes. A `None` group (no sketch seen) writes zero bytes, a sentinel merge skips; a real empty sketch is
+//! written as its image and merge adopts it with its own `k`. Only `evaluate` turns a `None` group into the empty
+//! sketch of the aggregate's `k` (never NULL).
 //!
 //! A sketch holds its items in vectors that grow with them, so a group is charged its header plus 16 bytes an item
 //! (the vectors double), recomputed for each group a fold touched.
@@ -319,8 +320,7 @@ impl KllSketchAcc {
         self.recharge(groups);
         Ok(())
     }
-    /// The bytes of group `g`'s sketch; a group with none has empty bytes.
-    /// The bytes of group `g`'s sketch; no sketch is the empty one of the aggregate's `k`.
+    /// The bytes of group `g`'s sketch; a group with none has zero bytes (the sentinel `merge` skips).
     fn bytes(&self, g: u32) -> Result<Vec<u8>> {
         match self.groups.get(g as usize) {
             Some(Some(s)) => Ok(s.to_bytes()),

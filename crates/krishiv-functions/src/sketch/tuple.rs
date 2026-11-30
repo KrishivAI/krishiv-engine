@@ -336,34 +336,42 @@ pub fn update_bytes<V: Value>(s: &mut TupleSketch<Policy<V>>, key: &[u8], value:
 }
 
 /// `ARRAY<INT>` keys: little-endian 4-byte words; an empty array is ignored.
+///
+/// `scratch` holds the encoding; callers keep one across rows so no row allocates.
 pub fn update_int_words<V: Value>(
     s: &mut TupleSketch<Policy<V>>,
+    scratch: &mut Vec<u8>,
     len: usize,
     keys: impl Iterator<Item = i32>,
     value: V,
 ) {
     if len > 0 {
-        let mut bytes = Vec::with_capacity(len.saturating_mul(4));
+        scratch.clear();
+        scratch.reserve(len.saturating_mul(4));
         for v in keys {
-            bytes.extend_from_slice(&v.to_le_bytes());
+            scratch.extend_from_slice(&v.to_le_bytes());
         }
-        s.update(raw_bytes::from_vec(bytes), value);
+        s.update(raw_bytes::from_slice(scratch), value);
     }
 }
 
 /// `ARRAY<BIGINT>` keys: little-endian 8-byte words; an empty array is ignored.
+///
+/// `scratch` holds the encoding; callers keep one across rows so no row allocates.
 pub fn update_long_words<V: Value>(
     s: &mut TupleSketch<Policy<V>>,
+    scratch: &mut Vec<u8>,
     len: usize,
     keys: impl Iterator<Item = i64>,
     value: V,
 ) {
     if len > 0 {
-        let mut bytes = Vec::with_capacity(len.saturating_mul(8));
+        scratch.clear();
+        scratch.reserve(len.saturating_mul(8));
         for v in keys {
-            bytes.extend_from_slice(&v.to_le_bytes());
+            scratch.extend_from_slice(&v.to_le_bytes());
         }
-        s.update(raw_bytes::from_vec(bytes), value);
+        s.update(raw_bytes::from_slice(scratch), value);
     }
 }
 

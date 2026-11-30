@@ -416,6 +416,8 @@ impl<V: Value> Acc<V> {
                 s, k, v
             ));
         } else if let Some(a) = any.downcast_ref::<ListArray>() {
+            // One encoding buffer for every row of the batch.
+            let mut scratch: Vec<u8> = Vec::new();
             for (i, &g) in groups.iter().enumerate() {
                 if !valid(i) || a.is_null(i) {
                     continue;
@@ -425,11 +427,23 @@ impl<V: Value> Acc<V> {
                 if let Some(w) = items.as_any().downcast_ref::<Int32Array>() {
                     // A NULL element reads as 0, as `ArrayData.toIntArray` does.
                     self.apply(g as usize, |s| {
-                        tuple::update_int_words(s, w.len(), w.iter().map(|x| x.unwrap_or(0)), v);
+                        tuple::update_int_words(
+                            s,
+                            &mut scratch,
+                            w.len(),
+                            w.iter().map(|x| x.unwrap_or(0)),
+                            v,
+                        );
                     })?;
                 } else if let Some(w) = items.as_any().downcast_ref::<Int64Array>() {
                     self.apply(g as usize, |s| {
-                        tuple::update_long_words(s, w.len(), w.iter().map(|x| x.unwrap_or(0)), v);
+                        tuple::update_long_words(
+                            s,
+                            &mut scratch,
+                            w.len(),
+                            w.iter().map(|x| x.unwrap_or(0)),
+                            v,
+                        );
                     })?;
                 } else {
                     return Err(internal(format!(

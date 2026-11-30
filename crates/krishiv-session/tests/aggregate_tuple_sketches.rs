@@ -51,6 +51,31 @@ fn rows(s: &Session, sql: &str) -> R<Vec<String>> {
     })
 }
 
+/// Where a statement fails: the analysis error (`sql`) or, past it, the execution error (`collect`).
+enum Failure {
+    Analysis(String),
+    Execution(String),
+}
+
+fn failure(s: &Session, sql: &str) -> R<Failure> {
+    block_on(async {
+        match s.sql(sql).await {
+            Err(e) => Ok(Failure::Analysis(e.to_string())),
+            Ok(df) => match df.collect().await {
+                Err(e) => Ok(Failure::Execution(e.to_string())),
+                Ok(_) => Err(format!("{sql} did not fail").into()),
+            },
+        }
+    })
+}
+
+/// The class as a whole token: `CLASS_FAMILY` does not contain `CLASS`.
+fn has_class(message: &str, class: &str) -> bool {
+    message.match_indices(class).any(|(at, _)| {
+        !message[at + class.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 #[test]
 fn estimates_and_summaries_do_not_depend_on_partitions() -> R {
     let s = Session::new()?;
@@ -121,16 +146,10 @@ fn bad_constants_are_analysis_errors() -> R {
             "UNEXPECTED_NULL",
         ),
     ] {
-        let e = block_on(async {
-            s.sql(&format!("SELECT {call} FROM range(0, 3)"))
-                .await?
-                .collect()
-                .await
-        })
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
-        assert!(e.contains(class), "{call}: {e}");
+        match failure(&s, &format!("SELECT {call} FROM range(0, 3)"))? {
+            Failure::Execution(e) => assert!(has_class(&e, class), "{call}: {e}"),
+            Failure::Analysis(e) => panic!("{call} failed at analysis, not execution: {e}"),
+        }
     }
     Ok(())
 }
@@ -218,33 +237,51 @@ fn a_merged_sketch_is_cut_to_the_requested_size() -> R {
 }
 
 /// A fractional size (`24.0D / 2.0D`) is cast to `INT` by the check and must reach the planner as that literal.
+/// 12 (lgNom 12) keeps up to 4096 keys; a size of 5 keeps 32: 2,000 distinct keys tell the two apart.
 #[test]
 fn a_fractional_size_lowers_like_its_integer() -> R {
     let s = Session::new()?;
-    let got = rows(
-        &s,
-        "SELECT tuple_sketch_summary_integer(tuple_sketch_agg_integer(id % 10, 2, 24.0D / 2.0D), 'sum') \
-         FROM range(0, 100)",
-    )?;
-    let literal = rows(
-        &s,
-        "SELECT tuple_sketch_summary_integer(tuple_sketch_agg_integer(id % 10, 2, 12), 'sum') \
-         FROM range(0, 100)",
-    )?;
-    assert_eq!(got, literal);
+    let q = |lg: &str| {
+        format!(
+            "SELECT tuple_sketch_estimate_integer(tuple_sketch_agg_integer(id, 2, {lg})) FROM range(0, 2000)"
+        )
+    };
+    let exact = rows(&s, &q("12"))?;
+    assert_eq!(exact, ["2000"], "a size of 12 holds all 2,000 keys exactly");
+    assert_eq!(rows(&s, &q("24.0D / 2.0D"))?, exact);
+    let small = rows(&s, &q("5"))?;
+    assert_ne!(small, exact, "a size of 5 estimates");
+    assert_eq!(rows(&s, &q("10.0D / 2.0D"))?, small);
     Ok(())
 }
 
-/// The Tuple sketch hashes its key bytes, so a collated key is refused rather than counted per spelling.
+/// The Tuple sketch hashes its key bytes, so a collated key is refused rather than counted per spelling; a collated
+/// mode string is not a key and is accepted.
 #[test]
 fn a_collated_key_is_refused() -> R {
     let s = Session::new()?;
-    let err = block_on(async {
-        s.sql("SELECT tuple_sketch_agg_integer(k COLLATE UTF8_LCASE, 1) FROM VALUES ('A'), ('a') AS t(k)")
-            .await?
-            .collect()
-            .await
-    });
-    assert!(err.is_err(), "a collated Tuple key must be refused");
+    let control = rows(
+        &s,
+        "SELECT tuple_sketch_estimate_integer(tuple_sketch_agg_integer(k, 1)) FROM VALUES ('A'), ('a') AS t(k)",
+    )?;
+    assert_eq!(control, ["2"], "uncollated keys count per spelling");
+    match failure(
+        &s,
+        "SELECT tuple_sketch_agg_integer(k COLLATE UTF8_LCASE, 1) FROM VALUES ('A'), ('a') AS t(k)",
+    )? {
+        Failure::Analysis(e) => {
+            assert!(has_class(&e, "UNSUPPORTED_FEATURE"), "{e}");
+            assert!(
+                e.contains("tuple_sketch_agg_integer over a collated string"),
+                "{e}"
+            );
+        }
+        Failure::Execution(e) => panic!("refused at execution, not analysis: {e}"),
+    }
+    let mode = rows(
+        &s,
+        "SELECT tuple_sketch_estimate_integer(tuple_sketch_agg_integer(id, 1, 12, 'MAX' COLLATE UTF8_LCASE)) FROM range(0, 3)",
+    )?;
+    assert_eq!(mode, ["3"]);
     Ok(())
 }

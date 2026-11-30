@@ -373,6 +373,9 @@ fn collation_args(name: &str, n: usize) -> usize {
         "substr",
         "format_string",
         "printf",
+        // The Tuple sketch aggregates hash their key; the mode string is parsed apart from it.
+        "tuple_sketch_agg_double",
+        "tuple_sketch_agg_integer",
     ]
     .iter()
     .any(|f| name.eq_ignore_ascii_case(f))
