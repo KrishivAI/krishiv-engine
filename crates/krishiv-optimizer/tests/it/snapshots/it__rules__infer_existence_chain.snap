@@ -1,0 +1,16 @@
+---
+source: crates/krishiv-optimizer/tests/it/rules.rs
+expression: "SELECT g.a, h2.d FROM (SELECT a FROM t WHERE a = 5 AND (EXISTS (SELECT 1 FROM u x WHERE x.a = t.a) OR t.b > 100)) g LEFT JOIN u h2 ON g.a = h2.a"
+---
+Project [a#0, d#7]
++- Join LeftOuter, (a#0 == a#6)
+   :- Project [a#0]
+   :  +- Filter (exists#8 or (CAST(b#1 AS BIGINT) > 100L))
+   :     +- Join ExistenceJoin(exists#8), (a#3 == a#0)
+   :        :- Filter (a#0 == 5)
+   :        :  +- Scan spark_catalog.default.t [a#0, b#1]
+   :        +- Project [a#3]
+   :           +- Scan spark_catalog.default.u [a#3, d#4] (shared #1)
+   +- Shift +3
+      +- Filter (isnotnull(a#3) and (a#3 == 5))
+         +- Shared #1, printed above
