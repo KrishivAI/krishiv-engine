@@ -776,6 +776,7 @@ mod tests {
             host_cpu: "Xeon".into(),
             command: "cargo xtask pgo train --sf 1".into(),
             sha256: "0".repeat(64),
+            crate_ids: Vec::new(),
         };
         let text = p.to_toml();
         assert!(text.starts_with("# Written by"));
