@@ -488,7 +488,19 @@ thread that runs the action. `removeTag` of a tag the thread does not have does 
 
 Global temporary views (`createGlobalTempView`, `CREATE GLOBAL TEMPORARY VIEW`) belong to the session that
 made them: another session, `spark.newSession()` included, does not see `global_temp.<name>`. In Spark they are
-shared by every session of the application.
+shared by every session of the application. Sharing them across `newSession()` on a server would cross principals,
+so it stays per session.
+
+## ORC files
+
+ORC files are not supported in 0.3.x: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
+`KRISHIV_UNSUPPORTED_FEATURE`.
+
+## Window pandas UDFs in an embedded session
+
+A grouped-aggregate pandas UDF used as a window function (`agg_udf("v").over(window)`, where `agg_udf` is a
+`pandas_udf(.., GROUPED_AGG)`) is not
+supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs it.
 
 ## `krishiv server` (Spark Connect)
 
