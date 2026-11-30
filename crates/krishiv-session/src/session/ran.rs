@@ -40,6 +40,9 @@ pub(crate) struct Listing {
 pub(super) fn in_running_command<F: Future>(work: F) -> impl Future<Output = F::Output> {
     // The statement a policy provider is told of goes with it too.
     let work = crate::access::StatementContext::carried(work);
+    // So do the lazy checkpoints it is taking the rows of: a drain of queued caches in its query
+    // must not wait for those rows.
+    let work = crate::dataframe::checkpoint::carried(work);
     match COMMAND.try_with(Arc::clone) {
         Ok(command) => futures::future::Either::Left(COMMAND.scope(command, work)),
         Err(_) => futures::future::Either::Right(work),
@@ -211,7 +214,7 @@ impl Session {
         env.planning.parse_started(std::time::Instant::now());
         env.row = row;
         let written = query;
-        let query = self.substituted(query);
+        let query = self.substituted(query)?;
         let query: &str = &query;
         // `IDENTIFIER(expr)` names are evaluated first: parsing, access checks and the run see them.
         // This runs before the statement's `StatementContext` scope below, so a check it made would

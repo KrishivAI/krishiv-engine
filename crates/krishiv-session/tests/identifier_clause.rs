@@ -241,6 +241,17 @@ fn braces_substitute_configuration_values_before_parsing() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(dir.path());
     run(&s, "SET hivevar:colname = 'c'");
+    // `SET hivevar:name` stores `name` (Spark's `SetCommand.VariableName`); `hiveconf:` keeps its prefix.
+    assert_eq!(s.conf().get("colname").as_deref(), Some("'c'"));
+    assert_eq!(s.conf().get("hivevar:colname"), None);
+    run(&s, "SET hiveconf:kept = 1");
+    assert_eq!(s.conf().get("hiveconf:kept").as_deref(), Some("1"));
+    assert_eq!(first(&s, "SELECT '${kept}${hiveconf:kept}'"), "");
+    assert_eq!(
+        first(&s, "SET hivevar:shown = 2"),
+        "hivevar:shown",
+        "the row shows the key as written"
+    );
     assert_eq!(
         first(
             &s,
@@ -249,8 +260,20 @@ fn braces_substitute_configuration_values_before_parsing() {
         "1"
     );
     assert_eq!(first(&s, "SELECT ${hivevar:colname}"), "c");
-    // An unknown name stays as written; switching the feature off leaves everything as written.
-    assert_eq!(first(&s, "SELECT '${nothing}'"), "${nothing}");
+    // An unset name, and a registered key left at its default, read as the empty string (Spark's
+    // `getConfString(key, "")`); an unknown prefix stays as written.
+    assert_eq!(first(&s, "SELECT '${nothing}'"), "");
+    assert_eq!(first(&s, "SELECT '${spark.sql.sources.default}'"), "");
+    assert_eq!(first(&s, "SELECT '${pre:colname}'"), "${pre:colname}");
+    // A value that refers back to itself is Spark's `IllegalArgumentException`.
+    // (`spark.conf.set`: the text of a `SET` is substituted too.)
+    s.conf().set("loop", "${loop}x").unwrap();
+    let e = block_on(async { s.sql("SELECT '${loop}'").await?.collect().await }).unwrap_err();
+    assert_eq!(
+        e.message(),
+        "requirement failed: Circular reference in ${loop}x: loop"
+    );
+    // Switching the feature off leaves everything as written.
     run(&s, "SET spark.sql.variable.substitute = false");
     assert_eq!(first(&s, "SELECT '${colname}'"), "${colname}");
     // The switch is a case-insensitive boolean.

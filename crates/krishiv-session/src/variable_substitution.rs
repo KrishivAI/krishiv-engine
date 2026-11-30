@@ -1,53 +1,63 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `${name}` substitution in SQL text, before parsing (Spark's `VariableSubstitution`, on by default,
-//! `spark.sql.variable.substitute`).
+//! `spark.sql.variable.substitute`), as Spark's `ConfigReader` does it (v4.2.0; runs of 3.5.7 to 4.3.0 agree).
 //!
-//! `${name}` is the configuration value of `name`; `${hivevar:name}`, `${hiveconf:name}`, `${spark:name}`
-//! and `${sparkconf:name}` look the same name up (also stored with their prefix, as `SET hivevar:name = v`
-//! stores it); `${env:NAME}` and `${system:NAME}` read the process environment, except in a served session
-//! (`krishiv server`), where they stay as written unless `krishiv.server.sql.substituteEnvironment` is
-//! on (a recorded difference from Spark: a client must not read the server's secrets). In a served session
-//! a setting that `SET` and Connect `Config.get` hide (a secret-like key, or a value holding a credential,
-//! `krishiv_common::redact::is_redacted_setting`) stays as written too. Values are substituted
-//! again (to a depth of 10); an unknown name stays as written. Only the form `${` + characters other than
-//! `}`, `$` and space + `}` is a reference.
+//! A reference is Java's `\$\{(?:(\w+?):)?(\S+?)\}`: an optional prefix of ASCII word characters and `:`, then
+//! the shortest run of non-whitespace characters up to a `}` (so `${x$y}` names `x$y` and `${${x}}` names
+//! `${x`). No prefix, `spark`, `sparkconf`, `hivevar` and `hiveconf` read the configuration by the bare name:
+//! the text it was set to, the empty string when it is not set (a registered entry's default is not read;
+//! `SET hivevar:x = v` stores `x`). `env` and `system` read the process environment; a missing variable takes
+//! the default of the registered entry of that name, else stays as written. Any other prefix stays as written.
+//! A value is substituted again; a reference met again inside its own value is Spark's `IllegalArgumentException`
+//! `requirement failed: Circular reference in <text>: <reference>`.
+//!
+//! In a served session (`krishiv server`) `${env:..}` and `${system:..}` stay as written unless
+//! `krishiv.server.sql.substituteEnvironment` is on (a recorded difference from Spark: a client must not read the
+//! server's secrets), and so does a setting that `SET` and Connect `Config.get` hide (a secret-like key, or a value
+//! holding a credential, `krishiv_common::redact::is_redacted_setting`).
+//!
+//! Not yet as Spark: an unset registered entry whose type rejects the empty string (`spark.sql.ansi.enabled`,
+//! `spark.sql.shuffle.partitions`, `spark.sql.session.timeZone`) is Spark's `INVALID_CONF_VALUE` error and a fallback
+//! entry reads its parent; here both give the empty string. `${system:..}` reads the environment (no JVM).
 
 use std::borrow::Cow;
 
-/// The nesting depth after which a reference stays as written (Spark's `ConfigReader` limit).
-const MAX_DEPTH: usize = 10;
+use krishiv_common::error::KrishivError;
 
 impl crate::Session {
     /// `query` as this session's parser reads it: its `${name}` references replaced from the
     /// session's configuration, unless `spark.sql.variable.substitute` is false (Spark's
     /// `SparkSqlParser` substitutes before it parses). For callers that parse SQL text themselves
     /// (the golden harness); outside semver, like the rest of `unstable-ir`.
+    ///
+    /// # Errors
+    /// A circular reference, as Spark's `requirement failed: Circular reference in ..`.
     #[cfg(feature = "unstable-ir")]
-    #[must_use]
-    pub fn substitute_variables(&self, query: &str) -> String {
-        self.substituted(query).into_owned()
+    pub fn substitute_variables(&self, query: &str) -> Result<String, KrishivError> {
+        self.substituted(query).map(Cow::into_owned)
     }
 
     /// `query` with its `${name}` references replaced, unless `spark.sql.variable.substitute` is false.
-    pub(crate) fn substituted<'q>(&self, query: &'q str) -> std::borrow::Cow<'q, str> {
+    pub(crate) fn substituted<'q>(&self, query: &'q str) -> Result<Cow<'q, str>, KrishivError> {
         let config = self.state.conf.snapshot();
         let serving = self.serves_others();
         if crate::conf::get(&config, "spark.sql.variable.substitute")
             .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
         {
-            crate::variable_substitution::substitute(
+            substitute(
                 query,
-                &crate::variable_substitution::Sources {
-                    lookup: &|k| {
-                        crate::conf::get(&config, k).filter(|v| {
-                            !serving || !krishiv_common::redact::is_redacted_setting(k, Some(v))
-                        })
+                &Sources {
+                    conf: &|k| {
+                        let v = crate::conf::get_set(&config, k).unwrap_or_default();
+                        (!serving || !krishiv_common::redact::is_redacted_setting(k, Some(&v)))
+                            .then_some(v)
                     },
+                    default: &crate::conf::registered_default,
                     environment: self.reads_environment(&config),
                 },
             )
         } else {
-            std::borrow::Cow::Borrowed(query)
+            Ok(Cow::Borrowed(query))
         }
     }
 
@@ -72,113 +82,131 @@ impl crate::Session {
 
 /// Where a `${name}` reference's value comes from.
 pub(crate) struct Sources<'l> {
-    /// The configuration by key.
-    pub(crate) lookup: &'l dyn Fn(&str) -> Option<String>,
+    /// A configuration key's value: the text it was set to, the empty string when it is not set; `None`
+    /// keeps the reference as written (a setting a served session hides).
+    pub(crate) conf: &'l dyn Fn(&str) -> Option<String>,
+    /// The default of the registered entry named so, for an `${env:..}` or `${system:..}` that finds no
+    /// variable (Spark's `ConfigReader.getOrDefault`).
+    pub(crate) default: &'l dyn Fn(&str) -> Option<String>,
     /// Whether `${env:..}` and `${system:..}` read the process environment; when not, they stay
-    /// as written, like an unknown name.
+    /// as written.
     pub(crate) environment: bool,
 }
 
-/// `text` with every known `${name}` replaced by its value from `sources`.
-pub(crate) fn substitute<'a>(text: &'a str, sources: &Sources<'_>) -> Cow<'a, str> {
+/// `text` with every `${name}` reference replaced from `sources`.
+pub(crate) fn substitute<'a>(
+    text: &'a str,
+    sources: &Sources<'_>,
+) -> Result<Cow<'a, str>, KrishivError> {
     if !text.contains("${") {
-        return Cow::Borrowed(text);
+        return Ok(Cow::Borrowed(text));
     }
-    Cow::Owned(go(text, sources, 0))
+    go(text, sources, &mut Vec::new()).map(Cow::Owned)
 }
 
-fn go(text: &str, sources: &Sources<'_>, depth: usize) -> String {
+/// `text` substituted, `used` the references whose values it came from (Spark's `usedRefs`).
+fn go(text: &str, sources: &Sources<'_>, used: &mut Vec<String>) -> Result<String, KrishivError> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("${") {
         out.push_str(&rest[..at]);
-        let after = &rest[at + 2..];
-        let end = after.find(['}', '$', ' ']);
-        match end {
-            Some(i) if i > 0 && after[i..].starts_with('}') => {
-                let name = &after[..i];
-                match value(name, sources).filter(|_| depth < MAX_DEPTH) {
-                    Some(v) => out.push_str(&go(&v, sources, depth + 1)),
-                    None => out.push_str(&rest[at..at + 2 + i + 1]),
-                }
-                rest = &after[i + 1..];
+        let Some(found) = reference(&rest[at + 2..]) else {
+            // No reference starts at this `$`: the scan goes on from the next character.
+            out.push('$');
+            rest = &rest[at + 1..];
+            continue;
+        };
+        let end = at + 2 + found.len;
+        let key = match found.prefix {
+            Some(prefix) => format!("{prefix}:{}", found.name),
+            None => found.name.to_owned(),
+        };
+        if used.contains(&key) {
+            return Err(krishiv_common::error::InternalError {
+                message: format!("requirement failed: Circular reference in {text}: {key}"),
             }
-            _ => {
-                out.push_str("${");
-                rest = after;
-            }
+            .into());
         }
+        match value(found.prefix, found.name, sources) {
+            Some(v) => {
+                used.push(key);
+                let replaced = go(&v, sources, used);
+                used.pop();
+                out.push_str(&replaced?);
+            }
+            None => out.push_str(&rest[at..end]),
+        }
+        rest = &rest[end..];
     }
     out.push_str(rest);
-    out
+    Ok(out)
 }
 
-fn value(name: &str, sources: &Sources<'_>) -> Option<String> {
-    let lookup = sources.lookup;
-    if let Some((prefix, key)) = name.split_once(':') {
-        return match prefix {
-            "env" | "system" if !sources.environment => None,
-            "env" | "system" => std::env::var(key).ok(),
-            "hivevar" | "hiveconf" | "spark" | "sparkconf" => lookup(key).or_else(|| lookup(name)),
-            _ => lookup(name),
-        };
+/// A reference after its `${`.
+struct Reference<'t> {
+    prefix: Option<&'t str>,
+    name: &'t str,
+    /// Its length after the `${`, the closing `}` included.
+    len: usize,
+}
+
+/// The reference that starts right after a `${`, if any: with a prefix when one fits, else without.
+fn reference(after: &str) -> Option<Reference<'_>> {
+    let word = after
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if word > 0
+        && let Some(tail) = after[word..].strip_prefix(':')
+        && let Some(n) = name_len(tail)
+    {
+        return Some(Reference {
+            prefix: Some(&after[..word]),
+            name: &tail[..n],
+            len: word + 1 + n + 1,
+        });
     }
-    lookup(name)
-        .or_else(|| lookup(&format!("hivevar:{name}")))
-        .or_else(|| lookup(&format!("hiveconf:{name}")))
+    let n = name_len(after)?;
+    Some(Reference {
+        prefix: None,
+        name: &after[..n],
+        len: n + 1,
+    })
+}
+
+/// The length of the shortest run of at least one non-whitespace character at the start of `text`
+/// that a `}` follows (Java's `\S+?\}`).
+fn name_len(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    let (_, first) = chars.next()?;
+    if is_space(first) {
+        return None;
+    }
+    for (i, c) in chars {
+        if c == '}' {
+            return Some(i);
+        }
+        if is_space(c) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Java's `\s`.
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
+}
+
+/// The value of a reference, or `None` when it stays as written.
+fn value(prefix: Option<&str>, name: &str, sources: &Sources<'_>) -> Option<String> {
+    match prefix {
+        None | Some("spark" | "sparkconf" | "hivevar" | "hiveconf") => (sources.conf)(name),
+        Some("env" | "system") if !sources.environment => None,
+        Some("env" | "system") => std::env::var(name).ok().or_else(|| (sources.default)(name)),
+        Some(_) => None,
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(text: &str) -> String {
-        let lookup = |k: &str| match k {
-            "a" => Some("1".to_owned()),
-            "hivevar:b" => Some("${a}2".to_owned()),
-            "loop" => Some("${loop}".to_owned()),
-            _ => None,
-        };
-        substitute(
-            text,
-            &Sources {
-                lookup: &lookup,
-                environment: true,
-            },
-        )
-        .into_owned()
-    }
-
-    #[test]
-    fn replaces_known_names_and_keeps_the_rest() {
-        assert_eq!(run("SELECT ${a}, ${b}, ${hivevar:b}"), "SELECT 1, 12, 12");
-        assert_eq!(
-            run("${missing} ${} ${ a} $ {a} ${a"),
-            "${missing} ${} ${ a} $ {a} ${a"
-        );
-        assert_eq!(run("no references"), "no references");
-        assert_eq!(run("${hiveconf:a}${spark:a}"), "11");
-    }
-
-    #[test]
-    fn without_the_environment_env_and_system_stay_as_written() {
-        // `PATH` is set in every test environment; the configuration still substitutes.
-        let lookup = |k: &str| (k == "a").then(|| "${env:PATH}".to_owned());
-        let sources = |environment| Sources {
-            lookup: &lookup,
-            environment,
-        };
-        let text = "${env:PATH} ${system:PATH} ${a}";
-        assert_eq!(
-            substitute(text, &sources(false)),
-            "${env:PATH} ${system:PATH} ${env:PATH}"
-        );
-        let read = substitute(text, &sources(true));
-        assert!(!read.contains("${env:PATH}"), "{read}");
-    }
-
-    #[test]
-    fn a_self_reference_stops_at_the_depth_limit() {
-        assert_eq!(run("${loop}"), "${loop}");
-    }
-}
+mod tests;

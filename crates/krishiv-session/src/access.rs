@@ -111,7 +111,7 @@ impl Session {
     /// securables are then its targets only.
     pub(crate) async fn statement_parts(&self, sql: &str) -> Result<StatementParts, KrishivError> {
         let env = self.query_env();
-        let sql = &*self.substituted(sql);
+        let sql = &*self.substituted(sql)?;
         let redacted = krishiv_sql::redact_sql(sql);
         let statement = krishiv_sql::parse_statement(sql, &env.parser)
             .map_err(|e| sql_context(e.error, &redacted, e.span.start, e.span.end))?;

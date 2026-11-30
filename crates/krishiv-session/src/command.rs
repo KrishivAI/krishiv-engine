@@ -154,11 +154,18 @@ impl Session {
                     }
                     .into());
                 }
-                self.authorize_set_key(key).await?;
+                // `SET hivevar:name = v` stores `name`, which `${name}` reads
+                // (Spark's `SetCommand.VariableName`); the row shows the key
+                // as written. `hiveconf:` and other prefixes stay in the key.
+                let stored = key
+                    .strip_prefix("hivevar:")
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(key);
+                self.authorize_set_key(stored).await?;
                 // The assignment sets through the session configuration,
                 // so validation and error classes are its own; the row
                 // shows the value as written, as in Spark.
-                self.conf().set(key, value)?;
+                self.conf().set(stored, value)?;
                 self.string_frame(
                     cols::SET,
                     vec![vec![Some(key.clone()), Some(value.clone())]],

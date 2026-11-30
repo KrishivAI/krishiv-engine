@@ -35,29 +35,39 @@ pub(super) struct LazyCheckpoint {
     dir: Option<PathBuf>,
     marker: PlanId,
     taken: futures::lock::Mutex<Option<DataFrame>>,
-    /// Set while the rows are being taken: a registration standing on this checkpoint must wait
-    /// (see [`stands_on_materializing_checkpoint`]), as taking the rows holds `taken`.
-    materializing: std::sync::atomic::AtomicBool,
 }
 
-/// Whether one of `keep`'s lazy checkpoints is taking its rows now.
+tokio::task_local! {
+    /// The lazy checkpoints the calling task chain is taking the rows of (their addresses), carried
+    /// into the tasks it starts (`session/ran.rs` `in_running_command`).
+    static MATERIALIZING: Arc<[usize]>;
+}
+
+/// `work` with the checkpoints the calling task chain is taking the rows of, for a task it starts.
+pub(crate) fn carried<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    match MATERIALIZING.try_with(Arc::clone) {
+        Ok(set) => futures::future::Either::Left(MATERIALIZING.scope(set, work)),
+        Err(_) => futures::future::Either::Right(work),
+    }
+}
+
+/// Whether one of `keep`'s lazy checkpoints is taking its rows inside the calling task chain: a
+/// registration standing on it would wait for the rows that chain is taking (it holds `taken`). A
+/// checkpoint another task takes the rows of is not one: a registration waits for it (one whose
+/// taking was dropped but whose task has not ended yet included).
 pub(crate) fn stands_on_materializing_checkpoint(
     keep: &[Arc<dyn std::any::Any + Send + Sync>],
 ) -> bool {
-    keep.iter().any(|k| {
-        Arc::clone(k)
-            .downcast::<LazyCheckpoint>()
-            .is_ok_and(|c| c.materializing.load(std::sync::atomic::Ordering::SeqCst))
-    })
-}
-
-/// Clears `materializing` when the rows are taken, fail or the future is dropped.
-struct Materializing<'a>(&'a std::sync::atomic::AtomicBool);
-
-impl Drop for Materializing<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
+    MATERIALIZING
+        .try_with(|set| {
+            keep.iter().any(|k| {
+                k.downcast_ref::<LazyCheckpoint>()
+                    .is_some_and(|c| set.contains(&c.address()))
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// The file a reliable checkpoint wrote; it and its directory go when the snapshot drops.
@@ -68,6 +78,11 @@ struct CheckpointFile {
 }
 
 impl LazyCheckpoint {
+    /// Its identity in [`MATERIALIZING`].
+    fn address(&self) -> usize {
+        std::ptr::from_ref(self).addr()
+    }
+
     /// The snapshot frame, taking the rows on the first call; later calls (and a concurrent one,
     /// which waits) read the same rows.
     async fn frame(&self) -> Result<DataFrame, KrishivError> {
@@ -75,9 +90,9 @@ impl LazyCheckpoint {
         if let Some(frame) = &*taken {
             return Ok(frame.clone());
         }
-        self.materializing
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _flag = Materializing(&self.materializing);
+        let set: Arc<[usize]> = MATERIALIZING
+            .try_with(|set| set.iter().copied().chain([self.address()]).collect())
+            .unwrap_or_else(|_| Arc::from([self.address()]));
         let source = self
             .source
             .lock()
@@ -88,7 +103,9 @@ impl LazyCheckpoint {
                     message: "a lazy checkpoint lost its source before taking its rows".to_owned(),
                 })
             })?;
-        let frame = source.take_snapshot(self.dir.clone()).await?;
+        let frame = MATERIALIZING
+            .scope(set, source.take_snapshot(self.dir.clone()))
+            .await?;
         *taken = Some(frame.clone());
         self.source
             .lock()
@@ -176,7 +193,6 @@ impl DataFrame {
             dir,
             marker,
             taken: futures::lock::Mutex::new(None),
-            materializing: std::sync::atomic::AtomicBool::new(false),
         }));
         Ok(out)
     }

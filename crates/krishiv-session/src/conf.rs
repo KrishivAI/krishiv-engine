@@ -425,6 +425,23 @@ pub(crate) fn get(config: &Config, key: &str) -> Option<String> {
     }
 }
 
+/// The text `key` was set to in `config`, or `None` when it is not set: a registered entry's
+/// default is not a set value (Spark's `SQLConf.getConfString(key, "")`, which `${key}` reads).
+pub(crate) fn get_set(config: &Config, key: &str) -> Option<String> {
+    match lookup(krishiv_common::config::resolve_alternative(key)) {
+        Some(entry) if config.is_set(entry) => config.text(entry),
+        Some(_) => None,
+        None => config.get_unregistered(key).map(str::to_owned),
+    }
+}
+
+/// The default of the registered entry `key` names (by its `krishiv.*` key or Spark alias), as text.
+pub(crate) fn registered_default(key: &str) -> Option<String> {
+    lookup(krishiv_common::config::resolve_alternative(key))
+        .and_then(|entry| entry.default.as_ref())
+        .map(ToString::to_string)
+}
+
 /// Whether `key` can change after the session is built.
 pub(crate) fn is_modifiable(key: &str) -> bool {
     match lookup(key) {
