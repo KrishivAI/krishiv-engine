@@ -30,6 +30,8 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `int96AsTimestamp` | boolean | `true` | `spark.sql.parquet.int96AsTimestamp` | Read INT96 columns as timestamps. |
 | `int96RebaseMode` | `EXCEPTION`, `CORRECTED`, `LEGACY` | `CORRECTED` | `spark.sql.parquet.int96RebaseModeInRead` | Calendar of INT96 timestamps (only CORRECTED rebases nothing). |
 | `lateMaterialization` | `auto`, `on`, `off` | `auto` | `krishiv.io.lateMaterialization` | Read: evaluate the pushed filter before decoding the other columns (`auto` decides per row group). |
+| `nanosAsLong` | boolean | `false` | `spark.sql.legacy.parquet.nanosAsLong` | Read: INT64 TIMESTAMP(NANOS) columns as bigints of their nanoseconds, unless the file's Spark schema gives them a nanosecond timestamp type. |
+| `nanosTypesKnown` | boolean | `true` | — | Read: whether the session's Spark release has the nanosecond timestamp types (4.3 on). Off (set by the engine for an earlier profile): the types are never inferred and a footer Spark schema naming one is not used, as that release reads such a file. |
 | `outputTimestampType` | `INT96`, `TIMESTAMP_MICROS`, `TIMESTAMP_MILLIS` | `TIMESTAMP_MICROS` | `spark.sql.parquet.outputTimestampType` | Write: physical type of timestamps (INT96 cannot be written). |
 | `pageIndex` | boolean | `true` | `krishiv.io.parquet.pageIndex.enabled` | Read: skip the pages of a column chunk that the pushed filter and the file's page index rule out. |
 | `parquet.block.size` | integer ≥ 1 | `134217728` | — | Write: encoded bytes of a row group. |
@@ -37,5 +39,6 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `parquet.enable.dictionary` | boolean | `true` | — | Write: dictionary-encode columns. |
 | `parquet.page.size` | integer ≥ 1 | `1048576` | — | Write: encoded bytes of a data page. |
 | `parquet.writer.version` | `v1`, `v2`, `PARQUET_1_0`, `PARQUET_2_0` | `v1` | — | Write: data page version (v1 or v2). |
+| `timestampNanosTypes` | boolean | `false` | `spark.sql.timestampNanosTypes.enabled` | Read: infer INT64 TIMESTAMP(NANOS) columns as Spark 4.3's nanosecond timestamp types (off: such a file's schema is refused, as Spark refuses it). |
 
 <!-- docs-io:options:end -->

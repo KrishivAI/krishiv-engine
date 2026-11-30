@@ -987,3 +987,13 @@ fn an_input_column_is_read_before_a_generators_column_of_its_name() {
         table(&[&["0", "10", "42"], &["1", "20", "42"]])
     );
 }
+
+#[test]
+fn a_table_alias_ending_in_names_is_not_a_generator_name_list() {
+    let s = Session::builder().build().unwrap();
+    let error = |alias: &str| {
+        let sql = format!("SELECT explode(array(1)), col FROM (SELECT 5 AS col) AS {alias}");
+        error_of(&s, &sql).error_class()
+    };
+    assert_eq!(error("t_names"), error("t"));
+}

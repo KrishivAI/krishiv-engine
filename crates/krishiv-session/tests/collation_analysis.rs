@@ -1974,6 +1974,15 @@ fn regexp_count_over_utf8_lcase_ignores_case() {
         "2"
     );
     assert_eq!(one("SELECT CAST(regexp_count('aAbB', 'a') AS STRING)"), "1");
+    // Unicode folding too (Spark 4.2.1 and 4.3.0: 2 and 3, the Kelvin sign included).
+    assert_eq!(
+        one("SELECT CAST(regexp_count('É é' COLLATE UTF8_LCASE, 'é') AS STRING)"),
+        "2"
+    );
+    assert_eq!(
+        one("SELECT CAST(regexp_count('K k \u{212a}' COLLATE UTF8_LCASE, 'k') AS STRING)"),
+        "3"
+    );
 }
 
 #[test]

@@ -83,8 +83,8 @@ note = ""
 [[surface]]
 group = "Spark Connect"
 name = "Spark Connect server (subset)"
-status = "not yet"
-note = ""
+status = "partial"
+note = "`krishiv server` serves it on port 15002. Python table functions (UDTFs) and Python data sources are not available over Connect yet; see the [coverage page](../reference/connect/coverage.md)."
 
 [[surface]]
 group = "File formats"

@@ -327,7 +327,7 @@ impl KernelError {
 
     /// `DATETIME_FIELD_OUT_OF_BOUNDS`: `message` is the text of the `DateTimeException` Spark's
     /// `java.time` call raised. Spark 4.3 dropped the `.WITH_SUGGESTION` sub-class (no ANSI switch
-    /// is named); 4.1 and 4.2 raise it (Spark 4.0 raises the plain class; this engine still raises `.WITH_SUGGESTION` there, S13C-1).
+    /// is named); 4.1 and 4.2 raise it (Spark 4.0 raises the plain class; this engine still raises `.WITH_SUGGESTION` there).
     pub(crate) fn datetime_field_out_of_bounds(
         row: usize,
         message: String,

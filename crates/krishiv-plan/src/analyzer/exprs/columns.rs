@@ -344,9 +344,10 @@ impl Resolver<'_> {
                     .lateral
                     .is_some_and(|l| l.iter().filter(named).any(generated))
                     || scope.iter().filter(named).any(|a| {
-                        a.qual
-                            .iter()
-                            .any(|q| q.ends_with(crate::GENERATE_NAMES_SUFFIX))
+                        a.qual.iter().any(|q| {
+                            q.starts_with(crate::GENERATE_QUALIFIER_PREFIX)
+                                && q.ends_with(crate::GENERATE_NAMES_SUFFIX)
+                        })
                     });
                 if aliased
                     && scope.iter().filter(named).any(generated)

@@ -1890,7 +1890,7 @@ impl Resolver<'_> {
                     } else {
                         k.clone()
                     };
-                    let prefix = Expr::new(ExprNode::Literal(Literal::String("(?i)".into())));
+                    let prefix = Expr::new(ExprNode::Literal(Literal::String("(?iu)".into())));
                     let call = Expr::function("concat", vec![prefix, (*b.expr).clone()]);
                     let call = call.with_origin(e.origin);
                     let shown = b.shown();
