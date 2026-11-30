@@ -73,8 +73,15 @@ def resolve_dataset(suite: str, dataset: str | None, sf: float) -> Dataset:
     # clickbench, the h2o suites and micro name a directory relative to $KRISHIV_DATA (h2o: h2o/<version>/<label>)
     root = data_root() / name if suite in ("clickbench", "micro") or is_h2o(suite) else dataset_dir(name, sf)
     tables = discover_tables(root)
+    # No command writes tpch-duckdb/. Without it, and without --dataset, read what `krishiv-datasets tpch` writes.
+    if not tables and dataset is None and suite == "tpch":
+        name, root = "tpch", dataset_dir("tpch", sf)
+        tables = discover_tables(root)
+        if tables:
+            print(f"no tpch-duckdb dataset: using {root}")
     if not tables:
-        raise SystemExit(f"no dataset at {root}")
+        hint = f": generate it with `uv run krishiv-datasets tpch --sf {fmt_sf(sf)}`" if name == "tpch" else ""
+        raise SystemExit(f"no dataset at {root}{hint}")
     return Dataset(name, sf, root, tables)
 
 
