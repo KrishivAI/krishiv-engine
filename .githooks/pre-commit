@@ -33,18 +33,44 @@ step() {
 }
 
 root=$(git rev-parse --show-toplevel)
+# shellcheck disable=SC1091
+. "$(dirname "$0")/scope.sh"
+if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then pkgs=WORKSPACE; else pkgs=$(printf '%s\n' "$staged" | scope_packages); fi
 step "large-file check" bash "$root/.github/scripts/check-large-files.sh" --staged
-step "cargo fmt --check" cargo fmt --all -- --check
+
+# Scope (merge pipeline): only the crates the commit touches; CI runs the workspace.
+fmt_scope="--all"
+clippy_scope="--workspace"
+if [ "$pkgs" != "WORKSPACE" ]; then
+  fmt_scope=$pkgs
+  clippy_scope=$pkgs
+fi
+if [ -n "${fmt_scope# }" ]; then
+  # shellcheck disable=SC2086
+  step "cargo fmt --check ($fmt_scope)" cargo fmt $fmt_scope -- --check
+elif printf '%s\n' "$staged" | command grep -qE '\.rs$'; then
+  step "cargo fmt --check" cargo fmt --all -- --check
+fi
+if printf '%s\n' "$staged" | command grep -q '^\.github/'; then
+  step "workflow-lint" cargo xtask workflow-lint
+fi
 
 if [ -z "$rust_changed" ] || [ "${SKIP_CLIPPY:-0}" = "1" ]; then
   echo "pre-commit: no Rust/Cargo changes staged (or SKIP_CLIPPY=1); skipping clippy and deny"
   exit 0
 fi
 
-step "cargo clippy --workspace --all-targets -- -D warnings" \
-  cargo clippy --workspace --all-targets --locked -- -D warnings
+if [ "$clippy_scope" != "--workspace" ] && [ -z "${clippy_scope# }" ]; then
+  echo "pre-commit: no crate touched; skipping clippy"
+else
+  # shellcheck disable=SC2086
+  step "cargo clippy $clippy_scope --all-targets -- -D warnings" \
+    cargo clippy $clippy_scope --all-targets --locked -- -D warnings
+fi
 
-if command -v cargo-deny >/dev/null 2>&1; then
+if [ "$pkgs" != "WORKSPACE" ] && ! printf '%s\n' "$staged" | command grep -qE '(^|/)Cargo\.toml$'; then
+  echo "pre-commit: no Cargo.toml changed; skipping cargo deny (CI runs it)"
+elif command -v cargo-deny >/dev/null 2>&1; then
   step "cargo deny check" cargo deny check
 else
   echo "pre-commit: cargo-deny not installed; skipping (CI still runs it)" >&2
