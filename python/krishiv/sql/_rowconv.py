@@ -321,8 +321,26 @@ def pandas_value(value: Any, data_type: DataType, zone: Any) -> Any:
         if value != value:  # ``pandas.NaT``
             return None
         if isinstance(data_type, TimestampType):
-            return value if value.tzinfo is not None else value.replace(tzinfo=zone())
+            return value if value.tzinfo is not None else _pandas_instant(value, zone())
     return convert(value, data_type, zone)
+
+
+def _pandas_instant(value: datetime.datetime, zone: datetime.tzinfo) -> datetime.datetime:
+    """The naive ``value`` of a pandas column's cell read in ``zone``, as a datetime column is read
+    (:func:`_localized`): a wall time that occurs twice is the later one, and one that a DST gap skips is the end of
+    the gap."""
+    first = value.replace(tzinfo=zone, fold=0)
+    second = first.replace(fold=1)
+    before, after = first.utcoffset(), second.utcoffset()
+    if before is None or after is None or before == after:
+        return first
+    if before > after:
+        return second
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    wall = pa.scalar(value, pa.timestamp("us"))
+    return pc.assume_timezone(wall, str(zone), nonexistent="latest").as_py()  # ty: ignore[unresolved-attribute]
 
 
 def _check_struct_values(value: Any, values: list[Any], data_type: StructType) -> None:
@@ -349,6 +367,9 @@ def _truncating_cast(pc: Any, pa: Any, column: Any, target: Any) -> Any:
     """Cast ``column`` to ``target``; a nanosecond timestamp is floored to microseconds first (Spark floors, Arrow's
     truncating cast rounds toward zero, so -1001 ns would become -1 us rather than -2)."""
     if pa.types.is_timestamp(column.type) and column.type.unit == "ns" and pa.types.is_timestamp(target):
+        if column.type.tz is not None:
+            # Floored as an instant: in a zone, pyarrow refuses a wall time that occurs twice.
+            column = column.cast(pa.timestamp("ns", tz="UTC"))
         column = pc.floor_temporal(column, unit="microsecond")
     return pc.cast(column, options=pc.CastOptions(target_type=target, allow_time_truncate=True))
 
@@ -377,7 +398,8 @@ def normalize_arrow_type(t: Any, pa: Any) -> Any:
     if types.is_decimal(t):
         return pa.decimal128(t.precision, t.scale)
     if types.is_timestamp(t):
-        return pa.timestamp("us", tz=t.tz)
+        # The engine holds every instant as UTC, at any depth.
+        return pa.timestamp("us", tz="UTC" if t.tz else None)
     if types.is_duration(t):
         return pa.duration("us")
     if types.is_time(t):
@@ -427,30 +449,121 @@ def _decoded_view_dictionaries(column: Any, pa: Any) -> Any:
     return pa.chunked_array(chunks, type=plain)
 
 
+def _holds_naive_timestamp(t: Any, pa: Any) -> bool:
+    if pa.types.is_timestamp(t):
+        return t.tz is None
+    if pa.types.is_dictionary(t):
+        return _holds_naive_timestamp(t.value_type, pa)
+    if pa.types.is_map(t):
+        return _holds_naive_timestamp(t.key_type, pa) or _holds_naive_timestamp(t.item_type, pa)
+    if pa.types.is_struct(t):
+        return any(_holds_naive_timestamp(t.field(i).type, pa) for i in range(t.num_fields))
+    value_type = getattr(t, "value_type", None)  # the list types
+    return value_type is not None and _holds_naive_timestamp(value_type, pa)
+
+
+def _as_utc(t: Any, pa: Any) -> Any:
+    """``t`` with every naive timestamp an instant in UTC (a dictionary decoded)."""
+
+    def field(f: Any) -> Any:
+        return pa.field(f.name, _as_utc(f.type, pa), nullable=f.nullable)
+
+    if pa.types.is_timestamp(t):
+        return pa.timestamp(t.unit, t.tz or "UTC")
+    if pa.types.is_dictionary(t):
+        return _as_utc(t.value_type, pa)
+    if pa.types.is_map(t):
+        return pa.map_(_as_utc(t.key_type, pa), field(t.item_field))
+    if pa.types.is_struct(t):
+        return pa.struct([field(t.field(i)) for i in range(t.num_fields)])
+    if pa.types.is_list(t):
+        return pa.list_(field(t.value_field))
+    if pa.types.is_large_list(t):
+        return pa.large_list(field(t.value_field))
+    if pa.types.is_fixed_size_list(t):
+        return pa.list_(field(t.value_field), t.list_size)
+    return t
+
+
+def _localized(array: Any, target: DataType | None, zone: str, pa: Any, pc: Any, ambiguous: str) -> Any:
+    """``array`` with the naive timestamps that become Spark ``timestamp`` values made instants, as PySpark's
+    Connect client does it: read in the session zone ``zone`` at the top level and inside structs, lists and maps.
+    ``target`` is the explicit schema's type, or ``None`` for an inferred ``timestamp``; under an inferred type, a
+    naive timestamp inside any other Arrow container (a large or fixed-size list, a dictionary) is read as UTC.
+    ``ambiguous`` picks the ``earliest`` or ``latest`` instant of a wall time that occurs twice."""
+    t = array.type
+    if not _holds_naive_timestamp(t, pa):
+        return array
+    if pa.types.is_timestamp(t):
+        if target is not None and not isinstance(target, TimestampType):
+            return array
+        # An ambiguous time of an Arrow table is the earlier, as java.time reads it; of a pandas column the later,
+        # as PySpark's pandas conversion reads it. A time in a DST gap does not fail the conversion: it becomes the
+        # end of the gap (02:30 becomes 03:00; java.time would say 03:30).
+        return pc.assume_timezone(array, zone, ambiguous=ambiguous, nonexistent="latest")
+
+    def child(values: Any, kind: type, attribute: str) -> Any:
+        if target is None:
+            return _localized(values, None, zone, pa, pc, ambiguous)
+        if not isinstance(target, kind):
+            return values
+        return _localized(values, getattr(target, attribute), zone, pa, pc, ambiguous)
+
+    # The parents are rebuilt around the new children: a fresh validity bitmap and offsets, so a slice stays one.
+    validity = array.is_valid().buffers()[1] if array.null_count else None
+    if pa.types.is_struct(t):
+        if isinstance(target, StructType) and len(target.fields) == t.num_fields:
+            targets: list[DataType | None] = [f.dataType for f in target.fields]
+        elif target is None:
+            targets = [None] * t.num_fields
+        else:
+            return array
+        children = [_localized(array.field(i), targets[i], zone, pa, pc, ambiguous) for i in range(t.num_fields)]
+        new_type = pa.struct(
+            [pa.field(t.field(i).name, c.type, nullable=t.field(i).nullable) for i, c in enumerate(children)]
+        )
+        return pa.Array.from_buffers(new_type, len(array), [validity], array.null_count, children=children)
+    if pa.types.is_list(t) or pa.types.is_map(t):
+        offsets = pc.subtract(array.offsets, pa.scalar(0, pa.int32())).buffers()[1]
+        if pa.types.is_list(t):
+            values = child(array.values, ArrayType, "elementType")
+            new_type = pa.list_(pa.field(t.value_field.name, values.type, nullable=t.value_field.nullable))
+        else:
+            keys = child(array.keys, MapType, "keyType")
+            items = child(array.items, MapType, "valueType")
+            new_type = pa.map_(keys.type, pa.field(t.item_field.name, items.type, nullable=t.item_field.nullable))
+            # A kernel leaves the keys' null count unknown, and pyarrow 16 aborts on a map built from such keys.
+            # Reading the count stores it.
+            _ = keys.null_count
+            values = pa.StructArray.from_arrays([keys, items], fields=[new_type.key_field, new_type.item_field])
+        return pa.Array.from_buffers(new_type, len(array), [validity, offsets], array.null_count, children=[values])
+    return array.cast(_as_utc(t, pa)) if target is None else array
+
+
 def normalize_arrow_table(
-    table: Any, pa: Any, zone: str | None = None, wall_clock: frozenset[int] = frozenset()
+    table: Any,
+    pa: Any,
+    zone: str | None = None,
+    targets: list[DataType | None] | None = None,
+    ntz: bool = False,
+    ambiguous: str = "earliest",
 ) -> Any:
     """``table`` cast column by column to the types of :func:`normalize_arrow_type` (all nullable).
 
-    A column of naive timestamps is a ``timestamp`` (local time, as Spark reads it) when ``zone``
-    names the session time zone, else a ``timestamp_ntz``. The columns at the indexes in ``wall_clock``
-    (an explicit ``timestamp_ntz`` target) keep their wall-clock values and are never localized."""
+    With ``zone`` (the session time zone), naive timestamps that become ``timestamp`` values are read in it
+    (see :func:`_localized`); the others stay ``timestamp_ntz``. ``targets`` holds each column's type in an
+    explicit schema; a column without one is inferred, as ``timestamp`` unless ``ntz``. ``ambiguous`` is
+    :func:`_localized`'s."""
     import pyarrow.compute as pc
 
     columns = []
     for index, source in enumerate(table.columns):
         column = _decoded_view_dictionaries(source, pa)
-        if (
-            zone is not None
-            and index not in wall_clock
-            and pa.types.is_timestamp(column.type)
-            and column.type.tz is None
-        ):
-            # An ambiguous time is the earlier, as java.time reads it. A time in a DST gap does not fail the
-            # conversion: it becomes the end of the gap (02:30 becomes 03:00; java.time would say 03:30).
-            column = pc.assume_timezone(  # ty: ignore[unresolved-attribute]
-                column, zone, ambiguous="earliest", nonexistent="latest"
-            )
+        target = None if targets is None else targets[index]
+        if zone is not None and (target is not None or not ntz) and _holds_naive_timestamp(column.type, pa):
+            # An empty array stands for a column without chunks, so the new type is still known.
+            chunks = column.chunks or [pa.array([], column.type)]
+            column = pa.chunked_array([_localized(c, target, zone, pa, pc, ambiguous) for c in chunks])
         columns.append(column)
     if not columns:
         return table  # a table with no columns can still have rows: rebuilding it would drop them

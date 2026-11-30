@@ -6,15 +6,16 @@ Expected rows, types and error classes are those of ``pyspark-client`` 4.3.0 aga
 """
 
 import datetime as dt
+import re
 from decimal import Decimal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from krishiv.errors import AnalysisException, PySparkTypeError, PySparkValueError
+from krishiv.errors import AnalysisException, PySparkTypeError, PySparkValueError, UnsupportedOperationException
 from krishiv.sql import Row, SparkSession
-from krishiv.sql.types import LongType
+from krishiv.sql.types import DataType, LongType, StructField, StructType, TimestampType
 
 
 @pytest.fixture(scope="module")
@@ -313,3 +314,184 @@ def test_to_arrow_has_no_view_types(spark, tmp_path):
         "t": {"s": "a", "d": dt.date(2024, 1, 2)},
         "m": [("k", b"x")],
     }
+
+
+NOON = dt.datetime(2024, 1, 1, 12)
+# NOON read in Asia/Kolkata, and read as it stands, both shown in the session zone.
+LOCAL = "2024-01-01 12:00:00"
+AS_UTC = "2024-01-01 17:30:00"
+
+
+@pytest.fixture
+def prefers_ntz(kolkata):
+    kolkata.conf.set("spark.sql.timestampType", "TIMESTAMP_NTZ")
+    yield kolkata
+    kolkata.conf.unset("spark.sql.timestampType")
+
+
+@pytest.mark.parametrize("schema", [None, "s struct<t: timestamp, u: array<timestamp>, m: map<string, timestamp>>"])
+def test_arrow_nested_naive_timestamps_are_read_in_the_session_zone(kolkata, schema):
+    t = pa.timestamp("us")
+    kind = pa.struct([("t", t), ("u", pa.list_(t)), ("m", pa.map_(pa.string(), t))])
+    column = pa.array(
+        [{"t": dt.datetime(2000, 1, 1), "u": [], "m": []}, None, {"t": NOON, "u": [None, NOON], "m": [("k", NOON)]}],
+        kind,
+    )
+    # Sliced, so the rebuilt parents must keep their offsets.
+    df = kolkata.createDataFrame(pa.table({"s": column}).slice(1), schema)
+    assert df.dtypes == [("s", "struct<t:timestamp,u:array<timestamp>,m:map<string,timestamp>>")]
+    assert df.filter("s IS NULL").count() == 1
+    row = df.filter("s IS NOT NULL")
+    assert _texts(row, "s.t", "s.u[1]", "s.m['k']") == [LOCAL] * 3
+    assert _texts(row, "s.u[0]") == [None]
+
+
+@pytest.mark.parametrize(
+    ("column", "element"),
+    [
+        (pa.array([[dt.datetime(2000, 1, 1)], None, [NOON]], pa.list_(pa.timestamp("us"))), "s[0]"),
+        (
+            pa.array([[(dt.datetime(2000, 1, 1), 1)], None, [(NOON, 2)]], pa.map_(pa.timestamp("us"), pa.int64())),
+            "map_keys(s)[0]",
+        ),
+    ],
+)
+def test_arrow_sliced_list_and_map_timestamps(kolkata, column, element):
+    df = kolkata.createDataFrame(pa.table({"s": column}).slice(1))
+    assert df.filter("s IS NULL").count() == 1
+    assert _texts(df.filter("s IS NOT NULL"), element) == [LOCAL]
+
+
+@pytest.mark.parametrize(
+    ("column", "element"),
+    [
+        (pa.array([[NOON]], pa.large_list(pa.timestamp("us"))), "s[0]"),
+        (pa.array([[NOON]], pa.list_(pa.timestamp("us"), 1)), "s[0]"),
+        (pa.array([NOON], pa.timestamp("us")).dictionary_encode(), "s"),
+    ],
+)
+def test_arrow_timestamps_the_client_does_not_localize_are_utc(kolkata, column, element):
+    df = kolkata.createDataFrame(pa.table({"s": column}))
+    assert "timestamp_ntz" not in df.dtypes[0][1]
+    assert _texts(df, element) == [AS_UTC]
+
+
+def test_ntz_preference_applies_to_schema_strings_only(prefers_ntz):
+    spark = prefers_ntz
+    table = pa.table({"s": pa.array([{"t": NOON}])})
+    df = spark.createDataFrame(table, "s struct<t: timestamp>")
+    assert df.dtypes == [("s", "struct<t:timestamp_ntz>")]
+    assert _texts(df, "s.t") == [LOCAL]
+    explicit = StructType([StructField("s", StructType([StructField("t", TimestampType())]))])
+    df = spark.createDataFrame(table, explicit)
+    assert df.dtypes == [("s", "struct<t:timestamp>")]
+    assert _texts(df, "s.t") == [LOCAL]
+    assert spark.createDataFrame([(NOON,)], "t timestamp").dtypes == [("t", "timestamp_ntz")]
+    assert spark.createDataFrame([(NOON,)], "t timestamp_ltz").dtypes == [("t", "timestamp")]
+    assert spark.createDataFrame([NOON], "timestamp").dtypes == [("value", "timestamp_ntz")]
+    assert spark.createDataFrame([], "a array<timestamp>").dtypes == [("a", "array<timestamp_ntz>")]
+    assert DataType.fromDDL("t timestamp").simpleString() == "struct<t:timestamp_ntz>"
+
+
+@pytest.mark.parametrize("names", [None, ["t"]])
+def test_pandas_inferred_datetime_column_is_timestamp_under_ntz_preference(prefers_ntz, names):
+    pd = pytest.importorskip("pandas")
+    df = prefers_ntz.createDataFrame(pd.DataFrame({"t": [NOON]}), names)
+    assert df.dtypes == [("t", "timestamp")]
+    assert _texts(df, "t") == [LOCAL]
+
+
+@pytest.mark.parametrize(
+    ("values", "target", "error"),
+    [
+        ([1, 2], "string", PySparkTypeError),
+        ([True], "string", PySparkTypeError),
+        ([NOON], "string", PySparkTypeError),
+        (["1", "x"], "date", PySparkTypeError),
+        (["1", None], "bigint", PySparkValueError),
+        ([1], "decimal(10,1)", PySparkValueError),
+    ],
+)
+def test_pandas_columns_are_converted_to_the_schema_type(spark, values, target, error):
+    pd = pytest.importorskip("pandas")
+    # pandas 3 would hold the strings in an Arrow array, which converts itself.
+    frame = pd.DataFrame({"c": pd.Series(values, dtype=object) if isinstance(values[0], str) else values})
+    with pytest.raises(error, match="Exception thrown when converting pandas"):
+        spark.createDataFrame(frame, f"c {target}")
+
+
+def test_pandas_float_into_integer_follows_the_safe_conversion_conf(spark):
+    pd = pytest.importorskip("pandas")
+    frame = pd.DataFrame({"c": [1.5, None]})
+    key = "spark.sql.execution.pandas.convertToArrowArraySafely"
+    assert spark.conf.get(key) == "true"
+    with pytest.raises(PySparkValueError, match=re.escape(key)):
+        spark.createDataFrame(frame, "c bigint")
+    spark.conf.set(key, "false")
+    try:
+        assert spark.createDataFrame(frame, "c bigint").collect() == [Row(c=1), Row(c=None)]
+    finally:
+        spark.conf.unset(key)
+
+
+def test_arrow_nested_aware_timestamps_in_another_zone(kolkata):
+    zoned = pa.timestamp("us", "America/New_York")
+    instant = dt.datetime(2024, 1, 1, 6, 30, tzinfo=dt.UTC)
+    table = pa.table(
+        {"s": pa.array([{"t": instant, "a": [instant]}], pa.struct([("t", zoned), ("a", pa.list_(zoned))]))}
+    )
+    assert _texts(kolkata.createDataFrame(table), "s.t", "s.a[0]") == [LOCAL] * 2
+
+
+def test_pandas_schema_shapes(spark):
+    pd = pytest.importorskip("pandas")
+    frame = pd.DataFrame({"a": [1], "b": ["x"]})
+    assert spark.createDataFrame(frame, "n long").collect() == [Row(n=1)]
+    assert spark.createDataFrame(frame.iloc[:0], "a string, b long").dtypes == [("a", "string"), ("b", "bigint")]
+    for schema in ("long", LongType()):
+        with pytest.raises(PySparkTypeError) as error:
+            spark.createDataFrame(frame, schema)
+        assert error.value.getCondition() == "UNSUPPORTED_DATA_TYPE_FOR_ARROW"
+    with pytest.raises(UnsupportedOperationException, match="duplicate column name"):
+        spark.createDataFrame(frame, "a long, a string")
+
+
+@pytest.fixture
+def new_york(spark):
+    """The session time zone ``America/New_York``, which skips 02:30 on 2024-03-10 and repeats 01:30 on 11-03."""
+    before = spark.conf.get("spark.sql.session.timeZone")
+    spark.conf.set("spark.sql.session.timeZone", "America/New_York")
+    yield spark
+    spark.conf.set("spark.sql.session.timeZone", before)
+
+
+SKIPPED, REPEATED = dt.datetime(2024, 3, 10, 2, 30), dt.datetime(2024, 11, 3, 1, 30)
+END_OF_GAP = 1710054000  # 2024-03-10 07:00 UTC, 03:00 EDT
+EARLIER, LATER = 1730611800, 1730615400  # 01:30 EDT (05:30 UTC) and 01:30 EST (06:30 UTC)
+
+
+@pytest.mark.parametrize("unit", ["us", "ns"])
+@pytest.mark.parametrize("schema", [None, "t timestamp"])
+def test_pandas_repeated_wall_time_is_the_later(new_york, unit, schema):
+    # PySpark localizes a pandas column with ``ambiguous=False``: standard time.
+    pd = pytest.importorskip("pandas")
+    column = pd.Series(pd.to_datetime([REPEATED])).astype(f"datetime64[{unit}]")
+    df = new_york.createDataFrame(pd.DataFrame({"t": column}), schema)
+    assert df.selectExpr("unix_timestamp(t)").collect()[0][0] == LATER
+
+
+@pytest.mark.parametrize("kind", ["datetime", "Timestamp"])
+@pytest.mark.parametrize(("wall", "instant"), [(SKIPPED, END_OF_GAP), (REPEATED, LATER)])
+def test_pandas_nested_dst_times_are_read_as_a_column_reads_them(new_york, kind, wall, instant):
+    pd = pytest.importorskip("pandas")
+    cell = wall if kind == "datetime" else pd.Timestamp(wall)
+    frame = pd.DataFrame({"s": [{"t": cell}], "a": [[cell]]})
+    df = new_york.createDataFrame(frame, "s struct<t: timestamp>, a array<timestamp>")
+    assert list(df.selectExpr("unix_timestamp(s.t)", "unix_timestamp(a[0])").collect()[0]) == [instant, instant]
+
+
+@pytest.mark.parametrize(("wall", "instant"), [(SKIPPED, END_OF_GAP), (REPEATED, EARLIER)])
+def test_arrow_dst_times_nested_and_not(new_york, wall, instant):
+    table = pa.table({"t": pa.array([wall]), "s": pa.array([{"t": wall}])})
+    df = new_york.createDataFrame(table)
+    assert list(df.selectExpr("unix_timestamp(t)", "unix_timestamp(s.t)").collect()[0]) == [instant, instant]

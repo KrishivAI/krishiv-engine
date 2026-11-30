@@ -25,7 +25,7 @@ from krishiv.sql.catalog import CatalogMetadata, Column, Database, Function, Tab
 from krishiv.sql.conf import RuntimeConfig, _warn_if_cluster_setting
 from krishiv.sql.dataframe import DataFrame
 from krishiv.sql.readwriter import DataFrameReader
-from krishiv.sql.types import DataType, StructField, StructType, TimestampNTZType, TimestampType
+from krishiv.sql.types import DataType, StructField, StructType, TimestampNTZType, TimestampType, _parse_datatype_string
 from krishiv.storagelevel import StorageLevel
 
 # The class's `_native` property hides the module in annotations written inside it.
@@ -398,35 +398,56 @@ class SparkSession:
         explicit = schema is not None and not isinstance(schema, list | tuple)
         if (data.shape[0] == 0 and not explicit) or data.shape[1] == 0:
             raise PySparkValueError(errorClass="CANNOT_INFER_EMPTY_SCHEMA")
-        table = self._pandas_table(data, self._explicit_schema(schema) if explicit else None, pa)
+        if explicit and isinstance(schema, str):
+            schema = _parse_datatype_string(schema, self._prefers_ntz())
+        if isinstance(schema, DataType) and not isinstance(schema, StructType):
+            raise _atomic_pandas_schema(schema)
+        struct = self._explicit_schema(schema) if explicit else None
+        if struct is not None and data.shape[0] == 0:
+            return self.createDataFrame([], struct)  # no values to convert, whatever the columns hold
+        table = self._pandas_table(data, struct, pa)
         # Column labels that are not strings (``0``, ``1``) are named by their text.
         table = table.rename_columns([str(n) for n in table.column_names])
-        return self._from_arrow(table, schema, pa)
+        if explicit:
+            return self._from_arrow(table, struct, pa, ambiguous="latest")
+        # An inferred schema reads a datetime column as ``timestamp`` whatever the session prefers, and nested
+        # naive datetimes as ``timestamp_ntz``.
+        instants = frozenset(i for i, t in enumerate(data.dtypes) if getattr(t, "kind", None) == "M")
+        return self._from_arrow(table, schema, pa, infer_ntz=True, instants=instants, ambiguous="latest")
 
     def _pandas_table(self, data: Any, struct: StructType | None, pa: Any) -> Any:
-        """``data`` as an Arrow table. A column that the explicit schema ``struct`` types with a map, or with a
-        ``timestamp`` inside a container, is converted value by value: Arrow would infer a struct from the dicts of a
-        map, with every key in every row, and would not read a nested naive datetime in the session zone."""
+        """``data`` as an Arrow table. With an explicit schema ``struct``, each column is converted to its field's
+        type as PySpark's Connect client converts it, and columns past the last field are dropped. A map, or a
+        ``timestamp`` inside a container, is converted value by value: Arrow would take the dicts of a map for a
+        struct and would not read a nested naive datetime in the session zone."""
         from krishiv.sql import _convert
 
-        mapped: dict[int, DataType] = {}
-        if struct is not None and len(struct.fields) == data.shape[1]:
-            mapped = {i: f.dataType for i, f in enumerate(struct.fields) if _rowconv.converts_by_value(f.dataType)}
-        if not mapped:
+        if struct is None:
             return pa.Table.from_pandas(data, preserve_index=False)
 
         def zone() -> tzinfo:
             return _convert.session_zone(_session_zone(self))
 
-        columns = []
-        for i in range(data.shape[1]):
-            if i not in mapped:
-                columns.append(pa.Table.from_pandas(data.iloc[:, [i]], preserve_index=False).column(0))
-                continue
-            series = data.iloc[:, i].astype(object)
-            values = [_rowconv.pandas_value(v, mapped[i], zone) for v in series.where(series.notna(), None)]
-            columns.append(_pandas_array(values, _rowconv.pa_type(mapped[i], pa), str(data.columns[i]), pa))
-        return pa.table(columns, names=[str(n) for n in data.columns])
+        safe = (self._conf.get(_SAFE_CONVERSION, "false") or "").strip().lower() == "true"
+        columns, names = [], []
+        for i, field in zip(range(data.shape[1]), struct.fields, strict=False):
+            series = data.iloc[:, i]
+            if getattr(series.dtype, "categories", None) is not None:
+                series = series.astype(series.dtype.categories.dtype)
+            data_type = field.dataType
+            names.append(field.name)
+            if _rowconv.converts_by_value(data_type):
+                objects = series.astype(object)
+                values = [_rowconv.pandas_value(v, data_type, zone) for v in objects.where(objects.notna(), None)]
+                column = _pandas_array(values, _rowconv.pa_type(data_type, pa), data.columns[i], "object", safe, pa)
+            elif isinstance(data_type, TimestampType | TimestampNTZType) and series.dtype.kind == "M":
+                # Localized (or not) with the other naive timestamps, in :meth:`_from_arrow`.
+                column = pa.array(series, from_pandas=True)
+            else:
+                arrow_type = _rowconv.pa_type(data_type, pa)
+                column = _pandas_array(series, arrow_type, data.columns[i], series.dtype, safe, pa)
+            columns.append(column)
+        return pa.table(columns, names=names)
 
     def _from_numpy(self, data: Any, schema: Any) -> DataFrame:
         """A DataFrame of a one- or two-dimensional NumPy array, as PySpark's Connect client builds it: one
@@ -458,7 +479,7 @@ class SparkSession:
             names = [f"_{i + 1}" for i in range(width)]
         vectors = [data] if data.ndim == 1 else [data[:, i] for i in range(width)]
         table = pa.table([pa.array(v) for v in vectors], names=names)
-        inferred = self._from_arrow(table, None, pa, wall_clock_all=True)
+        inferred = self._from_arrow(table, None, pa, infer_ntz=True)
         if struct is None:
             return inferred
         finals = [f.name for f in struct.fields]
@@ -469,27 +490,31 @@ class SparkSession:
         return inferred.to(target).toDF(*finals)
 
     def _from_arrow(
-        self, table: Any, schema: Any, pa: Any, by_position: bool = True, wall_clock_all: bool = False
+        self,
+        table: Any,
+        schema: Any,
+        pa: Any,
+        by_position: bool = True,
+        infer_ntz: bool = False,
+        instants: frozenset[int] = frozenset(),
+        ambiguous: str = "earliest",
     ) -> DataFrame:
         """A DataFrame of an Arrow table: its columns taken as Spark types (see
         :func:`krishiv.sql._rowconv.normalize_arrow_table`), then renamed by a list of
         names or cast to an explicit schema, whose fields name the columns by position unless
-        ``by_position`` is off (then pyarrow refuses names that differ)."""
-        ntz = wall_clock_all or (
-            (self._conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "").strip().upper() == "TIMESTAMP_NTZ"
-        )
-        # With ``spark.sql.timestampType=TIMESTAMP_NTZ`` a naive column is inferred as wall-clock time, but
-        # an explicit ``TimestampType`` target localizes it in the session zone (and an explicit NTZ one never).
-        wall_clock: frozenset[int] = frozenset(range(table.num_columns)) if ntz else frozenset()
+        ``by_position`` is off (then pyarrow refuses names that differ). Naive timestamps are inferred as
+        ``timestamp_ntz`` with ``infer_ntz`` (except in the columns at ``instants``) or with
+        ``spark.sql.timestampType=TIMESTAMP_NTZ``. A naive wall time that occurs twice in the session zone is the
+        ``ambiguous`` one (``earliest`` or ``latest``)."""
+        ntz = infer_ntz or self._prefers_ntz()
+        targets: list[DataType | None] = [TimestampType() if i in instants else None for i in range(table.num_columns)]
         if schema is not None and not isinstance(schema, list | tuple):
-            targets = self._explicit_schema(schema).fields
-            wall_clock |= frozenset(i for i, f in enumerate(targets) if isinstance(f.dataType, TimestampNTZType))
-            wall_clock -= frozenset(i for i, f in enumerate(targets) if isinstance(f.dataType, TimestampType))
-        if schema is not None and not isinstance(schema, list | tuple):
-            # An explicit target is applied to an unsigned source column first (Spark casts to the target's Arrow
-            # type without inferring the source); with no target an unsigned column is refused.
             struct = self._explicit_schema(schema)
+            _refuse_duplicate_names([f.name for f in struct.fields])
             if len(struct.fields) == table.num_columns:
+                targets = [f.dataType for f in struct.fields]
+                # An explicit target is applied to an unsigned source column first (Spark casts to the target's
+                # Arrow type without inferring the source); with no target an unsigned column is refused.
                 target = _pa_schema(struct, pa)
                 table = pa.table(
                     [
@@ -498,7 +523,7 @@ class SparkSession:
                     ],
                     names=table.column_names,
                 )
-        table = _rowconv.normalize_arrow_table(table, pa, _session_zone(self), wall_clock)
+        table = _rowconv.normalize_arrow_table(table, pa, _session_zone(self), targets, ntz, ambiguous)
         if isinstance(schema, list | tuple):
             _refuse_duplicate_names([str(n) for n in schema])
         elif schema is None:
@@ -567,13 +592,17 @@ class SparkSession:
         if isinstance(schema, StructType):
             return schema
         if isinstance(schema, str):
-            parsed = DataType.fromDDL(schema)
+            parsed = _parse_datatype_string(schema, self._prefers_ntz())
             if isinstance(parsed, StructType):
                 return parsed
             return StructType().add("value", parsed)
         if isinstance(schema, DataType):
             return StructType().add("value", schema)
         raise not_expected_type("schema", "StructType, str, list of str or DataType", schema)
+
+    def _prefers_ntz(self) -> bool:
+        """Whether ``spark.sql.timestampType`` makes ``timestamp`` mean ``timestamp_ntz``."""
+        return (self._conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "").strip().upper() == "TIMESTAMP_NTZ"
 
     def emptyDataFrame(self, schema: StructType | str) -> DataFrame:
         """An empty :class:`DataFrame` with ``schema`` (a :class:`StructType`
@@ -626,8 +655,7 @@ class SparkSession:
                 )
         if not data:
             raise PySparkValueError(errorClass="CANNOT_INFER_EMPTY_SCHEMA")
-        timestamp_type = self._conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "TIMESTAMP_LTZ"
-        timestamp_ntz = timestamp_type.strip().upper() == "TIMESTAMP_NTZ"
+        timestamp_ntz = self._prefers_ntz()
         # PySpark's ``_infer_schema`` per row (a dict by its sorted keys, a ``Row`` or named tuple by its
         # fields, any other tuple by ``names`` then ``_1``, ``_2``, ...), the rows merged as ``_merge_type``.
         inferred: list[DataType] = []
@@ -795,17 +823,35 @@ def _row_values(row: Any, names: list[str] | None, Row: Any) -> list[Any]:
     return [row]
 
 
-def _pandas_array(values: list[Any], arrow_type: Any, name: str, pa: Any) -> Any:
-    """``values`` of the pandas column ``name`` as Arrow, converted as PySpark's Connect client converts them
-    (not "safely": a float into an integer is truncated), with its errors."""
+_SAFE_CONVERSION = "spark.sql.execution.pandas.convertToArrowArraySafely"
+
+
+def _pandas_array(values: Any, arrow_type: Any, name: Any, dtype: Any, safe: bool, pa: Any) -> Any:
+    """``values`` (the pandas column ``name`` of ``dtype``, or its converted values) as Arrow, as PySpark's Connect
+    client converts them, with its errors: unless ``safe``, a float into an integer is truncated."""
+    # An Arrow-backed pandas array carries its own nulls, and Arrow takes no mask with it.
+    series = getattr(values, "array", None)
+    mask = None if series is None or hasattr(series, "__arrow_array__") else values.isnull()
     try:
-        return pa.array(values, type=arrow_type, from_pandas=True, safe=False)
-    except (pa.ArrowTypeError, pa.ArrowInvalid) as e:
-        error = PySparkTypeError if isinstance(e, pa.ArrowTypeError) else PySparkValueError
+        return pa.array(values, mask=mask, type=arrow_type, from_pandas=True, safe=safe)
+    except (TypeError, ValueError) as e:
+        error = PySparkTypeError if isinstance(e, TypeError) else PySparkValueError
+        advice = ""
+        if safe and error is PySparkValueError:
+            advice = (
+                " It can be caused by overflows or other unsafe conversions warned by Arrow. Arrow safe type "
+                f"check can be disabled by using SQL config `{_SAFE_CONVERSION}`."
+            )
         raise error(
-            f"Exception thrown when converting pandas.Series (object) with name '{name}' to Arrow Array "
-            f"({arrow_type}): {e}"
+            f"Exception thrown when converting pandas.Series ({dtype}) with name '{name}' to Arrow Array "
+            f"({arrow_type}).{advice} {e}"
         ) from e
+
+
+def _atomic_pandas_schema(data_type: DataType) -> PySparkTypeError:
+    return PySparkTypeError(
+        errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW", messageParameters={"data_type": str(data_type)}
+    )
 
 
 def _axis_length_mismatch(expected: int, actual: int) -> PySparkValueError:

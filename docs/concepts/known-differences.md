@@ -324,6 +324,12 @@ client in three places:
 An Arrow producer other than a `pyarrow.Table` (a Polars result, categorical columns included) is accepted and its
 columns are matched to an explicit schema by position; PySpark does not read such objects as Arrow data.
 
+In a session zone with daylight saving time, the Connect client raises for a naive time in a `pyarrow.Table` that
+the clock skips or repeats, and for a pandas time it skips (a pandas cell nested in a struct, array or map also for a
+repeated one). Krishiv converts them: a skipped time of an Arrow table or of pandas becomes the end of the gap, a
+repeated time of an Arrow table is the earlier instant, and a repeated pandas time is the later one, which is Spark's
+answer for a pandas datetime column.
+
 ## `describe`, `summary`, `freqItems` and sampling in Python
 
 - `describe`, `summary` and `freqItems` evaluate when called and return a local DataFrame (a snapshot: it is not
