@@ -28,6 +28,13 @@ The parameters inside an error message follow Spark 4.x, also for a Spark
 (`` `spark_catalog`.`dummy` ``) where Spark 3.5 names it without
 (`` `dummy` ``).
 
+## Python UDF errors with an older PySpark client
+
+In server mode a Python UDF worker runs the result checks of Spark 4.2.0 with every client version. Where the
+client's PySpark (3.5, or an older 4.x) has no error class of that name, the exception keeps its Python type and its
+message is the 4.2.0 class name and its parameters. For example, a grouped map that returns the wrong columns raises
+`[RESULT_COLUMN_NAMES_MISMATCH]` where Spark 3.5 raises `[RESULT_COLUMNS_MISMATCH_FOR_PANDAS_UDF]`.
+
 ## Result cache, reproducible results (Krishiv extensions, off by default)
 
 `krishiv.resultCache.enabled` and `krishiv.deterministicOrder` add behaviour Spark does not have; with
@@ -200,11 +207,10 @@ had the declared ones. Krishiv refuses such a result instead, and the error depe
   a column declared `NOT NULL` fails with `PYTHON_EXCEPTION`: see the last paragraph of
   [Several grouped-aggregate pandas UDFs in one `agg`](#several-grouped-aggregate-pandas-udfs-in-one-agg).
 
-A `mapInArrow` result with more columns than declared is refused too by the server (Spark reads the declared columns
+A `mapInArrow` result with more columns than declared is refused by the server too (Spark reads the declared columns
 and ignores the rest when the setting is off, as the embedded runtime does; with it on, all raise
-`ARROW_TYPE_MISMATCH`). Krishiv does not know the client's Spark version
-here, so the setting is honoured whatever the version: under a Spark 3.5 or 4.0 client, which has no such setting,
-setting it still turns the check on.
+`ARROW_TYPE_MISMATCH`). Krishiv does not know the client's Spark version here, so the setting is honoured whatever
+the version: under a Spark 3.5 or 4.0 client, which has no such setting, setting it still turns the check on.
 
 ## Python UDF workers per session (server mode)
 
@@ -978,3 +984,11 @@ a left row left with none) and the `NEAREST_BY_JOIN.*` errors. `EXPLAIN` shows a
 top-k per left row. The `CROSS_JOIN_NOT_ENABLED` check runs when the statement is parsed, where Spark's runs in the
 optimizer, so `CREATE VIEW v AS SELECT ... NEAREST BY ...` under `spark.sql.crossJoin.enabled=false` fails here and
 succeeds in Spark.
+
+## A killed write leaves finished files that a Spark reader counts
+Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
+write killed (`kill -9`) after some files were finished leaves those files in the directory without a `_SUCCESS`
+marker. Krishiv ignores them (its log does not list them) and deletes them in the next write to the directory. A
+Spark reader that reads the directory before that next write counts them, so a count can be larger there than
+Krishiv's. A file that was still being uploaded is staged under a name starting with `.` and Spark skips it. Fix the
+state by writing the directory again, or check for `_SUCCESS` before reading a directory a writer may have died on.
