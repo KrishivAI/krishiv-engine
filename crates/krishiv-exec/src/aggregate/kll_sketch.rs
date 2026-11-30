@@ -167,14 +167,15 @@ impl KllSketchAcc {
     }
 
     /// The size after adding `new` groups and folding `rows` rows; `state_bytes` are the bytes of the sketches
-    /// the rows carry (raw sketches of a merge or partial states). A merged sketch keeps no more items than it and
-    /// its input hold, and an item is at most 8 serialized bytes.
+    /// the rows carry (raw sketches of a merge or partial states) and `largest` those of the largest one. A merged
+    /// sketch keeps no more items than it and its input hold, and an item is at most 8 serialized bytes.
     pub(crate) fn projected(
         &self,
         new: usize,
         rows: usize,
         states: bool,
         state_bytes: usize,
+        largest: usize,
     ) -> usize {
         let fresh = new.saturating_mul(OVERHEAD.saturating_add(if self.op.starts_full() {
             0
@@ -182,11 +183,11 @@ impl KllSketchAcc {
             OVERHEAD
         }));
         let growth = if states || self.op.takes_sketches() {
-            // Items are at least 4 serialized bytes (floats); each is charged `ITEM`, and a merge holds the input
-            // and the union at once.
+            // Items are at least 4 serialized bytes (floats); each is charged `ITEM`. The unions can keep every
+            // input's items, and a merge holds one decoded input beside them.
             state_bytes
+                .saturating_add(largest)
                 .saturating_mul(ITEM / 4)
-                .saturating_mul(2)
                 .saturating_add(rows.saturating_mul(OVERHEAD))
         } else {
             rows.saturating_mul(RAW_ROW)
@@ -320,6 +321,7 @@ impl KllSketchAcc {
         self.recharge(groups);
         Ok(())
     }
+
     /// The bytes of group `g`'s sketch; a group with none has zero bytes (the sentinel `merge` skips).
     fn bytes(&self, g: u32) -> Result<Vec<u8>> {
         match self.groups.get(g as usize) {

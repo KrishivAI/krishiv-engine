@@ -212,7 +212,14 @@ impl<V: Value> Acc<V> {
             .saturating_add(OVERHEAD)
     }
 
-    fn projected(&self, new: usize, rows: usize, states: bool, state_bytes: usize) -> usize {
+    fn projected(
+        &self,
+        new: usize,
+        rows: usize,
+        states: bool,
+        state_bytes: usize,
+        largest: usize,
+    ) -> usize {
         let full = self.full();
         let cap = self.slots.len().saturating_add(new).saturating_mul(full);
         let growth = if states || self.takes_sketches() {
@@ -231,9 +238,10 @@ impl<V: Value> Acc<V> {
         };
         // Raw rows: `state_bytes` is the largest key array, copied into one buffer while it hashes.
         let transient = if states || self.takes_sketches() {
-            // `tuple::from_bytes` decodes each input sketch whole into an owned compact sketch before it is folded
-            // into the (capped) union, whatever the destination's `lgNomEntries`: input-proportional scratch.
-            state_bytes.saturating_mul(TABLE_BYTES_PER_STATE_BYTE)
+            // `tuple::from_bytes` decodes one input sketch whole into an owned compact sketch, folds it into the
+            // (capped) union and drops it, whatever the destination's `lgNomEntries`: scratch in proportion to the
+            // largest input, not to the batch.
+            largest.saturating_mul(TABLE_BYTES_PER_STATE_BYTE)
         } else {
             state_bytes
         };
@@ -611,8 +619,9 @@ impl TupleSketchAcc {
         rows: usize,
         states: bool,
         state_bytes: usize,
+        largest: usize,
     ) -> usize {
-        each_acc!(self, a => a.projected(new, rows, states, state_bytes))
+        each_acc!(self, a => a.projected(new, rows, states, state_bytes, largest))
     }
 
     /// Folds one batch of raw inputs: `args` is the key and the summary for `tuple_sketch_agg_*`, the sketch column

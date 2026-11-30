@@ -760,14 +760,21 @@ impl Accumulator {
     /// [`projected`](Self::projected) for one partition of a row table that gets `rows` of a batch (an upper bound
     /// on the groups it adds too), no columns at hand: the HLL sketch accumulators bound their growth by those rows,
     /// the room this partition's groups have left, and (raw values) its largest sketch; from partial states every
-    /// row is charged a whole sketch (`states`). The other accumulators read the whole batch's columns instead
+    /// row is charged a whole sketch (`states`). `largest` is the largest input sketch of the column, which a fold
+    /// holds decoded (0 for raw values). The other accumulators read the whole batch's columns instead
     /// (`projected`).
-    pub(crate) fn projected_part(&self, rows: usize, states: bool, state_bytes: usize) -> usize {
+    pub(crate) fn projected_part(
+        &self,
+        rows: usize,
+        states: bool,
+        state_bytes: usize,
+        largest: usize,
+    ) -> usize {
         match &self.kind {
             Kind::HllSketch(h) => h.projected(rows, rows, states),
             Kind::ThetaSketch(h) => h.projected(rows, rows, states, state_bytes),
-            Kind::KllSketch(h) => h.projected(rows, rows, states, state_bytes),
-            Kind::TupleSketch(h) => h.projected(rows, rows, states, state_bytes),
+            Kind::KllSketch(h) => h.projected(rows, rows, states, state_bytes, largest),
+            Kind::TupleSketch(h) => h.projected(rows, rows, states, state_bytes, largest),
             _ => self.projected(rows, None, None, false),
         }
     }
@@ -884,16 +891,8 @@ impl Accumulator {
                 } else {
                     0
                 };
-                h.projected(
-                    new,
-                    arg.map_or(0, arrow_array::Array::len),
-                    states,
-                    state_bytes,
-                )
-            }
-            Kind::KllSketch(h) => {
-                let state_bytes = if states || h.takes_sketches() {
-                    arg.map_or(0, |c| super::theta_sketch::sketch_bytes(c.as_ref()))
+                let largest = if state_bytes > 0 {
+                    arg.map_or(0, |c| super::theta_sketch::largest_sketch_bytes(c.as_ref()))
                 } else {
                     0
                 };
@@ -902,6 +901,26 @@ impl Accumulator {
                     arg.map_or(0, arrow_array::Array::len),
                     states,
                     state_bytes,
+                    largest,
+                )
+            }
+            Kind::KllSketch(h) => {
+                let state_bytes = if states || h.takes_sketches() {
+                    arg.map_or(0, |c| super::theta_sketch::sketch_bytes(c.as_ref()))
+                } else {
+                    0
+                };
+                let largest = if state_bytes > 0 {
+                    arg.map_or(0, |c| super::theta_sketch::largest_sketch_bytes(c.as_ref()))
+                } else {
+                    0
+                };
+                h.projected(
+                    new,
+                    arg.map_or(0, arrow_array::Array::len),
+                    states,
+                    state_bytes,
+                    largest,
                 )
             }
             Kind::ThetaSketch(h) => {

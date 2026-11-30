@@ -57,7 +57,7 @@ fn a_sketch_counts_distinct_keys_per_group_and_skips_filtered_rows() {
     assert!(!acc.takes_sketches());
     assert!(acc.size() > 0);
     assert!(acc.state_bound(0) > 0);
-    assert!(acc.projected(4, 100, true, 1000) >= acc.projected(0, 1, false, 0));
+    assert!(acc.projected(4, 100, true, 1000, 10) >= acc.projected(0, 1, false, 0, 0));
     acc.reserve(3);
 }
 
@@ -192,4 +192,16 @@ fn bad_arguments_and_state_bytes_are_errors() {
             .unwrap_err(),
         "INTERNAL_ERROR",
     );
+}
+
+#[test]
+fn the_decode_scratch_is_the_largest_input_sketch_not_the_batch() {
+    let mut acc = TupleSketchAcc::new(TupleSketchOp::Union, false, 12, Mode::Sum).unwrap();
+    acc.resize(1);
+    // One 64 KiB sketch, then the same sketch repeated: the capped union growth is already at its cap, and the
+    // scratch holds one decoded input.
+    let one = 64 * 1024;
+    let projected = |rows: usize| acc.projected(0, rows, false, rows * one, one);
+    assert_eq!(projected(8192), projected(1));
+    assert!(projected(1) >= acc.size() + one);
 }

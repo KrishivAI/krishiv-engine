@@ -84,11 +84,11 @@ fn the_memory_projection_grows_with_new_groups_and_rows() {
     acc.resize(1);
     acc.update(&[0; 100], &longs(&[7; 100]), |_| true).unwrap();
     assert!(acc.state_bound(0) > 0);
-    assert!(acc.projected(10, 1000, false, 0) > acc.projected(0, 10, false, 0));
+    assert!(acc.projected(10, 1000, false, 0, 0) > acc.projected(0, 10, false, 0, 0));
     // The projection made before the groups and rows arrive covers what `size()` then reports.
     let mut grown = KllSketchAcc::new(KllSketchOp::Sketch(KllType::Bigint, 200)).unwrap();
     let rows = 5000;
-    let bound = grown.projected(64, rows, false, 0);
+    let bound = grown.projected(64, rows, false, 0, 0);
     grown.reserve(64);
     grown.resize(64);
     let groups: Vec<u32> = (0..rows).map(|i| u32::try_from(i % 64).unwrap()).collect();
@@ -113,4 +113,15 @@ fn a_mismatched_column_length_and_bad_state_bytes_are_errors() {
         err.to_string().contains("KLL_INVALID_INPUT_SKETCH_BUFFER"),
         "{err}"
     );
+}
+
+#[test]
+fn a_merge_projects_one_decoded_input_beside_the_items_it_keeps() {
+    let acc = KllSketchAcc::new(KllSketchOp::Merge(KllType::Bigint, None)).unwrap();
+    let one = 4096;
+    let projected = |rows: usize| acc.projected(0, rows, false, rows * one, one);
+    let kept = |rows: usize| acc.projected(0, rows, false, rows * one, 0);
+    // The decoded input is the same for any number of rows; only the kept items grow with them.
+    assert_eq!(projected(1) - kept(1), projected(100) - kept(100));
+    assert!(projected(1) > kept(1));
 }

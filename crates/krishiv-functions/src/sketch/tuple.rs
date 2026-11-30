@@ -346,8 +346,7 @@ pub fn update_int_words<V: Value>(
     value: V,
 ) {
     if len > 0 {
-        scratch.clear();
-        scratch.reserve(len.saturating_mul(4));
+        refill(scratch, len.saturating_mul(4));
         for v in keys {
             scratch.extend_from_slice(&v.to_le_bytes());
         }
@@ -366,12 +365,22 @@ pub fn update_long_words<V: Value>(
     value: V,
 ) {
     if len > 0 {
-        scratch.clear();
-        scratch.reserve(len.saturating_mul(8));
+        refill(scratch, len.saturating_mul(8));
         for v in keys {
             scratch.extend_from_slice(&v.to_le_bytes());
         }
         s.update(raw_bytes::from_slice(scratch), value);
+    }
+}
+
+/// Empties `scratch` with room for `bytes` and no more: the aggregate reserves memory for the largest key array of a
+/// batch, so the buffer must not double past it, and a smaller buffer is freed before the larger one is allocated.
+fn refill(scratch: &mut Vec<u8>, bytes: usize) {
+    if scratch.capacity() < bytes {
+        *scratch = Vec::new();
+        scratch.reserve_exact(bytes);
+    } else {
+        scratch.clear();
     }
 }
 
@@ -666,6 +675,20 @@ mod tests {
     const SPARK_DOUBLE: &str = "02030901000ACC93020000000000000015F97DCBBD86A105000000000000084000C397FC1281709D1E000000000000084000";
     const SPARK_INTEGER: &str =
         "02030901000ACC93020000000000000015F97DCBBD86A1050300000000C397FC1281709D1E0300000000";
+
+    #[test]
+    fn the_key_buffer_holds_the_largest_array_and_no_more() {
+        let mut s = new_sketch::<f64>(12, Mode::Sum, "t").unwrap();
+        let mut scratch = Vec::new();
+        for len in [32_768, 32_769, 3] {
+            update_int_words(&mut s, &mut scratch, len, std::iter::repeat_n(1, len), 1.0);
+        }
+        assert_eq!(scratch.capacity(), 32_769 * 4);
+        for len in [20_000, 20_001, 3] {
+            update_long_words(&mut s, &mut scratch, len, std::iter::repeat_n(1, len), 1.0);
+        }
+        assert_eq!(scratch.capacity(), 20_001 * 8);
+    }
 
     #[test]
     fn reads_and_rewrites_spark_bytes() {

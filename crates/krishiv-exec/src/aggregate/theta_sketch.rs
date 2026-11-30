@@ -84,6 +84,14 @@ pub(crate) fn largest_array_bytes(a: &dyn arrow_array::Array) -> usize {
     }
 }
 
+/// The byte length of the largest sketch of a sketch column: a fold decodes one input at a time.
+pub(crate) fn largest_sketch_bytes(a: &dyn arrow_array::Array) -> usize {
+    (0..a.len())
+        .map(|i| sketch_row_bytes(a, i))
+        .max()
+        .unwrap_or(0)
+}
+
 /// The byte length of row `i` of a sketch column (0 for a null row); a column of another carrier is shared
 /// evenly over its rows.
 pub(crate) fn sketch_row_bytes(a: &dyn arrow_array::Array, i: usize) -> usize {
