@@ -225,8 +225,12 @@ impl RowTable {
         if let Some(r) = found {
             return Ok(r);
         }
-        let shape = (stride, *bits, *refs, views.as_ref());
-        let r = push_row(parts, sketches, groups, shape, (key, key_heap), h)?;
+        let r = if S > 0 {
+            push_row_n::<S>(parts, sketches, groups, (*bits, *refs), key, h)?
+        } else {
+            let shape = (stride, *bits, *refs, views.as_ref());
+            push_row(parts, sketches, groups, shape, (key, key_heap), h)?
+        };
         if index.len() >= limit {
             index.clear();
             *unique = false;
@@ -254,6 +258,40 @@ impl RowTable {
             h,
         )
     }
+}
+
+/// [`push_row`] for a table without views whose stride is the constant
+/// `S`: the key row is copied as one `S`-byte chunk (K1 step 2b
+/// prototype).
+#[inline(always)]
+fn push_row_n<const S: usize>(
+    parts: &mut [Part],
+    sketches: &mut Option<Vec<Hll>>,
+    groups: &mut usize,
+    (bits, refs): (u32, Refs),
+    key: &[u8],
+    h: u64,
+) -> Result<u32> {
+    let p = part_of(h, bits);
+    let part = parts
+        .get_mut(p)
+        .ok_or_else(|| internal(format!("radix partition {p} out of range")))?;
+    let row = part.rows.len() / S;
+    if row > refs.mask() as usize {
+        return Err(unsupported(format!(
+            "more than 2^{} groups in one radix partition of an aggregation table",
+            refs.row_bits()
+        )));
+    }
+    let key = key
+        .first_chunk::<S>()
+        .ok_or_else(|| internal("a key row shorter than the stride".to_owned()))?;
+    part.rows.extend_from_slice(key);
+    if let Some(s) = sketches.as_mut().and_then(|s| s.get_mut(p)) {
+        s.add(h);
+    }
+    *groups += 1;
+    Ok(refs.make(p, row))
 }
 
 /// Whether the first `S` bytes of `row` and `key` are equal, as `S / 8`
