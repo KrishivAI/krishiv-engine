@@ -166,7 +166,7 @@ or delete the release tag** (`v0.2.0`): a published tag is permanent.
    artifact workflows; `publish-crates.yml` runs `ci.yml` on the ref instead and does not call it) first accepts a
    completed Nightly (heavy) run on exactly the commit (scheduled or dispatched; a release branch has no schedule) whose
    `ci /` jobs are green, else the latest scheduled run on main; the fallback accepts exactly one
-   `.github`-only commit whose parent a green scheduled nightly covers; any second commit, a commit that touches
+   `.github`-only commit whose parent a green nightly run (scheduled, or dispatched on the release commit) covers; any second commit, a commit that touches
    other paths, or a file list too long to check (300 files) is refused.
 
 Two things learned from 0.2.0:
@@ -237,7 +237,7 @@ databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and th
 `> after.json` afterwards, then run `cargo xtask ci-time --compare before.json after.json` (median and p90 of the
 PR gate). Then, in order (each step after the check is the owner's):
 
-1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`; the latest scheduled nightly is green on the commit.
+1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`; a green nightly run covers the commit: a release branch is not `main`, so the scheduled nightly never runs on it. Dispatch one on the release commit (`gh workflow run nightly.yml --ref <release branch>`) and tag only when its `ci /` jobs are green; `.github/scripts/require-green-nightly.sh` accepts that dispatched run (v0.3.0's binaries run failed because only the scheduled run on `main` counted).
 2. `cargo xtask changelog assemble X.Y.Z`, review the section, merge the release PR.
 3. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`.
 4. Sign and push the tag (`git tag -s`, `git verify-tag`).
