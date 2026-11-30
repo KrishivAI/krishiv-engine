@@ -24,9 +24,11 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, Float64Type};
 use arrow_array::{Array, ArrayRef, BooleanArray, make_array};
-use arrow_buffer::{BooleanBuffer, MutableBuffer, NullBuffer};
+use arrow_buffer::{
+    BooleanBuffer, Buffer, MutableBuffer, NullBuffer, NullBufferBuilder, OffsetBuffer, ScalarBuffer,
+};
 use arrow_data::ArrayData;
-use arrow_schema::DataType;
+use arrow_schema::{ArrowError, DataType};
 use krishiv_common::error::KrishivUnsupportedFeature;
 
 use crate::error::{Result, internal};
@@ -146,7 +148,124 @@ pub struct RowLayout {
     hashed: bool,
     /// Buffers of encoded batches that were dropped, for the next batch.
     spares: Arc<Spares>,
+    /// The encoder specialized to this layout's shape, for batches whose
+    /// keys have no NULLs (E1; `None`: the general [`RowLayout::encode`]).
+    fast: Option<FastEncode>,
 }
+
+/// An encoder of hashed key rows of one fixed shape: rows (zero-filled,
+/// `n` strides), hashes (`n`), and each key column's value bytes (`n`
+/// values; unused entries empty). Byte-for-byte what the general path
+/// writes for the same batch without NULLs (study 53, lever E1).
+type FastEncode = fn(&mut [u8], &mut [u64], [&[u8]; 2]);
+
+/// Stride and value offsets of a hashed layout of `k` (1 or 2) fixed keys
+/// of widths `w0`, `w1` (4 or 8), with validity bytes if `nullable`: the
+/// placement of [`RowLayout::with_shape`] (widest first, ties in order).
+const fn fast_place(nullable: bool, k: usize, w0: usize, w1: usize) -> [usize; 3] {
+    let start = if nullable { 16 } else { KEYS_START };
+    if k == 1 {
+        let end = (start + w0).div_ceil(8) * 8;
+        let stride = if end < KEYS_START + 8 {
+            KEYS_START + 8
+        } else {
+            end
+        };
+        return [stride, start, 0];
+    }
+    let stride = (start + w0 + w1).div_ceil(8) * 8;
+    if w1 > w0 {
+        [stride, start + w1, start]
+    } else {
+        [stride, start, start + w0]
+    }
+}
+
+/// The little-endian value `v` zero-extended to a word, as the general
+/// path hashes a value of at most 8 bytes.
+#[inline]
+fn load<const W: usize>(v: &[u8; W]) -> u64 {
+    let mut word = [0u8; 8];
+    word[..W].copy_from_slice(v);
+    u64::from_le_bytes(word)
+}
+
+/// [`FastEncode`] for one shape (`S` the stride, `K` keys, key `i` of
+/// width `Wi` at offset `Oi`): one loop over the rows, every offset known
+/// at compile time. Study 53 step 0.5: 2.5-2.8x the general path on one
+/// `i64` and on `i32` + `i64`; a loop over a column list is slower than
+/// today's, so each shape gets its own copy.
+fn encode_fixed<
+    const S: usize,
+    const K: usize,
+    const W0: usize,
+    const O0: usize,
+    const W1: usize,
+    const O1: usize,
+>(
+    rows: &mut [u8],
+    hashes: &mut [u64],
+    values: [&[u8]; 2],
+) {
+    const {
+        assert!(O0 + W0 <= S && O1 + W1 <= S && W0 <= 8 && W1 <= 8);
+    }
+    let start = fold(SEEDLESS, MIX);
+    let (rows, _) = rows.as_chunks_mut::<S>();
+    let (a, _) = values[0].as_chunks::<W0>();
+    if K == 1 {
+        for ((row, h), v) in rows.iter_mut().zip(hashes.iter_mut()).zip(a) {
+            let x = fold(mix(start, load(v)), FINISH);
+            row[O0..O0 + W0].copy_from_slice(v);
+            row[..8].copy_from_slice(&x.to_le_bytes());
+            *h = x;
+        }
+        return;
+    }
+    let (b, _) = values[1].as_chunks::<W1>();
+    for (((row, h), v), u) in rows.iter_mut().zip(hashes.iter_mut()).zip(a).zip(b) {
+        let x = fold(mix(mix(start, load(v)), load(u)), FINISH);
+        row[O0..O0 + W0].copy_from_slice(v);
+        row[O1..O1 + W1].copy_from_slice(u);
+        row[..8].copy_from_slice(&x.to_le_bytes());
+        *h = x;
+    }
+}
+
+/// The specialized encoders, one per shape `(nullable, k, w0, w1)` (a
+/// one-key shape names `w1` 8, unused).
+macro_rules! fast_encoders {
+    ($(($n:literal, $k:literal, $w0:literal, $w1:literal)),* $(,)?) => {
+        fn fast_encoder(nullable: bool, k: usize, w0: usize, w1: usize) -> Option<FastEncode> {
+            match (nullable, k, w0, w1) {
+                $(($n, $k, $w0, $w1) => Some(encode_fixed::<
+                    { fast_place($n, $k, $w0, $w1)[0] },
+                    $k,
+                    $w0,
+                    { fast_place($n, $k, $w0, $w1)[1] },
+                    $w1,
+                    { fast_place($n, $k, $w0, $w1)[2] },
+                >),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+fast_encoders!(
+    (false, 1, 4, 8),
+    (false, 1, 8, 8),
+    (true, 1, 4, 8),
+    (true, 1, 8, 8),
+    (false, 2, 4, 4),
+    (false, 2, 4, 8),
+    (false, 2, 8, 4),
+    (false, 2, 8, 8),
+    (true, 2, 4, 4),
+    (true, 2, 4, 8),
+    (true, 2, 8, 4),
+    (true, 2, 8, 8),
+);
 
 /// Most spare buffer sets a layout keeps.
 const SPARE_SETS: usize = 16;
@@ -306,6 +425,7 @@ impl RowLayout {
             (true, true, 16) => Compare::Two,
             _ => Compare::Words,
         };
+        let fast = Self::fast_for(hashed, &columns, next_bit > 0, stride);
         Ok(Self {
             columns,
             stride,
@@ -316,7 +436,56 @@ impl RowLayout {
             validity_at,
             hashed,
             spares: Arc::default(),
+            fast,
         })
+    }
+
+    /// The specialized encoder of a hashed layout of one or two fixed keys
+    /// of width 4 or 8, if its placement is the one `encode_fixed` assumes.
+    fn fast_for(
+        hashed: bool,
+        columns: &[Column],
+        nullable: bool,
+        stride: usize,
+    ) -> Option<FastEncode> {
+        let width = |c: &Column| match c.kind {
+            Kind::Fixed(w @ (4 | 8)) => Some(w),
+            _ => None,
+        };
+        if !hashed {
+            return None;
+        }
+        let (k, w0, w1) = match columns {
+            [a] => (1, width(a)?, 8),
+            [a, b] => (2, width(a)?, width(b)?),
+            _ => return None,
+        };
+        let [s, o0, o1] = fast_place(nullable, k, w0, w1);
+        let placed =
+            s == stride && columns[0].offset == o0 && columns.get(1).is_none_or(|c| c.offset == o1);
+        if placed {
+            fast_encoder(nullable, k, w0, w1)
+        } else {
+            None
+        }
+    }
+
+    /// The value bytes of each key column for the specialized encoder, or
+    /// `None` when the batch must take the general path: a NULL (which that
+    /// path encodes, or refuses in a key declared non-nullable), or a column
+    /// of another type or length (which it refuses).
+    fn fast_values(&self, columns: &[ArrayRef], n: usize) -> Option<[Option<ArrayData>; 2]> {
+        let mut out = [None, None];
+        for ((slot, column), array) in out.iter_mut().zip(&self.columns).zip(columns) {
+            if array.len() != n
+                || array.data_type() != &column.data_type
+                || array.logical_null_count() > 0
+            {
+                return None;
+            }
+            *slot = Some(array.to_data());
+        }
+        Some(out)
     }
 
     /// The layout of a hash join's keys: only keys compared with `<=>`
@@ -420,22 +589,34 @@ impl RowLayout {
                     c.null_bit
                         .is_none_or(|bit| r[self.validity_at + bit / 8] & (1 << (bit % 8)) == 0)
                 };
-                let values = rows.iter().map(|&(r, heap)| {
+                // The values go back to back into one buffer as they are
+                // read, so a string column is checked as UTF-8 once over its
+                // bytes, not value by value into a list of `&str`
+                // (ClickBench q14: 7.7% of samples in `from_utf8`).
+                // The value bytes, summed first so the buffer is sized once.
+                let bytes: usize = rows
+                    .iter()
+                    .filter(|&&(r, _)| valid(r))
+                    .map(|&(r, _)| view_len(r, c.offset))
+                    .sum();
+                let mut values = ByteValues::with_capacity(rows.len(), bytes);
+                for &(r, heap) in rows {
                     if !valid(r) {
-                        return Ok(None);
+                        values.push_null();
+                        continue;
                     }
                     let len = view_len(r, c.offset);
                     if len <= INLINE_MAX {
-                        Ok(Some(&r[c.offset + 4..c.offset + 4 + len]))
+                        values.push(&r[c.offset + 4..c.offset + 4 + len]);
                     } else {
                         let start = usize::try_from(word(r, c.offset + 8)).unwrap_or(usize::MAX);
-                        heap.get(start..start.saturating_add(len))
-                            .map(Some)
-                            .ok_or_else(|| internal("a row view outside its heap".to_owned()))
+                        let bytes = heap
+                            .get(start..start.saturating_add(len))
+                            .ok_or_else(|| internal("a row view outside its heap".to_owned()))?;
+                        values.push(bytes);
                     }
-                });
-                let values = values.collect::<Result<Vec<Option<&[u8]>>>>()?;
-                strings_array(&c.data_type, &values)
+                }
+                values.finish(&c.data_type)
             })
             .collect()
     }
@@ -515,6 +696,23 @@ impl RowLayout {
             hashed: self.hashed,
             spares: Some(Arc::clone(&self.spares)),
         };
+        if let Some(fast) = self.fast
+            && let Some(arrays) = self.fast_values(columns, n)
+        {
+            let mut values: [&[u8]; 2] = [&[], &[]];
+            for ((value, data), column) in values.iter_mut().zip(&arrays).zip(&self.columns) {
+                let (Some(data), Kind::Fixed(w)) = (data, column.kind) else {
+                    continue;
+                };
+                *value = data
+                    .buffers()
+                    .first()
+                    .and_then(|b| b.as_slice().get(data.offset() * w..(data.offset() + n) * w))
+                    .ok_or_else(|| internal("fixed-width key buffer too short".to_owned()))?;
+            }
+            fast(&mut keys.rows, &mut keys.hashes, values);
+            return Ok(keys);
+        }
         let strings = foldhash::fast::FixedState::with_seed(SEEDLESS);
         for (column, array) in self.columns.iter().zip(columns) {
             if array.len() != n {
@@ -693,6 +891,16 @@ impl EncodedKeys {
     #[cfg(test)]
     pub(super) fn hashes_mut(&mut self) -> &mut [u64] {
         &mut self.hashes
+    }
+
+    /// Bytes of one row.
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
+    /// Every row's bytes, back to back.
+    pub fn rows(&self) -> &[u8] {
+        &self.rows
     }
 
     /// Row `i`'s bytes (empty if out of range).
@@ -1036,28 +1244,95 @@ fn gather<const N: usize>(out: &mut [u8], rows: &[&[u8]], at: usize) {
     }
 }
 
-/// An array of string or binary `data_type` holding `values`.
-fn strings_array(data_type: &DataType, values: &[Option<&[u8]>]) -> Result<ArrayRef> {
-    use arrow_array::{
-        BinaryArray, BinaryViewArray, LargeBinaryArray, LargeStringArray, StringArray,
-        StringViewArray,
-    };
-    let text = || {
-        values
-            .iter()
-            .map(|v| v.map(std::str::from_utf8).transpose())
-            .collect::<std::result::Result<Vec<Option<&str>>, _>>()
-            .map_err(|e| internal(format!("a row string is not UTF-8: {e}")))
-    };
-    Ok(match data_type {
-        DataType::Utf8 => Arc::new(StringArray::from(text()?)),
-        DataType::LargeUtf8 => Arc::new(LargeStringArray::from(text()?)),
-        DataType::Utf8View => Arc::new(StringViewArray::from(text()?)),
-        DataType::Binary => Arc::new(BinaryArray::from(values.to_vec())),
-        DataType::LargeBinary => Arc::new(LargeBinaryArray::from(values.to_vec())),
-        DataType::BinaryView => Arc::new(BinaryViewArray::from(values.to_vec())),
-        t => return Err(internal(format!("no row view decoding for {t}"))),
-    })
+/// String or binary values decoded from rows, back to back: one offsets
+/// list and one value buffer, the layout of a `LargeUtf8` / `LargeBinary`
+/// array. [`finish`](Self::finish) validates a string column once over all
+/// its bytes (arrow's `try_new`: one `from_utf8`, then every offset on a
+/// character boundary), and a view column takes the buffer as its one data
+/// block without copying or checking it again. Inline view values (up to
+/// 12 bytes) then sit both in the views and in that block, and past 4 GiB
+/// of values `StringViewArray::from(&LargeStringArray)` copies into blocks.
+struct ByteValues {
+    offsets: Vec<i64>,
+    bytes: Vec<u8>,
+    nulls: NullBufferBuilder,
+}
+
+impl ByteValues {
+    fn with_capacity(rows: usize, bytes: usize) -> Self {
+        let mut offsets = Vec::with_capacity(rows + 1);
+        offsets.push(0);
+        Self {
+            offsets,
+            bytes: Vec::with_capacity(bytes),
+            nulls: NullBufferBuilder::new(rows),
+        }
+    }
+
+    fn push(&mut self, value: &[u8]) {
+        self.bytes.extend_from_slice(value);
+        // A `Vec` never holds more than `isize::MAX` bytes.
+        self.offsets
+            .push(i64::try_from(self.bytes.len()).unwrap_or(i64::MAX));
+        self.nulls.append_non_null();
+    }
+
+    fn push_null(&mut self) {
+        self.offsets
+            .push(i64::try_from(self.bytes.len()).unwrap_or(i64::MAX));
+        self.nulls.append_null();
+    }
+
+    /// The array of string or binary `data_type` holding the values.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a string that is not UTF-8 (a corrupt row), a
+    /// `Utf8` / `Binary` column past its 2 GiB offsets, or a type rows do not
+    /// store as views.
+    fn finish(mut self, data_type: &DataType) -> Result<ArrayRef> {
+        use arrow_array::{BinaryArray, BinaryViewArray, LargeBinaryArray, StringViewArray};
+        use krishiv_kernels::unsafe_utf8::{StringArrayError, string_array};
+        let nulls = self.nulls.finish();
+        let values = Buffer::from_vec(self.bytes);
+        let not_utf8 =
+            |e: StringArrayError| internal(format!("row strings do not form an array: {e}"));
+        let not_bytes = |e: ArrowError| internal(format!("row bytes do not form an array: {e}"));
+        let large = OffsetBuffer::new(ScalarBuffer::from(self.offsets));
+        let small = |large: &OffsetBuffer<i64>| {
+            large
+                .iter()
+                .map(|&o| i32::try_from(o))
+                .collect::<std::result::Result<Vec<i32>, _>>()
+                .map(|o| OffsetBuffer::new(ScalarBuffer::from(o)))
+                .map_err(|_| {
+                    internal(format!(
+                        "{} bytes of {data_type} values in one row batch",
+                        values.len()
+                    ))
+                })
+        };
+        Ok(match data_type {
+            // Checked once (`simdutf8`, then every offset on a character
+            // boundary) by the kernels' helper, not by arrow's `try_new`.
+            DataType::Utf8 => {
+                Arc::new(string_array(small(&large)?, values, nulls).map_err(not_utf8)?)
+            }
+            DataType::LargeUtf8 => Arc::new(string_array(large, values, nulls).map_err(not_utf8)?),
+            DataType::Utf8View => Arc::new(StringViewArray::from(
+                &string_array(large, values, nulls).map_err(not_utf8)?,
+            )),
+            DataType::Binary => {
+                Arc::new(BinaryArray::try_new(small(&large)?, values, nulls).map_err(not_bytes)?)
+            }
+            DataType::LargeBinary => {
+                Arc::new(LargeBinaryArray::try_new(large, values, nulls).map_err(not_bytes)?)
+            }
+            DataType::BinaryView => Arc::new(BinaryViewArray::from(
+                &LargeBinaryArray::try_new(large, values, nulls).map_err(not_bytes)?,
+            )),
+            t => return Err(internal(format!("no row view decoding for {t}"))),
+        })
+    }
 }
 
 /// Rows taken out of [`EncodedKeys`] by [`EncodedKeys::gather`].
@@ -1288,5 +1563,138 @@ mod tests {
             )
         };
         assert_eq!(put(&dirty), put(&clean));
+    }
+
+    /// E1: every specialized shape encodes rows and hashes byte for byte
+    /// as the general path does, for every 4- and 8-byte key type, both
+    /// key orders, nullable or not, sliced arrays included; a batch with a
+    /// NULL takes the general path.
+    #[test]
+    fn the_fixed_key_encoders_match_the_general_path() {
+        use arrow_array::{
+            Date32Array, Decimal32Array, Decimal64Array, Int32Array, Int64Array,
+            TimestampMicrosecondArray, UInt32Array, UInt64Array,
+        };
+        let n = 300;
+        let v64 = |s: i64| (0..n).map(move |i| (i as i64 * 0x9E37_79B9 + s) ^ (s << 40));
+        #[expect(clippy::cast_possible_truncation, reason = "test values")]
+        let v32 = |s: i64| v64(s).map(|v| v as i32);
+        #[expect(clippy::cast_sign_loss, reason = "test values")]
+        let four: Vec<ArrayRef> = vec![
+            Arc::new(Int32Array::from_iter_values(v32(1).map(|v| -v.abs()))),
+            Arc::new(Date32Array::from_iter_values(v32(2))),
+            Arc::new(UInt32Array::from_iter_values(v32(5).map(|v| v as u32))),
+            Arc::new(
+                Decimal32Array::from_iter_values(v32(6).map(|v| v % 100_000))
+                    .with_precision_and_scale(9, 2)
+                    .expect("decimal"),
+            ),
+        ];
+        #[expect(clippy::cast_sign_loss, reason = "test values")]
+        let eight: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from_iter_values(v64(3))),
+            Arc::new(TimestampMicrosecondArray::from_iter_values(v64(4))),
+            Arc::new(UInt64Array::from_iter_values(v64(7).map(|v| v as u64))),
+            Arc::new(
+                Decimal64Array::from_iter_values(v64(8).map(|v| v % 1_000_000_000))
+                    .with_precision_and_scale(18, 3)
+                    .expect("decimal"),
+            ),
+        ];
+        let all: Vec<&ArrayRef> = four.iter().chain(&eight).collect();
+        let mut cases: Vec<Vec<ArrayRef>> = all.iter().map(|a| vec![Arc::clone(a)]).collect();
+        for a in &all {
+            for b in &all {
+                cases.push(vec![Arc::clone(a), Arc::clone(b)]);
+            }
+        }
+        let mut shapes = 0;
+        for columns in &cases {
+            let types: Vec<DataType> = columns.iter().map(|c| c.data_type().clone()).collect();
+            for nullable in [vec![false; types.len()], vec![true; types.len()]]
+                .into_iter()
+                .chain((types.len() == 2).then(|| vec![false, true]))
+            {
+                let layout = RowLayout::new(&types, &nullable).expect("layout");
+                assert!(layout.fast.is_some(), "{types:?} {nullable:?}");
+                shapes += 1;
+                let general = RowLayout {
+                    fast: None,
+                    ..layout.clone()
+                };
+                let sliced: Vec<ArrayRef> = columns.iter().map(|c| c.slice(7, n - 20)).collect();
+                for batch in [columns, &sliced] {
+                    let (a, b) = (
+                        layout.encode(batch).expect("fast"),
+                        general.encode(batch).expect("general"),
+                    );
+                    assert_eq!(a.rows, b.rows, "{types:?} {nullable:?}");
+                    assert_eq!(a.hashes, b.hashes, "{types:?} {nullable:?}");
+                }
+            }
+        }
+        assert_eq!(shapes, 8 * 2 + 64 * 3);
+        // A batch with a NULL takes the general path: a nullable key writes
+        // its bit, a join key compared with `=` its zero bytes, a key
+        // declared non-nullable refuses it; so does a column of another
+        // length.
+        let with_null: ArrayRef = Arc::new(Int64Array::from(vec![Some(1), None, Some(3)]));
+        let other: ArrayRef = Arc::new(Int32Array::from(vec![Some(-4), Some(5), None]));
+        for layout in [
+            RowLayout::new(&[DataType::Int64, DataType::Int32], &[true, true]),
+            RowLayout::for_join(&[DataType::Int64, DataType::Int32], &[false, true]),
+        ] {
+            let layout = layout.expect("layout");
+            assert!(layout.fast.is_some());
+            let general = RowLayout {
+                fast: None,
+                ..layout.clone()
+            };
+            let batch = [Arc::clone(&with_null), Arc::clone(&other)];
+            let (a, b) = (
+                layout.encode(&batch).expect("fast"),
+                general.encode(&batch).expect("general"),
+            );
+            assert_eq!(a.rows, b.rows);
+            assert_eq!(a.hashes, b.hashes);
+        }
+        let keys = RowLayout::new(&[DataType::Int64], &[true])
+            .expect("layout")
+            .encode(&[Arc::clone(&with_null)])
+            .expect("encode");
+        assert_eq!(keys.row(1)[KEYS_START], 1);
+        assert_ne!(keys.hashes()[0], keys.hashes()[1]);
+        let strict = RowLayout::new(&[DataType::Int64], &[false]).expect("layout");
+        assert!(strict.encode(&[Arc::clone(&with_null)]).is_err());
+        let short: ArrayRef = Arc::new(Int32Array::from(vec![1, 2]));
+        let pair =
+            RowLayout::new(&[DataType::Int64, DataType::Int32], &[false, false]).expect("layout");
+        assert!(pair.encode(&[Arc::clone(&with_null), short]).is_err());
+        // Other widths and types keep the general path.
+        for t in [
+            DataType::Int16,
+            DataType::Float64,
+            DataType::Utf8,
+            DataType::Decimal128(20, 2),
+        ] {
+            assert!(
+                RowLayout::new(&[t], &[false])
+                    .expect("layout")
+                    .fast
+                    .is_none()
+            );
+        }
+        assert!(
+            RowLayout::new(&[const { DataType::Int64 }; 3], &[false; 3])
+                .expect("layout")
+                .fast
+                .is_none()
+        );
+        assert!(
+            RowLayout::for_payload(&[DataType::Int64])
+                .expect("layout")
+                .fast
+                .is_none()
+        );
     }
 }
