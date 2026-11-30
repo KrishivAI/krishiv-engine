@@ -196,9 +196,13 @@ fn infer_decimal_and_string_options() {
         matches!(got[0], Some(DataType::Decimal128(_, _))),
         "{got:?}"
     );
-    // Negative scale widens the precision: 1e3 -> DECIMAL(4,0).
-    let got = infer_json(&strs(&[Some("1e3")]), &pref).unwrap();
-    assert_eq!(got[0], Some(DataType::Decimal128(4, 0)));
+    // A negative scale is refused, as Spark's `DecimalType` refuses it
+    // (`tests/fixtures/spark-4.3.0/json-prefers-decimal.json`).
+    let err = infer_json(&strs(&[Some("1e3")]), &pref).unwrap_err();
+    assert!(
+        err.to_string().contains("NEGATIVE_SCALE_DISALLOWED"),
+        "{err}"
+    );
     // Over-wide decimal falls back to DOUBLE.
     let wide = format!("0.{}", "1".repeat(50));
     let got = infer_json(&strs(&[Some(&wide)]), &pref).unwrap();
@@ -332,7 +336,7 @@ fn options_every_flag_and_mode() {
         ("primitivesAsString", "true"),
         ("prefersDecimal", "TRUE"),
         ("allowComments", "true"),
-        ("allowSingleQuotes", " True "),
+        ("allowSingleQuotes", "True"),
         ("allowNumericLeadingZeros", "true"),
         ("allowBackslashEscapingAnyCharacter", "true"),
         ("allowUnquotedFieldNames", "true"),
@@ -356,6 +360,9 @@ fn options_every_flag_and_mode() {
     assert!(opts.allow_unquoted_control_chars);
     assert!(opts.sort_keys);
     assert_eq!(opts.mode, ParseMode::Permissive);
+    // Scala's `toBoolean` does not trim (Spark 4.2.1 / 4.3.0 runs).
+    let padded = BTreeMap::from([("allowSingleQuotes".to_owned(), " True ".to_owned())]);
+    assert!(JsonOptions::from_map(&padded).is_err());
 
     for (mode, expect) in [
         ("PERMISSIVE", ParseMode::Permissive),
@@ -370,10 +377,12 @@ fn options_every_flag_and_mode() {
     // Unknown mode keeps the default; unknown and file-only options ignored.
     let o = opts_map(&[("mode", "BOGUS"), ("multiLine", "true"), ("whatever", "1")]);
     assert_eq!(o.mode, ParseMode::Permissive);
-    // False spellings stay false.
-    let o = opts_map(&[("sortKeys", "yes"), ("primitivesAsString", "0")]);
-    assert!(!o.sort_keys);
-    assert!(!o.primitives_as_string);
+    // Spellings other than `true` / `false` are refused, as Spark's
+    // `toBoolean` refuses them.
+    for (k, v) in [("sortKeys", "yes"), ("primitivesAsString", "0")] {
+        let m = BTreeMap::from([(k.to_owned(), v.to_owned())]);
+        assert!(JsonOptions::from_map(&m).is_err(), "{k}={v}");
+    }
     // Bad patterns fail for each of the three.
     for key in ["dateFormat", "timestampFormat", "timestampNTZFormat"] {
         let m: BTreeMap<String, String> = BTreeMap::from([(key.to_owned(), "QQQ".to_owned())]);
@@ -1528,6 +1537,25 @@ fn write_every_arrow_type() {
     assert_eq!(
         write(&col, &keep_sort),
         [Some("{\"a\":null,\"b\":1}".to_owned())]
+    );
+    // A `NULL`-typed field (`named_struct('a', 1, 'b', null)`) is a
+    // `NullArray`, with no validity buffer: dropped as well (Spark 4.2.1 and
+    // 4.3.0 write `{"a":1}`; `text-bool-options.json` `json_values`).
+    let typed_null = arrow_array::StructArray::from(vec![
+        (
+            Arc::new(Field::new("a", DataType::Int32, true)),
+            Arc::new(Int32Array::from(vec![Some(1)])) as ArrayRef,
+        ),
+        (
+            Arc::new(Field::new("b", DataType::Null, true)),
+            Arc::new(arrow_array::NullArray::new(1)) as ArrayRef,
+        ),
+    ]);
+    let col: ArrayRef = Arc::new(typed_null);
+    assert_eq!(write(&col, &opts), [Some("{\"a\":1}".to_owned())]);
+    assert_eq!(
+        write(&col, &keep),
+        [Some("{\"a\":1,\"b\":null}".to_owned())]
     );
     // Other Arrow types are rejected.
     let dur: ArrayRef = Arc::new(arrow_array::DurationSecondArray::from(vec![Some(1)]));

@@ -103,12 +103,12 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
     SetOp => ("set_op", 6, Done, "", "SetOp / Union (by name, allow missing) / Distinct", "P3-T012", 1),
     Sort => ("sort", 7, Done, "", "Sort", "P2-T091a", 0),
     Limit => ("limit", 8, Done, "", "Limit", "P2-T091a", 0),
-    Aggregate => ("aggregate", 9, Partial, "GROUP_TYPE_PIVOT", "Aggregate; pivot → Pivot (exists)", "P3-T012", 2),
+    Aggregate => ("aggregate", 9, Partial, "a pivot without values over array, struct, interval, time, variant, geo or map values (Spark needs an orderable type, so it refuses map, variant and geo itself; the host has no literal for the rest yet)", "Aggregate; a pivot without values asks the host for them (`LocalRequest::PivotValues`: Spark's `collectPivotValues`, `execute/pivot_values.rs`); pivot → Project (grouping keys, the pivot column's copy, the columns the aggregates read) under Pivot (krishiv_plan::grouped_pivot, as the DataFrame API)", "P3-T012", 2),
     Sql => ("sql", 10, Partial, "DataFrame arguments (with_relations)", "Sql; the with_relations form (#41) for DataFrame arguments", "P3-T012", 4),
     LocalRelation => ("local_relation", 11, Done, "", "Read(ReadSource::Local) from the Arrow IPC data plus the DDL or JSON schema (createDataFrame), built by the host before translation (TranslateConf::local_relations); no data and no schema is SCHEMA_REQUIRED_FOR_LOCAL_RELATION; the inline size is bounded by the gRPC message limit", "P3-T012a", 1),
     Sample => ("sample", 12, Partial, "with_replacement (Poisson) and deterministic_order (randomSplit)", "Sample (Bernoulli, seed or one drawn per plan, Spark's XORShiftRandom order); Poisson needs a new IR field; deterministic_order needs the per-partition sort", "P3-T012", 3),
     Offset => ("offset", 13, Done, "", "Offset", "P2-T091a", 0),
-    Deduplicate => ("deduplicate", 14, Partial, "a column subset and within_watermark", "Distinct (all columns); a subset is Aggregate with first per non-key column and needs the input columns (analyzer node); within_watermark → P4", "P3-T012", 3),
+    Deduplicate => ("deduplicate", 14, Partial, "within_watermark", "Distinct (all columns); a column subset is ColumnNames Deduplicate (analyzer: aggregate with first per non-key column); within_watermark → P4", "P3-T012", 3),
     Range => ("range", 15, Done, "", "Range", "P2-T091a", 0),
     SubqueryAlias => ("subquery_alias", 16, Done, "", "SubqueryAlias; the qualifier and the alias are the alias parts joined by ALIAS_PART_SEP", "P3-T012", 1),
     Repartition => ("repartition", 17, Partial, "the partition count (spark_partition_id, getNumPartitions)", "Hint(REPARTITION n | COALESCE n): rows pass through unchanged; the count is not applied to the plan; each call adds the warning \"Hint REPARTITION(n) has no effect in a single-node plan.\" to the plan's warnings (Spark logs nothing; whether a client sees them is not checked)", "P3-T012", 3),
@@ -170,11 +170,11 @@ oneof! { expression, EXPRESSION_ROWS, expression::ExprType, "Expression.expr_typ
     Cast => ("cast", 7, Done, "", "Cast", "P2-T091a", 0),
     UnresolvedRegex => ("unresolved_regex", 8, Missing, "", "Star { regex } (the field exists)", "P3-T012", 2),
     SortOrder => ("sort_order", 9, Missing, "", "SortOrder, only inside Sort and Window", "P3-T012", 2),
-    LambdaFunction => ("lambda_function", 10, Missing, "", "Lambda", "P3-T012", 2),
-    Window => ("window", 11, Missing, "", "ExprNode::Window (frames: LOWER_BOUND_REQUIRED_IN_WINDOW_FRAME, UPPER_BOUND_…, WINDOW_FUNCTION_REQUIRED)", "P3-T012", 2),
+    LambdaFunction => ("lambda_function", 10, Partial, "a parameter with a qualified name; a body that reads a column named like a parameter (an attribute, `x.field` or `expr()` without a plan id) is refused with KRISHIV_UNSUPPORTED_FEATURE, since the analyzer would bind it to the parameter; a DataFrame column (df['x']) with a plan id still reads the column", "Lambda (the analyzer binds it as the argument of a higher-order function)", "P3-T012", 2),
+    Window => ("window", 11, Done, "", "ExprNode::Window", "P3-T012", 0),
     UnresolvedExtractValue => ("unresolved_extract_value", 12, Missing, "", "Field", "P3-T012", 2),
     UpdateFields => ("update_fields", 13, Missing, "", "UpdateFields", "P3-T012", 2),
-    UnresolvedNamedLambdaVariable => ("unresolved_named_lambda_variable", 14, Missing, "", "lambda-scoped Column (UNRESOLVED_NAMED_LAMBDA_VARIABLE_REQUIRES_NAME_PART)", "P3-T012", 2),
+    UnresolvedNamedLambdaVariable => ("unresolved_named_lambda_variable", 14, Done, "", "Column read by the lambda's binding (CONNECT_INVALID_PLAN.UNRESOLVED_NAMED_LAMBDA_VARIABLE_REQUIRES_NAME_PART without a name)", "P3-T012", 2),
     CommonInlineUserDefinedFunction => ("common_inline_user_defined_function", 15, Partial, "scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250, additional_includes", "Function over the session's encoded name of an unregistered Python UDF (PythonUdf), its payload registered with the session's UDF workers; Usage on System(udf) before any worker starts", "P3-T014", 6),
     CallFunction => ("call_function", 16, Done, "", "Function (as #3, by name)", "P3-T012", 1),
     NamedArgumentExpression => ("named_argument_expression", 17, Partial, "outside a function call's arguments", "FunctionCall.arg_names", "P3-T012", 1),
@@ -270,8 +270,8 @@ oneof! { literal, LITERAL_ROWS, expression::literal::LiteralType, "Expression.Li
     Struct => ("struct", 24, Done, "", "Literal::{Array,KeyValueMap,Struct}; the type is the root data_type, else the message\'s own type fields", "P3-T012a", 1),
     SpecializedArray => ("specialized_array", 25, Done, "", "Literal::{Array,KeyValueMap,Struct}; the type is the root data_type, else the message\'s own type fields", "P3-T012a", 1),
     Time => ("time", 26, Missing, "", "TIME literals wait for an IR value", "P3-T012", 1),
-    TimestampNtzNanos => ("timestamp_ntz_nanos", 29, Missing, "", "no IR type for nanosecond timestamps", "P3-T012", 1),
-    TimestampLtzNanos => ("timestamp_ltz_nanos", 30, Missing, "", "no IR type for nanosecond timestamps", "P3-T012", 1),
+    TimestampNtzNanos => ("timestamp_ntz_nanos", 29, Missing, "", "nanosecond timestamp literals wait for an IR value", "P3-T012", 1),
+    TimestampLtzNanos => ("timestamp_ltz_nanos", 30, Missing, "", "nanosecond timestamp literals wait for an IR value", "P3-T012", 1),
 }
 
 oneof! { data_kind, DATA_KIND_ROWS, data_type::Kind, "DataType.kind";
@@ -303,8 +303,8 @@ oneof! { data_kind, DATA_KIND_ROWS, data_type::Kind, "DataType.kind";
     Geography => ("geography", 27, Done, "", "DataType", "P2-T091a", 1),
     Unparsed => ("unparsed", 24, Missing, "", "a type string parsed by the SQL type parser", "P3-T012", 1),
     Time => ("time", 28, Done, "", "DataType", "P2-T091a", 1),
-    TimestampNtzNanos => ("timestamp_ntz_nanos", 29, Missing, "", "no IR type for nanosecond timestamps", "P3-T012", 1),
-    TimestampLtzNanos => ("timestamp_ltz_nanos", 30, Missing, "", "no IR type for nanosecond timestamps", "P3-T012", 1),
+    TimestampNtzNanos => ("timestamp_ntz_nanos", 29, Done, "", "DataType::TimestampNtzNanos / TimestampNanos (no precision is 9; 7..9, else INVALID_TIMESTAMP_PRECISION)", "P3-T090", 1),
+    TimestampLtzNanos => ("timestamp_ltz_nanos", 30, Done, "", "DataType::TimestampNtzNanos / TimestampNanos (no precision is 9; 7..9, else INVALID_TIMESTAMP_PRECISION)", "P3-T090", 1),
 }
 
 fn quote(s: &str) -> String {
