@@ -16,6 +16,9 @@ use krishiv_types::{Collation, CollationFamily};
 
 use super::*;
 
+mod names;
+use names::{binary_result, collation_args, distinct_listagg, is_result_arg, selector_args};
+
 /// How firmly an operand carries its collation, weakest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Strength {
@@ -329,60 +332,6 @@ pub(super) fn subquery_key_collation(
         }
         _ => None,
     })
-}
-
-/// How many leading arguments of `name` only select (a null test) and so take no part in the
-/// collation of the result: `nvl2(selector, if_not_null, if_null)`.
-fn selector_args(name: &str) -> usize {
-    usize::from(name.eq_ignore_ascii_case("nvl2"))
-}
-
-/// `listagg(DISTINCT x)` keeps the collation of `x` in its result; the plain call returns an ordinary string.
-fn distinct_listagg(name: &str, distinct: bool) -> bool {
-    distinct && matches!(name, "listagg" | "string_agg")
-}
-
-/// Whether `name` called with `count` arguments returns a binary-collated string whatever its
-/// arguments: the `BINARY_RESULT` calls, except the CASE-like `decode(expr, search, result, ...)`,
-/// which is typed by its result positions (the 2-argument form is the charset decoder).
-fn binary_result(name: &str, count: usize) -> bool {
-    BINARY_RESULT.contains(&name) && !(name == "decode" && count >= 3)
-}
-
-/// Whether argument `index` of `name` (of `count`) is one of its result positions: `if(cond, a, b)`
-/// and `decode(expr, search, result, ..., default)` take their collation from the results alone,
-/// never from the condition or the searched values (those are compared, not returned).
-fn is_result_arg(name: &str, index: usize, count: usize) -> bool {
-    if name.eq_ignore_ascii_case("if") && count == 3 {
-        index >= 1
-    } else if name.eq_ignore_ascii_case("decode") && count >= 3 {
-        // Results sit at 2, 4, ...; an even count ends in the default.
-        index >= 2 && (index.is_multiple_of(2) || index == count - 1)
-    } else {
-        true
-    }
-}
-
-/// How many leading arguments of `name` give the collation of the result: the others are numbers
-/// (`left(str, len)` takes its collation from `str` alone, even when `len` is written
-/// `collate(2, utf8_lcase)`, which Spark casts to an integer).
-fn collation_args(name: &str, n: usize) -> usize {
-    if [
-        "left",
-        "right",
-        "repeat",
-        "substring",
-        "substr",
-        "format_string",
-        "printf",
-    ]
-    .iter()
-    .any(|f| name.eq_ignore_ascii_case(f))
-    {
-        1.min(n)
-    } else {
-        n
-    }
 }
 
 /// Whether a lookup in a map compares keys of a collated type (`m[k]`, `element_at`): the
