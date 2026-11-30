@@ -300,7 +300,11 @@ jobs:
             target/coverage/summary.json
             target/coverage/lcov.info
           retention-days: 30
+      # Also when the floors step above failed: Codecov's `rust` flag came from this upload alone on main,
+      # and the floors have failed every nightly since 2026-11-24, so Codecov held only the Python and
+      # rust-from-python flags (39% against our measured 93.4%). A run without a report uploads nothing.
       - name: Upload to Codecov (informational)
+        if: ${{ !cancelled() && hashFiles('target/coverage/lcov.info') != '' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: target/coverage/lcov.info
