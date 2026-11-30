@@ -281,3 +281,89 @@ fn refresh_of_a_path_forgets_the_facts() {
     .unwrap();
     assert!(note().contains("discovered unique"));
 }
+
+/// TPC-DS q39's shape (N5): `sales(s_item, s_store, qty)` joined with
+/// `items(i_key)`, grouped by its key alone (no payload), and `stores(st_key,
+/// st_name)`, whose name is a payload. The narrow `items` move becomes a
+/// candidate only once `stores` has moved (its keys are then all of the fact
+/// side), so its key is asked for one optimization after `stores`'s: the
+/// session counts and optimizes again while a count proves a new key.
+#[test]
+fn a_key_asked_for_after_another_move_is_counted_and_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::builder().build().unwrap();
+    for (t, q) in [
+        ("items", "SELECT id AS i_key FROM range(1, 1001)"),
+        (
+            "stores",
+            "SELECT id AS st_key, concat('Store#', CAST(id AS STRING)) AS st_name FROM range(1, 11)",
+        ),
+        (
+            "sales",
+            "SELECT id % 1000 + 1 AS s_item, id % 10 + 1 AS s_store, \
+             CAST(id % 7 AS DOUBLE) AS qty FROM range(40000)",
+        ),
+    ] {
+        let df = block_on(s.sql(q)).unwrap();
+        block_on(df.write().parquet(dir.path().join(t).to_str().unwrap())).unwrap();
+    }
+    let query = "SELECT st_name, st_key, i_key, stddev_samp(qty) AS sd, avg(qty) AS m \
+                 FROM sales, items, stores WHERE s_item = i_key AND s_store = st_key \
+                 GROUP BY st_name, st_key, i_key";
+    let open = |rule: bool| {
+        let s = Session::builder().build().unwrap();
+        let on = if rule { "true" } else { "false" };
+        s.conf()
+            .set("krishiv.optimizer.payloadAboveAggregate", on)
+            .unwrap();
+        s.conf()
+            .set("krishiv.optimizer.discoverKeys", "true")
+            .unwrap();
+        for t in ["items", "stores", "sales"] {
+            block_on(s.sql(&format!(
+                "CREATE TEMPORARY VIEW {t} USING parquet OPTIONS (path '{}')",
+                sql_path(&dir.path().join(t))
+            )))
+            .unwrap();
+        }
+        s
+    };
+    let on = open(true);
+    let plan = text(&on, &format!("EXPLAIN EXTENDED {query}"));
+    let optimized = plan
+        .split("== Optimized Logical Plan ==")
+        .nth(1)
+        .and_then(|p| p.split("== Physical Plan ==").next())
+        .unwrap_or_else(|| panic!("no optimized plan in\n{plan}"));
+    let agg = optimized
+        .lines()
+        .find(|l| l.contains("Aggregate ["))
+        .unwrap_or_else(|| panic!("no aggregate in\n{optimized}"));
+    // Both dimensions moved: the aggregate groups by the fact side's columns.
+    assert!(
+        agg.contains("s_item#") && agg.contains("s_store#") && !agg.contains("st_name"),
+        "{optimized}"
+    );
+    // Same rows as the rule off (the moments rounded: their last bits follow
+    // the partitioning either way).
+    let rounded = format!(
+        "SELECT st_name, st_key, i_key, round(sd, 9), round(m, 9) FROM ({query}) ORDER BY i_key, st_key"
+    );
+    let rows = |s: &Session| {
+        let batches = block_on(async { s.sql(&rounded).await.unwrap().collect().await.unwrap() });
+        let mut out = Vec::new();
+        for b in &batches {
+            for i in 0..b.num_rows() {
+                let row: Vec<String> = (0..b.num_columns())
+                    .map(|c| arrow_cast::display::array_value_to_string(b.column(c), i).unwrap())
+                    .collect();
+                out.push(row.join("|"));
+            }
+        }
+        out
+    };
+    let want = rows(&open(false));
+    // `s_item` determines `s_store` (`id % 1000` fixes `id % 10`): 1,000 groups.
+    assert_eq!(want.len(), 1_000);
+    assert_eq!(rows(&on), want);
+}
