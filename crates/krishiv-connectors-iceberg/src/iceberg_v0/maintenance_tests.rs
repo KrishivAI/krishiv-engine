@@ -1348,6 +1348,11 @@ fn the_cleanup_path_sets_are_charged_and_a_refusing_pool_deletes_nothing() {
     // A pool too small for them: the snapshots are removed, no file is deleted, the memory error.
     let env = super::provider_tests::env();
     let catalog = five_snapshots(&env);
+    let lists: Vec<String> = catalog
+        .metadata()
+        .snapshots()
+        .map(|s| s.manifest_list().to_owned())
+        .collect();
     let small: std::sync::Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
         limit: Some(64),
         ..MemoryConfig::default()
@@ -1364,6 +1369,67 @@ fn the_cleanup_path_sets_are_charged_and_a_refusing_pool_deletes_nothing() {
         ))
         .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
+    assert_eq!(
+        catalog.metadata().snapshots().count(),
+        1,
+        "the snapshots are removed"
+    );
+    assert_eq!(lists.len(), 5);
+    for l in &lists {
+        let p = l.strip_prefix("file://").unwrap_or(l);
+        assert!(std::path::Path::new(p).exists(), "{l} is kept");
+    }
+}
+
+/// Review of #1059, finding 2: `remove_orphan_files` holds one charge over its valid set, listing
+/// and identity map for the whole call; a roomy pool sees it and gets it back, a small one
+/// refuses the call before any delete.
+#[test]
+fn the_orphan_path_sets_are_charged_for_the_whole_call() {
+    use super::maintenance::orphans::remove;
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let location = catalog.metadata().location().to_owned();
+    let root = location.strip_prefix("file://").unwrap_or(&location);
+    let stray = std::path::Path::new(root).join("data/stray.parquet");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, b"x").unwrap();
+    let list = |l: String| async move { Ok(walk_local(&l)) };
+    let run = |pool: &std::sync::Arc<dyn MemoryPool>| {
+        env.rt.block_on(remove(
+            &*catalog,
+            &env.reg.file_io(),
+            &clock(),
+            &list,
+            1 << 30,
+            Some(pool),
+            &orphan_args(false),
+        ))
+    };
+    // Every listed file is charged as well as the valid set: more than the valid set alone.
+    let files = walk_local(&location).len();
+    let small: std::sync::Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+        limit: Some(64 * files),
+        ..MemoryConfig::default()
+    });
+    let e = run(&small).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
+    assert!(stray.exists(), "a refused call deletes nothing");
+    assert_eq!(small.reserved(), 0);
+
+    let pool: std::sync::Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let done = run(&pool).unwrap();
+    assert_eq!(done.orphans.len(), 1);
+    assert!(!stray.exists());
+    // The listing, the identity map and the orphans on top of the valid set.
+    assert!(
+        pool.peak_reserved() > 4 * 64 * files,
+        "{}",
+        pool.peak_reserved()
+    );
+    assert_eq!(pool.reserved(), 0, "the charge is released at the end");
+    assert_eq!(read_back(&env, &catalog), expected(5..40));
 }
 
 /// Review of #1059, finding 1: the real listing (not `walk_local`) names a file by its own name, on

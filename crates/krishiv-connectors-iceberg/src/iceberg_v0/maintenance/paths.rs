@@ -119,24 +119,55 @@ impl FileIdentity {
 
     /// How `listed` relates to `self`, the valid side. As Java's `FileURI.uriComponentMatch`:
     /// an empty scheme or authority on the valid side matches any listed one; an empty one
-    /// on the listed side against a non-empty valid one is a mismatch.
+    /// on the listed side against a non-empty valid one is a mismatch; both are compared
+    /// ignoring case (`equalsIgnoreCase`) after the equivalences.
     pub(crate) fn relation(&self, listed: &Self, eq: &Equivalences) -> Relation {
         if self.path != listed.path {
             return Relation::Different;
         }
-        let part = |valid: &str, listed: &str, map: &dyn Fn(&str) -> String| {
-            valid.is_empty() || map(valid) == map(listed)
-        };
-        let scheme_ok = part(&self.scheme, &listed.scheme, &|s| eq.scheme(s).to_owned());
-        let authority_ok = part(&self.authority, &listed.authority, &|a| {
-            eq.authority(a).to_owned()
-        });
-        if scheme_ok && authority_ok {
+        if self.conflicts(listed, eq).is_empty() {
             Relation::Same
         } else {
             Relation::PrefixMismatch
         }
     }
+
+    /// The `(valid, listed)` pairs that do not match, the scheme's first, as Java's
+    /// `FindOrphanFiles` collects them (`Pair.of(valid.getScheme(), actual.getScheme())`, then the
+    /// authority's). Values are after the equivalences; an empty one is Java's `null`. Paths
+    /// are not compared.
+    pub(crate) fn conflicts(&self, listed: &Self, eq: &Equivalences) -> Vec<(String, String)> {
+        let pair = |valid: &str, listed: &str| {
+            let shown = |s: &str| {
+                if s.is_empty() {
+                    "null".to_owned()
+                } else {
+                    s.to_owned()
+                }
+            };
+            (!valid.is_empty() && !java_equals_ignore_case(valid, listed))
+                .then(|| (shown(valid), shown(listed)))
+        };
+        [
+            pair(eq.scheme(&self.scheme), eq.scheme(&listed.scheme)),
+            pair(
+                eq.authority(&self.authority),
+                eq.authority(&listed.authority),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+/// Java's `String.equalsIgnoreCase`: the same length and, character by character, equal, equal
+/// upper-cased or equal lower-cased.
+fn java_equals_ignore_case(a: &str, b: &str) -> bool {
+    a.chars().count() == b.chars().count()
+        && a.chars().zip(b.chars()).all(|(x, y)| {
+            x == y || x.to_uppercase().eq(y.to_uppercase()) || x.to_lowercase().eq(y.to_lowercase())
+        })
 }
 
 #[cfg(test)]
@@ -200,6 +231,34 @@ mod tests {
             id("s3://b/t/f").relation(&id("gs://other/t/f"), &custom),
             Relation::Same
         );
+    }
+
+    #[test]
+    fn authorities_and_schemes_match_ignoring_case_and_conflicts_pair_valid_with_listed() {
+        let eq = Equivalences::defaults();
+        let valid = id("hdfs://NameNode:8020/t/f");
+        assert_eq!(
+            valid.relation(&id("hdfs://namenode:8020/t/f"), &eq),
+            Relation::Same
+        );
+        assert_eq!(
+            valid.relation(&id("HDFS://NAMENODE:8020/t/f"), &eq),
+            Relation::Same
+        );
+        assert!(!java_equals_ignore_case("Straße", "STRASSE"));
+        assert!(java_equals_ignore_case("é", "É"));
+        assert_eq!(
+            id("s3://b/t/f").conflicts(&id("gs://c/t/f"), &eq),
+            [
+                ("s3".to_owned(), "gs".to_owned()),
+                ("b".to_owned(), "c".to_owned())
+            ]
+        );
+        assert_eq!(
+            id("s3://b/t/f").conflicts(&id("s3:/t/f"), &eq),
+            [("b".to_owned(), "null".to_owned())]
+        );
+        assert!(id("/t/f").conflicts(&id("gs://c/t/f"), &eq).is_empty());
     }
 
     #[test]

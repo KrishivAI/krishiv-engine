@@ -5,7 +5,8 @@
 //! The decision ([`classify`]) is a pure function of the valid set and the listing, so it is
 //! tested without a store; [`remove`] gathers both from the table and deletes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
@@ -225,7 +226,7 @@ pub(crate) fn partition_prefixes(meta: &TableMetadata) -> Vec<String> {
 /// authority.
 pub(crate) fn classify(
     table: &str,
-    valid: &[(String, String)],
+    valid: &[(String, Arc<str>)],
     listed: &[Listed],
     older_than_ms: i64,
     mode: Mode,
@@ -238,14 +239,15 @@ pub(crate) fn classify(
             return Err(KrishivIcebergOrphanPathUnreadable {
                 table: table.to_owned(),
                 path: path.clone(),
-                source: source.clone(),
+                source: source.to_string(),
             }
             .into());
         };
         by_path.entry(id.path.clone()).or_default().push(id);
     }
     let mut orphans = Vec::new();
-    let mut conflicts: BTreeMap<String, ()> = BTreeMap::new();
+    // Sorted, where Java's set prints in hash order.
+    let mut conflicts: BTreeSet<(String, String)> = BTreeSet::new();
     for l in listed {
         if l.modified_ms >= older_than_ms || hidden(&l.relative, partitions) {
             continue;
@@ -254,10 +256,8 @@ pub(crate) fn classify(
             tracing::warn!(path = %l.uri, "a listed file's path cannot be read; kept");
             continue;
         };
-        let relations: Vec<Relation> = by_path
-            .get(&id.path)
-            .map(|vs| vs.iter().map(|v| v.relation(&id, eq)).collect())
-            .unwrap_or_default();
+        let same_path = by_path.get(&id.path).map_or(&[][..], Vec::as_slice);
+        let relations: Vec<Relation> = same_path.iter().map(|v| v.relation(&id, eq)).collect();
         if relations.contains(&Relation::Same) {
             continue;
         }
@@ -265,7 +265,7 @@ pub(crate) fn classify(
             match mode {
                 Mode::Ignore => continue,
                 Mode::Error => {
-                    conflicts.insert(format!("({}://{})", id.scheme, id.authority), ());
+                    conflicts.extend(same_path.iter().flat_map(|v| v.conflicts(&id, eq)));
                     continue;
                 }
                 Mode::Delete => {}
@@ -274,14 +274,21 @@ pub(crate) fn classify(
         orphans.push(l.uri.clone());
     }
     if !conflicts.is_empty() {
-        let names: Vec<String> = conflicts.into_keys().collect();
+        let pairs: Vec<String> = conflicts
+            .into_iter()
+            .map(|(valid, listed)| format!("({valid}, {listed})"))
+            .collect();
+        // Iceberg 1.12.0 `DeleteOrphanFilesSparkAction.findOrphanFiles`, verbatim.
         return Err(argument(format!(
             "Unable to determine whether certain files are orphan. Metadata references files \
-             that match listed files except for authority/scheme. Please, inspect the conflicting \
-             authorities/schemes and provide which of them are equal by further configuring the \
-             action via equal_schemes() and equal_authorities() options. Conflicting \
-             authorities/schemes: {}.",
-            names.join(", ")
+             that match listed/provided files except for authority/scheme. Please, inspect the \
+             conflicting authorities/schemes and provide which of them are equal by further \
+             configuring the action via equalSchemes() and equalAuthorities() methods. Set the \
+             prefix mismatch mode to 'NONE' to ignore remaining locations with conflicting \
+             authorities/schemes or to 'DELETE' iff you are ABSOLUTELY confident that remaining \
+             conflicting authorities/schemes are different. It will be impossible to recover \
+             deleted files. Conflicting authorities/schemes: [{}].",
+            pairs.join(", ")
         )));
     }
     orphans.sort();
@@ -295,9 +302,8 @@ async fn valid_set(
     meta: &TableMetadata,
     metadata_location: &str,
     max_bytes: u64,
-    memory: Option<&std::sync::Arc<dyn krishiv_memory::MemoryPool>>,
-) -> Result<Vec<(String, String)>, KrishivError> {
-    let mut charge = super::expire::Charge::new(memory);
+    charge: &mut super::expire::Charge,
+) -> Result<Vec<(String, Arc<str>)>, KrishivError> {
     let mut cache = ManifestCache::new();
     let mut out: HashMap<String, super::expire::Kind> = HashMap::new();
     for s in meta.snapshots() {
@@ -308,27 +314,34 @@ async fn valid_set(
             max_bytes,
             &mut cache,
             &mut out,
-            &mut charge,
+            charge,
         )
         .await?;
     }
-    let mut valid: Vec<(String, String)> = out
+    // One shared source per kind, not a copy per path.
+    let snapshots: Arc<str> = Arc::from(format!("{metadata_location} (snapshots)"));
+    let mut valid: Vec<(String, Arc<str>)> = out
         .into_keys()
-        .map(|p| (p, format!("{metadata_location} (snapshots)")))
+        .map(|p| (p, Arc::clone(&snapshots)))
         .collect();
-    let src = metadata_location.to_owned();
-    valid.push((metadata_location.to_owned(), src.clone()));
+    let snapshot_paths = valid.len();
+    let src: Arc<str> = Arc::from(metadata_location);
+    valid.push((metadata_location.to_owned(), Arc::clone(&src)));
     for e in meta.metadata_log() {
-        valid.push((e.metadata_file.clone(), src.clone()));
+        valid.push((e.metadata_file.clone(), Arc::clone(&src)));
     }
     for s in meta.statistics_iter() {
-        valid.push((s.statistics_path.clone(), src.clone()));
+        valid.push((s.statistics_path.clone(), Arc::clone(&src)));
     }
     for s in meta.partition_statistics_iter() {
-        valid.push((s.statistics_path.clone(), src.clone()));
+        valid.push((s.statistics_path.clone(), Arc::clone(&src)));
     }
     let base = meta.location().trim_end_matches('/');
     valid.push((format!("{base}/metadata/version-hint.text"), src));
+    // The snapshots' paths were charged as `reachable` gathered them; the metadata's here.
+    charge
+        .paths(valid[snapshot_paths..].iter().map(|(p, _)| p.as_str()))
+        .await?;
     let mut seen = HashSet::new();
     valid.retain(|(p, _)| seen.insert(p.clone()));
     Ok(valid)
@@ -372,9 +385,26 @@ where
             "the catalog cannot list the namespace's tables; the nested-table check was skipped"
         ),
     }
-    let valid = valid_set(io, &meta, &metadata_location, max_bytes, memory).await?;
-    let listed: Vec<Listed> = list(location)
-        .await?
+    // One charge for every path set the call holds, released when it returns (spec §6.5).
+    let mut charge = super::expire::Charge::new(memory, "iceberg-remove-orphan-files");
+    let valid = valid_set(io, &meta, &metadata_location, max_bytes, &mut charge).await?;
+    let listing = list(location).await?;
+    // The listing (uri and key), then `classify`'s identity map (a key and a path per valid
+    // string) and its orphans (at most every listed uri).
+    charge
+        .paths(
+            listing
+                .iter()
+                .flat_map(|(uri, _, rel)| [uri.as_str(), rel.as_str()]),
+        )
+        .await?;
+    for _ in 0..2 {
+        charge.paths(valid.iter().map(|(p, _)| p.as_str())).await?;
+    }
+    charge
+        .paths(listing.iter().map(|(uri, _, _)| uri.as_str()))
+        .await?;
+    let listed: Vec<Listed> = listing
         .into_iter()
         .map(|(uri, modified_ms, relative)| Listed {
             uri,
@@ -407,6 +437,7 @@ where
             .collect::<Vec<()>>()
             .await;
     }
+    drop(charge);
     let orphans = if args.stream_results {
         orphans.into_iter().take(SAMPLE).collect()
     } else {
@@ -428,10 +459,10 @@ mod tests {
         }
     }
 
-    fn valid(paths: &[&str]) -> Vec<(String, String)> {
+    fn valid(paths: &[&str]) -> Vec<(String, Arc<str>)> {
         paths
             .iter()
-            .map(|p| ((*p).to_owned(), "v1.metadata.json".to_owned()))
+            .map(|p| ((*p).to_owned(), Arc::from("v1.metadata.json")))
             .collect()
     }
 
@@ -518,9 +549,47 @@ mod tests {
         // Declared equal, it is the same file.
         let eq = Equivalences::with(
             &[("gs".to_owned(), "s3".to_owned())].into_iter().collect(),
-            &BTreeMap::new(),
+            &std::collections::BTreeMap::new(),
         );
         assert!(run(&v, &l, Mode::Error, &eq).unwrap().is_empty());
+    }
+
+    /// Review of #1059, finding 3: an authority that differs only in case is the same file
+    /// (Java's `equalsIgnoreCase`), so `DELETE` keeps it.
+    #[test]
+    fn an_authority_differing_only_in_case_is_the_same_file() {
+        let l = [listed("hdfs://namenode:8020/t/data/a.parquet", 1)];
+        let v = ["hdfs://NameNode:8020/t/data/a.parquet"];
+        let eq = Equivalences::defaults();
+        for mode in [Mode::Delete, Mode::Error] {
+            assert!(run(&v, &l, mode, &eq).unwrap().is_empty());
+        }
+    }
+
+    /// Review of #1059, finding 4: Iceberg 1.12.0's message, the `(valid, listed)` pairs of
+    /// scheme and of authority, sorted.
+    #[test]
+    fn a_conflict_is_iceberg_s_message_with_its_pairs() {
+        let l = [
+            listed("gs://c/t/data/a.parquet", 1),
+            listed("s3:/t/data/b.parquet", 1),
+        ];
+        let v = ["s3://b/t/data/a.parquet", "s3://b/t/data/b.parquet"];
+        let e = run(&v, &l, Mode::Error, &Equivalences::defaults()).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivIcebergProcedureArgument
+        );
+        let want = "Unable to determine whether certain files are orphan. Metadata references \
+                    files that match listed/provided files except for authority/scheme. Please, \
+                    inspect the conflicting authorities/schemes and provide which of them are \
+                    equal by further configuring the action via equalSchemes() and \
+                    equalAuthorities() methods. Set the prefix mismatch mode to 'NONE' to ignore \
+                    remaining locations with conflicting authorities/schemes or to 'DELETE' iff \
+                    you are ABSOLUTELY confident that remaining conflicting authorities/schemes \
+                    are different. It will be impossible to recover deleted files. Conflicting \
+                    authorities/schemes: [(b, c), (b, null), (s3, gs)].";
+        assert!(e.to_string().contains(want), "{e}");
     }
 
     #[test]

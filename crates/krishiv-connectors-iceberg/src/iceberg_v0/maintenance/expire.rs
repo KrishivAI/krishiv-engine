@@ -449,21 +449,22 @@ pub(crate) struct Charge {
 }
 
 impl Charge {
-    pub(crate) fn new(pool: Option<&std::sync::Arc<dyn krishiv_memory::MemoryPool>>) -> Self {
+    /// A charge registered as `consumer` (the procedure's name in the pool's reports).
+    pub(crate) fn new(
+        pool: Option<&std::sync::Arc<dyn krishiv_memory::MemoryPool>>,
+        consumer: &'static str,
+    ) -> Self {
         Self {
             reservation: pool.map(|p| {
-                krishiv_memory::ConsumerHandle::register(
-                    std::sync::Arc::clone(p),
-                    "iceberg-expire",
-                    None,
-                )
-                .reservation()
+                krishiv_memory::ConsumerHandle::register(std::sync::Arc::clone(p), consumer, None)
+                    .reservation()
             }),
         }
     }
 
-    /// Charges `paths` held once more.
-    async fn paths<'a>(
+    /// Charges `paths` held once more. Past the pool it is refused (the memory error), never
+    /// made room for by aborting another of the session's queries (spec §6.5).
+    pub(crate) async fn paths<'a>(
         &mut self,
         paths: impl Iterator<Item = &'a str>,
     ) -> Result<(), KrishivError> {
@@ -471,7 +472,7 @@ impl Charge {
             return Ok(());
         };
         let bytes = paths.fold(0_usize, |n, p| n.saturating_add(p.len() + PATH_OVERHEAD));
-        r.grow(bytes).await?;
+        r.grow_without_abort(bytes).await?;
         Ok(())
     }
 }
@@ -588,7 +589,7 @@ pub(crate) async fn cleanup(
     memory: Option<&std::sync::Arc<dyn krishiv_memory::MemoryPool>>,
 ) -> Result<Deleted, KrishivError> {
     use futures::StreamExt as _;
-    let mut charge = Charge::new(memory);
+    let mut charge = Charge::new(memory, "iceberg-expire-snapshots");
     let kept: HashSet<i64> = after.snapshots().map(|s| s.snapshot_id()).collect();
     let mut cache = HashMap::new();
     let mut candidates: HashMap<String, Kind> = HashMap::new();
