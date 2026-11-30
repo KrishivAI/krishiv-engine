@@ -75,6 +75,7 @@ mod patterns;
 mod pretty;
 pub(in crate::analyzer) use pretty::outer_names;
 mod semantic;
+mod shortcircuit;
 mod star;
 mod time;
 
@@ -85,6 +86,7 @@ pub(super) use literals::*;
 use operators::*;
 pub(super) use pretty::*;
 pub(super) use semantic::*;
+use shortcircuit::Decided;
 
 /// Where an operator's expressions resolve.
 #[derive(Clone, Copy)]
@@ -375,6 +377,8 @@ enum Step {
     Exit(Arc<Expr>, Ctx),
     /// The first expression's result is the second's (a rewritten call).
     Link(usize, Arc<Expr>, Ctx),
+    /// The first operand of an `AND` / `OR` is bound: enters the others.
+    Operands(Arc<Expr>, Ctx),
 }
 
 /// `err` with its message parameters masked when raised under an AES key.
@@ -446,6 +450,8 @@ impl Resolver<'_> {
         // never shows the key (ADR 0042), so its message parameters are
         // masked.
         let mut stack = vec![Step::Enter(Arc::clone(e), top)];
+        // The `AND` / `OR` calls whose first operand decides them.
+        let mut decided = Decided::default();
         while let Some(step) = stack.pop() {
             match step {
                 Step::Enter(x, ctx) => {
@@ -525,7 +531,7 @@ impl Resolver<'_> {
                         let Some(h) = hof(f) else {
                             return Err(mask(super::hof::not_higher_order(&f.name, x.origin)));
                         };
-                        let kids = self.child_ctx(&x, ctx);
+                        let kids = self.child_ctx(&x, ctx, false);
                         let prev = std::mem::replace(&mut self.secret_scope, is_secret);
                         let bound_kids = self.hof_children(f, h, &kids, cx, x.origin);
                         self.secret_scope = prev;
@@ -554,8 +560,24 @@ impl Resolver<'_> {
                     }
                     self.unknown_routine_first(&x).map_err(mask)?;
                     stack.push(Step::Exit(Arc::clone(&x), ctx));
-                    let kids = self.child_ctx(&x, ctx);
-                    stack.extend(kids.into_iter().rev().map(|(c, k)| Step::Enter(c, k)));
+                    let mut kids = self.child_ctx(&x, ctx, false).into_iter();
+                    if Self::decider(&x).is_some()
+                        && let Some((first, k)) = kids.next()
+                    {
+                        stack.push(Step::Operands(Arc::clone(&x), ctx));
+                        stack.push(Step::Enter(first, k));
+                    } else {
+                        stack.extend(kids.rev().map(|(c, k)| Step::Enter(c, k)));
+                    }
+                }
+                Step::Operands(x, ctx) => {
+                    let first = self
+                        .child_ctx(&x, ctx, false)
+                        .first()
+                        .and_then(|(c, k)| done.get(&(addr(&**c), *k)).cloned());
+                    let skip = first.is_some_and(|b| self.decides(&mut decided, &x, ctx, &b));
+                    let kids = self.child_ctx(&x, ctx, skip).into_iter().skip(1);
+                    stack.extend(kids.rev().map(|(c, k)| Step::Enter(c, k)));
                 }
                 Step::Link(from, to, ctx) => {
                     if let Some(mut b) = done.get(&(addr(&*to), ctx)).cloned() {
@@ -569,7 +591,7 @@ impl Resolver<'_> {
                 }
                 Step::Exit(x, ctx) => {
                     let kids: Vec<Bound> = self
-                        .child_ctx(&x, ctx)
+                        .child_ctx(&x, ctx, decided.holds(&x, ctx))
                         .iter()
                         .filter_map(|(c, k)| done.get(&(addr(&**c), *k)).cloned())
                         .collect();
@@ -604,26 +626,22 @@ impl Resolver<'_> {
     /// The children of `x` (bound in context `ctx`) with their contexts:
     /// inside an aggregate call's arguments once inside one (a window
     /// aggregate's arguments are not), the window function of a window
-    /// expression marked.
+    /// expression marked. `skip_rest`: the first operand decides the call
+    /// (see [`Self::decides`]), so the others are never evaluated.
     #[inline(never)]
-    fn child_ctx(&self, x: &Expr, ctx: Ctx) -> Vec<(Arc<Expr>, Ctx)> {
+    fn child_ctx(&self, x: &Expr, ctx: Ctx, skip_rest: bool) -> Vec<(Arc<Expr>, Ctx)> {
         let agg = ctx.agg || (!ctx.window_fn && self.is_aggregate(x));
         let cond = ctx.cond || Self::is_conditional(x);
         let mut kids = Vec::new();
-        // `false AND x` and `true OR x` fold without `x` (Spark 4.2.0 runs `x AND false`).
-        let mut skip_rest = false;
         x.for_each_child(&mut |c| {
             kids.push((
                 Arc::clone(c),
                 Ctx {
                     agg,
                     window_fn: false,
-                    cond: cond || skip_rest,
+                    cond: cond || (skip_rest && !kids.is_empty()),
                 },
             ));
-            if kids.len() == 1 {
-                skip_rest = Self::decides(x, c);
-            }
         });
         if let ExprNode::Window(_) = &x.node
             && let Some((_, first)) = kids.first_mut()
@@ -632,19 +650,6 @@ impl Resolver<'_> {
             first.window_fn = true;
         }
         kids
-    }
-
-    /// Whether the literal `first` alone decides the `AND` / `OR` `x`.
-    fn decides(x: &Expr, first: &Expr) -> bool {
-        let ExprNode::Function(f) = &x.node else {
-            return false;
-        };
-        let decider = match f.name.to_ascii_lowercase().as_str() {
-            "and" => false,
-            "or" => true,
-            _ => return false,
-        };
-        matches!(&first.node, ExprNode::Literal(Literal::Boolean(b)) if *b == decider)
     }
 
     /// Whether `x` is a conditional expression whose branches Spark folds lazily.

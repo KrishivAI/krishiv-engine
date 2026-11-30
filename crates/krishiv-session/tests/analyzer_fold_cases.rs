@@ -56,6 +56,40 @@ fn a_deciding_literal_skips_a_bad_map_key() {
 }
 
 #[test]
+fn only_a_foldable_and_or_skips_its_other_operands() {
+    for (sql, value) in [
+        ("SELECT (1 = 2) AND map(1L, true)['bad']", "false"),
+        ("SELECT (1 = 1) OR map(1L, true)['bad']", "true"),
+        (
+            "SELECT CAST('false' AS BOOLEAN) AND map(1L, true)['bad']",
+            "false",
+        ),
+    ] {
+        rows(sql, &[value]);
+    }
+    // The inner call is foldable though the outer one is not.
+    rows(
+        "SELECT (id = 1) AND (false AND map(1L, true)['bad']) FROM range(0)",
+        &[],
+    );
+    for sql in [
+        "SELECT false AND (id = map(1L, 1L)['bad']) FROM range(0)",
+        "SELECT true OR ((id = 1) AND map(1L, true)['bad']) FROM range(0)",
+        "SELECT (rand() > 2) AND map(1L, true)['bad'] FROM range(0)",
+        "SELECT false AND (rand() > 2) AND map(1L, true)['bad'] FROM range(0)",
+    ] {
+        let e = run(&[sql]).unwrap_err();
+        assert!(e.contains("CAST_INVALID_INPUT"), "{sql}: {e}");
+    }
+}
+
+#[test]
+fn a_long_foldable_chain_is_bound_once() {
+    let sql = format!("SELECT false{}", " AND false".repeat(2000));
+    rows(&sql, &["false"]);
+}
+
+#[test]
 fn a_null_map_is_null_before_its_key_is_read() {
     rows("SELECT CAST(NULL AS MAP<BIGINT, INT>)['abc']", &["NULL"]);
 }
@@ -135,4 +169,25 @@ fn a_default_inside_an_expression_of_a_variable_row_query() {
             "{sql}: {e}"
         );
     }
+}
+
+/// `DEFAULT` is the keyword by the row's width once `*` is expanded.
+#[test]
+fn a_set_var_row_with_a_star_counts_its_expanded_columns() {
+    let set = |row: &str| {
+        run(&[
+            "DECLARE v INT DEFAULT 7",
+            "DECLARE w INT DEFAULT 8",
+            &format!("SET VAR (v, w) = ({row})"),
+            "SELECT v, w",
+        ])
+    };
+    let wide = set("SELECT *, DEFAULT + 1 FROM VALUES (1, 2, 3) t(a, b, c)").unwrap_err();
+    assert!(wide.contains("UNRESOLVED_COLUMN"), "{wide}");
+    let fits = set("SELECT *, DEFAULT + 1 FROM VALUES (1) t(a)").unwrap_err();
+    assert!(fits.contains("DEFAULT_PLACEMENT_INVALID"), "{fits}");
+    assert_eq!(
+        set("SELECT *, DEFAULT FROM VALUES (1) t(a)"),
+        Ok(vec!["1|8".to_owned()])
+    );
 }

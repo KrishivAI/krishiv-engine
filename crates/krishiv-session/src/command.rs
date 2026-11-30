@@ -816,6 +816,7 @@ impl Session {
                 {
                     // An embedded `DEFAULT` is invalid even beside a bare one (which would read the default).
                     if row_query_has_embedded_default(query, keys.len())
+                        && !self.star_row_is_wider(query, inner, keys.len()).await
                         && self.default_is_unresolved(query, inner).await
                     {
                         return Err(DefaultPlacementInvalid {}.into());

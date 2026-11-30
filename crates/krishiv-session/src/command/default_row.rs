@@ -83,6 +83,48 @@ impl Session {
                 .iter()
                 .any(|(k, v)| *k == "objectName" && v.eq_ignore_ascii_case("`default`"))
     }
+
+    /// Whether the select list of `query` (`inner`) has more than `targets` columns once its `*`
+    /// items are expanded: such a row has no `DEFAULT` keyword. The other items are read as `NULL`
+    /// so that only the `*` items need resolving.
+    pub(super) async fn star_row_is_wider(
+        &self,
+        query: &Query,
+        inner: &str,
+        targets: usize,
+    ) -> bool {
+        let Some(probe) = star_probe(query, inner) else {
+            return false;
+        };
+        let sql = super::padded_select("", &probe, query.span.start, "");
+        self.analyze_variable_query(&sql)
+            .await
+            .is_ok_and(|a| a.analyzed.output.len() > targets)
+    }
+}
+
+/// `inner` with every select item but the `*` ones replaced by `NULL`; `None` without a `*` item.
+fn star_probe(query: &Query, inner: &str) -> Option<String> {
+    let SetExprKind::Select(select) = &query.body.kind else {
+        return None;
+    };
+    let is_star = |e: &Expr| matches!(e.kind, ExprKind::Wildcard { .. });
+    if !select.projection.iter().any(|i| is_star(&i.expr)) {
+        return None;
+    }
+    let mut text = inner.to_owned();
+    for item in select.projection.iter().rev() {
+        if is_star(&item.expr) {
+            continue;
+        }
+        let start = item.expr.span.start.checked_sub(query.span.start)?;
+        let end = item.expr.span.end.checked_sub(query.span.start)?;
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) || start > end {
+            return None;
+        }
+        text.replace_range(start..end, "NULL");
+    }
+    Some(text)
 }
 
 /// `inner` with the whole select list replaced by `default`.

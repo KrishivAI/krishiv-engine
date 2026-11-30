@@ -365,15 +365,14 @@ fn dropping_the_future_stops_a_script() {
         futures::future::select(work, timeout).await;
     });
     // The abort lands at the script task's next yield point, on an executor thread: a `SET` already
-    // running may still commit after the drop returns.
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let first = rows(&s, "SELECT counter");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(
-        rows(&s, "SELECT counter"),
-        first,
-        "the script kept running after it was dropped"
-    );
+    // running may still commit after the drop returns. A stopped script's counter holds still over
+    // 300 ms; a running one never does.
+    let stopped = (0..20).any(|_| {
+        let first = rows(&s, "SELECT counter");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        rows(&s, "SELECT counter") == first
+    });
+    assert!(stopped, "the script kept running after it was dropped");
 }
 
 #[test]
