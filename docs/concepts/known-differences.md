@@ -498,7 +498,8 @@ ORC files are not supported in 0.3.x: `spark.read.orc(..)`, `format("orc")` and 
 
 ## Window pandas UDFs in an embedded session
 
-A grouped-aggregate pandas UDF used as a window function (`pandas_udf(..., GROUPED_AGG).over(window)`) is not
+A grouped-aggregate pandas UDF used as a window function (`agg_udf("v").over(window)`, where `agg_udf` is a
+`pandas_udf(.., GROUPED_AGG)`) is not
 supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs it.
 
 ## `krishiv server` (Spark Connect)
