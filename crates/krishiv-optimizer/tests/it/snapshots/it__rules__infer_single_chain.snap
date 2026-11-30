@@ -1,0 +1,15 @@
+---
+source: crates/krishiv-optimizer/tests/it/rules.rs
+expression: "SELECT g.a, g.m, h2.d FROM (SELECT a, (SELECT x.d FROM u x WHERE x.a = t.a) AS m FROM t WHERE a = 5) g LEFT JOIN u h2 ON g.a = h2.a"
+---
+Project [a#0, m#5, d#7]
++- Join LeftOuter, (a#0 == a#6)
+   :- Project [a#0, d#4 AS m#5]
+   :  +- Join Single, (a#0 == a#3)
+   :     :- Filter (a#0 == 5)
+   :     :  +- Scan spark_catalog.default.t [a#0]
+   :     +- Project [d#4, a#3]
+   :        +- Scan spark_catalog.default.u [a#3, d#4] (shared #1)
+   +- Shift +3
+      +- Filter (isnotnull(a#3) and (a#3 == 5))
+         +- Shared #1, printed above
