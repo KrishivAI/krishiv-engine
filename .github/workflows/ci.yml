@@ -746,7 +746,7 @@ jobs:
   # (#895). The bridges (krishiv-python's stream_ffi, krishiv-arrow-bridge) are a job of their own,
   # so each has its own time budget and a slow kernels run no longer cancels them.
   miri-kernels:
-    # Not in the merge queue (about 33 minutes; it ran on the pull request, and the nightly
+    # Not in the merge queue (it ran on the pull request, and the nightly
     # run covers main). The check still reports there: a skipped job satisfies it.
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -782,9 +782,68 @@ jobs:
         run: rustup toolchain install nightly-2026-08-12 --profile minimal --component miri,rust-src
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: steps.gate.outputs.run == 'true'
-      - name: Miri (unit, property and doc tests; reduced cases under cfg(miri))
+      # `cargo miri test` interprets on one core, one binary after the other: 27 to 40 minutes of wall time for
+      # the same work (Miri's own clock was equal to the second on all of 2026-11-28/29's runs), so a slow runner
+      # hit the 45-minute timeout. The work is two jobs now, each with its own runner and time budget: this one runs
+      # the lib unit tests (Miri clock about 1,200 s, 11 to 16 minutes of wall time), `miri-kernels-tests` the
+      # integration binaries and the doctests. Measured on #1104: the lib tests as a Miri process per test (nextest)
+      # paid about 7 s of start-up each, so they stay in one libtest process; sharing one runner with the
+      # integration tests doubled both (29 and 21 minutes), as its 4 vCPUs give about twice one core's throughput.
+      - name: Miri (lib unit and property tests; reduced cases under cfg(miri))
         if: steps.gate.outputs.run == 'true'
-        run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --locked
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --locked --lib
+
+  miri-kernels-tests:
+    # Not in the merge queue (it ran on the pull request, and the nightly
+    # run covers main). The check still reports there: a skipped job satisfies it.
+    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Path gate
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          run=true
+          if [ "$EVENT" = "pull_request" ]; then
+            if ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
+              | grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-common/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "miri-kernels-tests: run=$run"
+      # Dated nightly: Miri ships only on nightly; pinning keeps runs reproducible.
+      - name: Nightly toolchain with Miri
+        if: steps.gate.outputs.run == 'true'
+        run: rustup toolchain install nightly-2026-08-12 --profile minimal --component miri,rust-src
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: steps.gate.outputs.run == 'true'
+      - uses: $/.github/actions/install-tool
+        if: steps.gate.outputs.run == 'true'
+        with:
+          tool: cargo-nextest
+      # The integration binaries of krishiv-kernels (see `miri-kernels`): each test a Miri process of its own,
+      # 4 at a time (about 2,000 s of Miri time in all, the slowest test 5 minutes). nextest runs no doctests.
+      - name: Miri (integration tests; reduced cases under cfg(miri))
+        if: steps.gate.outputs.run == 'true'
+        run: >-
+          cargo +nightly-2026-08-12 miri nextest run -p krishiv-kernels --locked --no-fail-fast
+          -E 'not kind(lib)'
+      - name: Miri (doc tests)
+        if: steps.gate.outputs.run == 'true'
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --doc --locked
 
   miri-bridges:
     # Not in the merge queue (about 8 minutes; it ran on the pull request, and the nightly
@@ -1490,6 +1549,7 @@ jobs:
       - docs
       - release-dry-run
       - miri-kernels
+      - miri-kernels-tests
       - miri-bridges
       - wheels
       - wheels-targets
