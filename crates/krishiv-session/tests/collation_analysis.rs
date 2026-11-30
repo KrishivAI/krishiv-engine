@@ -513,20 +513,8 @@ fn unsupported_collation_defaults_and_switches_are_refused() {
             ErrorClass::UnsupportedFeatureSchemaLevelCollations,
         ),
         (
-            "CREATE TABLE tt (a STRING) DEFAULT COLLATION UTF8_LCASE",
-            ErrorClass::UnsupportedFeatureObjectLevelCollations,
-        ),
-        (
             "CREATE TABLE tm (m MAP<STRING COLLATE UTF8_LCASE, INT>)",
             ErrorClass::UnsupportedFeatureCollationsInMapKeys,
-        ),
-        (
-            "CREATE VIEW vv DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c",
-            ErrorClass::KrishivUnsupportedFeature,
-        ),
-        (
-            "CREATE TEMPORARY VIEW tv DEFAULT COLLATION UNICODE AS SELECT 'a' AS c",
-            ErrorClass::KrishivUnsupportedFeature,
         ),
         (
             "SET spark.sql.legacy.collationAwareHashFunctions = true",
@@ -552,6 +540,63 @@ fn unsupported_collation_defaults_and_switches_are_refused() {
     assert_eq!(
         class_of(&s, "SET COLLATION UTF8_LCASE"),
         ErrorClass::InvalidSetSyntax
+    );
+}
+
+/// A permanent view's `DEFAULT COLLATION` types the literals of its text, names them as Spark does
+/// (`'a' collate UTF8_LCASE`), is read through the view, stays with `ALTER VIEW .. AS`, and does not
+/// reach the reader's own literals.
+#[test]
+fn a_permanent_view_default_collation_types_its_literals() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let value = |sql: &str| -> String {
+        let b = go(sql);
+        let c = &b[0].columns()[0];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    go("CREATE VIEW vd DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c1");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vd"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // The reader's literal is its own: the view column (implicit) wins the comparison.
+    assert_eq!(value("SELECT CAST(c1 = 'A' AS STRING) FROM vd"), "true");
+    assert_eq!(value("SELECT collation('a')"), "SYSTEM.BUILTIN.UTF8_BINARY");
+    go("ALTER VIEW vd AS SELECT 'b' AS c1");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vd"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // A nested view under another default keeps its own.
+    go("CREATE VIEW vo AS SELECT c1 FROM vd");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vo"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    go("CREATE VIEW vb DEFAULT COLLATION UTF8_BINARY AS SELECT 'x' AS c1 FROM vd");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vb"),
+        "SYSTEM.BUILTIN.UTF8_BINARY"
+    );
+    // SHOW CREATE TABLE prints it before the schema binding line.
+    let shown = value("SHOW CREATE TABLE vd");
+    assert!(
+        shown.contains("\nDEFAULT COLLATION UTF8_LCASE\n"),
+        "{shown}"
+    );
+    // A temporary view takes its default the same way.
+    go("CREATE TEMPORARY VIEW tv DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c1");
+    assert_eq!(
+        value("SELECT collation(c1) FROM tv"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    assert_eq!(
+        value("SELECT collation('a') FROM tv"),
+        "SYSTEM.BUILTIN.UTF8_BINARY"
     );
 }
 
@@ -1998,4 +2043,59 @@ fn like_over_lcase_matches_the_spark_goldens() {
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
+}
+
+/// A table's `DEFAULT COLLATION` collates its string columns that name none (also nested), keeps
+/// an explicit `COLLATE`, and is printed by `SHOW CREATE TABLE`.
+#[test]
+fn a_table_default_collation_collates_its_undeclared_string_columns() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let value = |sql: &str| -> String {
+        let b = go(sql);
+        let c = &b[0].columns()[0];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    go(
+        "CREATE TABLE tc (c1 STRING, c2 STRING COLLATE UTF8_BINARY, c3 ARRAY<STRING>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+    );
+    go("INSERT INTO tc VALUES ('a', 'b', array('x'))");
+    assert_eq!(
+        value("SELECT collation(c1) FROM tc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    assert_eq!(
+        value("SELECT collation(c2) FROM tc"),
+        "SYSTEM.BUILTIN.UTF8_BINARY"
+    );
+    // The array column's elements take the default too.
+    assert_eq!(
+        value("SELECT typeof(c3) FROM tc"),
+        "array<string collate UTF8_LCASE>"
+    );
+    go("ALTER TABLE tc ADD COLUMNS (c4 STRING)");
+    assert_eq!(
+        value("SELECT collation(c4) FROM tc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    go(
+        "CREATE TABLE td (c1 STRING, c2 STRING COLLATE UTF8_BINARY) USING parquet DEFAULT COLLATION UTF8_LCASE",
+    );
+    let shown = value("SHOW CREATE TABLE td");
+    assert!(
+        shown.contains("  c1 STRING COLLATE UTF8_LCASE,\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  c2 STRING COLLATE UTF8_BINARY)\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("\nDEFAULT COLLATION UTF8_LCASE\n"),
+        "{shown}"
+    );
+    assert!(shown.matches("COLLATE UTF8_BINARY").count() == 1, "{shown}");
 }
