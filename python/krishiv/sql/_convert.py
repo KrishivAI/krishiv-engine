@@ -80,7 +80,8 @@ def holds_interval(simple_type: str) -> bool:
 
 
 def _plain_type(t: Any, pa: Any) -> Any:
-    """``t`` with ``string_view`` as ``string`` and ``binary_view`` as ``binary``, at any depth."""
+    """``t`` with ``string_view`` as ``string`` and ``binary_view`` as ``binary``, at any depth. List views and
+    dictionary values are not walked: the engine hands out neither."""
 
     def plain(f: Any) -> Any:
         return f.with_type(_plain_type(f.type, pa))
@@ -114,7 +115,7 @@ def without_views(table: Any) -> Any:
         try:
             columns.append(column.cast(field.type))
         except pa.ArrowNotImplementedError:
-            # pyarrow before 18 has no cast from the view types.
+            # pyarrow before 18 has no cast from the view types (no CI job runs such a pyarrow).
             chunks = [pa.array(c.to_pylist(), field.type) for c in column.chunks]
             columns.append(pa.chunked_array(chunks, type=field.type))
     return pa.table(columns, schema=schema)

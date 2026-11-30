@@ -102,13 +102,16 @@ def pa_schema(struct: StructType, pa: Any) -> Any:
     return pa.schema([pa.field(f.name, pa_type(f.dataType, pa), nullable=f.nullable) for f in struct.fields])
 
 
-def holds_map(data_type: DataType) -> bool:
-    """Whether ``data_type`` is a map or has one at any depth."""
+def converts_by_value(data_type: DataType) -> bool:
+    """Whether a pandas column of ``data_type`` is converted value by value (:func:`pandas_value`): it is or holds
+    a map, or holds a ``timestamp`` inside a container."""
     if isinstance(data_type, ArrayType):
-        return holds_map(data_type.elementType)
-    if isinstance(data_type, StructType):
-        return any(holds_map(f.dataType) for f in data_type.fields)
-    return isinstance(data_type, MapType)
+        children = [data_type.elementType]
+    elif isinstance(data_type, StructType):
+        children = [f.dataType for f in data_type.fields]
+    else:
+        return isinstance(data_type, MapType)
+    return any(isinstance(c, TimestampType) or converts_by_value(c) for c in children)
 
 
 def _is_sequence(value: Any) -> bool:
@@ -256,16 +259,7 @@ def convert(value: Any, data_type: DataType, zone: Any) -> Any:
         values = _struct_values(value, data_type)
         if values is None:
             return value
-        if _is_sequence(value) and len(values) != len(data_type.fields):
-            raise PySparkValueError(
-                errorClass="STRUCT_ARRAY_LENGTH_MISMATCH",
-                messageParameters={"expected": str(len(data_type.fields)), "actual": str(len(values))},
-                sqlState="2201E",
-            )
-        names = [f.name for f in data_type.fields]
-        if len(set(names)) != len(names):
-            # pyarrow reads a struct from a dict, which cannot hold two fields of one name.
-            raise unsupported_feature(f"createDataFrame with duplicate field names in {data_type.simpleString()}")
+        _check_struct_values(value, values, data_type)
         return {f.name: convert(v, f.dataType, zone) for f, v in zip(data_type.fields, values, strict=True)}
     if isinstance(data_type, StringType):
         if isinstance(value, str):
@@ -292,6 +286,57 @@ def convert(value: Any, data_type: DataType, zone: Any) -> Any:
     if isinstance(value, array.array):
         return list(value)
     return value
+
+
+def pandas_value(value: Any, data_type: DataType, zone: Any) -> Any:
+    """One value of a pandas column as PySpark's Connect client hands it to Arrow: dicts become items, a naive
+    datetime of a ``timestamp`` is read in the session zone (``zone()``), and Arrow converts, or refuses, the rest.
+    Unlike :func:`convert`, no number becomes a string."""
+    if value is None:
+        return None
+    if getattr(getattr(value, "dtype", None), "kind", None) == "M" and getattr(value, "ndim", None) == 0:
+        value = value.astype("datetime64[us]").item()  # a ``numpy.datetime64`` element of an array cell
+        if value is None:
+            return None
+    if isinstance(data_type, ArrayType):
+        if not (_is_sequence(value) or getattr(value, "ndim", 0) == 1):
+            return value
+        return [pandas_value(v, data_type.elementType, zone) for v in value]
+    if isinstance(data_type, MapType):
+        if not isinstance(value, dict):
+            return value
+        return [
+            (pandas_value(k, data_type.keyType, zone), pandas_value(v, data_type.valueType, zone))
+            for k, v in value.items()
+        ]
+    if isinstance(data_type, StructType):
+        values = _struct_values(value, data_type)
+        if values is None:
+            return value
+        _check_struct_values(value, values, data_type)
+        return {f.name: pandas_value(v, f.dataType, zone) for f, v in zip(data_type.fields, values, strict=True)}
+    if isinstance(data_type, StringType):
+        return value
+    if isinstance(value, datetime.datetime):
+        if value != value:  # ``pandas.NaT``
+            return None
+        if isinstance(data_type, TimestampType):
+            return value if value.tzinfo is not None else value.replace(tzinfo=zone())
+    return convert(value, data_type, zone)
+
+
+def _check_struct_values(value: Any, values: list[Any], data_type: StructType) -> None:
+    """Refuses a sequence of another length than the struct, and a struct two of whose fields share a name."""
+    if _is_sequence(value) and len(values) != len(data_type.fields):
+        raise PySparkValueError(
+            errorClass="STRUCT_ARRAY_LENGTH_MISMATCH",
+            messageParameters={"expected": str(len(data_type.fields)), "actual": str(len(values))},
+            sqlState="2201E",
+        )
+    names = [f.name for f in data_type.fields]
+    if len(set(names)) != len(names):
+        # pyarrow reads a struct from a dict, which cannot hold two fields of one name.
+        raise unsupported_feature(f"createDataFrame with duplicate field names in {data_type.simpleString()}")
 
 
 def _arrow_unsupported(arrow_type: Any) -> PySparkTypeError:
@@ -342,19 +387,43 @@ def normalize_arrow_type(t: Any, pa: Any) -> Any:
     return t
 
 
-def _decoded_view_dictionary(column: Any, pa: Any) -> Any:
-    """A dictionary column of ``string_view`` or ``binary_view`` values (a Polars ``Categorical``) as a plain
-    column; any other column as it is. Arrow has no cast from such a dictionary."""
-    t = column.type
-    if not pa.types.is_dictionary(t):
+def _decoded_view_type(t: Any, pa: Any) -> Any:
+    """``t`` with each dictionary of ``string_view`` or ``binary_view`` values, at any depth, as plain ``string`` or
+    ``binary``."""
+
+    def decoded(f: Any) -> Any:
+        return f.with_type(_decoded_view_type(f.type, pa))
+
+    types = pa.types
+    if types.is_dictionary(t):
+        if t.value_type == pa.string_view():
+            return pa.string()
+        if t.value_type == pa.binary_view():
+            return pa.binary()
+        return t
+    if types.is_struct(t):
+        return pa.struct([decoded(f) for f in t])
+    if types.is_map(t):
+        return pa.map_(decoded(t.key_field), decoded(t.item_field), keys_sorted=t.keys_sorted)
+    if types.is_list(t):
+        return pa.list_(decoded(t.value_field))
+    if types.is_large_list(t):
+        return pa.large_list(decoded(t.value_field))
+    if types.is_fixed_size_list(t):
+        return pa.list_(decoded(t.value_field), t.list_size)
+    return t
+
+
+def _decoded_view_dictionaries(column: Any, pa: Any) -> Any:
+    """``column`` with its dictionaries of views (a Polars ``Categorical``) decoded; any other column as it is.
+    Arrow has no cast from such a dictionary."""
+    plain = _decoded_view_type(column.type, pa)
+    if plain.equals(column.type):
         return column
-    if t.value_type == pa.string_view():
-        plain = pa.string()
-    elif t.value_type == pa.binary_view():
-        plain = pa.binary()
-    else:
-        return column
-    chunks = [pa.array(c.dictionary.to_pylist(), plain).take(c.indices) for c in column.chunks]
+    if pa.types.is_dictionary(column.type):
+        chunks = [pa.array(c.dictionary.to_pylist(), plain).take(c.indices) for c in column.chunks]
+    else:  # nested in a list, struct or map: through Python values
+        chunks = [pa.array(c.to_pylist(), plain) for c in column.chunks]
     return pa.chunked_array(chunks, type=plain)
 
 
@@ -370,7 +439,7 @@ def normalize_arrow_table(
 
     columns = []
     for index, source in enumerate(table.columns):
-        column = _decoded_view_dictionary(source, pa)
+        column = _decoded_view_dictionaries(source, pa)
         if (
             zone is not None
             and index not in wall_clock
