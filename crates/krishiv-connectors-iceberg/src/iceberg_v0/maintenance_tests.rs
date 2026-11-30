@@ -1521,3 +1521,184 @@ fn a_real_listing_keeps_escaped_names() {
         assert!(run(true).orphans.is_empty());
     }
 }
+
+/// The catalog side of a `CALL`: hands out the table loaded for it, committing through its catalog.
+#[derive(Debug)]
+struct OneTable {
+    table: Mutex<Option<super::table::IcebergTable>>,
+    siblings: Option<super::maintenance::SiblingLocations>,
+}
+
+impl super::maintenance::ProcedureTables for OneTable {
+    fn open<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<super::table::IcebergTable, KrishivError>>
+    {
+        let t = self
+            .table
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one open per call");
+        Box::pin(async move { Ok(t) })
+    }
+
+    fn sibling_locations<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<Option<super::maintenance::SiblingLocations>, KrishivError>,
+    > {
+        Box::pin(async move { Ok(self.siblings.clone()) })
+    }
+}
+
+/// A `CALL` without a sibling listing: the trait's default answers `None`.
+#[derive(Debug)]
+struct NoListing(OneTable);
+
+impl super::maintenance::ProcedureTables for NoListing {
+    fn open<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<super::table::IcebergTable, KrishivError>>
+    {
+        self.0.open(name)
+    }
+}
+
+#[test]
+fn the_procedure_entry_parses_its_arguments_and_lists_the_orphans() {
+    use krishiv_plan::procedure::{ProcedureContext, ProcedureValue as V};
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let location = catalog.metadata().location().to_owned();
+    let root = std::path::PathBuf::from(location.strip_prefix("file://").unwrap_or(&location));
+    let stray = root.join("data/stray.parquet");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, b"x").unwrap();
+    let ten_days = std::time::Duration::from_secs(10 * 86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(&stray)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - ten_days)
+        .unwrap();
+    let ctx = ProcedureContext::new("cat".to_owned(), None);
+    let tables = |siblings| OneTable {
+        table: Mutex::new(Some(
+            env.rt
+                .block_on(super::table::IcebergTable::load(
+                    &env.reg,
+                    &catalog.location(),
+                    "db",
+                    "t",
+                ))
+                .unwrap()
+                .with_committer(std::sync::Arc::clone(&catalog) as std::sync::Arc<dyn CommitTable>),
+        )),
+        siblings,
+    };
+    let p = super::maintenance::procedure("remove_orphan_files", std::sync::Arc::new(tables(None)))
+        .unwrap();
+    assert!(!p.modifies_table());
+    // table, older_than, location, dry_run, max_concurrent_deletes, file_list_view,
+    // equal_schemes, equal_authorities, prefix_mismatch_mode, prefix_listing, stream_results.
+    let two_days_ago_us = (std::time::SystemTime::now()
+        - std::time::Duration::from_secs(2 * 86_400))
+    .duration_since(std::time::UNIX_EPOCH)
+    .unwrap()
+    .as_micros();
+    let call = |p: &std::sync::Arc<dyn krishiv_plan::procedure::Procedure>, args: Vec<V>| {
+        env.rt.block_on(p.call(&ctx, args))
+    };
+    let dry = vec![
+        V::String("db.t".to_owned()),
+        V::TimestampMicros(i64::try_from(two_days_ago_us).unwrap()),
+        V::String(location),
+        V::Boolean(true),
+        V::Long(2),
+        V::Boolean(false),
+        V::StringMap(vec![("s3a".to_owned(), "s3".to_owned())]),
+        V::StringMap(Vec::new()),
+        V::String("error".to_owned()),
+        V::Null,
+        V::Boolean(true),
+    ];
+    let batch = call(&p, dry).unwrap();
+    assert_eq!(batch.schema().field(0).name(), "orphan_file_location");
+    let col = batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    assert_eq!(batch.num_rows(), 1);
+    assert!(
+        col.value(0).ends_with("data/stray.parquet"),
+        "{:?}",
+        col.value(0)
+    );
+    assert!(stray.exists(), "a dry run deletes nothing");
+
+    // The default sibling listing (none) and the default older_than (three days) also run.
+    let defaults = super::maintenance::procedure(
+        "remove_orphan_files",
+        std::sync::Arc::new(NoListing(tables(None))),
+    )
+    .unwrap();
+    let batch = call(&defaults, vec![V::String("db.t".to_owned())]).unwrap();
+    assert_eq!(batch.num_rows(), 1);
+    assert!(!stray.exists(), "the stray is deleted");
+    assert_eq!(read_back(&env, &catalog), expected(5..40));
+
+    // A sibling listing that names no nested table changes nothing.
+    let listed = super::maintenance::procedure(
+        "remove_orphan_files",
+        std::sync::Arc::new(tables(Some(vec![(
+            "db.u".to_owned(),
+            "file:///elsewhere/u".to_owned(),
+        )]))),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&listed, vec![V::String("db.t".to_owned())])
+            .unwrap()
+            .num_rows(),
+        0
+    );
+
+    // Refusals: an empty table name, a bad mode, a bad concurrency, the unsupported options.
+    let class = |args: Vec<V>| call(&p, args).unwrap_err().error_class();
+    assert_eq!(
+        class(vec![V::String(String::new())]),
+        ErrorClass::KrishivIcebergProcedureArgument
+    );
+    assert_eq!(
+        class(Vec::new()),
+        ErrorClass::KrishivIcebergProcedureArgument
+    );
+    let with = |i: usize, v: V| {
+        let mut a = vec![V::Null; 11];
+        a[0] = V::String("db.t".to_owned());
+        a[i] = v;
+        a
+    };
+    assert_eq!(
+        class(with(4, V::Long(0))),
+        ErrorClass::KrishivIcebergProcedureArgument
+    );
+    assert_eq!(
+        class(with(8, V::String("sometimes".to_owned()))),
+        ErrorClass::KrishivIcebergProcedureArgument
+    );
+    assert_eq!(
+        class(with(5, V::String("v".to_owned()))),
+        ErrorClass::KrishivUnsupportedFeature
+    );
+    assert_eq!(
+        class(with(9, V::Boolean(true))),
+        ErrorClass::KrishivUnsupportedFeature
+    );
+}
