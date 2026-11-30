@@ -449,7 +449,8 @@ async fn for_each_line(
                     .into_iter()
                     .next()
                     .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-                r.push(&need, &bytes)?;
+                r.push(&need, &bytes)
+                    .map_err(|e| e.at(&ctx.file.display_path()))?;
             }
         }
     }
@@ -469,7 +470,8 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<String> {
                 .into_iter()
                 .next()
                 .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-            r.push(&need, &bytes)?;
+            r.push(&need, &bytes)
+                .map_err(|e| e.at(&ctx.file.display_path()))?;
             continue;
         }
         let bytes = r.take().unwrap_or_default();

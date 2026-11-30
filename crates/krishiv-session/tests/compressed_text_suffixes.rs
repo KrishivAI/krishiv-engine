@@ -27,13 +27,19 @@ fn zstd_frame(data: &[u8]) -> Vec<u8> {
 
 /// The gzip file the engine writes for the lines `x` and `y`.
 fn gzip_bytes() -> Vec<u8> {
+    written("gzip", "gz", "explode(array('x', 'y'))")
+}
+
+/// The file the engine writes with `codec` (suffix `suffix`) for the lines of
+/// the expression `lines`.
+fn written(codec: &str, suffix: &str, lines: &str) -> Vec<u8> {
     let out = tempfile::tempdir().expect("temp dir");
     let out = out.path().join("t");
     let s = Session::builder().build().expect("session");
     block_on(async {
         s.sql(&format!(
-            "INSERT OVERWRITE DIRECTORY '{}' USING text OPTIONS (compression 'gzip') \
-             SELECT explode(array('x', 'y'))",
+            "INSERT OVERWRITE DIRECTORY '{}' USING text OPTIONS (compression '{codec}') \
+             SELECT {lines}",
             out.display()
         ))
         .await?
@@ -44,7 +50,7 @@ fn gzip_bytes() -> Vec<u8> {
     let part = std::fs::read_dir(&out)
         .expect("list the output")
         .map(|e| e.expect("entry").path())
-        .find(|p| p.extension().is_some_and(|e| e == "gz"))
+        .find(|p| p.extension().is_some_and(|e| e == suffix))
         .expect("a part file");
     std::fs::read(part).expect("read the file")
 }
@@ -129,4 +135,53 @@ fn a_broken_zstd_file_fails_the_read() {
     let two = [whole.clone(), whole].concat();
     let got = lines(SparkProfile::V4_3, "f.zst", &two).expect("two frames");
     assert_eq!(got, ["x", "y", "x", "y"]);
+}
+
+#[test]
+fn schema_inference_names_the_file_whose_chunk_inflates_past_the_limit() {
+    // 13 bzip2 streams of 10 MiB each: one chunk that inflates past 128 MiB
+    // (one chunk of gzip cannot).
+    let big = written("bzip2", "bz2", "repeat('a', 10485760)").repeat(13);
+    let small = written("bzip2", "bz2", "'{\"a\":1}'");
+    for (format, options) in [
+        ("json", ""),
+        ("json", ", multiLine 'true'"),
+        ("csv", ", inferSchema 'true'"),
+        ("csv", ", inferSchema 'true', multiLine 'true'"),
+    ] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for (name, bytes) in [("a", &small), ("b", &big)] {
+            let path = dir.path().join(format!("{name}.{format}.bz2"));
+            std::fs::write(path, bytes).expect("write the file");
+        }
+        let s = Session::builder().build().expect("session");
+        let read = block_on(async {
+            s.sql(&format!(
+                "CREATE TEMPORARY VIEW v USING {format} OPTIONS (path '{}'{options})",
+                dir.path().display()
+            ))
+            .await?
+            .collect()
+            .await?;
+            // The schema is inferred when the view is read.
+            s.sql("SELECT * FROM v").await?.collect().await
+        });
+        let e = read
+            .map(|_| ())
+            .expect_err(&format!("{format}{options} read past the limit"));
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_COMPRESSED_CHUNK_TOO_LARGE",
+            "{format}{options}: {e}"
+        );
+        let message = e.to_string();
+        assert!(
+            message.contains(&format!("b.{format}.bz2")),
+            "{format}{options}: {message}"
+        );
+        assert!(
+            !message.contains(&format!("a.{format}.bz2")),
+            "{format}{options}: {message}"
+        );
+    }
 }

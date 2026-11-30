@@ -364,7 +364,8 @@ async fn for_each_line(
                     .into_iter()
                     .next()
                     .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-                r.push(&need, &bytes)?;
+                r.push(&need, &bytes)
+                    .map_err(|e| e.at(&file.display_path()))?;
             }
         }
     }
@@ -460,7 +461,7 @@ impl Part {
 
     fn push(&mut self, range: &Range<u64>, bytes: &Bytes) -> FormatResult<()> {
         match &mut self.reading {
-            Some((_, r)) => r.push(range, bytes),
+            Some((file, r)) => r.push(range, bytes).map_err(|e| e.at(&file.display_path())),
             None => Err(FormatError::Other(internal("bytes for no split"))),
         }
     }
@@ -525,7 +526,8 @@ async fn whole_text(io: &IoContext, file: &FileRef, o: &CsvOptions) -> FormatRes
                 .into_iter()
                 .next()
                 .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-            r.push(&need, &bytes)?;
+            r.push(&need, &bytes)
+                .map_err(|e| e.at(&file.display_path()))?;
             continue;
         }
         let bytes = r.take().unwrap_or_default();
