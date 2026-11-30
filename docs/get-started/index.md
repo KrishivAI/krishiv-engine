@@ -81,6 +81,7 @@ assert plan.startswith("== Physical Plan (analyzed) ==")
 
 ## Next
 
+- Using Node: [JavaScript and TypeScript](javascript.md).
 - Moving an existing Spark job: [migrate a PySpark job](../guides/pyspark-migration.md), and check its functions
   against the [compatibility data](../concepts/compatibility.md).
 - Trying it on sample data: the [notebooks and datasets](../guides/notebooks-and-datasets.md).
