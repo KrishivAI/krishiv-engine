@@ -50,6 +50,13 @@ Spark readers, but other tools that list the directory see it. `krishiv.sql.file
 Spark's plain commit for a new directory; a directory that already has a log keeps being written through it, so
 do not delete the log from a table you still append to.
 
+## Zstandard text files under the Spark 3.5 and 4.0 profiles
+
+CSV, JSON and text reads decompress `.zst` and `.zstd` files from the 4.1 profile on. Under the 3.5 and 4.0 profiles
+Krishiv refuses them with `KRISHIV_UNSUPPORTED_FEATURE`: stock Spark 3.5.9 and 4.0.5 fail on `.zst`, and read a
+`.zstd` file's compressed bytes as text, which Krishiv does not do. `krishiv.io.text.compressionSuffixes = extended`
+(an admin setting) reads both there.
+
 ## A malformed value of a Spark config key fails at `SET`
 
 A Spark key that Krishiv maps to a typed setting (for example
