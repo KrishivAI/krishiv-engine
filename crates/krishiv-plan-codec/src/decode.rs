@@ -1170,7 +1170,14 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
             "an aggregate whose distinct flags do not match its functions",
         ));
     }
+    let unsorted_map_keys_from = a.unsorted_map_keys_from.map(usize_of).transpose()?;
+    if unsorted_map_keys_from.is_some_and(|k| k > a.group_by.len()) {
+        return Err(corrupt(
+            "an aggregate whose map-order boundary is past its keys",
+        ));
+    }
     Ok(AggregatePlan {
+        unsorted_map_keys_from,
         group_by: usizes(&a.group_by)?,
         aggregates: a
             .aggregates

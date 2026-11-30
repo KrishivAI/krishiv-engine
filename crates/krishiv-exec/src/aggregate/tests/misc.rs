@@ -7,6 +7,7 @@
 //! partition against eight; exact, or within `1e-9` relative for the
 //! floating `regr_*`, as Spark's reassociation rounds).
 
+use crate::aggregate::distinct_plan_with;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -739,6 +740,75 @@ async fn distinct_keeps_the_entry_order_of_map_arguments() {
     )
     .unwrap();
     assert_eq!(mrun(plan).await, ["3"]);
+}
+
+/// `(g, m)`: one group whose two maps hold the same entries in two orders.
+fn two_orders() -> (SchemaRef, Vec<Vec<ArrayRef>>) {
+    use arrow_array::builder::{Int32Builder, MapBuilder, StringBuilder};
+    let mut b = MapBuilder::new(None, StringBuilder::new(), Int32Builder::new());
+    for entries in [[("a", 1), ("b", 2)], [("b", 2), ("a", 1)]] {
+        for (k, v) in entries {
+            b.keys().append_value(k);
+            b.values().append_value(v);
+        }
+        b.append(true).unwrap();
+    }
+    let maps: ArrayRef = Arc::new(b.finish());
+    let s = schema(vec![
+        ("g", DataType::Int64),
+        ("m", maps.data_type().clone()),
+    ]);
+    (s, vec![vec![i64s(&[Some(1), Some(1)]), maps]])
+}
+
+/// `count(DISTINCT m), count(*) GROUP BY g` keeps both orders whether the
+/// distinct values are counted at the merge or by the aggregations in series.
+#[tokio::test]
+async fn distinct_map_orders_count_alike_at_the_merge_and_in_series() {
+    let (s, b) = two_orders();
+    let sp = spec(
+        &s,
+        vec![0],
+        vec![agg(&Count, 1, &s), AggregateExpr::count_star("c")],
+    );
+    for at_merge in [true, false] {
+        let plan =
+            distinct_plan_with(scan(&s, b.clone()), sp.clone(), &[true, false], at_merge).unwrap();
+        let o = Opts {
+            slots: 4,
+            seed: None,
+            ..Opts::default()
+        };
+        let (out, _) = exec_with(plan, o, true).await.unwrap();
+        assert_eq!(rows(&out), ["1|2|2"], "at the merge: {at_merge}");
+    }
+}
+
+/// The three phases a plan around an exchange runs as written also keep both
+/// orders, from the boundary the plan carries.
+#[tokio::test]
+async fn unfused_distinct_phases_keep_map_entry_order() {
+    use crate::physical::{AggregatePlan, aggregate_spec, distinct_phases};
+
+    let (s, b) = two_orders();
+    let single = AggregatePlan {
+        group_by: vec![0],
+        aggregates: vec![agg(&Count, 1, &s)],
+        distinct: vec![true],
+        output: AggregateOutput::Final,
+        unsorted_map_keys_from: None,
+    };
+    assert!(crate::planner::distinct_holds_map(&s, &single));
+    let env =
+        crate::planner::eval::EvalEnv::new(&krishiv_common::config::Config::new(), "t".into());
+    let mut input = scan(&s, b);
+    let mut input_schema = s;
+    for phase in &distinct_phases(&single, true).unwrap() {
+        let sp = aggregate_spec(&input_schema, phase, &env, None);
+        input_schema = sp.output_schema().unwrap();
+        input = node(input, sp);
+    }
+    assert_eq!(run_rows(input).await, ["1|2"]);
 }
 
 /// `try_sum` is `sum` with NULL instead of an overflow error: `bigint`

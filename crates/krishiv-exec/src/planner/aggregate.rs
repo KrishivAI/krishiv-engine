@@ -33,6 +33,18 @@ use crate::aggregate::{
 use crate::error::Result;
 use crate::physical::{AggregatePlan, PhysNode, aggregate_node, aggregate_spec};
 
+/// Whether a distinct aggregate of `a` reads a column of `schema` holding a
+/// map, which its phases must group by in entry order.
+pub(crate) fn distinct_holds_map(schema: &arrow_schema::Schema, a: &AggregatePlan) -> bool {
+    let mut args = a.aggregates.iter().zip(&a.distinct);
+    args.any(|(e, d)| {
+        *d && e
+            .args
+            .iter()
+            .any(|c| crate::map_keys::holds_map(schema.field(*c).data_type()))
+    })
+}
+
 /// One aggregate call of the output expressions.
 struct Call {
     /// Its text (redacted where it holds a secret): the name of its result.
@@ -139,6 +151,7 @@ impl Planner<'_> {
                 .join(", ")
         );
         let single = AggregatePlan {
+            unsorted_map_keys_from: None,
             group_by: columns[..k].to_vec(),
             aggregates,
             distinct,
@@ -158,7 +171,9 @@ impl Planner<'_> {
             let plan = crate::physical::final_of(&partial)?;
             let partial = self.partial_node(input, partial, "PartialHashAggregate", &detail)?;
             (self.require(partial, required)?, plan)
-        } else if let Some([first, merge, last]) = crate::physical::distinct_phases(&single) {
+        } else if let Some([first, merge, last]) =
+            crate::physical::distinct_phases(&single, distinct_holds_map(&input.schema, &single))
+        {
             // Spark's plan for a distinct aggregate: the partial phase groups
             // by the keys and the distinct arguments, the exchange hashes the
             // keys, and after it a partial merge removes the pairs several
@@ -348,6 +363,7 @@ impl Planner<'_> {
             });
         }
         let plan = AggregatePlan {
+            unsorted_map_keys_from: None,
             group_by: columns[..k].to_vec(),
             distinct: vec![false; aggregates.len()],
             aggregates,

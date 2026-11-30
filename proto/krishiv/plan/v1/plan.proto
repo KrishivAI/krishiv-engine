@@ -773,6 +773,11 @@ message AggregateNode {
   repeated AggregateExpr aggregates = 3;
   repeated bool distinct = 4;
   AggregateOutput output = 5;
+  // The grouping columns from this position of `group_by` on keep their map
+  // entry order: the distinct arguments of a DISTINCT aggregate's phases.
+  // Absent sorts every key's maps.
+  // feature: distinct_map_order
+  optional uint64 unsorted_map_keys_from = 6;
 }
 
 enum AggregateOutput {

@@ -1075,34 +1075,41 @@ fn alias(e: Arc<Expr>, name: &str) -> Arc<Expr> {
     }))
 }
 
-/// `COLUMN_ALREADY_EXISTS` for a name `k` outputs twice (compared as the
-/// session compares names; Spark reports it in lower case unless names
-/// are case-sensitive).
 /// Spark's check that no column of a `DISTINCT`, `INTERSECT` or `EXCEPT`
 /// holds a map (`UNSUPPORTED_FEATURE.SET_OPERATION_ON_MAP_TYPE`) or a variant
 /// (`SET_OPERATION_ON_VARIANT_TYPE`; a column with both reports the map).
 fn no_map_columns(k: &Rel, origin: Origin) -> Result<(), AnalysisError> {
-    let Some(a) = k.out.iter().find(|a| !coerce::orderable(&a.col.data_type)) else {
+    // As `CheckAnalysis`: a map in any column, then a variant in any
+    // column, then any other type that cannot be ordered.
+    let find = |holds: fn(&DataType) -> bool| k.out.iter().find(|a| holds(&a.col.data_type));
+    let (found, variant) = if let Some(a) = find(holds_map) {
+        (a, false)
+    } else if let Some(a) = find(holds_variant) {
+        (a, true)
+    } else if let Some(a) = find(|t| !coerce::orderable(t)) {
+        (a, false)
+    } else {
         return Ok(());
     };
-    let col_name = quoted(std::slice::from_ref(&a.col.name));
-    let data_type = quoted_type(Some(&a.col.data_type));
-    if holds_variant(&a.col.data_type) && !holds_map(&a.col.data_type) {
-        return Err(AnalysisError::new(
+    let col_name = quoted(std::slice::from_ref(&found.col.name));
+    let data_type = quoted_type(Some(&found.col.data_type));
+    Err(if variant {
+        AnalysisError::new(
             UnsupportedFeatureSetOperationOnVariantType {
                 col_name,
                 data_type,
             },
             origin,
-        ));
-    }
-    Err(AnalysisError::new(
-        UnsupportedFeatureSetOperationOnMapType {
-            col_name,
-            data_type,
-        },
-        origin,
-    ))
+        )
+    } else {
+        AnalysisError::new(
+            UnsupportedFeatureSetOperationOnMapType {
+                col_name,
+                data_type,
+            },
+            origin,
+        )
+    })
 }
 
 /// Whether `t` is, or nests, a map.
@@ -1167,6 +1174,9 @@ fn mark_repeats(input: &LogicalPlan, k: &mut Rel) {
         .collect();
 }
 
+/// `COLUMN_ALREADY_EXISTS` for a name `k` outputs twice (compared as the
+/// session compares names; Spark reports it in lower case unless names
+/// are case-sensitive).
 fn no_duplicates(k: &Rel, cs: bool) -> Result<(), AnalysisError> {
     check_column_name_duplication(k.out.iter().map(|a| a.col.name.as_str()), cs)
         .map_err(|e| AnalysisError::new(e, Origin::UNKNOWN))

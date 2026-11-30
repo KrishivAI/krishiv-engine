@@ -131,6 +131,7 @@ registry! {
     (collated_min_max, CollatedMinMax, POST_MIGRATION_READER_VERSION, Semantic, "`max` and `min` of a collated string (`MAX_BY_KEY_FIRST`, `MIN_BY_KEY_FIRST`): the value of the largest or smallest collation key, the first of equal keys kept."),
     (collated_strings, CollatedStrings, POST_MIGRATION_READER_VERSION, Semantic, "STRING types with a collation other than UTF8_BINARY, by canonical name."),
     (collect_aggregates, CollectAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The collect and vector aggregates (`collect_list`, `collect_set`, `vector_sum`, `vector_avg`)."),
+    (distinct_map_order, DistinctMapOrder, POST_MIGRATION_READER_VERSION, Semantic, "The map-order boundary of a `DISTINCT` aggregate's phases (`AggregatePlan.unsorted_map_keys_from`): the distinct arguments keep their map entry order, so `map('a',1,'b',2)` and `map('b',2,'a',1)` are two values. A reader without it would sort them and count one."),
     (exchange_filters, ExchangeFilters, POST_MIGRATION_READER_VERSION, Optimization, "Runtime filters an exchange collects from the rows it writes, for scans of other stages (`ExchangePlan.filters`, distributed stages); without them the fragmenter drops the filters, which never changes rows."),
     (exchange_source, ExchangeSource, POST_MIGRATION_READER_VERSION, Semantic, "The `ExchangeSource` node: a plan fragment's read of an exchange another stage wrote (distributed stages)."),
     (existence_join, ExistenceJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `Existence` join type (Spark's `ExistenceJoin`: `EXISTS` and `IN` outside a filter conjunct), hash or nested loop."),
@@ -284,6 +285,9 @@ pub enum Construct<'a> {
     /// A hash join's runtime filter collected as a bound from a build
     /// column (`JoinFilterPlan::column`, a one-sided range).
     JoinFilterBound,
+    /// An aggregate's map-order boundary
+    /// (`AggregatePlan::unsorted_map_keys_from`).
+    DistinctMapOrder,
     /// A Python UDF's eval type (of a call or a relation node's UDF).
     PythonEvalType(krishiv_plan::PythonEvalType),
 }
@@ -634,6 +638,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
+        Construct::DistinctMapOrder => Some(Feature::DistinctMapOrder),
         // The scalar kinds came with `python_udf`; every other kind is newer.
         Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
         Construct::Generator(kind) => match kind {
@@ -838,10 +843,15 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 }
             }
         }
-        PhysNode::Aggregate { aggregate, .. } => aggregate
-            .aggregates
-            .iter()
-            .for_each(|a| aggregate_constructs(a, f)),
+        PhysNode::Aggregate { aggregate, .. } => {
+            if aggregate.unsorted_map_keys_from.is_some() {
+                f(Construct::DistinctMapOrder);
+            }
+            aggregate
+                .aggregates
+                .iter()
+                .for_each(|a| aggregate_constructs(a, f));
+        }
         PhysNode::HashJoin(j) => {
             f(Construct::Join(j.join_type));
             if j.select.is_some() {

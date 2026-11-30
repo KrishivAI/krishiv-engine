@@ -124,7 +124,7 @@ fn a_validation_input_never_runs() {
 fn written(single: &super::AggregatePlan) -> (crate::physical::PhysNode, super::AggregatePlan) {
     use crate::physical::{ExchangeId, ExchangePlan, Partitioning, PhysNode, RangeNode};
 
-    let [first, merge, last] = super::distinct_phases(single).unwrap();
+    let [first, merge, last] = super::distinct_phases(single, false).unwrap();
     let rows = PhysNode::Range(RangeNode {
         start: 0,
         end: 10,
@@ -156,6 +156,7 @@ fn single() -> super::AggregatePlan {
     use arrow_schema::DataType;
 
     super::AggregatePlan {
+        unsorted_map_keys_from: None,
         group_by: vec![0],
         aggregates: vec![
             AggregateExpr::new(F::Count, 1, DataType::Int64, "c"),
@@ -178,7 +179,7 @@ fn written_distinct_phases_fuse_back_into_their_aggregation() {
         partial,
         crate::physical::PhysNode::Aggregate { .. }
     ));
-    let [first, merged, final_] = super::distinct_phases(&single).unwrap();
+    let [first, merged, final_] = super::distinct_phases(&single, false).unwrap();
     // Keys, the distinct argument, then the other aggregates' states.
     assert_eq!(first.group_by, [0, 1]);
     assert_eq!(first.aggregates.len(), 2);
@@ -204,8 +205,8 @@ fn a_near_miss_of_the_distinct_phases_does_not_fuse() {
     let mut two = single.clone();
     two.distinct = vec![true, false, true];
     two.aggregates[2].args = vec![2];
-    assert!(super::distinct_phases(&two).is_none());
+    assert!(super::distinct_phases(&two, false).is_none());
     let mut masked = single;
     masked.aggregates[0].mask = Some(3);
-    assert!(super::distinct_phases(&masked).is_none());
+    assert!(super::distinct_phases(&masked, false).is_none());
 }

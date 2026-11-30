@@ -249,6 +249,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
     let aggregate_node = || PhysNode::Aggregate {
         input: Box::new(inventory::scan()),
         aggregate: AggregatePlan {
+            unsorted_map_keys_from: None,
             group_by: Vec::new(),
             aggregates: vec![moment()],
             distinct: vec![false],
@@ -352,6 +353,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
         PhysNode::Aggregate {
             input: Box::new(inventory::scan()),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: Vec::new(),
                 aggregates: vec![AggregateExpr::new(
                     AggregateFunction::Sum,
@@ -935,6 +937,33 @@ fn a_reader_without_as_of_join_refuses_an_as_of_merge() {
         }
     );
     assert_eq!(Feature::AsOfJoin.kind(), FeatureKind::Semantic);
+}
+
+/// The map-order boundary of a `DISTINCT` aggregate's phases is `distinct_map_order`: a
+/// reader without it would sort the argument's maps, so it refuses the plan.
+#[test]
+fn a_reader_without_distinct_map_order_refuses_the_boundary() {
+    let (_, plan) = cases()
+        .into_iter()
+        .find(|(n, _)| n == "distinct_map_order")
+        .unwrap();
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::DistinctMapOrder), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::DistinctMapOrder)
+        .collect();
+    let reader = ReaderFeatures::only(known);
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &reader).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["distinct_map_order".to_owned()]
+        }
+    );
+    assert_eq!(Feature::DistinctMapOrder.kind(), FeatureKind::Semantic);
 }
 
 /// The features an as-of join's distance expression uses are named in the header: a distance
@@ -1764,6 +1793,7 @@ fn a_nested_type_only_in_an_arrow_field_needs_the_feature() {
         plan_of(PhysNode::Aggregate {
             input: Box::new(PhysNode::OneRow),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: Vec::new(),
                 distinct: vec![false],
                 aggregates: vec![aggregate],

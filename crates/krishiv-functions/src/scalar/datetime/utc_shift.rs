@@ -21,7 +21,10 @@ pub(super) fn binding(
     opts: &BindOptions,
 ) -> Result<Binding, KrishivError> {
     // Spark resolves a literal zone name per evaluated row: an unknown name fails only
-    // when a row reaches the call (an empty table returns no rows and no error).
+    // when a row reaches the call (an empty table returns no rows and no error). One
+    // difference remains: Spark's generated code resolves a foldable zone when a
+    // partition starts, so over a non-empty table whose filter keeps no row Spark may
+    // fail where this call returns no rows.
     let (zone, unknown) = match zone_arg(args, 1) {
         Ok(z) => (z, None),
         Err(e) => match args.get(1) {

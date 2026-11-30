@@ -987,6 +987,12 @@ pub struct AggregateNode {
     pub distinct: ::prost::alloc::vec::Vec<bool>,
     #[prost(enumeration = "AggregateOutput", tag = "5")]
     pub output: i32,
+    /// The grouping columns from this position of `group_by` on keep their map
+    /// entry order: the distinct arguments of a DISTINCT aggregate's phases.
+    /// Absent sorts every key's maps.
+    /// feature: distinct_map_order
+    #[prost(uint64, optional, tag = "6")]
+    pub unsorted_map_keys_from: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AggregateExpr {

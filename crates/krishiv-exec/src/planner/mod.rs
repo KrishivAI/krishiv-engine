@@ -26,6 +26,8 @@
 //! merge their drivers' states at `finalize`.
 
 mod aggregate;
+#[cfg(test)]
+pub(crate) use aggregate::distinct_holds_map;
 mod barrier;
 mod build;
 mod build_project;

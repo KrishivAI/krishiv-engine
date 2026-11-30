@@ -313,7 +313,9 @@ fn randstr(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(ArgType::new(DataType::String, false))
 }
 
-/// The `INT` a literal length casts to, when it fits one.
+/// The `INT` a literal length casts to, when it fits one. Spark casts before it
+/// evaluates, so without ANSI a literal outside `INT` wraps and may then be refused;
+/// here it is not checked at analysis.
 fn int_value(c: &Constant) -> Option<i32> {
     match c {
         Constant::Integral(n) | Constant::Fractional(n) => i32::try_from(*n).ok(),

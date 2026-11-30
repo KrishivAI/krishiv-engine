@@ -909,6 +909,10 @@ pub struct AggregatePlan {
     pub distinct: Vec<bool>,
     /// Final results or partial states.
     pub output: AggregateOutput,
+    /// [`AggregateSpec::unsorted_map_keys_from`](crate::aggregate::AggregateSpec):
+    /// set on the phases of a `DISTINCT` aggregate whose arguments hold a map
+    /// and are grouped by; `None` sorts every key's maps.
+    pub unsorted_map_keys_from: Option<usize>,
 }
 
 /// The conjuncts of a join's residual filter, over probe then build
@@ -1318,7 +1322,9 @@ plan_data!(
     }
 );
 plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
-plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output });
+plan_data!(struct AggregatePlan {
+    group_by, aggregates, distinct, output, unsorted_map_keys_from
+});
 plan_data!(struct Residual { layout, conjuncts });
 plan_data!(struct HashJoinPlan {
     probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match,

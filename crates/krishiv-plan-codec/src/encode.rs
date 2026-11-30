@@ -592,6 +592,7 @@ impl Encoder {
                 .map(|a| aggregate_expr(a, &self.nested))
                 .collect::<Result<_>>()?,
             distinct: plan.distinct.clone(),
+            unsorted_map_keys_from: plan.unsorted_map_keys_from.map(|k| k as u64),
             output: match plan.output {
                 AggregateOutput::Final => pb::AggregateOutput::Final,
                 AggregateOutput::Partial => pb::AggregateOutput::Partial,

@@ -648,6 +648,7 @@ pub(crate) fn final_of(partial: &AggregatePlan) -> Result<AggregatePlan> {
         ));
     }
     Ok(AggregatePlan {
+        unsorted_map_keys_from: None,
         group_by: (0..k).collect(),
         distinct: vec![false; aggregates.len()],
         aggregates,
@@ -706,7 +707,12 @@ pub(crate) fn fused_aggregate<'p>(
 /// [`distinct_plan`](crate::aggregate::distinct_plan) has no such plan: no distinct aggregate, distinct
 /// aggregates over different arguments or with a filter, or input that is not
 /// raw.
-pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 3]> {
+/// `keep_map_order` says a distinct argument holds a map: the two phases that
+/// group by the arguments then keep its entry order.
+pub(crate) fn distinct_phases(
+    single: &AggregatePlan,
+    keep_map_order: bool,
+) -> Option<[AggregatePlan; 3]> {
     if single.output != AggregateOutput::Final
         || single.distinct.len() != single.aggregates.len()
         || single.aggregates.iter().any(|a| a.input != AggInput::Raw)
@@ -729,7 +735,9 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         .filter(|(_, d)| !**d)
         .map(|(a, _)| a.clone())
         .collect();
+    let unsorted = keep_map_order.then_some(k);
     let first = AggregatePlan {
+        unsorted_map_keys_from: unsorted,
         group_by: single.group_by.iter().chain(dargs).copied().collect(),
         distinct: vec![false; others.len()],
         aggregates: others,
@@ -743,6 +751,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         merged.push(m);
     }
     let merge = AggregatePlan {
+        unsorted_map_keys_from: unsorted,
         group_by: (0..width).collect(),
         distinct: vec![false; merged.len()],
         aggregates: merged.clone(),
@@ -761,6 +770,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         });
     }
     let last = AggregatePlan {
+        unsorted_map_keys_from: None,
         group_by: (0..k).collect(),
         distinct: vec![false; aggregates.len()],
         aggregates,
@@ -821,12 +831,13 @@ pub(crate) fn fused_distinct<'p>(
         }
     }
     let single = AggregatePlan {
+        unsorted_map_keys_from: None,
         group_by: first.group_by.get(..k)?.to_vec(),
         aggregates,
         distinct,
         output: AggregateOutput::Final,
     };
-    let phases = distinct_phases(&single)?;
+    let phases = distinct_phases(&single, first.unsorted_map_keys_from.is_some())?;
     (phases[0] == *first && phases[1] == *merge && phases[2] == *last).then_some((
         partial,
         below.as_ref(),
