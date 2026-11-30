@@ -881,6 +881,9 @@ jobs:
       - name: differential (10 minutes)
         working-directory: crates/krishiv-kernels/fuzz
         run: cargo +nightly-2026-08-12 fuzz run --target x86_64-unknown-linux-gnu differential -- -max_total_time=600
+      - name: string_array (5 minutes)
+        working-directory: crates/krishiv-kernels/fuzz
+        run: cargo +nightly-2026-08-12 fuzz run --target x86_64-unknown-linux-gnu string_array -- -max_total_time=300
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -981,6 +984,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: The base ref for docs-analyze (a branch run has no origin/main)
+        run: git fetch --no-tags origin main:refs/remotes/origin/main
       - name: Nightly toolchain (rustdoc JSON)
         run: rustup toolchain install nightly-2026-08-12 --profile minimal
       - name: Pinned tools (sccache, rustdoc-md)
