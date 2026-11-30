@@ -18,7 +18,8 @@
 
 use std::collections::BTreeMap;
 
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::{Audience, ErrorClass, KrishivError};
+use krishiv_common::redact::redact;
 use prost::Message;
 use tonic::{Code, Status};
 
@@ -236,13 +237,38 @@ pub fn status_of(error: &KrishivError) -> Status {
     status_with_id(error, None)
 }
 
+/// Logs, at `warn` (as Flight SQL does), an error whose message the client gets
+/// redacted ([`Audience::Operator`], e.g. `INTERNAL_ERROR`): the server log
+/// is the only place its text survives, under the `error_id` the client
+/// sees. The logs are fixed at `INFO`, so a lower level would drop it. The
+/// text and each cause go through [`redact`] like every log sink.
+fn log_hidden(error_id: &str, full: &KrishivError) {
+    if full.audience() != Audience::Operator {
+        return;
+    }
+    let causes: Vec<String> = full
+        .causes()
+        .map(|c| redact(&c.to_string()).into_owned())
+        .collect();
+    tracing::warn!(
+        target: "krishiv::connect",
+        error_id = %error_id,
+        error_class = full.error_class().name(),
+        error = %redact(&full.to_string()),
+        causes = ?causes,
+        "an error hidden from a Spark Connect client"
+    );
+}
+
 /// [`status_of`] with `errorId` set to `error_id` in the `ErrorInfo`
 /// metadata (Spark's enriched errors, `FetchErrorDetails`).
 pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> Status {
+    let full = error;
     let error = match error_id {
         Some(id) => error.for_client_with_id(id),
         None => error.for_client(),
     };
+    log_hidden(error.error_id(), full);
     let error = error.error();
     let class = error.error_class();
     let classes = exception_classes(class);
