@@ -634,8 +634,8 @@ fn escapes_numbers_and_literals() {
 
 #[test]
 fn path_wildcards_indexes_quoted_and_bad_paths() {
-    // Wildcard over object values + multiple matches render as JSON array.
-    let json = strs(&[Some("{\"a\":1,\"b\":2,\"c\":3}")]);
+    // A wildcard over an array renders its matches as a JSON array.
+    let json = strs(&[Some("[1,2,3]")]);
     let got = get_json_object(&json, &strs(&[Some("$[*]")]));
     assert_eq!(
         got.as_string::<i32>()
@@ -664,25 +664,20 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
             .collect::<Vec<_>>(),
         [Some("[10,20,30]".to_owned())]
     );
-    // Quoted names, both quote kinds, with escapes.
-    let json = strs(&[Some("{\"a.b\":1,\"c'd\":2}")]);
-    let got = get_json_object(&json, &strs(&[Some("$[\"a.b\"]")]));
-    assert_eq!(
-        got.as_string::<i32>()
-            .iter()
-            .map(|s| s.map(str::to_owned))
-            .collect::<Vec<_>>(),
-        [Some("1".to_owned())]
-    );
-    let got = get_json_object(&json, &strs(&[Some("$['c\\'d']")]));
-    // The escaped quote unescapes, so the dotted-and-quoted field matches.
-    assert_eq!(
-        got.as_string::<i32>()
-            .iter()
-            .map(|s| s.map(str::to_owned))
-            .collect::<Vec<_>>(),
-        [Some("2".to_owned())]
-    );
+    // Quoted names: single quotes only, taken as written (no escapes).
+    let json = strs(&[Some("{\"a.b\":1,\"c\\\\d\":2}")]);
+    for (p, want) in [
+        ("$['a.b']", Some("1")),
+        ("$['c\\d']", Some("2")),
+        ("$[\"a.b\"]", None),
+    ] {
+        let got = get_json_object(&json, &strs(&[Some(p)]));
+        assert_eq!(
+            got.as_string::<i32>().iter().collect::<Vec<_>>(),
+            [want],
+            "{p}"
+        );
+    }
     // Index out of range / wrong shape -> NULL.
     for (j, p) in [
         ("[1,2]", "$[5]"),

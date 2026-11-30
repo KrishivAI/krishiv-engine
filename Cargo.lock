@@ -3376,6 +3376,7 @@ dependencies = [
  "memchr",
  "mimalloc",
  "proptest",
+ "serde_json",
  "sha1",
  "sha2",
  "simdutf8",

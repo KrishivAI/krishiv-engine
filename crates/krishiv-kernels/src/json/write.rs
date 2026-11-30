@@ -293,21 +293,48 @@ fn push_int(v: i64, text: &mut String) {
 pub(crate) fn push_quoted(s: &str, text: &mut String) {
     text.push('"');
     for c in s.chars() {
+        push_escaped(c, text);
+    }
+    text.push('"');
+}
+
+/// [`push_quoted`] as Jackson's UTF-8 generator writes the UTF-16 units of a
+/// string: a surrogate, paired or not, is a `\uXXXX` escape.
+pub(crate) fn push_quoted_escaping_surrogates(units: &[u16], text: &mut String) {
+    text.push('"');
+    for c in char::decode_utf16(units.iter().copied()) {
         match c {
-            '"' => text.push_str("\\\""),
-            '\\' => text.push_str("\\\\"),
-            '\u{8}' => text.push_str("\\b"),
-            '\u{c}' => text.push_str("\\f"),
-            '\n' => text.push_str("\\n"),
-            '\r' => text.push_str("\\r"),
-            '\t' => text.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                text.push_str(&format!("\\u{:04x}", c as u32));
+            Ok(c) if u32::from(c) <= 0xFFFF => push_escaped(c, text),
+            Ok(c) => {
+                let mut pair = [0_u16; 2];
+                for unit in c.encode_utf16(&mut pair) {
+                    push_unit(*unit, text);
+                }
             }
-            c => text.push(c),
+            Err(lone) => push_unit(lone.unpaired_surrogate(), text),
         }
     }
     text.push('"');
+}
+
+/// One character of a JSON string, escaped as Jackson escapes it.
+fn push_escaped(c: char, text: &mut String) {
+    match c {
+        '"' => text.push_str("\\\""),
+        '\\' => text.push_str("\\\\"),
+        '\u{8}' => text.push_str("\\b"),
+        '\u{c}' => text.push_str("\\f"),
+        '\n' => text.push_str("\\n"),
+        '\r' => text.push_str("\\r"),
+        '\t' => text.push_str("\\t"),
+        c if u32::from(c) < 0x20 => push_unit(c as u16, text),
+        c => text.push(c),
+    }
+}
+
+/// The `\uXXXX` escape of one UTF-16 unit, in Jackson's upper-case digits.
+fn push_unit(unit: u16, text: &mut String) {
+    text.push_str(&format!("\\u{unit:04X}"));
 }
 
 /// The fixed-offset zone id Spark normalises an offset to (`+HH:MM`,
