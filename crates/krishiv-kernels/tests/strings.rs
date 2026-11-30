@@ -121,18 +121,15 @@ fn lengths() {
 }
 
 #[test]
-fn view_lengths_take_each_path() {
+fn view_lengths_read_each_value_in_place() {
     let count = |a: &StringViewArray| char_length_view(a).iter().collect::<Vec<_>>();
-    // ASCII buffers: lengths from the views; an inline value that is not ASCII is counted.
     let long = "https://example.com/a/b?c=d";
     let a = StringViewArray::from(vec![Some(long), Some("é"), Some("abc"), None, Some("")]);
     assert_eq!(count(&a), [Some(27), Some(1), Some(3), None, Some(0)]);
-    // A buffered value that is not ASCII: every value is counted.
-    let b = StringViewArray::from(vec![Some("ünïcödé, longer than twelve bytes"), Some(long)]);
-    assert_eq!(count(&b), [Some(33), Some(27)]);
-    // A slice keeps its parent's buffers (more than twice the bytes it references): counted per value.
-    let c = StringViewArray::from(vec![Some(long), Some(long), Some(long), Some("ab")]).slice(3, 1);
-    assert_eq!(count(&c), [Some(2)]);
+    let b = StringViewArray::from(vec![Some("ünïcödé, longer than twelve bytes"), Some("😀")]);
+    assert_eq!(count(&b), [Some(33), Some(1)]);
+    let c = StringViewArray::from(vec![Some(long), Some(long), Some("ab")]).slice(1, 2);
+    assert_eq!(count(&c), [Some(27), Some(2)]);
 }
 
 proptest! {
