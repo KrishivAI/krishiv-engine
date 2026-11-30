@@ -9,6 +9,9 @@
 # Install with `cargo xtask setup`.
 set -eu
 
+# shellcheck disable=SC1091
+. "$(dirname "$0")/scope.sh"
+
 if [ "${KRISHIV_ALLOW_MAIN_PUSH:-0}" = "1" ]; then
   echo "pre-push: KRISHIV_ALLOW_MAIN_PUSH=1, guard bypassed" >&2
   exit 0
@@ -40,6 +43,26 @@ ruff_check() {
     return 1
   fi
 }
+# scoped_checks <base> <local sha>: tests only for the crates the push changes
+# (merge pipeline; CI runs the whole workspace) and the lint of a changed
+# .github tree. KRISHIV_HOOKS_FULL=1 runs the whole workspace; KRISHIV_SKIP_TESTS=1
+# skips the tests.
+scoped_checks() {
+  changed=$(git diff --name-only --diff-filter=ACMRD "$1" "$2" 2>/dev/null || true)
+  [ -n "$changed" ] || return 0
+  if printf '%s\n' "$changed" | command grep -q '^\.github/'; then
+    cargo xtask workflow-lint || return 1
+  fi
+  [ "${KRISHIV_SKIP_TESTS:-0}" = "1" ] && return 0
+  if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then pkgs=WORKSPACE; else pkgs=$(printf '%s\n' "$changed" | scope_packages); fi
+  command -v cargo-nextest >/dev/null 2>&1 || { echo "pre-push: cargo-nextest not installed, skipping tests (CI still runs them)" >&2; return 0; }
+  if [ "$pkgs" = "WORKSPACE" ]; then
+    cargo nextest run --workspace --locked --no-tests=pass --status-level fail --final-status-level fail || return 1
+  elif [ -n "${pkgs# }" ]; then
+    # shellcheck disable=SC2086
+    cargo nextest run $pkgs --locked --no-tests=pass --status-level fail --final-status-level fail || return 1
+  fi
+}
 # stdin: <local ref> <local sha> <remote ref> <remote sha> per ref being pushed.
 while read -r local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
@@ -56,6 +79,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       base="$remote_sha"
     fi
     if [ -n "$base" ] && ! ruff_check "$base" "$local_sha"; then
+      status=1
+    fi
+    if [ -n "$base" ] && [ "$status" = 0 ] && ! scoped_checks "$base" "$local_sha"; then
+      echo "pre-push: scoped checks failed (bypass once with KRISHIV_SKIP_TESTS=1; CI runs everything)" >&2
       status=1
     fi
   fi
