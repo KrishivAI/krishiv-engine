@@ -54,6 +54,8 @@ scoped_checks() {
     cargo xtask workflow-lint || return 1
   fi
   [ "${KRISHIV_SKIP_TESTS:-0}" = "1" ] && return 0
+  # git exports GIT_DIR into hooks; tests that run git in scratch repos need a clean environment
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
   if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then pkgs=WORKSPACE; else pkgs=$(printf '%s\n' "$changed" | scope_packages); fi
   command -v cargo-nextest >/dev/null 2>&1 || { echo "pre-push: cargo-nextest not installed, skipping tests (CI still runs them)" >&2; return 0; }
   if [ "$pkgs" = "WORKSPACE" ]; then

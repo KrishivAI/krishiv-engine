@@ -52,7 +52,7 @@ git reset -q --hard HEAD~1
 # The hook itself.
 hooks=$(cd "$(dirname "$script")/../../.githooks" && pwd)
 mkdir -p "$tmp/w/.github/scripts" && cp "$script" .github/scripts/
-mkdir "$tmp/hooks" && cp "$hooks/pre-commit" "$tmp/hooks/"
+mkdir "$tmp/hooks" && cp "$hooks/pre-commit" "$hooks/scope.sh" "$tmp/hooks/"
 git config core.hooksPath "$tmp/hooks"
 head -c 1048577 /dev/zero > spill.bin && git add spill.bin
 if out=$(SKIP_CLIPPY=1 git commit -m spill 2>&1); then fail "hook let a large file through"; fi
