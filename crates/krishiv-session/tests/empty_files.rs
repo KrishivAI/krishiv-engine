@@ -173,6 +173,32 @@ fn a_zero_byte_parquet_file_is_read_as_spark_reads_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The setting overrides the profile's choice in both directions.
+#[test]
+fn infer_from_empty_files_overrides_the_profile() {
+    for (profile, value, want) in [
+        (SparkProfile::V4_2, "false", Ok(1)),
+        (SparkProfile::V4_3, "true", Err(FOOTER)),
+    ] {
+        let dir = directory("parquet", [false, true]);
+        let s = Session::builder()
+            .profile(profile)
+            .config("krishiv.io.parquet.inferFromEmptyFiles", value)
+            .build()
+            .expect("session");
+        let from = format!("SELECT * FROM parquet.`{}`", dir.path().display());
+        let got = block_on(async { s.sql(&from).await?.collect().await })
+            .map(|batches| {
+                batches
+                    .iter()
+                    .map(arrow_array::RecordBatch::num_rows)
+                    .sum::<usize>()
+            })
+            .map_err(|e| e.error_class().name());
+        assert_eq!(got, want, "{profile:?} {value}");
+    }
+}
+
 #[test]
 fn a_zero_byte_text_source_file_adds_no_row() {
     let mut wrong = Vec::new();
