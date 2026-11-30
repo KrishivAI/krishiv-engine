@@ -20,7 +20,7 @@ name: Wheels
 # Called by ci.yml for pull requests that touch the Python package, the
 # extension crate or the packaging, and by nightly.yml; runnable by hand.
 # The size of every wheel is measured by the `sizes` job (artifact
-# `wheel-sizes`; from main-measure.yml, on a push to main, `wheel-sizes-main`,
+# `wheel-sizes`; from main-measure.yml, nightly or manual (main-measure.yml), `wheel-sizes-main`,
 # kept 90 days). On a pull request the label-aware gate `wheel-sizes` in
 # pr-policy.yml compares that measurement with the one main-measure.yml made
 # on main for the commit it was built on, so the `budget-approved` label can
@@ -31,6 +31,11 @@ name: Wheels
 # in sync.
 on:
   workflow_call:
+    inputs:
+      # Set by main-measure.yml (a nightly or manual run there is the main measurement; the same events in nightly.yml are not).
+      main_measure:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -45,7 +50,8 @@ env:
   ABI3_ARGS: --profile dist --locked
   FT_ARGS: --profile dist --locked --no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest
   # The shipped CPU levels (see README.md, "Supported CPUs").
-  X86_RUSTFLAGS: -C target-cpu=x86-64-v3
+  # The branch-alignment flag is what krishiv-bench-runner is benchmarked with (0.928x on six scan-bound queries).
+  X86_RUSTFLAGS: -C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries
   ARM_RUSTFLAGS: -C target-cpu=neoverse-n1
 
 jobs:
@@ -241,7 +247,9 @@ jobs:
   # macOS arm64 (11.0+), built and tested natively.
   macos-arm64:
     runs-on: macos-15
-    timeout-minutes: 90
+    # The dist-profile build alone takes 47 to 54 minutes on the macOS runner (since the Delta feature went into
+    # every wheel); 60 cancelled the abi3 job in the 2026-11-28 nightly and in #1082.
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -334,22 +342,23 @@ jobs:
         run: git rev-parse HEAD^1 > "$RUNNER_TEMP/wheel-sizes/measured-base-sha"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ github.event_name == 'push' && 'wheel-sizes-main' || 'wheel-sizes' }}
+          name: ${{ (github.event_name == 'push' || inputs.main_measure) && 'wheel-sizes-main' || 'wheel-sizes' }}
           path: |
             ${{ runner.temp }}/wheel-sizes/wheel-sizes.json
             ${{ runner.temp }}/wheel-sizes/measured-base-sha
-          retention-days: ${{ github.event_name == 'push' && 90 || 14 }}
+          retention-days: ${{ (github.event_name == 'push' || inputs.main_measure) && 90 || 14 }}
           if-no-files-found: error
       # A push compares with its parent commit, anything else with the
       # merge-base with main.
       - name: Select the main baseline
         id: baseline
         if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
-        continue-on-error: ${{ github.event_name == 'push' }}
+        continue-on-error: ${{ (github.event_name == 'push' || inputs.main_measure) }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          MAIN_MEASURE: ${{ inputs.main_measure }}
           BASE_SHA: ${{ github.sha }}
           ARTIFACT: wheel-sizes-main
           FILE: wheel-sizes.json
@@ -357,7 +366,7 @@ jobs:
           OUT_DIR: ${{ runner.temp }}/wheel-sizes-main
           WAIT_SECS: 600
         run: |
-          if [ "$EVENT" = push ]; then
+          if [ "$EVENT" = push ] || [ "$MAIN_MEASURE" = true ]; then
             TARGET_SHA=$(git rev-parse HEAD^1)
           else
             TARGET_SHA=$(git merge-base HEAD origin/main)
@@ -369,13 +378,14 @@ jobs:
         if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && steps.baseline.outcome == 'success'
         env:
           EVENT: ${{ github.event_name }}
+          MAIN_MEASURE: ${{ inputs.main_measure }}
           SOURCE: ${{ steps.baseline.outputs.source }}
         run: |
           if [ "$SOURCE" = main ]; then flag=--baseline; else flag=--budgets; fi
           rc=0
           cargo xtask wheel-sizes --compare "$RUNNER_TEMP/wheel-sizes/wheel-sizes.json" \
             "$flag" "$RUNNER_TEMP/wheel-sizes-main/baseline.json" || rc=$?
-          if [ "$EVENT" = push ] && [ "$rc" -ne 0 ]; then
+          if { [ "$EVENT" = push ] || [ "$MAIN_MEASURE" = true ]; } && [ "$rc" -ne 0 ]; then
             echo "::warning::wheel sizes grew past the budget on main (report only; see the summary)"
             exit 0
           fi
