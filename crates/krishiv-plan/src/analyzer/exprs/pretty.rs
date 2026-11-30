@@ -840,7 +840,6 @@ pub(super) fn is_upper_math(name: &str) -> bool {
             | "sec"
             | "degrees"
             | "radians"
-            | "rint"
             | "signum"
             | "power"
             | "atan2"

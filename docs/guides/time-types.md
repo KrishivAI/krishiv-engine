@@ -11,7 +11,8 @@ alone is `TIME(6)`. It follows Spark 4.2.
 
 Spark keeps the written type off by default, and Krishiv does the same. With `spark.sql.timeType.enabled` off, a query
 that writes `TIME(p)` fails with `UNSUPPORTED_TIME_TYPE`, although a `TIME` value that a function produces, such as
-`current_time()`, still works. Set the key to `true` to write the type:
+`current_time()`, still works, and so does `make_timestamp(date, time)` in all its forms. Set the key to `true` to
+write the type:
 
 ```bash
 krishiv sql --conf spark.sql.timeType.enabled=true -o csv \

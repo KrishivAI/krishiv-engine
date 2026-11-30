@@ -73,6 +73,7 @@ mod node;
 mod operators;
 mod patterns;
 mod pretty;
+mod regr;
 mod semantic;
 mod star;
 mod time;
