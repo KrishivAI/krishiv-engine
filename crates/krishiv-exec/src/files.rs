@@ -63,6 +63,7 @@ use crate::operators::spark_dir_text;
 
 mod local_url;
 mod nanos_pin;
+mod path_filters;
 mod user_schema;
 mod windows_path;
 pub use local_url::{file_display, file_url, native_path};
@@ -635,6 +636,7 @@ impl FileReads {
             }
             Err(e) => return Err(e),
         };
+        let options_given = options;
         let merge = self.merges_schemas(format.name(), options);
         let ignore_invalid_partition_paths = self.ignores_invalid_partition_paths(options);
         let given = format.options().without_session_confs(options);
@@ -702,7 +704,16 @@ impl FileReads {
             .iter()
             .map(|(f, segs)| (f.display_path(), segs.clone()))
             .collect();
-        let files: Vec<FileRef> = listed.into_iter().map(|(f, _)| f).collect();
+        let mut files: Vec<FileRef> = listed.into_iter().map(|(f, _)| f).collect();
+        // `pathGlobFilter`, `modifiedBefore`, `modifiedAfter` (Spark 4.3.0's `PathFilterFactory`): files
+        // only, after partition discovery, which still sees every listed file's directories.
+        let filters = path_filters::PathFilters::new(format.name(), options_given, &self.session)?;
+        if !filters.is_empty() {
+            files.retain(|f| filters.accepts(f));
+            if let Some(all) = &mut all_files {
+                all.retain(|f| filters.accepts(f));
+            }
+        }
         // A known table's partition values take its declared types: they
         // are never inferred (nor refused for looking like timestamps).
         let infer = known.is_none() && self.infers_partition_types();
