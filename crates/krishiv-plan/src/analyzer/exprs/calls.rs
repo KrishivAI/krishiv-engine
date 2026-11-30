@@ -679,7 +679,8 @@ impl Resolver<'_> {
             };
         for (at, constant) in constants.iter().enumerate() {
             let literal = match constant {
-                Some(Constant::Integral(n)) if ints.contains(&at) => {
+                // A fractional constant (`24.0D / 2.0D`) was cast to `INT` by the rule's check as well.
+                Some(Constant::Integral(n) | Constant::Fractional(n)) if ints.contains(&at) => {
                     i32::try_from(*n).ok().map(Literal::Integer)
                 }
                 // A string size (`concat('1', '2')`) is cast to `INT` as the rule's check did.

@@ -114,6 +114,9 @@ const DEPENDS: &[&str] = &[
     "hll_sketch_agg",
     // The same for `ThetaSketchAgg.update` (the collation's sort key).
     "theta_sketch_agg",
+    // The Tuple sketches hash their key the same way, so a collated key is refused until key hashing exists.
+    "tuple_sketch_agg_double",
+    "tuple_sketch_agg_integer",
     "contains",
     "startswith",
     "endswith",

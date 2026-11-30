@@ -216,3 +216,35 @@ fn a_merged_sketch_is_cut_to_the_requested_size() -> R {
     assert_eq!(got, ["568|130.20954598259996|0.2457577112224644"]);
     Ok(())
 }
+
+/// A fractional size (`24.0D / 2.0D`) is cast to `INT` by the check and must reach the planner as that literal.
+#[test]
+fn a_fractional_size_lowers_like_its_integer() -> R {
+    let s = Session::new()?;
+    let got = rows(
+        &s,
+        "SELECT tuple_sketch_summary_integer(tuple_sketch_agg_integer(id % 10, 2, 24.0D / 2.0D), 'sum') \
+         FROM range(0, 100)",
+    )?;
+    let literal = rows(
+        &s,
+        "SELECT tuple_sketch_summary_integer(tuple_sketch_agg_integer(id % 10, 2, 12), 'sum') \
+         FROM range(0, 100)",
+    )?;
+    assert_eq!(got, literal);
+    Ok(())
+}
+
+/// The Tuple sketch hashes its key bytes, so a collated key is refused rather than counted per spelling.
+#[test]
+fn a_collated_key_is_refused() -> R {
+    let s = Session::new()?;
+    let err = block_on(async {
+        s.sql("SELECT tuple_sketch_agg_integer(k COLLATE UTF8_LCASE, 1) FROM VALUES ('A'), ('a') AS t(k)")
+            .await?
+            .collect()
+            .await
+    });
+    assert!(err.is_err(), "a collated Tuple key must be refused");
+    Ok(())
+}

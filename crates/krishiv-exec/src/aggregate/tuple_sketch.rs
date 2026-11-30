@@ -231,7 +231,9 @@ impl<V: Value> Acc<V> {
         };
         // Raw rows: `state_bytes` is the largest key array, copied into one buffer while it hashes.
         let transient = if states || self.takes_sketches() {
-            0
+            // `tuple::from_bytes` decodes each input sketch whole into an owned compact sketch before it is folded
+            // into the (capped) union, whatever the destination's `lgNomEntries`: input-proportional scratch.
+            state_bytes.saturating_mul(TABLE_BYTES_PER_STATE_BYTE)
         } else {
             state_bytes
         };

@@ -202,3 +202,16 @@ fn a_folded_k_of_a_merge_aggregate_runs() -> R {
     assert_eq!(got, ["5"]);
     Ok(())
 }
+
+/// A merge with no explicit `k` over only empty sketches keeps the input's `k`, as `update` does.
+#[test]
+fn an_empty_input_sketch_keeps_its_k_through_a_merge() -> R {
+    let s = Session::new()?;
+    let got = rows(
+        &s,
+        "SELECT CAST(kll_sketch_to_string_bigint(kll_merge_agg_bigint(sk)) LIKE '%K                      : 100%' AS STRING) FROM \
+         (SELECT kll_sketch_agg_bigint(id, 100) AS sk FROM range(5) WHERE id > 10)",
+    )?;
+    assert_eq!(got, ["true"]);
+    Ok(())
+}

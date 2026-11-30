@@ -314,22 +314,19 @@ impl KllSketchAcc {
                 continue;
             }
             let input = Kll::from_bytes(self.op.ty(), states.value(row), name)?;
-            // An empty partial (a group that saw no input) must not fix the merged `k`: the first non-empty
-            // input defines it, whatever order the partitions arrive in.
-            if input.n() == 0 {
-                continue;
-            }
             absorb(self.slot(g)?, input, name)?;
         }
         self.recharge(groups);
         Ok(())
     }
-
+    /// The bytes of group `g`'s sketch; a group with none has empty bytes.
     /// The bytes of group `g`'s sketch; no sketch is the empty one of the aggregate's `k`.
     fn bytes(&self, g: u32) -> Result<Vec<u8>> {
         match self.groups.get(g as usize) {
             Some(Some(s)) => Ok(s.to_bytes()),
-            Some(None) => Ok(Kll::new(self.op.ty(), self.op.k(), self.op.name())?.to_bytes()),
+            // A group that saw no sketch has no state (merge skips an empty value); a genuine empty sketch input is
+            // kept with its own `k`, as `update` keeps it.
+            Some(None) => Ok(Vec::new()),
             None => Err(internal(
                 "a KLL group past the accumulator's groups".to_owned(),
             )),
@@ -351,7 +348,11 @@ impl KllSketchAcc {
     pub(crate) fn evaluate(&self, ids: &[u32]) -> Result<ArrayRef> {
         let rows = ids
             .iter()
-            .map(|&g| self.bytes(g))
+            .map(|&g| match self.groups.get(g as usize) {
+                // The result of a group with no sketch is the empty one of the aggregate's `k`.
+                Some(None) => Ok(Kll::new(self.op.ty(), self.op.k(), self.op.name())?.to_bytes()),
+                _ => self.bytes(g),
+            })
             .collect::<Result<Vec<_>>>()?;
         Ok(Arc::new(BinaryViewArray::from_iter_values(rows)) as ArrayRef)
     }
