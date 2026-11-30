@@ -31,6 +31,11 @@ on:
       - .github/scripts/release-smoke.sh
       - .github/scripts/console-smoke.sh
 
+concurrency:
+  group: binaries-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  # A superseded pull request run only; a release or manual run is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -84,7 +89,7 @@ jobs:
       matrix:
         include:
           - artifact: krishiv-linux-x86_64
-            rustflags: -C target-cpu=x86-64-v3
+            rustflags: -C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries
             pgo: true
           # The compat row uses the same profile (trained under baseline, x86-64-v3 and
           # native kernel targets). LLVM keys counts by each function's CFG hash after its
@@ -92,7 +97,7 @@ jobs:
           # may lose counts at the baseline level than those whose source differs; they
           # build as without a profile (-pgso=false). Speed only, never semantics.
           - artifact: krishiv-compat-linux-x86_64
-            rustflags: ""
+            rustflags: -C llvm-args=-x86-branches-within-32B-boundaries
             pgo: true
     steps:
       - name: Harden the runner (audit egress)

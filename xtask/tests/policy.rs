@@ -293,7 +293,7 @@ fn ci_policy_wiring() {
     // Main measurement: every commit, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
     for needle in [
-        "branches: [main]",
+        "cron: \"0 23 * * *\"",
         "group: main-measure-${{ github.sha }}",
         "cancel-in-progress: false",
         "cargo xtask budgets --build-time --measure-only",
@@ -365,7 +365,6 @@ fn ci_policy_wiring() {
     for needle in [
         "TARGET_SHA_FILE",
         "git show \"$BASE_SHA:$fallback_path\"",
-        "--event push",
         "--branch \"$branch\"",
     ] {
         assert!(select.contains(needle), "main-baseline.sh lacks {needle:?}");
@@ -441,14 +440,14 @@ fn ci_policy_wiring() {
     for needle in [
         "cargo xtask wheel-sizes dist --measure-only",
         "'wheel-sizes-main' || 'wheel-sizes'",
-        "retention-days: ${{ github.event_name == 'push' && 90 || 14 }}",
+        "retention-days: ${{ (github.event_name == 'push' || inputs.main_measure) && 90 || 14 }}",
         "git rev-parse HEAD^1 > \"$RUNNER_TEMP/wheel-sizes/measured-base-sha\"",
         "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}",
         // Nightly and manual runs are gated on main's measurement; a push
         // only reports the drift.
         "WORKFLOW: main-measure.yml",
         "git merge-base HEAD origin/main",
-        "continue-on-error: ${{ github.event_name == 'push' }}",
+        "continue-on-error: ${{ (github.event_name == 'push' || inputs.main_measure) }}",
         "actions: read",
     ] {
         assert!(wheels.contains(needle), "wheels.yml lacks {needle:?}");

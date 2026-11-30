@@ -2,6 +2,8 @@
 //! `KRISHIV_KERNEL_TARGET` caps the process's kernel target (read once by `Target::best`, so each case
 //! runs this test binary again as a child process with the variable set).
 
+// The child process needs `current_exe`, which Miri's isolation rejects.
+#![cfg(not(miri))]
 #![expect(
     clippy::unwrap_used,
     reason = "test helpers outside #[test] fns fail loudly"
@@ -24,7 +26,10 @@ fn capped_child() {
     assert_eq!(Target::best(), expected);
     assert_eq!(KernelCtx::new().target(), expected);
     // The cap leaves the detection, and forcing a supported target for a test, alone.
-    assert!(KernelCtx::with_target(Target::detected()).is_ok());
+    assert_eq!(
+        KernelCtx::with_target(Target::detected()).unwrap().target(),
+        Target::detected()
+    );
 }
 
 fn run_child(cap: &str, expected: Target) {
