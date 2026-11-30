@@ -132,10 +132,16 @@ jobs:
             RUSTFLAGS="$RUSTFLAGS ${PGO_FLAGS:?the PGO profile step did not set PGO_FLAGS}"
           fi
           export RUSTFLAGS
-          cargo build --profile dist --locked -p krishiv-cli --features "$RELEASE_FEATURES"
+          # --target as in training: it is part of every crate id the profile is keyed by.
+          cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out
-          cp target/dist/krishiv "out/$ARTIFACT"
+          cp target/x86_64-unknown-linux-gnu/dist/krishiv "out/$ARTIFACT"
           ls -l "out/$ARTIFACT"
+      # A build whose crate ids (version, features, --target) differ from the training
+      # build's gets no profile data and no warning; fail instead (xtask/src/pgo.rs).
+      - name: PGO crate ids
+        if: matrix.pgo
+        run: cargo xtask pgo check-ids target/x86_64-unknown-linux-gnu/dist/deps
       - name: Smoke test
         env:
           ARTIFACT: ${{ matrix.artifact }}

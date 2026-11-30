@@ -1,30 +1,44 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `cargo xtask pgo train [--sf N]` and `cargo xtask pgo use`: the checked-in
-//! PGO profile of the x86-64 release builds.
+//! `cargo xtask pgo train [--sf N]`, `pgo use`, `pgo runner` and
+//! `pgo check-ids DIR`: the checked-in PGO profile of the x86-64 release builds.
 //!
-//! `train` builds an instrumented `krishiv-bench-runner` (dist profile,
-//! `x86_64-unknown-linux-gnu`, `-C target-cpu=x86-64-v3`), runs every TPC-H,
-//! TPC-DS and ClickBench query once under each kernel target (`baseline`,
-//! `x86_64v3` and the host's native one) through `krishiv-bench pgo-train`,
-//! refuses unless every run reports `failed=0`, merges the raw profiles with
-//! `llvm-profdata` and writes them zstd-compressed to [`PROFILE`], with its
-//! provenance in [`PROVENANCE`]. `use` decompresses that file under
-//! `target/pgo/`, refuses unless its sha256 is the one [`PROVENANCE`] records,
-//! and prints the `RUSTFLAGS` of a profiled build ([`use_rustflags`]).
+//! A profile applies only to a build whose crates have the training build's
+//! crate ids: rustc keys each function by its mangled name, which carries the
+//! crate's `-C metadata` hash, and cargo hashes the package version, the
+//! enabled features, the profile and whether `--target` was given into it (not
+//! `RUSTFLAGS`). A build that differs gets no profile data and no warning.
+//! So every profiled build is the one cargo invocation [`profiled_build_args`]:
+//! `-p krishiv-cli -p krishiv-bench-runner` with the CLI's release features
+//! ([`CLI_FEATURES`]) and `--target` [`TARGET`]; built that way, the CLI's
+//! crates get the same ids as when the CLI is built alone with those features
+//! (the runner adds no feature to a crate the CLI uses).
+//!
+//! `train` builds that pair instrumented (dist profile, `-C target-cpu=x86-64-v3`),
+//! runs every TPC-H, TPC-DS and ClickBench query once under each kernel target
+//! (`baseline`, `x86_64v3` and the host's native one) through
+//! `krishiv-bench pgo-train`, refuses unless every run reports `failed=0`,
+//! merges the raw profiles with `llvm-profdata` and writes them
+//! zstd-compressed to [`PROFILE`], with its provenance in [`PROVENANCE`],
+//! including the crate ids of the build ([`crate_id`]). `use` decompresses that
+//! file under `target/pgo/`, refuses unless its sha256 is the one [`PROVENANCE`]
+//! records, and prints the `RUSTFLAGS` of a profiled build ([`use_rustflags`]).
 //! `runner` builds the profiled dist `krishiv-bench-runner` the bench harness
-//! measures (`target/dist/`).
+//! measures and copies it to `target/dist/`. `check-ids` fails unless the
+//! krishiv crates of a finished build (its `deps` directory) have the ids the
+//! profile was trained with; every profiled build runs it.
 //!
 //! A profile older than the source is not an error: rustc warns about the
 //! functions whose hashes changed and builds them without profile data, which
-//! costs speed, never correctness. Regenerate it before each release
-//! (`RELEASING.md`). Functions the profile has no counts for (code no training
-//! query reaches, or changed since) are built for speed as without a profile,
-//! not for size: [`USE_LLVM_ARGS`].
+//! costs speed, never correctness. Regenerate it after the version bump of each
+//! release (`RELEASING.md`): the version is part of every crate id. Functions
+//! the profile has no counts for (code no training query reaches, or changed
+//! since) are built for speed as without a profile, not for size:
+//! [`USE_LLVM_ARGS`].
 //!
-//! Argument parsing, the flags, the environment of each training run and the
-//! check of its summary line are pure and unit-tested; [`run`] does the I/O,
-//! with every external command behind the `Exec` trait so a test drives each
-//! subcommand end to end against a fake.
+//! Argument parsing, the flags, the environment of each training run, the
+//! check of its summary line and the crate-id scan are pure and unit-tested;
+//! [`run`] does the I/O, with every external command behind the `Exec` trait so
+//! a test drives each subcommand end to end against a fake.
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
 use std::path::{Path, PathBuf};
@@ -45,6 +59,11 @@ pub const BASE_RUSTFLAGS: &str =
     "-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries";
 /// The kernel targets trained; `None` leaves `KRISHIV_KERNEL_TARGET` unset (native).
 pub const KERNEL_TARGETS: [Option<&str>; 3] = [Some("baseline"), Some("x86_64v3"), None];
+/// The `krishiv-cli` features of every profiled build: those of the release
+/// binaries (`RELEASE_FEATURES` in binaries.yml) and the image (docker/Dockerfile);
+/// a test keeps the three equal.
+pub const CLI_FEATURES: &str =
+    "server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest";
 /// The suites trained. ClickBench brings the smallint columns, `length`,
 /// regular expressions and `LIKE` over long text that TPC-H and TPC-DS lack.
 pub const SUITES: [&str; 3] = ["tpch", "tpcds", "clickbench"];
@@ -56,7 +75,7 @@ pub const SUITES: [&str; 3] = ["tpch", "tpcds", "clickbench"];
 pub const USE_LLVM_ARGS: &str = "-C llvm-args=-pgso=false";
 
 /// A parsed `cargo xtask pgo` command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PgoCommand {
     /// Regenerate [`PROFILE`] at scale factor `sf`.
     Train {
@@ -67,6 +86,12 @@ pub enum PgoCommand {
     Use,
     /// Build the profiled dist `krishiv-bench-runner` the bench harness runs.
     Runner,
+    /// Check the krishiv crate ids of the build whose `deps` directory is `dir`
+    /// against those [`PROVENANCE`] records.
+    CheckIds {
+        /// The `deps` directory of a profiled build.
+        dir: PathBuf,
+    },
 }
 
 /// Parses the arguments after `pgo`.
@@ -77,12 +102,18 @@ pub fn parse_args(flags: &[&str]) -> Result<PgoCommand, String> {
     match flags {
         ["use"] => Ok(PgoCommand::Use),
         ["runner"] => Ok(PgoCommand::Runner),
+        ["check-ids", dir] => Ok(PgoCommand::CheckIds {
+            dir: PathBuf::from(dir),
+        }),
         ["train"] => Ok(PgoCommand::Train { sf: 1 }),
         ["train", "--sf", n] => match n.parse::<u32>() {
             Ok(sf) if sf > 0 => Ok(PgoCommand::Train { sf }),
             _ => Err(format!("--sf takes a positive integer, not {n:?}")),
         },
-        _ => Err("usage: cargo xtask pgo train [--sf N] | pgo use | pgo runner".to_owned()),
+        _ => Err(
+            "usage: cargo xtask pgo train [--sf N] | pgo use | pgo runner | pgo check-ids DIR"
+                .to_owned(),
+        ),
     }
 }
 
@@ -103,6 +134,165 @@ pub fn use_rustflags(profdata: &Path) -> String {
 #[must_use]
 pub fn runner_rustflags(profdata: &Path) -> String {
     format!("{BASE_RUSTFLAGS} {}", use_rustflags(profdata))
+}
+
+/// The arguments of every profiled cargo build (training, `runner`): the CLI
+/// with [`CLI_FEATURES`] and the bench runner in one invocation, for [`TARGET`].
+#[must_use]
+pub fn profiled_build_args() -> Vec<String> {
+    let features: Vec<String> = CLI_FEATURES
+        .split(',')
+        .map(|f| format!("krishiv-cli/{f}"))
+        .collect();
+    [
+        "build",
+        "--profile",
+        "dist",
+        "--locked",
+        "--target",
+        TARGET,
+        "-p",
+        "krishiv-cli",
+        "-p",
+        "krishiv-bench-runner",
+        "--features",
+        &features.join(","),
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// The `dist` output directory of a [`profiled_build_args`] build in `target_dir`.
+#[must_use]
+pub fn profiled_out_dir(target_dir: &Path) -> PathBuf {
+    target_dir.join(TARGET).join("dist")
+}
+
+/// The id of crate `name` (`krishiv_kernels`) in the bytes of its rlib: the
+/// most frequent `Cs<disambiguator>_<len><name>` of the v0-mangled symbols
+/// (`CshS9SKiKa2YY_15krishiv_kernels`), whose disambiguator is the crate's
+/// `-C metadata` hash. `None` when the rlib has no such symbol.
+#[must_use]
+pub fn crate_id(bytes: &[u8], name: &str) -> Option<String> {
+    let tail = format!("_{}{name}", name.len());
+    let tail = tail.as_bytes();
+    let mut counts: std::collections::BTreeMap<&[u8], usize> = std::collections::BTreeMap::new();
+    let mut i = 0;
+    while let Some(off) = find(&bytes[i..], tail) {
+        let at = i + off;
+        // A disambiguator is base-62 u64: 1 to 11 characters after `Cs`.
+        // The longest candidate wins, as a greedy match would.
+        let id = (1..=11usize).rev().find_map(|k| {
+            let start = at.checked_sub(k + 2)?;
+            let dis = &bytes[start + 2..at];
+            (&bytes[start..start + 2] == b"Cs" && dis.iter().all(u8::is_ascii_alphanumeric))
+                .then(|| &bytes[start..at + tail.len()])
+        });
+        // The next byte must not extend the name (`_15krishiv_kernelsx` is not it).
+        let ends = bytes
+            .get(at + tail.len())
+            .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+        if let (Some(id), true) = (id, ends) {
+            *counts.entry(id).or_default() += 1;
+        }
+        i = at + 1;
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(id, _)| String::from_utf8_lossy(id).into_owned())
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The krishiv crate ids of the build whose `deps` directory is `dir`, sorted:
+/// [`crate_id`] of each `libkrishiv_*.rlib`, the newest file of a crate when an
+/// older build left more than one.
+///
+/// # Errors
+/// An unreadable directory or rlib, or an rlib without its crate id.
+pub fn crate_ids(dir: &Path) -> Result<Vec<String>, String> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    let mut newest: std::collections::BTreeMap<String, (std::time::SystemTime, PathBuf)> =
+        std::collections::BTreeMap::new();
+    for e in entries {
+        let e = e.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        let file = e.file_name().to_string_lossy().into_owned();
+        let Some(name) = file
+            .strip_prefix("lib")
+            .and_then(|f| f.strip_suffix(".rlib"))
+            .and_then(|f| f.rsplit_once('-'))
+            .map(|(n, _)| n.to_owned())
+            .filter(|n| n.starts_with("krishiv_"))
+        else {
+            continue;
+        };
+        let mtime = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(|err| format!("cannot stat {file}: {err}"))?;
+        if newest.get(&name).is_none_or(|(t, _)| mtime > *t) {
+            newest.insert(name, (mtime, e.path()));
+        }
+    }
+    newest
+        .into_iter()
+        .map(|(name, (_, path))| {
+            let bytes =
+                std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            crate_id(&bytes, &name)
+                .ok_or_else(|| format!("{}: no symbol of crate {name}", path.display()))
+        })
+        .collect()
+}
+
+/// The crate name of an id (`CshS9SKiKa2YY_15krishiv_kernels` -> `krishiv_kernels`):
+/// the disambiguator holds no `_`, and a crate name starts with no digit.
+fn id_crate(id: &str) -> &str {
+    id.split_once('_').map_or(id, |(_, rest)| {
+        rest.trim_start_matches(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// Compares the crate ids of a build with those the profile was trained with.
+///
+/// # Errors
+/// No recorded ids, no krishiv crate in common, or a crate whose id differs
+/// (the build would get no profile data for it).
+pub fn compare_ids(recorded: &[String], built: &[String]) -> Result<usize, String> {
+    if recorded.is_empty() {
+        return Err(format!(
+            "{PROVENANCE} records no crate ids: rerun `cargo xtask pgo train`"
+        ));
+    }
+    let rec: std::collections::BTreeMap<&str, &str> = recorded
+        .iter()
+        .map(|id| (id_crate(id), id.as_str()))
+        .collect();
+    let mut same = 0;
+    let mut differ = Vec::new();
+    for id in built {
+        match rec.get(id_crate(id)) {
+            Some(r) if *r == id => same += 1,
+            Some(r) => differ.push(format!("{id} (profile: {r})")),
+            None => {}
+        }
+    }
+    if !differ.is_empty() {
+        return Err(format!(
+            "{} krishiv crate(s) of this build differ from the profile's, so they get no profile data \
+             (build with `cargo xtask pgo`'s cargo arguments: the same version, features and --target): {}",
+            differ.len(),
+            differ.join(", ")
+        ));
+    }
+    if same == 0 {
+        return Err("no krishiv crate of this build is in the profile".to_owned());
+    }
+    Ok(same)
 }
 
 /// The directory a training run's raw profiles go to.
@@ -175,6 +365,10 @@ pub struct Provenance {
     pub command: String,
     /// The sha256 (hex) of the decompressed profile.
     pub sha256: String,
+    /// The krishiv crate ids of the training build ([`crate_ids`]), which
+    /// `check-ids` compares with a profiled build's.
+    #[serde(default)]
+    pub crate_ids: Vec<String>,
 }
 
 impl Provenance {
@@ -192,6 +386,11 @@ impl Provenance {
         ] {
             out.push_str(&format!("{k} = \"{}\"\n", toml_escape(v)));
         }
+        out.push_str("crate_ids = [\n");
+        for id in &self.crate_ids {
+            out.push_str(&format!("    \"{}\",\n", toml_escape(id)));
+        }
+        out.push_str("]\n");
         out
     }
 
@@ -261,25 +460,49 @@ fn run_with(exec: &mut dyn Exec, root: &Path, flags: &[&str]) -> Result<(), Stri
             Ok(())
         }
         PgoCommand::Train { sf } => run_train(exec, root, sf),
-        PgoCommand::Runner => {
-            let profdata = run_use(exec, root)?;
-            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-            exec.status(
-                Command::new(cargo)
-                    .args([
-                        "build",
-                        "--profile",
-                        "dist",
-                        "--locked",
-                        "-p",
-                        "krishiv-bench-runner",
-                    ])
-                    .env("RUSTFLAGS", runner_rustflags(&profdata))
-                    .current_dir(root),
-                "profiled build of krishiv-bench-runner",
-            )
+        PgoCommand::Runner => run_runner(exec, root),
+        PgoCommand::CheckIds { dir } => {
+            let n = check_ids(root, &dir)?;
+            println!(
+                "{n} krishiv crates of {} match the PGO profile",
+                dir.display()
+            );
+            Ok(())
         }
     }
+}
+
+/// Builds the profiled runner and copies it to `target/dist/`, where the bench
+/// harness looks; the build's crate ids must be the profile's.
+fn run_runner(exec: &mut dyn Exec, root: &Path) -> Result<(), String> {
+    let profdata = run_use(exec, root)?;
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    exec.status(
+        Command::new(cargo)
+            .args(profiled_build_args())
+            .env("RUSTFLAGS", runner_rustflags(&profdata))
+            .current_dir(root),
+        "profiled build of krishiv-bench-runner",
+    )?;
+    let out = profiled_out_dir(&root.join("target"));
+    check_ids(root, &out.join("deps"))?;
+    let dest = root.join("target/dist");
+    std::fs::create_dir_all(&dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+    let bin = format!("krishiv-bench-runner{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(out.join(&bin), dest.join(&bin))
+        .map_err(|e| format!("cannot copy {bin} to {}: {e}", dest.display()))?;
+    println!("built {}", dest.join(&bin).display());
+    Ok(())
+}
+
+/// [`compare_ids`] of the build in `dir` against [`PROVENANCE`].
+fn check_ids(root: &Path, dir: &Path) -> Result<usize, String> {
+    let prov_path = root.join(PROVENANCE);
+    let prov = Provenance::parse(
+        &std::fs::read_to_string(&prov_path)
+            .map_err(|e| format!("cannot read {}: {e}", prov_path.display()))?,
+    )?;
+    compare_ids(&prov.crate_ids, &crate_ids(dir)?)
 }
 
 /// Runs the external commands of [`run`]; `what` names the step in errors.
@@ -384,24 +607,19 @@ fn run_train(exec: &mut dyn Exec, root: &Path, sf: u32) -> Result<(), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     exec.status(
         Command::new(cargo)
-            .args([
-                "build",
-                "--profile",
-                "dist",
-                "--locked",
-                "-p",
-                "krishiv-bench-runner",
-            ])
-            .args(["--target", TARGET, "--target-dir"])
+            .args(profiled_build_args())
+            .arg("--target-dir")
             .arg(work.join("build"))
             .env("RUSTFLAGS", instrumented_rustflags(&raw))
             .current_dir(root),
         "instrumented build of krishiv-bench-runner",
     )?;
-    let runner = work
-        .join("build")
-        .join(TARGET)
-        .join("dist/krishiv-bench-runner");
+    let out = profiled_out_dir(&work.join("build"));
+    let ids = crate_ids(&out.join("deps"))?;
+    if ids.is_empty() {
+        return Err(format!("no krishiv rlib in {}", out.join("deps").display()));
+    }
+    let runner = out.join("krishiv-bench-runner");
     let mut dirs = Vec::new();
     for kt in KERNEL_TARGETS {
         for suite in SUITES {
@@ -454,6 +672,7 @@ fn run_train(exec: &mut dyn Exec, root: &Path, sf: u32) -> Result<(), String> {
         host_cpu: cpu_model(&cpuinfo).unwrap_or("unknown").to_owned(),
         command: format!("cargo xtask pgo train --sf {sf}"),
         sha256: sha256_of(exec, &merged)?,
+        crate_ids: ids,
     };
     std::fs::write(root.join(PROVENANCE), prov.to_toml())
         .map_err(|e| format!("cannot write {PROVENANCE}: {e}"))?;
@@ -469,6 +688,13 @@ mod tests {
     fn args_parse() {
         assert_eq!(parse_args(&["use"]), Ok(PgoCommand::Use));
         assert_eq!(parse_args(&["runner"]), Ok(PgoCommand::Runner));
+        assert_eq!(
+            parse_args(&["check-ids", "t/deps"]),
+            Ok(PgoCommand::CheckIds {
+                dir: PathBuf::from("t/deps")
+            })
+        );
+        assert!(parse_args(&["check-ids"]).is_err());
         assert_eq!(parse_args(&["train"]), Ok(PgoCommand::Train { sf: 1 }));
         assert_eq!(
             parse_args(&["train", "--sf", "10"]),
@@ -595,17 +821,39 @@ mod tests {
         assert_eq!(matrix_row(t, "c"), "");
     }
 
-    /// The release builds use the flags `pgo use` prints: binaries.yml runs it;
-    /// wheels.yml and the Docker image spell them out (no Rust toolchain on the
-    /// wheel host; no xtask in the image), each `-Cprofile-use=` with the flag.
+    /// The features a `--features` list names, as a set.
+    fn feature_set(list: &str) -> std::collections::BTreeSet<&str> {
+        list.trim()
+            .trim_matches('"')
+            .split(',')
+            .map(str::trim)
+            .collect()
+    }
+
+    /// The profiled release builds: the CLI binaries (binaries.yml, through
+    /// `cargo xtask pgo use` and `check-ids`) and the amd64 image (no xtask in
+    /// the image: the flags inline, the kernels id checked with grep) build the
+    /// CLI with [`CLI_FEATURES`] for `--target` [`TARGET`]; the wheels are not
+    /// profiled (maturin builds krishiv-python, whose crates have other ids).
     #[test]
     fn release_builds_use_the_profile_flags() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
+        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
         let binaries = read(".github/workflows/binaries.yml");
         assert!(binaries.contains("flags=$(cargo xtask pgo use)"));
         assert!(binaries.contains("${PGO_FLAGS:?"));
         assert!(binaries.contains("*-Cprofile-use=*-pgso=false*)"));
+        assert!(binaries.contains(&format!(
+            "cargo xtask pgo check-ids target/{TARGET}/dist/deps"
+        )));
+        assert!(binaries.contains(&format!(
+            "cargo build --profile dist --locked --target {TARGET} -p krishiv-cli --features \"$RELEASE_FEATURES\""
+        )));
+        let release = binaries
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("RELEASE_FEATURES:"))
+            .unwrap();
+        assert_eq!(feature_set(release), feature_set(CLI_FEATURES));
         assert!(USE_LLVM_ARGS.ends_with("-pgso=false"));
         for row in ["krishiv-linux-x86_64", "krishiv-compat-linux-x86_64"] {
             assert!(
@@ -613,23 +861,27 @@ mod tests {
                 "binaries.yml: {row} is not profiled"
             );
         }
-        for (f, builds) in [
-            (".github/workflows/wheels.yml", 2),
-            ("docker/Dockerfile", 1),
-        ] {
-            let text = read(f);
-            let lines: Vec<_> = text
-                .lines()
-                .filter(|l| l.contains("-Cprofile-use="))
-                .collect();
-            assert_eq!(lines.len(), builds, "{f}: profiled builds");
-            for l in lines {
-                assert!(
-                    l.contains(USE_LLVM_ARGS),
-                    "{f}: {l:?} lacks {USE_LLVM_ARGS}"
-                );
-            }
-        }
+
+        let docker = read("docker/Dockerfile");
+        let uses: Vec<_> = docker
+            .lines()
+            .filter(|l| l.contains("-Cprofile-use="))
+            .collect();
+        assert_eq!(uses.len(), 1, "docker/Dockerfile: profiled builds");
+        assert!(uses[0].contains(USE_LLVM_ARGS), "{:?}", uses[0]);
+        assert!(docker.contains("--target \"$TRIPLE\""));
+        assert!(docker.contains(&format!("TRIPLE={TARGET}")));
+        assert!(docker.contains("_15krishiv_kernels"));
+        let features = docker
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("--features "))
+            .unwrap();
+        assert_eq!(
+            feature_set(features.trim_end_matches('\\')),
+            feature_set(CLI_FEATURES)
+        );
+
+        assert!(!read(".github/workflows/wheels.yml").contains("profile-use"));
     }
 
     #[test]
@@ -677,12 +929,12 @@ mod tests {
                 line.push(' ');
                 line.push_str(&a.to_string_lossy());
             }
-            if let Some((_, Some(v))) = cmd
-                .get_envs()
-                .find(|(k, _)| k.to_str() == Some("RUSTFLAGS"))
-            {
-                line.push_str(" RUSTFLAGS=");
-                line.push_str(&v.to_string_lossy());
+            for (k, v) in cmd.get_envs() {
+                let k = k.to_string_lossy();
+                if ["RUSTFLAGS", "KRISHIV_KERNEL_TARGET", "LLVM_PROFILE_FILE"].contains(&&*k) {
+                    let v = v.map_or_else(|| "<unset>".into(), |v| v.to_string_lossy());
+                    line.push_str(&format!(" {k}={v}"));
+                }
             }
             self.log.push(line.clone());
             if self.fail == Some(what) {
@@ -722,11 +974,35 @@ mod tests {
         let root = dir.path().join("ws");
         std::fs::create_dir_all(root.join("pgo")).unwrap();
         std::fs::create_dir_all(root.join("target/pgo-train/raw/stale")).unwrap();
+        write_rlibs(
+            &profiled_out_dir(&root.join("target/pgo-train/build")).join("deps"),
+            "Ab1",
+        );
         let sysroot = dir.path().join("sysroot");
         let tool = llvm_profdata(&sysroot, TARGET);
         std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
         std::fs::write(&tool, "").unwrap();
         (dir, root)
+    }
+
+    /// Two rlibs in `deps` whose symbols carry crate id disambiguator `dis`.
+    fn write_rlibs(deps: &Path, dis: &str) {
+        std::fs::create_dir_all(deps).unwrap();
+        for (file, name) in [
+            ("libkrishiv_kernels-1.rlib", "krishiv_kernels"),
+            ("libkrishiv_exec-2.rlib", "krishiv_exec"),
+        ] {
+            let sym = format!("_RNvCs{dis}_{}{name}3foo\0", name.len());
+            std::fs::write(deps.join(file), sym.repeat(3)).unwrap();
+        }
+    }
+
+    /// The ids [`write_rlibs`] gives.
+    fn ids(dis: &str) -> Vec<String> {
+        vec![
+            format!("Cs{dis}_12krishiv_exec"),
+            format!("Cs{dis}_15krishiv_kernels"),
+        ]
     }
 
     fn write_provenance(root: &Path, sha256: &str) {
@@ -736,6 +1012,7 @@ mod tests {
             host_cpu: "cpu".into(),
             command: "cargo xtask pgo train --sf 1".into(),
             sha256: sha256.into(),
+            crate_ids: ids("Ab1"),
         };
         std::fs::create_dir_all(root.join("pgo")).unwrap();
         std::fs::write(root.join(PROVENANCE), p.to_toml()).unwrap();
@@ -759,9 +1036,16 @@ mod tests {
             "old raw profiles removed"
         );
         let build = fake.log.iter().find(|l| l.contains(" build ")).unwrap();
+        assert!(build.contains(&profiled_build_args().join(" ")), "{build}");
+        let runs: Vec<_> = fake.log.iter().filter(|l| l.starts_with("uv ")).collect();
         assert!(
-            build.contains("--target x86_64-unknown-linux-gnu"),
-            "{build}"
+            runs[0].contains("KRISHIV_KERNEL_TARGET=baseline")
+                && runs[0].contains("LLVM_PROFILE_FILE=")
+                && runs
+                    .last()
+                    .unwrap()
+                    .contains("KRISHIV_KERNEL_TARGET=<unset>"),
+            "{runs:?}"
         );
         assert!(
             build.contains("RUSTFLAGS=") && build.contains("-Cprofile-generate="),
@@ -781,6 +1065,8 @@ mod tests {
         assert_eq!(prov.toolchain, "rustc 1.99.1 (pinned)");
         assert_eq!(prov.command, "cargo xtask pgo train --sf 1");
         assert_eq!(prov.sha256, FAKE_SHA);
+        assert_eq!(prov.crate_ids, ids("Ab1"));
+        assert_eq!(Provenance::parse(&prov.to_toml()).unwrap(), prov);
     }
 
     #[test]
@@ -810,6 +1096,15 @@ mod tests {
         let mut fake = Fake::new(&dir.path().join("no-sysroot"));
         let e = run_with(&mut fake, &root, &["train"]).unwrap_err();
         assert!(e.contains("rustup component add llvm-tools"), "{e}");
+
+        let empty = tempfile::tempdir().unwrap();
+        let bare = empty.path().join("ws");
+        std::fs::create_dir_all(
+            profiled_out_dir(&bare.join("target/pgo-train/build")).join("deps"),
+        )
+        .unwrap();
+        let e = run_with(&mut Fake::new(&sysroot), &bare, &["train"]).unwrap_err();
+        assert!(e.contains("no krishiv rlib"), "{e}");
 
         let mut fake = Fake::new(&sysroot);
         fake.fail = Some("llvm-profdata merge");
@@ -850,21 +1145,112 @@ mod tests {
     }
 
     #[test]
-    fn runner_builds_the_bench_runner_with_the_profile() {
+    fn runner_builds_the_cli_pair_with_the_profile_and_copies_the_runner() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write_provenance(root, FAKE_SHA);
+        let out = profiled_out_dir(&root.join("target"));
+        write_rlibs(&out.join("deps"), "Ab1");
+        std::fs::write(out.join("krishiv-bench-runner"), "bin").unwrap();
         let mut fake = Fake::new(root);
         run_with(&mut fake, root, &["runner"]).unwrap();
         let build = fake.log.last().unwrap();
-        assert!(
-            build.contains("build --profile dist --locked -p krishiv-bench-runner"),
-            "{build}"
-        );
+        assert!(build.contains(&profiled_build_args().join(" ")), "{build}");
         assert!(
             build.contains("-Cprofile-use=") && build.contains(USE_LLVM_ARGS),
             "{build}"
         );
+        assert_eq!(
+            std::fs::read_to_string(root.join("target/dist/krishiv-bench-runner")).unwrap(),
+            "bin"
+        );
+
+        // A build whose crates have other ids is refused, and nothing is copied.
+        std::fs::remove_file(root.join("target/dist/krishiv-bench-runner")).unwrap();
+        write_rlibs(&out.join("deps"), "Zz9");
+        let e = run_with(&mut Fake::new(root), root, &["runner"]).unwrap_err();
+        assert!(e.contains("2 krishiv crate(s)"), "{e}");
+        assert!(!root.join("target/dist/krishiv-bench-runner").exists());
+    }
+
+    #[test]
+    fn check_ids_compares_a_build_with_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let deps = root.join("deps");
+        write_rlibs(&deps, "Ab1");
+        let e = run_with(&mut Fake::new(root), root, &["check-ids", "deps"]).unwrap_err();
+        assert!(e.contains("cannot read"), "{e}");
+        write_provenance(root, FAKE_SHA);
+        let deps_arg = deps.display().to_string();
+        run_with(&mut Fake::new(root), root, &["check-ids", &deps_arg]).unwrap();
+        assert_eq!(check_ids(root, &deps), Ok(2));
+        let e = check_ids(root, &root.join("missing")).unwrap_err();
+        assert!(e.contains("cannot read"), "{e}");
+    }
+
+    #[test]
+    fn crate_ids_are_read_from_symbols() {
+        let sym = |dis: &str| format!("_RNvCs{dis}_15krishiv_kernels4kern\0");
+        // The crate's own id is the most frequent; a longer name is not it.
+        let bytes = format!(
+            "{}{}{}_RNvCsQq_15krishiv_kernelsx\0",
+            sym("hS9SKiKa2YY").repeat(3),
+            sym("Other"),
+            "Cs_15krishiv_kernels"
+        );
+        assert_eq!(
+            crate_id(bytes.as_bytes(), "krishiv_kernels").as_deref(),
+            Some("CshS9SKiKa2YY_15krishiv_kernels")
+        );
+        assert_eq!(crate_id(b"no symbols", "krishiv_kernels"), None);
+        assert_eq!(
+            crate_id(b"CsQq_15krishiv_kernels", "krishiv_kernels").as_deref(),
+            Some("CsQq_15krishiv_kernels")
+        );
+        assert_eq!(id_crate("CshS9_15krishiv_kernels"), "krishiv_kernels");
+        assert_eq!(id_crate("CsA_10krishiv_io"), "krishiv_io");
+
+        // The newest rlib of a crate counts; other files are skipped.
+        let dir = tempfile::tempdir().unwrap();
+        let deps = dir.path();
+        write_rlibs(deps, "Old");
+        std::fs::write(deps.join("libarrow-3.rlib"), sym("X")).unwrap();
+        std::fs::write(deps.join("krishiv_cli-4.d"), "").unwrap();
+        let newer = std::fs::File::create(deps.join("libkrishiv_exec-9.rlib")).unwrap();
+        std::io::Write::write_all(&mut &newer, b"_RNvCsNew_12krishiv_exec3foo").unwrap();
+        newer
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(
+            crate_ids(deps).unwrap(),
+            vec![
+                "CsNew_12krishiv_exec".to_owned(),
+                "CsOld_15krishiv_kernels".to_owned()
+            ]
+        );
+        std::fs::write(deps.join("libkrishiv_io-5.rlib"), "stripped").unwrap();
+        let e = crate_ids(deps).unwrap_err();
+        assert!(e.contains("no symbol of crate krishiv_io"), "{e}");
+    }
+
+    #[test]
+    fn ids_must_match_where_both_have_the_crate() {
+        let rec = ids("Ab1");
+        assert_eq!(compare_ids(&rec, &rec), Ok(2));
+        // A crate the profile lacks (the bin's own, a wheel's) is not compared.
+        let mut built = rec.clone();
+        built.push("CsZ_14krishiv_python".into());
+        assert_eq!(compare_ids(&rec, &built), Ok(2));
+        let e = compare_ids(&rec, &ids("Zz9")).unwrap_err();
+        assert!(
+            e.contains("CsZz9_12krishiv_exec (profile: CsAb1_12krishiv_exec)"),
+            "{e}"
+        );
+        let e = compare_ids(&[], &rec).unwrap_err();
+        assert!(e.contains("records no crate ids"), "{e}");
+        let e = compare_ids(&rec, &["CsZ_14krishiv_python".into()]).unwrap_err();
+        assert!(e.contains("no krishiv crate"), "{e}");
     }
 
     #[test]

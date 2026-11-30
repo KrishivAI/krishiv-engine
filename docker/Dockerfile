@@ -22,17 +22,29 @@ COPY . .
 ARG TARGETARCH
 # The generic x86-64 / armv8 baseline (no target-cpu), so the image runs on any host of its arch.
 # On amd64 the PGO profile of the release builds (pgo/, xtask/src/pgo.rs; the flags are those
-# `cargo xtask pgo use` prints), as for the compat binary; there is no arm64 profile.
+# `cargo xtask pgo use` prints), as for the compat binary; there is no arm64 profile. The profile
+# applies only to crates with the training build's ids (version, features, --target; `cargo xtask
+# pgo check-ids`, which needs no xtask here: the krishiv-kernels id must be in the provenance).
+# The features are binaries.yml's RELEASE_FEATURES (an xtask test keeps them equal).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     if [ "$TARGETARCH" = amd64 ]; then \
-        apt-get update && apt-get install -y --no-install-recommends zstd && rm -rf /var/lib/apt/lists/* \
+        TRIPLE=x86_64-unknown-linux-gnu \
+        && apt-get update && apt-get install -y --no-install-recommends zstd && rm -rf /var/lib/apt/lists/* \
         && zstd -q -d -f pgo/krishiv-x86_64.profdata.zst -o /tmp/krishiv-x86_64.profdata \
         && export RUSTFLAGS="-Cprofile-use=/tmp/krishiv-x86_64.profdata -C llvm-args=-pgso=false"; \
+    else \
+        TRIPLE=aarch64-unknown-linux-gnu; \
     fi \
-    && cargo build --profile dist --locked -p krishiv-cli \
-        --features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest \
-    && install -D target/dist/krishiv /out/krishiv
+    && cargo build --profile dist --locked --target "$TRIPLE" -p krishiv-cli \
+        --features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest \
+    && if [ "$TARGETARCH" = amd64 ]; then \
+        rlib=$(ls -t target/"$TRIPLE"/dist/deps/libkrishiv_kernels-*.rlib | head -n 1) \
+        && id=$(grep -aoE 'Cs[0-9A-Za-z]{1,11}_15krishiv_kernels' "$rlib" | sort | uniq -c | sort -rn | awk 'NR==1 {print $2}') \
+        && { grep -qF "\"$id\"" pgo/krishiv-x86_64.provenance.toml \
+             || { echo "krishiv-kernels id $id is not the PGO profile's (rerun cargo xtask pgo train)" >&2; exit 1; }; }; \
+    fi \
+    && install -D target/"$TRIPLE"/dist/krishiv /out/krishiv
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 # ca-certificates: TLS to object stores; curl: the health check; openssl: the first-start certificate.
