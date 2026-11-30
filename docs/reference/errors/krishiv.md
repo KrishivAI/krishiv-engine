@@ -117,7 +117,7 @@ The commit log of <root> cannot be read: <reason>. Nothing was changed; a missin
 SQLSTATE `54000`.
 
 ~~~text
-One chunk of a <codec> compressed file inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files.
+One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files.
 ~~~
 
 ## KRISHIV_CONCURRENT_COMMIT

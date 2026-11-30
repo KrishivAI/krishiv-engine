@@ -15,7 +15,6 @@
 use std::io::Write;
 
 use bytes::Bytes;
-use krishiv_common::error::KrishivCompressedChunkTooLarge;
 
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Encoder, WrittenFile};
@@ -156,17 +155,12 @@ fn corrupt(codec: Codec, what: impl std::fmt::Display) -> FormatError {
     FormatError::Corrupt(format!("{} file: {what}", codec.suffix()))
 }
 
-/// A chunk that inflates past [`MAX_PUSH_OUTPUT`]: a resource limit, not
-/// [`FormatError::Corrupt`] (the file may be valid), so `ignoreCorruptFiles`
-/// does not skip it.
+/// A chunk that inflates past [`MAX_PUSH_OUTPUT`].
 fn too_large(codec: Codec) -> FormatError {
-    FormatError::Other(
-        KrishivCompressedChunkTooLarge {
-            codec: codec.suffix().trim_start_matches('.').to_owned(),
-            limit: MAX_PUSH_OUTPUT.to_string(),
-        }
-        .into(),
-    )
+    FormatError::ChunkTooLarge {
+        codec: codec.suffix().trim_start_matches('.').to_owned(),
+        limit: MAX_PUSH_OUTPUT,
+    }
 }
 
 enum Dec {

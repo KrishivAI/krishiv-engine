@@ -163,13 +163,15 @@ fn a_chunk_that_inflates_past_the_limit_is_an_error() {
 }
 
 /// The limit is a resource error, not `Corrupt`: the file may be valid, so
-/// `ignoreCorruptFiles` must not skip it.
+/// `ignoreCorruptFiles` must not skip it. The error names the file.
 fn assert_too_large(e: &FormatError) {
-    assert!(
-        matches!(e, FormatError::Other(k)
-            if k.error_class() == ErrorClass::KrishivCompressedChunkTooLarge),
-        "{e:?}"
+    let e = e.clone().into_error("file:/data/dir/big.zst");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCompressedChunkTooLarge,
+        "{e}"
     );
+    assert!(e.to_string().contains("file:/data/dir/big.zst"), "{e}");
 }
 
 #[test]
