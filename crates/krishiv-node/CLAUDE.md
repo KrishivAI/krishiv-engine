@@ -25,7 +25,7 @@ Paths are relative to this crate.
   the Rust side; built only outside `cfg(test)`, since a `napi::Error` or `Buffer` drops through Node-API and a test
   binary cannot link it. The JS tests and the package smoke run it; keep logic out of it
 - `src/ipc.rs` `Encoder`: one Arrow IPC stream handed out a message at a time (`StreamWriter` over a drained `Vec`);
-  string and binary views (nested too: lists, structs, maps, dictionary values, union children) go out as `Utf8` / `Binary`, since Arrow JS releases in the peer range
+  string and binary views (nested too: lists, structs, maps, dictionary values, union children) go out as `Utf8` / `Binary` (a union inside a list, map or dictionary is an `arrow_cast` error, never a wrong header; the engine makes no unions), since Arrow JS releases in the peer range
   (`>=15`, 21.0.0 among them) cannot decode a view type
 - `src/error.rs` engine errors as the JSON `{errorClass, sqlState, messageParameters, message}` a JS `Error` carries;
   `guarded` / `guarded_async` (`napi_guarded` is in `exports.rs`): a panic becomes `INTERNAL_ERROR` (`krishiv-node: panic: <message>`)

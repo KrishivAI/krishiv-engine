@@ -125,7 +125,12 @@ fn to_js(column: &ArrayRef, to: &DataType) -> Result<ArrayRef, arrow_schema::Arr
             )?))
         }
         DataType::Struct(fields) => {
-            let st = column.as_struct();
+            let st = column.as_struct_opt().ok_or_else(|| {
+                arrow_schema::ArrowError::CastError(format!(
+                    "{} is not a struct",
+                    column.data_type()
+                ))
+            })?;
             let children = st
                 .columns()
                 .iter()
@@ -358,6 +363,75 @@ mod tests {
                 .value(1),
             7
         );
+    }
+
+    #[test]
+    fn a_dense_union_inside_a_struct_converts_its_views() {
+        use arrow_array::cast::AsArray as _;
+        use arrow_array::{Array as _, StringViewArray, StructArray, UnionArray};
+        use arrow_schema::{Fields, UnionFields, UnionMode};
+
+        let view_fields = UnionFields::try_new(
+            [0, 1],
+            [
+                Field::new("s", DataType::Utf8View, true),
+                Field::new("i", DataType::Int64, true),
+            ],
+        )
+        .unwrap();
+        let union = UnionArray::try_new(
+            view_fields,
+            vec![1_i8, 0, 0].into(),
+            Some(vec![0_i32, 0, 1].into()),
+            vec![
+                Arc::new(StringViewArray::from(vec![
+                    "a value past twelve bytes",
+                    "b",
+                ])),
+                Arc::new(Int64Array::from(vec![5])),
+            ],
+        )
+        .unwrap();
+        let st = StructArray::try_new(
+            Fields::from(vec![Field::new("u", union.data_type().clone(), false)]),
+            vec![Arc::new(union)],
+            Some(vec![true, false, true].into()),
+        )
+        .unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "st",
+            st.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(st)]).unwrap();
+        let (mut encoder, mut bytes) = Encoder::start(&schema).unwrap();
+        bytes.extend(encoder.batch(&batch).unwrap());
+        bytes.extend(encoder.finish().unwrap());
+
+        let reader = StreamReader::try_new(bytes.as_slice(), None).unwrap();
+        let want = DataType::Union(
+            UnionFields::try_new(
+                [0, 1],
+                [
+                    Field::new("s", DataType::Utf8, true),
+                    Field::new("i", DataType::Int64, true),
+                ],
+            )
+            .unwrap(),
+            UnionMode::Dense,
+        );
+        assert_eq!(
+            reader.schema().field(0).data_type(),
+            &DataType::Struct(Fields::from(vec![Field::new("u", want, false)]))
+        );
+        let got: Vec<RecordBatch> = reader.map(Result::unwrap).collect();
+        let st = got[0].column(0).as_struct();
+        assert!(st.is_null(1), "the struct's nulls are kept");
+        let u = st.column(0).as_union();
+        assert_eq!(u.type_ids().as_ref(), &[1, 0, 0]);
+        assert_eq!(u.offsets().unwrap().as_ref(), &[0, 0, 1]);
+        let s: Vec<_> = u.child(0).as_string::<i32>().iter().collect();
+        assert_eq!(s, [Some("a value past twelve bytes"), Some("b")]);
     }
 
     #[test]
