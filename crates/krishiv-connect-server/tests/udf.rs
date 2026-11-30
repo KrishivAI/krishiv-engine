@@ -467,6 +467,10 @@ fn sql(query: &str) -> pb::Plan {
 
 /// The single `Long` column of the result.
 fn longs(responses: &[pb::ExecutePlanResponse]) -> Vec<Option<i64>> {
+    long_column(responses, 0)
+}
+
+fn long_column(responses: &[pb::ExecutePlanResponse], index: usize) -> Vec<Option<i64>> {
     let mut out = Vec::new();
     for r in responses {
         let Some(ResponseType::ArrowBatch(b)) = &r.response_type else {
@@ -478,7 +482,7 @@ fn longs(responses: &[pb::ExecutePlanResponse]) -> Vec<Option<i64>> {
         for batch in reader {
             let batch: RecordBatch = batch.expect("batch");
             let col = batch
-                .column(0)
+                .column(index)
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .expect("a long column");
@@ -561,6 +565,95 @@ async fn client_code_needs_usage_on_udf_and_starts_no_worker_without_it() {
         0,
         "no worker started for a refused caller"
     );
+}
+
+/// `range(3).select(udf(id) AS r)` pivoted on `r` without values, counting rows: the values query
+/// runs the UDF while the pivot is planned.
+fn pivot_over_a_udf(python: Option<&Path>) -> pb::Plan {
+    let attr = |n: &str| {
+        expr(ExprType::UnresolvedAttribute(
+            pb::expression::UnresolvedAttribute {
+                unparsed_identifier: n.to_owned(),
+                ..Default::default()
+            },
+        ))
+    };
+    let input = relation(RelType::Project(Box::new(pb::Project {
+        input: Some(Box::new(range(3))),
+        expressions: vec![alias(
+            call(udf(python, "f", PLUS_ONE, long(), vec![id()])),
+            "r",
+        )],
+    })));
+    root(relation(RelType::Aggregate(Box::new(pb::Aggregate {
+        input: Some(Box::new(input)),
+        group_type: pb::aggregate::GroupType::Pivot as i32,
+        grouping_expressions: Vec::new(),
+        aggregate_expressions: vec![alias(
+            expr(ExprType::UnresolvedFunction(
+                pb::expression::UnresolvedFunction {
+                    function_name: "count".to_owned(),
+                    arguments: vec![attr("r")],
+                    ..Default::default()
+                },
+            )),
+            "n",
+        )],
+        pivot: Some(pb::aggregate::Pivot {
+            col: Some(attr("r")),
+            values: Vec::new(),
+        }),
+        grouping_sets: Vec::new(),
+    }))))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pivot_without_values_over_a_udf_is_client_code_on_execute_and_analyze() {
+    let py = python();
+    let run = start(py.as_deref()).await;
+    for token in [VIEWER, OPERATOR] {
+        let s = execute(&run.channel, pivot_over_a_udf(py.as_deref()), token)
+            .await
+            .expect_err("the values query runs client code");
+        assert_eq!(s.code(), Code::PermissionDenied);
+        assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        // The values query runs on AnalyzePlan too, so its UDF needs the privilege there.
+        let s = analyze_schema(&run.channel, pivot_over_a_udf(py.as_deref()), token)
+            .await
+            .expect_err("the values query runs client code");
+        assert_eq!(s.code(), Code::PermissionDenied);
+        assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        release(&run.channel, token).await;
+    }
+    assert_eq!(
+        run.pool.live_workers(),
+        0,
+        "no worker started for a refused caller"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_pivots_over_a_udf_on_execute_and_analyze() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let schema = analyze_schema(&run.channel, pivot_over_a_udf(Some(&py)), ADMIN)
+        .await
+        .expect("an admin may run the values query on analysis");
+    let Some(pb::analyze_plan_response::Result::Schema(schema)) = schema.result else {
+        panic!("a schema result");
+    };
+    let Some(pb::data_type::Kind::Struct(fields)) = schema.schema.and_then(|t| t.kind) else {
+        panic!("a struct schema");
+    };
+    let names: Vec<&str> = fields.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["1", "2", "3"]);
+    let responses = execute(&run.channel, pivot_over_a_udf(Some(&py)), ADMIN)
+        .await
+        .expect("an admin runs the pivot");
+    // One row, the three pivot columns "1", "2", "3" each counting one value.
+    assert_eq!(long_column(&responses, 0), [Some(1)]);
+    assert_eq!(long_column(&responses, 1), [Some(1)]);
+    assert_eq!(long_column(&responses, 2), [Some(1)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1511,4 +1604,95 @@ async fn a_persisted_udf_survives_a_restart_and_is_typed_by_the_first_analysis()
         .await
         .expect_err("dropped");
     assert_eq!(error_class(&e), "UNRESOLVED_ROUTINE", "{e:?}");
+}
+
+/// Allows everything until `revoked` is set, then refuses `System(..)` securables (the privilege
+/// of client code).
+#[derive(Default)]
+struct Revocable(std::sync::atomic::AtomicBool);
+
+impl krishiv_session::AccessPolicy for Revocable {
+    fn version(&self) -> krishiv_session::PolicyVersion {
+        krishiv_session::PolicyVersion(0)
+    }
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        _: krishiv_session::Privilege,
+    ) -> krishiv_session::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        let revoked = self.0.load(std::sync::atomic::Ordering::SeqCst)
+            && matches!(securable, krishiv_session::Securable::System(_));
+        Box::pin(std::future::ready(Ok(if revoked {
+            krishiv_session::AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            krishiv_session::AccessDecision::Allow
+        })))
+    }
+}
+
+/// A UDF the session already holds is still client code: after the privilege is revoked, a pivot
+/// without values over it is refused on AnalyzePlan, and the values query reaches no worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pivot_over_a_registered_udf_is_refused_once_the_privilege_is_revoked() {
+    let policy = Arc::new(Revocable::default());
+    let spy = Spy::default();
+    let log = Arc::clone(&spy.0);
+    let for_factory = Arc::clone(&policy);
+    let factory = move |_: &krishiv_session::auth::Authenticated,
+                        _: krishiv_session::Transport,
+                        _: Option<krishiv_plan::analyzer::SparkProfile>| {
+        Session::builder()
+            .access_policy(Arc::clone(&for_factory) as Arc<dyn krishiv_session::AccessPolicy>)
+            .build()
+    };
+    let manager = Arc::new(
+        SessionManager::new(Box::new(factory), SessionLimits::default())
+            .with_udf_host(Arc::new(spy)),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = ConnectServer::new(manager, ConnectServerConfig::default());
+    let (stop, stopped) = oneshot::channel::<()>();
+    tokio::spawn(server.serve(listener, async {
+        let _ = stopped.await;
+    }));
+    let channel = Channel::from_shared(format!("http://{addr}"))
+        .expect("uri")
+        .connect()
+        .await
+        .expect("connect");
+    // While the privilege holds, the UDF is registered (the spy's worker refuses to run it).
+    let _ = execute(
+        &channel,
+        select(3, call(udf(None, "f", PLUS_ONE, long(), vec![id()]))),
+        ADMIN,
+    )
+    .await;
+    assert!(
+        log.lock()
+            .expect("spy")
+            .iter()
+            .any(|e| e.starts_with("register f@")),
+        "{:?}",
+        log.lock().expect("spy")
+    );
+    policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let prepared = log.lock().expect("spy").len();
+    let s = analyze_schema(&channel, pivot_over_a_udf(None), ADMIN)
+        .await
+        .expect_err("the values query is client code");
+    assert_eq!(s.code(), Code::PermissionDenied);
+    assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(
+        log.lock().expect("spy").len(),
+        prepared,
+        "the refused values query prepared nothing"
+    );
+    drop(stop);
 }

@@ -788,28 +788,51 @@ impl Resolver<'_> {
             }
             ColumnNamesOp::Deduplicate { subset } => {
                 // One row per key: the input's columns in order, a key as itself and any
-                // other as `first(col) AS col`, over a group by the keys.
-                let col = |n: &str| Arc::new(Expr::column([n.to_owned()]));
-                let keys: Vec<Arc<Expr>> = subset.iter().map(|k| col(k)).collect();
+                // other as `first(col) AS col`, over a group by the keys. Columns are
+                // attributes, not names, so duplicate names (a join's both sides) work as
+                // Spark's `Deduplicate` does: every column with a subset name is a key
+                // (ResolveDeduplicate filters, it does not `find`). A name that matches
+                // nothing is `UNRESOLVED_COLUMN_AMONG_FIELD_NAMES`.
+                let mut key_ids = Vec::new();
+                let mut keys: Vec<Arc<Expr>> = Vec::new();
+                for k in subset {
+                    let before = key_ids.len();
+                    for a in c.out.iter().filter(|a| same(&a.col.name, k)) {
+                        if !key_ids.contains(&a.col.id) {
+                            key_ids.push(a.col.id);
+                            keys.push(self.pass_expr(&a.col));
+                        }
+                    }
+                    if key_ids.len() == before && !c.out.iter().any(|a| same(&a.col.name, k)) {
+                        let fields: Vec<&str> = c.out.iter().map(|a| a.col.name.as_str()).collect();
+                        return Err(AnalysisError::new(
+                            krishiv_common::error::UnresolvedColumnAmongFieldNames {
+                                col_name: k.clone(),
+                                field_names: fields.join(", "),
+                            },
+                            p.origin,
+                        ));
+                    }
+                }
                 let items: Vec<Arc<Expr>> = c
                     .out
                     .iter()
                     .map(|a| {
-                        let name = &a.col.name;
-                        if subset.iter().any(|k| same(name, k)) {
-                            col(name)
+                        let col = self.pass_expr(&a.col);
+                        if key_ids.contains(&a.col.id) {
+                            col
                         } else {
                             Arc::new(Expr::new(ExprNode::Alias {
                                 expr: Arc::new(Expr::new(ExprNode::Function(FunctionCall {
                                     name: "first".to_owned(),
                                     qualifier: Vec::new(),
-                                    args: vec![col(name)],
+                                    args: vec![col],
                                     arg_names: Vec::new(),
                                     distinct: false,
                                     filter: None,
                                     within_group: Vec::new(),
                                 }))),
-                                name: name.clone(),
+                                name: a.col.name.clone(),
                             }))
                         }
                     })
