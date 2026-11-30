@@ -23,6 +23,7 @@ mod derived_keys;
 mod eager_aggregate;
 mod exchanges;
 mod existence;
+mod finalize_state;
 mod folding;
 mod fused_probe;
 mod group_code;

@@ -31,7 +31,7 @@ use crate::aggregate::{
     AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall, arity,
 };
 use crate::error::Result;
-use crate::physical::{AggregatePlan, PhysNode, aggregate_node, aggregate_spec};
+use crate::physical::{AggregatePlan, PhysNode, aggregate_node, aggregate_spec, merge_of};
 
 /// One aggregate call of the output expressions.
 struct Call {
@@ -143,6 +143,7 @@ impl Planner<'_> {
             aggregates,
             distinct,
             output: AggregateOutput::Final,
+            unique_keys: false,
         };
         // Phases where rows must move (design P2-T174 §2.1): each task's
         // partial states cross the exchange instead of its rows.
@@ -296,16 +297,21 @@ impl Planner<'_> {
         })
     }
 
-    /// Collects the aggregate calls of `e`.
     /// The partial phase of an aggregation: the keys, which keep their
-    /// attributes, then `states`. It needs no distribution: a later aggregate
-    /// merges what each task's rows left.
+    /// attributes, then `states`. Unmerged, it needs no distribution: a later
+    /// aggregate merges what each task's rows left. `merged` (design F-C2b),
+    /// it has one row per key over the whole input: one aggregation where the
+    /// input's placement already clusters the keys, else the partial phase,
+    /// an exchange on the keys and a merge phase ([`merge_of`]); the plan
+    /// emitting the merged rows carries
+    /// [`unique_keys`](crate::physical::AggregatePlan::unique_keys).
     pub(crate) fn partial_aggregate(
         &mut self,
         input: Planned,
         keys: &[Arc<Expr>],
         calls: &[Arc<Expr>],
         states: &[BoundColumn],
+        merged: bool,
     ) -> Result<Planned> {
         if keys.iter().any(|k| column_of(k).is_none()) {
             return Err(internal("a partial aggregate key that is not a column"));
@@ -347,11 +353,25 @@ impl Planner<'_> {
                 None => aggregate_expr(function, args, None, &input.schema, name.clone())?,
             });
         }
+        let key_attrs: Vec<AttrId> = columns[..k]
+            .iter()
+            .map(|c| input.column_attr(*c))
+            .collect::<Result<_>>()?;
+        let clustered = if k == 0 {
+            Distribution::Single
+        } else {
+            Distribution::Clustered(&key_attrs)
+        };
+        // Merged over input already clustered on the keys: rows equal on
+        // every key are in one partition, so one breaker's finalize merges
+        // them.
+        let single_phase = merged && input.placement.satisfies(clustered);
         let plan = AggregatePlan {
             group_by: columns[..k].to_vec(),
             distinct: vec![false; aggregates.len()],
             aggregates,
             output: AggregateOutput::Partial,
+            unique_keys: single_phase,
         };
         let spec = aggregate_spec(&input.schema, &plan, &self.env, None);
         let schema = spec.output_schema()?;
@@ -372,9 +392,20 @@ impl Planner<'_> {
                 schema.fields()
             )));
         }
+        let detail = format!("keys={}, functions=[{}]", list(keys), names.join(", "));
+        if merged && !single_phase {
+            let merge = merge_of(&plan)?;
+            let partial = self.partial_node(input, plan, "PartialHashAggregate", &detail)?;
+            let moved = self.require(partial, clustered)?;
+            let mut out = self.partial_node(moved, merge, "PartialMergeHashAggregate", &detail)?;
+            // The merge phase's states are the plan's declared columns.
+            out.layout.truncate(k);
+            out.layout.extend(states.iter().map(|c| c.id));
+            out.placement = out.placement.restrict(&out.layout);
+            return Ok(out);
+        }
         let mut layout: Vec<AttrId> = columns[..k].iter().map(|c| input.layout[*c]).collect();
         layout.extend(states.iter().map(|c| c.id));
-        let detail = format!("keys={}, functions=[{}]", list(keys), names.join(", "));
         let sites = super::runtime_filter::kept(&input.sites, &layout[..k]);
         let placement = input.placement.clone().restrict(&layout);
         Ok(Planned {
@@ -953,6 +984,56 @@ fn merging_expr(
         )));
     }
     Ok(expr)
+}
+
+/// The aggregate a [`ResolvedExpr::FinalizeState`] runs over its state
+/// columns, which are the columns `0..columns.len()` of `schema`: the merge
+/// call `function(StateInput(columns))` lowered as the final phase lowers it
+/// (design F-C2b (b): one source of truth for the final step). Refuses an
+/// aggregate UDF (its states never merge) and a result type other than the
+/// analyzer's, as the final aggregate does.
+pub(crate) fn finalize_expr(
+    function: &ResolvedFunction,
+    columns: &[Arc<Expr>],
+    raw_type: &krishiv_types::DataType,
+    schema: &arrow_schema::Schema,
+) -> Result<AggregateExpr> {
+    if function.kind != FunctionKind::Aggregate || function.distinct || function.filter.is_some() {
+        return Err(internal(&format!(
+            "{} cannot finalize states",
+            function.id.name()
+        )));
+    }
+    let mut f = function.clone();
+    f.args = vec![Arc::new(Expr::new(ExprNode::Resolved(
+        ResolvedExpr::StateInput {
+            columns: columns.to_vec(),
+            raw_type: raw_type.clone(),
+        },
+    )))];
+    check_constants(&f)?;
+    let l =
+        lower(&f).ok_or_else(|| unsupported(&format!("the aggregate function {}", f.id.name())))?;
+    if matches!(l.function, AggregateFunction::Udf(_)) {
+        return Err(unsupported("merging the states of an aggregate UDF"));
+    }
+    let name = format!("finalize({})", f.id.name());
+    let agg = merging_expr(
+        l.function,
+        (0..columns.len()).collect(),
+        raw_type,
+        schema,
+        name,
+    )?;
+    let want = f.data_type.to_arrow();
+    if agg.result_type()? != want {
+        return Err(internal(&format!(
+            "{} computes {} where the analyzer typed {want}",
+            agg.name,
+            agg.result_type()?
+        )));
+    }
+    Ok(agg)
 }
 
 pub(super) fn aggregate_expr(

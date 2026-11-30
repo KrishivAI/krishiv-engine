@@ -256,6 +256,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
             aggregates: vec![moment()],
             distinct: vec![false],
             output: AggregateOutput::Final,
+            unique_keys: false,
         },
     };
     let legacy = || {
@@ -364,6 +365,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
                 )],
                 distinct: vec![false],
                 output: AggregateOutput::Final,
+                unique_keys: false,
             },
         },
         legacy(),
@@ -1787,6 +1789,7 @@ fn a_nested_type_only_in_an_arrow_field_needs_the_feature() {
                 distinct: vec![false],
                 aggregates: vec![aggregate],
                 output: krishiv_exec::aggregate::AggregateOutput::Partial,
+                unique_keys: false,
             },
         }),
         // The plan's output schema.
@@ -3187,4 +3190,80 @@ fn second_offsets_absent_from_older_bytes_keeps_their_meaning() {
     // A plan without the calls decodes to the current default, so it round-trips.
     let plan = decode(&message("scan").encode_to_vec()).unwrap();
     assert!(!plan.env().no_second_offsets);
+}
+
+/// A merged partial aggregate and its per-row finalisation need
+/// `finalize_state`, an optimization (the rollup chain has an equivalent
+/// plan without it); a reader without it refuses the plan.
+#[test]
+fn a_finalized_merged_partial_needs_finalize_state() {
+    assert_eq!(message("finalize_state").features, ["finalize_state"]);
+    assert_eq!(
+        feature_of(Construct::FinalizeState),
+        Some(Feature::FinalizeState)
+    );
+    assert_eq!(Feature::FinalizeState.kind(), FeatureKind::Optimization);
+    let bytes = encode(&plan_of(inventory::finalize_state())).unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["finalize_state".to_owned()]
+        }
+    );
+    let back = decode(&bytes).unwrap();
+    assert_eq!(back, plan_of(inventory::finalize_state()));
+}
+
+/// A `FinalizeState` anywhere but a whole projection item (here a filter's
+/// predicate, and nested inside a projection item) is a corrupt plan.
+#[test]
+fn a_misplaced_finalize_state_is_refused() {
+    use krishiv_exec::physical::ProjectItemPlan;
+    use krishiv_plan::{Expr, ExprNode};
+
+    let PhysNode::Project {
+        input,
+        layout,
+        mut items,
+        nullable,
+        subqueries,
+    } = inventory::finalize_state()
+    else {
+        panic!("not a projection");
+    };
+    let ProjectItemPlan::Expr { expr, .. } = items[1].clone() else {
+        panic!("not an expression item");
+    };
+    let filter = PhysNode::Filter {
+        input: input.clone(),
+        layout: layout.clone(),
+        predicate: std::sync::Arc::clone(&expr),
+        subqueries: Vec::new(),
+    };
+    let err = decode(&encode(&plan_of(filter)).unwrap()).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::Corrupt("a finalized aggregate state outside a projection item".to_owned())
+    );
+    items[1] = ProjectItemPlan::Expr {
+        name: "nested".to_owned(),
+        expr: std::sync::Arc::new(Expr::new(ExprNode::Cast {
+            expr: std::sync::Arc::new(Expr::new(ExprNode::clone(&expr.node))),
+            to: krishiv_types::DataType::Long,
+            mode: krishiv_plan::CastMode::Legacy,
+        })),
+    };
+    let nested = PhysNode::Project {
+        input,
+        layout,
+        items,
+        nullable,
+        subqueries,
+    };
+    let err = decode(&encode(&plan_of(nested)).unwrap()).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::Corrupt("a finalized aggregate state outside a projection item".to_owned())
+    );
 }

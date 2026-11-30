@@ -603,6 +603,7 @@ impl Encoder {
                 AggregateOutput::Final => pb::AggregateOutput::Final,
                 AggregateOutput::Partial => pb::AggregateOutput::Partial,
             } as i32,
+            unique_keys: plan.unique_keys,
         })
     }
 
@@ -931,6 +932,15 @@ impl Encoder {
                 ansi: *ansi,
                 data_type: Some(spark_type(data_type, &self.nested)?),
                 nullable: *nullable,
+            }),
+            ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function,
+                columns,
+                raw_type,
+            }) => Kind::FinalizeState(pb::FinalizeStateExpr {
+                function: Some(self.function(function)?),
+                columns: columns.iter().map(|c| self.child(c)).collect(),
+                raw_type: Some(spark_type(raw_type, &self.nested)?),
             }),
             ExprNode::Resolved(ResolvedExpr::Field {
                 base,
