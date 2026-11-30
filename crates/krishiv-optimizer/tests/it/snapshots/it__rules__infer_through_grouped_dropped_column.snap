@@ -1,0 +1,12 @@
+---
+source: crates/krishiv-optimizer/tests/it/rules.rs
+expression: "SELECT x.o_custkey FROM (SELECT o_custkey, count(*) AS n FROM orders WHERE o_custkey = o_orderkey AND o_orderkey = 5 GROUP BY o_custkey) x JOIN customer ON x.o_custkey = c_custkey"
+---
+Project [o_custkey#1]
++- Join Inner, (o_custkey#1 == c_custkey#10)
+   :- Aggregate [o_custkey#1], [o_custkey#1]
+   :  +- Project [o_custkey#1]
+   :     +- Filter (((o_custkey#1 == o_orderkey#0) and (o_orderkey#0 == 5L)) and (o_custkey#1 == 5L))
+   :        +- Scan spark_catalog.default.orders [o_orderkey#0, o_custkey#1]
+   +- Filter (isnotnull(c_custkey#10) and (c_custkey#10 == 5L))
+      +- Scan spark_catalog.default.customer [c_custkey#10]
