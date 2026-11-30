@@ -22,7 +22,9 @@
 //! not for size: [`USE_LLVM_ARGS`].
 //!
 //! Argument parsing, the flags, the environment of each training run and the
-//! check of its summary line are pure and unit-tested; [`run`] does the I/O.
+//! check of its summary line are pure and unit-tested; [`run`] does the I/O,
+//! with every external command behind the `Exec` trait so a test drives each
+//! subcommand end to end against a fake.
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
 use std::path::{Path, PathBuf};
@@ -235,8 +237,8 @@ pub fn cpu_model(cpuinfo: &str) -> Option<&str> {
         .map(|(_, m)| m.trim())
 }
 
-fn sha256_of(path: &Path) -> Result<String, String> {
-    let out = capture(Command::new("sha256sum").arg(path), "sha256sum")?;
+fn sha256_of(exec: &mut dyn Exec, path: &Path) -> Result<String, String> {
+    let out = exec.capture(Command::new("sha256sum").arg(path), "sha256sum")?;
     sha256_hex(&out)
         .map(str::to_owned)
         .ok_or_else(|| format!("sha256sum printed {out:?}"))
@@ -247,17 +249,22 @@ fn sha256_of(path: &Path) -> Result<String, String> {
 /// # Errors
 /// Bad arguments, a missing tool, a failed build, training run or merge.
 pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
+    run_with(&mut System, root, flags)
+}
+
+/// [`run`] with its external commands run by `exec`.
+fn run_with(exec: &mut dyn Exec, root: &Path, flags: &[&str]) -> Result<(), String> {
     match parse_args(flags)? {
         PgoCommand::Use => {
-            let out = run_use(root)?;
+            let out = run_use(exec, root)?;
             println!("{}", use_rustflags(&out));
             Ok(())
         }
-        PgoCommand::Train { sf } => run_train(root, sf),
+        PgoCommand::Train { sf } => run_train(exec, root, sf),
         PgoCommand::Runner => {
-            let profdata = run_use(root)?;
+            let profdata = run_use(exec, root)?;
             let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-            status(
+            exec.status(
                 Command::new(cargo)
                     .args([
                         "build",
@@ -275,39 +282,52 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
     }
 }
 
-fn status(cmd: &mut Command, what: &str) -> Result<(), String> {
-    let st = cmd
-        .status()
-        .map_err(|e| format!("cannot run {what}: {e}"))?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err(format!("{what} failed ({st})"))
-    }
+/// Runs the external commands of [`run`]; `what` names the step in errors.
+trait Exec {
+    /// Runs `cmd` with inherited output; an error unless it succeeds.
+    fn status(&mut self, cmd: &mut Command, what: &str) -> Result<(), String>;
+    /// Runs `cmd` and returns its stdout; an error unless it succeeds.
+    fn capture(&mut self, cmd: &mut Command, what: &str) -> Result<String, String>;
 }
 
-fn capture(cmd: &mut Command, what: &str) -> Result<String, String> {
-    let out = cmd
-        .output()
-        .map_err(|e| format!("cannot run {what}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "{what} failed ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        ));
+/// [`Exec`] by spawning processes.
+struct System;
+
+impl Exec for System {
+    fn status(&mut self, cmd: &mut Command, what: &str) -> Result<(), String> {
+        let st = cmd
+            .status()
+            .map_err(|e| format!("cannot run {what}: {e}"))?;
+        if st.success() {
+            Ok(())
+        } else {
+            Err(format!("{what} failed ({st})"))
+        }
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+
+    fn capture(&mut self, cmd: &mut Command, what: &str) -> Result<String, String> {
+        let out = cmd
+            .output()
+            .map_err(|e| format!("cannot run {what}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "{what} failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
 }
 
 /// Decompresses [`PROFILE`] to `<root>/target/pgo/` (inside the workspace, so a
 /// container that mounts the workspace sees the same path) and returns its path.
-fn run_use(root: &Path) -> Result<PathBuf, String> {
+fn run_use(exec: &mut dyn Exec, root: &Path) -> Result<PathBuf, String> {
     let src = root.join(PROFILE);
     let dir = root.join("target/pgo");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let out = dir.join("krishiv-x86_64.profdata");
-    status(
+    exec.status(
         Command::new("zstd")
             .args(["-q", "-d", "-f"])
             .arg(&src)
@@ -320,7 +340,7 @@ fn run_use(root: &Path) -> Result<PathBuf, String> {
         &std::fs::read_to_string(&prov_path)
             .map_err(|e| format!("cannot read {}: {e}", prov_path.display()))?,
     )?;
-    let got = sha256_of(&out)?;
+    let got = sha256_of(exec, &out)?;
     if got != prov.sha256 {
         return Err(format!(
             "{PROFILE} decompresses to sha256 {got}, but {PROVENANCE} records {} (rerun `cargo xtask pgo train`)",
@@ -330,21 +350,23 @@ fn run_use(root: &Path) -> Result<PathBuf, String> {
     std::path::absolute(&out).map_err(|e| format!("cannot resolve {}: {e}", out.display()))
 }
 
-fn run_train(root: &Path, sf: u32) -> Result<(), String> {
+fn run_train(exec: &mut dyn Exec, root: &Path, sf: u32) -> Result<(), String> {
     // Before anything is built or written: training rewrites the tracked
     // profile, so a later status would always be dirty.
-    let dirty = tree_is_dirty(&capture(
-        Command::new("git")
-            .args(["status", "--porcelain"])
-            .current_dir(root),
-        "git status",
-    )?);
-    let rustc_vv = capture(Command::new("rustc").arg("-vV"), "rustc -vV")?;
+    let dirty = tree_is_dirty(
+        &exec.capture(
+            Command::new("git")
+                .args(["status", "--porcelain"])
+                .current_dir(root),
+            "git status",
+        )?,
+    );
+    let rustc_vv = exec.capture(Command::new("rustc").arg("-vV"), "rustc -vV")?;
     let host = host_triple(&rustc_vv).ok_or("rustc -vV printed no host line")?;
     if host != TARGET {
         return Err(format!("pgo train runs on {TARGET} only (host is {host})"));
     }
-    let sysroot = capture(Command::new("rustc").args(["--print", "sysroot"]), "rustc")?;
+    let sysroot = exec.capture(Command::new("rustc").args(["--print", "sysroot"]), "rustc")?;
     let profdata = llvm_profdata(Path::new(sysroot.trim()), host);
     if !profdata.exists() {
         return Err(format!(
@@ -360,7 +382,7 @@ fn run_train(root: &Path, sf: u32) -> Result<(), String> {
             .map_err(|e| format!("cannot clean {}: {e}", raw.display()))?;
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    status(
+    exec.status(
         Command::new(cargo)
             .args([
                 "build",
@@ -395,20 +417,20 @@ fn run_train(root: &Path, sf: u32) -> Result<(), String> {
                     None => cmd.env_remove(k),
                 };
             }
-            let line = check_train_output(&capture(&mut cmd, "krishiv-bench pgo-train")?)?;
+            let line = check_train_output(&exec.capture(&mut cmd, "krishiv-bench pgo-train")?)?;
             println!("{line}");
             dirs.push(dir);
         }
     }
     let merged = work.join("merged.profdata");
-    status(
+    exec.status(
         Command::new(&profdata)
             .args(["merge", "-o"])
             .arg(&merged)
             .args(&dirs),
         "llvm-profdata merge",
     )?;
-    status(
+    exec.status(
         Command::new("zstd")
             .args(["-q", "-19", "-f"])
             .arg(&merged)
@@ -416,7 +438,7 @@ fn run_train(root: &Path, sf: u32) -> Result<(), String> {
             .arg(root.join(PROFILE)),
         "zstd -19 (install zstd)",
     )?;
-    let head = capture(
+    let head = exec.capture(
         Command::new("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(root),
@@ -425,12 +447,13 @@ fn run_train(root: &Path, sf: u32) -> Result<(), String> {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let prov = Provenance {
         commit: format!("{}{}", head.trim(), if dirty { "+dirty" } else { "" }),
-        toolchain: capture(Command::new("rustc").arg("-V"), "rustc -V")?
+        toolchain: exec
+            .capture(Command::new("rustc").arg("-V"), "rustc -V")?
             .trim()
             .to_owned(),
         host_cpu: cpu_model(&cpuinfo).unwrap_or("unknown").to_owned(),
         command: format!("cargo xtask pgo train --sf {sf}"),
-        sha256: sha256_of(&merged)?,
+        sha256: sha256_of(exec, &merged)?,
     };
     std::fs::write(root.join(PROVENANCE), prov.to_toml())
         .map_err(|e| format!("cannot write {PROVENANCE}: {e}"))?;
@@ -618,5 +641,251 @@ mod tests {
         assert_eq!(host_triple("rustc"), None);
         let p = llvm_profdata(Path::new("/s"), TARGET);
         assert!(p.starts_with("/s/lib/rustlib/x86_64-unknown-linux-gnu/bin"));
+    }
+
+    /// The sha256 the fake `sha256sum` prints.
+    const FAKE_SHA: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";
+
+    /// An [`Exec`] that records each command and answers with canned output.
+    struct Fake {
+        /// `git status --porcelain` output.
+        porcelain: &'static str,
+        /// `rustc -vV` host.
+        host: &'static str,
+        /// `rustc --print sysroot` output.
+        sysroot: PathBuf,
+        /// The `what` of a step that fails.
+        fail: Option<&'static str>,
+        /// Each command run: program, args and `RUSTFLAGS`.
+        log: Vec<String>,
+    }
+
+    impl Fake {
+        fn new(sysroot: &Path) -> Self {
+            Self {
+                porcelain: "",
+                host: TARGET,
+                sysroot: sysroot.to_owned(),
+                fail: None,
+                log: Vec::new(),
+            }
+        }
+
+        fn record(&mut self, cmd: &Command, what: &str) -> Result<String, String> {
+            let mut line = cmd.get_program().to_string_lossy().into_owned();
+            for a in cmd.get_args() {
+                line.push(' ');
+                line.push_str(&a.to_string_lossy());
+            }
+            if let Some((_, Some(v))) = cmd
+                .get_envs()
+                .find(|(k, _)| k.to_str() == Some("RUSTFLAGS"))
+            {
+                line.push_str(" RUSTFLAGS=");
+                line.push_str(&v.to_string_lossy());
+            }
+            self.log.push(line.clone());
+            if self.fail == Some(what) {
+                return Err(format!("{what} failed"));
+            }
+            Ok(line)
+        }
+
+        fn calls(&self, prefix: &str) -> usize {
+            self.log.iter().filter(|l| l.starts_with(prefix)).count()
+        }
+    }
+
+    impl Exec for Fake {
+        fn status(&mut self, cmd: &mut Command, what: &str) -> Result<(), String> {
+            self.record(cmd, what).map(drop)
+        }
+
+        fn capture(&mut self, cmd: &mut Command, what: &str) -> Result<String, String> {
+            let line = self.record(cmd, what)?;
+            Ok(match line.as_str() {
+                "git status --porcelain" => self.porcelain.to_owned(),
+                "git rev-parse HEAD" => "c0ffee\n".to_owned(),
+                "rustc -vV" => format!("rustc 1.99.1\nhost: {}\n", self.host),
+                "rustc --print sysroot" => format!("{}\n", self.sysroot.display()),
+                "rustc -V" => "rustc 1.99.1 (pinned)\n".to_owned(),
+                l if l.starts_with("sha256sum ") => format!("{FAKE_SHA}  file\n"),
+                l if l.starts_with("uv ") => "TRAIN suite ok=3 failed=0\n".to_owned(),
+                l => return Err(format!("unexpected command {l}")),
+            })
+        }
+    }
+
+    /// A workspace root with `pgo/` and a sysroot holding `llvm-profdata`.
+    fn train_root() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        std::fs::create_dir_all(root.join("pgo")).unwrap();
+        std::fs::create_dir_all(root.join("target/pgo-train/raw/stale")).unwrap();
+        let sysroot = dir.path().join("sysroot");
+        let tool = llvm_profdata(&sysroot, TARGET);
+        std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        std::fs::write(&tool, "").unwrap();
+        (dir, root)
+    }
+
+    fn write_provenance(root: &Path, sha256: &str) {
+        let p = Provenance {
+            commit: "c0ffee".into(),
+            toolchain: "rustc 1.99.1".into(),
+            host_cpu: "cpu".into(),
+            command: "cargo xtask pgo train --sf 1".into(),
+            sha256: sha256.into(),
+        };
+        std::fs::create_dir_all(root.join("pgo")).unwrap();
+        std::fs::write(root.join(PROVENANCE), p.to_toml()).unwrap();
+    }
+
+    #[test]
+    fn train_runs_every_suite_and_target_then_records_a_clean_commit() {
+        let (dir, root) = train_root();
+        let mut fake = Fake::new(&dir.path().join("sysroot"));
+        run_with(&mut fake, &root, &["train", "--sf", "1"]).unwrap();
+        assert_eq!(
+            fake.log[0], "git status --porcelain",
+            "status before anything is built"
+        );
+        assert_eq!(
+            fake.calls("uv run -q krishiv-bench pgo-train"),
+            SUITES.len() * KERNEL_TARGETS.len()
+        );
+        assert!(
+            !root.join("target/pgo-train/raw/stale").exists(),
+            "old raw profiles removed"
+        );
+        let build = fake.log.iter().find(|l| l.contains(" build ")).unwrap();
+        assert!(
+            build.contains("--target x86_64-unknown-linux-gnu"),
+            "{build}"
+        );
+        assert!(
+            build.contains("RUSTFLAGS=") && build.contains("-Cprofile-generate="),
+            "{build}"
+        );
+        assert_eq!(
+            fake.calls(&format!(
+                "{}",
+                llvm_profdata(&dir.path().join("sysroot"), TARGET).display()
+            )),
+            1
+        );
+        assert_eq!(fake.calls("zstd -q -19 -f"), 1);
+        let prov =
+            Provenance::parse(&std::fs::read_to_string(root.join(PROVENANCE)).unwrap()).unwrap();
+        assert_eq!(prov.commit, "c0ffee");
+        assert_eq!(prov.toolchain, "rustc 1.99.1 (pinned)");
+        assert_eq!(prov.command, "cargo xtask pgo train --sf 1");
+        assert_eq!(prov.sha256, FAKE_SHA);
+    }
+
+    #[test]
+    fn train_on_a_dirty_tree_records_dirty() {
+        let (dir, root) = train_root();
+        let mut fake = Fake::new(&dir.path().join("sysroot"));
+        fake.porcelain = " M xtask/src/pgo.rs\n";
+        run_with(&mut fake, &root, &["train"]).unwrap();
+        let prov =
+            Provenance::parse(&std::fs::read_to_string(root.join(PROVENANCE)).unwrap()).unwrap();
+        assert_eq!(prov.commit, "c0ffee+dirty");
+    }
+
+    #[test]
+    fn train_refuses_another_host_a_missing_tool_and_a_failed_step() {
+        let (dir, root) = train_root();
+        let sysroot = dir.path().join("sysroot");
+        let mut fake = Fake::new(&sysroot);
+        fake.host = "aarch64-unknown-linux-gnu";
+        let e = run_with(&mut fake, &root, &["train"]).unwrap_err();
+        assert!(e.contains("runs on x86_64-unknown-linux-gnu only"), "{e}");
+        assert!(
+            !fake.log.iter().any(|l| l.contains(" build ")),
+            "nothing built"
+        );
+
+        let mut fake = Fake::new(&dir.path().join("no-sysroot"));
+        let e = run_with(&mut fake, &root, &["train"]).unwrap_err();
+        assert!(e.contains("rustup component add llvm-tools"), "{e}");
+
+        let mut fake = Fake::new(&sysroot);
+        fake.fail = Some("llvm-profdata merge");
+        let e = run_with(&mut fake, &root, &["train"]).unwrap_err();
+        assert!(e.contains("llvm-profdata merge"), "{e}");
+        assert!(
+            !root.join(PROVENANCE).exists(),
+            "no provenance for a failed merge"
+        );
+    }
+
+    #[test]
+    fn use_prints_flags_only_for_a_profile_with_the_recorded_sha() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut fake = Fake::new(root);
+        let e = run_with(&mut fake, root, &["use"]).unwrap_err();
+        assert!(e.contains("cannot read"), "{e}");
+
+        write_provenance(root, FAKE_SHA);
+        let mut fake = Fake::new(root);
+        run_with(&mut fake, root, &["use"]).unwrap();
+        assert!(fake.log[0].starts_with("zstd -q -d -f"), "{:?}", fake.log);
+        let out = run_use(&mut Fake::new(root), root).unwrap();
+        assert!(
+            out.is_absolute() && out.ends_with("target/pgo/krishiv-x86_64.profdata"),
+            "{}",
+            out.display()
+        );
+
+        write_provenance(root, &"0".repeat(64));
+        let e = run_with(&mut Fake::new(root), root, &["use"]).unwrap_err();
+        assert!(e.contains("rerun `cargo xtask pgo train`"), "{e}");
+
+        let mut fake = Fake::new(root);
+        fake.fail = Some("zstd -d (install zstd)");
+        assert!(run_with(&mut fake, root, &["use"]).is_err());
+    }
+
+    #[test]
+    fn runner_builds_the_bench_runner_with_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_provenance(root, FAKE_SHA);
+        let mut fake = Fake::new(root);
+        run_with(&mut fake, root, &["runner"]).unwrap();
+        let build = fake.log.last().unwrap();
+        assert!(
+            build.contains("build --profile dist --locked -p krishiv-bench-runner"),
+            "{build}"
+        );
+        assert!(
+            build.contains("-Cprofile-use=") && build.contains(USE_LLVM_ARGS),
+            "{build}"
+        );
+    }
+
+    #[test]
+    fn system_exec_reports_failures_by_step() {
+        let mut sys = System;
+        assert_eq!(
+            sys.capture(Command::new("echo").arg("hi"), "echo").unwrap(),
+            "hi\n"
+        );
+        assert!(sys.status(&mut Command::new("true"), "true").is_ok());
+        let e = sys.status(&mut Command::new("false"), "step").unwrap_err();
+        assert!(e.starts_with("step failed"), "{e}");
+        let e = sys.capture(&mut Command::new("false"), "step").unwrap_err();
+        assert!(e.starts_with("step failed"), "{e}");
+        let e = sys
+            .status(&mut Command::new("/nonexistent/krishiv-tool"), "tool")
+            .unwrap_err();
+        assert!(e.starts_with("cannot run tool"), "{e}");
+        let e = sys
+            .capture(&mut Command::new("/nonexistent/krishiv-tool"), "tool")
+            .unwrap_err();
+        assert!(e.starts_with("cannot run tool"), "{e}");
     }
 }
