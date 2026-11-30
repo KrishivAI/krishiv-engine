@@ -535,8 +535,13 @@ The harness test checks that every twin a case names is listed here and that eac
 
 ## Reference engines, two methods (`reproduce`, P2-T156)
 ```bash
+uv run krishiv-datasets tpch --sf 10      # once: the data
+RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries' \
+  cargo build --profile dist -p krishiv-bench-runner      # once: Krishiv's runner
 uv run krishiv-bench reproduce --suite tpch --sf 10 --reps 3        # tpch | tpcds | clickbench; --engines, --methods ours,theirs
 ```
+For TPC-H, `reproduce` reads `tpch-duckdb/sf<N>` when it exists, else `tpch/sf<N>`; `--dataset` names another one.
+
 Every engine runs in its own worker process (12 threads, 32 GiB where the engine has a knob; recorded per engine). Correctness first:
 each engine's rows are compared with DuckDB's (and Krishiv's); a mismatch, error or timeout is recorded for that query and never timed.
 * `ours`: `--reps` blocks, each engine in list order then reversed (`2 * reps` samples), medians, bootstrap CIs, geomean of ratios to DuckDB.

@@ -105,17 +105,15 @@ Building needs Rust 1.97 or newer. Features are additive; the [Rust reference](.
 
 ## Platforms and versions
 
-<!-- PLATFORMS: the table states what the RC acceptance run passed; Windows x86-64 and macOS x86-64 are in only if their CI jobs pass. -->
-
 | Platform | Python wheel | CLI binary | Docker |
 |---|---|---|---|
 | Linux x86-64 (glibc and musl) | yes | yes | yes |
 | Linux aarch64 | yes | yes | yes |
 | macOS arm64 | yes | yes | no |
-| macOS x86-64 | pending | pending | no |
-| Windows x86-64 | pending | pending | no |
+| macOS x86-64 | no | no | no |
+| Windows x86-64 | no (use WSL2) | no (use WSL2) | no |
 
-Python 3.11 to 3.14 on every platform with a wheel. A platform marked pending ships only if its release checks pass.
+Python 3.11 to 3.14 on every platform with a wheel. On Windows, install the Linux build inside WSL2.
 
 ## What each artifact includes
 
