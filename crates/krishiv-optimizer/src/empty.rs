@@ -58,6 +58,7 @@ fn empty_within(plan: &LogicalPlan, budget: &mut usize) -> bool {
         | PlanNode::WithCte { input, .. }
         | PlanNode::JoinHint { input, .. }
         | PlanNode::Repartition { input, .. }
+        | PlanNode::Shift { input, .. }
         | PlanNode::Window { input, .. } => proven_empty(input),
         PlanNode::Join {
             left, right, kind, ..
