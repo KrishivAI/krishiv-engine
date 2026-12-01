@@ -48,7 +48,12 @@ pub(crate) fn restrict(spec: &SandboxSpec) -> Result<(), SandboxError> {
 
     // Executables: required, so a missing interpreter or loader fails here and not as a vague exec error.
     let mut executables = vec![spec.interpreter.clone()];
-    executables.extend(elf_loader(&spec.interpreter));
+    executables.extend(elf_loader(&spec.interpreter).map_err(|e| {
+        failed(
+            &format!("reading the ELF loader of {}", spec.interpreter.display()),
+            e,
+        )
+    })?);
     for path in &executables {
         let fd =
             PathFd::new(path).map_err(|e| failed(&format!("opening {}", path.display()), e))?;
@@ -109,28 +114,36 @@ pub(crate) fn restrict(spec: &SandboxSpec) -> Result<(), SandboxError> {
 }
 
 /// The program interpreter (`PT_INTERP`) of an ELF64 executable, if it names one. A static or non-ELF
-/// interpreter has none.
-pub(crate) fn elf_loader(executable: &Path) -> Option<PathBuf> {
+/// interpreter has none. A file that cannot be read is an error: without the loader's rule `exec` would only
+/// report a permission it was denied.
+pub(crate) fn elf_loader(executable: &Path) -> std::io::Result<Option<PathBuf>> {
     use std::io::Read;
     use std::os::unix::fs::FileExt;
     // The ELF header and the program headers sit at the start of the file; the first 64 KiB holds them
     // without reading a whole interpreter. The `PT_INTERP` string usually follows them (0x318 on today's
     // toolchains) but need not: python-build-standalone's interpreters (what `uv` installs) place it past
     // 100 KiB, so it is read at its own offset.
-    let file = std::fs::File::open(executable).ok()?;
+    let file = std::fs::File::open(executable)?;
     let mut head = Vec::new();
-    (&file).take(HEAD_BYTES).read_to_end(&mut head).ok()?;
-    let (offset, size) = pt_interp_range(&head)?;
-    if let Some(raw) = head.get(offset..offset.checked_add(size)?) {
-        return interp_name(raw);
+    (&file).take(HEAD_BYTES).read_to_end(&mut head)?;
+    let Some((offset, size)) = pt_interp_range(&head) else {
+        return Ok(None);
+    };
+    if let Some(raw) = offset
+        .checked_add(size)
+        .and_then(|end| head.get(offset..end))
+    {
+        return Ok(interp_name(raw));
     }
+    let Ok(at) = u64::try_from(offset) else {
+        return Ok(None);
+    };
     if size > MAX_INTERP_BYTES {
-        return None;
+        return Ok(None);
     }
     let mut raw = vec![0_u8; size];
-    file.read_exact_at(&mut raw, u64::try_from(offset).ok()?)
-        .ok()?;
-    interp_name(&raw)
+    file.read_exact_at(&mut raw, at)?;
+    Ok(interp_name(&raw))
 }
 
 const HEAD_BYTES: u64 = 64 * 1024;
@@ -187,7 +200,7 @@ mod tests {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
-        let loader = elf_loader(&exe);
+        let loader = elf_loader(&exe).expect("readable");
         assert!(loader.as_deref().is_some_and(Path::exists), "{loader:?}");
     }
 
@@ -217,7 +230,7 @@ mod tests {
             )
             .expect("write");
             assert_eq!(
-                elf_loader(&path).as_deref(),
+                elf_loader(&path).expect("readable").as_deref(),
                 Some(Path::new("/lib64/ld-linux-x86-64.so.2")),
                 "PT_INTERP at {at:#x}"
             );
@@ -229,9 +242,28 @@ mod tests {
         )
         .expect("write");
         assert_eq!(
-            elf_loader(&path),
+            elf_loader(&path).expect("readable"),
             None,
             "a name longer than a path is refused"
+        );
+    }
+
+    #[test]
+    fn a_loader_that_cannot_be_read_is_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = elf_loader(&dir.path().join("missing"));
+        assert_eq!(
+            missing.expect_err("missing").kind(),
+            std::io::ErrorKind::NotFound
+        );
+        // The program header names a `PT_INTERP` past the end of the file.
+        let path = dir.path().join("cut");
+        let mut elf = elf_with_interp_at(0x20000, b"/lib64/ld-linux-x86-64.so.2\0");
+        elf.truncate(0x1000);
+        std::fs::write(&path, elf).expect("write");
+        assert_eq!(
+            elf_loader(&path).expect_err("truncated").kind(),
+            std::io::ErrorKind::UnexpectedEof
         );
     }
 

@@ -4,10 +4,15 @@
 //! 1. a new session (`setsid`), so the worker has no controlling terminal and gets no terminal signals sent
 //!    to the server's process group; the parent-death signal, then the check that the parent is still the
 //!    server;
-//! 2. `PR_SET_NO_NEW_PRIVS` and the rlimits;
+//! 2. `PR_SET_NO_NEW_PRIVS` and the rlimits but the address-space one;
 //! 3. Landlock;
-//! 4. seccomp, last, because it forbids what the earlier steps need;
-//! 5. `execve` of the interpreter with a cleared environment.
+//! 4. seccomp, after Landlock because it forbids what the earlier steps need;
+//! 5. the address-space limit, once the trampoline has everything it needs;
+//! 6. `execve` of the interpreter with a cleared environment.
+//!
+//! The address-space limit is for the interpreter. The trampoline can hold more than that already (it is the
+//! server's binary or a Python interpreter with Krishiv's module, whose allocator reserves large arenas), and
+//! then every new mapping it asks for under the limit fails.
 //!
 //! Landlock and seccomp both survive `execve`, so the interpreter starts confined. File descriptors above 2
 //! are closed by the worker module before it reads any client code (`os.closerange`), not here: closing an
@@ -28,26 +33,35 @@ use crate::{SandboxError, SandboxSpec, fs_rules, probe};
 /// Call it from a process that exists to become the worker (the trampoline), never from the server: it
 /// restricts the calling thread for good and changes process-wide limits.
 pub(crate) fn enter_and_exec(spec: &SandboxSpec) -> SandboxError {
-    match confine(spec) {
-        Ok(()) => {
-            let error = Command::new(&spec.interpreter)
-                .args(&spec.args)
-                .env_clear()
-                .envs(spec.env.iter().map(|(k, v)| (k, v)))
-                .current_dir(&spec.private_dir)
-                .exec();
-            SandboxError::unavailable(format!(
-                "starting {} in the sandbox failed: {error}",
-                spec.interpreter.display()
-            ))
-        }
-        Err(e) => e,
+    if let Err(e) = restrict(spec) {
+        return e;
     }
+    let mut command = Command::new(&spec.interpreter);
+    command
+        .args(&spec.args)
+        .env_clear()
+        .envs(spec.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(&spec.private_dir);
+    // Nothing but `exec` may follow: it allocates only the small blocks of its argument and environment lists.
+    if let Err(e) = limit_address_space(spec) {
+        return e;
+    }
+    let error = command.exec();
+    SandboxError::unavailable(format!(
+        "starting {} in the sandbox failed: {error}",
+        spec.interpreter.display()
+    ))
 }
 
 /// Confines the calling thread as `enter_and_exec` does, without the `exec` (see
 /// `crate::confine_current_thread`).
 pub(crate) fn confine(spec: &SandboxSpec) -> Result<(), SandboxError> {
+    restrict(spec)?;
+    limit_address_space(spec)
+}
+
+/// Every layer but the address-space limit.
+fn restrict(spec: &SandboxSpec) -> Result<(), SandboxError> {
     probe::probe().require(spec)?;
     rustix::process::setsid()
         .map_err(|e| SandboxError::unavailable(format!("setsid failed: {e}")))?;
@@ -79,30 +93,40 @@ pub(crate) fn confine(spec: &SandboxSpec) -> Result<(), SandboxError> {
     Ok(())
 }
 
+/// The rlimits the trampoline runs under too; [`limit_address_space`] sets the remaining one.
 fn set_limits(spec: &SandboxSpec) -> Result<(), SandboxError> {
     let limits = spec.limits;
-    let mut wanted = vec![
+    let wanted = [
         (Resource::Core, Some(0)),
         (Resource::Nofile, Some(limits.open_files)),
+        (Resource::Fsize, limits.file_size),
+        (Resource::Cpu, limits.cpu_seconds),
     ];
-    wanted.push((Resource::As, limits.address_space));
-    wanted.push((Resource::Fsize, limits.file_size));
-    wanted.push((Resource::Cpu, limits.cpu_seconds));
     for (resource, value) in wanted {
-        let Some(value) = value else { continue };
-        // An unprivileged process may only lower its hard limit, so never ask above the inherited one.
-        let inherited = rustix::process::getrlimit(resource).maximum;
-        let value = inherited.map_or(value, |max| value.min(max));
-        rustix::process::setrlimit(
-            resource,
-            Rlimit {
-                current: Some(value),
-                maximum: Some(value),
-            },
-        )
-        .map_err(|e| {
-            SandboxError::unavailable(format!("setrlimit({resource:?}, {value}) failed: {e}"))
-        })?;
+        if let Some(value) = value {
+            set_limit(resource, value)?;
+        }
     }
     Ok(())
+}
+
+fn limit_address_space(spec: &SandboxSpec) -> Result<(), SandboxError> {
+    match spec.limits.address_space {
+        Some(value) => set_limit(Resource::As, value),
+        None => Ok(()),
+    }
+}
+
+fn set_limit(resource: Resource, value: u64) -> Result<(), SandboxError> {
+    // An unprivileged process may only lower its hard limit, so never ask above the inherited one.
+    let inherited = rustix::process::getrlimit(resource).maximum;
+    let value = inherited.map_or(value, |max| value.min(max));
+    rustix::process::setrlimit(
+        resource,
+        Rlimit {
+            current: Some(value),
+            maximum: Some(value),
+        },
+    )
+    .map_err(|e| SandboxError::unavailable(format!("setrlimit({resource:?}, {value}) failed: {e}")))
 }
