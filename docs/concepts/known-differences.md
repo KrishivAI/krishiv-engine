@@ -308,6 +308,28 @@ returning a result:
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
 
+## `createDataFrame` inputs in Python
+
+The embedded Python package checks and converts rows as classic PySpark does, which differs from the Spark Connect
+client in three places:
+
+- A list of scalar values or a string with no schema (`createDataFrame([1, 2, 3])`) raises
+  `CANNOT_INFER_SCHEMA_FOR_TYPE`; the Connect client makes one column of it. Pass a schema (`"int"`) or rows.
+- An `int` for a `DOUBLE` field raises `FIELD_DATA_TYPE_UNACCEPTABLE_WITH_NAME`, and is NULL with
+  `verifySchema=False`; the Connect client converts it.
+- A NumPy `datetime64` or `timedelta64` array in seconds, milliseconds or nanoseconds is accepted, its values
+  truncated to microseconds; Spark takes only microseconds (and days for dates) and fails for these units. NumPy
+  datetimes are `timestamp_ntz`, as in Spark.
+
+An Arrow producer other than a `pyarrow.Table` (a Polars result, categorical columns included) is accepted and its
+columns are matched to an explicit schema by position; PySpark does not read such objects as Arrow data.
+
+In a session zone with daylight saving time, the Connect client raises for a naive time in a `pyarrow.Table` that
+the clock skips or repeats, and for a pandas time it skips (a pandas cell nested in a struct, array or map also for a
+repeated one). Krishiv converts them: a skipped time of an Arrow table or of pandas becomes the end of the gap, a
+repeated time of an Arrow table is the earlier instant, and a repeated pandas time is the later one, which is Spark's
+answer for a pandas datetime column.
+
 ## `describe`, `summary`, `freqItems` and sampling in Python
 
 - `describe`, `summary` and `freqItems` evaluate when called and return a local DataFrame (a snapshot: it is not
@@ -488,7 +510,19 @@ thread that runs the action. `removeTag` of a tag the thread does not have does 
 
 Global temporary views (`createGlobalTempView`, `CREATE GLOBAL TEMPORARY VIEW`) belong to the session that
 made them: another session, `spark.newSession()` included, does not see `global_temp.<name>`. In Spark they are
-shared by every session of the application.
+shared by every session of the application. Sharing them across `newSession()` on a server would cross principals,
+so it stays per session.
+
+## ORC files
+
+ORC files are not supported in 0.3.x: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
+`KRISHIV_UNSUPPORTED_FEATURE`.
+
+## Window pandas UDFs in an embedded session
+
+A grouped-aggregate pandas UDF used as a window function (`agg_udf("v").over(window)`, where `agg_udf` is a
+`pandas_udf(.., GROUPED_AGG)`) is not
+supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs it.
 
 ## `krishiv server` (Spark Connect)
 
@@ -977,3 +1011,11 @@ a left row left with none) and the `NEAREST_BY_JOIN.*` errors. `EXPLAIN` shows a
 top-k per left row. The `CROSS_JOIN_NOT_ENABLED` check runs when the statement is parsed, where Spark's runs in the
 optimizer, so `CREATE VIEW v AS SELECT ... NEAREST BY ...` under `spark.sql.crossJoin.enabled=false` fails here and
 succeeds in Spark.
+
+## A killed write leaves finished files that a Spark reader counts
+Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
+write killed (`kill -9`) after some files were finished leaves those files in the directory without a `_SUCCESS`
+marker. Krishiv ignores them (its log does not list them) and deletes them in the next write to the directory. A
+Spark reader that reads the directory before that next write counts them, so a count can be larger there than
+Krishiv's. A file that was still being uploaded is staged under a name starting with `.` and Spark skips it. Fix the
+state by writing the directory again, or check for `_SUCCESS` before reading a directory a writer may have died on.

@@ -274,6 +274,11 @@ fn a_floating_point_sum_stays() {
         "SELECT c, sum(k) FROM h GROUP BY ROLLUP(c)",
         "can depend on the order",
     );
+    // The reason names the type as SQL does, not as a Rust value.
+    assert_refuses(
+        "SELECT c, sum(k) FROM h GROUP BY ROLLUP(c)",
+        "sum over double can depend",
+    );
 }
 
 /// `-0.0` and `0.0` would merge in the partial aggregate.

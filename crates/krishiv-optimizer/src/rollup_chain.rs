@@ -53,7 +53,9 @@
 //!   aggregate's `StateInput` arguments;
 //! - statistics say `P` does not reduce: its estimated groups are more than
 //!   `1 / `[`MIN_REDUCTION`] of `X`'s estimated rows (where it reduces, the
-//!   expansion of its groups is already small: q22).
+//!   expansion of its groups is already small: q22), and they are at least
+//!   [`MIN_PARENT_ROWS`] (below it the sets merge few rows, cheaper than the
+//!   pipelines and stored sets the chain adds).
 //!
 //! # Finalising each set (F-C2b)
 //!
@@ -95,6 +97,14 @@ use crate::expr::{
 };
 use crate::restrict::{MAX_ID, max_id};
 use crate::stats::Statistics;
+
+/// The fewest estimated groups of `P` the sets are computed from. Each set of
+/// the chain is a pipeline of its own that waits for its parent, and a set read
+/// twice is stored, a fixed cost per query; merging a few thousand states is
+/// cheaper than that. TPC-DS at SF1: q05, q77 and q80 (`P` of 106 to 8.5k
+/// estimated rows, 10k at SF10) ran 1.1-1.17x slower with the chain, while
+/// q67's `P` is 481k rows at SF1 and 4.8M at SF10.
+pub(crate) const MIN_PARENT_ROWS: f64 = 100_000.0;
 
 /// The name prefix of the definitions this rule adds (a `ShareCte` name, so
 /// `InlineCTE` keeps them).
@@ -338,10 +348,14 @@ fn rewrite(
         return None;
     }
 
-    // `P` must not reduce: then its groups are as many as its rows.
+    // `P` must not reduce (then its groups are as many as its rows), and must be
+    // large enough to repay the chain.
     let x_est = est.plan(x);
     let p_est = est.plan(&p);
-    if !x_est.from_statistics || p_est.rows * MIN_REDUCTION <= x_est.rows {
+    if !x_est.from_statistics
+        || p_est.rows * MIN_REDUCTION <= x_est.rows
+        || p_est.rows < MIN_PARENT_ROWS
+    {
         return None;
     }
 

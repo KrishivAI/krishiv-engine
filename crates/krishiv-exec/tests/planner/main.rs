@@ -58,6 +58,7 @@ mod string_encoding;
 mod sum_rewrite;
 mod table_write;
 mod tail;
+mod top_n_bound;
 mod tpcds_merge;
 mod tpch;
 mod two_phase;

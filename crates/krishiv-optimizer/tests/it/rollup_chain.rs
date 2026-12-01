@@ -12,7 +12,7 @@ use krishiv_udf_sdk::UdfLibrary;
 use crate::support::eval::{self, Db, V};
 use crate::support::{self, Rng};
 
-/// `r(a int, b int, c string, d int, w int)`.
+/// `r(a int, b int, c string, d int, w int)`, and `s` with the same columns.
 const COLUMNS: &[(&str, &str)] = &[
     ("a", "int"),
     ("b", "int"),
@@ -22,7 +22,7 @@ const COLUMNS: &[(&str, &str)] = &[
 ];
 
 fn catalog() -> MemoryCatalog {
-    let columns = COLUMNS
+    let columns: Vec<TableColumn> = COLUMNS
         .iter()
         .map(|(c, t)| TableColumn {
             name: (*c).to_owned(),
@@ -31,11 +31,14 @@ fn catalog() -> MemoryCatalog {
             char_varchar: None,
         })
         .collect();
-    MemoryCatalog::new("spark_catalog").with_table(&["default"], "r", columns, None)
+    MemoryCatalog::new("spark_catalog")
+        .with_table(&["default"], "r", columns.clone(), None)
+        .with_table(&["default"], "s", columns, None)
 }
 
 /// A million rows of `r`, 100 distinct values per column, integers within `[-1000, 1000]`: four
-/// keys are nearly unique together, two reduce the rows a hundredfold.
+/// keys are nearly unique together, two reduce the rows a hundredfold. `s` is the same with
+/// 20,000 rows: four keys do not reduce it either, but its sets are small.
 #[derive(Debug)]
 struct Stats;
 
@@ -44,9 +47,11 @@ impl Statistics for Stats {
         let ReadSource::Table { name, .. } = &scan.source else {
             return None;
         };
-        if name.last()?.as_str() != "r" {
-            return None;
-        }
+        let rows = match name.last()?.as_str() {
+            "r" => 1_000_000,
+            "s" => 20_000,
+            _ => return None,
+        };
         let columns = scan.output.iter().map(|c| {
             let (min, max) = match c.name.as_str() {
                 "c" => (None, None),
@@ -62,7 +67,7 @@ impl Statistics for Stats {
             (c.name.clone(), stats)
         });
         Some(TableStats {
-            rows: 1_000_000,
+            rows,
             columns: columns.collect(),
         })
     }
@@ -110,10 +115,10 @@ fn db(seed: u64) -> Db {
         };
         rows.push(vec![a, b, c, d, w]);
     }
-    db.tables.insert(
-        "r".to_owned(),
-        (COLUMNS.iter().map(|c| c.0.to_owned()).collect(), rows),
-    );
+    let names: Vec<String> = COLUMNS.iter().map(|c| c.0.to_owned()).collect();
+    db.tables
+        .insert("s".to_owned(), (names.clone(), rows.clone()));
+    db.tables.insert("r".to_owned(), (names, rows));
     db
 }
 
@@ -173,10 +178,12 @@ fn run(sql: &str) -> (Plan, Plan) {
     }
     // An empty table: a grouped aggregate yields no row, the grand total's set included.
     let mut empty = Db::default();
-    empty.tables.insert(
-        "r".to_owned(),
-        (COLUMNS.iter().map(|c| c.0.to_owned()).collect(), Vec::new()),
-    );
+    for t in ["r", "s"] {
+        empty.tables.insert(
+            t.to_owned(),
+            (COLUMNS.iter().map(|c| c.0.to_owned()).collect(), Vec::new()),
+        );
+    }
     let want = eval::rows(&empty, plan.root());
     assert_eq!(
         eval::rows(&empty, on.root()),
@@ -309,6 +316,14 @@ fn the_multi_distinct_rewrite_keeps_its_rows() {
     run("SELECT count(DISTINCT a), count(DISTINCT b), count(DISTINCT c), max(w) FROM r");
 }
 
+/// Four keys over 20,000 rows do not reduce, but the sets would merge too few states to repay
+/// the chain's pipelines (TPC-DS q05, q77, q80 at SF1): the plan keeps the expansion.
+#[test]
+fn a_small_parent_keeps_the_expansion() {
+    assert_stays("SELECT a, b, c, d, sum(w) FROM s GROUP BY ROLLUP(a, b, c, d)");
+    assert_fires("SELECT a, b, c, d, sum(w) FROM r GROUP BY ROLLUP(a, b, c, d)");
+}
+
 /// One plain `GROUP BY` has no expansion.
 #[test]
 fn a_plain_group_by_is_left_alone() {
@@ -325,7 +340,10 @@ fn a_shared_cte_root_takes_the_rollup_definitions() {
     );
     let text = on.root().to_string();
     assert_eq!(text.matches("WithCte").count(), 1, "{text}");
-    assert!(text.contains("__shared_0"), "{text}");
+    let rollup = text.find("__shared_rollup_");
+    let shared = text.find("__shared_0");
+    assert!(rollup.is_some() && shared.is_some(), "{text}");
+    assert!(rollup < shared, "the rule's definitions come first: {text}");
 }
 
 /// An expression over the merged states, in the aggregate and in a projection above it.
