@@ -189,7 +189,18 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
             default: Bool(true),
         },
     ];
+    // Spark 4.3 declares one parameter for each generator.
+    const EXPLODE: &[NamedParam] = &[NamedParam {
+        name: "collection",
+        default: Required,
+    }];
+    const INLINE: &[NamedParam] = &[NamedParam {
+        name: "input",
+        default: Required,
+    }];
     match name.to_ascii_lowercase().as_str() {
+        "explode" | "explode_outer" | "posexplode" | "posexplode_outer" => Some(EXPLODE),
+        "inline" | "inline_outer" => Some(INLINE),
         "variant_set" | "try_variant_set" => Some(VARIANT_SET),
         "variant_strip_nulls" => Some(VARIANT_STRIP_NULLS),
         "mask" => Some(MASK),
