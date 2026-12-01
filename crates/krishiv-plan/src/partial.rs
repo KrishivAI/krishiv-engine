@@ -338,7 +338,8 @@ mod tests {
         assert!(crate::is_deterministic(&f));
         assert!(!crate::may_raise(&f, false));
         assert!(crate::may_raise(&f, true));
-        assert!(!crate::runs_on_any_row(&f, false));
+        assert!(crate::runs_on_any_row(&f, false));
+        assert!(!crate::runs_on_any_row(&f, true));
         let mut nondeterministic = call("sum", DataType::Long);
         nondeterministic.deterministic = false;
         let g = Expr::new(ExprNode::Resolved(ResolvedExpr::FinalizeState {
