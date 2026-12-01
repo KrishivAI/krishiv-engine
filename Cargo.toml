@@ -205,6 +205,8 @@ rust-embed = { version = "8.13", default-features = false }
 utoipa = { version = "6.0", default-features = false }
 rmcp = { version = "3.5.1", default-features = false }
 rustls = { version = "0.23", default-features = false }
+# Self-signed certificate of the container entrypoint (`krishiv container-entrypoint`); rustls's provider, never ring.
+rcgen = { version = "0.14.10", default-features = false }
 # Server TLS on the listeners (P3-T002 design §3.5): the async acceptor over `rustls`.
 tokio-rustls = { version = "0.26.6", default-features = false }
 # OIDC JWT signatures (krishiv-session `oidc`); already in the tree as rustls's crypto provider.
