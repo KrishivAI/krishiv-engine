@@ -77,6 +77,8 @@ mod oracle_tests;
 #[cfg(test)]
 mod overwrite_tests;
 #[cfg(test)]
+mod procedure_golden_tests;
+#[cfg(test)]
 mod provider_tests;
 #[cfg(test)]
 mod puffin_stats_tests;
