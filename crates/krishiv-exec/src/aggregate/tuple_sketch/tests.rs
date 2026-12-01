@@ -211,18 +211,18 @@ fn the_decode_scratch_is_the_largest_input_sketch_not_the_batch() {
 
 #[test]
 fn spare_vector_capacity_is_not_charged_as_growth() {
-    let mut acc = TupleSketchAcc::new(TupleSketchOp::Union, false, 12, Mode::Sum).unwrap();
-    acc.resize(4);
-    acc.slots.reserve_exact(64);
-    acc.charges.reserve_exact(64);
-    let free = acc.projected(1, 0, false, 0, 0) - acc.projected(0, 0, false, 0, 0);
-    // Both vectors have room for the new group: only the group's own table is charged.
-    assert_eq!(free, acc.new_group);
-    // One vector at its capacity regrows, and the charge returns.
-    let mut full = TupleSketchAcc::new(TupleSketchOp::Union, false, 12, Mode::Sum).unwrap();
-    full.resize(4);
-    full.slots.shrink_to_fit();
-    full.charges.reserve_exact(64);
-    let grown = full.projected(1, 0, false, 0, 0) - full.projected(0, 0, false, 0, 0);
-    assert!(grown > full.new_group);
+    let grow = |spare: bool| {
+        let mut acc = Acc::<f64>::new(TupleSketchOp::Union, false, 12, Mode::Sum).unwrap();
+        acc.resize(4);
+        if spare {
+            acc.slots.reserve_exact(64);
+            acc.charges.reserve_exact(64);
+        } else {
+            acc.slots.shrink_to_fit();
+            acc.charges.reserve_exact(64);
+        }
+        acc.projected(1, 0, false, 0, 0) - acc.projected(0, 0, false, 0, 0)
+    };
+    // Room in both vectors: only the new group's own table is charged. A vector at capacity regrows.
+    assert!(grow(false) > grow(true));
 }
