@@ -830,3 +830,6 @@ fn finalized(aggregates: &[Arc<Expr>]) -> Option<Vec<Arc<Expr>>> {
     }
     Some(out)
 }
+
+#[cfg(test)]
+mod tests;
