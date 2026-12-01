@@ -3,17 +3,16 @@
 //! defaults (`RewriteDataFiles`, `SizeBasedFileRewritePlanner`, `BinPackRewriteFilePlanner`,
 //! apache-iceberg 1.12.0). Planning ([`super::rewrite_plan`]) reads the resolved values only.
 //!
-//! Only the unknown-option text was confirmed by a real Spark 4.1.0 run (design §8, Q4); the
-//! texts of malformed values are Krishiv's until the golden run pins Java's.
-
-#![expect(
-    dead_code,
-    reason = "the planner and the procedure's call arm (next commits of 36e-2a) read these"
-)]
+//! The unknown-option text and every range check (their texts and the order they run in) are
+//! Java's, pinned by a Spark 4.1.0 + Iceberg 1.12.0 run
+//! (`tests/scripts/gen_iceberg_rewrite_option_goldens.py`, fixture
+//! `tests/fixtures/iceberg-1.12.0/rewrite_options.json`); the texts of values that do not parse
+//! are Krishiv's.
 
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{KrishivError, KrishivIcebergProcedureArgument};
+use krishiv_kernels::text::{java_double_string, java_parse_double};
 
 /// 512 MiB: `write.target-file-size-bytes`'s default, the planner's target when the option and
 /// the table property are both absent.
@@ -86,6 +85,13 @@ struct Reader<'a> {
     map: &'a BTreeMap<String, String>,
 }
 
+/// The target file size and the sizes around it.
+struct Sizes {
+    target: i64,
+    min: i64,
+    max: i64,
+}
+
 impl Reader<'_> {
     fn raw(&self, name: &str) -> Option<&str> {
         self.map.get(name).map(String::as_str)
@@ -101,13 +107,50 @@ impl Reader<'_> {
             .transpose()
     }
 
-    fn count(&self, name: &str) -> Result<Option<usize>, KrishivError> {
-        match self.long(name)? {
-            None => Ok(None),
-            Some(n) => usize::try_from(n)
-                .map(Some)
-                .map_err(|_| bad(format!("{name} should have value >= 0, value: {n}"))),
+    /// A long that must be positive, or `default`.
+    fn positive(&self, name: &str, default: i64) -> Result<i64, KrishivError> {
+        let n = self.long(name)?.unwrap_or(default);
+        require(n > 0, name, n, "> 0")?;
+        Ok(n)
+    }
+
+    /// `sizeThresholds`: `0 <= min < target < max`, the target positive.
+    fn sizes(&self, table_target: Option<i64>) -> Result<Sizes, KrishivError> {
+        const TARGET: &str = "target-file-size-bytes";
+        const MIN: &str = "min-file-size-bytes";
+        const MAX: &str = "max-file-size-bytes";
+        let target = self
+            .long(TARGET)?
+            .or(table_target)
+            .unwrap_or(DEFAULT_TARGET_FILE_SIZE);
+        let min = self.long(MIN)?.unwrap_or_else(|| ratio(target, MIN_RATIO));
+        let max = self.long(MAX)?.unwrap_or_else(|| ratio(target, MAX_RATIO));
+        require(target > 0, TARGET, target, "> 0")?;
+        require(min >= 0, MIN, min, ">= 0")?;
+        if target <= min {
+            return Err(bad(format!(
+                "'{TARGET}' ({target}) must be > '{MIN}' ({min}), all new files will be smaller than the min threshold"
+            )));
         }
+        if target >= max {
+            return Err(bad(format!(
+                "'{TARGET}' ({target}) must be < '{MAX}' ({max}), all new files will be larger than the max threshold"
+            )));
+        }
+        Ok(Sizes { target, min, max })
+    }
+
+    /// `delete-ratio-threshold`, in `(0, 1]`.
+    fn delete_ratio(&self) -> Result<f64, KrishivError> {
+        const NAME: &str = "delete-ratio-threshold";
+        let Some(text) = self.raw(NAME) else {
+            return Ok(0.3);
+        };
+        let v = java_parse_double(text)
+            .ok_or_else(|| bad(format!("Cannot parse {NAME}: '{text}' is not a double")))?;
+        require(v > 0.0, NAME, java_double_string(v), "> 0")?;
+        require(v <= 1.0, NAME, java_double_string(v), "<= 1")?;
+        Ok(v)
     }
 
     fn flag(&self, name: &str) -> Result<Option<bool>, KrishivError> {
@@ -123,14 +166,18 @@ impl Reader<'_> {
 
 impl RewriteOptions {
     /// The options of `map` over `table_target`, the table's `write.target-file-size-bytes`
-    /// when it sets one.
+    /// when it sets one; `has_spec` says whether the table has a partition spec id.
+    ///
+    /// The checks run in Java's order: the planner's (sizes, group limits, spec id, delete
+    /// thresholds, job order, file limit), then the action's (concurrency, partial progress).
     ///
     /// # Errors
-    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for an unknown option (Java's text, confirmed by a
-    /// Spark run) or a malformed or out-of-range value.
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for an unknown option or an out-of-range value
+    /// (Java's texts), or a value that does not parse.
     pub(crate) fn parse(
         map: &BTreeMap<String, String>,
         table_target: Option<i64>,
+        has_spec: &dyn Fn(i32) -> bool,
     ) -> Result<Self, KrishivError> {
         let mut unknown: Vec<&str> = map
             .keys()
@@ -145,69 +192,102 @@ impl RewriteOptions {
             )));
         }
         let r = Reader { map };
-        let target = r
-            .long("target-file-size-bytes")?
-            .or(table_target)
-            .unwrap_or(DEFAULT_TARGET_FILE_SIZE);
-        let min_file_size = r
-            .long("min-file-size-bytes")?
-            .unwrap_or_else(|| ratio(target, MIN_RATIO));
-        let max_file_size = r
-            .long("max-file-size-bytes")?
-            .unwrap_or_else(|| ratio(target, MAX_RATIO));
-        let max_group_size = r
-            .long("max-file-group-size-bytes")?
-            .unwrap_or(100 * 1024 * 1024 * 1024);
-        let min_input_files = r.count("min-input-files")?.unwrap_or(5);
-        let max_commits = r.count("partial-progress.max-commits")?.unwrap_or(10);
-        if r.flag("partial-progress.enabled")?.unwrap_or(false) && max_commits == 0 {
-            return Err(bad(format!(
-                "partial-progress.max-commits should have value > 0, value: {max_commits}"
-            )));
-        }
-        let max_concurrent_groups = r.count("max-concurrent-file-group-rewrites")?.unwrap_or(5);
-        if max_concurrent_groups == 0 {
-            return Err(bad(
-                "max-concurrent-file-group-rewrites should have value > 0, value: 0".to_owned(),
-            ));
-        }
-        let ratio_threshold = match r.raw("delete-ratio-threshold") {
-            None => 0.3,
-            Some(v) => v.trim().parse::<f64>().map_err(|_| {
-                bad(format!(
-                    "Cannot parse delete-ratio-threshold: '{v}' is not a double"
-                ))
-            })?,
-        };
+        let sizes = r.sizes(table_target)?;
+        let min_input_files = r.positive("min-input-files", 5)?;
+        let max_group_size = r.positive("max-file-group-size-bytes", 100 * 1024 * 1024 * 1024)?;
+        let max_group_input_files = r.positive("max-file-group-input-files", i64::MAX)?;
         let output_spec_id = match r.long("output-spec-id")? {
             None => None,
             Some(n) => Some(
                 i32::try_from(n)
-                    .map_err(|_| bad(format!("output-spec-id {n} is not a partition spec id")))?,
+                    .ok()
+                    .filter(|id| has_spec(*id))
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "Cannot use output spec id {n} because the table does not contain a reference to this spec-id."
+                        ))
+                    })?,
             ),
         };
+        let delete_file_threshold = match r.long("delete-file-threshold")? {
+            None => usize::MAX,
+            Some(n) => {
+                require(n >= 0, "delete-file-threshold", n, ">= 0")?;
+                saturating(n)
+            }
+        };
+        let delete_ratio_threshold = r.delete_ratio()?;
+        let job_order = job_order(r.raw("rewrite-job-order"))?;
+        let max_files_to_rewrite = match r.long("max-files-to-rewrite")? {
+            Some(n) if n <= 0 => {
+                return Err(bad(format!(
+                    "Cannot set max-files-to-rewrite to {n}, the value must be positive integer."
+                )));
+            }
+            n => n.map(saturating),
+        };
+        let concurrent = r.long("max-concurrent-file-group-rewrites")?.unwrap_or(5);
+        if concurrent <= 0 {
+            return Err(bad(format!(
+                "Cannot set max-concurrent-file-group-rewrites to {concurrent}, the value must be positive."
+            )));
+        }
+        let partial_progress = r.flag("partial-progress.enabled")?.unwrap_or(false);
+        // Without partial progress Java reads neither limit.
+        let commits = r.long("partial-progress.max-commits")?.unwrap_or(10);
+        if partial_progress && commits <= 0 {
+            return Err(bad(format!(
+                "Cannot set partial-progress.max-commits to {commits}, the value must be positive when partial-progress.enabled is true"
+            )));
+        }
+        let failed = r.long("partial-progress.max-failed-commits")?;
+        if let Some(n) = failed
+            && partial_progress
+        {
+            // Java accepts it and fails the call after its commits; refused before any here.
+            require(n >= 0, "partial-progress.max-failed-commits", n, ">= 0")?;
+        }
         Ok(Self {
-            target_file_size: target,
-            min_file_size,
-            max_file_size,
-            min_input_files,
+            target_file_size: sizes.target,
+            min_file_size: sizes.min,
+            max_file_size: sizes.max,
+            min_input_files: saturating(min_input_files),
             rewrite_all: r.flag("rewrite-all")?.unwrap_or(false),
             max_group_size,
-            max_group_input_files: r.count("max-file-group-input-files")?.unwrap_or(usize::MAX),
-            delete_file_threshold: r.count("delete-file-threshold")?.unwrap_or(usize::MAX),
-            delete_ratio_threshold: ratio_threshold,
-            max_files_to_rewrite: r.count("max-files-to-rewrite")?,
-            job_order: job_order(r.raw("rewrite-job-order"))?,
-            partial_progress: r.flag("partial-progress.enabled")?.unwrap_or(false),
-            max_commits,
-            max_failed_commits: r
-                .count("partial-progress.max-failed-commits")?
-                .unwrap_or(max_commits),
-            max_concurrent_groups,
+            max_group_input_files: saturating(max_group_input_files),
+            delete_file_threshold,
+            delete_ratio_threshold,
+            max_files_to_rewrite,
+            job_order,
+            partial_progress,
+            max_commits: saturating(commits),
+            max_failed_commits: saturating(failed.unwrap_or(commits)),
+            max_concurrent_groups: saturating(concurrent),
             use_starting_sequence_number: r.flag("use-starting-sequence-number")?.unwrap_or(true),
             remove_dangling_deletes: r.flag("remove-dangling-deletes")?.unwrap_or(false),
             output_spec_id,
         })
+    }
+}
+
+/// A count of an option's `n`: 0 below 0, `usize::MAX` above it.
+fn saturating(n: i64) -> usize {
+    usize::try_from(n.max(0)).unwrap_or(usize::MAX)
+}
+
+/// Java's `Preconditions.checkArgument` on one option: `'name' is set to value but must be rule`.
+fn require(
+    holds: bool,
+    name: &str,
+    value: impl std::fmt::Display,
+    rule: &str,
+) -> Result<(), KrishivError> {
+    if holds {
+        Ok(())
+    } else {
+        Err(bad(format!(
+            "'{name}' is set to {value} but must be {rule}"
+        )))
     }
 }
 
@@ -241,7 +321,7 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        RewriteOptions::parse(&m, None)
+        RewriteOptions::parse(&m, None, &|id| id == 0)
     }
 
     #[test]
@@ -265,10 +345,14 @@ mod tests {
         let o = opts(&[("target-file-size-bytes", "1000")]).unwrap();
         assert_eq!((o.min_file_size, o.max_file_size), (750, 1800));
         let m = BTreeMap::new();
-        let o = RewriteOptions::parse(&m, Some(2000)).unwrap();
+        let o = RewriteOptions::parse(&m, Some(2000), &|_| false).unwrap();
         assert_eq!(o.target_file_size, 2000);
-        let o = opts(&[("min-file-size-bytes", "1"), ("max-file-size-bytes", "9")]).unwrap();
-        assert_eq!((o.min_file_size, o.max_file_size), (1, 9));
+        let o = opts(&[
+            ("min-file-size-bytes", "1"),
+            ("max-file-size-bytes", "900000000"),
+        ])
+        .unwrap();
+        assert_eq!((o.min_file_size, o.max_file_size), (1, 900_000_000));
     }
 
     #[test]
@@ -311,5 +395,49 @@ mod tests {
                 .job_order,
             JobOrder::BytesDesc
         );
+    }
+
+    /// Every case of the Spark run over a table with partition spec 0 only.
+    #[test]
+    fn the_checks_answer_as_spark_does() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/iceberg-1.12.0/rewrite_options.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut checked = 0;
+        for case in fixture["cases"].as_array().unwrap() {
+            // A table without a snapshot reads no option: `plan_rewrite`'s test.
+            if case["table"] != "data" {
+                continue;
+            }
+            let options = case["options"].as_object().unwrap();
+            let pairs: Vec<(&str, &str)> = options
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str().unwrap()))
+                .collect();
+            let answer = case["answer"].as_str().unwrap();
+            match opts(&pairs) {
+                Ok(_) => assert_eq!(answer, "ok", "{pairs:?}"),
+                Err(e) => assert!(e.to_string().contains(answer), "{pairs:?}: {e} != {answer}"),
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 47);
+    }
+
+    #[test]
+    fn a_negative_failed_commit_limit_is_refused_with_partial_progress() {
+        let e = opts(&[
+            ("partial-progress.enabled", "true"),
+            ("partial-progress.max-failed-commits", "-1"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("'partial-progress.max-failed-commits' is set to -1 but must be >= 0"),
+            "{e}"
+        );
+        assert!(opts(&[("delete-ratio-threshold", "x")]).is_err());
+        assert!(opts(&[("output-spec-id", "9999999999")]).is_err());
     }
 }

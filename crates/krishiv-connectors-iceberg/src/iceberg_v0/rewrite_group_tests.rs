@@ -115,3 +115,37 @@ fn an_unknown_option_is_refused() {
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     assert!(dml.table.plan_rewrite(&options(&[("bogus", "1")])).is_err());
 }
+
+#[test]
+fn a_table_without_a_snapshot_reads_no_option() {
+    // Spark 4.1.0 + Iceberg 1.12.0 answer zeros (fixture `rewrite_options.json`, `empty`).
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
+    for bad in [("bogus", "1"), ("min-input-files", "0")] {
+        assert!(dml.table.plan_rewrite(&options(&[bad])).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_spec_id_the_table_lacks_is_refused() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 5));
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
+    let e = dml
+        .table
+        .plan_rewrite(&options(&[("output-spec-id", "7")]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("Cannot use output spec id 7"), "{e}");
+    // The current spec is accepted.
+    assert!(
+        dml.table
+            .plan_rewrite(&options(&[("output-spec-id", "0")]))
+            .unwrap()
+            .is_empty()
+    );
+}
