@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! With `spark.sql.timeType.enabled` off (the default) Spark 4.2.0 still evaluates a `TIME` that is produced,
-//! compared, shown or projected, and refuses the written type and the time functions (SQL-26, probe on a 4.2.0
-//! container).
+//! With `spark.sql.timeType.enabled` off (the default) Spark 4.2.0 and 4.3.0 still evaluate a `TIME` that is
+//! produced, compared, combined, aggregated, grouped, sorted or shown, and refuse the written type and the time
+//! functions (`TimeExpression`): SQL-26 and QA3-16, runs on the 4.2.0 and 4.3.0 images.
 #![forbid(unsafe_code)]
 
 use arrow_array::Array;
@@ -68,4 +68,118 @@ fn refuses_the_written_type_and_the_time_functions_with_the_key_off() {
     ] {
         assert_eq!(run(&s, q).unwrap_err(), "UNSUPPORTED_TIME_TYPE", "{q}");
     }
+}
+
+/// The first column of the first row of each query: the Spark 4.2.0 and 4.3.0 answers with the key off
+/// (QA3-16 run). `TIME` values print as Arrow prints them.
+#[test]
+fn combines_aggregates_groups_and_sorts_a_time_with_the_key_off() {
+    let s = Session::new().unwrap();
+    for (q, want) in [
+        (
+            "SELECT try_make_timestamp_ntz(DATE'2014-12-28', TIME'6:30:45')",
+            "2014-12-28T06:30:45",
+        ),
+        (
+            "SELECT make_timestamp_ntz(DATE'2014-12-28', TIME'6:30:45')",
+            "2014-12-28T06:30:45",
+        ),
+        (
+            "SELECT a FROM VALUES (TIME'10:00:00'), (TIME'09:00:00') v(a) ORDER BY a",
+            "09:00:00",
+        ),
+        (
+            "SELECT count(DISTINCT a) FROM VALUES (TIME'10:00:00') v(a)",
+            "1",
+        ),
+        (
+            "SELECT min(a) FROM VALUES (TIME'10:00:00') v(a)",
+            "10:00:00",
+        ),
+        (
+            "SELECT first(a) FROM VALUES (TIME'10:00:00') v(a)",
+            "10:00:00",
+        ),
+        (
+            "SELECT max_by(a, 1) FROM VALUES (TIME'10:00:00') v(a)",
+            "10:00:00",
+        ),
+        ("SELECT CASE WHEN true THEN TIME'6:30:45' END", "06:30:45"),
+        ("SELECT nvl(TIME'6:30:45', TIME'1:00:00')", "06:30:45"),
+        ("SELECT coalesce(NULL, TIME'6:30:45')", "06:30:45"),
+        (
+            "SELECT a IN (TIME'10:00:00') FROM VALUES (TIME'10:00:00') v(a)",
+            "true",
+        ),
+        (
+            "SELECT array_contains(array(a), a) FROM VALUES (TIME'10:00:00') v(a)",
+            "true",
+        ),
+        (
+            "SELECT sort_array(array(a)) FROM VALUES (TIME'10:00:00') v(a)",
+            "[10:00:00]",
+        ),
+        (
+            "SELECT to_json(struct(TIME'6:30:45'))",
+            "{\"col1\":\"06:30:45\"}",
+        ),
+        ("SELECT string(TIME'6:30:45')", "06:30:45"),
+        (
+            "SELECT a FROM VALUES (TIME'10:00:00'), (TIME'10:00:00') v(a) GROUP BY a",
+            "10:00:00",
+        ),
+        (
+            "SELECT count(*) FROM VALUES (TIME'10:00:00'), (TIME'10:00:00') v(a) GROUP BY a",
+            "2",
+        ),
+        (
+            "SELECT greatest(TIME'10:00:00', TIME'09:00:00')",
+            "10:00:00",
+        ),
+        ("SELECT least(TIME'10:00:00', TIME'09:00:00')", "09:00:00"),
+        (
+            "SELECT map_keys(map(a, 1)) FROM VALUES (TIME'10:00:00') v(a)",
+            "[10:00:00]",
+        ),
+    ] {
+        assert_eq!(run(&s, q), Ok(want.to_owned()), "{q}");
+    }
+}
+
+#[test]
+fn refuses_time_arithmetic_and_a_time_function_inside_a_passing_call_with_the_key_off() {
+    let s = Session::new().unwrap();
+    for q in [
+        "SELECT extract(hour FROM TIME'6:30:45')",
+        "SELECT date_part('minute', TIME'6:30:45')",
+        "SELECT minute(TIME'6:30:45')",
+        "SELECT second(TIME'6:30:45')",
+        "SELECT TIME'6:30:45' + INTERVAL '1' HOUR",
+        "SELECT TIME'6:30:45' - TIME'1:00:00'",
+        "SELECT time_diff('HOUR', TIME'1:00:00', TIME'6:30:45')",
+        "SELECT greatest(make_time(1, 2, 3), make_time(2, 0, 0))",
+        "SELECT time_to_seconds(TIME'6:30:45')",
+        "SELECT time_from_seconds(10)",
+        "SELECT try_to_time('12:00')",
+    ] {
+        assert_eq!(run(&s, q).unwrap_err(), "UNSUPPORTED_TIME_TYPE", "{q}");
+    }
+}
+
+#[test]
+fn set_shows_the_gate_as_spark_does() {
+    let s = Session::new().unwrap();
+    let shown = |s: &Session| {
+        let df = block_on(s.sql("SET spark.sql.timeType.enabled")).unwrap();
+        let b = block_on(df.collect()).unwrap();
+        arrow_cast::display::array_value_to_string(&b[0].columns()[1], 0).unwrap()
+    };
+    assert_eq!(shown(&s), "false");
+    block_on(s.sql("SET spark.sql.timeType.enabled=true")).unwrap();
+    assert_eq!(shown(&s), "true");
+    assert_eq!(
+        run(&s, "SELECT greatest(TIME'10:00:00', TIME'09:00:00')"),
+        Ok("10:00:00".to_owned())
+    );
+    assert_eq!(run(&s, "SELECT hour(TIME'10:00:00')"), Ok("10".to_owned()));
 }

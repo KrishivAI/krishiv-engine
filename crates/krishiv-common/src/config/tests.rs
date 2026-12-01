@@ -550,6 +550,11 @@ fn spark_aliases_map_to_krishiv_keys() {
     );
     assert_eq!(c.set("spark.sql.ansi.enabled", "false").unwrap(), None);
     assert_eq!(c.get(&ANSI_ENABLED), Some(&ConfigValue::Bool(false)));
+    // Spark's `TIME` gate: off by default, a boolean, set under its Spark name.
+    assert_eq!(c.get(&TIME_TYPE), Some(&ConfigValue::Bool(false)));
+    assert!(c.set("spark.sql.timeType.enabled", "maybe").is_err());
+    assert_eq!(c.set("spark.sql.timeType.enabled", "true").unwrap(), None);
+    assert_eq!(c.get(&TIME_TYPE), Some(&ConfigValue::Bool(true)));
     assert_eq!(
         c.get(&IO_TEXT_SECOND_OFFSETS),
         Some(&ConfigValue::Bool(true))

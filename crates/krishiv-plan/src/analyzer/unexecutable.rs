@@ -19,25 +19,34 @@ use crate::{ExprNode, Literal, LogicalPlan, PlanNode, ResolvedExpr};
 /// The feature name of the `TIME` type.
 const TIME: &str = "the TIME data type";
 
-/// The functions that take or give a `TIME` while the gate is off, as Spark's (comparisons, `typeof`,
-/// `current_time`): everything else that touches one is `UNSUPPORTED_TIME_TYPE`.
-fn time_passes(name: &str) -> bool {
-    matches!(
-        name,
-        "current_time"
-            | "typeof"
-            | "isnull"
-            | "isnotnull"
-            | "="
-            | "=="
-            | "<=>"
-            | "<"
-            | "<="
-            | ">"
-            | ">="
-            | "!="
-            | "<>"
-    )
+/// The calls Spark refuses with `UNSUPPORTED_TIME_TYPE` while the gate is off: its `TimeExpression`s
+/// (`timeExpressions.scala`, the same set in 4.2.0 and 4.3.0), named as the analyzer resolves them.
+/// `current_time` is one but passes (checked on 4.2.0 and 4.3.0). Every other call that takes or
+/// gives a `TIME` (`greatest`, `coalesce`, `array`, `min`, `make_timestamp(date, time)`, ...) is
+/// evaluated, as Spark's are.
+fn time_refuses(f: &crate::ResolvedFunction) -> bool {
+    match super::exprs::builtin_name(f) {
+        "to_time"
+        | "try_to_time"
+        | "make_time"
+        | "time_diff"
+        | "time_trunc"
+        | "time_from_seconds"
+        | "time_from_millis"
+        | "time_from_micros"
+        | "time_to_seconds"
+        | "time_to_millis"
+        | "time_to_micros"
+        | "__time_add_interval"
+        | "__subtract_times" => true,
+        // `HoursOfTime`, `MinutesOfTime`, `SecondsOfTime[WithFraction]`: a field of a `TIME`.
+        "hour" | "minute" | "second" | "extract" | "date_part" | "datepart" => f
+            .args
+            .iter()
+            .filter_map(|a| expr_type(a))
+            .any(|t| matches!(t, DataType::Time { .. })),
+        _ => false,
+    }
 }
 
 fn feature(t: &DataType, time_type: bool) -> Option<&'static str> {
@@ -396,16 +405,13 @@ pub(super) fn check_known(
                 _ => (Vec::new(), p.origin),
             },
             Node::Expr(e) => {
-                // While the gate is off Spark still evaluates a `TIME` value that is only produced,
-                // compared, shown (`typeof`, a cast to string) or projected: `current_time(n)`, a
-                // `TIME '..'` literal, `<`, `=`. It refuses the written type (a cast target, bind) and a
-                // time function that takes or gives one (`hour`, `make_time`, `to_time`, ...): checked
-                // on 4.2.0 (`research/spark/sql26`). So only a call outside the pass-through set that holds
-                // a `TIME` in its arguments or its result is flagged here.
+                // While the gate is off Spark still evaluates a `TIME` value that is produced,
+                // compared, combined, aggregated, grouped, sorted or shown: only its time functions
+                // (`hour`, `make_time`, `to_time`, `TIME + interval`, ...) and the written type (a
+                // cast target, a typed `NULL`) are refused. Checked on 4.2.0 and 4.3.0
+                // (`research/spark/sql26`, QA3-16).
                 let t = match &e.node {
-                    ExprNode::Resolved(ResolvedExpr::Function(f))
-                        if !time_passes(super::exprs::builtin_name(f)) =>
-                    {
+                    ExprNode::Resolved(ResolvedExpr::Function(f)) if time_refuses(f) => {
                         std::iter::once(&f.data_type)
                             .chain(f.args.iter().filter_map(|a| expr_type(a)))
                             .collect()
