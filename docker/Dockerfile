@@ -32,6 +32,9 @@ ARG TARGETARCH
 # applies only to crates with the training build's ids (version, features, --target; `cargo xtask
 # pgo check-ids`, which needs no xtask here: the krishiv-kernels id must be in the provenance).
 # KRISHIV_FEATURES is binaries.yml's RELEASE_FEATURES (an xtask test keeps them equal).
+# KRISHIV_PGO_CHECK=strict fails the build on ids that are not the profile's (publish-docker.yml, and
+# docker.yml per .github/scripts/pgo-check-mode.sh); the default warns, as a stale profile costs speed only.
+ARG KRISHIV_PGO_CHECK=warn
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     if [ "$TARGETARCH" = amd64 ]; then \
@@ -48,7 +51,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         rlib=$(ls -t target/"$TRIPLE"/dist/deps/libkrishiv_kernels-*.rlib | head -n 1) \
         && id=$(grep -aoE 'Cs[0-9A-Za-z]{1,11}_15krishiv_kernels' "$rlib" | sort | uniq -c | sort -rn | awk 'NR==1 {print $2}') \
         && { grep -qF "\"$id\"" pgo/krishiv-x86_64.provenance.toml \
-             || { echo "krishiv-kernels id $id is not the PGO profile's (rerun cargo xtask pgo train)" >&2; exit 1; }; }; \
+             || { echo "krishiv-kernels id $id is not the PGO profile's (rerun cargo xtask pgo train)" >&2; \
+                  [ "$KRISHIV_PGO_CHECK" != strict ]; }; }; \
     fi \
     && install -D target/"$TRIPLE"/dist/krishiv /out/krishiv \
     && python3 -I .github/scripts/third_party_notices.py --package krishiv-cli \

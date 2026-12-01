@@ -459,7 +459,10 @@ fn run_with(exec: &mut dyn Exec, root: &Path, flags: &[&str]) -> Result<(), Stri
             Ok(())
         }
         PgoCommand::Train { sf } => run_train(exec, root, sf),
-        PgoCommand::Runner => run_runner(exec, root),
+        PgoCommand::Runner => {
+            let target = target_dir(root, std::env::var_os("CARGO_TARGET_DIR"));
+            run_runner(exec, root, &target)
+        }
         PgoCommand::CheckIds { dir } => {
             let n = check_ids(root, &dir)?;
             println!(
@@ -471,21 +474,32 @@ fn run_with(exec: &mut dyn Exec, root: &Path, flags: &[&str]) -> Result<(), Stri
     }
 }
 
-/// Builds the profiled runner and copies it to `target/dist/`, where the bench
-/// harness looks; the build's crate ids must be the profile's.
-fn run_runner(exec: &mut dyn Exec, root: &Path) -> Result<(), String> {
+/// Cargo's target directory: `CARGO_TARGET_DIR` (relative to `root`) when set,
+/// else `root/target`. The bench harness reads the runner from `<it>/dist`.
+fn target_dir(root: &Path, env: Option<std::ffi::OsString>) -> PathBuf {
+    match env {
+        Some(dir) if !dir.is_empty() => root.join(dir),
+        _ => root.join("target"),
+    }
+}
+
+/// Builds the profiled runner into `target` and copies it to `target/dist/`,
+/// where the bench harness looks; the build's crate ids must be the profile's.
+fn run_runner(exec: &mut dyn Exec, root: &Path, target: &Path) -> Result<(), String> {
     let profdata = run_use(exec, root)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     exec.status(
         Command::new(cargo)
             .args(profiled_build_args())
+            .arg("--target-dir")
+            .arg(target)
             .env("RUSTFLAGS", runner_rustflags(&profdata))
             .current_dir(root),
         "profiled build of krishiv-bench-runner",
     )?;
-    let out = profiled_out_dir(&root.join("target"));
+    let out = profiled_out_dir(target);
     check_ids(root, &out.join("deps"))?;
-    let dest = root.join("target/dist");
+    let dest = target.join("dist");
     std::fs::create_dir_all(&dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
     let bin = format!("krishiv-bench-runner{}", std::env::consts::EXE_SUFFIX);
     std::fs::copy(out.join(&bin), dest.join(&bin))
@@ -881,6 +895,16 @@ mod tests {
         assert_eq!(feature_set(features), feature_set(CLI_FEATURES));
 
         assert!(!read(".github/workflows/wheels.yml").contains("profile-use"));
+
+        // Mismatched ids fail releases and profile changes, warn in other PRs.
+        assert!(binaries.contains("mode=$(.github/scripts/pgo-check-mode.sh)"));
+        assert!(binaries.contains("[ \"$mode\" = strict ] && exit 1"));
+        assert!(docker.contains("ARG KRISHIV_PGO_CHECK=warn"));
+        assert!(docker.contains("[ \"$KRISHIV_PGO_CHECK\" != strict ]"));
+        assert!(read(".github/workflows/publish-docker.yml").contains("KRISHIV_PGO_CHECK=strict"));
+        assert!(read(".github/workflows/docker.yml").contains("KRISHIV_PGO_CHECK=$mode"));
+        let mode = read(".github/scripts/pgo-check-mode.sh");
+        assert!(mode.contains("-- pgo xtask/src/pgo.rs"), "{mode}");
     }
 
     #[test]
@@ -1152,7 +1176,7 @@ mod tests {
         write_rlibs(&out.join("deps"), "Ab1");
         std::fs::write(out.join("krishiv-bench-runner"), "bin").unwrap();
         let mut fake = Fake::new(root);
-        run_with(&mut fake, root, &["runner"]).unwrap();
+        run_runner(&mut fake, root, &root.join("target")).unwrap();
         let build = fake.log.last().unwrap();
         assert!(build.contains(&profiled_build_args().join(" ")), "{build}");
         assert!(
@@ -1167,8 +1191,38 @@ mod tests {
         // A build whose crates have other ids is refused, and nothing is copied.
         std::fs::remove_file(root.join("target/dist/krishiv-bench-runner")).unwrap();
         write_rlibs(&out.join("deps"), "Zz9");
-        let e = run_with(&mut Fake::new(root), root, &["runner"]).unwrap_err();
+        let e = run_runner(&mut Fake::new(root), root, &root.join("target")).unwrap_err();
         assert!(e.contains("2 krishiv crate(s)"), "{e}");
+        assert!(!root.join("target/dist/krishiv-bench-runner").exists());
+    }
+
+    #[test]
+    fn runner_builds_checks_and_copies_in_cargo_target_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(target_dir(root, None), root.join("target"));
+        assert_eq!(target_dir(root, Some("".into())), root.join("target"));
+        assert_eq!(target_dir(root, Some("t2".into())), root.join("t2"));
+        let lane = dir.path().join("lane-target");
+        assert_eq!(target_dir(root, Some(lane.clone().into())), lane);
+
+        write_provenance(root, FAKE_SHA);
+        // A stale build in <root>/target with other ids must not be read.
+        write_rlibs(&profiled_out_dir(&root.join("target")).join("deps"), "Zz9");
+        let out = profiled_out_dir(&lane);
+        write_rlibs(&out.join("deps"), "Ab1");
+        std::fs::write(out.join("krishiv-bench-runner"), "lane").unwrap();
+        let mut fake = Fake::new(root);
+        run_runner(&mut fake, root, &lane).unwrap();
+        let build = fake.log.last().unwrap();
+        assert!(
+            build.contains(&format!("--target-dir {}", lane.display())),
+            "{build}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(lane.join("dist/krishiv-bench-runner")).unwrap(),
+            "lane"
+        );
         assert!(!root.join("target/dist/krishiv-bench-runner").exists());
     }
 

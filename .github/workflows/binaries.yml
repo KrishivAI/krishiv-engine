@@ -30,6 +30,7 @@ on:
       - crates/krishiv-cli/src/main.rs
       - .github/scripts/release-smoke.sh
       - .github/scripts/console-smoke.sh
+      - .github/scripts/pgo-check-mode.sh
 
 concurrency:
   group: binaries-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -107,6 +108,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # pgo-check-mode.sh compares the PR's merge commit with its base.
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -147,10 +150,17 @@ jobs:
             --target "$(rustc -vV | sed -n 's/^host: //p')" --title "the krishiv CLI binary $ARTIFACT" \
             --out "out/$ARTIFACT.THIRD-PARTY-NOTICES.txt"
       # A build whose crate ids (version, features, --target) differ from the training
-      # build's gets no profile data and no warning; fail instead (xtask/src/pgo.rs).
+      # build's gets no profile data and no warning (xtask/src/pgo.rs). That fails a release
+      # run and a PR that changes the profile; other PRs warn and go on to the smoke tests
+      # (.github/scripts/pgo-check-mode.sh).
       - name: PGO crate ids
         if: matrix.pgo
-        run: cargo xtask pgo check-ids target/x86_64-unknown-linux-gnu/dist/deps
+        run: |
+          mode=$(.github/scripts/pgo-check-mode.sh)
+          if ! cargo xtask pgo check-ids target/x86_64-unknown-linux-gnu/dist/deps; then
+            [ "$mode" = strict ] && exit 1
+            echo "::warning::the PGO profile's crate ids are not this build's (a stale profile costs speed only; release builds fail on it)"
+          fi
       - name: Smoke test
         env:
           ARTIFACT: ${{ matrix.artifact }}
