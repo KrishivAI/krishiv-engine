@@ -319,7 +319,8 @@ mod tests {
     }
 
     /// A finalisation is found under other expressions, is deterministic
-    /// when its call is, and counts as raising.
+    /// when its call is, and raises as its call's final step does: a
+    /// numeric `sum` raises only under ANSI.
     #[test]
     fn a_finalisation_is_found_and_classified() {
         let f = std::sync::Arc::new(finalize("sum", vec![state(1)]));
@@ -335,7 +336,8 @@ mod tests {
         assert!(contains_finalize_state(&alias));
         assert!(!contains_finalize_state(&state(1)));
         assert!(crate::is_deterministic(&f));
-        assert!(crate::may_raise(&f, false));
+        assert!(!crate::may_raise(&f, false));
+        assert!(crate::may_raise(&f, true));
         assert!(!crate::runs_on_any_row(&f, false));
         let mut nondeterministic = call("sum", DataType::Long);
         nondeterministic.deterministic = false;

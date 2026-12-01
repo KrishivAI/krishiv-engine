@@ -47,7 +47,7 @@ use krishiv_io::{
     WriteOptions, effective_job_uuid, is_spark_file_source,
 };
 use krishiv_memory::SpillScope;
-use krishiv_plan::{AttrId, Expr, ExprNode, ResolvedExpr, ResolvedFunction};
+use krishiv_plan::{AttrId, Expr};
 use krishiv_udf_sdk::UdfLibrary;
 
 use super::{
@@ -92,7 +92,11 @@ mod union;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
+mod finalize;
 mod join;
+mod merged;
+pub(crate) use finalize::project_node_op;
+pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 mod observe;
 use distributed::planned_schema_holds;
 pub(crate) use join::{hash_join, sort_merge_join};
@@ -840,79 +844,6 @@ pub(crate) fn fused_distinct<'p>(
         below.as_ref(),
         single,
     ))
-}
-
-/// The merge phase of a merged partial aggregate over the plan `partial`
-/// emits (design F-C2b): grouped by its keys, each aggregate merging its
-/// states and emitting them again, with one row per key.
-pub(crate) fn merge_of(partial: &AggregatePlan) -> Result<AggregatePlan> {
-    Ok(AggregatePlan {
-        output: AggregateOutput::Partial,
-        unique_keys: true,
-        ..final_of(partial)?
-    })
-}
-
-/// `PartialMerge(unique keys) ← Exchange(Hash | Single) ← Partial`, a merged
-/// partial aggregate planned around an exchange, as one aggregation whose
-/// output stays the states (design F-C2b, "Fusion"): the partial node, the
-/// node below it and that aggregation, the partial phase with
-/// [`AggregatePlan::unique_keys`] set. `None` for any other shape: `merge` is
-/// not exactly the [`merge_of`] the partial. Requiring `unique_keys` keeps it
-/// off the merge phase of [`distinct_phases`], which never carries the flag
-/// (and which [`fused_distinct`] consumed at its final phase).
-pub(crate) fn fused_partial_merge<'p>(
-    merge: &AggregatePlan,
-    input: &'p PhysNode,
-) -> Option<(&'p PhysNode, &'p PhysNode, AggregatePlan)> {
-    if !merge.unique_keys || merge.output != AggregateOutput::Partial {
-        return None;
-    }
-    let PhysNode::Exchange(e) = input else {
-        return None;
-    };
-    if !matches!(
-        e.partitioning,
-        Partitioning::Hash { .. } | Partitioning::Single
-    ) {
-        return None;
-    }
-    let partial = e.input.as_ref();
-    let PhysNode::Aggregate {
-        input: below,
-        aggregate: p,
-    } = partial
-    else {
-        return None;
-    };
-    if p.unique_keys || merge_of(p).ok().as_ref() != Some(merge) {
-        return None;
-    }
-    Some((
-        partial,
-        below.as_ref(),
-        AggregatePlan {
-            unique_keys: true,
-            ..p.clone()
-        },
-    ))
-}
-
-/// Refuses a plan with [`AggregatePlan::unique_keys`] that would not run as
-/// one [`HashAggregate`] breaker: a `DISTINCT` aggregation runs as two
-/// aggregates (or a counting one), whose output is not one row per key in
-/// the sense the flag promises. Every other plan instantiates as a breaker
-/// ([`aggregate_node`]); a flushing or bypassing
-/// [`PartialAggregate`](crate::aggregate::PartialAggregate) is never built
-/// from a plan.
-pub(crate) fn check_unique_keys(plan: &AggregatePlan) -> Result<()> {
-    if plan.unique_keys && plan.distinct.iter().any(|d| *d) {
-        return Err(internal(
-            "an aggregate promising one row per key that would not run as one hash aggregate"
-                .to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 /// A fused aggregation (see [`fused_aggregate`]): one [`HashAggregate`]
@@ -1845,96 +1776,6 @@ pub(crate) fn project_op(
     match nullable {
         Some(nullable) => Project::try_new_nullable(schema, items, nullable),
         None => Project::try_new(schema, items),
-    }
-}
-
-/// The operator of a [`PhysNode::Project`]: a [`Project`], or a
-/// [`FinalizeProject`](crate::aggregate::FinalizeProject) when an item is a
-/// [`ResolvedExpr::FinalizeState`] (the only place one may stand; anywhere
-/// else, a nested one included, the compiler refuses it).
-pub(crate) fn project_node_op(
-    schema: &SchemaRef,
-    layout: &[AttrId],
-    items: &[ProjectItemPlan],
-    nullable: Option<&[bool]>,
-    v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
-    if !items.iter().any(|i| finalize_state(i).is_some()) {
-        return Ok(project_op(schema, layout, items, nullable, v)? as Arc<dyn Operator>);
-    }
-    use crate::aggregate::{FinalizeCall, FinalizeItem, FinalizeProject};
-    let items = items
-        .iter()
-        .map(|item| {
-            if let Some((name, function, columns, raw_type)) = finalize_state(item) {
-                let states = compile_all(
-                    &columns.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
-                    layout,
-                    schema,
-                    v,
-                )?;
-                let fields: Vec<Field> = states
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| Field::new(format!("s{i}"), e.data_type().clone(), true))
-                    .collect();
-                let expr = crate::planner::finalize_expr(
-                    function,
-                    columns,
-                    raw_type,
-                    &Schema::new(fields),
-                )?;
-                let states = states
-                    .into_iter()
-                    .map(|e| Arc::new(Compiled(e)) as Arc<dyn crate::operators::ScalarExpr>)
-                    .collect();
-                return Ok(FinalizeItem::Finalize(Box::new(FinalizeCall::try_new(
-                    name,
-                    states,
-                    expr,
-                    v.env.ansi,
-                    v.env.legacy_statistical_aggregate,
-                    function.nullable,
-                )?)));
-            }
-            Ok(FinalizeItem::Plain(match item {
-                ProjectItemPlan::Column { index, name } => ProjectItem::Column {
-                    index: *index,
-                    name: name.clone(),
-                },
-                ProjectItemPlan::Expr { name, expr } => ProjectItem::expr(
-                    name.clone(),
-                    Arc::new(Compiled(compile_one(expr, layout, schema, v)?)),
-                ),
-                ProjectItemPlan::NullOf { index, name } => {
-                    ProjectItem::expr(name.clone(), Arc::new(NullOf::new(schema, *index)?))
-                }
-            }))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(FinalizeProject::try_new(schema, items, nullable)? as Arc<dyn Operator>)
-}
-
-/// The parts of a project item that is a [`ResolvedExpr::FinalizeState`]:
-/// its name, the call, the state columns and the raw argument type.
-fn finalize_state(
-    item: &ProjectItemPlan,
-) -> Option<(
-    &str,
-    &ResolvedFunction,
-    &[Arc<Expr>],
-    &krishiv_types::DataType,
-)> {
-    let ProjectItemPlan::Expr { name, expr } = item else {
-        return None;
-    };
-    match &expr.node {
-        ExprNode::Resolved(ResolvedExpr::FinalizeState {
-            function,
-            columns,
-            raw_type,
-        }) => Some((name, function, columns, raw_type)),
-        _ => None,
     }
 }
 
