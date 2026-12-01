@@ -2,8 +2,9 @@
 """Goldens of the ``options`` checks of Iceberg's ``rewrite_data_files`` procedure.
 
 Calls the procedure on a real Spark with each options map and records what it answers: ``ok``, or the
-first line of the error. ``table`` is ``data`` (two snapshots, partition spec 0 only) or ``empty``
-(created, no snapshot). Run with Spark 4.1.0 + iceberg-spark-runtime-4.1_2.13 1.12.0, from the
+first line of the error. ``table`` is ``data`` (two snapshots, partition spec 0 only), ``empty``
+(created, no snapshot) or ``bad_target`` (one snapshot, then ``write.target-file-size-bytes`` set to
+``x``). Run with Spark 4.1.0 + iceberg-spark-runtime-4.1_2.13 1.12.0, from the
 repository root, then copy the output over the fixture:
 
     docker run --rm --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -v "$OUT:$OUT" -v /etc/passwd:/etc/passwd:ro \
@@ -33,6 +34,8 @@ CONCURRENT = "max-concurrent-file-group-rewrites"
 PARTIAL = "partial-progress.enabled"
 COMMITS = "partial-progress.max-commits"
 FAILED = "partial-progress.max-failed-commits"
+REWRITE_ALL = "rewrite-all"
+OVER_INT = "4294967297"
 
 # Each value on its own, then two wrong values at once (which check runs first).
 DATA = [
@@ -83,8 +86,53 @@ DATA = [
     {CONCURRENT: "0", RATIO: "0"},
     {CONCURRENT: "0", REWRITE: "0"},
     {CONCURRENT: "0", PARTIAL: "true", COMMITS: "0"},
+    # Job order names: the case kept in the message, "_" accepted for the first "-".
+    {ORDER: "Sideways"},
+    {ORDER: "bytes_asc"},
+    {ORDER: "FILES_DESC"},
+    {ORDER: "Bytes-Desc"},
+    {ORDER: "None"},
+    {ORDER: "bytes asc"},
+    # Options Java reads as an int.
+    {FILES: OVER_INT},
+    {SPEC: "9999999999"},
+    {DELETES: OVER_INT},
+    {REWRITE: OVER_INT},
+    {CONCURRENT: OVER_INT},
+    {PARTIAL: "true", COMMITS: OVER_INT},
+    {PARTIAL: "true", FAILED: OVER_INT},
+    {COMMITS: OVER_INT},
+    {FAILED: "x"},
+    {COMMITS: "x"},
+    # Options Java reads as a long.
+    {GROUP: OVER_INT},
+    {GROUP_FILES: OVER_INT},
+    {TARGET: "x"},
+    {TARGET: " 5"},
+    {TARGET: "+5"},
+    {MIN: "1.5"},
+    {GROUP: "9223372036854775808"},
+    {GROUP_FILES: ""},
+    {RATIO: "x"},
+    {RATIO: ""},
+    {RATIO: " "},
+    {RATIO: " 0.5 "},
+    {RATIO: "1.x"},
+    {RATIO: " 1.x "},
+    {FILES: ""},
+    # Booleans.
+    {REWRITE_ALL: "yes"},
+    {PARTIAL: "yes", COMMITS: "0"},
+    {PARTIAL: "TRUE", COMMITS: "0"},
+    {"use-starting-sequence-number": "1"},
+    {"remove-dangling-deletes": ""},
+    # Two values that do not parse or check: which comes first.
+    {FILES: "x", TARGET: "0"},
+    {CONCURRENT: "x", RATIO: "0"},
+    {SPEC: "x", DELETES: "-1"},
 ]
 EMPTY = [{"nope": "1"}, {TARGET: "0"}, {FILES: "0"}, {CONCURRENT: "0"}, {PARTIAL: "true", COMMITS: "0"}]
+BAD_TARGET = [{}, {TARGET: "100"}, {"nope": "1"}, {FILES: "0"}, {CONCURRENT: "0"}]
 
 
 def main(out: str) -> None:
@@ -101,11 +149,15 @@ def main(out: str) -> None:
     spark.sql("INSERT INTO h.db.data VALUES (1)")
     spark.sql("INSERT INTO h.db.data VALUES (2)")
     spark.sql("CREATE TABLE h.db.empty (a BIGINT) USING iceberg")
+    spark.sql("CREATE TABLE h.db.bad_target (a BIGINT) USING iceberg")
+    spark.sql("INSERT INTO h.db.bad_target VALUES (1)")
+    spark.sql("ALTER TABLE h.db.bad_target SET TBLPROPERTIES ('write.target-file-size-bytes' = 'x')")
     cases = []
-    for table, maps in (("data", DATA), ("empty", EMPTY)):
+    for table, maps in (("data", DATA), ("empty", EMPTY), ("bad_target", BAD_TARGET)):
         for options in maps:
             pairs = ", ".join(f"'{k}', '{v}'" for k, v in options.items())
-            call = f"CALL h.system.rewrite_data_files(table => 'db.{table}', options => map({pairs}))"
+            argument = f", options => map({pairs})" if options else ""
+            call = f"CALL h.system.rewrite_data_files(table => 'db.{table}'{argument})"
             try:
                 spark.sql(call).collect()
                 answer = "ok"

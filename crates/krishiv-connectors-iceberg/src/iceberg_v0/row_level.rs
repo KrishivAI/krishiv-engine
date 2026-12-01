@@ -229,7 +229,7 @@ impl RowLevelTable for IcebergRowLevel {
             .base
             .properties()
             .get(super::write::TARGET_FILE_SIZE)
-            .and_then(|v| v.parse::<i64>().ok());
+            .map(String::as_str);
         let opts = RewriteOptions::parse(options, table_target, &|id| {
             target.base.partition_spec_by_id(id).is_some()
         })?;

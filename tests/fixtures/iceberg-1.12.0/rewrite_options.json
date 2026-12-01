@@ -351,6 +351,286 @@
    "answer": "Cannot set max-concurrent-file-group-rewrites to 0, the value must be positive."
   },
   {
+   "table": "data",
+   "options": {
+    "rewrite-job-order": "Sideways"
+   },
+   "answer": "Invalid rewrite job order name: Sideways"
+  },
+  {
+   "table": "data",
+   "options": {
+    "rewrite-job-order": "bytes_asc"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "rewrite-job-order": "FILES_DESC"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "rewrite-job-order": "Bytes-Desc"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "rewrite-job-order": "None"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "rewrite-job-order": "bytes asc"
+   },
+   "answer": "Invalid rewrite job order name: bytes asc"
+  },
+  {
+   "table": "data",
+   "options": {
+    "min-input-files": "4294967297"
+   },
+   "answer": "For input string: \"4294967297\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "output-spec-id": "9999999999"
+   },
+   "answer": "For input string: \"9999999999\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "delete-file-threshold": "4294967297"
+   },
+   "answer": "For input string: \"4294967297\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-files-to-rewrite": "4294967297"
+   },
+   "answer": "For input string: \"4294967297\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-concurrent-file-group-rewrites": "4294967297"
+   },
+   "answer": "For input string: \"4294967297\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "partial-progress.enabled": "true",
+    "partial-progress.max-commits": "4294967297"
+   },
+   "answer": "For input string: \"4294967297\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "partial-progress.enabled": "true",
+    "partial-progress.max-failed-commits": "4294967297"
+   },
+   "answer": "For input string: \"4294967297\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "partial-progress.max-commits": "4294967297"
+   },
+   "answer": "For input string: \"4294967297\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "partial-progress.max-failed-commits": "x"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "partial-progress.max-commits": "x"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-file-group-size-bytes": "4294967297"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-file-group-input-files": "4294967297"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "target-file-size-bytes": "x"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "target-file-size-bytes": " 5"
+   },
+   "answer": "For input string: \" 5\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "target-file-size-bytes": "+5"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "min-file-size-bytes": "1.5"
+   },
+   "answer": "For input string: \"1.5\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-file-group-size-bytes": "9223372036854775808"
+   },
+   "answer": "For input string: \"9223372036854775808\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-file-group-input-files": ""
+   },
+   "answer": "For input string: \"\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "delete-ratio-threshold": "x"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "delete-ratio-threshold": ""
+   },
+   "answer": "empty String"
+  },
+  {
+   "table": "data",
+   "options": {
+    "delete-ratio-threshold": " "
+   },
+   "answer": "empty String"
+  },
+  {
+   "table": "data",
+   "options": {
+    "delete-ratio-threshold": " 0.5 "
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "delete-ratio-threshold": "1.x"
+   },
+   "answer": "For input string: \"1.x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "delete-ratio-threshold": " 1.x "
+   },
+   "answer": "For input string: \"1.x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "min-input-files": ""
+   },
+   "answer": "For input string: \"\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "rewrite-all": "yes"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "partial-progress.enabled": "yes",
+    "partial-progress.max-commits": "0"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "partial-progress.enabled": "TRUE",
+    "partial-progress.max-commits": "0"
+   },
+   "answer": "Cannot set partial-progress.max-commits to 0, the value must be positive when partial-progress.enabled is true"
+  },
+  {
+   "table": "data",
+   "options": {
+    "use-starting-sequence-number": "1"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "remove-dangling-deletes": ""
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "min-input-files": "x",
+    "target-file-size-bytes": "0"
+   },
+   "answer": "'target-file-size-bytes' is set to 0 but must be > 0"
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-concurrent-file-group-rewrites": "x",
+    "delete-ratio-threshold": "0"
+   },
+   "answer": "'delete-ratio-threshold' is set to 0.0 but must be > 0"
+  },
+  {
+   "table": "data",
+   "options": {
+    "output-spec-id": "x",
+    "delete-file-threshold": "-1"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
    "table": "empty",
    "options": {
     "nope": "1"
@@ -385,6 +665,39 @@
     "partial-progress.max-commits": "0"
    },
    "answer": "ok"
+  },
+  {
+   "table": "bad_target",
+   "options": {},
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "bad_target",
+   "options": {
+    "target-file-size-bytes": "100"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "bad_target",
+   "options": {
+    "nope": "1"
+   },
+   "answer": "Cannot use options [nope], they are not supported by the action or the rewriter BIN-PACK"
+  },
+  {
+   "table": "bad_target",
+   "options": {
+    "min-input-files": "0"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "bad_target",
+   "options": {
+    "max-concurrent-file-group-rewrites": "0"
+   },
+   "answer": "For input string: \"x\""
   }
  ]
 }
