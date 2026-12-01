@@ -125,6 +125,7 @@ jobs:
       - name: Docs links and the generated migration guide
         run: |
           python3 tests/scripts/check_docs_links.py
+          python3 tests/scripts/check_commit_deny.py
           python3 tests/scripts/gen_migration_guide.py --check \
             || { echo "::error::docs/guides/pyspark-migration.md is stale: run tests/scripts/gen_migration_guide.py"; exit 1; }
       - name: markdownlint
