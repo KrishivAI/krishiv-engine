@@ -4,12 +4,10 @@ description: "How Python table functions (UDTFs) behave in SQL with FROM, TABLE 
 
 # Python table functions (UDTFs)
 
-!!! warning "Not reachable from Python in this release"
-
-    The engine runs Python table functions, but registering one from the `krishiv` Python package or from a PySpark
-    (Spark Connect) client is not supported yet: `udtf`, `arrow_udtf`, `spark.udtf` and the Connect registration
-    messages raise `KRISHIV_UNSUPPORTED_FEATURE`. Only the Rust API (`Session::register_python_udtf`) registers one.
-    The rest of this page describes how a registered function behaves.
+> **Not reachable from Python in this release.** The engine runs Python table functions, but registering one from the
+> `krishiv` Python package or from a PySpark (Spark Connect) client is not supported yet: `udtf`, `arrow_udtf`,
+> `spark.udtf` and the Connect registration messages raise `KRISHIV_UNSUPPORTED_FEATURE`. Only the Rust API
+> (`Session::register_python_udtf`) registers one. The rest of this page describes how a registered function behaves.
 
 A Python table function returns rows, zero or more for each call, where a scalar UDF returns one value. You write it as
 in PySpark (`@udtf`, `@udtf(useArrow=True)` or `@arrow_udtf`) and call it from SQL. It runs in a worker of the Python
