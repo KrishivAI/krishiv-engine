@@ -680,11 +680,15 @@ fn coverage_toolchain() -> String {
 }
 
 /// The instrumented build cargo-llvm-cov makes: `$CARGO_LLVM_COV_TARGET_DIR`, else
-/// `<target>/llvm-cov-target`.
-fn instrumented_build_dir(root: &Path) -> PathBuf {
-    std::env::var_os("CARGO_LLVM_COV_TARGET_DIR").map_or_else(
+/// `<target>/llvm-cov-target`, from those two variables' values.
+fn instrumented_build_dir(
+    root: &Path,
+    llvm_cov_target_dir: Option<std::ffi::OsString>,
+    cargo_target_dir: Option<std::ffi::OsString>,
+) -> PathBuf {
+    llvm_cov_target_dir.map_or_else(
         || {
-            std::env::var_os("CARGO_TARGET_DIR")
+            cargo_target_dir
                 .map_or_else(|| root.join("target"), PathBuf::from)
                 .join("llvm-cov-target")
         },
@@ -720,14 +724,30 @@ fn remove_instrumented_build(dir: &Path) {
 /// # Errors
 /// Returns an error for unknown flags or when a cargo step fails.
 pub fn run_coverage(root: &Path, flags: &[&str]) -> Result<(), String> {
+    let build = instrumented_build_dir(
+        root,
+        std::env::var_os("CARGO_LLVM_COV_TARGET_DIR"),
+        std::env::var_os("CARGO_TARGET_DIR"),
+    );
+    let ci = std::env::var_os("CI").is_some();
+    run_then_clean(flags, &build, ci, |flags| coverage_steps(root, flags))
+}
+
+/// Parses `flags`, runs `steps` and then removes `build` (unless kept), whether `steps`
+/// passed or failed; returns the result of `steps`.
+fn run_then_clean(
+    flags: &[&str],
+    build: &Path,
+    ci: bool,
+    steps: impl FnOnce(CoverageFlags) -> Result<(), String>,
+) -> Result<(), String> {
     let flags = CoverageFlags::parse(flags)?;
-    let keep = keeps_build(flags.keep_build, std::env::var_os("CI").is_some());
-    let result = coverage_steps(root, flags);
+    let keep = keeps_build(flags.keep_build, ci);
+    let result = steps(flags);
     if !keep {
-        remove_instrumented_build(&instrumented_build_dir(root));
+        remove_instrumented_build(build);
     }
-    result?;
-    run_summary(root, &[])
+    result
 }
 
 /// The test run and the reports of [`run_coverage`].
@@ -736,8 +756,8 @@ fn coverage_steps(root: &Path, flags: CoverageFlags) -> Result<(), String> {
         branch,
         all,
         html,
-        keep_build: _,
         packages,
+        ..
     } = flags;
     let dir = coverage_dir(root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -794,7 +814,7 @@ fn coverage_steps(root: &Path, flags: CoverageFlags) -> Result<(), String> {
         )?;
     }
     println!("coverage: wrote {}", dir.display());
-    Ok(())
+    run_summary(root, &[])
 }
 
 /// `xtask coverage-summary [--markdown] [--json] [PATH]`: per-crate line and
@@ -1020,6 +1040,53 @@ mod tests {
         assert!(!build.exists());
         // Gone already: nothing to do, no error.
         super::remove_instrumented_build(&build);
+        // Not a directory: reported, not an error.
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        super::remove_instrumented_build(&file);
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn the_instrumented_build_folder_follows_the_environment() {
+        let root = Path::new("/w");
+        assert_eq!(
+            instrumented_build_dir(root, None, None),
+            Path::new("/w/target/llvm-cov-target")
+        );
+        assert_eq!(
+            instrumented_build_dir(root, None, Some("/t".into())),
+            Path::new("/t/llvm-cov-target")
+        );
+        assert_eq!(
+            instrumented_build_dir(root, Some("/c".into()), Some("/t".into())),
+            Path::new("/c")
+        );
+    }
+
+    #[test]
+    fn a_run_removes_the_instrumented_build_passed_or_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("llvm-cov-target");
+        let make = || std::fs::create_dir_all(&build).unwrap();
+        make();
+        assert_eq!(
+            run_then_clean(&[], &build, false, |_| Err("tests failed".into())),
+            Err("tests failed".to_owned())
+        );
+        assert!(!build.exists());
+        make();
+        assert_eq!(run_then_clean(&[], &build, false, |_| Ok(())), Ok(()));
+        assert!(!build.exists());
+        make();
+        run_then_clean(&["--keep-build"], &build, false, |_| Ok(())).unwrap();
+        assert!(build.exists());
+        run_then_clean(&[], &build, true, |_| Ok(())).unwrap();
+        assert!(build.exists());
+        // A bad flag stops before any step and leaves the build alone.
+        assert!(run_then_clean(&["--bogus"], &build, false, |_| Ok(())).is_err());
+        assert!(build.exists());
+        assert!(run_coverage(dir.path(), &["--bogus"]).is_err());
     }
 
     use super::*;
