@@ -1140,7 +1140,8 @@ async fn analyze_with(
     // Bind lowers it).
     let windowed;
     let plan = {
-        let root = time_window::rewrite(Arc::clone(plan.root()))?;
+        let root =
+            time_window::rewrite(Arc::clone(plan.root()), time_window::Names::of(&ctx.conf))?;
         if Arc::ptr_eq(&root, plan.root()) {
             plan
         } else {

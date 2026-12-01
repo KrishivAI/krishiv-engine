@@ -165,6 +165,20 @@ expands the star first, so it leaves the added column out of a bare `*`. Three c
 - A `*` next to a window call in a `WHERE` or `ORDER BY`, and `struct(*)` next to one, are not pinned against a
   Spark run; the star may include a trailing `window` column.
 
+## Grouping a `session_window` column
+
+`session_window(..)` merges sessions when `GROUP BY` names it: the call itself, its select item's position or
+alias, or `GROUP BY ALL`. Spark also merges when a grouping or `DISTINCT` takes the column from a select list,
+a subquery, a CTE or a DataFrame column (`select(session_window(..).alias("w")).groupBy("w")`); Krishiv refuses
+those with `KRISHIV_UNSUPPORTED_FEATURE`: write the call in `GROUP BY`. Two cases still differ without an error:
+grouping again by the column an aggregate already merged (also `dropDuplicates` on it) groups equal ranges only,
+and so does a `struct` field that holds the column.
+Also refused, where Spark answers: a constant grouping key beside the session window (`GROUP BY 1, 2` with a
+literal select item), and a select item that reads the window's alias (`w.start` next to `session_window(..) AS w`)
+grouped by that alias.
+
+Pinned by `crates/krishiv-session/tests/time_window_oracle.rs`.
+
 ## `session_window` over a string time column
 
 `session_window(s, '5 minutes')` over a string column returns `start` and `end` as strings, with the
