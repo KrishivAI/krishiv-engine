@@ -456,6 +456,9 @@ async fn bridge(
 /// [`IcebergTable::list_under`] over a registration. A listed key is the file's own name:
 /// `Path::from_absolute_path` percent-decodes what `Url::from_file_path` encoded, so a file
 /// `p=a%20b` lists as `p=a%20b` (test `maintenance_tests::a_real_listing_keeps_escaped_names`).
+/// A listed file's uri is qualified as Hadoop's `listStatus` qualifies it: under the location's
+/// display form, so a bare `/wh/t` (a Hadoop catalog's table location) lists `file:/wh/t/...`
+/// and matches the `file:` paths its manifests name.
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a location no store serves; the listing's failure.
@@ -465,7 +468,7 @@ pub(crate) async fn list_under(
 ) -> Result<Vec<(String, i64, String)>, KrishivError> {
     let at = registered.paths.locate(location)?;
     let prefix: &str = AsRef::<str>::as_ref(&at.path);
-    let base = location.trim_end_matches('/');
+    let base = at.display.trim_end_matches('/');
     let listed = registered.io.list(&at.store, &at.path).await?;
     let mut out = Vec::with_capacity(listed.len());
     for meta in listed {

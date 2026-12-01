@@ -1213,7 +1213,10 @@ fn walk_local(location: &str) -> Vec<(String, i64, String)> {
                 .unwrap()
                 .as_millis();
             (
-                format!("{}/{rel}", location.trim_end_matches('/')),
+                format!(
+                    "file:{}/{rel}",
+                    root.to_string_lossy().trim_end_matches('/')
+                ),
                 i64::try_from(ms).unwrap(),
                 rel,
             )
@@ -1468,7 +1471,9 @@ fn a_real_listing_keeps_escaped_names() {
             .unwrap()
             .into_iter()
             .map(|(uri, _, rel)| {
-                assert_eq!(uri, format!("{}/{rel}", location.trim_end_matches('/')));
+                // Qualified as Hadoop's `listStatus` qualifies it: `file:///a` lists `file:/a/...`.
+                let bare = location.strip_prefix("file://").unwrap_or(&location);
+                assert_eq!(uri, format!("file:{}/{rel}", bare.trim_end_matches('/')));
                 rel
             })
             .collect();
@@ -1502,7 +1507,7 @@ fn a_real_listing_keeps_escaped_names() {
         };
         let mut want: Vec<String> = names
             .iter()
-            .map(|n| format!("{}/{n}", location.trim_end_matches('/')))
+            .map(|n| format!("file:{}/{n}", root.to_string_lossy().trim_end_matches('/')))
             .collect();
         want.sort();
         let mut dry = run(true).orphans;

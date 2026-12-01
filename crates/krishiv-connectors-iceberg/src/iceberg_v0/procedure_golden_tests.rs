@@ -348,13 +348,21 @@ fn state(env: &Env, root: &Path, table_dir: &str, cat: &Hadoop, ids: &mut Ids) -
             }
         }
     }
-    let mut files = Vec::new();
+    let mut raw = Vec::new();
     let base = real(root, table_dir);
-    walk(&base, &base, &mut files);
+    walk(&base, &base, &mut raw);
+    // Manifest list names carry snapshot ids, which the goldens alias.
+    let mut files: Vec<String> = raw.iter().map(|f| ids.text(f)).collect();
     files.sort();
+    // A table without a current snapshot: the metadata file's `-1` before v3, which iceberg-rust reads as none.
+    let current = match m.current_snapshot_id() {
+        Some(id) => ids.name(id),
+        None if (m.format_version() as u8) < 3 => json!(-1),
+        None => Value::Null,
+    };
     json!({
         "format_version": m.format_version() as u8,
-        "current_snapshot": m.current_snapshot_id().map_or(Value::Null, |id| ids.name(id)),
+        "current_snapshot": current,
         "current_summary": summary,
         "snapshots": snapshots,
         "refs": refs,
@@ -364,6 +372,45 @@ fn state(env: &Env, root: &Path, table_dir: &str, cat: &Hadoop, ids: &mut Ids) -
         "file_kinds": kinds(&files),
         "files": files,
     })
+}
+
+/// The generator's `manifest_list_rows`: the current snapshot's manifest list as written.
+fn manifest_list_rows(env: &Env, cat: &Hadoop) -> Value {
+    let m = cat.metadata();
+    let Some(s) = m.current_snapshot() else {
+        return json!([]);
+    };
+    let list = env
+        .rt
+        .block_on(read_manifest_files(
+            &env.reg.file_io(),
+            s.manifest_list(),
+            m.format_version() as u8,
+            u64::MAX,
+        ))
+        .unwrap();
+    let rows = list
+        .iter()
+        .map(|f| {
+            let mut row = json!({
+                "content": i32::from(f.content != ManifestContentType::Data),
+                "partition_spec_id": f.partition_spec_id,
+                "added_files_count": f.added_files_count,
+                "existing_files_count": f.existing_files_count,
+                "deleted_files_count": f.deleted_files_count,
+                "added_rows_count": f.added_rows_count,
+                "existing_rows_count": f.existing_rows_count,
+                "sequence_number": f.sequence_number,
+                "min_sequence_number": f.min_sequence_number,
+            });
+            // The field exists in v3 manifest lists only.
+            if m.format_version() as u8 >= 3 {
+                row["first_row_id"] = json!(f.first_row_id);
+            }
+            row
+        })
+        .collect();
+    Value::Array(rows)
 }
 
 /// Java's `state` cut to what [`state`] computes.
@@ -445,8 +492,16 @@ fn unquote(s: &str) -> String {
 
 fn value_of(v: &str, t: ProcedureType, ids: &Ids, orphan_now_ms: i64) -> V {
     match t {
-        // The warehouse is `/wh` on both sides.
-        ProcedureType::String => V::String(unquote(v)),
+        // The generator wrote `file:/wh` as `/wh` everywhere, the CALL text included: Spark was
+        // given `file:/wh/...`.
+        ProcedureType::String => {
+            let s = unquote(v);
+            V::String(if s.starts_with("/wh/") {
+                format!("file:{s}")
+            } else {
+                s
+            })
+        }
         ProcedureType::Int | ProcedureType::Long => V::Long(v.parse().unwrap()),
         ProcedureType::Boolean => V::Boolean(v == "true"),
         ProcedureType::Timestamp => {
@@ -550,10 +605,30 @@ fn replay(scenario: &str, report: &mut Vec<String>) {
     let mut ids = Ids::default();
     let before = state(&env, &root, &table_dir, &catalog, &mut ids);
     let want_before = expected_state(&doc["before"]);
-    if before != want_before {
-        report.push(format!(
-            "{scenario}: the copied table differs from Java's before state"
-        ));
+    for (key, want) in want_before.as_object().unwrap() {
+        if key == "files" {
+            let set = |v: &Value| -> BTreeSet<String> {
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let (g, w) = (set(&before[key]), set(want));
+            if g != w {
+                let extra: Vec<_> = g.difference(&w).collect();
+                let missing: Vec<_> = w.difference(&g).collect();
+                report.push(format!(
+                    "{scenario}: before state files: extra {extra:?}, missing {missing:?}"
+                ));
+            }
+        } else if &before[key] != want {
+            report.push(format!(
+                "{scenario}: before state {key} {} (Java {want})",
+                before[key]
+            ));
+        }
     }
     let tables = Arc::new(Tables {
         env: Arc::clone(&env),
@@ -634,9 +709,15 @@ fn replay(scenario: &str, report: &mut Vec<String>) {
             }
         }
         if let Some(list) = step.get("manifest_list") {
-            report.push(format!(
-                "{at}: manifest list golden not compared yet: {list}"
-            ));
+            let got = manifest_list_rows(&env, &catalog);
+            let sorted = |v: &Value| {
+                let mut r: Vec<Value> = v.as_array().unwrap().clone();
+                r.sort_by_key(ToString::to_string);
+                r
+            };
+            if sorted(&got) != sorted(list) {
+                report.push(format!("{at}: manifest list {got} (Java {list})"));
+            }
         }
     }
 }
