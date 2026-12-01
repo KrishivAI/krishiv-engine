@@ -1007,7 +1007,10 @@ fn release_publishing_is_manual_and_gated() {
         );
         // The image reports the release commit, and the arm64 fat-LTO link needs swap (docker.yml's image-arm64).
         assert!(
-            body.contains("build-args: KRISHIV_GIT_SHA=${{ github.sha }}\n"),
+            // One line, or one entry of a `build-args: |` list (build-amd64 adds KRISHIV_PGO_CHECK).
+            body.contains("build-args: KRISHIV_GIT_SHA=${{ github.sha }}\n")
+                || (body.contains("build-args: |\n")
+                    && body.contains("\n            KRISHIV_GIT_SHA=${{ github.sha }}\n")),
             "publish-docker.yml: {build} passes KRISHIV_GIT_SHA"
         );
         assert!(
