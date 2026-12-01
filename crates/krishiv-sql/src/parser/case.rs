@@ -323,6 +323,9 @@ impl Parser<'_> {
             .case_part
             .filter(|(start, _)| self.depth_since(*start) == 0)
             .map(|(_, part)| part);
+        if part.is_some_and(|part| self.memo_case_leaves_part_open(part)) {
+            return Ok(None);
+        }
         let at = self.checkpoint();
         let kind = match self.case_expr() {
             Ok(kind) => kind,
@@ -352,6 +355,9 @@ impl Parser<'_> {
             .case_part
             .filter(|(start, _)| self.depth_since(*start) == 0)
             .map(|(_, part)| part);
+        if part.is_some_and(|part| self.memo_case_leaves_part_open(part)) {
+            return Ok(None);
+        }
         let at = self.checkpoint();
         match self.case_expr() {
             // The nested reading took every word that could close the
@@ -386,6 +392,23 @@ impl Parser<'_> {
                 self.restore_keeping_far(at);
                 Ok(None)
             }
+        }
+    }
+
+    /// Whether the `CASE` here already parsed (the memo holds its tree) and
+    /// leaves no word that could close the enclosing `part`: then
+    /// `case_or_column` takes the column, and deciding it from the memo's
+    /// end position skips copying the tree only to drop it (a flat chain
+    /// `case + 1 > 0 OR ...` before a `WHEN` copied each later term's tree
+    /// once per earlier term: cubic). A memo hit whose height would pass the
+    /// depth cap is left to `case_expr`, which reports it.
+    fn memo_case_leaves_part_open(&self, part: CasePart) -> bool {
+        match self.case_memo.get(&self.pos) {
+            Some(&CaseMemo::Parsed(_, end, height)) => {
+                self.depth + height <= crate::MAX_DEPTH
+                    && !self.part_closes_next_after(end - self.pos, part)
+            }
+            _ => false,
         }
     }
 
@@ -476,6 +499,8 @@ impl Parser<'_> {
         let key = self.pos;
         match self.case_memo.get(&key) {
             Some(CaseMemo::Parsed(kind, end, height)) => {
+                #[cfg(test)]
+                super::count_work(*end - key);
                 let (kind, end, height) = (kind.clone(), *end, *height);
                 self.grow(height)?;
                 self.pos = end;

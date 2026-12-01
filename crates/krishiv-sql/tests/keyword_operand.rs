@@ -463,39 +463,12 @@ fn not_takes_a_keyword_operand_where_spark_does() {
     assert_eq!((e.span.start, e.span.end), (57, 58), "{sql}");
 }
 
-/// A `CASE` that may be a column is read once per position: a long chain of
-/// them parses in linear time (each try of the `CASE` reading used to
-/// re-read every later one, doubling the time per term).
-#[test]
-fn chains_of_case_columns_parse_in_linear_time() {
-    let terms = vec!["case"; 256].join(" - ");
-    for sql in [
-        format!("SELECT transform(array(1), case -> {terms})"),
-        format!("SELECT x FROM t WHERE {terms} > 0"),
-        format!("SELECT {}1", "CASE WHEN - ".repeat(64)),
-    ] {
-        let started = std::time::Instant::now();
-        let _ = parse_query(&sql, &ParserOptions::default());
-        // Generous: linear parsing takes milliseconds; the old doubling
-        // would never finish.
-        assert!(started.elapsed().as_secs() < 30, "{}", &sql[..40]);
-    }
-}
-
 /// Whether a `WHEN` follows a `case` comes from a table built once per
-/// statement: a wide projection of `case` columns parses in linear time
-/// (Codex on #761: each column rescanned the rest of the statement), and the
-/// table keeps the bracket levels apart.
+/// statement, which keeps the bracket levels apart (the linear-time check of
+/// a wide projection is the crate's unit test
+/// `wide_projections_of_case_columns_parse_in_linear_time`).
 #[test]
-fn wide_projections_of_case_columns_parse_in_linear_time() {
-    let cols = vec!["case"; 100_000].join(", ");
-    let sql = format!("SELECT {cols} FROM t");
-    let started = std::time::Instant::now();
-    let parsed = parse_query(&sql, &ParserOptions::default());
-    assert!(parsed.is_ok(), "{:?}", parsed.err());
-    // Generous: linear parsing takes well under a second; the rescan was
-    // 5 * 10^9 token visits.
-    assert!(started.elapsed().as_secs() < 10);
+fn when_ahead_keeps_bracket_levels_apart() {
     for (sql, want) in [
         // A `WHEN` outside the brackets of the `case` does not count.
         ("SELECT f(case), CASE WHEN a THEN 1 END FROM t", true),
@@ -597,15 +570,9 @@ fn case_columns_do_not_count_as_nested_case() {
     if let Err(e) = parse_query(&sql, &ParserOptions::default()) {
         panic!("{e}");
     }
-    // With a `WHEN` ahead each `case` is read speculatively; a read that
-    // reaches the depth cap falls back to the column.
-    let chain = vec!["case + 1 > 0"; 300].join(" OR ");
-    let sql = format!("SELECT 1 FROM t WHERE {chain} OR CASE WHEN a THEN true END");
-    let started = std::time::Instant::now();
-    if let Err(e) = parse_query(&sql, &ParserOptions::default()) {
-        panic!("{e}");
-    }
-    assert!(started.elapsed().as_secs() < 30);
+    // With a `WHEN` ahead each `case` is read speculatively and a read that
+    // reaches the depth cap falls back to the column: the crate's unit test
+    // `case_chains_before_a_when_parse_in_quadratic_time`.
 }
 
 /// Codex on #761, round 3: a `case` column in arithmetic is not a nested
@@ -683,7 +650,7 @@ fn case_columns_in_arithmetic_do_not_count_as_nested_case() {
 /// the statement), and keeps Spark's tree (`((NOT ('end = 1) OR NOT ('end =
 /// 1)) OR NOT ('end = 1))`, Spark 4.2.0 `parsePlan`).
 #[test]
-fn not_closer_chains_parse_in_linear_time() {
+fn not_closer_chains_keep_sparks_tree() {
     use krishiv_plan::SourceId;
     let sql = "SELECT CASE WHEN true THEN NOT end = 1 OR NOT end = 1 OR NOT end = 1 END FROM t";
     let plan = krishiv_sql::parse_and_lower(sql, &ParserOptions::default(), SourceId(0))
@@ -693,15 +660,7 @@ fn not_closer_chains_parse_in_linear_time() {
         got.trim_end_matches([' ', '|']),
         "Project [CASE WHEN true THEN (((NOT (end == 1)) or (NOT (end == 1))) or (NOT (end == 1))) END] | +- Read t"
     );
-    let chain = vec!["NOT end = 1"; 60_000].join(" OR ");
-    let sql = format!("SELECT CASE WHEN true THEN {chain} END FROM t");
-    let started = std::time::Instant::now();
-    if let Err(e) = parse_query(&sql, &ParserOptions::default()) {
-        panic!("{e}");
-    }
-    // Generous: linear parsing takes well under a second; the rescans were
-    // about 10^10 token visits.
-    assert!(started.elapsed().as_secs() < 10);
+    // The long chain's linear time: the crate's unit test of the same name.
 }
 
 /// A `CASE` that may be a column inside a `CASE` branch is the nested `CASE`

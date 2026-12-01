@@ -242,6 +242,21 @@ impl CasePart {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The parser's work on this thread, counted in tests: every token look,
+    /// plus the tokens a `CASE` tree copied out of the memo spans. The
+    /// linear-time tests bound it instead of the wall clock, which a loaded
+    /// machine stretches.
+    pub(crate) static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Adds `n` to this thread's [`WORK`].
+#[cfg(test)]
+pub(crate) fn count_work(n: usize) {
+    WORK.with(|w| w.set(w.get() + n));
+}
+
 /// The outcome of reading a `CASE` expression at a token position.
 pub(crate) enum CaseMemo {
     /// It parsed once; a second parse here stores the tree. Only a
@@ -520,12 +535,25 @@ fn parse_tokens<R: TopRule>(
         std::thread::Builder::new()
             .name("krishiv-sql-parse".to_owned())
             .stack_size(stack)
-            .spawn_scoped(scope, || run::<R>(src, toks, opts))
+            .spawn_scoped(scope, || {
+                let out = run::<R>(src, toks, opts);
+                // The work this thread counted goes back to the caller's.
+                #[cfg(test)]
+                let out = (out, WORK.with(std::cell::Cell::get));
+                out
+            })
             .map_or_else(
                 |_| Err(error::too_complex(at).into()),
                 |h| {
-                    h.join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    let out = h
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                    #[cfg(test)]
+                    let out = {
+                        count_work(out.1);
+                        out.0
+                    };
+                    out
                 },
             )
     })
@@ -854,6 +882,8 @@ impl<'s> Parser<'s> {
     // ---- tokens -------------------------------------------------------
 
     fn tok(&self, n: usize) -> Option<Token> {
+        #[cfg(test)]
+        count_work(1);
         self.toks.get(self.pos + n).copied()
     }
 
