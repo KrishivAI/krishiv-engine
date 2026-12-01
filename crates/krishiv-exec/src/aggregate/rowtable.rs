@@ -1826,10 +1826,17 @@ pub(crate) struct FinalTask {
 /// point, to be tuned.
 const TASK_GROUPS: f64 = 32_768.0;
 
+/// Input rows per final-phase task the radix bits also aim for: a task
+/// merges every table's rows of its partitions, so few groups spread over
+/// many drivers' tables (TPC-DS q86: 53k groups, 1.1M rows) still split
+/// into tasks enough to keep the threads busy; a starting point, to be
+/// tuned.
+const TASK_ROWS: usize = 131_072;
+
 /// The final phase's tasks over tables of one radix width: the task count
-/// follows the estimated group count, so small results merge in one task
-/// and large ones in up to one task per partition, merged in parallel.
-/// Partitions without rows get no task.
+/// follows the estimated group count and the input row count, so small
+/// inputs merge in one task and large ones in up to one task per partition,
+/// merged in parallel. Partitions without rows get no task.
 pub(crate) fn final_tasks(tables: &[&RowTable]) -> Vec<FinalTask> {
     let nparts = tables.first().map_or(1, |t| t.part_count());
     let mut est = Vec::with_capacity(nparts);
@@ -1861,8 +1868,11 @@ pub(crate) fn final_tasks(tables: &[&RowTable]) -> Vec<FinalTask> {
     }
     #[expect(clippy::cast_precision_loss, reason = "a group-count estimate")]
     let total = est.iter().map(|e| e.1).sum::<usize>() as f64;
+    let rows = est.iter().map(|e| e.0).sum::<usize>();
     let mut bits = 0;
-    while (1 << bits) < nparts && total / f64::from(1u32 << bits) > TASK_GROUPS {
+    while (1 << bits) < nparts
+        && (total / f64::from(1u32 << bits) > TASK_GROUPS || rows >> bits > TASK_ROWS)
+    {
         bits += 1;
     }
     let width = nparts >> bits;

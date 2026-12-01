@@ -774,6 +774,35 @@ fn final_tasks_follow_the_estimate() {
     assert!(final_tasks(&[]).is_empty());
 }
 
+/// Few groups over many input rows (many drivers' tables of the same keys)
+/// still merge in several tasks: the merge work is the rows, not the
+/// groups. Few rows stay one task.
+#[test]
+fn final_tasks_follow_the_input_rows() {
+    let core = core();
+    let seed = HashSeed::new(Some(3));
+    // 20,000 groups, each in 16 driver tables: 320,000 rows to merge.
+    let tables: Vec<RowTable> = (0..16)
+        .map(|_| {
+            let mut t = RowTable::new(&core, &seed, Mode::Append, true, RADIX_BITS).unwrap();
+            for s in (0..20_000).step_by(8192) {
+                apply(&mut t, &batch(&core, s..(s + 8192).min(20_000)));
+            }
+            t
+        })
+        .collect();
+    let refs: Vec<&RowTable> = tables.iter().collect();
+    let tasks = final_tasks(&refs);
+    // 320,000 / 131,072 rows a task: 4 tasks (2 bits).
+    assert_eq!(tasks.len(), 4, "{tasks:?}");
+    assert!(tasks.iter().all(|t| t.parts.len() == PARTS / 4));
+    // The estimate is the largest table's groups x 1.1 plus 16 a partition.
+    let groups: usize = tasks.iter().map(|t| t.groups).sum();
+    assert!((20_000..=23_000).contains(&groups), "{groups}");
+    // The same groups in 4 tables (80,000 rows): one task.
+    assert_eq!(final_tasks(&refs[..4]).len(), 1);
+}
+
 /// The sorted (key, count, sum) rows of a final output batch.
 fn sorted(b: &RecordBatch) -> Vec<(Option<i64>, Option<i64>, Option<i64>)> {
     let col = |i: usize| b.column(i).as_any().downcast_ref::<Int64Array>().unwrap();
