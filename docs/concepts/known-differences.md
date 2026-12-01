@@ -1026,6 +1026,18 @@ top-k per left row. The `CROSS_JOIN_NOT_ENABLED` check runs when the statement i
 optimizer, so `CREATE VIEW v AS SELECT ... NEAREST BY ...` under `spark.sql.crossJoin.enabled=false` fails here and
 succeeds in Spark.
 
+## Malformed records in `from_json` and `from_xml`
+
+The corrupt-record column, partial results and `FAILFAST` follow Spark. These differ:
+
+- The session setting `spark.sql.columnNameOfCorruptRecord` is not read by the functions; pass the
+  `columnNameOfCorruptRecord` option.
+- A `FAILFAST` error of `from_json` quotes the record's text; Spark quotes the row it read from it.
+- `spark.sql.json.enablePartialResults` is not read: partial results are always kept.
+- A `CHAR`, `VARCHAR` or collated type in a `from_json` schema is `PARSE_SYNTAX_ERROR`; Spark refuses `CHAR` and
+  `VARCHAR` as `UNSUPPORTED_CHAR_OR_VARCHAR_AS_STRING` and reads a collated string.
+- A `VOID` field whose JSON value is an object: Spark then reads the fields after it as NULL, Krishiv reads them.
+
 ## A killed write leaves finished files that a Spark reader counts
 Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
 write killed (`kill -9`) after some files were finished leaves those files in the directory without a `_SUCCESS`

@@ -212,7 +212,8 @@ fn from_json(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
         .into());
     }
     check_options(c, 2)?;
-    Ok(ArgType::new(parsed, true))
+    // Spark reads into `schema.asNullable`.
+    Ok(ArgType::new(parsed.as_nullable(), true))
 }
 
 /// Whether `t` is or holds a variant at any depth.
