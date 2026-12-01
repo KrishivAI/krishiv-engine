@@ -71,6 +71,17 @@ fn a_line_holding_only_comments_gives_no_row() {
 }
 
 #[test]
+fn a_line_comment_ends_at_a_carriage_return_too() {
+    let o = options(&json!({"allowComments": "true", "lineSep": "\n"}));
+    let all = ScanRequest::all(ddl("id int"));
+    let got = read(b"// c\r{\"id\":1}\n{\"id\":2} // d\r\n// e\r\n", &o, &all).expect("read");
+    assert_eq!(
+        rows_of(&got),
+        [[Some("1".to_owned())], [Some("2".to_owned())]]
+    );
+}
+
+#[test]
 fn a_lone_surrogate_in_a_value_reads_as_a_question_mark() {
     let text = concat!(
         "{\"n\":\"\\ud800\"}\n",

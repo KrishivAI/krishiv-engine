@@ -119,7 +119,7 @@ impl Cur<'_> {
                 Some(b'/') if self.syntax.comments => match self.b.get(self.pos + 1).copied() {
                     Some(b'/') => {
                         self.pos += 2;
-                        while !matches!(self.at(), None | Some(b'\n')) {
+                        while !matches!(self.at(), None | Some(b'\n' | b'\r')) {
                             self.pos += 1;
                         }
                     }
@@ -611,7 +611,7 @@ pub(crate) fn no_record(line: &str, syntax: Syntax) -> bool {
             return false;
         }
         rest = if let Some(body) = rest.strip_prefix("//") {
-            body.find('\n').map_or("", |i| &body[i..])
+            body.find(['\n', '\r']).map_or("", |i| &body[i..])
         } else if let Some((_, after)) = rest.strip_prefix("/*").and_then(|b| b.split_once("*/")) {
             after
         } else {

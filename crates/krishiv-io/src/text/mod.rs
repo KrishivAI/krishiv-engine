@@ -285,6 +285,29 @@ impl Charset {
         }
     }
 
+    /// The length of [`Self::decode`]'s text for `bytes`: more than the
+    /// bytes' for ISO-8859-1's high bytes and for malformed input.
+    pub(crate) fn decoded_len(self, bytes: &[u8]) -> usize {
+        let replacement = char::REPLACEMENT_CHARACTER.len_utf8();
+        let high = || bytes.iter().filter(|b| !b.is_ascii()).count();
+        let extra = |per_byte: usize| bytes.len().saturating_add(high().saturating_mul(per_byte));
+        match self {
+            Self::Utf8 => bytes
+                .utf8_chunks()
+                .map(|c| {
+                    let bad = if c.invalid().is_empty() {
+                        0
+                    } else {
+                        replacement
+                    };
+                    c.valid().len().saturating_add(bad)
+                })
+                .sum(),
+            Self::Latin1 => extra(1),
+            Self::Ascii => extra(replacement.saturating_sub(1)),
+        }
+    }
+
     /// `text` in this charset; characters it cannot hold become `?`, as
     /// Java's encoders write them.
     pub(crate) fn encode(self, text: &str, out: &mut Vec<u8>) {

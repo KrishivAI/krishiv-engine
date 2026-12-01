@@ -4,6 +4,10 @@
 
 use super::{Cursor, Eol, Tokenizer};
 
+/// Univocity looks for the ending in its first input buffer alone: this many UTF-16 code units
+/// (its default buffer size, which Spark keeps).
+const DETECTION_WINDOW: usize = 1 << 20;
+
 /// A line ending found in a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Newline {
@@ -16,19 +20,27 @@ pub enum Newline {
 }
 
 impl Newline {
-    /// The first line ending of `text`, inside quotes or not; `\n` for a text with none.
+    /// The first line ending of `text`, inside quotes or not; `\n` for a text with none in its
+    /// first [`DETECTION_WINDOW`] code units. A `\r\n` cut by the window's end is `\r`.
     #[must_use]
     pub fn of(text: &str) -> Self {
         let bytes = text.as_bytes();
-        match memchr::memchr2(b'\r', b'\n', bytes) {
-            Some(i) if bytes[i] == b'\r' => {
-                if bytes.get(i.saturating_add(1)) == Some(&b'\n') {
-                    Self::CrLf
-                } else {
-                    Self::Cr
-                }
+        let Some(i) = memchr::memchr2(b'\r', b'\n', bytes) else {
+            return Self::Lf;
+        };
+        // The code units left for the ending: no text before it has more of them than bytes.
+        let room = match text.get(..i) {
+            Some(before) if i >= DETECTION_WINDOW.saturating_sub(1) => {
+                DETECTION_WINDOW.saturating_sub(before.encode_utf16().count())
             }
-            _ => Self::Lf,
+            _ => DETECTION_WINDOW.saturating_sub(i),
+        };
+        if room == 0 || bytes[i] == b'\n' {
+            Self::Lf
+        } else if room > 1 && bytes.get(i.saturating_add(1)) == Some(&b'\n') {
+            Self::CrLf
+        } else {
+            Self::Cr
         }
     }
 
@@ -118,5 +130,29 @@ impl Tokenizer {
         };
         c.pos = c.pos.saturating_add(len);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DETECTION_WINDOW, Newline};
+
+    /// Spark 3.5.9 and 4.3.0 runs: an ending past the window is not seen, and the window counts
+    /// UTF-16 code units, not bytes or characters.
+    #[test]
+    fn the_ending_is_looked_for_in_the_first_window_alone() {
+        let after = |first: String, eol: &str| Newline::of(&format!("{first}{eol}a{eol}"));
+        let h = |n: usize| "h".repeat(n);
+        let w = DETECTION_WINDOW;
+        assert_eq!(after(h(w - 1), "\r"), Newline::Cr);
+        assert_eq!(after(h(w), "\r"), Newline::Lf);
+        assert_eq!(after(h(w - 2), "\r\n"), Newline::CrLf);
+        assert_eq!(after(h(w - 1), "\r\n"), Newline::Cr);
+        assert_eq!(after(h(w), "\r\n"), Newline::Lf);
+        // Two bytes, one code unit.
+        assert_eq!(after("\u{e9}".repeat(600_000), "\r"), Newline::Cr);
+        // Four bytes, two code units.
+        assert_eq!(after("\u{1d11e}".repeat(500_000), "\r"), Newline::Cr);
+        assert_eq!(after("\u{1d11e}".repeat(600_000), "\r"), Newline::Lf);
     }
 }

@@ -292,7 +292,7 @@ fn a_long_line_is_searched_once() {
                 ReadChunk::Line(l, _) => lines.push(String::from_utf8(l).expect("utf8")),
                 ReadChunk::NeedData(want) => {
                     if lines.is_empty() && fetched > 0 {
-                        assert_eq!(r.searched, fetched - straddle, "after {fetched} bytes");
+                        assert_eq!(r.searched(), fetched - straddle, "after {fetched} bytes");
                     }
                     // Four bytes at a time, whatever the reader asks for.
                     let end = want.end.min(want.start + 4);

@@ -189,3 +189,18 @@ fn a_separator_straddling_a_split_start_loses_no_line() {
         assert_eq!(got, whole, "cut {cut}");
     }
 }
+
+#[test]
+fn the_decoded_length_is_the_decoded_texts() {
+    let bytes = b"a\xff\xfeb\xc3\xa9\xe2\x82\xf0\x9d\x84\x9e\x80";
+    for charset in [Charset::Utf8, Charset::Latin1, Charset::Ascii] {
+        for end in 0..=bytes.len() {
+            let part = &bytes[..end];
+            assert_eq!(
+                charset.decoded_len(part),
+                charset.decode(part).len(),
+                "{charset:?} {end}"
+            );
+        }
+    }
+}
