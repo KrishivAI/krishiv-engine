@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 40a2855c9f8237f07e07a6f46e6990e7e4d9160bf95852e6a50d50f9480546c8 # shrinks to (rows, pick, cut) = ([(0, Some(18))], [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false], 0)
+cc 550f932ac6ae0bf127cc8490ca667197124694e688f3531f88dcb99e67adf5aa # shrinks to (rows, pick, cut) = ([(22, Some(-1)), (0, None), (7, None), (6, Some(9223372036854775807)), (6, Some(1)), (15, None)], [false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false], 0)
