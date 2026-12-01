@@ -61,10 +61,12 @@ use crate::error::Result;
 use crate::operators::PathRoots;
 use crate::operators::spark_dir_text;
 
+mod inference;
 mod local_url;
 mod nanos_pin;
 mod user_schema;
 mod windows_path;
+use inference::scanned_files;
 pub use local_url::{file_display, file_url, native_path};
 use user_schema::{UserPartitions, check_user_schema, user_schema_columns};
 
@@ -702,7 +704,8 @@ impl FileReads {
             .iter()
             .map(|(f, segs)| (f.display_path(), segs.clone()))
             .collect();
-        let files: Vec<FileRef> = listed.into_iter().map(|(f, _)| f).collect();
+        let mut files: Vec<FileRef> = listed.into_iter().map(|(f, _)| f).collect();
+        let all_files = scanned_files(&mut files, all_files, self.skips_empty_files(format.name()));
         // A known table's partition values take its declared types: they
         // are never inferred (nor refused for looking like timestamps).
         let infer = known.is_none() && self.infers_partition_types();
@@ -855,34 +858,6 @@ impl FileReads {
                 .get_unregistered("spark.sql.files.ignoreInvalidPartitionPaths")
                 .is_some_and(on)
         })
-    }
-
-    /// Whether the read asks to merge the files' schemas: the
-    /// `mergeSchema` option, else `spark.sql.<format>.mergeSchema` (a
-    /// boolean conf, trimmed). Parquet and ORC read the option with
-    /// `toBoolean`, not trimmed, so another value fails as in Spark (4.2.1
-    /// and 4.3.0 runs, `file-bool-options.json`).
-    fn merges_schemas(
-        &self,
-        format: &str,
-        options: &BTreeMap<String, OptionValue>,
-    ) -> Result<bool> {
-        let on = |v: &str| v.trim().eq_ignore_ascii_case("true");
-        let option = options
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("mergeSchema"))
-            .map(|(_, v)| match v.as_plain() {
-                Some(v) if matches!(format, "parquet" | "orc") => {
-                    krishiv_kernels::text::option_to_boolean(format, "mergeSchema", v)
-                }
-                v => Ok(v.is_some_and(on)),
-            })
-            .transpose()?;
-        Ok(option.unwrap_or_else(|| {
-            self.session
-                .get_unregistered(&format!("spark.sql.{format}.mergeSchema"))
-                .is_some_and(on)
-        }))
     }
 
     /// Adds the files `at` names to `out` (none when it is absent and `missing_is_empty`), each with the `name=value`
