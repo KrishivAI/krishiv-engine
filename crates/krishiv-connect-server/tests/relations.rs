@@ -1817,6 +1817,39 @@ async fn summary_gives_sparks_statistics_and_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn describe_tells_columns_apart_by_case_when_the_session_does() {
+    let server = start_with(Some(("spark.sql.caseSensitive", "true"))).await;
+    let input = "SELECT * FROM VALUES (1, 10), (3, 30) AS t(a, A)";
+    let rows = run(&server, describe(sql(input), &["A", "a"]))
+        .await
+        .expect("runs");
+    assert_eq!(
+        rows,
+        sorted(&[
+            &["count", "2", "2"],
+            &["mean", "20.0", "2.0"],
+            &["stddev", "14.142135623730951", "1.4142135623730951"],
+            &["min", "10", "1"],
+            &["max", "30", "3"],
+        ])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_statistics_relation_without_an_input_is_refused() {
+    let server = start().await;
+    let bare = relation(RelType::Describe(Box::new(pb::StatDescribe {
+        input: None,
+        cols: Vec::new(),
+    })));
+    let status = run(&server, bare).await.expect_err("refused");
+    assert!(
+        status.message().contains("needs an input relation"),
+        "{status:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn crosstab_counts_pairs_with_columns_in_text_order() {
     let server = start().await;
     let pairs = "SELECT * FROM VALUES (1, 11), (1, 11), (3, 10), (4, 8), (4, 8), \
