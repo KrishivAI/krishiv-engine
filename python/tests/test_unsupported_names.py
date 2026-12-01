@@ -119,6 +119,9 @@ def test_cluster_settings_warn_and_still_start() -> None:
         (lambda b: b.config("spark.dynamicAllocation.enabled", "true"), "spark.dynamicAllocation.enabled=true"),
         (lambda b: b.master("k8s://https://host:6443"), "spark.master=k8s://https://host:6443"),
         (lambda b: b.config(map={"spark.executor.cores": 2}), "spark.executor.cores=2"),
+        (lambda b: b.config("spark.jars", "/tmp/a.jar"), "spark.jars=/tmp/a.jar has no effect"),
+        (lambda b: b.config("spark.jars.packages", "g:a:1"), "spark.jars.packages=g:a:1 has no effect"),
+        (lambda b: b.config("spark.archives", "env.tar.gz#env"), "spark.archives=env.tar.gz#env has no effect"),
     ],
 )
 def test_each_cluster_setting_form_warns_at_the_users_line(setter: Any, expected: str) -> None:
@@ -128,6 +131,15 @@ def test_each_cluster_setting_form_warns_at_the_users_line(setter: Any, expected
     ours = [w for w in caught if str(w.message).startswith(expected)]
     assert len(ours) == 1
     assert ours[0].filename == __file__
+
+
+def test_jar_and_archive_settings_say_nothing_is_loaded() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        krishiv.SparkSession.builder.config("spark.jars.packages", "g:a:1").config("spark.archives", "e.tgz").create()
+    messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+    assert any(m.startswith("spark.jars.packages=g:a:1 has no effect") and "loads no JARs" in m for m in messages)
+    assert any(m.startswith("spark.archives=e.tgz has no effect") for m in messages)
 
 
 def test_conf_set_on_a_running_session_warns_too(spark: krishiv.SparkSession) -> None:

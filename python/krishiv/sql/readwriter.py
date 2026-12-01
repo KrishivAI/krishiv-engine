@@ -165,7 +165,7 @@ class DataFrameReader:
 
     def orc(self, path: str | list[str], **options: object) -> DataFrame:
         """Not supported: the engine reads no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        return self.load(path, format="orc", **options)
+        raise unsupported_feature("reading the orc format")
 
     def xml(self, path: str | list[str], **options: object) -> DataFrame:
         """Not supported: the engine reads no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
@@ -409,7 +409,7 @@ class DataFrameWriter:
         compression: str | None = None,
     ) -> None:
         """Not supported: the engine writes no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        self.save(path, format="orc", mode=mode, partitionBy=partitionBy, compression=compression)
+        raise unsupported_feature("writing the orc format")
 
     def xml(self, path: str, **options: object) -> None:
         """Not supported: the engine writes no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""

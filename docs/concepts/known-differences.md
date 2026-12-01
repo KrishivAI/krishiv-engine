@@ -79,6 +79,14 @@ that does not parse fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE`.
 Spark stores the string and fails when a query reads it, with
 `INVALID_CONF_VALUE.TYPE_MISMATCH` (SQLSTATE 22022).
 
+## JARs, archives and ORC
+
+- `spark.jars`, `spark.jars.packages`, `spark.jars.excludes`, `spark.jars.ivy` and `spark.archives` set on a session
+  warn "has no effect: Krishiv loads no JARs, packages or archives."; Spark loads them.
+- `read.orc` and `write.orc` raise `KRISHIV_UNSUPPORTED_FEATURE` before the path is read; Spark reads and writes ORC.
+- `krishiv.connect.sparkProfile` in `start_local` pins the Spark version profile of the local server's base session
+  (and so the `spark.sql.ansi.enabled` default); Spark has no such key.
+
 ## `DISTRIBUTE BY` under a `LIMIT`, and partition numbers
 
 `DISTRIBUTE BY exprs` (Spark's `RepartitionByExpression`, also under `CLUSTER BY` and `SORT BY ...

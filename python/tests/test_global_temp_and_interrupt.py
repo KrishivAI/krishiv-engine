@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,22 @@ def test_a_global_temp_view_is_read_as_global_temp_name(spark: krishiv.SparkSess
     spark.range(3).createGlobalTempView("gv")
     assert spark.sql("SELECT count(*) AS n FROM global_temp.gv").collect()[0]["n"] == 3
     assert spark.table("global_temp.gv").count() == 3
+
+
+@pytest.mark.parametrize("reader", ["parquet", "csv", "json"])
+def test_a_global_temp_view_of_a_file_read_is_read_as_global_temp_name(
+    spark: krishiv.SparkSession, tmp_path: Path, reader: str
+) -> None:
+    """S2-2: the view of a DataFrame read straight from a file was listed but not found."""
+    path = str(tmp_path / f"f_{reader}")
+    getattr(spark.range(3).write, reader)(path)
+    frame = getattr(spark.read, reader)(path)
+    frame.createGlobalTempView(f"gf_{reader}")
+    assert spark.table(f"global_temp.gf_{reader}").count() == 3
+    assert spark.sql(f"SELECT count(*) AS n FROM global_temp.gf_{reader}").collect()[0]["n"] == 3
+    frame.createOrReplaceGlobalTempView(f"gf_{reader}")
+    assert spark.table(f"global_temp.gf_{reader}").count() == 3
+    assert any(t.name == f"gf_{reader}" for t in spark.catalog.listTables("global_temp"))
 
 
 def test_a_global_temp_view_is_not_a_local_one(spark: krishiv.SparkSession) -> None:

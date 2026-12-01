@@ -7,7 +7,7 @@
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 
 use krishiv_connect::proto::v4_3 as pb;
-use krishiv_connect_server::LocalServer;
+use krishiv_connect_server::{LocalServer, ProfileChoice};
 use krishiv_session::Session;
 use tonic::Code;
 use tonic::transport::Channel;
@@ -279,4 +279,76 @@ fn a_local_server_starts_with_a_udf_host_and_stops() {
     assert!(server.is_running());
     server.stop().expect("stop");
     assert!(!server.is_running());
+}
+
+/// The value of the setting `key` over the Config RPC.
+async fn config_get(addr: SocketAddr, token: &str, key: &str) -> String {
+    let channel = Channel::from_shared(format!("http://{addr}"))
+        .expect("uri")
+        .connect()
+        .await
+        .expect("connect");
+    let mut request = tonic::Request::new(pb::ConfigRequest {
+        session_id: SESSION.to_owned(),
+        user_context: Some(pb::UserContext::default()),
+        operation: Some(pb::config_request::Operation {
+            op_type: Some(pb::config_request::operation::OpType::Get(
+                pb::config_request::Get {
+                    keys: vec![key.to_owned()],
+                },
+            )),
+        }),
+        ..Default::default()
+    });
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {token}").parse().expect("ascii"),
+    );
+    let mut grpc = tonic::client::Grpc::new(channel);
+    grpc.ready().await.expect("ready");
+    let response = grpc
+        .unary(
+            request,
+            "/spark.connect.SparkConnectService/Config"
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<pb::ConfigRequest, pb::ConfigResponse>::default(),
+        )
+        .await
+        .expect("config")
+        .into_inner();
+    response
+        .pairs
+        .into_iter()
+        .find(|p| p.key == key)
+        .and_then(|p| p.value)
+        .expect("the key has a value")
+}
+
+/// QA3-18: `krishiv.connect.sparkProfile` of `start_local` reaches the sessions: a pinned release
+/// line gives that release's ANSI default (3.5: off, 4.x: on); `auto` and no value keep the base session's.
+#[test]
+fn a_pinned_spark_profile_sets_the_sessions_ansi_default() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    for (line, ansi) in [("3.5", "false"), ("4.0", "true"), ("4.3", "true")] {
+        let choice = ProfileChoice::parse(line).expect("a release line");
+        let ProfileChoice::Pinned(profile) = choice else {
+            panic!("{line} pins a profile");
+        };
+        let base = Session::builder()
+            .profile(profile)
+            .build()
+            .expect("session");
+        let mut server = LocalServer::start_with_profile(base, None, choice).expect("start");
+        let got = runtime.block_on(config_get(
+            server.addr(),
+            server.token(),
+            "spark.sql.ansi.enabled",
+        ));
+        assert_eq!(got, ansi, "profile {line}");
+        server.stop().expect("stop");
+    }
 }
