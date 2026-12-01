@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from typing import Any
 
+from krishiv._udf._localtime import _local_naive, _naive_to_utc  # noqa: F401  (shared with the UDF worker package)
 from krishiv.sql.row import Row, _create_row
 from krishiv.sql.types import (
     ArrayType,
@@ -55,40 +56,6 @@ def not_collectable(t: DataType) -> DataType | None:
     return next((x for x in _leaves(t) if isinstance(x, YearMonthIntervalType | CalendarIntervalType)), None)
 
 
-def _plain_type(t: Any) -> Any:
-    """The Arrow type ``t`` with every ``string_view`` / ``binary_view`` in it as ``string`` / ``binary``."""
-    import pyarrow as pa
-
-    def plain(f: Any) -> Any:
-        return f.with_type(_plain_type(f.type))
-
-    if pa.types.is_string_view(t):
-        return pa.string()
-    if pa.types.is_binary_view(t):
-        return pa.binary()
-    if pa.types.is_struct(t):
-        return pa.struct([plain(t.field(i)) for i in range(t.num_fields)])
-    if pa.types.is_map(t):
-        return pa.map_(plain(t.key_field), plain(t.item_field), keys_sorted=t.keys_sorted)
-    if pa.types.is_list(t):
-        return pa.list_(plain(t.value_field))
-    if pa.types.is_large_list(t):
-        return pa.large_list(plain(t.value_field))
-    if pa.types.is_fixed_size_list(t):
-        return pa.list_(plain(t.value_field), t.list_size)
-    return t
-
-
-def without_views(table: Any) -> Any:
-    """``table`` with its view columns, at any depth, cast to ``string`` / ``binary`` (PY-007)."""
-    import pyarrow as pa
-
-    target = [f.with_type(_plain_type(f.type)) for f in table.schema]
-    if all(f.type == t.type for f, t in zip(table.schema, target, strict=True)):
-        return table
-    return table.cast(pa.schema(target, metadata=table.schema.metadata))
-
-
 def not_collectable_arrow(arrow_type: Any) -> str | None:
     """The name of the first year-month or calendar interval in an Arrow type."""
     import pyarrow as pa
@@ -111,6 +78,48 @@ _HOLDS_INTERVAL = re.compile(r"\binterval\b(?!:)")
 def holds_interval(simple_type: str) -> bool:
     """Whether a ``simpleString`` type is or holds an interval of any family (a field may be named ``interval``)."""
     return _HOLDS_INTERVAL.search(simple_type) is not None
+
+
+def _plain_type(t: Any, pa: Any) -> Any:
+    """``t`` with ``string_view`` as ``string`` and ``binary_view`` as ``binary``, at any depth. List views and
+    dictionary values are not walked: the engine hands out neither."""
+
+    def plain(f: Any) -> Any:
+        return f.with_type(_plain_type(f.type, pa))
+
+    if t == pa.string_view():
+        return pa.string()
+    if t == pa.binary_view():
+        return pa.binary()
+    if pa.types.is_struct(t):
+        return pa.struct([plain(f) for f in t])
+    if pa.types.is_map(t):
+        return pa.map_(plain(t.key_field), plain(t.item_field), keys_sorted=t.keys_sorted)
+    if pa.types.is_list(t):
+        return pa.list_(plain(t.value_field))
+    if pa.types.is_large_list(t):
+        return pa.large_list(plain(t.value_field))
+    if pa.types.is_fixed_size_list(t):
+        return pa.list_(plain(t.value_field), t.list_size)
+    return t
+
+
+def without_views(table: Any) -> Any:
+    """``table`` with no Arrow view types: Spark hands out ``string`` and ``binary``, while the engine may
+    hold either as a view."""
+    pa = require_pyarrow("toArrow")
+    schema = pa.schema([f.with_type(_plain_type(f.type, pa)) for f in table.schema], metadata=table.schema.metadata)
+    if schema.equals(table.schema):
+        return table
+    columns = []
+    for column, field in zip(table.columns, schema, strict=True):
+        try:
+            columns.append(column.cast(field.type))
+        except pa.ArrowNotImplementedError:
+            # pyarrow before 18 has no cast from the view types (no CI job runs such a pyarrow).
+            chunks = [pa.array(c.to_pylist(), field.type) for c in column.chunks]
+            columns.append(pa.chunked_array(chunks, type=field.type))
+    return pa.table(columns, schema=schema)
 
 
 def rows_of(table: Any) -> list[Row]:
@@ -204,7 +213,7 @@ def _value(value: Any, arrow_type: Any) -> Any:
 
     if pa.types.is_timestamp(arrow_type) and arrow_type.tz is not None:
         # An instant: PySpark returns it as a naive datetime in the client's local time zone.
-        return value.astimezone().replace(tzinfo=None)
+        return _local_naive(value)
     from krishiv.sql.variant import VariantVal, is_variant_struct
 
     if is_variant_struct(arrow_type):
