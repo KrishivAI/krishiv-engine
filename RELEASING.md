@@ -163,6 +163,16 @@ Each step is a hard stop for agents; the maintainer runs it and approves its env
 5. **Yank the old 0.1 releases** once 0.2.1 is verified: PyPI `krishiv` 0.1.0; crates.io `krishiv` 0.1.0-nightly.202607030148 and `krishiv-common` 0.1.0 (`cargo yank --version <v> <crate>`). See below.
 6. **GitHub Release** for `v0.2.1`, with the CHANGELOG 0.2.1 section as its notes.
 
+## Before you tag: the nightly on the release commit
+
+`release.yml`, `binaries.yml` (and so `publish-release-assets.yml`) refuse a commit without a green Nightly (heavy)
+run: Miri, the fuzz-target build and the wheel matrix run only there, not in the merge queue. A release branch has no
+schedule, so run it by hand on the exact commit you will tag: `gh workflow run nightly.yml --ref <release branch>`, wait
+until its `ci /` jobs are green, and only then tag that commit (the 0.3.0 release-assets run failed here: the tag commit
+had no nightly). `.github/scripts/require-green-nightly.sh` accepts that run, or the latest scheduled run on `main` when
+it covers the commit, or a `.github`-only publish tag (next section). The Docker publish runs `ci.yml` on the tag
+itself and needs no nightly.
+
 ## Publish tag (a `.github`-only fix after tagging)
 
 A release commit sometimes needs a fix under `.github/` only (a workflow, a script) after it is tagged. **Never move
