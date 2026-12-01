@@ -287,7 +287,7 @@ def test_describe_summary_and_crosstab_match_spark(server: Any) -> None:
 
 
 def test_sql_over_data_frames_and_arguments_matches_spark(server: Any) -> None:
-    from pyspark.errors import AnalysisException
+    from pyspark.errors import AnalysisException, NumberFormatException
     from pyspark.sql import functions as PF
 
     spark = _remote(server.url)
@@ -302,6 +302,13 @@ def test_sql_over_data_frames_and_arguments_matches_spark(server: Any) -> None:
         assert values(spark.sql("select {c} from {t} where {c} < 2", c=PF.col("id"), t=t)) == [(0,), (1,)]
         reused = spark.sql("select * from {t}", t=t)
         assert values(reused.filter(reused["id"] > 3)) == [(4,)]
+        for query, kind, fragment in (
+            ("select nope from {t}", AnalysisException, "nope"),
+            ("select cast('x' as int) + id from {t}", NumberFormatException, "cast('x' as int)"),
+        ):
+            with pytest.raises(kind) as error:
+                spark.sql(query, t=t).collect()
+            assert [c.fragment() for c in error.value.getQueryContext()] == [fragment]
         local = spark.createDataFrame([(7,)], "v int")
         assert values(spark.sql("select v from {t}", t=local)) == [(7,)]
         assert values(spark.sql("select * from {t} where id >= :m order by id", args={"m": 3}, t=t)) == [(3,), (4,)]

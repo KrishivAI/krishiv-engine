@@ -49,6 +49,12 @@ const NAMED: [&str; 7] = [
 const ACCURACY: i32 = 10_000;
 /// Spark's default `spark.sql.pivotMaxValues`, the most columns of a `crosstab`.
 const DEFAULT_MAX_VALUES: i32 = 10_000;
+/// The most count columns of a `crosstab`, whatever `spark.sql.pivotMaxValues` says: the server
+/// builds one expression for each.
+const MAX_CROSSTAB_COLUMNS: i32 = 100_000;
+/// The most cells (a row's key and one count for each column) of a `crosstab` result, which is
+/// held in memory while the plan is prepared.
+const MAX_CROSSTAB_CELLS: usize = 10_000_000;
 
 /// What every query of one statistics call runs with.
 struct Run<'a> {
@@ -137,7 +143,7 @@ async fn compute(
                 selected.get().ok_or_else(gone)?
             };
             let statistics: Vec<String> = DESCRIBE.iter().map(|&s| s.to_owned()).collect();
-            summary(&mut run, input, &statistics).await?
+            summary(&mut run, input, &statistics, None).await?
         }
         StatisticsCall::Summary(statistics) => {
             let statistics: Vec<String> = if statistics.is_empty() {
@@ -150,8 +156,8 @@ async fn compute(
                 .conf()
                 .get("spark.sql.mapKeyDedupPolicy")
                 .is_some_and(|p| p.eq_ignore_ascii_case("LAST_WIN"));
-            check(&statistics, last_wins)?;
-            summary(&mut run, input, &statistics).await?
+            check_percentiles(&statistics)?;
+            summary(&mut run, input, &statistics, Some(last_wins)).await?
         }
         StatisticsCall::Crosstab { col1, col2 } => crosstab(&mut run, input, col1, col2).await?,
     };
@@ -171,11 +177,35 @@ fn percentile(statistic: &str) -> Result<Option<f64>, KrishivError> {
     let Some(number) = statistic.strip_suffix('%') else {
         return Ok(None);
     };
-    number
-        .trim()
-        .parse::<f64>()
+    java_double(number)
         .map(|p| Some(p / 100.0))
-        .map_err(|_| unrecognized(statistic))
+        .ok_or_else(|| unrecognized(statistic))
+}
+
+/// `text` as Java's `Double.parseDouble` reads a decimal number (Spark's `toDouble` of a
+/// percentile): surrounding blanks, a `d` or `f` suffix, and `NaN` and `Infinity` spelled so.
+/// Hexadecimal floating-point text is not read.
+fn java_double(text: &str) -> Option<f64> {
+    let text = text.trim_matches(|c| c <= ' ');
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned == "NaN" {
+        return Some(f64::NAN);
+    }
+    if unsigned == "Infinity" {
+        return Some(if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    // Rust also reads `inf`, `nan` and `infinity` in any case; Java does not.
+    if !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    text.strip_suffix(['d', 'D', 'f', 'F'])
+        .unwrap_or(text)
+        .parse()
+        .ok()
 }
 
 fn unrecognized(statistic: &str) -> KrishivError {
@@ -185,9 +215,9 @@ fn unrecognized(statistic: &str) -> KrishivError {
     .into()
 }
 
-/// Spark's checks of a statistics list, in its order: percentiles, their range, the names, then
-/// repeats (a duplicate key of the map Spark builds, unless the dedup policy keeps the last).
-fn check(statistics: &[String], last_wins: bool) -> Result<(), KrishivError> {
+/// Spark's checks of a statistics list that come before it looks at the input: every percentile
+/// is a number, then in range.
+fn check_percentiles(statistics: &[String]) -> Result<(), KrishivError> {
     let mut fractions = Vec::new();
     for s in statistics {
         fractions.extend(percentile(s)?);
@@ -195,6 +225,13 @@ fn check(statistics: &[String], last_wins: bool) -> Result<(), KrishivError> {
     if !fractions.iter().all(|p| (0.0..=1.0).contains(p)) {
         return Err(KrishivStatisticsPercentileOutOfRange {}.into());
     }
+    Ok(())
+}
+
+/// Spark's checks of a statistics list over an input with a column to describe: the names, then
+/// repeats (a duplicate key of the map Spark builds, unless the dedup policy keeps the last). An
+/// input without one answers the names as they are written.
+fn check_names(statistics: &[String], last_wins: bool) -> Result<(), KrishivError> {
     for s in statistics {
         if percentile(s)?.is_none() && !NAMED.contains(&s.to_lowercase().as_str()) {
             return Err(unrecognized(s));
@@ -257,11 +294,13 @@ fn aggregate(statistic: &str, column: &str, string: bool) -> Result<pb::Expressi
 }
 
 /// A `summary` column of the statistic names and one string column for each numeric or string
-/// column of `input`.
+/// column of `input`. `checked` is set when the names are the caller's (`summary`): whether a
+/// repeated one keeps the last.
 async fn summary(
     run: &mut Run<'_>,
     input: &pb::Relation,
     statistics: &[String],
+    checked: Option<bool>,
 ) -> Result<RecordBatch, KrishivError> {
     let schema = run.frame(|| input.clone()).await?.schema_boxed().await?;
     let mut columns = Vec::new();
@@ -278,6 +317,11 @@ async fn summary(
             _ => continue,
         };
         columns.push((field.name().clone(), string));
+    }
+    if let Some(last_wins) = checked
+        && !columns.is_empty()
+    {
+        check_names(statistics, last_wins)?;
     }
     let case_sensitive = run
         .entry
@@ -413,11 +457,12 @@ async fn crosstab(
         ))
     })?;
     let pairs = pairs.get().ok_or_else(gone)?;
+    let columns = max.min(MAX_CROSSTAB_COLUMNS);
     let labels = run
         .frame(|| {
             limit(
                 distinct(project(pairs.clone(), vec![attribute(LABEL)])),
-                max.saturating_add(1),
+                columns.saturating_add(1),
             )
         })
         .await?
@@ -440,6 +485,12 @@ async fn crosstab(
         }
         .into());
     }
+    if i64::try_from(values.len()).unwrap_or(i64::MAX) > i64::from(columns) {
+        return Err(unsupported(&format!(
+            "a crosstab of more than {MAX_CROSSTAB_COLUMNS} distinct values of the second column"
+        )));
+    }
+    // Spark sorts the values as their UTF-8 bytes.
     values.sort_unstable();
     let key_name = format!("{col1}_{col2}");
     if values.contains(&key_name) {
@@ -464,11 +515,25 @@ async fn crosstab(
             )
         })
         .collect();
+    // One row past the most the cells allow tells a result that is too large.
+    let max_rows = crosstab_rows(values.len());
+    let one_more = i32::try_from(max_rows.saturating_add(1)).unwrap_or(i32::MAX);
     let batches = run
-        .frame(|| grouped(pairs.clone(), vec![attribute(KEY)], counts))
+        .frame(|| {
+            limit(
+                grouped(pairs.clone(), vec![attribute(KEY)], counts),
+                one_more,
+            )
+        })
         .await?
         .collect_boxed()
         .await?;
+    if batches.iter().map(RecordBatch::num_rows).sum::<usize>() > max_rows {
+        return Err(unsupported(&format!(
+            "a crosstab of more than {MAX_CROSSTAB_CELLS} cells (distinct values of the first \
+             column times one more than those of the second)"
+        )));
+    }
     let mut keys = Vec::new();
     let mut columns = vec![Vec::new(); values.len()];
     for batch in &batches {
@@ -495,6 +560,11 @@ async fn crosstab(
         arrays.push(Arc::new(Int64Array::from(column)));
     }
     batch_of(fields, arrays)
+}
+
+/// The most rows of a `crosstab` with `columns` count columns.
+fn crosstab_rows(columns: usize) -> usize {
+    MAX_CROSSTAB_CELLS / columns.saturating_add(1)
 }
 
 /// The string in `row` of a `string` column, in whichever carrier it arrives; `None` for NULL.
@@ -637,4 +707,37 @@ fn grouped(
         aggregate_expressions: aggregates,
         ..Default::default()
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{crosstab_rows, java_double};
+
+    #[test]
+    fn a_percentile_reads_the_numbers_java_reads() {
+        for (text, value) in [
+            (" 5 ", 5.0),
+            ("1d", 1.0),
+            ("0.5f", 0.5),
+            ("5D ", 5.0),
+            ("+5", 5.0),
+            ("5.", 5.0),
+            (".5e1", 5.0),
+            ("-Infinity", f64::NEG_INFINITY),
+            ("Infinity", f64::INFINITY),
+        ] {
+            assert_eq!(java_double(text), Some(value), "{text:?}");
+        }
+        assert!(java_double("NaN").is_some_and(f64::is_nan));
+        for text in ["", "x", "nan", "inf", "infinity", "1_0", "5 d", "--5"] {
+            assert_eq!(java_double(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_crosstab_holds_at_most_its_cells() {
+        assert_eq!(crosstab_rows(0), 10_000_000);
+        assert_eq!(crosstab_rows(999), 10_000);
+        assert_eq!(crosstab_rows(100_000), 99);
+    }
 }

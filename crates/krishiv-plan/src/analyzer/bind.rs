@@ -125,7 +125,11 @@ pub(super) fn same(a: &str, b: &str, case_sensitive: bool) -> bool {
     krishiv_types::equals_ignore_case(a, b)
 }
 
-pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings, AnalysisError> {
+pub(super) async fn bind(
+    plan: &Plan,
+    ctx: &AnalysisContext,
+    first_source: u32,
+) -> Result<Bindings, AnalysisError> {
     let mut b = Bindings {
         search_path: search_path(ctx),
         ..Bindings::default()
@@ -142,7 +146,8 @@ pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings,
     });
     let mut roots = vec![Arc::clone(plan.root())];
     for (p, query, args) in sql {
-        let source = SourceId(u32::try_from(b.sql.len()).unwrap_or(u32::MAX));
+        let count = u32::try_from(b.sql.len()).unwrap_or(u32::MAX);
+        let source = SourceId(count.saturating_add(first_source));
         let root = lower_sql(ctx, query, args, p.origin, source)?;
         if std::ptr::eq(p, &**plan.root()) {
             b.query_text = ctx.sql.as_ref().map(|f| f.redact(query));

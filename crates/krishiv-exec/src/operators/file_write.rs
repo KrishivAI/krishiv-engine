@@ -87,6 +87,16 @@ struct Shared {
     stop: Arc<AtomicBool>,
 }
 
+impl Drop for Shared {
+    /// A query that ends without `finalize` stops the writer before its next file instead of
+    /// writing the queued rows, as a driver's own writer does.
+    fn drop(&mut self) {
+        if self.commit.is_some() {
+            self.stop.store(true, Ordering::Release);
+        }
+    }
+}
+
 struct WriteGlobal {
     /// File numbers of the task, shared by its drivers' writers.
     file_numbers: Arc<AtomicU32>,
@@ -593,5 +603,28 @@ impl ExecNode for FileWrite {
         )?;
         b.set_breaker_source(Arc::clone(&self.sink) as Arc<dyn Source>, sink)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_writer_dropped_before_finalize_stops() {
+        for committed in [false, true] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (batches, _rows) = mpsc::channel(1);
+            let (commit, _committed) = oneshot::channel();
+            let shared = Shared {
+                batches,
+                commit: (!committed).then_some(commit),
+                writer: None,
+                failed: Arc::new(Mutex::new(None)),
+                stop: Arc::clone(&stop),
+            };
+            drop(shared);
+            assert_eq!(stop.load(Ordering::Acquire), !committed);
+        }
     }
 }

@@ -2003,6 +2003,88 @@ async fn sql_parameters_are_bound_by_name_and_position() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sql_parameters_are_bound_again_at_each_analysis() {
+    let server = start().await;
+    let value = "it's a\\b' OR 1=1 --";
+    let command = pb::SqlCommand {
+        input: Some(relation(RelType::Sql(pb::Sql {
+            query: "SELECT :n AS n".to_owned(),
+            named_arguments: std::iter::once((
+                "n".to_owned(),
+                pb::Expression {
+                    common: None,
+                    expr_type: Some(pb::expression::ExprType::Literal(lit(
+                        pb::expression::literal::LiteralType::String(value.to_owned()),
+                    ))),
+                },
+            ))
+            .collect(),
+            ..Default::default()
+        }))),
+        ..Default::default()
+    };
+    let answer = sql_command(&server, command).await.expect("binds");
+    assert_eq!(
+        run(&server, answer.clone()).await.expect("runs"),
+        strings(&[&[value]])
+    );
+    // Under escaped literals the value cannot be written into the text: refused, not changed.
+    let set = pb::SqlCommand {
+        input: Some(sql("SET spark.sql.parser.escapedStringLiterals=true")),
+        ..Default::default()
+    };
+    sql_command(&server, set).await.expect("sets");
+    let status = run(&server, answer).await.expect_err("refused");
+    assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crosstab_over_its_cells_is_refused() {
+    let server = start().await;
+    // 1,000 count columns leave room for 9,990 rows of 10,000,000 cells.
+    let pairs = "SELECT id AS k, id % 1000 AS v FROM range(10000)";
+    let status = run(&server, crosstab(sql(pairs), "k", "v"))
+        .await
+        .expect_err("refused");
+    assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(status.message().contains("10000000 cells"), "{status:?}");
+    // More count columns than the server builds, whatever `spark.sql.pivotMaxValues` allows.
+    let server = start_with(Some(("spark.sql.pivotMaxValues", "2000000"))).await;
+    let pairs = "SELECT 1 AS k, id AS v FROM range(100001)";
+    let status = run(&server, crosstab(sql(pairs), "k", "v"))
+        .await
+        .expect_err("refused");
+    assert!(
+        status.message().contains("100000 distinct values"),
+        "{status:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn summary_of_no_column_answers_the_names_as_written() {
+    let server = start().await;
+    let input = "SELECT true AS b";
+    for statistics in [&["foo"][..], &["count", "count"][..]] {
+        let rows = run(&server, summary(sql(input), statistics))
+            .await
+            .expect("runs");
+        let mut expected: Vec<Vec<String>> =
+            statistics.iter().map(|s| vec![(*s).to_owned()]).collect();
+        expected.sort();
+        assert_eq!(rows, expected);
+    }
+    for (statistics, class) in [
+        (&["x%"][..], "UNRECOGNIZED_STATISTIC"),
+        (&["101%"][..], "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE"),
+    ] {
+        let status = run(&server, summary(sql(input), statistics))
+            .await
+            .expect_err("refused");
+        assert_eq!(error_class(&status), class, "{statistics:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sql_reads_the_data_frames_it_is_given() {
     let server = start().await;
     let referencing = |query: &str, named: &[(&str, i64)]| {

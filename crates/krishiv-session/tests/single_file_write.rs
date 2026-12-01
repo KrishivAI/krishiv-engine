@@ -66,3 +66,25 @@ fn without_one_partition_each_branch_writes_its_own_file() {
         assert!(write(&s, query, &out) > 1, "{query}");
     }
 }
+
+#[test]
+fn one_partition_stays_through_a_grouping_distinct_and_window() {
+    // Enough groups that the aggregation's final phase runs several tasks.
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let rows = "SELECT /*+ COALESCE(1) */ id FROM range(0, 300000, 1, 8)";
+    for (i, query) in [
+        format!("SELECT id, count(*) AS n FROM ({rows}) GROUP BY id"),
+        format!("SELECT DISTINCT id FROM ({rows})"),
+        format!("SELECT id, count(*) OVER (PARTITION BY id) AS n FROM ({rows})"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let out = dir.path().join(i.to_string());
+        assert_eq!(write(&s, query, &out), 1, "{query}");
+        let read = format!("SELECT * FROM csv.`{}`", out.display());
+        let read = block_on(s.sql(&read)).unwrap();
+        assert_eq!(block_on(read.count()).unwrap(), 300_000, "{query}");
+    }
+}

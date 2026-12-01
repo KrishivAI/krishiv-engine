@@ -106,7 +106,7 @@ pub(super) async fn run(
     options: QueryOptions,
     max_batch_size: usize,
 ) -> Result<Answer, KrishivError> {
-    let mut relation = sql_command_relation(command)?;
+    let relation = sql_command_relation(command)?;
     let Some(RelType::Sql(sql)) = &relation.rel_type else {
         return Err(internal(
             "a SQL command did not translate to a SQL relation",
@@ -114,19 +114,13 @@ pub(super) async fn run(
     };
     let mut query = sql.query.clone();
     if sql_has_parameters(sql) {
-        // The values are written into the text, which runs and is answered in their place.
+        // The values are written into the text that runs now. The relation answered keeps its
+        // arguments, as Spark's does, so each later analysis binds them under its own settings.
         let plan = translate_relation(&relation, &super::translate_conf(session))?;
         let PlanNode::Sql { query: text, args } = &plan.root().node else {
             return Err(internal("a SQL relation did not translate to SQL text"));
         };
         query = session.bind_sql_args(text, args)?;
-        relation = pb::Relation {
-            common: relation.common,
-            rel_type: Some(RelType::Sql(pb::Sql {
-                query: query.clone(),
-                ..Default::default()
-            })),
-        };
     }
     match session.sql_command_with(&query, options).await? {
         SqlOutcome::Query(_) => Ok(Answer {

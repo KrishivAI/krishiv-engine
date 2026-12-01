@@ -88,8 +88,9 @@ Pinned by `crates/krishiv-session/tests/distribute_by_goldens.rs` (`DIFFERENT`),
 ## `repartition(n)`, `coalesce(n)` and the files a write makes
 
 One partition writes one file, as in Spark: `coalesce(1)`, `repartition(1)` and the `COALESCE(1)`, `REPARTITION(1)`
-hints. Krishiv then runs the whole pipeline of the write on one thread (Spark computes the input of `repartition(1)`
-in parallel). A count above 1 is accepted and does not set the number of files, which follows the engine's threads.
+hints, also through the projections, filters, `GROUP BY`, `DISTINCT` and window functions above it. A join or a
+grouping set above a one-partition input may write several files, where Spark may write one. Krishiv then runs the whole
+pipeline of the write on one thread (Spark computes the input of `repartition(1)` in parallel). A count above 1 is accepted and does not set the number of files, which follows the engine's threads.
 
 ## `TABLESAMPLE` rows follow the input's partitions
 
@@ -357,7 +358,10 @@ answer for a pandas datetime column.
   Spark Connect, `describe`, `summary` and `crosstab` run when the server prepares a plan that holds them, so each
   action (and each schema request) runs their aggregates again. `describe` or `summary` of a column named `summary`,
   and a `crosstab` whose value of the second column is `<col1>_<col2>`, are refused: the result would name two
-  columns alike, which a local result cannot yet.
+  columns alike, which a local result cannot yet. A `crosstab` result is built in the server's memory, so one of
+  more than 10,000,000 cells (rows times one more than its count columns), or of more than 100,000 count columns
+  whatever `spark.sql.pivotMaxValues` says, is `KRISHIV_UNSUPPORTED_FEATURE`. A percentile written as hexadecimal
+  floating-point text (`0x1p2%`) is not recognized.
   `describe`/`summary` run one engine aggregate. A percentile is the engine's `percentile_approx` with Spark's accuracy
   of 10000, which is the exact nearest rank up to 10000 rows.
 - `freqItems` reads each column into the Python driver and runs Spark's counting algorithm one row at a time, so it

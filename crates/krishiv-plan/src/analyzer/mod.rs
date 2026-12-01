@@ -1131,6 +1131,26 @@ fn holds_referenced_sql(root: &Arc<LogicalPlan>) -> bool {
     .is_break()
 }
 
+/// The statement's own SQL text in a plan: the input of the `WITH` at its root, or under the
+/// one-input operators a client puts over it.
+fn statement_text(root: &Arc<LogicalPlan>) -> Option<&Arc<LogicalPlan>> {
+    let mut p = root;
+    loop {
+        p = match &p.node {
+            PlanNode::WithCte { input, .. } if matches!(input.node, PlanNode::Sql { .. }) => {
+                return Some(input);
+            }
+            PlanNode::Project { input, .. }
+            | PlanNode::Filter { input, .. }
+            | PlanNode::Sort { input, .. }
+            | PlanNode::Limit { input, .. }
+            | PlanNode::Aggregate { input, .. }
+            | PlanNode::SubqueryAlias { input, .. } => input,
+            _ => return None,
+        };
+    }
+}
+
 /// `root` with the text of every [`PlanNode::Sql`] directly under a [`PlanNode::WithCte`] lowered
 /// in place: `spark.sql("..{t}", t=df)`, Connect's `WithRelations`, whose definitions are the
 /// DataFrames the text names. (SQL text elsewhere is lowered by Bind and resolved in the root's
@@ -1139,8 +1159,11 @@ fn referenced_sql(
     ctx: &AnalysisContext,
     root: &Arc<LogicalPlan>,
 ) -> Result<Arc<LogicalPlan>, AnalysisError> {
-    // Sources of their own, counted down: Bind counts the plan's other SQL texts up from zero.
-    let mut source = u32::MAX;
+    // The text under the plan's own `WITH` is the statement's, source 0, whose spans error
+    // contexts show. Any other takes a source of its own, counted down below the one that marks
+    // DataFrame text (`u32::MAX`): Bind counts the plan's other SQL texts up.
+    let statement = statement_text(root).map(Arc::as_ptr);
+    let mut source = u32::MAX - 1;
     Arc::clone(root).transform_up(&mut |p: Arc<LogicalPlan>| {
         let PlanNode::WithCte { input, ctes } = &p.node else {
             return Ok(p);
@@ -1148,8 +1171,13 @@ fn referenced_sql(
         let PlanNode::Sql { query, args } = &input.node else {
             return Ok(p);
         };
-        let lowered = bind::lower_sql(ctx, query, args, input.origin, crate::SourceId(source))?;
-        source = source.saturating_sub(1);
+        let id = if statement == Some(Arc::as_ptr(input)) {
+            0
+        } else {
+            source = source.saturating_sub(1);
+            source
+        };
+        let lowered = bind::lower_sql(ctx, query, args, input.origin, crate::SourceId(id))?;
         // The SQL relation's `plan_id` names its query's columns (`df["id"]` on the result).
         let mut origin = lowered.origin;
         origin.plan_id = origin.plan_id.or(input.origin.plan_id);
@@ -1222,7 +1250,9 @@ async fn analyze_with(
             &windowed
         }
     };
-    let bindings = bind::bind(plan, ctx).await?;
+    // The statement's text under a `WITH`, lowered above, has source 0.
+    let first_source = u32::from(statement_text(input.root()).is_some());
+    let bindings = bind::bind(plan, ctx, first_source).await?;
     let metadata = started.elapsed();
     let resolving = std::time::Instant::now();
     let context = fingerprint(ctx, bindings.epochs.clone());

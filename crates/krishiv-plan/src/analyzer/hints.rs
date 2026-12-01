@@ -25,7 +25,7 @@ use super::AnalysisError;
 use super::bind::addr;
 use super::exprs::pretty;
 use crate::walk::{Node, visit_distinct};
-use crate::{Expr, ExprNode, JoinStrategy, Literal, LogicalPlan, PlanNode, ReadSource};
+use crate::{Expr, ExprNode, Grouping, JoinStrategy, Literal, LogicalPlan, PlanNode, ReadSource};
 
 type R<T> = Result<T, AnalysisError>;
 
@@ -78,7 +78,16 @@ pub(super) fn single_partition(root: &Arc<LogicalPlan>) -> bool {
             | PlanNode::Shift { input, .. }
             | PlanNode::PipeOperator { input }
             | PlanNode::SecurityBarrier { input, .. }
-            | PlanNode::WithCte { input, .. } => input,
+            | PlanNode::WithCte { input, .. }
+            // Spark's one partition meets what a grouping or a window asks of its input, so
+            // neither shuffles. Grouping sets expand the rows first, which Spark does.
+            | PlanNode::Aggregate {
+                input,
+                grouping: Grouping::GroupBy(_),
+                ..
+            }
+            | PlanNode::Distinct { input }
+            | PlanNode::Window { input, .. } => input,
             _ => return false,
         };
     }
