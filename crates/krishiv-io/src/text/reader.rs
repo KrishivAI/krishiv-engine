@@ -41,6 +41,9 @@ struct Feed {
     broken: Option<FormatError>,
     /// Plain bytes decoded from the last pushed range so far.
     burst: usize,
+    /// The separator of the records a line reader cuts the bytes into; `None`
+    /// when the buffer is one record (a file read whole).
+    records: Option<LineSep>,
 }
 
 impl Feed {
@@ -54,6 +57,7 @@ impl Feed {
             dec: None,
             broken: None,
             burst: 0,
+            records: None,
         }
     }
 
@@ -138,8 +142,13 @@ impl Feed {
         self.burst += self.buf.len() - before;
         if res.is_ok() {
             // One range that inflates to one record past the limit, or to a
-            // whole file past it: a bomb is an error, not an allocation.
-            if self.burst.min(self.buf.len()) > MAX_PUSH_OUTPUT {
+            // whole file past it: a bomb is an error, not an allocation. The
+            // buffer starts at a record (it was compacted), and the lines
+            // decoded behind that record do not count towards it.
+            let record = self.records.as_ref().map_or(self.buf.len(), |sep| {
+                terminator(&self.buf, sep, false).map_or(self.buf.len(), |(len, _)| len)
+            });
+            if self.burst.min(record) > MAX_PUSH_OUTPUT {
                 res = Err(d.too_large());
             } else if self.fetched >= self.size && !d.pending() {
                 res = d.finish(&mut self.buf);
@@ -214,7 +223,10 @@ impl LineReader {
             start.saturating_sub(overlap)
         };
         Self {
-            feed: Feed::new(size, begin),
+            feed: Feed {
+                records: Some(sep.clone()),
+                ..Feed::new(size, begin)
+            },
             end,
             sep,
             skip_to: (start != 0).then_some(start),
