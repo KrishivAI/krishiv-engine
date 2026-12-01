@@ -87,7 +87,7 @@ case "$status" in
     if [ "$nparents" = 1 ] && { [ "$covered" = identical ] || [ "$covered" = ahead ]; } && [ "$outside" = 0 ] && [ "$nfiles" -lt 300 ]; then
       echo "$GITHUB_SHA is one .github-only commit on $parent, which the scheduled run ($run_sha) covers"
     else
-      echo "::error::the latest green scheduled run ($run_sha) does not include $GITHUB_SHA ($status); wait for the next nightly run"
+      echo "::error::the latest green scheduled run ($run_sha) does not include $GITHUB_SHA ($status). A tag on a release branch has no scheduled run: run the nightly on this exact commit first (gh workflow run nightly.yml --ref <release branch or tag>, then wait for it to finish green) and dispatch this workflow again (RELEASING.md, \"Before you tag\")"
       exit 1
     fi
     ;;
