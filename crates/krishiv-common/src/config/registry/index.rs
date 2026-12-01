@@ -63,6 +63,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.catalog.maxColumns", &CATALOG_MAX_COLUMNS),
     ("krishiv.deterministicOrder", &DETERMINISTIC_ORDER),
     ("krishiv.exec.agg.rowLayout", &EXEC_AGG_ROW_LAYOUT),
+    ("krishiv.exec.agg.topNBound", &EXEC_AGG_TOP_N_BOUND),
     ("krishiv.exec.coalesceInput", &EXEC_COALESCE_INPUT),
     ("krishiv.exec.join.strategy", &EXEC_JOIN_STRATEGY),
     ("krishiv.io.blockingThreads", &IO_BLOCKING_THREADS),
@@ -417,6 +418,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.iceberg.manifestCache.bytes",
         &ICEBERG_MANIFEST_CACHE_BYTES,
     ),
+    (
+        "krishiv.io.text.compressionSuffixes",
+        &IO_TEXT_COMPRESSION_SUFFIXES,
+    ),
     ("krishiv.optimizer.semiAntiJoinOrder", &SEMI_ANTI_JOIN_ORDER),
     (
         "krishiv.python.worker.maxPerSession",
@@ -573,6 +578,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.io.parquet.bloomFilter.enabled",
         &IO_PARQUET_BLOOM_FILTER_ENABLED,
+    ),
+    (
+        "krishiv.io.parquet.inferFromEmptyFiles",
+        &IO_PARQUET_INFER_EMPTY_FILES,
     ),
     (
         "krishiv.optimizer.discoverKeys.timeout",
