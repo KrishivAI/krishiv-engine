@@ -125,3 +125,21 @@ fn a_merge_projects_one_decoded_input_beside_the_items_it_keeps() {
     assert_eq!(projected(1) - kept(1), projected(100) - kept(100));
     assert!(projected(1) > kept(1));
 }
+
+#[test]
+fn spare_vector_capacity_is_not_charged_as_growth() {
+    let grow = |spare: bool| {
+        let mut acc = KllSketchAcc::new(KllSketchOp::Sketch(KllType::Bigint, 200)).unwrap();
+        acc.resize(4);
+        if spare {
+            acc.groups.reserve_exact(64);
+            acc.charges.reserve_exact(64);
+        } else {
+            acc.groups.shrink_to_fit();
+            acc.charges.reserve_exact(64);
+        }
+        acc.projected(1, 0, false, 0, 0) - acc.projected(0, 0, false, 0, 0)
+    };
+    // Room in both vectors: only the new group's own sketch is charged. A vector at capacity regrows.
+    assert!(grow(false) > grow(true));
+}

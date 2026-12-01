@@ -194,12 +194,24 @@ impl KllSketchAcc {
         };
         // The per-group vectors (`groups`, `charges`) grow by doubling: new groups need their slots and a
         // regrow can add up to the current capacity again, which `size()` counts.
-        let slot = std::mem::size_of::<Option<Kll>>().saturating_add(std::mem::size_of::<usize>());
-        let vectors = if new == 0 {
-            0
-        } else {
-            new.max(self.groups.capacity()).saturating_mul(slot)
+        // A vector with spare room for `new` more slots does not regrow, so it adds nothing.
+        let regrow = |len: usize, cap: usize, elem: usize| {
+            if len.saturating_add(new) <= cap {
+                0
+            } else {
+                new.max(cap).saturating_mul(elem)
+            }
         };
+        let vectors = regrow(
+            self.groups.len(),
+            self.groups.capacity(),
+            std::mem::size_of::<Option<Kll>>(),
+        )
+        .saturating_add(regrow(
+            self.charges.len(),
+            self.charges.capacity(),
+            std::mem::size_of::<usize>(),
+        ));
         self.size()
             .saturating_add(fresh)
             .saturating_add(vectors)

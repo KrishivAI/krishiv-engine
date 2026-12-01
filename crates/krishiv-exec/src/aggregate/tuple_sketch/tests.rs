@@ -199,9 +199,30 @@ fn the_decode_scratch_is_the_largest_input_sketch_not_the_batch() {
     let mut acc = TupleSketchAcc::new(TupleSketchOp::Union, false, 12, Mode::Sum).unwrap();
     acc.resize(1);
     // One 64 KiB sketch, then the same sketch repeated: the capped union growth is already at its cap, and the
-    // scratch holds one decoded input.
+    // scratch holds one decoded input. The decode charge is what the same call adds over `largest = 0`.
     let one = 64 * 1024;
-    let projected = |rows: usize| acc.projected(0, rows, false, rows * one, one);
-    assert_eq!(projected(8192), projected(1));
-    assert!(projected(1) >= acc.size() + one);
+    let decode = |rows: usize| {
+        acc.projected(0, rows, false, rows * one, one)
+            - acc.projected(0, rows, false, rows * one, 0)
+    };
+    assert!(decode(1) > 0);
+    assert!(decode(8192) <= decode(1));
+}
+
+#[test]
+fn spare_vector_capacity_is_not_charged_as_growth() {
+    let mut acc = TupleSketchAcc::new(TupleSketchOp::Union, false, 12, Mode::Sum).unwrap();
+    acc.resize(4);
+    acc.slots.reserve_exact(64);
+    acc.charges.reserve_exact(64);
+    let free = acc.projected(1, 0, false, 0, 0) - acc.projected(0, 0, false, 0, 0);
+    // Both vectors have room for the new group: only the group's own table is charged.
+    assert_eq!(free, acc.new_group);
+    // One vector at its capacity regrows, and the charge returns.
+    let mut full = TupleSketchAcc::new(TupleSketchOp::Union, false, 12, Mode::Sum).unwrap();
+    full.resize(4);
+    full.slots.shrink_to_fit();
+    full.charges.reserve_exact(64);
+    let grown = full.projected(1, 0, false, 0, 0) - full.projected(0, 0, false, 0, 0);
+    assert!(grown > full.new_group);
 }

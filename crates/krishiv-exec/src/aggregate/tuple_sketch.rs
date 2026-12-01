@@ -230,12 +230,24 @@ impl<V: Value> Acc<V> {
             rows.saturating_mul(RAW_ROW)
         };
         // `reserve(new)` on the slot and charge vectors can double their capacity, which `size()` counts.
-        let slot = std::mem::size_of::<Slot<V>>().saturating_add(std::mem::size_of::<usize>());
-        let vectors = if new == 0 {
-            0
-        } else {
-            new.max(self.slots.capacity()).saturating_mul(slot)
+        // A vector with spare room for `new` more slots does not regrow, so it adds nothing.
+        let regrow = |len: usize, cap: usize, elem: usize| {
+            if len.saturating_add(new) <= cap {
+                0
+            } else {
+                new.max(cap).saturating_mul(elem)
+            }
         };
+        let vectors = regrow(
+            self.slots.len(),
+            self.slots.capacity(),
+            std::mem::size_of::<Slot<V>>(),
+        )
+        .saturating_add(regrow(
+            self.charges.len(),
+            self.charges.capacity(),
+            std::mem::size_of::<usize>(),
+        ));
         // Raw rows: `state_bytes` is the largest key array, copied into one buffer while it hashes.
         let transient = if states || self.takes_sketches() {
             // `tuple::from_bytes` decodes one input sketch whole into an owned compact sketch, folds it into the
@@ -424,32 +436,43 @@ impl<V: Value> Acc<V> {
                 s, k, v
             ));
         } else if let Some(a) = any.downcast_ref::<ListArray>() {
-            // One encoding buffer for every row of the batch.
+            // One encoding buffer for every row of the batch, and the child is borrowed once: `a.value(i)` would
+            // slice it into a new `Arc` per row.
             let mut scratch: Vec<u8> = Vec::new();
+            let offsets = a.value_offsets();
+            let child = a.values().as_any();
+            let ints = child.downcast_ref::<Int32Array>();
+            let longs = child.downcast_ref::<Int64Array>();
             for (i, &g) in groups.iter().enumerate() {
                 if !valid(i) || a.is_null(i) {
                     continue;
                 }
                 let Some(v) = summary(i) else { continue };
-                let items = a.value(i);
-                if let Some(w) = items.as_any().downcast_ref::<Int32Array>() {
+                let (lo, hi) = match offsets.get(i..i + 2) {
+                    Some([lo, hi]) => (
+                        usize::try_from(*lo).unwrap_or(0),
+                        usize::try_from(*hi).unwrap_or(0),
+                    ),
+                    _ => return Err(internal("a list key past its offsets".to_owned())),
+                };
+                if let Some(w) = ints {
                     // A NULL element reads as 0, as `ArrayData.toIntArray` does.
                     self.apply(g as usize, |s| {
                         tuple::update_int_words(
                             s,
                             &mut scratch,
-                            w.len(),
-                            w.iter().map(|x| x.unwrap_or(0)),
+                            hi - lo,
+                            (lo..hi).map(|j| if w.is_valid(j) { w.value(j) } else { 0 }),
                             v,
                         );
                     })?;
-                } else if let Some(w) = items.as_any().downcast_ref::<Int64Array>() {
+                } else if let Some(w) = longs {
                     self.apply(g as usize, |s| {
                         tuple::update_long_words(
                             s,
                             &mut scratch,
-                            w.len(),
-                            w.iter().map(|x| x.unwrap_or(0)),
+                            hi - lo,
+                            (lo..hi).map(|j| if w.is_valid(j) { w.value(j) } else { 0 }),
                             v,
                         );
                     })?;

@@ -691,6 +691,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unordered_image_with_a_repeated_hash_is_read_as_spark_reads_it() {
+        // Spark 4.2.0 (`tuple_sketch_estimate_double` / `_summary_double` over this image): [2.0, 6.0]. Neither
+        // the Java reader nor the library checks an unordered image for a repeated hash, so both entries count.
+        let dup = "02030901000ACC93020000000000000015F97DCBBD86A10500000000000008400015F97DCBBD86A105000000000000084000";
+        let d = from_bytes::<f64>(&unhex(dup), "f").unwrap();
+        assert_eq!(d.estimate(), 2.0);
+        assert_eq!(summary_double(&d, Mode::Sum), 6.0);
+    }
+
+    #[test]
     fn reads_and_rewrites_spark_bytes() {
         let d = from_bytes::<f64>(&unhex(SPARK_DOUBLE), "f").unwrap();
         assert_eq!(d.estimate(), 2.0);

@@ -886,12 +886,17 @@ impl Accumulator {
             Kind::Bitmap(b) => b.projected(new),
             Kind::HllSketch(h) => h.projected(new, arg.map_or(0, arrow_array::Array::len), states),
             Kind::TupleSketch(h) => {
-                let state_bytes = if states || h.takes_sketches() {
-                    arg.map_or(0, |c| super::theta_sketch::sketch_bytes(c.as_ref()))
-                } else {
-                    0
-                };
-                let largest = if state_bytes > 0 {
+                // Raw rows carry no sketches: `state_bytes` is then the largest key array, which the fold copies
+                // into one buffer while it hashes (zero for a scalar key), as the row table projects it.
+                let takes = states || h.takes_sketches();
+                let state_bytes = arg.map_or(0, |c| {
+                    if takes {
+                        super::theta_sketch::sketch_bytes(c.as_ref())
+                    } else {
+                        super::theta_sketch::largest_array_bytes(c.as_ref())
+                    }
+                });
+                let largest = if takes && state_bytes > 0 {
                     arg.map_or(0, |c| super::theta_sketch::largest_sketch_bytes(c.as_ref()))
                 } else {
                     0
@@ -924,11 +929,14 @@ impl Accumulator {
                 )
             }
             Kind::ThetaSketch(h) => {
-                let state_bytes = if states || h.takes_sketches() {
-                    arg.map_or(0, |c| super::theta_sketch::sketch_bytes(c.as_ref()))
-                } else {
-                    0
-                };
+                // Raw rows: the largest key array, as for the Tuple sketch above.
+                let state_bytes = arg.map_or(0, |c| {
+                    if states || h.takes_sketches() {
+                        super::theta_sketch::sketch_bytes(c.as_ref())
+                    } else {
+                        super::theta_sketch::largest_array_bytes(c.as_ref())
+                    }
+                });
                 h.projected(
                     new,
                     arg.map_or(0, arrow_array::Array::len),
