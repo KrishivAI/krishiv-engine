@@ -667,9 +667,11 @@ fn a_cancelled_dv_delete_changes_nothing() {
     let (_tmp, dir) = large_table(3_000_000);
     let session = Session::builder()
         .config("krishiv.session.memoryLimit", "256m")
+        // In the builder, not a `SET`: the `SET`'s own result would run under the new limit and
+        // can pass it on a busy runner.
+        .config("krishiv.query.maxExecutionTime", "200ms")
         .build()
         .unwrap();
-    sql(&session, "SET krishiv.query.maxExecutionTime = 200ms").unwrap();
     let before = (commits_from(&dir, 0).len(), data_files(&dir));
     let text = format!(
         "DELETE FROM delta.`{}` WHERE n = 3 OR v LIKE '%7%'",
