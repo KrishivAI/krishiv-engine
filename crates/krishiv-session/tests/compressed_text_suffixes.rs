@@ -81,11 +81,33 @@ fn lines(profile: SparkProfile, name: &str, bytes: &[u8]) -> Result<Vec<String>,
         .collect())
 }
 
-/// What a read gave: the two lines, the file's bytes as text, or the error class.
-fn outcome(r: Result<Vec<String>, KrishivError>) -> String {
+/// The lines of `bytes` read as text, undecompressed: cut at `\n`, `\r` and
+/// `\r\n` (Hadoop's line reader), invalid UTF-8 shown as replacement
+/// characters.
+fn raw_lines(bytes: &[u8]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let end = rest.iter().position(|b| matches!(b, b'\n' | b'\r'));
+        let len = end.unwrap_or(rest.len());
+        lines.push(String::from_utf8_lossy(&rest[..len]).into_owned());
+        let skip = match end {
+            Some(i) if rest[i..].starts_with(b"\r\n") => 2,
+            Some(_) => 1,
+            None => 0,
+        };
+        rest = &rest[len + skip..];
+    }
+    lines
+}
+
+/// What a read of a file holding `bytes` gave: the two lines, the file's bytes
+/// as text, the error class, or the other rows.
+fn outcome(r: Result<Vec<String>, KrishivError>, bytes: &[u8]) -> String {
     match r {
         Ok(v) if v == ["x", "y"] => "decompressed".to_owned(),
-        Ok(_) => "raw".to_owned(),
+        Ok(v) if v == raw_lines(bytes) => "raw".to_owned(),
+        Ok(v) => format!("rows {v:?}"),
         Err(e) => e.error_class().name().to_owned(),
     }
 }
@@ -115,7 +137,7 @@ fn a_compressed_text_file_is_known_by_its_suffix_as_each_spark_line_knows_it() {
             _ => 2,
         };
         for (name, bytes, want) in cases {
-            let got = outcome(lines(profile, name, bytes));
+            let got = outcome(lines(profile, name, bytes), bytes);
             if got != want[line] {
                 wrong.push(format!("{profile:?} {name}: {got}, want {}", want[line]));
             }
@@ -128,7 +150,7 @@ fn a_compressed_text_file_is_known_by_its_suffix_as_each_spark_line_knows_it() {
 fn a_broken_zstd_file_fails_the_read() {
     let whole = zstd_frame(b"x\ny\n");
     for bytes in [&whole[..whole.len() - 1], b"nozstdhere".as_slice()] {
-        let got = outcome(lines(SparkProfile::V4_3, "f.zst", bytes));
+        let got = outcome(lines(SparkProfile::V4_3, "f.zst", bytes), bytes);
         assert_eq!(got, "FAILED_READ_FILE.NO_HINT", "{} bytes", bytes.len());
     }
     // Two frames in one file are one stream, as Hadoop's codec reads them.

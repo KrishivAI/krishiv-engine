@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use futures::{StreamExt, TryStreamExt};
 use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
 use krishiv_kernels::text::{java_parse_double, java_parse_long};
+use krishiv_memory::Reservation;
 
 use super::decode::skip_line;
 use super::options::CsvOptions;
@@ -515,10 +516,16 @@ async fn infer_part(io: &IoContext, sh: &Arc<Shared>, mut part: Part) -> FormatR
     }
 }
 
-/// The text of `file`, read whole (`multiLine`).
-async fn whole_text(io: &IoContext, file: &FileRef, o: &CsvOptions) -> FormatResult<String> {
+/// The text of `file`, read whole (`multiLine`), with the reservation of its
+/// bytes from the query's pool, to be held as long as the text is.
+async fn whole_text(
+    io: &IoContext,
+    file: &FileRef,
+    o: &CsvOptions,
+) -> FormatResult<(String, Option<Reservation>)> {
     let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
     let mut r = WholeReader::new(file.size, ByteRange::whole(file.size)).compressed(codec);
+    let mut held = io.reservation();
     loop {
         if let Some(need) = r.need() {
             let got = io.get_ranges(file, std::slice::from_ref(&need)).await?;
@@ -528,11 +535,14 @@ async fn whole_text(io: &IoContext, file: &FileRef, o: &CsvOptions) -> FormatRes
                 .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
             r.push(&need, &bytes)
                 .map_err(|e| e.at(&file.display_path()))?;
+            io.resize_reservation(&mut held, r.buffered_bytes()).await?;
             continue;
         }
         let bytes = r.take().unwrap_or_default();
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        return Ok(o.charset.decode(bytes).into_owned());
+        let text = o.charset.decode(bytes).into_owned();
+        io.resize_reservation(&mut held, text.capacity()).await?;
+        return Ok((text, held));
     }
 }
 
@@ -653,7 +663,7 @@ pub(crate) fn infer<'a>(
         if opts.multi_line {
             let record_tok = Tokenizer::new(opts.syntax.clone());
             for file in files {
-                let text = whole_text(io, file, &opts)
+                let (text, _held) = whole_text(io, file, &opts)
                     .await
                     .map_err(|e| e.at(&file.display_path()))?;
                 let (mut pos, mut first_of_file) = (0, true);

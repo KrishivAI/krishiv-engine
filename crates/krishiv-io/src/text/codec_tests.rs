@@ -6,6 +6,7 @@ use krishiv_common::error::ErrorClass;
 use super::LineSep;
 use super::codec::{
     COMPRESSED_CHUNK, Codec, CompressionSuffixes, Compressor, Decompressor, MAX_PUSH_OUTPUT,
+    ZSTD_PIECE, ZSTD_STEP,
 };
 use super::reader::{LineReader, ReadChunk, WholeReader};
 use crate::error::FormatError;
@@ -328,6 +329,67 @@ fn a_zstd_bomb_is_an_error() {
     let mut whole = WholeReader::new(size, ByteRange::new(0, size)).compressed(Some(Codec::Zstd));
     let range = whole.need().expect("range");
     let e = whole.push(&range, &bytes).expect_err("bomb");
+    assert_too_large(&e);
+}
+
+/// A run stops near its step however much room the output has, so one call
+/// cannot take a record under the limit past it.
+#[test]
+fn a_zstd_run_stops_near_its_step_whatever_room_there_is() {
+    let packed = zst(&vec![b'a'; 4 * ZSTD_STEP]);
+    let mut d = Decompressor::new(Codec::Zstd);
+    let mut out = Vec::with_capacity(8 * ZSTD_STEP);
+    d.push(&packed, &mut out).expect("first run");
+    assert!(out.len() <= ZSTD_STEP + ZSTD_PIECE, "{}", out.len());
+    while d.pending() {
+        let before = out.len();
+        d.resume(&mut out).expect("next run");
+        let run = out.len() - before;
+        assert!(run <= ZSTD_STEP + ZSTD_PIECE, "{run}");
+    }
+    d.finish(&mut out).expect("end");
+    assert_eq!(out.len(), 4 * ZSTD_STEP);
+}
+
+/// The lengths of the lines of one zstd chunk holding `plain` in two frames.
+/// The short first frame puts the decoder's runs off the multiples of
+/// [`ZSTD_STEP`], so the run that ends a record near [`MAX_PUSH_OUTPUT`] ends
+/// past it.
+fn line_lengths(plain: &[u8]) -> Result<Vec<usize>, FormatError> {
+    let (head, rest) = plain.split_at(1000);
+    let packed = [zst(head), zst(rest)].concat();
+    assert!((packed.len() as u64) < COMPRESSED_CHUNK);
+    let size = packed.len() as u64;
+    let bytes = Bytes::from(packed);
+    let mut r = LineReader::new(size, ByteRange::new(0, size), false, LineSep::Default)
+        .compressed(Some(Codec::Zstd));
+    let mut lengths = Vec::new();
+    loop {
+        match r.next_line()? {
+            ReadChunk::End => return Ok(lengths),
+            ReadChunk::Line(line, _) => lengths.push(line.len()),
+            ReadChunk::NeedData(range) => r.push(&range, &bytes)?,
+        }
+    }
+}
+
+/// A record just under the limit reads although the lines decoded behind it
+/// take its chunk past the limit; a record over it is refused although lines
+/// follow it.
+#[test]
+fn only_the_record_counts_towards_the_zstd_limit() {
+    let file = |record: usize| {
+        let mut plain = vec![b'a'; record];
+        plain.push(b'\n');
+        plain.extend(b"b\n".repeat(ZSTD_STEP));
+        plain
+    };
+    let under = MAX_PUSH_OUTPUT - 100;
+    let lengths = line_lengths(&file(under)).expect("a record under the limit");
+    assert_eq!(lengths.len(), 1 + ZSTD_STEP);
+    assert_eq!(lengths[0], under);
+    assert!(lengths[1..].iter().all(|&n| n == 1));
+    let e = line_lengths(&file(MAX_PUSH_OUTPUT + 2 * ZSTD_STEP)).expect_err("over");
     assert_too_large(&e);
 }
 

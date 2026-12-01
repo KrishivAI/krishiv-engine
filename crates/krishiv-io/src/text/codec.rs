@@ -28,7 +28,10 @@ pub(crate) const COMPRESSED_CHUNK: u64 = 64 << 10;
 const WRITE_BLOCK: usize = 256_000;
 /// Plain bytes after which a Zstandard decoder stops and keeps the rest of its
 /// input, so that a chunk of a very repetitive file is decoded in pieces.
-const ZSTD_STEP: usize = 8 << 20;
+pub(crate) const ZSTD_STEP: usize = 8 << 20;
+/// Most plain bytes one call into the Zstandard decoder writes, whatever room
+/// the output has, so a run pauses at most this far past [`ZSTD_STEP`].
+pub(crate) const ZSTD_PIECE: usize = 128 << 10;
 
 /// The session's `krishiv.io.text.compressionSuffixes`, read as an option
 /// named as the conf: which file suffixes name a compression codec.
@@ -290,9 +293,15 @@ impl Decompressor {
 /// One compression stream of a concatenation of streams (Hadoop's codecs
 /// read every stream of a file).
 trait Stream {
-    /// Decompresses from `input` into the spare capacity of `out`; the bytes
-    /// consumed and whether the stream ended.
+    /// Decompresses from `input`, appending to `out`; the bytes consumed and
+    /// whether the stream ended.
     fn step(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<(usize, bool), String>;
+
+    /// Whether the last step filled all the room it writes to, so that the
+    /// decoder may still hold output. Asked of a pausing decoder only.
+    fn filled(&self) -> bool {
+        false
+    }
 
     /// Readies the decoder for the next stream after one ended; `false` when
     /// a new decoder is needed.
@@ -324,35 +333,45 @@ impl Stream for bzip2::Decompress {
 /// The decoder of a file's Zstandard frames; its context is made at the first
 /// byte, with zstd's default window limit (128 MiB), and kept across frames.
 #[derive(Default)]
-struct ZstdFrame(Option<zstd::zstd_safe::DCtx<'static>>);
+struct ZstdFrame {
+    ctx: Option<zstd::zstd_safe::DCtx<'static>>,
+    /// The output of one call, of at most [`ZSTD_PIECE`] bytes.
+    piece: Vec<u8>,
+}
 
 impl ZstdFrame {
-    /// Bytes the context holds.
+    /// Bytes the context and the piece hold.
     fn size(&self) -> usize {
-        self.0.as_ref().map_or(0, zstd::zstd_safe::DCtx::sizeof)
+        self.ctx.as_ref().map_or(0, zstd::zstd_safe::DCtx::sizeof) + self.piece.capacity()
     }
 }
 
 impl Stream for ZstdFrame {
     fn step(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<(usize, bool), String> {
         use zstd::zstd_safe::{DCtx, InBuffer, OutBuffer, get_error_name};
-        let ctx = match &mut self.0 {
+        let ctx = match &mut self.ctx {
             Some(ctx) => ctx,
             none => none.insert(DCtx::try_create().ok_or("no memory for a zstd decoder")?),
         };
-        let written = out.len();
+        self.piece.clear();
+        self.piece.reserve_exact(ZSTD_PIECE);
         let mut source = InBuffer::around(input);
-        let mut sink = OutBuffer::around_pos(out, written);
+        let mut sink = OutBuffer::around(&mut self.piece);
         // Zero left: the frame is decoded and handed over whole.
         let left = ctx
             .decompress_stream(&mut sink, &mut source)
             .map_err(|code| get_error_name(code).to_owned())?;
+        out.extend_from_slice(&self.piece);
         Ok((source.pos(), left == 0))
+    }
+
+    fn filled(&self) -> bool {
+        self.piece.len() == self.piece.capacity()
     }
 
     fn reuse(&mut self) -> bool {
         use zstd::zstd_safe::ResetDirective;
-        self.0
+        self.ctx
             .as_mut()
             .is_none_or(|ctx| ctx.reset(ResetDirective::SessionOnly).is_ok())
     }
@@ -360,7 +379,9 @@ impl Stream for ZstdFrame {
 
 /// Most plain bytes one pushed chunk may inflate to (for Zstandard, whose
 /// output is handed over in pieces: into one record, or into one file read
-/// whole). gzip and zlib cannot exceed ~1032:1, so a chunk of
+/// whole). A file read whole over many chunks has no limit of its own, as a
+/// plain file has none: the reader's bytes are charged to the query's memory
+/// pool. gzip and zlib cannot exceed ~1032:1, so a chunk of
 /// [`COMPRESSED_CHUNK`] bytes stays within it; bzip2 and Zstandard can pass
 /// it. A bomb is an error, not an allocation.
 pub(crate) const MAX_PUSH_OUTPUT: usize = 128 << 20;
@@ -433,7 +454,7 @@ impl<D: Stream> Multi<D> {
                     return Err(corrupt(codec, "the stream made no progress"));
                 }
             } else {
-                full = self.pauses && out.len() == out.capacity();
+                full = self.pauses && self.dec.filled();
             }
         }
         Ok(())

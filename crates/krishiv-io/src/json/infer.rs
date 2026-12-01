@@ -11,6 +11,7 @@ use krishiv_kernels::json::decimal::{
     LONG_DECIMAL, NumberDecimal, is_not_decimal, merge_decimals, number_decimal, string_decimal,
 };
 use krishiv_kernels::text::java_parse_long;
+use krishiv_memory::Reservation;
 
 use super::decode::{JVal, Reason, Top, parse_line, parse_next};
 use super::options::{JsonOptions, sampling_ratio};
@@ -420,6 +421,8 @@ async fn for_each_line(
     let mut r = LineReader::new(ctx.file.size, range, true, ctx.o.line_sep.clone())
         .compressed(codec)
         .lenient(ctx.o.ignore_corrupt_files);
+    // The bytes the reader holds are reserved from the query's pool.
+    let mut held = ctx.io.reservation();
     loop {
         match r.next_line().map_err(|e| e.at(&ctx.file.display_path()))? {
             ReadChunk::End => return Ok(()),
@@ -451,15 +454,20 @@ async fn for_each_line(
                     .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
                 r.push(&need, &bytes)
                     .map_err(|e| e.at(&ctx.file.display_path()))?;
+                ctx.io
+                    .resize_reservation(&mut held, r.buffered_bytes())
+                    .await?;
             }
         }
     }
 }
 
-/// The text of `file`, read whole (`multiLine`).
-async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<String> {
+/// The text of `file`, read whole (`multiLine`), with the reservation of its
+/// bytes from the query's pool, to be held as long as the text is.
+async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)> {
     let codec = crate::text::codec::Codec::of_path(ctx.file.path.as_ref(), ctx.o.suffixes);
     let mut r = WholeReader::new(ctx.file.size, ByteRange::whole(ctx.file.size)).compressed(codec);
+    let mut held = ctx.io.reservation();
     loop {
         if let Some(need) = r.need() {
             let got = ctx
@@ -472,11 +480,18 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<String> {
                 .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
             r.push(&need, &bytes)
                 .map_err(|e| e.at(&ctx.file.display_path()))?;
+            ctx.io
+                .resize_reservation(&mut held, r.buffered_bytes())
+                .await?;
             continue;
         }
         let bytes = r.take().unwrap_or_default();
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        return Ok(ctx.o.charset.decode(bytes).into_owned());
+        let text = ctx.o.charset.decode(bytes).into_owned();
+        ctx.io
+            .resize_reservation(&mut held, text.capacity())
+            .await?;
+        return Ok((text, held));
     }
 }
 
@@ -582,7 +597,7 @@ pub(crate) fn infer<'a>(
             let mut part = None;
             for file in files {
                 let ctx = ctx_of(file);
-                let text = whole_text(&ctx)
+                let (text, _held) = whole_text(&ctx)
                     .await
                     .map_err(|e| e.at(&ctx.file.display_path()))?;
                 // One record per file, its first value, as the reader
