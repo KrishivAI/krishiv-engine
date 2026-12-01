@@ -13,6 +13,7 @@ on:
       - docker/**
       - .dockerignore
       - .github/workflows/docker.yml
+      - .github/workflows/publish-docker.yml
       - .github/scripts/docker-smoke.sh
       - examples/docker-compose/**
       - crates/krishiv-cli/Cargo.toml
@@ -93,3 +94,43 @@ jobs:
           docker run --rm krishiv:ci --version
           docker run --rm krishiv:ci sql -e "SELECT 1"
           .github/scripts/docker-smoke.sh krishiv:ci
+
+  # The arm64 build of publish-docker.yml, exactly as it runs there (buildx container driver, swap, BuildKit SBOM and
+  # max provenance) but not pushed: the v0.3.0 publish failed in the fat-LTO link with "cannot allocate memory" while
+  # the plain build above passes, and a tag is the only other way to try it. Runs on a change to either workflow or
+  # on a manual dispatch.
+  publish-build-arm64:
+    name: publish path (linux/arm64, not pushed)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Add swap for the release link
+        run: |
+          sudo fallocate -l 8G /swap-link
+          sudo chmod 600 /swap-link
+          sudo mkswap /swap-link
+          sudo swapon /swap-link
+          free -h
+          df -h /
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/arm64
+          build-args: KRISHIV_GIT_SHA=${{ github.sha }}
+          sbom: true
+          provenance: mode=max
+          outputs: type=image,name=krishiv:ci,push=false
+      - name: Memory and disk after the build
+        if: always()
+        run: |
+          free -h
+          df -h /
