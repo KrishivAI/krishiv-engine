@@ -326,22 +326,15 @@ def pandas_value(value: Any, data_type: DataType, zone: Any) -> Any:
 
 
 def _pandas_instant(value: datetime.datetime, zone: datetime.tzinfo) -> datetime.datetime:
-    """The naive ``value`` of a pandas column's cell read in ``zone``, as a datetime column is read
-    (:func:`_localized`): a wall time that occurs twice is the later one, and one that a DST gap skips is the end of
-    the gap."""
+    """The naive ``value`` of a pandas column's nested cell read in ``zone``. A wall time that a DST gap skips or
+    that occurs twice raises pandas' own error, as it does in PySpark's Connect client."""
     first = value.replace(tzinfo=zone, fold=0)
-    second = first.replace(fold=1)
-    before, after = first.utcoffset(), second.utcoffset()
-    if before is None or after is None or before == after:
+    if first.utcoffset() == first.replace(fold=1).utcoffset():
         return first
-    if before > after:
-        return second
-    import pyarrow as pa
-    import pyarrow.compute as pc
+    import pandas as pd
 
-    wall = pa.scalar(value, pa.timestamp("us"))
-    end: datetime.datetime = pc.assume_timezone(wall, str(zone), nonexistent="latest").as_py()  # ty: ignore[unresolved-attribute]
-    return end
+    instant: datetime.datetime = pd.Timestamp(value).tz_localize(str(zone)).to_pydatetime()
+    return instant
 
 
 def _check_struct_values(value: Any, values: list[Any], data_type: StructType) -> None:
@@ -491,17 +484,21 @@ def _localized(array: Any, target: DataType | None, zone: str, pa: Any, pc: Any,
     Connect client does it: read in the session zone ``zone`` at the top level and inside structs, lists and maps.
     ``target`` is the explicit schema's type, or ``None`` for an inferred ``timestamp``; under an inferred type, a
     naive timestamp inside any other Arrow container (a large or fixed-size list, a dictionary) is read as UTC.
-    ``ambiguous`` picks the ``earliest`` or ``latest`` instant of a wall time that occurs twice."""
+    A wall time that a DST gap skips raises. One that occurs twice raises too when ``ambiguous`` is ``raise`` (an
+    Arrow table), and is the later instant when it is ``latest`` (a pandas column)."""
     t = array.type
     if not _holds_naive_timestamp(t, pa):
         return array
     if pa.types.is_timestamp(t):
         if target is not None and not isinstance(target, TimestampType):
             return array
-        # An ambiguous time of an Arrow table is the earlier, as java.time reads it; of a pandas column the later,
-        # as PySpark's pandas conversion reads it. A time in a DST gap does not fail the conversion: it becomes the
-        # end of the gap (02:30 becomes 03:00; java.time would say 03:30).
-        return pc.assume_timezone(array, zone, ambiguous=ambiguous, nonexistent="latest")
+        try:
+            return pc.assume_timezone(array, zone, ambiguous=ambiguous, nonexistent="raise")
+        except pa.ArrowInvalid:
+            if ambiguous == "latest":
+                # PySpark localizes a pandas column with pandas: raise the error its client raises.
+                array.to_pandas().dt.tz_localize(zone, ambiguous=False)
+            raise
 
     def child(values: Any, kind: type, attribute: str) -> Any:
         if target is None:
@@ -547,7 +544,7 @@ def normalize_arrow_table(
     zone: str | None = None,
     targets: list[DataType | None] | None = None,
     ntz: bool = False,
-    ambiguous: str = "earliest",
+    ambiguous: str = "raise",
 ) -> Any:
     """``table`` cast column by column to the types of :func:`normalize_arrow_type` (all nullable).
 
