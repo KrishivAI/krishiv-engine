@@ -16,3 +16,5 @@ numpy==2.5.4; python_version >= "3.12"
 numpy==2.4.4; python_version < "3.12"
 # Stock Spark Connect client for the krishiv.start_local() tests (P3-T016): no JVM, pulls grpcio.
 pyspark-client==4.3.0
+# The IANA zones on Windows (a krishiv dependency there): pyarrow converts a zoned timestamp through zoneinfo.
+tzdata==2026.5
