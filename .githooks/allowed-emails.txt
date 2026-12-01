@@ -1,4 +1,11 @@
 # Emails a commit may carry: its author, and every Signed-off-by / Co-authored-by trailer.
 # One per line, lower case; '#' starts a comment. Checked by .githooks/check-identity.sh.
+# To admit an approved outside contributor, add their GitHub noreply address on its own line with a comment
+# naming the PR that approved them (owner approval required).
+
+# maintainers
 44522021+techgopal@users.noreply.github.com
 343708768+shehatathe@users.noreply.github.com
+
+# outside contributors
+ig-abhinav@users.noreply.github.com  # #729 (DCO)
