@@ -34,7 +34,16 @@
 //! - a projection passes each column the condition reads as a bare column (an alias would need
 //!   the condition rewritten, which the rule does not do);
 //! - it never moves through another semi, anti or existence join (`SemiAntiOrder` sorts those
-//!   stacks) nor through a filter.
+//!   stacks) nor through a filter;
+//! - a semi join stays where it is when an inner join of the tree below it equates a column its
+//!   condition reads with another column: above that join its runtime filter reaches the scans
+//!   of both columns through the equality (`krishiv-exec` equated sites; TPC-H q18's
+//!   `o_orderkey IN (...)` filters `lineitem` through `l_orderkey = o_orderkey`), below it only
+//!   the side it moved to. The whole tree is read, not only the path: which joins the path
+//!   crosses depends on join order, and a refusal that did would not be a fixed point;
+//! - a semi or anti join directly under a distinct (`INTERSECT`, `EXCEPT`) stays for eager
+//!   aggregation, which runs the distinct on both of its inputs (K5, TPC-DS q14/q38/q87): it then
+//!   probes the distinct keys, fewer than any input the walk would find below.
 
 use std::sync::Arc;
 
@@ -44,7 +53,7 @@ use krishiv_plan::{ExprNode, JoinCondition, JoinKind, LogicalPlan, PlanNode, Res
 
 use crate::dag;
 use crate::estimate::Estimator;
-use crate::expr::{AddrSet, Attrs, is_deterministic, references};
+use crate::expr::{AddrSet, Attrs, conjuncts, equality, is_deterministic, references};
 use crate::late_payload::shared_nodes;
 use crate::stats::Statistics;
 
@@ -65,6 +74,7 @@ pub(crate) fn rewrite(
     // Shared in the input plan; a rebuilt node (a child below it changed) stays shared, so its
     // new address is added as the walk meets it (children first: before any join above it).
     let mut shared = shared_nodes(&root);
+    let under_distinct = under_distinct(&root);
     let mut kept: Vec<Arc<LogicalPlan>> = Vec::new();
     let mut est = Estimator::with_propagation(stats, propagate);
     est.plan(&root);
@@ -74,8 +84,31 @@ pub(crate) fn rewrite(
             // Kept alive so the address is never reused while the set holds it.
             kept.push(Arc::clone(&p));
         }
+        if under_distinct.contains(&Arc::as_ptr(original)) {
+            return Ok(p);
+        }
         Ok(sink(p, &shared, &mut est))
     })
+}
+
+/// The semi and anti joins of `root` directly under a distinct (`eager::distinct_over_semi`),
+/// by their address in `root` (subquery plans not entered, as [`shared_nodes`]).
+fn under_distinct(root: &Arc<LogicalPlan>) -> AddrSet<LogicalPlan> {
+    let mut out = AddrSet::default();
+    let mut seen = AddrSet::default();
+    let mut stack = vec![Arc::clone(root)];
+    while let Some(p) = stack.pop() {
+        if !seen.insert(Arc::as_ptr(&p)) {
+            continue;
+        }
+        if let PlanNode::Aggregate { input, .. } = &p.node
+            && crate::eager::distinct_over_semi(&p)
+        {
+            out.insert(Arc::as_ptr(input));
+        }
+        p.for_each_child(&mut |c| stack.push(Arc::clone(c)));
+    }
+    out
 }
 
 /// One step down from a node: the child the join moves into.
@@ -113,6 +146,16 @@ fn sink(
         .filter(|id| refs.contains(id))
         .collect();
     if needed.is_empty() {
+        return p;
+    }
+    if matches!(
+        &p.node,
+        PlanNode::Join {
+            kind: JoinKind::LeftSemi,
+            ..
+        }
+    ) && anchored(left, &needed, shared)
+    {
         return p;
     }
     let here = est.plan(left);
@@ -216,6 +259,53 @@ fn next(at: &LogicalPlan, needed: &Attrs) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+/// Whether an inner or cross join of the tree under `left` (through what the walk may enter:
+/// projections, inner and cross joins on both sides, an outer join's preserved side) equates a
+/// column of `needed` with another column (module docs).
+fn anchored(left: &Arc<LogicalPlan>, needed: &Attrs, shared: &AddrSet<LogicalPlan>) -> bool {
+    let mut stack = vec![Arc::clone(left)];
+    let mut seen = 0;
+    while let Some(at) = stack.pop() {
+        seen += 1;
+        if seen > MAX_WALK || shared.contains(&Arc::as_ptr(&at)) {
+            continue;
+        }
+        match &at.node {
+            PlanNode::Project { input, .. } => stack.push(Arc::clone(input)),
+            PlanNode::Join {
+                left,
+                right,
+                kind,
+                condition,
+            } => {
+                if let (JoinKind::Inner | JoinKind::Cross, JoinCondition::On(c)) = (kind, condition)
+                    && equates(c, needed)
+                {
+                    return true;
+                }
+                match kind {
+                    JoinKind::Inner | JoinKind::Cross => {
+                        stack.push(Arc::clone(left));
+                        stack.push(Arc::clone(right));
+                    }
+                    JoinKind::LeftOuter => stack.push(Arc::clone(left)),
+                    JoinKind::RightOuter => stack.push(Arc::clone(right)),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a conjunct of `cond` is an equality of a column in `needed` and one outside it.
+fn equates(cond: &Arc<krishiv_plan::Expr>, needed: &Attrs) -> bool {
+    conjuncts(cond)
+        .iter()
+        .any(|c| equality(c).is_some_and(|[a, b]| needed.contains(&a.id) != needed.contains(&b.id)))
 }
 
 fn child_of(p: &LogicalPlan, child: usize) -> Option<Arc<LogicalPlan>> {

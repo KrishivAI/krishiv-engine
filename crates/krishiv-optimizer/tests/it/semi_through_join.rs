@@ -2,7 +2,8 @@
 //! `SemiJoinThroughJoin` (`krishiv.optimizer.semiJoinThroughJoin`, perf lever EA1): a semi or
 //! anti join whose condition reads one input of the inner joins below it moves to that input
 //! when statistics say it holds at most half the rows; with the key off, without statistics, when
-//! the input is larger (TPC-H q21) or when the condition may raise it stays. Every arm returns the
+//! the input is larger (TPC-H q21), when a crossed join equates its key (TPC-H q18), under an
+//! `INTERSECT`'s distinct or when the condition may raise it stays. Every arm returns the
 //! rows the plan as written returns, and the plans are fixed points.
 
 use std::sync::Arc;
@@ -229,6 +230,28 @@ fn q21_keeps_its_semi_joins_above_the_joins_that_reduce_them() {
     let stats = crate::join_order::fixture();
     let on = run(&plan, &stats, true);
     let off = run(&plan, &stats, false);
+    assert!(on.structurally_eq(&off), "{on}");
+}
+
+/// TPC-H q18: `o_orderkey IN (...)` reads the key `lineitem` joins `orders` on, so the semi join
+/// stays above that join, where its runtime filter reaches both scans through the equality.
+#[test]
+fn q18_keeps_its_semi_join_above_the_join_on_its_key() {
+    let plan = support::resolve(&support::tpch_sql(18), &support::ctx());
+    let stats = crate::join_order::fixture();
+    let on = run(&plan, &stats, true);
+    let off = run(&plan, &stats, false);
+    assert!(on.structurally_eq(&off), "{on}");
+}
+
+/// An `INTERSECT` whose semi join reads `store` alone stays under its distinct, which eager
+/// aggregation runs on both inputs (K5) instead.
+#[test]
+fn an_intersect_stays_for_the_distinct_split() {
+    let d = ds();
+    let sql = "SELECT s_state FROM store_sales, store WHERE ss_store_sk = s_store_sk \
+               INTERSECT SELECT ca_state FROM customer_address WHERE ca_gmt_offset < -6";
+    let (on, off) = both(&d, sql);
     assert!(on.structurally_eq(&off), "{on}");
 }
 
