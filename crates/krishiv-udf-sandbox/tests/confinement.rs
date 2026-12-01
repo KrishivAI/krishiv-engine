@@ -41,6 +41,7 @@ fn trampoline_child() {
         rust_side_checks(args);
         return;
     }
+    let _held = std::env::var_os(BALLAST_VAR).map(|_| hold_address_space());
     // Returns only on failure. The test then returns normally rather than exiting from this (possibly
     // confined) thread, so libtest's unconfined main thread exits and coverage data is written.
     let code = trampoline_main(args);
@@ -49,6 +50,21 @@ fn trampoline_child() {
         "\nR:trampoline_exit:{}",
         if failed { "failed" } else { "other" }
     );
+}
+
+/// Set with [`CHILD_VAR`]: hold 1 GiB of address space before entering the sandbox.
+const BALLAST_VAR: &str = "KRISHIV_SANDBOX_TEST_BALLAST";
+
+/// Leaves this process as the server's trampoline can be: 1 GiB of address space held already, and an
+/// allocator that serves small blocks from memory it has but needs the kernel for a large one. The returned
+/// values must live until the sandbox is entered.
+fn hold_address_space() -> (Vec<u8>, Vec<u8>) {
+    let ballast = Vec::<u8>::with_capacity(1 << 30);
+    // A freed block between two live ones: room for the small allocations, none for 64 KiB.
+    let spare = Vec::<u8>::with_capacity(48 << 10);
+    let guard = Vec::<u8>::with_capacity(2 << 10);
+    drop(std::hint::black_box(spare));
+    std::hint::black_box((ballast, guard))
 }
 
 /// Set with [`CHILD_VAR`]: confine this thread with `confine` (no `exec`) and check the layers from Rust.
@@ -431,6 +447,38 @@ check("huge_alloc", lambda: bytearray(1 << 31))
     );
     assert_eq!(o.get("small_file"), "ok");
     assert_eq!(o.get("huge_alloc"), "MemoryError:");
+}
+
+/// QA3-19: the worker's address-space limit binds the interpreter, not the trampoline's own entry. The
+/// server's trampoline can be above the limit already; with the limit set early, its next mapping failed, the
+/// interpreter's loader went unfound and `execve` was refused with `EACCES`. The trampoline here is above the
+/// limit too ([`hold_address_space`]); the tunables keep glibc from holding spare room of its own.
+#[test]
+fn a_trampoline_above_the_limit_still_starts_the_worker() {
+    let d = dirs();
+    let python = python();
+    let mut spec = SandboxSpec::new(&python, &d.private);
+    spec.args = vec!["-I".into(), "-c".into(), "print('R:started:ok')".into()];
+    spec.read_paths = SandboxSpec::system_read_paths();
+    spec.read_paths.extend(interpreter_paths(&python));
+    spec.limits.address_space = Some(256 << 20);
+    let o = run_child(
+        &spec.to_args(),
+        &[
+            (BALLAST_VAR, "1"),
+            (
+                "GLIBC_TUNABLES",
+                "glibc.malloc.top_pad=0:glibc.malloc.arena_max=1",
+            ),
+        ],
+    );
+    assert_eq!(
+        o.results.get("started").map(String::as_str),
+        Some("ok"),
+        "{:?}\nstderr: {}",
+        o.results,
+        o.stderr
+    );
 }
 
 #[test]

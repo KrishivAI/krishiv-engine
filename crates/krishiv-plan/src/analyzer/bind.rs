@@ -834,7 +834,10 @@ pub(super) fn lower_sql(
             .map_err(|e| AnalysisError::new(e, origin))?;
         &bound
     };
-    let lowered = super::time_window::rewrite(Arc::clone(frontend.lower(query, source)?.root()))?;
+    let lowered = super::time_window::rewrite(
+        Arc::clone(frontend.lower(query, source)?.root()),
+        super::time_window::Names::of(&ctx.conf),
+    )?;
     // SQL text follows the session's CTE precedence like the plan around it.
     let policy = super::legacy::CtePolicy {
         precedence: ctx.conf.cte_precedence,

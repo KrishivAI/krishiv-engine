@@ -13,9 +13,9 @@
 //! for `from_json`; `DROPMALFORMED` is rejected with
 //! `PARSE_MODE_UNSUPPORTED`). A `locale` other than `en-US` is refused
 //! ([`check_locale`]). Unknown options are ignored, as Spark's reader
-//! ignores them, and the file options (`multiLine`,
-//! `columnNameOfCorruptRecord`, `samplingRatio`, `timeFormat`, ...) have no
-//! scalar meaning and are ignored. Every boolean option, the ignored
+//! ignores them, and the file options (`multiLine`, `samplingRatio`, ...)
+//! have no scalar meaning and are ignored. `columnNameOfCorruptRecord` names
+//! the `from_json` column that receives a malformed record's text. Every boolean option, the ignored
 //! `multiLine`, `pretty`, `writeNonAsciiCharacterAsCodePoint` and
 //! `useUnsafeRow` included, must be `true` or `false` in any case
 //! ([`crate::text::option_to_boolean`]), as Spark builds `JSONOptions`.
@@ -128,9 +128,29 @@ pub struct JsonOptions {
     /// every digit (a `from_json` reader flag set from the
     /// profile); 4.3 (`false`, the default) keeps nine.
     pub time_micros_only: bool,
+    /// Without a `dateFormat`, a date text the default grammar does not read
+    /// is read as a day count (Spark's fallback, on unless
+    /// `enableDateTimeParsingFallback` is `false`).
+    pub date_default_fallback: bool,
+    /// `columnNameOfCorruptRecord` (a `from_json` reader flag): the top-level
+    /// struct field of exactly this name is not read from the document; it is
+    /// the raw text of a malformed record and `NULL` otherwise. `None` is
+    /// Spark's default name, [`DEFAULT_CORRUPT_COLUMN`].
+    pub corrupt_column: Option<String>,
 }
 
+/// Spark's default of `spark.sql.columnNameOfCorruptRecord`.
+pub const DEFAULT_CORRUPT_COLUMN: &str = "_corrupt_record";
+
 impl JsonOptions {
+    /// The corrupt-record column's name.
+    #[must_use]
+    pub fn corrupt_column_name(&self) -> &str {
+        self.corrupt_column
+            .as_deref()
+            .unwrap_or(DEFAULT_CORRUPT_COLUMN)
+    }
+
     /// The defaults (no options argument).
     #[must_use]
     pub fn new() -> Self {
@@ -140,6 +160,7 @@ impl JsonOptions {
             allow_single_quotes: true,
             allow_non_numeric_numbers: true,
             ignore_null_fields: true,
+            date_default_fallback: true,
             ..Self::default()
         }
     }
@@ -208,7 +229,11 @@ impl JsonOptions {
         }
         for (name, value) in options {
             match name.to_ascii_lowercase().as_str() {
-                "enabledatetimeparsingfallback" => out.datetime_fallback = flag(name, value)?,
+                "enabledatetimeparsingfallback" => {
+                    out.datetime_fallback = flag(name, value)?;
+                    out.date_default_fallback = out.datetime_fallback;
+                }
+                "columnnameofcorruptrecord" => out.corrupt_column = Some(value.clone()),
                 "dateformat" if legacy => {
                     out.date_format = Some(DateTimePattern::new_fast(value));
                     out.date_output = Some(DateTimePattern::new_fast(value));
@@ -280,8 +305,8 @@ impl JsonOptions {
                         _ => out.mode,
                     };
                 }
-                // The file-only options (`columnNameOfCorruptRecord`,
-                // `samplingRatio`, ...) and anything unknown.
+                // The file-only options (`samplingRatio`, ...) and anything
+                // unknown.
                 _ => {}
             }
         }

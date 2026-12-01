@@ -3,7 +3,7 @@
 //! is the one Spark 4.2.0 names (each partition's records reduced without a
 //! seed, then folded into an empty struct). Expected texts are from a
 //! Spark 4.2.0 `spark-shell` run (`local[1]`; `local[*]` gives the same for
-//! one file).
+//! one file). And the memory inference reserves for what its readers hold.
 
 use std::sync::Arc;
 
@@ -233,4 +233,42 @@ fn failfast_names_a_top_level_timestamp_ntz() {
     }));
     let e = infer(b"\"2024-01-02T03:04:05\"\n", &o).expect_err("FAILFAST");
     assert_eq!(named(&e), "TIMESTAMP_NTZ");
+}
+
+/// Inference reserves what its readers hold, at the decompressed size, for
+/// files read by lines and whole (`multiLine`): a few compressed bytes cannot
+/// be held past the query's limit.
+#[test]
+fn inference_reserves_the_decompressed_bytes() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    // One record of 4 MiB, so that either reader holds all of it.
+    let file = format!("{{\"a\":\"{}\"}}\n", "x".repeat(4 << 20));
+    let packed = zstd::bulk::compress(file.as_bytes(), 3).expect("compress");
+    assert!(packed.len() < 64 << 10, "{}", packed.len());
+    let (rt, sched, files) = stage(&[("f.json.zst", &packed)]);
+    for multi_line in ["false", "true"] {
+        let o = options(&serde_json::json!({"multiLine": multi_line}));
+        let root = TreePool::new(&MemoryConfig::default());
+        let query = root.child("q", None);
+        let io = sched.context().with_memory(Arc::clone(&query));
+        rt.block_on(JsonFormat.infer_schema(&io, &files, &o))
+            .map_err(|e| e.into_error("f.json.zst"))
+            .expect("infer");
+        assert!(
+            query.peak_reserved() >= file.len(),
+            "multiLine {multi_line}: {}",
+            query.peak_reserved()
+        );
+        assert_eq!(query.reserved(), 0, "everything is released");
+        let tiny = TreePool::new(&MemoryConfig {
+            limit: Some(1 << 20),
+            ..MemoryConfig::default()
+        });
+        let io = sched.context().with_memory(tiny.child("q", None));
+        let e = rt
+            .block_on(JsonFormat.infer_schema(&io, &files, &o))
+            .expect_err("a 1 MiB pool cannot hold the record")
+            .into_error("f.json.zst");
+        assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+    }
 }

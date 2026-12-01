@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use futures::{StreamExt, TryStreamExt};
 use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
 use krishiv_kernels::text::{java_parse_double, java_parse_long};
+use krishiv_memory::Reservation;
 
 use super::decode::skip_line;
 use super::options::CsvOptions;
@@ -364,7 +365,8 @@ async fn for_each_line(
                     .into_iter()
                     .next()
                     .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-                r.push(&need, &bytes)?;
+                r.push(&need, &bytes)
+                    .map_err(|e| e.at(&file.display_path()))?;
             }
         }
     }
@@ -372,7 +374,7 @@ async fn for_each_line(
 
 /// The lines of `range` of `file`; a compressed file is read whole.
 fn line_reader(file: &FileRef, range: ByteRange, o: &CsvOptions) -> LineReader {
-    let codec = crate::text::codec::Codec::of_path(file.path.as_ref());
+    let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
     let range = if codec.is_some() {
         ByteRange::whole(file.size)
     } else {
@@ -460,7 +462,7 @@ impl Part {
 
     fn push(&mut self, range: &Range<u64>, bytes: &Bytes) -> FormatResult<()> {
         match &mut self.reading {
-            Some((_, r)) => r.push(range, bytes),
+            Some((file, r)) => r.push(range, bytes).map_err(|e| e.at(&file.display_path())),
             None => Err(FormatError::Other(internal("bytes for no split"))),
         }
     }
@@ -514,10 +516,16 @@ async fn infer_part(io: &IoContext, sh: &Arc<Shared>, mut part: Part) -> FormatR
     }
 }
 
-/// The text of `file`, read whole (`multiLine`).
-async fn whole_text(io: &IoContext, file: &FileRef, o: &CsvOptions) -> FormatResult<String> {
-    let mut r = WholeReader::new(file.size, ByteRange::whole(file.size))
-        .compressed(crate::text::codec::Codec::of_path(file.path.as_ref()));
+/// The text of `file`, read whole (`multiLine`), with the reservation of its
+/// bytes from the query's pool, to be held as long as the text is.
+async fn whole_text(
+    io: &IoContext,
+    file: &FileRef,
+    o: &CsvOptions,
+) -> FormatResult<(String, Option<Reservation>)> {
+    let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
+    let mut r = WholeReader::new(file.size, ByteRange::whole(file.size)).compressed(codec);
+    let mut held = io.reservation();
     loop {
         if let Some(need) = r.need() {
             let got = io.get_ranges(file, std::slice::from_ref(&need)).await?;
@@ -525,12 +533,16 @@ async fn whole_text(io: &IoContext, file: &FileRef, o: &CsvOptions) -> FormatRes
                 .into_iter()
                 .next()
                 .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-            r.push(&need, &bytes)?;
+            r.push(&need, &bytes)
+                .map_err(|e| e.at(&file.display_path()))?;
+            io.resize_reservation(&mut held, r.buffered_bytes()).await?;
             continue;
         }
         let bytes = r.take().unwrap_or_default();
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        return Ok(o.charset.decode(bytes).into_owned());
+        let text = o.charset.decode(bytes).into_owned();
+        io.resize_reservation(&mut held, text.capacity()).await?;
+        return Ok((text, held));
     }
 }
 
@@ -622,10 +634,10 @@ pub(crate) fn infer<'a>(
     o: &'a FormatOptions,
 ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
     Box::pin(async move {
-        for f in files {
-            crate::text::check_plain(f.path.as_ref())?;
-        }
         let opts = CsvOptions::new(o, false)?;
+        for f in files {
+            crate::text::check_plain(f.path.as_ref(), opts.suffixes)?;
+        }
         let dt = Datetimes::csv(o, Purpose::Parse)?;
         let date =
             DateTimePattern::new(o.str("dateFormat").unwrap_or("yyyy-MM-dd"), Purpose::Parse)?;
@@ -651,7 +663,7 @@ pub(crate) fn infer<'a>(
         if opts.multi_line {
             let record_tok = Tokenizer::new(opts.syntax.clone());
             for file in files {
-                let text = whole_text(io, file, &opts)
+                let (text, _held) = whole_text(io, file, &opts)
                     .await
                     .map_err(|e| e.at(&file.display_path()))?;
                 let (mut pos, mut first_of_file) = (0, true);
@@ -680,7 +692,8 @@ pub(crate) fn infer<'a>(
                 .map(|f| SplitFile {
                     size: f.size,
                     // A compressed file is one split, sampled once.
-                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref()).is_none(),
+                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref(), opts.suffixes)
+                        .is_none(),
                 })
                 .collect();
             let parts = plan(&split_config(o)?, &listing);

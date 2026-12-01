@@ -84,6 +84,12 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_COMPRESSED_CHUNK_TOO_LARGE" : {
+    "message" : [
+      "One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_CONCURRENT_COMMIT" : {
     "message" : [
       "The write to <root> conflicts with a commit made after it started (log version <version>). Another writer changed the directory; retry the write."

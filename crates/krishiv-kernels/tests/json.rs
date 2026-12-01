@@ -798,7 +798,8 @@ fn read_failfast_valid_unaffected_and_malformed_fails() {
 
 /// A malformed record in PERMISSIVE mode is a struct of NULLs, not a NULL
 /// struct, whether the lexer fails at once (`nope`), mid-document (a
-/// truncated object) or in a string escape; a non-struct target stays NULL.
+/// truncated object), in a string escape or the document is JSON `null`; a
+/// non-struct target stays NULL.
 #[test]
 fn read_malformed_records_are_structs_of_nulls() {
     let target = struct_of(vec![Field::new("a", DataType::Int32, true)]);
@@ -815,7 +816,7 @@ fn read_malformed_records_are_structs_of_nulls() {
     );
     let st = out.as_any().downcast_ref::<StructArray>().unwrap();
     let valid: Vec<bool> = (0..st.len()).map(|i| st.is_valid(i)).collect();
-    assert_eq!(valid, [true, true, true, true, false]);
+    assert_eq!(valid, [true, true, true, true, true]);
     let a: Vec<Option<i32>> = st.column(0).as_primitive::<Int32Type>().iter().collect();
     assert_eq!(a, [None, None, None, Some(2), None]);
     let list = list_of(Arc::new(Field::new("element", DataType::Int32, true)));

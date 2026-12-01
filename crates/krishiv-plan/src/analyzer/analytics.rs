@@ -416,6 +416,7 @@ impl Resolver<'_> {
             ));
         }
         let bound = self.group_keys(&c, &flat, &items, env)?;
+        self.refuse_session_range(bound.iter().map(|b| &*b.expr), p.origin)?;
         let mut memo = HashMap::new();
         // The distinct expressions, and the sets as positions among them.
         let mut distinct: Vec<usize> = Vec::new();

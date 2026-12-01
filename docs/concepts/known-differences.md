@@ -57,6 +57,20 @@ Spark readers, but other tools that list the directory see it. `krishiv.sql.file
 Spark's plain commit for a new directory; a directory that already has a log keeps being written through it, so
 do not delete the log from a table you still append to.
 
+## Zstandard text files under the Spark 3.5 and 4.0 profiles
+
+CSV, JSON and text reads decompress `.zst` and `.zstd` files from the 4.1 profile on. Under the 3.5 and 4.0 profiles
+Krishiv refuses them with `KRISHIV_UNSUPPORTED_FEATURE`: stock Spark 3.5.9 and 4.0.5 fail on `.zst`, and read a
+`.zstd` file's compressed bytes as text, which Krishiv does not do. `krishiv.io.text.compressionSuffixes = extended`
+(an admin setting) reads both there.
+
+## A compressed text chunk that inflates past 128 MiB
+
+A read of a compressed CSV, JSON or text file fails with `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` when one 64 KiB chunk
+of it inflates to more than 128 MiB that Krishiv would have to hold at once: for Zstandard, one record, or a file
+read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
+limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
+
 ## A malformed value of a Spark config key fails at `SET`
 
 A Spark key that Krishiv maps to a typed setting (for example
@@ -157,6 +171,20 @@ expands the star first, so it leaves the added column out of a bare `*`. Three c
   `UNRESOLVED_COLUMN`.
 - A `*` next to a window call in a `WHERE` or `ORDER BY`, and `struct(*)` next to one, are not pinned against a
   Spark run; the star may include a trailing `window` column.
+
+## Grouping a `session_window` column
+
+`session_window(..)` merges sessions when `GROUP BY` names it: the call itself, its select item's position or
+alias, or `GROUP BY ALL`. Spark also merges when a grouping or `DISTINCT` takes the column from a select list,
+a subquery, a CTE or a DataFrame column (`select(session_window(..).alias("w")).groupBy("w")`); Krishiv refuses
+those with `KRISHIV_UNSUPPORTED_FEATURE`: write the call in `GROUP BY`. Two cases still differ without an error:
+grouping again by the column an aggregate already merged (also `dropDuplicates` on it) groups equal ranges only,
+and so does a `struct` field that holds the column.
+Also refused, where Spark answers: a constant grouping key beside the session window (`GROUP BY 1, 2` with a
+literal select item), and a select item that reads the window's alias (`w.start` next to `session_window(..) AS w`)
+grouped by that alias.
+
+Pinned by `crates/krishiv-session/tests/time_window_oracle.rs`.
 
 ## `session_window` over a string time column
 
@@ -1039,6 +1067,18 @@ a left row left with none) and the `NEAREST_BY_JOIN.*` errors. `EXPLAIN` shows a
 top-k per left row. The `CROSS_JOIN_NOT_ENABLED` check runs when the statement is parsed, where Spark's runs in the
 optimizer, so `CREATE VIEW v AS SELECT ... NEAREST BY ...` under `spark.sql.crossJoin.enabled=false` fails here and
 succeeds in Spark.
+
+## Malformed records in `from_json` and `from_xml`
+
+The corrupt-record column, partial results and `FAILFAST` follow Spark. These differ:
+
+- The session setting `spark.sql.columnNameOfCorruptRecord` is not read by the functions; pass the
+  `columnNameOfCorruptRecord` option.
+- A `FAILFAST` error of `from_json` quotes the record's text; Spark quotes the row it read from it.
+- `spark.sql.json.enablePartialResults` is not read: partial results are always kept.
+- A `CHAR`, `VARCHAR` or collated type in a `from_json` schema is `PARSE_SYNTAX_ERROR`; Spark refuses `CHAR` and
+  `VARCHAR` as `UNSUPPORTED_CHAR_OR_VARCHAR_AS_STRING` and reads a collated string.
+- A `VOID` field whose JSON value is an object: Spark then reads the fields after it as NULL, Krishiv reads them.
 
 ## A killed write leaves finished files that a Spark reader counts
 Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
