@@ -664,8 +664,12 @@ impl RowTable {
                     .map(|r| u32::try_from(r).unwrap_or(u32::MAX))
                     .collect();
                 for (acc, from) in dst.accs.iter_mut().zip(&part.accs) {
-                    acc.resize(start + ids.len());
-                    acc.merge(&to, &from.state(ids)?)?;
+                    // Plain copies where the kind has vector states, else
+                    // its states as columns merged into the new rows.
+                    if !acc.gather_from(from, ids)? {
+                        acc.resize(start + ids.len());
+                        acc.merge(&to, &from.state(ids)?)?;
+                    }
                 }
             }
             widen_fault(copied)?;

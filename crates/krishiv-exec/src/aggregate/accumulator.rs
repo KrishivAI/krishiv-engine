@@ -1268,6 +1268,13 @@ pub(crate) use results::{decimal_unscaled_in, narrow};
 
 mod output;
 
+mod gather;
+
+/// The gather of a widening table against its state and merge path.
+#[cfg(test)]
+#[cfg(not(loom))]
+mod gather_tests;
+
 mod fold;
 
 mod helpers;
