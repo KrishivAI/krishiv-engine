@@ -208,11 +208,25 @@ async fn run_case(
     group_bytes: usize,
     checks: AsOfChecks,
 ) -> Result<Run> {
+    run_sized(case, left, right, (batch_rows, 5), group_bytes, checks).await
+}
+
+/// [`run_case`] with the engine's batch size too: `(input batch rows, engine batch rows)`. Five
+/// engine rows put chunk and slice boundaries everywhere; a slice is the left rows of one key in
+/// one engine batch, and each slice reads the group from its start.
+async fn run_sized(
+    case: Case,
+    left: &[Row],
+    right: &[Row],
+    (batch_rows, batch_size): (usize, usize),
+    group_bytes: usize,
+    checks: AsOfChecks,
+) -> Result<Run> {
     let limit = 64 << 20;
     let root: Arc<TreePool> = root(limit);
     let (_manager, scope) = spill();
     let config = ExecConfig {
-        batch_size: 5,
+        batch_size,
         join_merge_buffer_bytes: group_bytes,
         ..ExecConfig::default()
     };
@@ -346,7 +360,9 @@ async fn the_scan_matches_find_best_backward() {
 
 /// One key with more open left rows than one pair batch (1,024) and a group of thousands of
 /// rows: with a residual a batch of pairs ends mid-chunk and the open rows' best rows carry
-/// across chunks of a spilled group.
+/// across chunks of a spilled group. Engine batches of thousands of rows: a slice then holds
+/// more open rows than a pair batch (and its scan yields between steps), and the spilled group
+/// is read a few times, not once per five left rows.
 #[tokio::test]
 async fn many_open_rows_over_a_spilled_group() {
     let mut g = Gen(7);
@@ -366,12 +382,12 @@ async fn many_open_rows_over_a_spilled_group() {
             exact: true,
             residual,
         };
-        for (batch_rows, group_bytes) in [(4_096, usize::MAX), (512, 4_096)] {
-            let got = run_case(
+        for (batch_rows, group_bytes) in [(4_096, usize::MAX), (2_048, 16_384)] {
+            let got = run_sized(
                 case,
                 &left,
                 &right,
-                batch_rows,
+                (batch_rows, batch_rows),
                 group_bytes,
                 AsOfChecks::default(),
             )

@@ -294,6 +294,10 @@ pub(crate) struct AsOfCursor {
     /// Its right row: backward the first right row that passed a left row, forward the group's
     /// last right row with a value (read to the group's end at the key's end).
     extreme_right: Option<Pick>,
+    /// Comparisons (and weighted residual pairs) of the out-of-order scan since this driver last
+    /// yielded: a slice is decided only at its end, so its steps make no output that would end the
+    /// driver's turn ([`SCAN_STEP_COMPARISONS`]).
+    work: usize,
 }
 
 /// A left row matched at a right row, waiting for the next right row with a value.
@@ -345,6 +349,14 @@ pub(crate) struct AsOfSlice {
     /// sort value is not NULL: Spark's comparison raises at its first right row.
     failed: Option<usize>,
 }
+
+/// Left-right comparisons one step of an out-of-order scan makes before it yields
+/// ([`Merge::as_of_scan`]): a chunk of thousands of right rows against thousands of open left
+/// rows is millions of comparisons, longer than a driver may run without yielding.
+const SCAN_STEP_COMPARISONS: usize = 1 << 18;
+
+/// A residual pair's weight against [`SCAN_STEP_COMPARISONS`]: it is gathered and evaluated.
+const PAIR_WORK: usize = 64;
 
 impl Merge {
     /// The slice of left rows `start..end` of the current batch, its as-of values encoded. Its
@@ -458,8 +470,13 @@ impl Merge {
                 .right
                 .encode(&c.batch.data().slice(c.start, c.end - c.start))?,
         };
+        let mut work = 0;
         let visited = if a.scan {
             self.as_of_scan(&a, &mut slice, &c, &values)
+                .map(|(visited, done)| {
+                    work = done;
+                    visited
+                })
         } else if filtered {
             self.as_of_filtered(&a, &mut slice, &c, &values)
         } else {
@@ -485,6 +502,11 @@ impl Merge {
                 .fetch_max(held.len() as u64, Ordering::Relaxed);
         }
         self.phase = Phase::AsOf(slice);
+        self.as_of_cursor.work = self.as_of_cursor.work.saturating_add(work);
+        if self.as_of_cursor.work >= SCAN_STEP_COMPARISONS {
+            self.as_of_cursor.work = 0;
+            tokio::task::yield_now().await;
+        }
         Ok(())
     }
 
@@ -746,16 +768,17 @@ impl Merge {
     /// on pairs not yet evaluated stops the chunk until they are. Each right row costs the open
     /// rows only. A value whose cast failed raises where Spark's comparison would: a left one at
     /// its first right row, a right one when the scan reaches it with a row open. The right rows
-    /// it moved past, as a count.
+    /// it moved past and the work it did (comparisons, and [`PAIR_WORK`] per residual pair), as
+    /// counts.
     fn as_of_scan(
         &mut self,
         a: &AsOfMerge,
         slice: &mut AsOfSlice,
         c: &Chunk,
         values: &Rows,
-    ) -> Result<u64> {
+    ) -> Result<(u64, usize)> {
         let Some(l) = self.left.current.clone() else {
-            return Ok(0);
+            return Ok((0, 0));
         };
         if self.chunks.row < c.end
             && let Some(k) = slice.failed.take()
@@ -783,7 +806,14 @@ impl Merge {
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         let mut pending = vec![false; slice.end - slice.start];
         let mut waiting: Vec<usize> = Vec::new();
+        // Comparisons this step made: each right row costs the open rows, so a step stops past
+        // [`SCAN_STEP_COMPARISONS`] (after one row at least) and the next goes on from that row.
+        let mut compared = 0;
         while self.chunks.row < c.end && !slice.undecided.is_empty() {
+            if compared >= SCAN_STEP_COMPARISONS {
+                break;
+            }
+            compared += slice.undecided.len();
             let r = self.chunks.row;
             let null = right_nulls.as_ref().is_some_and(|n| n.is_null(r));
             let cast_failed = null
@@ -829,7 +859,7 @@ impl Merge {
             visited += 1;
         }
         let Some(filter) = filter.filter(|_| !pairs.is_empty()) else {
-            return Ok(visited);
+            return Ok((visited, compared));
         };
         let left_idx: Vec<(usize, usize)> = pairs.iter().map(|&(i, _)| (0, i)).collect();
         let right_idx: Vec<(usize, usize)> = pairs.iter().map(|&(_, r)| (0, r)).collect();
@@ -856,7 +886,10 @@ impl Merge {
                 slice.best[i - slice.start] = Some(pick(r));
             }
         }
-        Ok(visited)
+        Ok((
+            visited,
+            compared.saturating_add(pairs.len().saturating_mul(PAIR_WORK)),
+        ))
     }
 
     /// The key's left rows are done: the rows still waiting for their next passing right row
