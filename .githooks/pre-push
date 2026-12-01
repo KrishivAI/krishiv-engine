@@ -7,7 +7,7 @@
 # files a push changes (format --check + check), as CI does; skipped with a
 # message when uv is not installed (KRISHIV_UVX overrides the command).
 # Scoped checks (merge pipeline): `cargo xtask workflow-lint` when .github changed, and
-# `cargo nextest` for the crates the push touches (scope.sh; the workspace for a root
+# `cargo nextest` for the crates the branch touches since it left origin/main (scope.sh; the workspace for a root
 # Cargo.toml/Cargo.lock, toolchain, .cargo/ change). A change only under tests/ or
 # .config/nextest.toml runs no tests locally. KRISHIV_HOOKS_FULL=1 runs the whole workspace;
 # KRISHIV_SKIP_TESTS=1 skips the tests; a missing cargo-nextest skips them with a message.
@@ -89,7 +89,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       status=1
     fi
     if [ -n "$base" ] && [ "$status" = 0 ] && ! scoped_checks "$base" "$local_sha"; then
-      echo "pre-push: scoped checks failed (bypass once with KRISHIV_SKIP_TESTS=1; CI runs everything)" >&2
+      echo "pre-push: scoped checks failed (KRISHIV_SKIP_TESTS=1 skips the tests only, not workflow-lint; CI runs everything)" >&2
       status=1
     fi
   fi

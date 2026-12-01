@@ -59,7 +59,7 @@ chmod +x "$tmp/fakebin/cargo" "$tmp/fakebin/cargo-nextest"
 
 if out=$(PATH="$tmp/fakebin:$PATH" git push origin feature/c 2>&1); then fail "push with failing tests was allowed: $out; log: $(cat "$tmp/cargo.log" 2>&1)"; fi
 case "$out" in *"scoped checks failed"*) echo "ok: failing tests refuse the push" ;; *) fail "no refusal message: $out" ;; esac
-grep -q -- '-p a' "$tmp/cargo.log" || fail "nextest was not scoped to crate a: $(cat "$tmp/cargo.log")"
+grep -qxF -- 'nextest run -p a --locked --no-tests=pass --status-level fail --final-status-level fail' "$tmp/cargo.log" || fail "nextest was not scoped to crate a: $(cat "$tmp/cargo.log")"
 PATH="$tmp/fakebin:$PATH" KRISHIV_SKIP_TESTS=1 git push -q origin feature/c >/dev/null 2>&1 || fail "KRISHIV_SKIP_TESTS=1 did not let the push through"
 echo "ok: KRISHIV_SKIP_TESTS=1 lets the push through"
 

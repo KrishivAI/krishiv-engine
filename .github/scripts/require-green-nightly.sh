@@ -54,33 +54,35 @@ nightly="repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs"
 # run_failures <run id>: prints the `ci /` jobs that are neither successful nor skipped; returns 2 when it has no `ci /` jobs.
 run_failures() {
   local jobs
-  jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" --paginate --jq '.jobs[] | select(.name | startswith("ci / ")) | [.name, .conclusion] | @tsv')
+  # a failed page request must not leave a partial list that looks green
+  jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" --paginate --jq '.jobs[] | select(.name | startswith("ci / ")) | [.name, .conclusion] | @tsv') \
+    || { echo "::error::could not list the jobs of nightly run $1"; exit 1; }
   [ -n "$jobs" ] || return 2
   printf '%s\n' "$jobs" | awk -F'\t' '$2 != "success" && $2 != "skipped" {print $1 " (" $2 ")"}'
 }
 
-exact=$(gh api "$nightly?status=completed&head_sha=$GITHUB_SHA&per_page=20" \
-  --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | sort_by(.created_at) | reverse | .[0] | select(. != null) | [.id, .html_url, .event] | @tsv')
-if [ -n "$exact" ]; then
+# exact_run_decides <sha>: the newest completed nightly run on exactly <sha> decides, red or green. Exits 1 when it is red
+# or has no `ci /` jobs; returns 0 when it is green; returns 1... never: returns 3 when there is no run on <sha>.
+exact_run_decides() {
+  local sha=$1 exact run_id url event rc bad
+  exact=$(gh api "$nightly?status=completed&head_sha=$sha&per_page=20" \
+    --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | sort_by(.created_at) | reverse | .[0] | select(. != null) | [.id, .html_url, .event] | @tsv')
+  [ -n "$exact" ] || return 3
   IFS=$'\t' read -r run_id url event <<<"$exact"
-  echo "nightly run on exactly $GITHUB_SHA ($event): $url"
+  echo "nightly run on exactly $sha ($event): $url"
   rc=0; bad=$(run_failures "$run_id") || rc=$?
   if [ "$rc" = 2 ]; then echo "::error::the nightly run has no 'ci /' jobs: $url"; exit 1; fi
   if [ -n "$bad" ]; then
-    echo "::error::the newest nightly run on $GITHUB_SHA has failing CI jobs: $url"
+    echo "::error::the newest nightly run on $sha has failing CI jobs: $url"
     printf '%s\n' "$bad"
     exit 1
   fi
-  echo "the nightly run is green on $GITHUB_SHA"
-  exit 0
-fi
+  echo "the nightly run is green on $sha"
+  return 0
+}
 
-runs=$(gh api "$nightly?status=completed&per_page=30" \
-  --jq '.workflow_runs[] | select((.event == "schedule" and .head_branch == "main") or .event == "workflow_dispatch") | [.id, .head_sha, .html_url, .event] | @tsv')
-if [ -z "$runs" ]; then
-  echo "::error::no completed nightly run (scheduled on main, or dispatched on the release commit); run the nightly on the release commit and retry"
-  exit 1
-fi
+rc=0; exact_run_decides "$GITHUB_SHA" || rc=$?
+[ "$rc" = 0 ] && exit 0
 
 # A publish tag (RELEASING.md "Publish tag"): exactly one commit that changes only files under .github/, whose
 # parent the run covers. The file list is paginated at 300: refuse longer.
@@ -88,6 +90,18 @@ tag=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '[(.parents | l
 IFS=$'\t' read -r nparents parent outside nfiles <<<"$tag"
 publish_tag=0
 if [ "$nparents" = 1 ] && [ "$outside" = 0 ] && [ "$nfiles" -lt 300 ]; then publish_tag=1; fi
+if [ "$publish_tag" = 1 ]; then
+  # a completed run on exactly the parent decides for the publish tag, red or green
+  rc=0; exact_run_decides "$parent" || rc=$?
+  if [ "$rc" = 0 ]; then echo "$GITHUB_SHA is one .github-only commit on $parent"; exit 0; fi
+fi
+
+runs=$(gh api "$nightly?status=completed&per_page=30" \
+  --jq '.workflow_runs[] | select(.event == "schedule" and .head_branch == "main") | [.id, .head_sha, .html_url, .event] | @tsv')
+if [ -z "$runs" ]; then
+  echo "::error::no completed scheduled nightly run on main and none on the release commit; run the nightly on the release commit and retry"
+  exit 1
+fi
 
 first_problem=""
 while IFS=$'\t' read -r run_id run_sha url event; do
@@ -102,11 +116,11 @@ while IFS=$'\t' read -r run_id run_sha url event; do
     first_problem=${first_problem:-"the nightly run has failing CI jobs: $url"$'\n'"$bad"}
     continue
   fi
-  # covers <base>: the run is at <base> (any run) or ahead of it (scheduled runs on main only)
+  # covers <base>: this scheduled run on main is at <base> or ahead of it
   covers() {
     local st
     st=$(gh api "repos/$GITHUB_REPOSITORY/compare/$1...$run_sha" --jq .status)
-    [ "$st" = identical ] || { [ "$event" = schedule ] && [ "$st" = ahead ]; }
+    [ "$st" = identical ] || [ "$st" = ahead ]
   }
   if covers "$GITHUB_SHA"; then
     echo "the nightly run covers $GITHUB_SHA"

@@ -163,13 +163,15 @@ or delete the release tag** (`v0.2.0`): a published tag is permanent.
 2. Tag it `vX.Y.Z-publishN` (for 0.2.0: `v0.2.0-publish`, `-publish2`, `-publish3`) and push the tag.
 3. Dispatch the publish workflows (`publish-pypi.yml`, `publish-crates.yml`, and `publish-testpypi.yml` for a
    rehearsal) on that tag. `.github/scripts/require-green-nightly.sh` (called by `release.yml` and `binaries.yml`, the
-   artifact workflows; `publish-crates.yml` runs `ci.yml` on the ref instead and does not call it) first accepts a
-   completed Nightly (heavy) run on exactly the commit (scheduled or dispatched; a release branch has no schedule) whose
-   `ci /` jobs are green; the newest such run decides, so a red run on the commit blocks it even when a later run is green.
-   Without a run on the commit it accepts a green scheduled run on main at or after the commit. A run dispatched by hand
-   counts only on exactly the commit (never when merely ahead of it). The fallback accepts exactly one
-   `.github`-only commit whose parent such a green run covers; any second commit, a commit that touches
-   other paths, or a file list too long to check (300 files) is refused.
+   artifact workflows; `publish-crates.yml` runs `ci.yml` on the ref instead and does not call it) decides in this order
+   (only the `ci /` jobs of a Nightly (heavy) run count):
+   1. The newest completed run on exactly the commit, scheduled or dispatched (a release branch has no schedule). A red
+      run blocks only while it is the newest completed run on the commit (a later green run on the same commit
+      accepts it); a green run of other commits never outvotes it.
+   2. For a publish tag (exactly one `.github`-only commit; any second commit, a commit that touches other paths, or a
+      file list too long to check, 300 files, is refused): the newest completed run on its parent decides the same way.
+   3. Without a run on either: a green scheduled run on main at or after the commit. A run dispatched by hand never
+      counts unless it ran on exactly the commit (or the parent of a publish tag).
 
 Two things learned from 0.2.0:
 
