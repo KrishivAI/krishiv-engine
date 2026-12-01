@@ -259,30 +259,36 @@ impl Charset {
         }
     }
 
-    /// `bytes` as text; malformed input becomes U+FFFD.
+    /// `bytes` as text; malformed input becomes U+FFFD. A text that has to be
+    /// built is built at its length ([`Self::decoded_len`]), so it never holds
+    /// more than that.
     pub(crate) fn decode<'a>(self, bytes: &'a [u8]) -> Cow<'a, str> {
-        match self {
-            Self::Utf8 => String::from_utf8_lossy(bytes),
-            Self::Latin1 => match std::str::from_utf8(bytes) {
-                Ok(s) if s.is_ascii() => Cow::Borrowed(s),
-                _ => Cow::Owned(bytes.iter().map(|&b| char::from(b)).collect()),
-            },
-            Self::Ascii => match std::str::from_utf8(bytes) {
-                Ok(s) if s.is_ascii() => Cow::Borrowed(s),
-                _ => Cow::Owned(
-                    bytes
-                        .iter()
-                        .map(|&b| {
-                            if b.is_ascii() {
-                                char::from(b)
-                            } else {
-                                '\u{fffd}'
-                            }
-                        })
-                        .collect(),
-                ),
-            },
+        if let Ok(s) = std::str::from_utf8(bytes)
+            && (matches!(self, Self::Utf8) || s.is_ascii())
+        {
+            return Cow::Borrowed(s);
         }
+        let mut text = String::with_capacity(self.decoded_len(bytes));
+        let replacement = char::REPLACEMENT_CHARACTER;
+        match self {
+            Self::Utf8 => {
+                for chunk in bytes.utf8_chunks() {
+                    text.push_str(chunk.valid());
+                    if !chunk.invalid().is_empty() {
+                        text.push(replacement);
+                    }
+                }
+            }
+            Self::Latin1 => text.extend(bytes.iter().map(|&b| char::from(b))),
+            Self::Ascii => text.extend(bytes.iter().map(|&b| {
+                if b.is_ascii() {
+                    char::from(b)
+                } else {
+                    replacement
+                }
+            })),
+        }
+        Cow::Owned(text)
     }
 
     /// The length of [`Self::decode`]'s text for `bytes`: more than the
