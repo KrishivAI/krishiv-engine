@@ -255,7 +255,6 @@ fn a_built_in_function_is_not_dropped_or_refreshed_before_4_2() {
                     "DROP TEMPORARY FUNCTION IF EXISTS abs",
                     "_LEGACY_ERROR_TEMP_1255",
                 ),
-                ("DROP TEMPORARY FUNCTION range", ""),
                 ("DROP FUNCTION abs", "_LEGACY_ERROR_TEMP_1017"),
                 ("DROP FUNCTION IF EXISTS abs", "_LEGACY_ERROR_TEMP_1017"),
                 ("DROP FUNCTION explode", "_LEGACY_ERROR_TEMP_1017"),
@@ -284,6 +283,94 @@ fn a_built_in_function_is_not_dropped_or_refreshed_before_4_2() {
                     "REFRESH FUNCTION system.builtin.nofn",
                     "REQUIRES_SINGLE_PART_NAMESPACE",
                 ),
+            ],
+        );
+    }
+}
+
+/// Spark 3.5.9 and 4.1.4 (2026-12-01): before 4.2 `DROP TEMPORARY FUNCTION` takes a built-in
+/// table function out of the session.
+#[test]
+fn a_dropped_table_function_leaves_the_session_before_4_2() {
+    const RANGE: &str = "SELECT CAST(count(*) AS INT) FROM range(2)";
+    const KEYWORDS: &str = "SELECT CAST(count(*) > 0 AS INT) FROM sql_keywords()";
+    const GONE: &str = "UNRESOLVABLE_TABLE_VALUED_FUNCTION";
+    for profile in OLD {
+        let (s, _dir) = session(profile);
+        check(
+            &s,
+            &[
+                ("CREATE TEMPORARY VIEW tv AS SELECT * FROM range(2)", ""),
+                ("CREATE VIEW pv AS SELECT * FROM range(2)", ""),
+                (RANGE, ""),
+            ],
+        );
+        let earlier = s.clone_session().unwrap();
+        check(
+            &s,
+            &[
+                ("DROP TEMPORARY FUNCTION RaNgE", ""),
+                (RANGE, GONE),
+                ("SELECT count(*) FROM RANGE(0, 6, 2)", GONE),
+                ("SELECT * FROM tv", GONE),
+                ("SELECT * FROM pv", GONE),
+                ("DROP TEMPORARY FUNCTION range", "ROUTINE_NOT_FOUND"),
+                ("DROP TEMPORARY FUNCTION IF EXISTS range", ""),
+                ("DROP FUNCTION range", "UNRESOLVED_ROUTINE"),
+                ("DROP FUNCTION IF EXISTS range", ""),
+                ("REFRESH FUNCTION range", "UNRESOLVED_ROUTINE"),
+                ("DESCRIBE FUNCTION range", "UNRESOLVED_ROUTINE"),
+                (KEYWORDS, ""),
+                ("DESCRIBE FUNCTION sql_keywords", ""),
+                ("DROP TEMPORARY FUNCTION IF EXISTS sql_keywords", ""),
+                (KEYWORDS, GONE),
+                ("DROP TEMPORARY FUNCTION sql_keywords", "ROUTINE_NOT_FOUND"),
+            ],
+        );
+        // The DataFrame `range` is a plan node, not a call of the function.
+        let rows: usize = block_on(s.range(0, 4, 1, None).collect())
+            .unwrap()
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum();
+        assert_eq!(rows, 4);
+        // A clone takes the drop along; an earlier clone and a new session keep the function.
+        check(&s.clone_session().unwrap(), &[(RANGE, GONE)]);
+        check(&earlier, &[(RANGE, ""), (KEYWORDS, "")]);
+        check(&s.new_session(), &[(RANGE, ""), (KEYWORDS, "")]);
+    }
+}
+
+/// Spark 4.1.4: a temporary SQL table function may take a dropped function's name. Unlike Spark,
+/// which resolves it in a permanent view too, Krishiv keeps its rule that no permanent view calls
+/// a temporary function.
+#[test]
+fn a_temporary_table_function_may_take_a_dropped_name() {
+    const CALL: &str = "SELECT * FROM range(2)";
+    for profile in [SparkProfile::V4_0, SparkProfile::V4_1] {
+        let (s, _dir) = session(profile);
+        check(
+            &s,
+            &[
+                ("CREATE VIEW pv AS SELECT * FROM range(2)", ""),
+                ("DROP TEMPORARY FUNCTION range", ""),
+                (
+                    "CREATE TEMPORARY FUNCTION range(n INT) RETURNS TABLE(a INT) RETURN SELECT n + 40",
+                    "",
+                ),
+            ],
+        );
+        assert_eq!(run(&s, CALL).unwrap(), [42]);
+        check(
+            &s,
+            &[
+                ("SELECT * FROM pv", "UNRESOLVABLE_TABLE_VALUED_FUNCTION"),
+                (
+                    "CREATE VIEW pv2 AS SELECT * FROM range(2)",
+                    "INVALID_TEMP_OBJ_REFERENCE",
+                ),
+                ("DROP TEMPORARY FUNCTION range", ""),
+                (CALL, "UNRESOLVABLE_TABLE_VALUED_FUNCTION"),
             ],
         );
     }

@@ -1014,12 +1014,14 @@ impl Session {
         // A built-in or a registered UDF of the name is not ours to replace
         // or shadow (Spark: `ROUTINE_ALREADY_EXISTS`, or with `OR REPLACE`
         // `CANNOT_REPLACE_NON_SQL_UDF_WITH_SQL_UDF`).
-        if !matches!(
-            self.state
-                .functions
-                .lookup(std::slice::from_ref(&name), self.state.profile),
-            FunctionLookup::NotFound
-        ) {
+        if !self.state.sql_functions.snapshot().dropped_table(&name)
+            && !matches!(
+                self.state
+                    .functions
+                    .lookup(std::slice::from_ref(&name), self.state.profile),
+                FunctionLookup::NotFound
+            )
+        {
             return Err(if f.or_replace {
                 UserDefinedFunctionsCannotReplaceNonSqlUdfWithSqlUdf {
                     name: quote(&part.value),

@@ -336,6 +336,8 @@ pub(crate) fn decode_anonymous(name: &str) -> Option<(PythonUdfDef, u32)> {
 #[derive(Clone)]
 pub(crate) struct SessionTableFunctions {
     pub(crate) builtins: krishiv_plan::analyzer::BuiltinTableFunctions,
+    /// The session's functions, for the built-ins it dropped.
+    pub(crate) session: Arc<crate::sql_functions::FunctionMap>,
     pub(crate) library: Arc<PythonUdfLibrary>,
     pub(crate) runtime: Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>,
     /// The policy the analysis asks (`AnalysisContext::policy`: the session's, or a trial's
@@ -365,6 +367,9 @@ impl krishiv_plan::analyzer::TableFunctionRegistry for SessionTableFunctions {
         name: &str,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> krishiv_plan::analyzer::TableFunctionLookup {
+        if self.session.dropped_table(name) {
+            return krishiv_plan::analyzer::TableFunctionLookup::NotFound;
+        }
         self.builtins.lookup(name, profile)
     }
 
@@ -697,6 +702,7 @@ impl crate::Session {
     pub(crate) fn table_functions(&self) -> Arc<SessionTableFunctions> {
         Arc::new(SessionTableFunctions {
             builtins: krishiv_plan::analyzer::BuiltinTableFunctions::new(),
+            session: self.state.sql_functions.snapshot(),
             library: Arc::clone(&self.state.python_udfs),
             runtime: self
                 .state

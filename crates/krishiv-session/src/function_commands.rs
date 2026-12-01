@@ -4,9 +4,9 @@
 //! temporary view in `UNCACHE` / `REFRESH TABLE`.
 
 use krishiv_common::error::{
-    CannotLoadFunctionClass, ExpectPersistentFunctionNotTemp, ForbiddenOperation, KrishivError,
-    LegacyErrorTemp1017, LegacyErrorTemp1255, LegacyErrorTemp1256, LegacyErrorTemp1257,
-    RoutineNotFound, UnresolvedRoutine,
+    CannotLoadFunctionClass, ErrorClass, ExpectPersistentFunctionNotTemp, ForbiddenOperation,
+    KrishivError, LegacyErrorTemp1017, LegacyErrorTemp1255, LegacyErrorTemp1256,
+    LegacyErrorTemp1257, RoutineNotFound, UnresolvedRoutine,
 };
 use krishiv_plan::analyzer::{
     FunctionLookup, SparkProfile, TableFunctionKind, TableFunctionLookup, TableFunctionRegistry,
@@ -33,6 +33,7 @@ impl Session {
     fn is_builtin_function(&self, name: &str) -> bool {
         let qualified = [SYSTEM.to_owned(), "builtin".to_owned(), name.to_owned()];
         !self.is_table_only_function(name)
+            && !self.state.sql_functions.snapshot().dropped_table(name)
             && (krishiv_plan::function::Builtin::from_name(name).is_some()
                 || !matches!(
                     self.state.functions.lookup(&qualified, self.state.profile),
@@ -59,7 +60,8 @@ impl Session {
     }
 
     /// Runs `DROP [TEMPORARY] FUNCTION [IF EXISTS] name`, returning an empty frame as in Spark.
-    /// Functions that call the dropped one fail when next used.
+    /// Functions that call the dropped one fail when next used. Before Spark 4.2 `TEMPORARY` with
+    /// a built-in table function (`range`, `sql_keywords`) takes it out of the session.
     ///
     /// # Errors
     /// For a built-in function: `FORBIDDEN_OPERATION` (before Spark 4.2
@@ -95,7 +97,7 @@ impl Session {
                 return Err(forbidden("DROP", name));
             }
         } else if self.is_table_only_function(name) {
-            // Spark takes the table function out of the session; here it stays.
+            self.state.sql_functions.drop_table_function(name);
             return Ok(());
         } else if self.is_builtin_function(name) {
             return Err(LegacyErrorTemp1255 {
@@ -120,7 +122,7 @@ impl Session {
         }
         let (namespace, part) = match self.stored_function_name(&f.name.parts) {
             Ok(found) => found,
-            Err(e) if e.error_class().name() == "SCHEMA_NOT_FOUND" => {
+            Err(e) if e.error_class() == ErrorClass::SchemaNotFound => {
                 return if f.if_exists {
                     Ok(())
                 } else if self.session_qualifier() {
@@ -161,7 +163,8 @@ impl Session {
         let builtin = self.is_builtin_function(name);
         if !self.session_qualifier() {
             // Of the table functions, Spark before 4.2 refuses `range` here and no other.
-            if builtin || name.eq_ignore_ascii_case("range") || self.is_temporary_function(name) {
+            let range = name.eq_ignore_ascii_case("range") && self.is_table_only_function(name);
+            if builtin || range || self.is_temporary_function(name) {
                 return Err(expects_persistent(
                     name,
                     "DROP FUNCTION",
@@ -247,7 +250,7 @@ impl Session {
                 }
                 vec![namespace, part.value.clone()]
             }
-            Err(e) if e.error_class().name() == "SCHEMA_NOT_FOUND" => written.clone(),
+            Err(e) if e.error_class() == ErrorClass::SchemaNotFound => written.clone(),
             Err(e) => return Err(e),
         };
         Err(if self.session_qualifier() {
