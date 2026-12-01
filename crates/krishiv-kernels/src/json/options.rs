@@ -273,11 +273,11 @@ impl JsonOptions {
                     }
                 }
                 "mode" => {
-                    out.mode = match value.trim().to_ascii_uppercase().as_str() {
-                        "PERMISSIVE" => ParseMode::Permissive,
+                    out.mode = match value.to_ascii_uppercase().as_str() {
                         "FAILFAST" => ParseMode::FailFast,
                         "DROPMALFORMED" => ParseMode::DropMalformed,
-                        _ => out.mode,
+                        // PERMISSIVE, and, as Spark's `ParseMode.fromString`, any other text.
+                        _ => ParseMode::Permissive,
                     };
                 }
                 // The file-only options (`columnNameOfCorruptRecord`,

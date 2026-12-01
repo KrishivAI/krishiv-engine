@@ -76,7 +76,18 @@ impl<'a> RawStr<'a> {
     /// the character itself (as `skip_escape` accepts it), and an escaped
     /// single quote is a quote in any quoting.
     pub(crate) fn unescape(&self, allow_backslash_escaping_any: bool) -> Option<String> {
-        unescape(self.raw, self.quote, allow_backslash_escaping_any)
+        unescape(self.raw, self.quote, allow_backslash_escaping_any, None)
+    }
+
+    /// [`Self::unescape`] for a string value `from_json` reads: a lone surrogate is `?`, as
+    /// Spark's strings keep it.
+    pub(crate) fn unescape_value(&self, allow_backslash_escaping_any: bool) -> Option<String> {
+        unescape(
+            self.raw,
+            self.quote,
+            allow_backslash_escaping_any,
+            Some('?'),
+        )
     }
 }
 
@@ -597,10 +608,24 @@ pub(crate) fn non_numeric_value(raw: &str) -> Option<f64> {
     })
 }
 
-/// Unescapes `raw` (with `quote`); `None` for a bad escape or a lone
-/// surrogate. With `allow_backslash_escaping_any` any other escaped
-/// character is the character itself.
-fn unescape(raw: &str, quote: u8, allow_backslash_escaping_any: bool) -> Option<String> {
+/// The low surrogate escape at the start of `rest` and the text after it.
+fn low_surrogate(rest: &str) -> Option<(u16, &str)> {
+    let escape = rest.strip_prefix("\\u")?;
+    let low = u16::try_from(u32::from_str_radix(escape.get(..4)?, 16).ok()?).ok()?;
+    (0xDC00..0xE000)
+        .contains(&low)
+        .then(|| Some((low, escape.get(4..)?)))?
+}
+
+/// Unescapes `raw` (with `quote`); `None` for a bad escape, or for a lone
+/// surrogate unless `lone` stands in for it. With `allow_backslash_escaping_any`
+/// any other escaped character is the character itself.
+fn unescape(
+    raw: &str,
+    quote: u8,
+    allow_backslash_escaping_any: bool,
+    lone: Option<char>,
+) -> Option<String> {
     let bytes = raw.as_bytes();
     let body = bytes.get(1..bytes.len().saturating_sub(1))?;
     if !body.contains(&b'\\') {
@@ -631,25 +656,16 @@ fn unescape(raw: &str, quote: u8, allow_backslash_escaping_any: bool) -> Option<
                 }
                 let unit = u32::from_str_radix(&hex, 16).ok()?;
                 let high = u16::try_from(unit).ok()?;
-                if (0xD800..0xDC00).contains(&high) {
-                    // A surrogate pair.
-                    if chars.next()? != '\\' || chars.next()? != 'u' {
-                        return None;
-                    }
-                    let hex: String = chars.by_ref().take(4).collect();
-                    if hex.len() != 4 {
-                        return None;
-                    }
-                    let low = u16::try_from(u32::from_str_radix(&hex, 16).ok()?).ok()?;
-                    if !(0xDC00..0xE000).contains(&low) {
-                        return None;
-                    }
+                if (0xD800..0xDC00).contains(&high)
+                    && let Some((low, after)) = low_surrogate(chars.as_str())
+                {
+                    chars = after.chars();
                     let scalar = 0x10000_u32
                         .checked_add(u32::from(high).checked_sub(0xD800)?.checked_mul(0x400)?)?
                         .checked_add(u32::from(low).checked_sub(0xDC00)?)?;
                     out.push(char::from_u32(scalar)?);
-                } else if (0xDC00..0xE000).contains(&high) {
-                    return None;
+                } else if (0xD800..0xE000).contains(&high) {
+                    out.push(lone?);
                 } else {
                     out.push(char::from_u32(u32::from(high))?);
                 }

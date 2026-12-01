@@ -36,6 +36,8 @@ mod registry;
 mod registry_join;
 mod scan_instance;
 #[cfg(test)]
+mod text_charsets_tests;
+#[cfg(test)]
 mod ui_hosts_tests;
 
 pub use agg_output_filter::EXEC_AGG_OUTPUT_FILTER;

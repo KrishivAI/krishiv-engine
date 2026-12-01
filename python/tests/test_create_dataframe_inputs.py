@@ -466,8 +466,7 @@ def new_york(spark):
 
 
 SKIPPED, REPEATED = dt.datetime(2024, 3, 10, 2, 30), dt.datetime(2024, 11, 3, 1, 30)
-END_OF_GAP = 1710054000  # 2024-03-10 07:00 UTC, 03:00 EDT
-EARLIER, LATER = 1730611800, 1730615400  # 01:30 EDT (05:30 UTC) and 01:30 EST (06:30 UTC)
+LATER = 1730615400  # 01:30 EST (06:30 UTC), the later of the two instants
 
 
 @pytest.mark.parametrize("unit", ["us", "ns"])
@@ -480,18 +479,64 @@ def test_pandas_repeated_wall_time_is_the_later(new_york, unit, schema):
     assert df.selectExpr("unix_timestamp(t)").collect()[0][0] == LATER
 
 
+def pandas_error(pd, wall):
+    """The error pandas raises for ``wall`` in New York, which is the Connect client's (its class differs by
+    pandas version)."""
+    try:
+        pd.Timestamp(wall).tz_localize("America/New_York")
+    except Exception as error:
+        return type(error)
+    raise AssertionError(f"{wall} is not skipped or repeated")
+
+
+@pytest.mark.parametrize("unit", ["us", "ns"])
+@pytest.mark.parametrize("schema", [None, "t timestamp"])
+def test_pandas_skipped_wall_time_raises(new_york, unit, schema):
+    pd = pytest.importorskip("pandas")
+    column = pd.Series(pd.to_datetime([SKIPPED])).astype(f"datetime64[{unit}]")
+    with pytest.raises(pandas_error(pd, SKIPPED), match="2024-03-10 02:30:00"):
+        new_york.createDataFrame(pd.DataFrame({"t": column}), schema)
+
+
 @pytest.mark.parametrize("kind", ["datetime", "Timestamp"])
-@pytest.mark.parametrize(("wall", "instant"), [(SKIPPED, END_OF_GAP), (REPEATED, LATER)])
-def test_pandas_nested_dst_times_are_read_as_a_column_reads_them(new_york, kind, wall, instant):
+@pytest.mark.parametrize("wall", [SKIPPED, REPEATED])
+@pytest.mark.parametrize(
+    ("column", "schema"),
+    [
+        (lambda t: {"t": t}, "c struct<t: timestamp>"),
+        (lambda t: [t], "c array<timestamp>"),
+        (lambda t: {"k": t}, "c map<string, timestamp>"),
+    ],
+)
+def test_pandas_nested_dst_times_raise(new_york, kind, wall, column, schema):
     pd = pytest.importorskip("pandas")
     cell = wall if kind == "datetime" else pd.Timestamp(wall)
-    frame = pd.DataFrame({"s": [{"t": cell}], "a": [[cell]]})
-    df = new_york.createDataFrame(frame, "s struct<t: timestamp>, a array<timestamp>")
-    assert list(df.selectExpr("unix_timestamp(s.t)", "unix_timestamp(a[0])").collect()[0]) == [instant, instant]
+    with pytest.raises(pandas_error(pd, wall)):
+        new_york.createDataFrame(pd.DataFrame({"c": [column(cell)]}), schema)
 
 
-@pytest.mark.parametrize(("wall", "instant"), [(SKIPPED, END_OF_GAP), (REPEATED, EARLIER)])
-def test_arrow_dst_times_nested_and_not(new_york, wall, instant):
-    table = pa.table({"t": pa.array([wall]), "s": pa.array([{"t": wall}])})
-    df = new_york.createDataFrame(table)
-    assert list(df.selectExpr("unix_timestamp(t)", "unix_timestamp(s.t)").collect()[0]) == [instant, instant]
+@pytest.mark.parametrize("wall", [SKIPPED, REPEATED])
+@pytest.mark.parametrize("schema", [None, "c timestamp"])
+def test_arrow_dst_times_raise(new_york, wall, schema):
+    with pytest.raises(pa.ArrowInvalid, match="America/New_York"):
+        new_york.createDataFrame(pa.table({"c": pa.array([wall])}), schema)
+
+
+@pytest.mark.parametrize("wall", [SKIPPED, REPEATED])
+@pytest.mark.parametrize(
+    "array",
+    [
+        lambda t: pa.array([{"t": t}]),
+        lambda t: pa.array([[t]]),
+        lambda t: pa.array([[("k", t)]], pa.map_(pa.string(), pa.timestamp("us"))),
+    ],
+)
+def test_arrow_nested_dst_times_raise(new_york, wall, array):
+    with pytest.raises(pa.ArrowInvalid, match="America/New_York"):
+        new_york.createDataFrame(pa.table({"c": array(wall)}))
+
+
+def test_dst_times_that_stay_timestamp_ntz_are_kept(new_york):
+    table = pa.table({"t": pa.array([SKIPPED, REPEATED])})
+    df = new_york.createDataFrame(table, "t timestamp_ntz")
+    assert [r[0] for r in df.collect()] == [SKIPPED, REPEATED]

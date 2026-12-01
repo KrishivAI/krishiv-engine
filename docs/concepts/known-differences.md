@@ -71,6 +71,21 @@ of it inflates to more than 128 MiB that Krishiv would have to hold at once: for
 read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
 limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
 
+## UTF-16 and other character sets in CSV and JSON
+
+Krishiv reads and writes CSV and JSON as UTF-8, ISO-8859-1 or US-ASCII. The `encoding` (`charset`) option takes
+Spark's names: from the 4.0 profile `iso-8859-1`, `us-ascii` and `utf-8` in any case, with
+`INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`). UTF-16 and UTF-32 fail with
+`KRISHIV_UNSUPPORTED_FEATURE`: Spark 4.3.0 reads a UTF-16 file with `multiLine`; without it, Spark refuses such a
+JSON file and returns damaged rows for CSV. Convert the file to UTF-8 first. Under the 3.5 profile, or with
+`spark.sql.legacy.javaCharsets`, the three supported charsets are also taken by their Java aliases; Spark takes every
+Java charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
+
+## A JSON field name with a lone surrogate under the 3.5 profile
+
+A `\ud800` escape without its pair reads as `?` in a JSON string value, as in Spark. In a field name it leaves the
+record malformed under every profile, as in Spark 4; Spark 3.5.9 reads such a name as `?`.
+
 ## A malformed value of a Spark config key fails at `SET`
 
 A Spark key that Krishiv maps to a typed setting (for example
@@ -337,12 +352,6 @@ client in three places:
 
 An Arrow producer other than a `pyarrow.Table` (a Polars result, categorical columns included) is accepted and its
 columns are matched to an explicit schema by position; PySpark does not read such objects as Arrow data.
-
-In a session zone with daylight saving time, the Connect client raises for a naive time in a `pyarrow.Table` that
-the clock skips or repeats, and for a pandas time it skips (a pandas cell nested in a struct, array or map also for a
-repeated one). Krishiv converts them: a skipped time of an Arrow table or of pandas becomes the end of the gap, a
-repeated time of an Arrow table is the earlier instant, and a repeated pandas time is the later one, which is Spark's
-answer for a pandas datetime column.
 
 ## `describe`, `summary`, `freqItems` and sampling in Python
 

@@ -351,7 +351,6 @@ impl Parsed {
                 "negativeinf" => self.neg_inf = v.clone(),
                 "mode" => {
                     self.mode = match v.to_ascii_uppercase().as_str() {
-                        "PERMISSIVE" => ParseMode::Permissive,
                         // Spark's `from_csv` and `to_csv` accept PERMISSIVE and
                         // FAILFAST only.
                         "DROPMALFORMED" => {
@@ -362,9 +361,8 @@ impl Parsed {
                             .into());
                         }
                         "FAILFAST" => ParseMode::FailFast,
-                        _ => {
-                            return Err(unsupported(format!("{func} with option mode={v}")));
-                        }
+                        // PERMISSIVE, and, as Spark's `ParseMode.fromString`, any other text.
+                        _ => ParseMode::Permissive,
                     };
                 }
                 "columnnameofcorruptrecord" => self.corrupt_column = v.clone(),

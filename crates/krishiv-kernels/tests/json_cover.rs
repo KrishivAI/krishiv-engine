@@ -591,15 +591,16 @@ fn escapes_numbers_and_literals() {
         let out = read(&[Some(bad)], &t, &opts);
         assert!(unreadable(&out, 0), "{bad}");
     }
-    for bad in [
-        "{\"a\":\"\\uD834\"}",
-        "{\"a\":\"\\uD834\\u0041\"}",
-        "{\"a\":\"\\uDC00\"}",
+    // A lone surrogate reads as `?` (Spark 3.5.9, 4.2.0 and 4.3.0 runs).
+    for (lone, want) in [
+        ("{\"a\":\"\\uD834\"}", "?"),
+        ("{\"a\":\"\\uD834\\u0041\"}", "?A"),
+        ("{\"a\":\"\\uDC00\"}", "?"),
     ] {
-        let out = read(&[Some(bad)], &t, &opts);
+        let out = read(&[Some(lone)], &t, &opts);
         let st = out.as_any().downcast_ref::<StructArray>().unwrap();
-        assert!(!st.is_null(0), "{bad}");
-        assert!(st.column(0).is_null(0), "{bad}");
+        assert!(!st.is_null(0), "{lone}");
+        assert_eq!(st.column(0).as_string_view().value(0), want, "{lone}");
     }
     // Numbers: bad int, trailing dot, bad frac, bad exp, leading zero.
     // Lexically bad numbers fail the whole row (span splitting fails).

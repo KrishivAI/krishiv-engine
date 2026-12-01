@@ -37,6 +37,17 @@ use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
 use crate::text::TextMetadata;
 
 pub(super) fn options(map: &serde_json::Value) -> FormatOptions {
+    options_under(map, &serde_json::Value::Null)
+}
+
+/// Options `map` under the session settings `conf`.
+pub(super) fn options_under(map: &serde_json::Value, conf: &serde_json::Value) -> FormatOptions {
+    let mut config = Config::new();
+    for (k, v) in conf.as_object().into_iter().flatten() {
+        config
+            .set(k, v.as_str().expect("conf value"))
+            .expect("conf");
+    }
     let mut user = BTreeMap::new();
     if let Some(m) = map.as_object() {
         for (k, v) in m {
@@ -48,7 +59,7 @@ pub(super) fn options(map: &serde_json::Value) -> FormatOptions {
     }
     JsonFormat
         .options()
-        .parse(&user, &Config::new())
+        .parse(&user, &config)
         .expect("options parse")
         .0
 }
@@ -85,7 +96,7 @@ fn ddl_type(t: &str) -> DataType {
     }
 }
 
-fn ddl(s: &str) -> SchemaRef {
+pub(super) fn ddl(s: &str) -> SchemaRef {
     let mut fields = Vec::new();
     let mut depth = 0;
     let mut start = 0;
@@ -328,8 +339,11 @@ fn tokenizer_reads_flat_values() {
         panic!("object")
     };
     assert_eq!(o.fields[0].1, JVal::Str("Aß𝄞".to_owned()));
-    assert!(parse_line("{\"s\":\"\\uD83D\"}", s).is_err());
-    assert!(parse_line("{\"s\":\"\\uDE00\"}", s).is_err());
+    // A lone surrogate is read as `?` in a value; in a field name the record is malformed.
+    for lone in ["{\"s\":\"\\uD83D\"}", "{\"s\":\"\\uDE00\"}"] {
+        assert!(parse_line(lone, s).is_ok(), "{lone:?}");
+    }
+    assert!(parse_line("{\"\\uD83D\":1}", s).is_err());
     assert!(parse_line("{\"s\":\"\\u12\"}", s).is_err());
     // Duplicates are kept as written (a read takes the last; a map keeps
     // both).
@@ -1285,7 +1299,7 @@ fn encodings_and_line_separators() {
     // Latin-1 and ASCII decode; invalid bytes become U+FFFD like Spark.
     let latin = [b'{', b'"', b'a', b'"', b':', b'"', 0xE9, b'"', b'}', b'\n'];
     let schema = ddl("a string");
-    for (name, value) in [("encoding", "ISO-8859-1"), ("charset", "LATIN1")] {
+    for (name, value) in [("encoding", "ISO-8859-1"), ("charset", "iso-8859-1")] {
         let o = options(&serde_json::json!({name: value}));
         let got = read(&latin, &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
         assert_eq!(rows_of(&got), [vec![Some("é".into())]]);
@@ -1294,6 +1308,9 @@ fn encodings_and_line_separators() {
     let got = read(&latin, &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
     assert_eq!(rows_of(&got), [vec![Some("�".into())]]);
     let o = options(&serde_json::json!({"encoding": "EBCDIC"}));
+    let e = read(b"{}\n", &o, &ScanRequest::all(Arc::clone(&schema))).expect_err("charset");
+    assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
+    let o = options(&serde_json::json!({"encoding": "UTF-16"}));
     let e = read(b"{}\n", &o, &ScanRequest::all(Arc::clone(&schema))).expect_err("charset");
     assert_eq!(e.error_class(), Unsupported);
     let o = options(&serde_json::json!({"lineSep": ";"}));
@@ -1592,16 +1609,6 @@ fn read_path_option_negatives() {
     let o = options(&serde_json::json!({"samplingRatio": "2.0"}));
     let s = infer(b"{\"a\":1}\n", &o).expect("ratio above 1 reads all rows");
     assert_eq!(s.fields().len(), 1);
-    // An invalid `mode` is rejected at option-parse level, like CSV.
-    let user = BTreeMap::from([(
-        "mode".to_owned(),
-        OptionValue::from_user("mode", "WHATEVER"),
-    )]);
-    let e = JsonFormat
-        .options()
-        .parse(&user, &Config::new())
-        .expect_err("bad mode");
-    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
     // An invalid `encoding` fails the read; an empty `lineSep` fails option parsing.
     let e = read(
         b"{}\n",
@@ -1609,7 +1616,7 @@ fn read_path_option_negatives() {
         &ScanRequest::all(ddl("a int")),
     )
     .expect_err("bad charset");
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
     let e = super::options::JsonOptions::new(&options(&serde_json::json!({"lineSep": ""})), false)
         .expect_err("empty lineSep");
     assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
@@ -1632,11 +1639,8 @@ fn read_path_option_negatives() {
 
 #[test]
 fn bad_option_values_are_typed_errors() {
-    use ErrorClass::{
-        KrishivInvalidFormatOptionValue as Invalid, KrishivUnsupportedFeature as Unsupported,
-    };
+    use ErrorClass::KrishivInvalidFormatOptionValue as Invalid;
     for opts in [
-        serde_json::json!({"mode": "WHATEVER"}),
         serde_json::json!({"samplingRatio": "0"}),
         serde_json::json!({"samplingRatio": "-1"}),
         serde_json::json!({"samplingRatio": "x"}),
@@ -1673,7 +1677,11 @@ fn bad_option_values_are_typed_errors() {
     let Err(e) = super::options::JsonOptions::new(&o, true) else {
         panic!("want an error for {opts}")
     };
-    assert_eq!(e.error_class(), Unsupported, "{opts}");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidParameterValueCharset,
+        "{opts}"
+    );
     let o = options(&serde_json::json!({"compression": "zstd"}));
     let Err(e) = super::options::JsonOptions::new(&o, true) else {
         panic!("want an error for zstd")
