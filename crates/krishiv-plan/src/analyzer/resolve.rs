@@ -254,7 +254,7 @@ pub(super) struct Resolver<'a> {
     pub(super) pending_nondeterministic: Option<AnalysisError>,
     /// Binding the metrics of an `observe` (Spark checks them in `CheckAnalysis`, not as an aggregate).
     pub(super) observing: bool,
-    /// The ids front ends chose that this analysis kept so far (`Range` leaves, the Python relations'
+    /// The ids front ends chose that this analysis kept so far (the Python relations'
     /// declared columns): a later one with the same id gets a fresh one (`built_id`).
     pub(super) built_ids: std::collections::HashSet<AttrId>,
     /// The attributes that hold a `CHAR(n)` / `VARCHAR(n)` column, by id, with the catalog string they were
@@ -1266,13 +1266,11 @@ impl Resolver<'_> {
                 num_slices,
                 output,
             } => {
-                // A built `Range` (the DataFrame API, Spark Connect) carries
-                // an id of its builder's choosing, which two ranges of one
-                // plan share: the first keeps its id (so a plan analysed
-                // before and stored, as a temporary view's, still names it
-                // above the leaf, SQL-25), a later one with the same id gets
-                // this analysis's own fresh id (past every id the plan holds).
-                let id = self.built_id(output.id);
+                // The leaf keeps its id: a plan analysed before and stored (a temporary view's) names
+                // it above the leaf (SQL-25), and two such views over ranges both hold the id the
+                // analysis that built them gave first (BLOG1-16). Two built ranges of one plan share
+                // an id too; a join or set operation whose sides overlap renumbers one side.
+                let id = output.id;
                 let col = BoundColumn {
                     id,
                     ..output.clone()
