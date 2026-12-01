@@ -1384,3 +1384,111 @@ fn a_typed_literal_operand_keeps_its_type() {
         assert_eq!(rows(&s, &sql), ["1|1"], "{sql}");
     }
 }
+
+/// Collated as-of values compare by their collation, as Spark 4.3.0 does (a real run, both sides
+/// collated alike): under `UTF8_LCASE` `a` meets `A` and `Ä` (lower case `ä`) sorts after `c`;
+/// bytes would give `a` the row `C`. An array or struct of collated strings is refused, as every
+/// comparison of one is in Krishiv (Spark 4.3.0 orders it by the collation; known differences).
+#[test]
+fn collated_values_compare_by_their_collation() {
+    let s = session();
+    for sql in [
+        "CREATE TEMPORARY VIEW ct AS SELECT * FROM VALUES (1, 'a'), (1, 'B'), (1, 'c'), (1, 'Ä'), \
+         (1, NULL) AS v(k, s)",
+        "CREATE TEMPORARY VIEW cq AS SELECT * FROM VALUES (1, 'A', 'qA'), (1, 'b', 'qb'), \
+         (1, 'C', 'qC'), (1, NULL, 'qN') AS v(k, s, tag)",
+        "CREATE TEMPORARY VIEW cqt AS SELECT * FROM VALUES (1, 'A', 'qA'), (1, 'b', 'qb'), \
+         (1, 'B', 'qB'), (1, 'C', 'qC') AS v(k, s, tag)",
+    ] {
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let run = |kind: &str, cond: &str, on: &str| {
+        rows(
+            &s,
+            &format!(
+                "SELECT t.s, q.tag FROM ct t {kind} ASOF JOIN cq q MATCH_CONDITION ({cond}) {on}"
+            ),
+        )
+    };
+    let l = |op: &str| format!("t.s COLLATE UTF8_LCASE {op} q.s COLLATE UTF8_LCASE");
+    let on = "ON t.k = q.k";
+    assert_eq!(run("", &l(">="), on), ["B|qb", "a|qA", "c|qC", "Ä|qC"]);
+    assert_eq!(run("", &l("<="), on), ["B|qb", "a|qA", "c|qC"]);
+    assert_eq!(run("", &l(">"), on), ["B|qA", "c|qb", "Ä|qC"]);
+    assert_eq!(run("", &l("<"), on), ["B|qC", "a|qb"]);
+    assert_eq!(
+        run("LEFT", &l(">"), on),
+        ["B|qA", "NULL|NULL", "a|NULL", "c|qb", "Ä|qC"]
+    );
+    assert_eq!(run("", &l(">="), ""), ["B|qb", "a|qA", "c|qC", "Ä|qC"]);
+    // Bytes, for contrast: the uncollated values.
+    assert_eq!(run("", "t.s >= q.s", on), ["B|qA", "a|qC", "c|qb", "Ä|qb"]);
+    for (left, right) in [
+        (
+            "array(t.s COLLATE UTF8_LCASE)",
+            "array(q.s COLLATE UTF8_LCASE)",
+        ),
+        (
+            "named_struct('x', t.s COLLATE UTF8_LCASE)",
+            "named_struct('x', q.s COLLATE UTF8_LCASE)",
+        ),
+    ] {
+        let asof =
+            format!("SELECT t.s FROM ct t ASOF JOIN cq q MATCH_CONDITION ({left} >= {right}) {on}");
+        let filter = format!("SELECT t.s FROM ct t JOIN cq q {on} WHERE {left} >= {right}");
+        for sql in [asof, filter] {
+            assert_eq!(error(&s, &sql), "KRISHIV_UNSUPPORTED_FEATURE", "{sql}");
+        }
+    }
+    // Values equal under the collation: either row of the tie, never another value.
+    let tie = |op: &str| {
+        rows(
+            &s,
+            &format!(
+                "SELECT t.s, lower(q.tag) FROM ct t ASOF JOIN cqt q MATCH_CONDITION ({}) ON t.k = q.k",
+                l(op)
+            ),
+        )
+    };
+    assert_eq!(tie(">="), ["B|qb", "a|qa", "c|qc", "Ä|qc"]);
+    assert_eq!(tie("<="), ["B|qb", "a|qa", "c|qc"]);
+}
+
+/// `UNICODE_CI` (ICU): `Ä` sorts between `a` and `b`, case aside (Spark 4.3.0, a real run).
+#[cfg(feature = "collations-icu")]
+#[test]
+fn icu_collated_values_compare_by_their_collation() {
+    let s = session();
+    let sql = |op: &str| {
+        format!(
+            "SELECT t.s, q.tag FROM VALUES (1, 'a'), (1, 'B'), (1, 'c'), (1, 'Ä') AS t(k, s) \
+             ASOF JOIN VALUES (1, 'A', 'qA'), (1, 'b', 'qb'), (1, 'C', 'qC') AS q(k, s, tag) \
+             MATCH_CONDITION (t.s COLLATE UNICODE_CI {op} q.s COLLATE UNICODE_CI) ON t.k = q.k"
+        )
+    };
+    assert_eq!(rows(&s, &sql(">=")), ["B|qb", "a|qA", "c|qC", "Ä|qA"]);
+    assert_eq!(rows(&s, &sql("<=")), ["B|qb", "a|qA", "c|qC", "Ä|qb"]);
+    assert_eq!(rows(&s, &sql("<")), ["B|qC", "a|qb", "Ä|qb"]);
+}
+
+/// Values of two collations (or a collated against a plain STRING) have no as-of order: Spark
+/// 4.3.0 raises `ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE` for each (a real run).
+#[test]
+fn values_of_two_collations_are_refused() {
+    let s = session();
+    for cond in [
+        "t.k >= q.k COLLATE UTF8_LCASE",
+        "t.k COLLATE UTF8_LCASE >= q.k",
+        "t.k COLLATE UTF8_LCASE_RTRIM >= q.k COLLATE UTF8_LCASE",
+        "t.k COLLATE UTF8_LCASE >= q.k COLLATE UNICODE_CI",
+    ] {
+        let sql =
+            format!("SELECT t.id FROM t ASOF JOIN q MATCH_CONDITION ({cond}) ON t.id = q.qid");
+        assert_eq!(
+            error(&s, &sql),
+            "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+            "{cond}"
+        );
+    }
+}

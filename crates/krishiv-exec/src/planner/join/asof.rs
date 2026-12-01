@@ -105,7 +105,17 @@ impl Planner<'_> {
         // (`matchSortExpressions`); the merge compares the coerced values. When both coercions keep
         // the order, the coerced values are in sort order and the merge walks a group once;
         // otherwise each left row reads its group from the first row, as Spark's scan does.
-        let monotone = match &as_of.sort {
+        // A collated operand orders by its collation (Spark sorts and compares it so): each side
+        // sorts by its collation key, which is what the analyzer's comparison already compares, so
+        // the order check and the sort read the keys (the output keeps the value itself).
+        let sort_keys = match &as_of.sort {
+            None => None,
+            Some((l, r)) => Some((
+                krishiv_optimizer::collation_key(l)?,
+                krishiv_optimizer::collation_key(r)?,
+            )),
+        };
+        let monotone = match &sort_keys {
             None => true,
             Some((l, r)) => {
                 let fixed_zone = matches!(
@@ -117,7 +127,13 @@ impl Planner<'_> {
                         (Some(f), Some(t)) => keeps_order(&f, &t, fixed_zone),
                         _ => false,
                     };
-                keeps(l, &as_of.left) && keeps(r, &as_of.right)
+                // The values as the merge compares them: an ICU-collated value the analyzer
+                // left collated is keyed here too.
+                let (left, right) = (
+                    krishiv_optimizer::collation_key(&as_of.left)?,
+                    krishiv_optimizer::collation_key(&as_of.right)?,
+                );
+                keeps(l, &left) && keeps(r, &right)
             }
         };
         // Out of sort order Spark casts a value per pair, only on the pairs its scan reaches (design
@@ -125,6 +141,8 @@ impl Planner<'_> {
         // ANSI cast's error on a row it reaches whose value failed.
         let (left_value, left_cast) = try_mode(&as_of.left, monotone);
         let (right_value, right_cast) = try_mode(&as_of.right, monotone);
+        let left_value = krishiv_optimizer::collation_key(&left_value)?;
+        let right_value = krishiv_optimizer::collation_key(&right_value)?;
         let (probe, probe_value) = self.with_columns(probe, std::slice::from_ref(&left_value))?;
         let (build, build_value) = self.with_columns(build, std::slice::from_ref(&right_value))?;
         // The values meet in one carrier as the keys do: the merge compares their sort rows.
@@ -134,7 +152,7 @@ impl Planner<'_> {
         else {
             return Err(unsupported("an as-of join without its values"));
         };
-        let (probe, build, sort) = match &as_of.sort {
+        let (probe, build, sort) = match &sort_keys {
             None => (probe, build, None),
             Some((l, r)) => {
                 let (probe, left) = self.with_columns(probe, std::slice::from_ref(l))?;

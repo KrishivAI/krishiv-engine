@@ -1015,6 +1015,15 @@ Krishiv never matches such strings by bytes.
 
 Two smaller differences in `UTF8_LCASE` `LIKE`: case folding uses Rust's Unicode tables, which are newer than the JDK 17/21 tables Spark runs on, so a case pair added after Unicode 15 matches in Krishiv and not in Spark; and a malformed pattern (invalid or trailing escape) is reported with the case-folded pattern text, where Spark reports it as written. Java's matching is one-directional for a few characters (the pattern `ß` matches only `ß`, the pattern `ẞ` matches both), which a folded comparison cannot express: the value `ẞ` against the pattern `ß` matches in Krishiv and not in Spark.
 
+## Comparing arrays and structs of collated strings
+
+A comparison (`=`, `<=>`, `<`, `<=`, `>`, `>=`, `IN`, `BETWEEN`) of an array, map or struct that holds a collated
+string is refused with `KRISHIV_UNSUPPORTED_FEATURE` ("collated comparison"), in a filter, a join condition and an
+`ASOF JOIN` match condition alike: Spark compares the nested strings by their collation, and Krishiv does not yet
+key nested values. A comparison of collated strings themselves is supported, the as-of match condition included
+(both sides of one collation; two collations are `ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE`, as in Spark). Krishiv
+never compares such values by bytes.
+
 ## `NEAREST BY` joins run as a ranked cross join
 
 Spark rewrites `JOIN ... (APPROX | EXACT) NEAREST [k] BY ...` to a `max_by`/`min_by` of `k` rows over a cross

@@ -856,6 +856,11 @@ fn operands_compatible(a: Option<&DataType>, b: Option<&DataType>, case_sensitiv
     if (datetime(a) && string(b)) || (string(a) && datetime(b)) {
         return false;
     }
+    // Spark 4.3.0: two strings of different collations (a plain `STRING` is `UTF8_BINARY`, and
+    // `_RTRIM` is a collation of its own) are refused, with no implicit collation coercion.
+    if string(a) && string(b) && a != b {
+        return false;
+    }
     match (a, b) {
         (Some(DataType::Array(x)), Some(DataType::Array(y))) => {
             let (x, y) = (x.element_type(), y.element_type());
