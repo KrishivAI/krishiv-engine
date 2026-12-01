@@ -43,15 +43,42 @@ if [ -n "${NIGHTLY_WAIVER:-}" ]; then
   exit 0
 fi
 
-# A completed Nightly (heavy) run on exactly $GITHUB_SHA counts whether it was scheduled or dispatched by hand (a release
-# branch has no schedule); its `ci /` jobs are checked below like any other run. Otherwise the latest scheduled run on main.
-# Candidates: the latest completed nightly runs, scheduled (on main) or dispatched by hand on a release commit
-# (`gh workflow run nightly.yml --ref <release branch>`, RELEASING.md). The first one that is green and covers
-# $GITHUB_SHA wins; the newest failure is reported when none does.
-runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?status=completed&per_page=30" \
-  --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | [.id, .head_sha, .html_url, .event] | @tsv')
+# 1. A completed Nightly (heavy) run on exactly $GITHUB_SHA decides, scheduled or dispatched by hand (a release branch has
+#    no schedule; `gh workflow run nightly.yml --ref <release branch>`, RELEASING.md). The newest such run wins, red or
+#    green: a failed run on the release commit is not outvoted by a later green run of other commits.
+# 2. Without one: the latest scheduled runs on main that are green and cover $GITHUB_SHA (the run is at or after it).
+#    A run dispatched by hand counts only when it ran on exactly the commit (or, for a publish tag, its parent), never
+#    when it is merely ahead: a branch with a fix or a skipped job would otherwise cover a broken commit.
+nightly="repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs"
+
+# run_failures <run id>: prints the `ci /` jobs that are neither successful nor skipped; returns 2 when it has no `ci /` jobs.
+run_failures() {
+  local jobs
+  jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" --paginate --jq '.jobs[] | select(.name | startswith("ci / ")) | [.name, .conclusion] | @tsv')
+  [ -n "$jobs" ] || return 2
+  printf '%s\n' "$jobs" | awk -F'\t' '$2 != "success" && $2 != "skipped" {print $1 " (" $2 ")"}'
+}
+
+exact=$(gh api "$nightly?status=completed&head_sha=$GITHUB_SHA&per_page=20" \
+  --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | sort_by(.created_at) | reverse | .[0] | select(. != null) | [.id, .html_url, .event] | @tsv')
+if [ -n "$exact" ]; then
+  IFS=$'\t' read -r run_id url event <<<"$exact"
+  echo "nightly run on exactly $GITHUB_SHA ($event): $url"
+  rc=0; bad=$(run_failures "$run_id") || rc=$?
+  if [ "$rc" = 2 ]; then echo "::error::the nightly run has no 'ci /' jobs: $url"; exit 1; fi
+  if [ -n "$bad" ]; then
+    echo "::error::the newest nightly run on $GITHUB_SHA has failing CI jobs: $url"
+    printf '%s\n' "$bad"
+    exit 1
+  fi
+  echo "the nightly run is green on $GITHUB_SHA"
+  exit 0
+fi
+
+runs=$(gh api "$nightly?status=completed&per_page=30" \
+  --jq '.workflow_runs[] | select((.event == "schedule" and .head_branch == "main") or .event == "workflow_dispatch") | [.id, .head_sha, .html_url, .event] | @tsv')
 if [ -z "$runs" ]; then
-  echo "::error::no completed nightly run (scheduled or dispatched); run the nightly on the release commit and retry"
+  echo "::error::no completed nightly run (scheduled on main, or dispatched on the release commit); run the nightly on the release commit and retry"
   exit 1
 fi
 
@@ -59,36 +86,37 @@ fi
 # parent the run covers. The file list is paginated at 300: refuse longer.
 tag=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '[(.parents | length), (.parents[0].sha // ""), ([.files[] | (.filename, (.previous_filename // empty)) | select(startswith(".github/") | not)] | length), (.files | length)] | @tsv')
 IFS=$'\t' read -r nparents parent outside nfiles <<<"$tag"
+publish_tag=0
+if [ "$nparents" = 1 ] && [ "$outside" = 0 ] && [ "$nfiles" -lt 300 ]; then publish_tag=1; fi
 
 first_problem=""
 while IFS=$'\t' read -r run_id run_sha url event; do
   [ -n "$run_id" ] || continue
   echo "candidate nightly run ($event): $run_sha ($url)"
-  jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --paginate --jq '.jobs[] | select(.name | startswith("ci / ")) | [.name, .conclusion] | @tsv')
-  if [ -z "$jobs" ]; then
+  rc=0; bad=$(run_failures "$run_id") || rc=$?
+  if [ "$rc" = 2 ]; then
     first_problem=${first_problem:-"the nightly run has no 'ci /' jobs: $url"}
     continue
   fi
-  bad=$(printf '%s\n' "$jobs" | awk -F'\t' '$2 != "success" && $2 != "skipped" {print $1 " (" $2 ")"}')
   if [ -n "$bad" ]; then
     first_problem=${first_problem:-"the nightly run has failing CI jobs: $url"$'\n'"$bad"}
     continue
   fi
-  status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$run_sha" --jq .status)
-  case "$status" in
-    identical | ahead)
-      echo "the nightly run covers $GITHUB_SHA ($status)"
-      exit 0
-      ;;
-  esac
-  if [ "$nparents" = 1 ] && [ "$outside" = 0 ] && [ "$nfiles" -lt 300 ]; then
-    covered=$(gh api "repos/$GITHUB_REPOSITORY/compare/$parent...$run_sha" --jq .status)
-    if [ "$covered" = identical ] || [ "$covered" = ahead ]; then
-      echo "$GITHUB_SHA is one .github-only commit on $parent, which the nightly run ($run_sha) covers"
-      exit 0
-    fi
+  # covers <base>: the run is at <base> (any run) or ahead of it (scheduled runs on main only)
+  covers() {
+    local st
+    st=$(gh api "repos/$GITHUB_REPOSITORY/compare/$1...$run_sha" --jq .status)
+    [ "$st" = identical ] || { [ "$event" = schedule ] && [ "$st" = ahead ]; }
+  }
+  if covers "$GITHUB_SHA"; then
+    echo "the nightly run covers $GITHUB_SHA"
+    exit 0
   fi
-  first_problem=${first_problem:-"the green nightly run ($run_sha) does not include $GITHUB_SHA ($status); run the nightly on the release commit (gh workflow run nightly.yml --ref <branch>) or wait for the next one"}
+  if [ "$publish_tag" = 1 ] && covers "$parent"; then
+    echo "$GITHUB_SHA is one .github-only commit on $parent, which the nightly run ($run_sha) covers"
+    exit 0
+  fi
+  first_problem=${first_problem:-"the green nightly run ($run_sha) does not cover $GITHUB_SHA; run the nightly on the release commit (gh workflow run nightly.yml --ref <branch>) or wait for the next scheduled one"}
 done <<<"$runs"
 
 echo "::error::$first_problem"

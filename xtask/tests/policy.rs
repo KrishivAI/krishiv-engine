@@ -97,6 +97,19 @@ fn pre_push_hook_refuses_main_and_force_pushes() {
 
 #[test]
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn scope_helper_maps_changed_files_to_packages_and_the_push_skips_work_it_may() {
+    let script = root().join(".githooks/test-scope.sh");
+    let out = Command::new("sh").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn commit_msg_hook_adds_the_sign_off_and_still_refuses_ai_attribution() {
     let script = root().join(".githooks/test-commit-msg.sh");
     let out = Command::new("sh").arg(&script).output().unwrap();

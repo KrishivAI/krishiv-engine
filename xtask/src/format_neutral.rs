@@ -3,8 +3,10 @@
 //! `cargo xtask check-format-neutral`: production code outside
 //! `crates/krishiv-io/src/parquet/` must not name a concrete format
 //! (`parquet::` or `krishiv_io::parquet`), so connectors can add formats
-//! without touching production code. The only exemption is the registry
-//! constructor (`FormatRegistry::with_defaults`); test code and
+//! without touching production code. The exemptions are the registry
+//! constructor (`FormatRegistry::with_defaults`), the Iceberg v0 connector
+//! (`crates/krishiv-connectors-iceberg/src/iceberg_v0/`) and
+//! `crates/krishiv-session/src/profile_history.rs`; test code and
 //! `crates/krishiv-io/benches/io.rs` are excluded.
 
 use std::path::{Path, PathBuf};

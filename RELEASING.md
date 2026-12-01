@@ -165,8 +165,10 @@ or delete the release tag** (`v0.2.0`): a published tag is permanent.
    rehearsal) on that tag. `.github/scripts/require-green-nightly.sh` (called by `release.yml` and `binaries.yml`, the
    artifact workflows; `publish-crates.yml` runs `ci.yml` on the ref instead and does not call it) first accepts a
    completed Nightly (heavy) run on exactly the commit (scheduled or dispatched; a release branch has no schedule) whose
-   `ci /` jobs are green, else the latest scheduled run on main; the fallback accepts exactly one
-   `.github`-only commit whose parent a green nightly run (scheduled, or dispatched on the release commit) covers; any second commit, a commit that touches
+   `ci /` jobs are green; the newest such run decides, so a red run on the commit blocks it even when a later run is green.
+   Without a run on the commit it accepts a green scheduled run on main at or after the commit. A run dispatched by hand
+   counts only on exactly the commit (never when merely ahead of it). The fallback accepts exactly one
+   `.github`-only commit whose parent such a green run covers; any second commit, a commit that touches
    other paths, or a file list too long to check (300 files) is refused.
 
 Two things learned from 0.2.0:

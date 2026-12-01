@@ -9,6 +9,7 @@
 #   rustfmt.toml), because those affect every crate.
 # KRISHIV_HOOKS_FULL=1 forces WORKSPACE.
 scope_packages() {
+  if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then cat >/dev/null; echo WORKSPACE; return 0; fi
   awk '
     BEGIN { ws = 0 }
     /^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|deny\.toml|clippy\.toml|rustfmt\.toml|\.rustfmt\.toml)$/ { ws = 1; next }
