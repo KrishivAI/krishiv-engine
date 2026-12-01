@@ -49,8 +49,8 @@ mod split;
 use arrow_array::builder::{BooleanBufferBuilder, GenericByteBuilder};
 use arrow_array::types::{ByteArrayType, GenericBinaryType, GenericStringType, Int32Type};
 use arrow_array::{
-    Array, BooleanArray, GenericBinaryArray, GenericByteArray, GenericStringArray, Int32Array,
-    OffsetSizeTrait,
+    Array, ArrayAccessor, BooleanArray, GenericBinaryArray, GenericByteArray, GenericStringArray,
+    Int32Array, OffsetSizeTrait,
 };
 use arrow_buffer::{ArrowNativeType, NullBuffer};
 
@@ -402,11 +402,22 @@ pub fn lower<O: OffsetSizeTrait>(
 }
 
 /// `length(str)` / `char_length`: the number of characters (code points).
+///
+/// Reads any string carrier in place (`&StringArray`, `&LargeStringArray`, `&StringViewArray`), so a scanned view
+/// column is not copied first. An ASCII value's length is its byte count; any other value counts its code points
+/// with the standard library's word-at-a-time counter.
 #[must_use]
-pub fn char_length<O: OffsetSizeTrait>(a: &GenericStringArray<O>) -> Int32Array {
+pub fn char_length<'a, A>(a: A) -> Int32Array
+where
+    A: ArrayAccessor<Item = &'a str> + Copy,
+{
     let lengths = (0..a.len()).map(|i| {
-        // Every byte that is not a UTF-8 continuation byte starts a character.
-        let n = a.value(i).bytes().filter(|b| (b & 0xC0) != 0x80).count();
+        let s = a.value(i);
+        let n = if s.is_ascii() {
+            s.len()
+        } else {
+            s.chars().count()
+        };
         i32::try_from(n).unwrap_or(i32::MAX)
     });
     Int32Array::new(lengths.collect(), a.nulls().cloned())

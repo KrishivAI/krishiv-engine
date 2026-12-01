@@ -11,7 +11,7 @@
 use arrow_array::types::Int32Type;
 use arrow_array::{
     Array, BinaryArray, GenericListArray, Int32Array, LargeStringArray, ListArray, StringArray,
-    cast::AsArray,
+    StringViewArray, cast::AsArray,
 };
 use krishiv_common::error::ErrorClass;
 use krishiv_kernels::string::{
@@ -106,6 +106,33 @@ fn lengths() {
     );
     let large = LargeStringArray::from(vec!["é"]);
     assert_eq!(char_length(&large).value(0), 1);
+    // A view column is read in place: inline values (up to 12 bytes) and values in its data buffers, ASCII and not.
+    let view = StringViewArray::from(vec![
+        Some("héllo"),
+        Some("https://example.com/a/b?c=d"),
+        Some("😀 ünïcödé, longer than twelve bytes"),
+        None,
+        Some(""),
+    ]);
+    assert_eq!(
+        char_length(&view).iter().collect::<Vec<_>>(),
+        [Some(5), Some(27), Some(35), None, Some(0)]
+    );
+}
+
+proptest! {
+    /// Every carrier counts the code points of each value, ASCII or not.
+    #[test]
+    fn char_length_counts_code_points(v in prop::collection::vec(prop::option::of(".{0,40}"), 0..40)) {
+        let want: Vec<Option<i32>> = v
+            .iter()
+            .map(|s| s.as_ref().map(|s| i32::try_from(s.chars().count()).unwrap()))
+            .collect();
+        let refs: Vec<Option<&str>> = v.iter().map(Option::as_deref).collect();
+        prop_assert_eq!(&char_length(&StringArray::from(refs.clone())).iter().collect::<Vec<_>>(), &want);
+        prop_assert_eq!(&char_length(&LargeStringArray::from(refs.clone())).iter().collect::<Vec<_>>(), &want);
+        prop_assert_eq!(&char_length(&StringViewArray::from(refs)).iter().collect::<Vec<_>>(), &want);
+    }
 }
 
 #[test]

@@ -32,8 +32,9 @@ pub static EXEC_JOIN_DIRECT_INDEX: ConfigEntry = ConfigEntry {
           (dimension joins such as TPC-DS q62's and q14's). A build of at most 4,096 rows gets \
           the array at once; a larger one, up to 1,048,576 rows, only when the key range its \
           build saw fits and once the probe has read four times its rows, and its array and \
-          decoded columns are limited to a thirty-second of the query's memory limit (a \
-          broadcast build shared across tasks keeps the 4,096-row limit). A detailed profile \
+          decoded columns together are limited to a thirty-second of the query's memory limit, \
+          at least 384 KiB (a build that cannot spill, such as a broadcast build shared across \
+          tasks, keeps the 4,096-row limit and 384 KiB). A detailed profile \
           (`PROFILE_DETAILED`) keeps the hashed probe, so it times that one. Results are the same \
           either way; `false` keeps the hashed probe.",
     scope: Scope::Session,

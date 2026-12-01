@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use arrow_array::ArrayRef;
+use arrow_array::cast::AsArray;
 use arrow_schema::DataType;
 use krishiv_kernels::string::{self, MatchKind, PadSide, TrimSide};
 
@@ -90,7 +91,13 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
         }
         ("length" | "len" | "char_length" | "character_length", "S") => {
             Binding::new(DataType::Int32, |x: &Inputs<'_>| {
-                Ok(Arc::new(string::char_length(&x.strings(0)?)) as ArrayRef)
+                // Each carrier is read in place: a scanned `Utf8View` column is not copied to `Utf8` first.
+                let a = x.column(0)?;
+                Ok(Arc::new(match a.data_type() {
+                    DataType::Utf8View => string::char_length(a.as_string_view()),
+                    DataType::LargeUtf8 => string::char_length(a.as_string::<i64>()),
+                    _ => string::char_length(&x.strings(0)?),
+                }) as ArrayRef)
             })
         }
         ("length" | "len" | "char_length" | "character_length", "B") => {
