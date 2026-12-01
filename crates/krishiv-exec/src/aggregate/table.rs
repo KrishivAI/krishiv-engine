@@ -40,6 +40,9 @@ pub(crate) struct AggCore {
     /// A `HAVING` over the values, evaluated before the keys are decoded
     /// (`output_filter.rs`); set by instantiation, `None` by default.
     pub(crate) output_filter: Option<super::output_filter::OutputFilter>,
+    /// The bound of a top-N above on one value, tested before the keys are
+    /// decoded (`output_filter.rs`); set by instantiation, `None` by default.
+    pub(crate) output_bound: Option<super::output_filter::OutputBound>,
 }
 
 impl AggCore {
@@ -85,6 +88,7 @@ impl AggCore {
             rows,
             pairs,
             output_filter: None,
+            output_bound: None,
         })
     }
 
