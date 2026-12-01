@@ -964,6 +964,10 @@ impl Interp<'_> {
                 .cloned()
                 .unwrap_or_else(|| panic!("unbound outer {c:?}")),
             ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) => self.eval(expr, ix, row, outer),
+            // A rollup set's row finalised (F-C2b): the merge of a group holding this row alone.
+            ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function, columns, ..
+            }) => self.merge(function, columns, ix, &[row.to_vec()], outer),
             ExprNode::Cast { expr, to, mode } => cast(self.eval(expr, ix, row, outer), to, *mode),
             ExprNode::Resolved(ResolvedExpr::Function(f)) => {
                 let name = f.id.name();

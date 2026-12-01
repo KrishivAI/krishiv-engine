@@ -143,8 +143,16 @@ fn fired(plan: &Plan) -> bool {
     plan.root().to_string().contains("__shared_rollup_")
 }
 
-fn rows_under(env: &Env, sql: &str, on: bool) -> Vec<String> {
+/// The rows of `sql` with the rule `on` or off and, on, its per-set finalisation (F-C2b)
+/// `finalize` or F-C2's merge above the union.
+fn rows_under(env: &Env, sql: &str, on: bool, finalize: bool) -> Vec<String> {
     let mut config = Config::new();
+    config
+        .set(
+            "krishiv.optimizer.rollupFinalizePerSet",
+            if finalize { "true" } else { "false" },
+        )
+        .unwrap();
     config
         .set("krishiv.sql.optimizer.shareCteInstances", "true")
         .unwrap();
@@ -162,6 +170,8 @@ fn rows_under(env: &Env, sql: &str, on: bool) -> Vec<String> {
     )
     .unwrap();
     assert_eq!(fired(&plan), on, "{sql}\n{}", plan.root());
+    let finalised = plan.root().to_string().contains("finalize(");
+    assert_eq!(finalised, on && finalize, "{sql}\n{}", plan.root());
     let cx = PlanningContext::new(Arc::clone(&env.tables) as _, Arc::new(config));
     let runnable = env.runnable(DefaultPlanner.plan(&plan, &cx).unwrap());
     let mut rows = Vec::new();
@@ -180,9 +190,14 @@ fn rows_under(env: &Env, sql: &str, on: bool) -> Vec<String> {
 fn each_set_from_its_parent_keeps_the_rows() {
     let env = env_with_decimal(200);
     for q in FIRES {
-        let off = rows_under(&env, q, false);
+        let off = rows_under(&env, q, false, true);
         assert!(!off.is_empty(), "{q}");
-        assert_eq!(rows_under(&env, q, true), off, "{q}");
+        assert_eq!(rows_under(&env, q, true, false), off, "{q} (merged above)");
+        assert_eq!(
+            rows_under(&env, q, true, true),
+            off,
+            "{q} (finalised per set)"
+        );
     }
 }
 
@@ -191,6 +206,12 @@ fn each_set_from_its_parent_keeps_the_rows() {
 fn an_empty_input_keeps_the_rows() {
     let env = env_with_decimal(0);
     for q in FIRES {
-        assert_eq!(rows_under(&env, q, true), rows_under(&env, q, false), "{q}");
+        let off = rows_under(&env, q, false, true);
+        assert_eq!(rows_under(&env, q, true, false), off, "{q} (merged above)");
+        assert_eq!(
+            rows_under(&env, q, true, true),
+            off,
+            "{q} (finalised per set)"
+        );
     }
 }

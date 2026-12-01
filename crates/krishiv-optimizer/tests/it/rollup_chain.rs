@@ -69,7 +69,17 @@ impl Statistics for Stats {
 }
 
 fn config(on: bool) -> Config {
+    config_with(on, true)
+}
+
+/// The rule `on` or off, and its per-set finalisation (F-C2b) `finalize` or off (F-C2's merge).
+fn config_with(on: bool, finalize: bool) -> Config {
     let mut c = Config::new();
+    c.set(
+        "krishiv.optimizer.rollupFinalizePerSet",
+        if finalize { "true" } else { "false" },
+    )
+    .unwrap();
     c.set("krishiv.sql.optimizer.shareCteInstances", "true")
         .unwrap();
     c.set(
@@ -111,6 +121,11 @@ fn fired(p: &Plan) -> bool {
     p.root().to_string().contains("__shared_rollup_")
 }
 
+/// Whether the plan finalises the sets' rows (F-C2b): no merge above the union.
+fn finalised(p: &Plan) -> bool {
+    p.root().to_string().contains("finalize(")
+}
+
 /// Optimizes `sql` with the rule on and off, checking the output's attributes, the fixed point,
 /// and that both plans return the unoptimized plan's rows over small data.
 fn run(sql: &str) -> (Plan, Plan) {
@@ -133,6 +148,13 @@ fn run(sql: &str) -> (Plan, Plan) {
     );
     let off = optimize_with_udfs(&plan, &Stats, &udfs, &config(false)).unwrap();
     assert!(!fired(&off), "{sql}: switched off\n{}", off.root());
+    // F-C2's merge above the union: the per-set finalisation switched off.
+    let merge = optimize_with_udfs(&plan, &Stats, &udfs, &config_with(true, false)).unwrap();
+    assert!(
+        !finalised(&merge),
+        "{sql}: finalisation off\n{}",
+        merge.root()
+    );
     for seed in [3, 11, 29, 41] {
         let db = db(seed);
         let want = eval::rows(&db, plan.root());
@@ -143,6 +165,11 @@ fn run(sql: &str) -> (Plan, Plan) {
             on.root()
         );
         assert_eq!(eval::rows(&db, off.root()), want, "{sql} off (seed {seed})");
+        assert_eq!(
+            eval::rows(&db, merge.root()),
+            want,
+            "{sql} merged above (seed {seed})"
+        );
     }
     // An empty table: a grouped aggregate yields no row, the grand total's set included.
     let mut empty = Db::default();
@@ -156,6 +183,11 @@ fn run(sql: &str) -> (Plan, Plan) {
         want,
         "{sql} (empty)\n{}",
         on.root()
+    );
+    assert_eq!(
+        eval::rows(&empty, merge.root()),
+        want,
+        "{sql} merged above (empty)"
     );
     (on, off)
 }
@@ -171,6 +203,37 @@ fn assert_fires(sql: &str) -> Plan {
     on
 }
 
+/// The rule fires and finalises each set's rows: no aggregate above the union, every set merged.
+fn assert_finalises(sql: &str) -> Plan {
+    let on = assert_fires(sql);
+    let text = on.root().to_string();
+    assert!(finalised(&on), "{sql}\n{text}");
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.contains("Aggregate [") && !l.contains("PartialAggregate")),
+        "{sql}: no merge above\n{text}"
+    );
+    assert_eq!(
+        text.matches("PartialAggregate[merged]").count(),
+        text.matches("PartialAggregate").count(),
+        "{sql}: every set merged\n{text}"
+    );
+    on
+}
+
+/// The rule fires and keeps F-C2's merge above the union.
+#[expect(
+    dead_code,
+    reason = "refusal cases arrive with F-C2b's tests (commit 6)"
+)]
+fn assert_merges(sql: &str) {
+    let on = assert_fires(sql);
+    let text = on.root().to_string();
+    assert!(!finalised(&on), "{sql}\n{text}");
+    assert!(!text.contains("[merged]"), "{sql}\n{text}");
+}
+
 fn assert_stays(sql: &str) {
     let (on, _) = run(sql);
     assert!(!fired(&on), "{sql}\n{}", on.root());
@@ -180,23 +243,30 @@ fn assert_stays(sql: &str) {
 /// partial aggregates nest, one per level below the finest.
 #[test]
 fn a_rollup_reads_each_level_from_the_one_above() {
-    let on = assert_fires(
-        "SELECT a, b, c, d, sum(w), count(*), count(w), min(c), max(w), avg(w) FROM r \
-         GROUP BY ROLLUP(a, b, c, d)",
-    );
+    let sql = "SELECT a, b, c, d, sum(w), count(*), count(w), min(c), max(w), avg(w) FROM r \
+               GROUP BY ROLLUP(a, b, c, d)";
+    let on = assert_finalises(sql);
     let text = on.root().to_string();
     // Five sets: the finest is the pre-aggregate, three partial merges below it, and the grand
-    // total reads the one-key level as it is (a keyless partial aggregate would yield a row
-    // over empty input).
-    assert_eq!(text.matches("PartialAggregate").count(), 4, "{text}");
+    // total a merged partial keyed by a constant (no row over empty input).
+    assert_eq!(text.matches("PartialAggregate").count(), 5, "{text}");
+    assert!(text.contains("__rollup_total"), "{text}");
     assert!(text.contains("Union"), "{text}");
+    // F-C2's merge: the grand total reads the one-key level as it is (a keyless partial
+    // aggregate would yield a row over empty input).
+    let ctx = support::ctx_over(catalog());
+    let plan = support::resolve(sql, &ctx);
+    let merge =
+        optimize_with_udfs(&plan, &Stats, &UdfLibrary::new(), &config_with(true, false)).unwrap();
+    let text = merge.root().to_string();
+    assert_eq!(text.matches("PartialAggregate").count(), 4, "{text}");
 }
 
 /// `CUBE` with `grouping`, `grouping_id`, `HAVING` and `ORDER BY`: each set reads its smallest
 /// computed superset.
 #[test]
 fn a_cube_keeps_its_grouping_ids() {
-    assert_fires(
+    assert_finalises(
         "SELECT a, b, c, d, grouping_id() AS g, grouping(a) AS ga, count(w) AS n, sum(w) AS t \
          FROM r GROUP BY CUBE(a, b, c, d) HAVING count(w) > 0 ORDER BY g, a, b, c, d",
     );
@@ -205,7 +275,7 @@ fn a_cube_keeps_its_grouping_ids() {
 /// Equal sets and the grand total keep their own rows (the expansion numbers its sets).
 #[test]
 fn repeated_sets_and_the_grand_total_keep_their_rows() {
-    assert_fires(
+    assert_finalises(
         "SELECT a, b, c, d, sum(w) AS t FROM r \
          GROUP BY GROUPING SETS ((a, b, c, d), (a, b), (a, b), ()) ORDER BY a, b, t",
     );
@@ -214,13 +284,15 @@ fn repeated_sets_and_the_grand_total_keep_their_rows() {
 /// Sets with no common finest set: the pre-aggregate's keys are their union.
 #[test]
 fn disjoint_sets_read_the_pre_aggregate() {
-    assert_fires("SELECT a, b, c, d, count(*) AS n FROM r GROUP BY GROUPING SETS ((a, b), (c, d))");
+    assert_finalises(
+        "SELECT a, b, c, d, count(*) AS n FROM r GROUP BY GROUPING SETS ((a, b), (c, d))",
+    );
 }
 
 /// A grouping expression is a key of the pre-aggregate like a column.
 #[test]
 fn a_grouping_expression_is_a_key() {
-    assert_fires("SELECT a % 2 AS p, b, c, d, sum(w) FROM r GROUP BY ROLLUP(a % 2, b, c, d)");
+    assert_finalises("SELECT a % 2 AS p, b, c, d, sum(w) FROM r GROUP BY ROLLUP(a % 2, b, c, d)");
 }
 
 /// Two keys reduce the input a hundredfold: the expansion of the pre-aggregate's groups is

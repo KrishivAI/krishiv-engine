@@ -65,8 +65,17 @@ pub(crate) fn collapse(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
 /// `outer` with the aliases of `inner` inlined, when that evaluates nothing
 /// more often than before: every inlined producer is deterministic and is
 /// either cheap or used once. A subquery that reads an inlined alias, and
-/// (into an aggregate) any subquery, blocks it.
+/// (into an aggregate) any subquery, blocks it, as does (into an aggregate)
+/// an inner item holding a `FinalizeState` (F-C2b: it stands only in a
+/// `Project`).
 fn inline(outer: &[Arc<Expr>], inner: &[Arc<Expr>], aggregate: bool) -> Option<Vec<Arc<Expr>>> {
+    if aggregate
+        && inner
+            .iter()
+            .any(|e| krishiv_plan::contains_finalize_state(e))
+    {
+        return None;
+    }
     let producers: AttrMap<Arc<Expr>> = inner
         .iter()
         .filter_map(|e| match &e.node {

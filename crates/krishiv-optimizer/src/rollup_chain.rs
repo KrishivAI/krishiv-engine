@@ -15,8 +15,8 @@
 //! `eager/expand.rs` puts the partial aggregate `P` below the expansion, so
 //! the expansion repeats `P`'s groups instead of the input rows. Where the
 //! finest set is nearly unique (q67: eight keys over 5.4M rows), `P` does not
-//! reduce and its adaptive bypass passes the rows on, so the expansion still
-//! makes `n` copies of every row for the aggregate above (48.5M from 5.4M).
+//! reduce (about one row per input row), so the expansion still makes `n`
+//! copies of every row for the aggregate above (48.5M from 5.4M).
 //! Here each projection `p_j` reads the states of `P` merged by the keys it
 //! keeps (`K_j`), computed from the states of a finer set (Gray et al. 1997,
 //! super-aggregates from their parent; Agarwal et al. VLDB 1996,
@@ -55,6 +55,21 @@
 //!   `1 / `[`MIN_REDUCTION`] of `X`'s estimated rows (where it reduces, the
 //!   expansion of its groups is already small: q22).
 //!
+//! # Finalising each set (F-C2b)
+//!
+//! With `krishiv.optimizer.rollupFinalizePerSet` on, every set (and `P`) is
+//! a merged `PartialAggregate`: one row per key over all of `X`. Where every
+//! union row is then the only one of its aggregate group
+//! ([`one_row_per_group`]: each set's keys reach the grouping as bare
+//! columns, and the grouping-id and grouping-position literals differ
+//! between branches) and every output is a key expression or over state
+//! merges, the aggregate becomes a `Project` with each
+//! `call(StateInput(cols))` replaced by `FinalizeState(call, cols)`, the
+//! final step over that row's states, which is what the merge of a group of
+//! one row computes. The grand total is then a merged partial keyed by a
+//! constant column, `0 AS __rollup_total`, so over empty input it yields no
+//! row, as the grouped aggregate did. Otherwise F-C2's merge stays.
+//!
 //! Sets read twice (by their own branch and a finer set's child, or by two
 //! children) become `WITH` definitions named [`ROLLUP_PREFIX`], which starts
 //! with `ShareCte`'s prefix, so `InlineCTE` keeps them and a second
@@ -67,15 +82,17 @@ use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 use krishiv_plan::{
-    AttrId, BoundColumn, Cte, CteRef, Expr, ExprNode, Grouping, LogicalPlan, PlanNode,
-    ResolvedExpr, ResolvedFunction, partial_state_columns,
+    AttrId, BoundColumn, Cte, CteRef, Expr, ExprNode, FunctionKind, Grouping, Literal, LogicalPlan,
+    PlanNode, ResolvedExpr, ResolvedFunction, partial_state_columns,
 };
 use krishiv_types::DataType;
 
 use crate::dag;
 use crate::eager::MIN_REDUCTION;
 use crate::estimate::Estimator;
-use crate::expr::{AttrMap, Attrs, column, data_type, is_deterministic, references, substitute};
+use crate::expr::{
+    AttrMap, Attrs, column, data_type, has_aggregate, is_deterministic, references, substitute,
+};
 use crate::restrict::{MAX_ID, max_id};
 use crate::stats::Statistics;
 
@@ -84,9 +101,14 @@ use crate::stats::Statistics;
 pub(crate) const ROLLUP_PREFIX: &str = "__shared_rollup_";
 
 /// `root` with each qualifying grouping-sets expansion computed from parents.
+///
+/// With `finalize` (`krishiv.optimizer.rollupFinalizePerSet`, F-C2b) and the
+/// conditions of [`one_row_per_group`], the sets are merged partials and the
+/// aggregate above the union becomes a projection finalising each row.
 pub(crate) fn chain(
     root: Arc<LogicalPlan>,
     stats: &dyn Statistics,
+    finalize: bool,
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
     let mut est = Estimator::new(stats);
     let mut next = max_id(&root, &mut Default::default()).saturating_add(1);
@@ -95,7 +117,7 @@ pub(crate) fn chain(
         if next >= MAX_ID {
             return Ok(p);
         }
-        Ok(rewrite(&p, &mut est, &mut next, &mut ctes).unwrap_or(p))
+        Ok(rewrite(&p, &mut est, &mut next, &mut ctes, finalize).unwrap_or(p))
     })?;
     if ctes.is_empty() {
         return Ok(root);
@@ -141,6 +163,7 @@ fn rewrite(
     est: &mut Estimator<'_>,
     next: &mut u64,
     ctes: &mut Vec<Cte>,
+    finalize: bool,
 ) -> Option<Arc<LogicalPlan>> {
     let PlanNode::Aggregate {
         input,
@@ -322,6 +345,15 @@ fn rewrite(
         return None;
     }
 
+    // F-C2b: every union row alone in its aggregate group, so each set is a
+    // merged partial and a projection finalises the rows (no merge above).
+    let outputs = if finalize && one_row_per_group(&items, &sets, output, &spine, group) {
+        finalized(aggregates)
+    } else {
+        None
+    };
+    let merged = outputs.is_some();
+
     // The sets, finest first; each reads the newest computed superset. The
     // estimate below orders `P` before the sets built so far, but a set not
     // yet built reads a placeholder of its parent's plan and so has its
@@ -330,8 +362,33 @@ fn rewrite(
     // not always the smallest one.
     let mut all_keys: Vec<AttrId> = key_cols.iter().map(|k| k.id).collect();
     all_keys.sort_unstable();
+    // Merged, `P` holds one row per key over all of `X`, as every set does.
+    let finest = if merged {
+        let PlanNode::PartialAggregate {
+            input,
+            keys,
+            aggregates,
+            states,
+            ..
+        } = &p.node
+        else {
+            return None;
+        };
+        Arc::new(
+            LogicalPlan::new(PlanNode::PartialAggregate {
+                input: Arc::clone(input),
+                keys: keys.clone(),
+                aggregates: aggregates.clone(),
+                states: states.clone(),
+                merged: true,
+            })
+            .with_origin(p.origin),
+        )
+    } else {
+        Arc::clone(&p)
+    };
     let mut built: Vec<Set> = vec![Set {
-        plan: Arc::clone(&p),
+        plan: finest,
         keys: all_keys,
         cols: p_out.iter().map(|c| (c.id, c.clone())).collect(),
         readers: 0,
@@ -350,11 +407,12 @@ fn rewrite(
                 let rb = est.plan(&built[*b].plan).rows;
                 ra.total_cmp(&rb).then(b.cmp(a))
             })?;
-        // The grand total reads its parent's rows as they are: a keyless
-        // partial aggregate yields a state row over empty input, where the
-        // grouped aggregate above yields none; the merge above folds the
-        // parent's groups into the one row.
-        if want.is_empty() || built[parent].keys == *want {
+        // Without F-C2b the grand total reads its parent's rows as they
+        // are: a keyless partial aggregate yields a state row over empty
+        // input, where the grouped aggregate above yields none; the merge
+        // above folds the parent's groups into the one row. With it, the
+        // grand total is a merged partial keyed by a constant (below).
+        if (want.is_empty() && !merged) || built[parent].keys == *want {
             built[parent].readers += 1;
             branch_set[j] = parent;
             continue;
@@ -375,13 +433,21 @@ fn rewrite(
     // Build each set over a read of its parent, in order (parents first).
     for s in 0..built.len() {
         if let Some(parent) = built[s].parent {
-            let (read, cols) = read_of(&mut built, parent, next, ctes)?;
+            let (mut read, cols) = read_of(&mut built, parent, next, ctes)?;
             let mut keys = Vec::with_capacity(built[s].keys.len());
             let mut out_cols: HashMap<AttrId, BoundColumn> = HashMap::new();
             for k in &built[s].keys {
                 let c = cols.get(k)?.clone();
                 keys.push(column(&c));
                 out_cols.insert(*k, c);
+            }
+            if keys.is_empty() {
+                // The grand total, merged: keyed by a constant column (keys
+                // are columns), so over empty input it has no group and
+                // yields no row, as the grouped aggregate did.
+                let (total_read, total) = grand_total_input(read, states, &cols, next)?;
+                read = total_read;
+                keys.push(column(&total));
             }
             let mut calls = Vec::with_capacity(per_call.len());
             let mut new_states = Vec::with_capacity(states.len());
@@ -416,7 +482,7 @@ fn rewrite(
                     keys,
                     aggregates: calls,
                     states: new_states,
-                    merged: false,
+                    merged,
                 })
                 .with_origin(p.origin),
             );
@@ -465,6 +531,15 @@ fn rewrite(
             })
             .with_origin(node.origin),
         );
+    }
+    if let Some(exprs) = outputs {
+        return Some(Arc::new(
+            LogicalPlan::new(PlanNode::Project {
+                input: rebuilt,
+                exprs,
+            })
+            .with_origin(p.origin),
+        ));
     }
     Some(Arc::new(
         LogicalPlan::new(PlanNode::Aggregate {
@@ -596,4 +671,162 @@ fn merges_only(e: &Arc<Expr>, states: &Attrs) -> bool {
             ok
         }
     }
+}
+
+/// The grand total's input under F-C2b: the state columns of a read of its
+/// parent (`cols`, by `P`'s ids) and a constant column to key it by.
+fn grand_total_input(
+    read: Arc<LogicalPlan>,
+    states: &[BoundColumn],
+    cols: &HashMap<AttrId, BoundColumn>,
+    next: &mut u64,
+) -> Option<(Arc<LogicalPlan>, BoundColumn)> {
+    let total = BoundColumn {
+        id: AttrId(fresh_id(next)?),
+        name: TOTAL_KEY.to_owned(),
+        data_type: DataType::Integer,
+        nullable: false,
+    };
+    let mut exprs: Vec<Arc<Expr>> = states
+        .iter()
+        .map(|st| cols.get(&st.id).map(column))
+        .collect::<Option<_>>()?;
+    exprs.push(Arc::new(Expr::new(ExprNode::Resolved(
+        ResolvedExpr::Alias {
+            expr: Arc::new(Expr::literal(Literal::Integer(0))),
+            output: total.clone(),
+        },
+    ))));
+    let origin = read.origin;
+    Some((
+        Arc::new(LogicalPlan::new(PlanNode::Project { input: read, exprs }).with_origin(origin)),
+        total,
+    ))
+}
+
+/// The name of the grand total's constant key column (F-C2b).
+const TOTAL_KEY: &str = "__rollup_total";
+
+/// Whether every union row is the only one of its aggregate group (F-C2b),
+/// given each branch is unique on its keys `sets[j]` (merged partials):
+/// - each key of a branch reaches a grouping expression as a bare column
+///   (an item that is the key itself, through the `spine`'s column copies
+///   and renames), so equal aggregate keys within a branch mean equal keys
+///   of the set (a function of a key, such as `a % 10`, could merge groups);
+/// - the positions that are literals in every branch and reach the grouping
+///   the same way (the grouping id, Spark's grouping position) hold
+///   different literals in every two branches, so rows of two branches
+///   never share an aggregate key.
+fn one_row_per_group(
+    items: &[Vec<Arc<Expr>>],
+    sets: &[Vec<AttrId>],
+    output: &[BoundColumn],
+    spine: &[Arc<LogicalPlan>],
+    group: &[Arc<Expr>],
+) -> bool {
+    let grouped: Vec<bool> = output
+        .iter()
+        .map(|o| reaches_grouping(o.id, spine, group))
+        .collect();
+    for (row, keys) in items.iter().zip(sets) {
+        let covered = keys.iter().all(|k| {
+            row.iter().zip(&grouped).any(|(e, g)| {
+                *g && matches!(&e.node, ExprNode::Resolved(ResolvedExpr::Column(c)) if c.id == *k)
+            })
+        });
+        if !covered {
+            return false;
+        }
+    }
+    let literals: Vec<usize> = (0..output.len())
+        .filter(|i| {
+            grouped[*i]
+                && items
+                    .iter()
+                    .all(|row| matches!(row.get(*i).map(|e| &e.node), Some(ExprNode::Literal(_))))
+        })
+        .collect();
+    let tuple = |row: &[Arc<Expr>]| -> Vec<Option<Literal>> {
+        literals
+            .iter()
+            .map(|i| match row.get(*i).map(|e| &e.node) {
+                Some(ExprNode::Literal(l)) => Some(l.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let tuples: Vec<Vec<Option<Literal>>> = items.iter().map(|r| tuple(r)).collect();
+    for (j, a) in tuples.iter().enumerate() {
+        if tuples[j + 1..].iter().any(|b| b == a) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the expansion output `id` reaches a grouping expression that is a
+/// bare column, through the `spine` (top first) as column copies or
+/// renames.
+fn reaches_grouping(id: AttrId, spine: &[Arc<LogicalPlan>], group: &[Arc<Expr>]) -> bool {
+    let mut ids = vec![id];
+    for node in spine.iter().rev() {
+        let PlanNode::Project { exprs, .. } = &node.node else {
+            return false;
+        };
+        ids = exprs
+            .iter()
+            .filter_map(|e| match &e.node {
+                ExprNode::Resolved(ResolvedExpr::Column(c)) if ids.contains(&c.id) => Some(c.id),
+                ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) => match &expr.node {
+                    ExprNode::Resolved(ResolvedExpr::Column(c)) if ids.contains(&c.id) => {
+                        Some(output.id)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+    }
+    group.iter().any(
+        |g| matches!(&g.node, ExprNode::Resolved(ResolvedExpr::Column(c)) if ids.contains(&c.id)),
+    )
+}
+
+/// The aggregate's outputs with each state merge `call(StateInput(cols))`
+/// replaced by `FinalizeState(call, cols)`, or `None` when an output still
+/// calls an aggregate (it would need the merge above).
+fn finalized(aggregates: &[Arc<Expr>]) -> Option<Vec<Arc<Expr>>> {
+    let mut out = Vec::with_capacity(aggregates.len());
+    for e in aggregates {
+        let Ok(rewritten) = Arc::clone(e).transform_down(&mut |x: Arc<Expr>| {
+            let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node else {
+                return Ok::<_, std::convert::Infallible>(x);
+            };
+            let [arg] = f.args.as_slice() else {
+                return Ok(x);
+            };
+            let ExprNode::Resolved(ResolvedExpr::StateInput { columns, raw_type }) = &arg.node
+            else {
+                return Ok(x);
+            };
+            if f.filter.is_some() || f.kind != FunctionKind::Aggregate {
+                return Ok(x);
+            }
+            let mut function = f.clone();
+            function.args = Vec::new();
+            Ok(Arc::new(Expr {
+                node: ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                    function: Box::new(function),
+                    columns: columns.clone(),
+                    raw_type: raw_type.clone(),
+                }),
+                origin: x.origin,
+            }))
+        });
+        if has_aggregate(&rewritten) {
+            return None;
+        }
+        out.push(rewritten);
+    }
+    Some(out)
 }
