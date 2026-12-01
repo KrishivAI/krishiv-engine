@@ -36,8 +36,9 @@ use super::budget::{
 };
 use super::keys::{KeyEncoder, SortKey};
 use super::merge::{
-    Bucketing, Merger, ParallelMerge, SortedBatch, SpillRun, data_bytes, interleave_batches,
-    merge_part, merge_splitters, owned_rows, parallel_merge, sort_slices, write_run,
+    Bucketing, Merger, ParallelMerge, RunSizes, SortedBatch, SpillRun, data_bytes,
+    interleave_batches, merge_part, merge_splitters, owned_rows, parallel_merge, sort_slices,
+    write_run,
 };
 use super::{counted, finalized};
 use crate::context::{QueryContext, TaskContext};
@@ -1723,24 +1724,16 @@ async fn open_parallel(
 /// checking cancellation between batches (blocking I/O).
 fn write_rest(
     merger: &mut Merger,
-    mut writer: krishiv_memory::SpillWriter,
+    mut writer: SpillWriter,
     rows: usize,
     query: &QueryContext,
 ) -> Result<SpillRun> {
-    let (mut max_batch_bytes, mut row_bytes) = (0, 1);
+    let mut sizes = RunSizes::new();
     while let Some(batch) = merger.next(rows)? {
         query.check_cancelled()?;
-        // What reading the frame back costs: the writer compacts view
-        // columns, whose batch here still shares its inputs' buffers.
-        let bytes = SpillWriter::frame_bytes(&batch);
-        max_batch_bytes = max_batch_bytes.max(bytes);
-        row_bytes = row_bytes.max(bytes.div_ceil(batch.num_rows().max(1)));
+        sizes.add(merger.encoder(), &batch)?;
         writer.write(&batch).map_err(KrishivError::from)?;
     }
     let file = writer.finish().map_err(KrishivError::from)?;
-    Ok(SpillRun {
-        file,
-        max_batch_bytes,
-        row_bytes,
-    })
+    Ok(sizes.run(file))
 }
