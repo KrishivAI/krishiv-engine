@@ -453,7 +453,11 @@ fn cte_precedence_policy_parses_and_defaults() {
     let e = c
         .set("spark.sql.legacy.ctePrecedencePolicy", "sometimes")
         .unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+    // Spark 4.2.0 and 4.3.0 (run 2026-12-01) raise this class and list the same three options.
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidConfValueOutOfRangeOfOptions
+    );
     assert!(e.message().contains("sometimes"), "{e}");
     assert!(e.message().contains("EXCEPTION, LEGACY, CORRECTED"), "{e}");
     // A rejected value leaves the previous one in place.

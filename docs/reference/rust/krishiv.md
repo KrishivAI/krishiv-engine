@@ -17,9 +17,6 @@ process. Results are Arrow record batches ([`arrow`]). Errors are
 
 # Cargo features
 
-**Reserved features (no effect yet):** `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`,
-`python`, `celeborn` and `mimalloc`. They enable no code in 0.3.
-
 `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `wasm-udf`,
 `celeborn` and `mimalloc` are reserved names: they enable no code in this crate
 yet (features are additive, so they can gain code later without breaking
