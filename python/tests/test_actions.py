@@ -327,7 +327,7 @@ def test_dataframe_is_a_stream_for_duckdb_twice(df: DataFrame) -> None:
 
 
 def test_requested_schema_and_capsule(df: DataFrame) -> None:
-    own = df.toArrow().schema
+    own = pa.RecordBatchReader.from_stream(df).schema  # the engine's types, which may be views
     wanted = pa.schema([(name, own.field(i).type) for i, name in enumerate("abc")])
     capsule = df.__arrow_c_stream__(wanted.__arrow_c_schema__())
     got = pa.RecordBatchReader._import_from_c_capsule(capsule).read_all()
