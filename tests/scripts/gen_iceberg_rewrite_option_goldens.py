@@ -130,6 +130,17 @@ DATA = [
     {FILES: "x", TARGET: "0"},
     {CONCURRENT: "x", RATIO: "0"},
     {SPEC: "x", DELETES: "-1"},
+    # The action reads its three int options before it checks any of them.
+    {CONCURRENT: "0", COMMITS: "x"},
+    {CONCURRENT: "0", FAILED: "x"},
+    {PARTIAL: "true", COMMITS: "0", FAILED: "x"},
+    {CONCURRENT: "x", COMMITS: "y", FAILED: "z"},
+    {COMMITS: "y", FAILED: "z"},
+    # Digits outside ASCII: Arabic-Indic five and zero, and a mathematical one outside the BMP.
+    {FILES: "\u0665"},
+    {FILES: "\u0660"},
+    {GROUP: "\u0660"},
+    {FILES: "\U0001d7d9"},
 ]
 EMPTY = [{"nope": "1"}, {TARGET: "0"}, {FILES: "0"}, {CONCURRENT: "0"}, {PARTIAL: "true", COMMITS: "0"}]
 BAD_TARGET = [{}, {TARGET: "100"}, {"nope": "1"}, {FILES: "0"}, {CONCURRENT: "0"}]

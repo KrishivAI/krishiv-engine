@@ -13,7 +13,9 @@
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{KrishivError, KrishivIcebergProcedureArgument};
-use krishiv_kernels::text::{java_double_string, java_parse_double};
+use krishiv_kernels::text::{
+    java_double_string, java_parse_double, java_parse_integral, java_parse_long,
+};
 
 /// 512 MiB: `write.target-file-size-bytes`'s default, the planner's target when the option and
 /// the table property are both absent.
@@ -105,9 +107,7 @@ impl Reader<'_> {
 
     /// An option Java reads with `propertyAsInt` (`Integer.parseInt`).
     fn int(&self, name: &str) -> Result<Option<i32>, KrishivError> {
-        self.raw(name)
-            .map(|v| v.parse::<i32>().map_err(|_| unparsed(v)))
-            .transpose()
+        self.raw(name).map(java_int).transpose()
     }
 
     /// A long that must be positive, or `default`.
@@ -169,9 +169,16 @@ impl Reader<'_> {
     }
 }
 
-/// Java's `Long.parseLong`.
+/// Java's `Long.parseLong` (any Unicode decimal digit of the Basic Multilingual Plane).
 fn java_long(v: &str) -> Result<i64, KrishivError> {
-    v.parse::<i64>().map_err(|_| unparsed(v))
+    java_parse_long(v).ok_or_else(|| unparsed(v))
+}
+
+/// Java's `Integer.parseInt`.
+fn java_int(v: &str) -> Result<i32, KrishivError> {
+    java_parse_integral(v, i32::BITS)
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or_else(|| unparsed(v))
 }
 
 /// Java's `NumberFormatException` text.
@@ -184,7 +191,8 @@ impl RewriteOptions {
     /// `write.target-file-size-bytes` when it sets one; `has_spec` says whether the table has a partition spec id.
     ///
     /// The checks run in Java's order: the planner's (sizes, group limits, spec id, delete
-    /// thresholds, job order, file limit), then the action's (concurrency, partial progress).
+    /// thresholds, job order, file limit), then the action's: its three int options are all
+    /// read, then concurrency and partial progress are checked.
     ///
     /// # Errors
     /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for an unknown option or an out-of-range value
@@ -244,20 +252,20 @@ impl RewriteOptions {
             n => n.map(|n| saturating(n.into())),
         };
         let concurrent = r.int("max-concurrent-file-group-rewrites")?.unwrap_or(5);
+        let commits = r.int("partial-progress.max-commits")?.unwrap_or(10);
+        let failed = r.int("partial-progress.max-failed-commits")?;
         if concurrent <= 0 {
             return Err(bad(format!(
                 "Cannot set max-concurrent-file-group-rewrites to {concurrent}, the value must be positive."
             )));
         }
         let partial_progress = r.flag("partial-progress.enabled").unwrap_or(false);
-        // Without partial progress Java reads neither limit.
-        let commits = r.int("partial-progress.max-commits")?.unwrap_or(10);
+        // Without partial progress Java checks neither commit limit.
         if partial_progress && commits <= 0 {
             return Err(bad(format!(
                 "Cannot set partial-progress.max-commits to {commits}, the value must be positive when partial-progress.enabled is true"
             )));
         }
-        let failed = r.int("partial-progress.max-failed-commits")?;
         if let Some(n) = failed
             && partial_progress
         {
@@ -463,7 +471,7 @@ mod tests {
             }
             checked += 1;
         }
-        assert_eq!(checked, 91);
+        assert_eq!(checked, 100);
     }
 
     #[test]

@@ -631,6 +631,76 @@
    "answer": "For input string: \"x\""
   },
   {
+   "table": "data",
+   "options": {
+    "max-concurrent-file-group-rewrites": "0",
+    "partial-progress.max-commits": "x"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-concurrent-file-group-rewrites": "0",
+    "partial-progress.max-failed-commits": "x"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "partial-progress.enabled": "true",
+    "partial-progress.max-commits": "0",
+    "partial-progress.max-failed-commits": "x"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-concurrent-file-group-rewrites": "x",
+    "partial-progress.max-commits": "y",
+    "partial-progress.max-failed-commits": "z"
+   },
+   "answer": "For input string: \"x\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "partial-progress.max-commits": "y",
+    "partial-progress.max-failed-commits": "z"
+   },
+   "answer": "For input string: \"y\""
+  },
+  {
+   "table": "data",
+   "options": {
+    "min-input-files": "\u0665"
+   },
+   "answer": "ok"
+  },
+  {
+   "table": "data",
+   "options": {
+    "min-input-files": "\u0660"
+   },
+   "answer": "'min-input-files' is set to 0 but must be > 0"
+  },
+  {
+   "table": "data",
+   "options": {
+    "max-file-group-size-bytes": "\u0660"
+   },
+   "answer": "'max-file-group-size-bytes' is set to 0 but must be > 0"
+  },
+  {
+   "table": "data",
+   "options": {
+    "min-input-files": "\ud835\udfd9"
+   },
+   "answer": "For input string: \"\ud835\udfd9\""
+  },
+  {
    "table": "empty",
    "options": {
     "nope": "1"
