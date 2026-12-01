@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import array
 import datetime
+import importlib
 from decimal import ROUND_HALF_UP, Context, Decimal
 from typing import Any
 
@@ -331,7 +332,7 @@ def _pandas_instant(value: datetime.datetime, zone: datetime.tzinfo) -> datetime
     first = value.replace(tzinfo=zone, fold=0)
     if first.utcoffset() == first.replace(fold=1).utcoffset():
         return first
-    import pandas as pd
+    pd = importlib.import_module("pandas")  # no inline types: a static import fails a user's ``mypy --strict``
 
     instant: datetime.datetime = pd.Timestamp(value).tz_localize(str(zone)).to_pydatetime()
     return instant
