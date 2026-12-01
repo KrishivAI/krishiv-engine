@@ -42,3 +42,24 @@ def test_clickbench_reads_its_directory_and_no_data_is_refused(monkeypatch, tmp_
     assert pgo_train.train_root("tpch", 1) != tmp_path / "clickbench"
     with pytest.raises(SystemExit, match="no clickbench data"):
         pgo_train.train("runner-G", "clickbench", 1, engine=lambda runner, ds: None)
+
+
+def test_the_engine_is_the_named_runner_with_the_pass_timeout(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(pgo_train.KrishivEngine, "setup", lambda self, ds: seen.append(ds))
+    ds = pgo_train.Dataset("tpch", 1, tmp_path, ["lineitem"])
+    k = pgo_train._engine(str(tmp_path / "runner-G"), ds)
+    assert (k.timeout_s, k.threads, seen) == (pgo_train.TIMEOUT_S, pgo_train.THREADS, [ds])
+
+
+def test_the_cli_runs_a_pass_and_prints_its_line_and_failures(monkeypatch, capsys):
+    from krishiv_bench import cli
+
+    res = pgo_train.TrainResult("tpcds", 1, ok=3, failed=["q9: boom"])
+    seen = []
+    monkeypatch.setattr(pgo_train, "train", lambda runner, suite, sf: seen.append((runner, suite, sf)) or res)
+    cli.main(["pgo-train", "runner-G", "tpcds", "--sf", "1"])
+    assert seen == [("runner-G", "tpcds", 1)]
+    out = capsys.readouterr().out
+    assert res.line() in out
+    assert "  FAILED q9: boom" in out
