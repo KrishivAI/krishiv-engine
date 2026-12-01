@@ -1,0 +1,11 @@
+---
+source: crates/krishiv-optimizer/tests/it/rules.rs
+expression: "SELECT g.c1 FROM (SELECT a AS c0, a AS c1 FROM t) g JOIN u ON g.c1 = u.a WHERE g.c0 = 5"
+---
+Project [c1#4]
++- Join Inner, (c1#4 == a#5)
+   :- Project [a#0 AS c1#4]
+   :  +- Filter (a#0 == 5)
+   :     +- Scan spark_catalog.default.t [a#0]
+   +- Filter (isnotnull(a#5) and (a#5 == 5))
+      +- Scan spark_catalog.default.u [a#5]
