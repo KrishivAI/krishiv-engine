@@ -121,6 +121,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Result cache, reproducible results (Krishiv extensions, off by default)](../concepts/known-differences.md#result-cache-reproducible-results-krishiv-extensions-off-by-default) |
 | [`EXPLAIN FORMAT JSON`, `EXPLAIN ANALYZE`, `EXPLAIN VERBOSE` (Krishiv extensions)](../concepts/known-differences.md#explain-format-json-explain-analyze-explain-verbose-krishiv-extensions) |
 | [Writers leave a `_krishiv_log` directory](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory) |
+| [Zstandard text files under the Spark 3.5 and 4.0 profiles](../concepts/known-differences.md#zstandard-text-files-under-the-spark-35-and-40-profiles) |
+| [A compressed text chunk that inflates past 128 MiB](../concepts/known-differences.md#a-compressed-text-chunk-that-inflates-past-128-mib) |
 | [A malformed value of a Spark config key fails at `SET`](../concepts/known-differences.md#a-malformed-value-of-a-spark-config-key-fails-at-set) |
 | [`DISTRIBUTE BY` under a `LIMIT`, and partition numbers](../concepts/known-differences.md#distribute-by-under-a-limit-and-partition-numbers) |
 | [`TABLESAMPLE` rows follow the input's partitions](../concepts/known-differences.md#tablesample-rows-follow-the-inputs-partitions) |

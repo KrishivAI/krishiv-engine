@@ -3372,6 +3372,7 @@ dependencies = [
  "tokio",
  "tracing",
  "twox-hash",
+ "zstd 0.14.3",
 ]
 
 [[package]]
