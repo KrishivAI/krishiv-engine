@@ -142,7 +142,8 @@ pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings,
     });
     let mut roots = vec![Arc::clone(plan.root())];
     for (p, query, args) in sql {
-        let root = lower_sql(ctx, query, args, p.origin, &b)?;
+        let source = SourceId(u32::try_from(b.sql.len()).unwrap_or(u32::MAX));
+        let root = lower_sql(ctx, query, args, p.origin, source)?;
         if std::ptr::eq(p, &**plan.root()) {
             b.query_text = ctx.sql.as_ref().map(|f| f.redact(query));
         }
@@ -809,20 +810,25 @@ pub(super) fn search_path(ctx: &AnalysisContext) -> String {
     format!("[{}]", entries.join(", "))
 }
 
-fn lower_sql(
+pub(super) fn lower_sql(
     ctx: &AnalysisContext,
     query: &str,
     args: &SqlArgs,
     origin: Origin,
-    b: &Bindings,
+    source: SourceId,
 ) -> Result<Arc<LogicalPlan>, AnalysisError> {
-    if !matches!(args, SqlArgs::None) {
-        return Err(unsupported("SQL parameters", origin));
-    }
     let Some(frontend) = &ctx.sql else {
         return Err(unsupported("SQL text without a SQL front end", origin));
     };
-    let source = SourceId(u32::try_from(b.sql.len()).unwrap_or(u32::MAX));
+    let bound;
+    let query = if matches!(args, SqlArgs::None) {
+        query
+    } else {
+        bound = frontend
+            .bind(query, args)
+            .map_err(|e| AnalysisError::new(e, origin))?;
+        &bound
+    };
     let lowered = super::time_window::rewrite(Arc::clone(frontend.lower(query, source)?.root()))?;
     // SQL text follows the session's CTE precedence like the plan around it.
     let policy = super::legacy::CtePolicy {

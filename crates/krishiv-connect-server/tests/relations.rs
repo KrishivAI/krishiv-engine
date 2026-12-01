@@ -1658,3 +1658,349 @@ async fn a_column_of_a_sql_dataframe_resolves_by_its_plan_id() {
         assert_eq!(rows, strings(&[&["1"], &["2"]]), "{query}");
     }
 }
+
+// ---- statistics and parameterised SQL (QA2-22, S4M-4); expected values from Spark 4.3.0 ------
+
+const STATS: &str = "SELECT * FROM VALUES (1, 'a', 1.5D, true, '10'), (2, 'b', NULL, false, 'x'), \
+                     (3, NULL, 4.0D, true, '30'), (CAST(NULL AS INT), 'a', 2.0D, NULL, NULL) \
+                     AS t(i, s, d, b, n)";
+
+fn describe(input: pb::Relation, cols: &[&str]) -> pb::Relation {
+    relation(RelType::Describe(Box::new(pb::StatDescribe {
+        input: Some(Box::new(input)),
+        cols: cols.iter().map(|c| (*c).to_owned()).collect(),
+    })))
+}
+
+fn summary(input: pb::Relation, statistics: &[&str]) -> pb::Relation {
+    relation(RelType::Summary(Box::new(pb::StatSummary {
+        input: Some(Box::new(input)),
+        statistics: statistics.iter().map(|c| (*c).to_owned()).collect(),
+    })))
+}
+
+fn crosstab(input: pb::Relation, col1: &str, col2: &str) -> pb::Relation {
+    relation(RelType::Crosstab(Box::new(pb::StatCrosstab {
+        input: Some(Box::new(input)),
+        col1: col1.to_owned(),
+        col2: col2.to_owned(),
+    })))
+}
+
+fn sorted(rows: &[&[&str]]) -> Vec<Vec<String>> {
+    let mut out = strings(rows);
+    out.sort();
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn describe_gives_sparks_rows_for_numeric_and_string_columns() {
+    let server = start().await;
+    let rows = run(&server, describe(sql(STATS), &[])).await.expect("runs");
+    assert_eq!(
+        rows,
+        sorted(&[
+            &["count", "3", "3", "3", "3"],
+            &["mean", "2.0", "NULL", "2.5", "20.0"],
+            &[
+                "stddev",
+                "1.0",
+                "NULL",
+                "1.3228756555322954",
+                "14.142135623730951"
+            ],
+            &["min", "1", "a", "1.5", "10"],
+            &["max", "3", "b", "4.0", "x"],
+        ])
+    );
+    let rows = run(&server, describe(sql(STATS), &["d", "i"]))
+        .await
+        .expect("runs");
+    assert!(
+        rows.contains(&strings(&[&["mean", "2.5", "2.0"]])[0]),
+        "{rows:?}"
+    );
+    let rows = run(&server, describe(sql(STATS), &["b"]))
+        .await
+        .expect("runs");
+    assert_eq!(
+        rows,
+        sorted(&[&["count"], &["mean"], &["stddev"], &["min"], &["max"]])
+    );
+    // `describe("*")` is every column.
+    let rows = run(&server, describe(sql(STATS), &["*"]))
+        .await
+        .expect("runs");
+    assert!(
+        rows.contains(&strings(&[&["count", "3", "3", "3", "3"]])[0]),
+        "{rows:?}"
+    );
+    // A statistics relation may be another's input.
+    let counted = "SELECT i, d FROM VALUES (1, 1.5D), (3, 4.5D) AS t(i, d)";
+    let renamed = relation(RelType::ToDf(Box::new(pb::ToDf {
+        input: Some(Box::new(describe(sql(counted), &["i"]))),
+        column_names: vec!["statistic".to_owned(), "i".to_owned()],
+    })));
+    let rows = run(&server, describe(renamed, &["i"])).await.expect("runs");
+    assert!(rows.contains(&strings(&[&["count", "5"]])[0]), "{rows:?}");
+    // Outer statistics over a result that has a `summary` column is refused by name.
+    let nested = summary(describe(sql(counted), &["i"]), &["count"]);
+    let status = run(&server, nested).await.expect_err("refused");
+    assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+    let pairs = "SELECT 'a' AS k, 'k_v' AS v";
+    let status = run(&server, crosstab(sql(pairs), "k", "v"))
+        .await
+        .expect_err("refused");
+    assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+    for (cols, class) in [
+        (&["i", "i"][..], "AMBIGUOUS_REFERENCE"),
+        (&["zz"][..], "UNRESOLVED_COLUMN.WITH_SUGGESTION"),
+    ] {
+        let status = run(&server, describe(sql(STATS), cols))
+            .await
+            .expect_err("refused");
+        assert_eq!(error_class(&status), class);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn summary_gives_sparks_statistics_and_errors() {
+    let server = start().await;
+    let rows = run(&server, summary(sql(STATS), &[])).await.expect("runs");
+    assert_eq!(rows.len(), 8);
+    for expected in strings(&[
+        &["25%", "1", "NULL", "1.5", "10.0"],
+        &["50%", "2", "NULL", "2.0", "10.0"],
+        &["75%", "3", "NULL", "4.0", "30.0"],
+    ]) {
+        assert!(rows.contains(&expected), "{rows:?}");
+    }
+    let asked = [
+        "count",
+        "count_distinct",
+        "approx_count_distinct",
+        "33%",
+        "MIN",
+        "Max",
+    ];
+    let rows = run(&server, summary(sql(STATS), &asked))
+        .await
+        .expect("runs");
+    assert_eq!(
+        rows,
+        sorted(&[
+            &["count", "3", "3", "3", "3"],
+            &["count_distinct", "3", "2", "3", "3"],
+            &["approx_count_distinct", "3", "2", "3", "3"],
+            &["33%", "1", "NULL", "1.5", "10.0"],
+            &["MIN", "1", "a", "1.5", "10"],
+            &["Max", "3", "b", "4.0", "x"],
+        ])
+    );
+    for (statistics, class) in [
+        (&["foo"][..], "UNRECOGNIZED_STATISTIC"),
+        (&["x%"][..], "UNRECOGNIZED_STATISTIC"),
+        (&["101%"][..], "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE"),
+        (&["count", "count"][..], "DUPLICATED_MAP_KEY"),
+    ] {
+        let status = run(&server, summary(sql(STATS), statistics))
+            .await
+            .expect_err("refused");
+        assert_eq!(error_class(&status), class, "{statistics:?}");
+    }
+    // The dedup policy keeps the last of a repeated statistic instead.
+    let server = start_with(Some(("spark.sql.mapKeyDedupPolicy", "LAST_WIN"))).await;
+    let rows = run(&server, summary(sql(STATS), &["count", "count"]))
+        .await
+        .expect("runs");
+    assert_eq!(rows.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn crosstab_counts_pairs_with_columns_in_text_order() {
+    let server = start().await;
+    let pairs = "SELECT * FROM VALUES (1, 11), (1, 11), (3, 10), (4, 8), (4, 8), \
+                 (CAST(NULL AS INT), CAST(NULL AS INT)), (CAST(NULL AS INT), 11) AS t(c1, c2)";
+    let batches = run_batches(&server, crosstab(sql(pairs), "c1", "c2"))
+        .await
+        .expect("runs");
+    let names: Vec<String> = batches[0]
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
+    assert_eq!(names, ["c1_c2", "10", "11", "8", "null"]);
+    let mut rows: Vec<Vec<String>> = batches.iter().flat_map(text_rows).collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        sorted(&[
+            &["1", "0", "2", "0", "0"],
+            &["3", "1", "0", "0", "0"],
+            &["4", "0", "0", "2", "0"],
+            &["null", "0", "1", "0", "1"],
+        ])
+    );
+    let empty = format!("SELECT * FROM ({pairs}) WHERE false");
+    let rows = run(&server, crosstab(sql(&empty), "c1", "c2"))
+        .await
+        .expect("runs");
+    assert!(rows.is_empty(), "{rows:?}");
+    let server = start_with(Some(("spark.sql.pivotMaxValues", "1"))).await;
+    let status = run(&server, crosstab(sql(pairs), "c1", "c2"))
+        .await
+        .expect_err("refused");
+    // A legacy class has no bracketed prefix.
+    assert!(
+        status
+            .message()
+            .starts_with("The pivot column c2 has more than 1 distinct values"),
+        "{status:?}"
+    );
+}
+
+/// Runs a `sql_command` and returns the relation its result names.
+async fn sql_command(
+    run: &Running,
+    command: pb::SqlCommand,
+) -> Result<pb::Relation, tonic::Status> {
+    let request = pb::ExecutePlanRequest {
+        session_id: SESSION.to_owned(),
+        user_context: Some(pb::UserContext {
+            user_id: "someone".to_owned(),
+            ..Default::default()
+        }),
+        plan: Some(pb::Plan {
+            op_type: Some(OpType::Command(Box::new(pb::Command {
+                command_type: Some(pb::command::CommandType::SqlCommand(Box::new(command))),
+            }))),
+        }),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let mut stream = grpc
+        .server_streaming(
+            tonic::Request::new(request),
+            "/spark.connect.SparkConnectService/ExecutePlan"
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
+        )
+        .await?
+        .into_inner();
+    let mut answer = None;
+    while let Some(response) = stream.message().await? {
+        if let Some(ResponseType::SqlCommandResult(result)) = response.response_type {
+            answer = result.relation;
+        }
+    }
+    Ok(answer.expect("a sql_command_result"))
+}
+
+fn parameterised(query: &str, named: &[(&str, i64)], positional: &[i64]) -> pb::SqlCommand {
+    let value = |v: i64| pb::Expression {
+        common: None,
+        expr_type: Some(pb::expression::ExprType::Literal(lit(
+            pb::expression::literal::LiteralType::Long(v),
+        ))),
+    };
+    pb::SqlCommand {
+        input: Some(relation(RelType::Sql(pb::Sql {
+            query: query.to_owned(),
+            named_arguments: named
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), value(*v)))
+                .collect(),
+            pos_arguments: positional.iter().map(|v| value(*v)).collect(),
+            ..Default::default()
+        }))),
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sql_parameters_are_bound_by_name_and_position() {
+    let server = start().await;
+    let query = "SELECT id FROM range(5) WHERE id > :m AND ':m' = ':m' ORDER BY id";
+    let answer = sql_command(&server, parameterised(query, &[("m", 2)], &[]))
+        .await
+        .expect("binds");
+    assert_eq!(
+        run(&server, answer).await.expect("runs"),
+        strings(&[&["3"], &["4"]])
+    );
+    let answer = sql_command(&server, parameterised("SELECT ?, ? - 1", &[], &[7, -3]))
+        .await
+        .expect("binds");
+    assert_eq!(
+        run(&server, answer).await.expect("runs"),
+        strings(&[&["7", "-4"]])
+    );
+    // A root relation carrying its own parameters binds them too.
+    let root = parameterised("SELECT :a AS a", &[("a", 9)], &[]).input;
+    let rows = run(&server, root.expect("input")).await.expect("runs");
+    assert_eq!(rows, strings(&[&["9"]]));
+    for (command, class) in [
+        (
+            parameterised("SELECT :a, :b", &[("a", 1)], &[]),
+            "UNBOUND_SQL_PARAMETER",
+        ),
+        (
+            parameterised("SELECT :A", &[("a", 1)], &[]),
+            "UNBOUND_SQL_PARAMETER",
+        ),
+        (
+            parameterised("SELECT :a", &[], &[1]),
+            "UNBOUND_SQL_PARAMETER",
+        ),
+        (
+            parameterised("SELECT ?", &[("a", 1)], &[]),
+            "UNBOUND_SQL_PARAMETER",
+        ),
+        (
+            parameterised("SELECT :a, ?", &[("a", 1)], &[]),
+            "INVALID_QUERY_MIXED_QUERY_PARAMETERS",
+        ),
+    ] {
+        let status = sql_command(&server, command).await.expect_err("refused");
+        assert_eq!(error_class(&status), class);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sql_reads_the_data_frames_it_is_given() {
+    let server = start().await;
+    let referencing = |query: &str, named: &[(&str, i64)]| {
+        let root = parameterised(query, named, &[]).input.expect("input");
+        let reference = relation(RelType::SubqueryAlias(Box::new(pb::SubqueryAlias {
+            input: Some(Box::new(sql("SELECT id FROM range(5)"))),
+            alias: "frame_0".to_owned(),
+            qualifier: Vec::new(),
+        })));
+        pb::SqlCommand {
+            input: Some(relation(RelType::WithRelations(Box::new(
+                pb::WithRelations {
+                    root: Some(Box::new(root)),
+                    references: vec![reference],
+                },
+            )))),
+            ..Default::default()
+        }
+    };
+    let query = "WITH big AS (SELECT * FROM frame_0 WHERE id > :m) \
+                 SELECT count(*) FROM big WHERE id IN (SELECT id FROM frame_0)";
+    let answer = sql_command(&server, referencing(query, &[("m", 1)]))
+        .await
+        .expect("analyzes");
+    assert_eq!(
+        run(&server, answer).await.expect("runs"),
+        strings(&[&["3"]])
+    );
+    // Its errors surface at `sql()`, as Spark's do.
+    let status = sql_command(&server, referencing("SELECT nope FROM frame_0", &[]))
+        .await
+        .expect_err("refused");
+    assert_eq!(error_class(&status), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+}

@@ -12,7 +12,8 @@
 //! removed; what Spark only logs comes back as warnings. A partitioning
 //! hint (`COALESCE`, `REPARTITION`, ...), its parameters checked by the
 //! resolver, is dropped with a warning: a single-node plan has no
-//! partitions to set.
+//! partitions to set. The exception is one partition ([`single_partition`]):
+//! a write of such a plan is one task, so one file.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,6 +38,58 @@ pub(super) fn has_hint(root: &Arc<LogicalPlan>) -> bool {
         _ => std::ops::ControlFlow::Continue(()),
     })
     .is_break()
+}
+
+/// Whether a partitioning hint asks for `root`'s output in one partition
+/// (`coalesce(1)`, `repartition(1)`, `/*+ COALESCE(1) */`): the partitioning
+/// hint nearest the root decides, read through the operators that keep their
+/// input's partitioning, as Spark's physical plan does. A write of such a plan
+/// is one task, so one file.
+pub(super) fn single_partition(root: &Arc<LogicalPlan>) -> bool {
+    let mut p = root;
+    loop {
+        p = match &p.node {
+            PlanNode::Hint {
+                input,
+                name,
+                params,
+            } => {
+                let name = name.to_ascii_uppercase();
+                if super::setops::PARTITIONING_HINTS.contains(&name.as_str()) {
+                    if asks_one(params) {
+                        return true;
+                    }
+                    // `COALESCE(n)` never adds partitions: one below stays one.
+                    if name != "COALESCE" {
+                        return false;
+                    }
+                }
+                input
+            }
+            PlanNode::Project { input, .. }
+            | PlanNode::Filter { input, .. }
+            | PlanNode::SubqueryAlias { input, .. }
+            | PlanNode::WithColumns { input, .. }
+            | PlanNode::ColumnNames { input, .. }
+            | PlanNode::Sample { input, .. }
+            | PlanNode::Generate { input, .. }
+            | PlanNode::CollectMetrics { input, .. }
+            | PlanNode::JoinHint { input, .. }
+            | PlanNode::Shift { input, .. }
+            | PlanNode::PipeOperator { input }
+            | PlanNode::SecurityBarrier { input, .. }
+            | PlanNode::WithCte { input, .. } => input,
+            _ => return false,
+        };
+    }
+}
+
+/// Whether a partitioning hint's partition number is one.
+fn asks_one(params: &[Arc<Expr>]) -> bool {
+    matches!(
+        params.first().map(|e| &e.node),
+        Some(ExprNode::Literal(Literal::Integer(1)))
+    )
 }
 
 /// `root` with its hints resolved, and the warnings they raised.
@@ -106,9 +159,12 @@ impl Hints {
                 .join(", ")
         );
         if super::setops::PARTITIONING_HINTS.contains(&name.to_ascii_uppercase().as_str()) {
-            // Checked by the resolver; one node has no partitions to set.
-            self.warnings
-                .push(format!("Hint {shown} has no effect in a single-node plan."));
+            // Checked by the resolver; one node has no partitions to set, except
+            // that one partition shapes a write ([`single_partition`]).
+            if !asks_one(params) {
+                self.warnings
+                    .push(format!("Hint {shown} has no effect in a single-node plan."));
+            }
             return Ok(Arc::clone(input));
         }
         let Some(strategy) = JoinStrategy::from_hint(name) else {

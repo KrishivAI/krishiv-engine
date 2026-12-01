@@ -169,7 +169,6 @@ UNSUPPORTED = [
     ("product", ("n",)),
     ("sum_distinct", ("n",)),
     ("sumDistinct", ("n",)),
-    ("udtf", ()),
     ("unwrap_udt", ("n",)),
     ("window", ("n", "10 minutes")),
     ("current_time", ()),
@@ -189,9 +188,9 @@ def test_catalog_only_functions_raise_unsupported_when_called() -> None:
 
 
 def test_udtf_stubs_take_pysparks_keywords() -> None:
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         F.udtf(returnType="a int")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         F.arrow_udtf(returnType="a int")
 
 

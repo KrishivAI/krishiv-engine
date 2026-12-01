@@ -1,0 +1,640 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `describe`, `summary` and `crosstab` (Spark's `StatFunctions`), run while the plan is
+//! prepared: their aggregates run over the input through the whole pre-pass, as the client's own
+//! plan does, and the answer is a local relation of the result rows (Spark's `crosstab` is eager
+//! the same way). The statistics and their text are those of `df.summary` in the Python package.
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
+use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray};
+use arrow_schema::{Field, Schema};
+use krishiv_common::error::{
+    AmbiguousReference, DuplicatedMapKey, InternalError, KrishivError,
+    KrishivStatisticsPercentileOutOfRange, KrishivUnsupportedFeature, LegacyErrorTemp1324,
+    UnrecognizedStatistic,
+};
+use krishiv_connect::Deep;
+use krishiv_connect::proto::v4_3 as pb;
+use krishiv_connect::proto::v4_3::expression::{self, ExprType};
+use krishiv_connect::proto::v4_3::relation::RelType;
+use krishiv_connect::translate::{LocalRequest, StatisticsCall};
+use krishiv_plan::LocalRelation;
+use krishiv_session::{DataFrame, QueryOptions};
+use krishiv_types::DataType as SparkType;
+
+use super::{Input, PivotMemo, arrow, build_local_relation, pivot_values, request_translated};
+use crate::manager::SessionEntry;
+use crate::udf::InlineUdfs;
+
+/// The statistics of `describe`.
+const DESCRIBE: [&str; 5] = ["count", "mean", "stddev", "min", "max"];
+/// The statistics of `summary()` without arguments.
+const SUMMARY: [&str; 8] = ["count", "mean", "stddev", "min", "25%", "50%", "75%", "max"];
+/// The statistics that are not percentiles.
+const NAMED: [&str; 7] = [
+    "count",
+    "count_distinct",
+    "approx_count_distinct",
+    "mean",
+    "stddev",
+    "min",
+    "max",
+];
+/// Spark's `percentile_approx` accuracy of a summary percentile.
+const ACCURACY: i32 = 10_000;
+/// Spark's default `spark.sql.pivotMaxValues`, the most columns of a `crosstab`.
+const DEFAULT_MAX_VALUES: i32 = 10_000;
+
+/// What every query of one statistics call runs with.
+struct Run<'a> {
+    entry: &'a SessionEntry,
+    options: &'a QueryOptions,
+    memo: &'a mut PivotMemo,
+}
+
+impl Run<'_> {
+    /// The frame of the relation `build` makes (built, held and dropped on big-stack threads:
+    /// it holds the client's input, which may be nested deeper than an async worker's stack).
+    async fn frame(
+        &mut self,
+        build: impl FnOnce() -> pb::Relation + Send,
+    ) -> Result<DataFrame, KrishivError> {
+        let query = super::deep(|| Deep::new(build()))?;
+        // The query always runs, so its host is an execution one whatever the request's kind:
+        // its UDFs are client code, checked by `request_translated`.
+        let mut udfs = InlineUdfs::execution(self.entry.python());
+        let requested = request_translated(
+            self.entry,
+            Input::Relation(query.get().ok_or_else(gone)?),
+            &mut udfs,
+            self.options,
+            self.memo,
+        )
+        .await?;
+        drop(query);
+        requested
+            .frame(self.entry.session(), self.options.clone())
+            .await
+    }
+}
+
+/// The rows of `call` over `input`, as a local relation.
+///
+/// # Errors
+/// Spark's errors of the statistics (`UNRECOGNIZED_STATISTIC`, `DUPLICATED_MAP_KEY`, a
+/// percentile out of range, a `crosstab` past `spark.sql.pivotMaxValues`) and the errors of
+/// translating and running the input.
+///
+/// A boxed future of a named type: its queries run through the pre-pass that calls it.
+pub(super) fn run<'a>(
+    entry: &'a SessionEntry,
+    input: &'a Deep<pb::Relation>,
+    call: &'a StatisticsCall,
+    options: &'a QueryOptions,
+    memo: &'a mut PivotMemo,
+) -> Pin<Box<dyn Future<Output = Result<LocalRelation, KrishivError>> + Send + 'a>> {
+    Box::pin(compute(entry, input, call, options, memo))
+}
+
+async fn compute(
+    entry: &SessionEntry,
+    input: &Deep<pb::Relation>,
+    call: &StatisticsCall,
+    options: &QueryOptions,
+    memo: &mut PivotMemo,
+) -> Result<LocalRelation, KrishivError> {
+    let input = input.get().ok_or_else(gone)?;
+    let mut run = Run {
+        entry,
+        options,
+        memo,
+    };
+    let batch = match call {
+        StatisticsCall::Describe(columns) => {
+            let selected;
+            let input = if columns.is_empty() {
+                input
+            } else {
+                selected = super::deep(|| {
+                    Deep::new(project(
+                        input.clone(),
+                        columns
+                            .iter()
+                            .map(|c| match c.as_str() {
+                                "*" => expr(ExprType::UnresolvedStar(
+                                    expression::UnresolvedStar::default(),
+                                )),
+                                c => attribute(c),
+                            })
+                            .collect(),
+                    ))
+                })?;
+                selected.get().ok_or_else(gone)?
+            };
+            let statistics: Vec<String> = DESCRIBE.iter().map(|&s| s.to_owned()).collect();
+            summary(&mut run, input, &statistics).await?
+        }
+        StatisticsCall::Summary(statistics) => {
+            let statistics: Vec<String> = if statistics.is_empty() {
+                SUMMARY.iter().map(|&s| s.to_owned()).collect()
+            } else {
+                statistics.clone()
+            };
+            let last_wins = entry
+                .session()
+                .conf()
+                .get("spark.sql.mapKeyDedupPolicy")
+                .is_some_and(|p| p.eq_ignore_ascii_case("LAST_WIN"));
+            check(&statistics, last_wins)?;
+            summary(&mut run, input, &statistics).await?
+        }
+        StatisticsCall::Crosstab { col1, col2 } => crosstab(&mut run, input, col1, col2).await?,
+    };
+    let data = arrow::ipc_stream_of(&[batch], None)?;
+    build_local_relation(
+        entry,
+        LocalRequest::Inline {
+            data: Some(data),
+            schema: None,
+        },
+    )
+    .await
+}
+
+/// The fraction a `<number>%` statistic names; `None` for any other name.
+fn percentile(statistic: &str) -> Result<Option<f64>, KrishivError> {
+    let Some(number) = statistic.strip_suffix('%') else {
+        return Ok(None);
+    };
+    number
+        .trim()
+        .parse::<f64>()
+        .map(|p| Some(p / 100.0))
+        .map_err(|_| unrecognized(statistic))
+}
+
+fn unrecognized(statistic: &str) -> KrishivError {
+    UnrecognizedStatistic {
+        stats: format!("'{statistic}'"),
+    }
+    .into()
+}
+
+/// Spark's checks of a statistics list, in its order: percentiles, their range, the names, then
+/// repeats (a duplicate key of the map Spark builds, unless the dedup policy keeps the last).
+fn check(statistics: &[String], last_wins: bool) -> Result<(), KrishivError> {
+    let mut fractions = Vec::new();
+    for s in statistics {
+        fractions.extend(percentile(s)?);
+    }
+    if !fractions.iter().all(|p| (0.0..=1.0).contains(p)) {
+        return Err(KrishivStatisticsPercentileOutOfRange {}.into());
+    }
+    for s in statistics {
+        if percentile(s)?.is_none() && !NAMED.contains(&s.to_lowercase().as_str()) {
+            return Err(unrecognized(s));
+        }
+    }
+    for (i, s) in statistics.iter().enumerate() {
+        if !last_wins && statistics.iter().take(i).any(|t| t == s) {
+            return Err(DuplicatedMapKey {
+                key: s.clone(),
+                map_key_dedup_policy: "\"spark.sql.mapKeyDedupPolicy\"".to_owned(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// The aggregate of `statistic` over `column`, as a string. The moments and percentiles of a
+/// string column read it as a double that is NULL where it is not a number.
+fn aggregate(statistic: &str, column: &str, string: bool) -> Result<pb::Expression, KrishivError> {
+    let value = attribute(&quoted(column));
+    let number = if string {
+        cast(value.clone(), "double", expression::cast::EvalMode::Try)
+    } else {
+        value.clone()
+    };
+    let result = if let Some(fraction) = percentile(statistic)? {
+        function(
+            "percentile_approx",
+            vec![
+                number,
+                literal(expression::literal::LiteralType::Double(fraction)),
+                literal(expression::literal::LiteralType::Integer(ACCURACY)),
+            ],
+            false,
+        )
+    } else {
+        match statistic.to_lowercase().as_str() {
+            "count" => function("count", vec![value], false),
+            "count_distinct" => function("count", vec![value], true),
+            "approx_count_distinct" => function(
+                "approx_count_distinct",
+                vec![
+                    value,
+                    literal(expression::literal::LiteralType::Double(0.05)),
+                ],
+                false,
+            ),
+            "mean" => function("avg", vec![number], false),
+            "stddev" => function("stddev", vec![number], false),
+            "min" => function("min", vec![value], false),
+            _ => function("max", vec![value], false),
+        }
+    };
+    Ok(cast(
+        result,
+        "string",
+        expression::cast::EvalMode::Unspecified,
+    ))
+}
+
+/// A `summary` column of the statistic names and one string column for each numeric or string
+/// column of `input`.
+async fn summary(
+    run: &mut Run<'_>,
+    input: &pb::Relation,
+    statistics: &[String],
+) -> Result<RecordBatch, KrishivError> {
+    let schema = run.frame(|| input.clone()).await?.schema_boxed().await?;
+    let mut columns = Vec::new();
+    for field in schema.fields() {
+        let string = match SparkType::from_arrow_field(field)? {
+            SparkType::String | SparkType::CollatedString(_) => true,
+            SparkType::Byte
+            | SparkType::Short
+            | SparkType::Integer
+            | SparkType::Long
+            | SparkType::Float
+            | SparkType::Double
+            | SparkType::Decimal(_) => false,
+            _ => continue,
+        };
+        columns.push((field.name().clone(), string));
+    }
+    let case_sensitive = run
+        .entry
+        .session()
+        .conf()
+        .get("spark.sql.caseSensitive")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    // Spark reads each column by name, so two of one name are ambiguous.
+    let fold = |name: &str| {
+        if case_sensitive {
+            name.to_owned()
+        } else {
+            name.to_lowercase()
+        }
+    };
+    let mut seen = HashSet::new();
+    for (name, _) in &columns {
+        if !seen.insert(fold(name)) {
+            let part = quoted(name);
+            return Err(AmbiguousReference {
+                reference_names: format!("[{part}, {part}]"),
+                name: part,
+            }
+            .into());
+        }
+    }
+    if seen.contains(&fold("summary")) {
+        return Err(unsupported(
+            "describe or summary of a column named `summary` (the result would name two columns \
+             alike)",
+        ));
+    }
+    let width = columns.len();
+    let mut cells: Vec<Option<String>> = vec![None; statistics.len() * width];
+    // The engine takes no `approx_count_distinct` beside `DISTINCT` aggregates, so
+    // `count_distinct` is aggregated on its own.
+    for distinct in [false, true] {
+        let mut places = Vec::new();
+        let mut aggregates = Vec::new();
+        for (i, statistic) in statistics.iter().enumerate() {
+            if statistic.eq_ignore_ascii_case("count_distinct") != distinct {
+                continue;
+            }
+            for (j, (name, string)) in columns.iter().enumerate() {
+                let place = i * width + j;
+                places.push(place);
+                aggregates.push(alias(
+                    aggregate(statistic, name, *string)?,
+                    &format!("c{place}"),
+                ));
+            }
+        }
+        if aggregates.is_empty() {
+            continue;
+        }
+        let batches = run
+            .frame(|| grouped(input.clone(), Vec::new(), aggregates))
+            .await?
+            .collect_boxed()
+            .await?;
+        let Some(row) = batches.iter().find(|b| b.num_rows() > 0) else {
+            return Err(InternalError {
+                message: "a global aggregate returned no row".to_owned(),
+            }
+            .into());
+        };
+        for (array, place) in row.columns().iter().zip(places) {
+            if let Some(cell) = cells.get_mut(place) {
+                *cell = text(array, 0)?;
+            }
+        }
+    }
+    let mut fields = vec![Field::new("summary", arrow_schema::DataType::Utf8, true)];
+    let mut arrays: Vec<ArrayRef> = vec![Arc::new(StringArray::from_iter_values(statistics))];
+    for (j, (name, _)) in columns.iter().enumerate() {
+        fields.push(Field::new(name, arrow_schema::DataType::Utf8, true));
+        let column: StringArray = (0..statistics.len())
+            .map(|i| cells.get(i * width + j).cloned().flatten())
+            .collect();
+        arrays.push(Arc::new(column));
+    }
+    batch_of(fields, arrays)
+}
+
+/// Spark's `crossTabulate`: one row for each value of `col1`, one count column for each value of
+/// `col2` in the order of their text; NULL reads `null`, and backquotes leave a column name.
+async fn crosstab(
+    run: &mut Run<'_>,
+    input: &pb::Relation,
+    col1: &str,
+    col2: &str,
+) -> Result<RecordBatch, KrishivError> {
+    const KEY: &str = "__krishiv_crosstab_key";
+    const LABEL: &str = "__krishiv_crosstab_label";
+    let max = run
+        .entry
+        .session()
+        .conf()
+        .get("spark.sql.pivotMaxValues")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(DEFAULT_MAX_VALUES);
+    let or_null = |column: &str, value: pb::Expression| {
+        function(
+            "when",
+            vec![
+                function("isnull", vec![attribute(column)], false),
+                string("null"),
+                value,
+            ],
+            false,
+        )
+    };
+    let as_text = |column: &str| {
+        cast(
+            attribute(column),
+            "string",
+            expression::cast::EvalMode::Unspecified,
+        )
+    };
+    let key = or_null(col1, as_text(col1));
+    let label = or_null(
+        col2,
+        function(
+            "regexp_replace",
+            vec![as_text(col2), string("`"), string("")],
+            false,
+        ),
+    );
+    let pairs = super::deep(|| {
+        Deep::new(project(
+            input.clone(),
+            vec![alias(key, KEY), alias(label, LABEL)],
+        ))
+    })?;
+    let pairs = pairs.get().ok_or_else(gone)?;
+    let labels = run
+        .frame(|| {
+            limit(
+                distinct(project(pairs.clone(), vec![attribute(LABEL)])),
+                max.saturating_add(1),
+            )
+        })
+        .await?
+        .collect_boxed()
+        .await?;
+    let mut values = Vec::new();
+    for batch in &labels {
+        let Some(array) = batch.columns().first() else {
+            continue;
+        };
+        for row in 0..array.len() {
+            values.extend(text(array, row)?);
+        }
+    }
+    if i64::try_from(values.len()).unwrap_or(i64::MAX) > i64::from(max) {
+        return Err(LegacyErrorTemp1324 {
+            pivot_column: col2.to_owned(),
+            max_values: max.to_string(),
+            config: "spark.sql.pivotMaxValues".to_owned(),
+        }
+        .into());
+    }
+    values.sort_unstable();
+    let key_name = format!("{col1}_{col2}");
+    if values.contains(&key_name) {
+        return Err(unsupported(
+            "a crosstab whose value of the second column is the name of the first column (the \
+             result would name two columns alike)",
+        ));
+    }
+    let counts: Vec<pb::Expression> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let matches = function("==", vec![attribute(LABEL), string(value)], false);
+            let one = literal(expression::literal::LiteralType::Integer(1));
+            alias(
+                function(
+                    "count",
+                    vec![function("when", vec![matches, one], false)],
+                    false,
+                ),
+                &format!("c{i}"),
+            )
+        })
+        .collect();
+    let batches = run
+        .frame(|| grouped(pairs.clone(), vec![attribute(KEY)], counts))
+        .await?
+        .collect_boxed()
+        .await?;
+    let mut keys = Vec::new();
+    let mut columns = vec![Vec::new(); values.len()];
+    for batch in &batches {
+        let Some((first, rest)) = batch.columns().split_first() else {
+            continue;
+        };
+        for row in 0..batch.num_rows() {
+            keys.push(text(first, row)?);
+        }
+        for (column, array) in columns.iter_mut().zip(rest) {
+            let Some(array) = array.as_primitive_opt::<Int64Type>() else {
+                return Err(InternalError {
+                    message: "a crosstab count that is not a long".to_owned(),
+                }
+                .into());
+            };
+            column.extend(array.values().iter().copied());
+        }
+    }
+    let mut fields = vec![Field::new(key_name, arrow_schema::DataType::Utf8, true)];
+    let mut arrays: Vec<ArrayRef> = vec![Arc::new(StringArray::from(keys))];
+    for (value, column) in values.into_iter().zip(columns) {
+        fields.push(Field::new(value, arrow_schema::DataType::Int64, false));
+        arrays.push(Arc::new(Int64Array::from(column)));
+    }
+    batch_of(fields, arrays)
+}
+
+/// The string in `row` of a `string` column, in whichever carrier it arrives; `None` for NULL.
+fn text(array: &ArrayRef, row: usize) -> Result<Option<String>, KrishivError> {
+    if array.is_null(row) {
+        return Ok(None);
+    }
+    match pivot_values::string_at(array.as_ref(), row)? {
+        krishiv_plan::Literal::String(s) => Ok(Some(s)),
+        _ => Err(InternalError {
+            message: "a statistics value that is not a string".to_owned(),
+        }
+        .into()),
+    }
+}
+
+fn batch_of(fields: Vec<Field>, arrays: Vec<ArrayRef>) -> Result<RecordBatch, KrishivError> {
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).map_err(|e| {
+        InternalError {
+            message: format!("a statistics result: {e}"),
+        }
+        .into()
+    })
+}
+
+fn unsupported(feature: &str) -> KrishivError {
+    KrishivUnsupportedFeature {
+        feature: feature.to_owned(),
+    }
+    .into()
+}
+
+fn gone() -> KrishivError {
+    InternalError {
+        message: "a statistics request lost its input".to_owned(),
+    }
+    .into()
+}
+
+/// `name` as one identifier part.
+fn quoted(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+fn expr(expr_type: ExprType) -> pb::Expression {
+    pb::Expression {
+        common: None,
+        expr_type: Some(expr_type),
+    }
+}
+
+fn attribute(name: &str) -> pb::Expression {
+    expr(ExprType::UnresolvedAttribute(
+        expression::UnresolvedAttribute {
+            unparsed_identifier: name.to_owned(),
+            plan_id: None,
+            is_metadata_column: None,
+        },
+    ))
+}
+
+fn literal(value: expression::literal::LiteralType) -> pb::Expression {
+    expr(ExprType::Literal(expression::Literal {
+        literal_type: Some(value),
+        ..Default::default()
+    }))
+}
+
+fn string(value: &str) -> pb::Expression {
+    literal(expression::literal::LiteralType::String(value.to_owned()))
+}
+
+fn function(name: &str, arguments: Vec<pb::Expression>, distinct: bool) -> pb::Expression {
+    expr(ExprType::UnresolvedFunction(
+        expression::UnresolvedFunction {
+            function_name: name.to_owned(),
+            arguments,
+            is_distinct: distinct,
+            ..Default::default()
+        },
+    ))
+}
+
+fn cast(value: pb::Expression, to: &str, mode: expression::cast::EvalMode) -> pb::Expression {
+    expr(ExprType::Cast(Box::new(expression::Cast {
+        expr: Some(Box::new(value)),
+        eval_mode: mode as i32,
+        cast_to_type: Some(expression::cast::CastToType::TypeStr(to.to_owned())),
+    })))
+}
+
+fn alias(value: pb::Expression, name: &str) -> pb::Expression {
+    expr(ExprType::Alias(Box::new(expression::Alias {
+        expr: Some(Box::new(value)),
+        name: vec![name.to_owned()],
+        metadata: None,
+    })))
+}
+
+fn relation(rel_type: RelType) -> pb::Relation {
+    pb::Relation {
+        common: None,
+        rel_type: Some(rel_type),
+    }
+}
+
+fn project(input: pb::Relation, expressions: Vec<pb::Expression>) -> pb::Relation {
+    relation(RelType::Project(Box::new(pb::Project {
+        input: Some(Box::new(input)),
+        expressions,
+    })))
+}
+
+fn distinct(input: pb::Relation) -> pb::Relation {
+    relation(RelType::Deduplicate(Box::new(pb::Deduplicate {
+        input: Some(Box::new(input)),
+        column_names: Vec::new(),
+        all_columns_as_keys: Some(true),
+        within_watermark: None,
+    })))
+}
+
+fn limit(input: pb::Relation, rows: i32) -> pb::Relation {
+    relation(RelType::Limit(Box::new(pb::Limit {
+        input: Some(Box::new(input)),
+        limit: rows,
+    })))
+}
+
+/// `input.groupBy(keys).agg(aggregates)`.
+fn grouped(
+    input: pb::Relation,
+    keys: Vec<pb::Expression>,
+    aggregates: Vec<pb::Expression>,
+) -> pb::Relation {
+    relation(RelType::Aggregate(Box::new(pb::Aggregate {
+        input: Some(Box::new(input)),
+        group_type: pb::aggregate::GroupType::Groupby as i32,
+        grouping_expressions: keys,
+        aggregate_expressions: aggregates,
+        ..Default::default()
+    })))
+}

@@ -284,7 +284,7 @@ Calls the registry function `arrays_zip`.
 def arrow_udtf(cls: Any=None, *, returnType: Any=None) -> Any
 ```
 
-Not available: table UDFs (UDTF) are not implemented.
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `asc`
 
@@ -4089,7 +4089,7 @@ with a warning (a documented divergence).
 def udtf(cls: Any=None, *, returnType: Any=None, useArrow: bool | None=None) -> Any
 ```
 
-Not available: table UDFs (UDTF) are not implemented.
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `unbase64`
 

@@ -589,7 +589,7 @@ The `UDFRegistration` of this session (`spark.udf.register(name, f, returnType)`
 def udtf(self) -> Any
 ```
 
-Not available: user-defined table functions (`NOT_IMPLEMENTED`).
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `version`
 

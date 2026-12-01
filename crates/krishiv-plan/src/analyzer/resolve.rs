@@ -277,6 +277,7 @@ type Resolved = (
     Option<super::prefix::PrefixEntry>,
     bool,
     (std::collections::HashSet<u64>, bool),
+    bool,
 );
 
 pub(super) fn resolve(
@@ -351,6 +352,7 @@ pub(super) fn resolve(
     // What the hints read, before they are dropped (P3-T062 review r-m1).
     // Both passes walk the whole plan, so a plan that resolved no hint skips them (a debug build checks
     // that the flag agrees with the walk).
+    let single_partition = r.saw_hint && super::hints::single_partition(&rel.plan);
     let (hinted, root, warnings) = if r.saw_hint {
         let hinted = super::reads::hint_reads(&rel.plan);
         // Hints name relations of their resolved subtree.
@@ -406,6 +408,7 @@ pub(super) fn resolve(
         entry,
         r.warm_started,
         hinted,
+        single_partition,
     ))
 }
 

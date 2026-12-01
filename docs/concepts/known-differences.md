@@ -85,6 +85,12 @@ on every row as Spark's shuffle evaluates them. Two things differ:
 Pinned by `crates/krishiv-session/tests/distribute_by_goldens.rs` (`DIFFERENT`), against a Spark
 4.2.0 run (3.5, 4.0 and 4.1 not run).
 
+## `repartition(n)`, `coalesce(n)` and the files a write makes
+
+One partition writes one file, as in Spark: `coalesce(1)`, `repartition(1)` and the `COALESCE(1)`, `REPARTITION(1)`
+hints. Krishiv then runs the whole pipeline of the write on one thread (Spark computes the input of `repartition(1)`
+in parallel). A count above 1 is accepted and does not set the number of files, which follows the engine's threads.
+
 ## `TABLESAMPLE` rows follow the input's partitions
 
 `TABLESAMPLE (x PERCENT)` and `(BUCKET x OUT OF y)` sample as Spark's `SampleExec` does: each row of
@@ -249,7 +255,11 @@ past the server's size limit fail the session's UDF calls with `KRISHIV_PYTHON_A
 
 ## Python table functions (UDTFs)
 
-Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
+A Python UDTF cannot be registered from the `krishiv` Python package or from a Spark Connect client yet: `udtf`,
+`arrow_udtf`, `spark.udtf`, `register_table_function` and the inline UDTF relation raise
+`KRISHIV_UNSUPPORTED_FEATURE`, where Spark runs them. The Rust API (`Session::register_python_udtf`) registers one.
+
+Registered Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
 `TABLE(t)` arguments with `PARTITION BY` / `ORDER BY` / `WITH SINGLE PARTITION`, `LATERAL f(..)`), with `analyze` at
 analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udtf/goldens.json`) except:
 
@@ -308,10 +318,24 @@ returning a result:
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
 
+## `spark.sql` with arguments or DataFrames over Spark Connect
+
+- A parameter value (`args=`) is written into the SQL text as a literal, so a value that is not a literal or an
+  `array`, `map` or `struct` constructor of literals is `INVALID_SQL_ARG`, as in Spark; a constructor's value must be
+  of a type a literal's SQL text carries.
+- DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. A command over one (`CREATE VIEW v AS SELECT *
+  FROM {t}`) is refused, where Spark runs it.
+- `spark.sql(args=...)` is not supported by the `krishiv` Python package's embedded session
+  (`NOT_IMPLEMENTED`).
+
 ## `describe`, `summary`, `freqItems` and sampling in Python
 
 - `describe`, `summary` and `freqItems` evaluate when called and return a local DataFrame (a snapshot: it is not
-  re-evaluated if the source changes); Spark builds a lazy plan. The values, formats and errors are Spark's.
+  re-evaluated if the source changes); Spark builds a lazy plan. The values, formats and errors are Spark's. Over
+  Spark Connect, `describe`, `summary` and `crosstab` run when the server prepares a plan that holds them, so each
+  action (and each schema request) runs their aggregates again. `describe` or `summary` of a column named `summary`,
+  and a `crosstab` whose value of the second column is `<col1>_<col2>`, are refused: the result would name two
+  columns alike, which a local result cannot yet.
   `describe`/`summary` run one engine aggregate. A percentile is the engine's `percentile_approx` with Spark's accuracy
   of 10000, which is the exact nearest rank up to 10000 rows.
 - `freqItems` reads each column into the Python driver and runs Spark's counting algorithm one row at a time, so it

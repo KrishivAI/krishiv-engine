@@ -923,6 +923,28 @@ async fn maintenance_racing_reattach() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finished_results_never_released_do_not_block_new_operations() {
+    // A client that exits without `ReleaseExecute` leaves finished
+    // operations behind until `detachedTimeout` (300 s). Each held its worst
+    // case of `maxResponseBytes` (74 MiB of 1 GiB by default), so the 14th
+    // query hung.
+    let run = start(ExecuteLimits::default()).await;
+    run.session(10);
+    for i in 0..40_u32 {
+        let op = format!("00000000-0000-4000-8000-{i:012}");
+        let s = stream(&run.channel, "ExecutePlan", execute(range(3), &op))
+            .await
+            .expect("execute");
+        let read = tokio::time::timeout(Duration::from_secs(10), drain(s))
+            .await
+            .unwrap_or_else(|_| panic!("operation {i} waits for the response budget"));
+        read.end.expect("ok");
+    }
+    assert_eq!(run.entry().operations().all().len(), 40, "none released");
+    assert!(run.budget.cap() - run.budget.available() < 1024 * 1024);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_that_stops_reading_is_detached_at_its_deadline_and_abandoned() {
     // Spark's sender ends at its deadline even when the client reads
     // nothing (`sendResponse` waits on `isReady` with the deadline): the

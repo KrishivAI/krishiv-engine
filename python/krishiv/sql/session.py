@@ -125,7 +125,6 @@ class SparkSession:
         self._base_native = native
         # `addTag`'s tags are per thread, as in Spark: each thread's frames carry its own.
         self._tag_state = threading.local()
-        self._conf = RuntimeConfig(native, self)
         from krishiv._udf.profiler import Registry
 
         self._profile_registry = Registry()
@@ -220,7 +219,9 @@ class SparkSession:
 
     @property
     def conf(self) -> RuntimeConfig:
-        return self._conf
+        # Made on each access: a configuration the session kept would close a reference cycle, and a
+        # stopped session (its threads and memory) would live until the cycle collector ran.
+        return RuntimeConfig(self._base_native, self)
 
     @property
     def profile(self) -> Profile:
@@ -400,7 +401,7 @@ class SparkSession:
         """A DataFrame of an Arrow table: its columns taken as Spark types (see
         :func:`krishiv.sql._rowconv.normalize_arrow_table`), then renamed by a list of
         names or cast to an explicit schema."""
-        ntz = (self._conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "").strip().upper() == "TIMESTAMP_NTZ"
+        ntz = (self.conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "").strip().upper() == "TIMESTAMP_NTZ"
         # With ``spark.sql.timestampType=TIMESTAMP_NTZ`` a naive column is inferred as wall-clock time, but
         # an explicit ``TimestampType`` target localizes it in the session zone (and an explicit NTZ one never).
         wall_clock: frozenset[int] = frozenset(range(table.num_columns)) if ntz else frozenset()
@@ -549,7 +550,7 @@ class SparkSession:
                 )
         if not data:
             raise PySparkValueError(errorClass="CANNOT_INFER_EMPTY_SCHEMA")
-        timestamp_type = self._conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "TIMESTAMP_LTZ"
+        timestamp_type = self.conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "TIMESTAMP_LTZ"
         timestamp_ntz = timestamp_type.strip().upper() == "TIMESTAMP_NTZ"
         # PySpark's ``_infer_schema`` per row (a dict by its sorted keys, a ``Row`` or named tuple by its
         # fields, any other tuple by ``names`` then ``_1``, ``_2``, ...), the rows merged as ``_merge_type``.
@@ -625,8 +626,8 @@ class SparkSession:
 
     @property
     def udtf(self) -> Any:
-        """Not available: user-defined table functions (``NOT_IMPLEMENTED``)."""
-        raise not_implemented_attribute("SparkSession.udtf")
+        """Not available: Python table functions (UDTF) are not supported yet (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+        raise unsupported_attribute("SparkSession.udtf (Python table functions)")
 
     def addArtifacts(self, *path: str, pyfile: bool = False, archive: bool = False, file: bool = False) -> None:
         """Not available: artifacts belong to Spark Connect sessions (``NOT_IMPLEMENTED``)."""
