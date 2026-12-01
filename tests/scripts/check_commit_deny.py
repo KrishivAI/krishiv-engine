@@ -6,6 +6,7 @@ Every spelling of `-n` / `--no-verify` must match a deny pattern; normal signed
 commits (including messages that mention `-n`-like text mid-word) must not.
 Claude Code globs: `*` matches any characters, everything else is literal.
 """
+
 import json
 import re
 import sys
@@ -18,20 +19,20 @@ MUST_BLOCK = [
     'git commit -m "x" -n',
     'git commit -nm "x"',
     'git commit -snm "x"',
-    'git commit -asn -m x',
-    'git commit -qn -m x',
+    "git commit -asn -m x",
+    "git commit -qn -m x",
     'git commit -nm"x"',
-    'cd a && git commit -sn -m x',
-    'git commit --no-verify -m x',
-    'git commit -s --no-verify',
+    "cd a && git commit -sn -m x",
+    "git commit --no-verify -m x",
+    "git commit -s --no-verify",
 ]
 MUST_ALLOW = [
     'git commit -s -m "xtask: pgo (build-amd64 adds KRISHIV_PGO_CHECK)"',
     'git commit -s -m "ci: a name -namespace and -nightly flag"',
     'git commit -sm "ci: x"',
     'git commit -a -s -m "x"',
-    'git commit -s --amend --no-edit',
-    'git commit -s -F msg.txt',
+    "git commit -s --amend --no-edit",
+    "git commit -s -F msg.txt",
 ]
 
 
