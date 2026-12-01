@@ -1076,4 +1076,44 @@ mod tests {
             }
         }
     }
+
+    /// A finalisation is the final step of its aggregate call (F-C2b): a decimal `sum`
+    /// overflows under ANSI and gives NULL with it off, so it counts as raising either way
+    /// (the conservative side), as does any other finalised call.
+    #[test]
+    fn a_finalised_state_may_raise() {
+        let state = col("s", dec(38, 2));
+        let finalise = |name: &str, t: DataType| {
+            Expr::new(ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function: Box::new(ResolvedFunction {
+                    id: FunctionId::Registry {
+                        name: name.to_owned(),
+                        id: 0,
+                    },
+                    kind: FunctionKind::Aggregate,
+                    args: Vec::new(),
+                    distinct: false,
+                    filter: None,
+                    within_group: Vec::new(),
+                    data_type: t,
+                    nullable: true,
+                    deterministic: true,
+                }),
+                columns: vec![Arc::new(state.clone())],
+                raw_type: dec(28, 2),
+            }))
+        };
+        for ansi in [true, false] {
+            assert!(may_raise(&finalise("sum", dec(38, 2)), ansi), "ansi {ansi}");
+            assert!(
+                may_raise(&finalise("count", DataType::Long), ansi),
+                "ansi {ansi}"
+            );
+            assert!(
+                may_raise(&gt0(finalise("sum", dec(38, 2))), ansi),
+                "ansi {ansi}"
+            );
+        }
+        assert_eq!(type_of(&finalise("sum", dec(38, 2))), Some(dec(38, 2)));
+    }
 }

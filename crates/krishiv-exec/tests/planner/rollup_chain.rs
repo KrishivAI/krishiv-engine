@@ -201,12 +201,16 @@ fn each_set_from_its_parent_keeps_the_rows() {
     }
 }
 
-/// An empty table: the grand total's row (or none) is what the expansion gives.
+/// An empty table: no rows, the grand total included, on or off. Spark 4.2.0 gives none for a
+/// grand total over empty input (SPARK-29701; vendored golden
+/// `tests/spark-golden/v4.2.0/results/postgreSQL/groupingsets.sql.out`, `gstest_empty ... grouping
+/// sets ((a,b),())`), where PostgreSQL gives one.
 #[test]
 fn an_empty_input_keeps_the_rows() {
     let env = env_with_decimal(0);
     for q in FIRES {
         let off = rows_under(&env, q, false, true);
+        assert!(off.is_empty(), "{q}: {off:?}");
         assert_eq!(rows_under(&env, q, true, false), off, "{q} (merged above)");
         assert_eq!(
             rows_under(&env, q, true, true),
