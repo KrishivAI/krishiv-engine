@@ -12,6 +12,9 @@
 # PRECOMMIT_VERBOSE=1 streams everything.
 set -eu
 
+# The author must be on the allowlist (the commit-msg hook also checks the trailers).
+sh "$(dirname "$0")/check-identity.sh" author
+
 staged=$(git diff --cached --name-only --diff-filter=ACMRD)
 rust_changed=$(printf '%s\n' "$staged" | command grep -E '(\.rs$|(^|/)Cargo\.(toml|lock)$|^deny\.toml$|^rust-toolchain\.toml$|^clippy\.toml$|^\.?rustfmt\.toml$|^\.cargo/)' || true)
 

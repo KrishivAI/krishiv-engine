@@ -1,0 +1,4 @@
+# Emails a commit may carry: its author, and every Signed-off-by / Co-authored-by trailer.
+# One per line, lower case; '#' starts a comment. Checked by .githooks/check-identity.sh.
+44522021+techgopal@users.noreply.github.com
+343708768+shehatathe@users.noreply.github.com
