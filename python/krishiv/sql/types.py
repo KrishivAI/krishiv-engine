@@ -44,7 +44,10 @@ class DataType:
         A top-level struct may omit the ``struct<>`` (``"a int, b string"``),
         for compatibility with ``createDataFrame``.
         """
-        return _parse_datatype_string(ddl)
+        from krishiv.sql.session import SparkSession
+
+        session = SparkSession.getActiveSession()
+        return _parse_datatype_string(ddl, session is not None and session._prefers_ntz())
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"
@@ -666,6 +669,11 @@ def _parse_datatype_json_value(json_value: dict[str, Any] | str) -> DataType:
         # which differs from ``simpleString`` (``"int"``, ``"bigint"``) for four of them.
         if json_value in ("byte", "short", "integer", "long"):
             return {"byte": ByteType, "short": ShortType, "integer": IntegerType, "long": LongType}[json_value]()
+        # Spark 4.3's nanosecond timestamps (``timestamp_ntz(9)``, ``timestamp_ltz(7)``): this client has no
+        # precision-carrying timestamp type, so the schema reads them as the microsecond types.
+        nanos = re.fullmatch(r"timestamp_(ntz|ltz)\([789]\)", json_value) if isinstance(json_value, str) else None
+        if nanos:
+            return TimestampNTZType() if nanos.group(1) == "ntz" else TimestampType()
         try:
             return _from_simple_string(json_value)
         except Exception:
@@ -707,10 +715,11 @@ _DDL_ATOMS = {
 }
 
 
-def _parse_datatype_string(s: str) -> DataType:
+def _parse_datatype_string(s: str, timestamp_ntz: bool = False) -> DataType:
     """The type of a DDL string, as ``pyspark.sql.types`` reads it: either a
     single type (``"array<int>"``) or struct fields (``"a int, b string"``,
-    with ``:`` or a space between name and type)."""
+    with ``:`` or a space between name and type). With ``timestamp_ntz``,
+    the word ``timestamp`` is ``timestamp_ntz``."""
     from krishiv.errors import ParseException
 
     try:
@@ -719,7 +728,7 @@ def _parse_datatype_string(s: str) -> DataType:
         raise ParseException(f"Syntax error at or near '{e}'") from None
     if not tokens:
         raise ParseException("[PARSE_EMPTY_STATEMENT] Empty DDL string")
-    parser = _DdlParser(tokens)
+    parser = _DdlParser(tokens, timestamp_ntz)
     # A field list (``a int, ...``), or a single type. Fields are tried
     # first: a bare type word fails as a field name's type (``interval
     # day ...`` fails as fields and parses as one type).
@@ -729,7 +738,7 @@ def _parse_datatype_string(s: str) -> DataType:
             parser.end()
             return StructType(fields)
         except ValueError:
-            parser = _DdlParser(tokens)
+            parser = _DdlParser(tokens, timestamp_ntz)
         data_type = parser.data_type()
         parser.end()
         return data_type
@@ -767,7 +776,8 @@ def _ddl_tokens(s: str) -> list[str]:
 
 
 class _DdlParser:
-    def __init__(self, tokens: list[str]) -> None:
+    def __init__(self, tokens: list[str], timestamp_ntz: bool = False) -> None:
+        self.timestamp_ntz = timestamp_ntz
         self.tokens = tokens
         self.pos = 0
 
@@ -849,6 +859,8 @@ class _DdlParser:
             if lower == "string" and (self.peek() or "").lower() == "collate":
                 self.next()
                 return StringType(self.next())
+            if lower == "timestamp" and self.timestamp_ntz:
+                return TimestampNTZType()
             return _DDL_ATOMS[lower]()
         raise ValueError(tok)
 

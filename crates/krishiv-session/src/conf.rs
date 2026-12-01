@@ -4,8 +4,9 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use krishiv_common::config::{
-    Config, ConfigEntry, ConfigValue, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope,
-    ValueType, lookup,
+    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, IO_PARQUET_INFER_EMPTY_FILES,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyStaticConfig, InvalidConfValueRequirement, InvalidConfValueTimeZone, KrishivError,
@@ -44,12 +45,52 @@ pub(crate) struct ConfStore {
     profile: SparkProfile,
 }
 
+/// The entries whose Spark default differs by release ([`profile_default`]).
+static PROFILE_KEYS: [&ConfigEntry; 7] = [
+    &ANSI_ENABLED,
+    &PYTHON_UDTF_ARROW_ENABLED,
+    &IO_TEXT_TIME_NANOS,
+    &IO_TEXT_INFER_TIME,
+    &IO_TEXT_SECOND_OFFSETS,
+    &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_TEXT_COMPRESSION_SUFFIXES,
+];
+
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
-/// `spark.sql.execution.pythonUDTF.arrow.enabled` is `false` before 4.2 (`SQLConf.scala` at v3.5.6, v4.0.0 and
-/// v4.1.0; `true` at v4.2.0).
+/// `spark.sql.ansi.enabled` is `false` before 4.0 (`SQLConf.scala`: `SPARK_ANSI_SQL_MODE == "true"` at v3.5.6 and
+/// v3.5.10, `!= "false"` at v4.0.0; Krishiv does not read that variable), and
+/// `spark.sql.execution.pythonUDTF.arrow.enabled` is `false` before 4.2 (v3.5.6, v4.0.0 and v4.1.0; `true` at
+/// v4.2.0); the text-file `TIME` switches are `false` before 4.3, and `spark.sql.files.supportSecondOffsetFormat`
+/// before 4.0.
 fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigValue> {
-    let before_4_2 = profile < SparkProfile::V4_2;
-    (entry.key == PYTHON_UDTF_ARROW_ENABLED.key && before_4_2).then_some(ConfigValue::Bool(false))
+    // Spark 4.2 reads a `TIME` of a CSV or JSON file in the default grammar as microseconds; 4.3 keeps
+    // nanoseconds (a `timeFormat` pattern keeps every digit in both). Only 4.3's text inference gives `TIME`.
+    // Which suffixes name a text file's codec: 3.5 knows the lower-case ones, 4.0 any case, 4.1
+    // `.gzip`, `.zst` and `.zstd` too (the registry's default).
+    if entry.key == IO_TEXT_COMPRESSION_SUFFIXES.key {
+        let rules = match profile {
+            SparkProfile::V3_5 => "exact",
+            SparkProfile::V4_0 => "anyCase",
+            _ => return None,
+        };
+        return Some(ConfigValue::String(rules.into()));
+    }
+    // Up to 4.2, Parquet schema inference opens zero-byte files too.
+    if entry.key == IO_PARQUET_INFER_EMPTY_FILES.key {
+        return (profile < SparkProfile::V4_3).then_some(ConfigValue::Bool(true));
+    }
+    let off = if entry.key == ANSI_ENABLED.key {
+        profile < SparkProfile::V4_0
+    } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
+        profile < SparkProfile::V4_2
+    } else if entry.key == IO_TEXT_SECOND_OFFSETS.key {
+        // `spark.sql.files.supportSecondOffsetFormat` (default true) came in Spark 4.0; 3.5 writes `[XXX]`.
+        profile < SparkProfile::V4_0
+    } else {
+        (entry.key == IO_TEXT_TIME_NANOS.key || entry.key == IO_TEXT_INFER_TIME.key)
+            && profile < SparkProfile::V4_3
+    };
+    off.then_some(ConfigValue::Bool(false))
 }
 
 /// Fails when `key` is one of the switches the engine refuses and `value` sets it to the refused value.
@@ -171,7 +212,7 @@ impl ConfStore {
     pub(crate) fn query_snapshot(&self) -> (Arc<Config>, u64) {
         let (config, version) = self.versioned_snapshot();
         let zone_unset = config.get(&SESSION_TIME_ZONE).is_none();
-        let profile_keys: Vec<(&ConfigEntry, ConfigValue)> = [&PYTHON_UDTF_ARROW_ENABLED]
+        let profile_keys: Vec<(&ConfigEntry, ConfigValue)> = PROFILE_KEYS
             .into_iter()
             .filter(|entry| !config.is_set(entry))
             .filter_map(|entry| Some((entry, profile_default(entry, self.profile)?)))
@@ -200,6 +241,15 @@ impl ConfStore {
 
     pub(crate) fn snapshot(&self) -> Arc<Config> {
         self.versioned_snapshot().0
+    }
+
+    /// The configuration as a query sees it ([`Self::query_snapshot`] without its version): the
+    /// reader for any key whose unset value depends on the session's Spark profile
+    /// (`spark.sql.ansi.enabled` and the parser options it gates), so a parse outside a query
+    /// agrees with the query and with `conf.get`. `${..}` substitution reads [`Self::snapshot`]:
+    /// Spark substitutes only keys that are set, never a default.
+    pub(crate) fn effective(&self) -> Arc<Config> {
+        self.query_snapshot().0
     }
 
     /// Whether `config` gives a server-scoped store key (`krishiv_io::is_server_scoped_option`:
@@ -292,14 +342,41 @@ impl ConfStore {
 /// The zone Java's `TimeZone.getDefault` gives on this host, which is the
 /// default of `spark.sql.session.timeZone`.
 pub(crate) fn local_zone() -> String {
-    let tz = std::env::var("TZ").ok();
+    let tz = zone_env(cfg!(windows), std::env::var("TZ").ok());
     let link = std::fs::read_link("/etc/localtime").ok();
     let file = std::fs::read_to_string("/etc/timezone").ok();
+    let system = system_zone();
     local_zone_from(
         tz.as_deref(),
         link.as_deref().and_then(std::path::Path::to_str),
         file.as_deref(),
+        system.as_deref(),
     )
+}
+
+/// The `TZ` that decides the zone: none on Windows, where the JDK reads the
+/// zone Windows is set to (`GetDynamicTimeZoneInformation` mapped through
+/// `tzmappings`, `TimeZone_md.c`) and never `TZ`. From the JDK source, not a
+/// Spark run on Windows; the Windows wheel job sets a `TZ` that differs from
+/// the system zone and checks the system zone wins.
+fn zone_env(windows: bool, tz: Option<String>) -> Option<String> {
+    tz.filter(|_| !windows)
+}
+
+/// The IANA name of the zone Windows is set to (Windows has no
+/// `/etc/localtime`). Java maps the Windows zone through its own
+/// `tzmappings`, so for the same zone and region the name can differ from
+/// Java's (a legacy alias such as `Asia/Calcutta`, or another city of the
+/// same zone); [`java_zone_id`] keeps or drops the name as it is.
+#[cfg(windows)]
+fn system_zone() -> Option<String> {
+    iana_time_zone::get_timezone().ok()
+}
+
+/// Unix hosts name their zone through `/etc/localtime` or `/etc/timezone`.
+#[cfg(not(windows))]
+fn system_zone() -> Option<String> {
+    None
 }
 
 /// [`local_zone`] with its inputs as arguments. Checked against Spark 4.2.0
@@ -308,8 +385,14 @@ pub(crate) fn local_zone() -> String {
 /// links to (without `posix/`). Java compares a non-link `/etc/localtime` with the zoneinfo
 /// files; this reads `/etc/timezone` instead, else `UTC`. Java asks libc for
 /// the offset of a `TZ` it does not know, which reads POSIX strings
-/// ([`posix_zone_id`]).
-fn local_zone_from(tz: Option<&str>, link: Option<&str>, file: Option<&str>) -> String {
+/// ([`posix_zone_id`]). `system` is the platform's own zone name where it has
+/// no such files (Windows), read last.
+fn local_zone_from(
+    tz: Option<&str>,
+    link: Option<&str>,
+    file: Option<&str>,
+    system: Option<&str>,
+) -> String {
     if let Some(tz) = tz.filter(|tz| !tz.is_empty()) {
         let name = tz.strip_prefix(':').unwrap_or(tz);
         let name = name.strip_prefix("posix/").unwrap_or(name);
@@ -320,6 +403,7 @@ fn local_zone_from(tz: Option<&str>, link: Option<&str>, file: Option<&str>) -> 
     link.and_then(|link| link.rsplit_once("zoneinfo/"))
         .map(|(_, zone)| zone.strip_prefix("posix/").unwrap_or(zone))
         .or_else(|| file.map(str::trim))
+        .or(system)
         .and_then(java_zone_id)
         .unwrap_or_else(|| "UTC".to_owned())
 }
@@ -572,8 +656,8 @@ mod tests {
 
     use krishiv_common::config::Config;
 
-    use super::{ConfStore, get, local_zone_from};
-    use krishiv_common::config::PYTHON_UDTF_ARROW_ENABLED;
+    use super::{ConfStore, get, local_zone_from, zone_env};
+    use krishiv_common::config::{ANSI_ENABLED, PYTHON_UDTF_ARROW_ENABLED};
     use krishiv_plan::analyzer::SparkProfile;
 
     /// What a query's configuration holds for a key whose Spark default differs by release is the profile's
@@ -595,6 +679,85 @@ mod tests {
             assert_eq!(
                 config.get(key).map(ToString::to_string).as_deref(),
                 Some("true")
+            );
+        }
+    }
+
+    /// `spark.sql.ansi.enabled` defaults to `false` on the 3.5 profile and `true` from 4.0 (`SQLConf.scala` at
+    /// v3.5.10 and v4.0.0, issue S4M-3); a set value wins on either.
+    #[test]
+    fn the_ansi_default_follows_the_profile() {
+        let key = &ANSI_ENABLED;
+        for (profile, want) in [
+            (SparkProfile::V3_5, "false"),
+            (SparkProfile::V4_0, "true"),
+            (SparkProfile::V4_3, "true"),
+        ] {
+            let store = ConfStore::new(Config::default()).with_profile(profile);
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config.get(key).map(ToString::to_string).as_deref(),
+                Some(want),
+                "{profile:?}"
+            );
+            assert_eq!(store.value("spark.sql.ansi.enabled").as_deref(), Some(want));
+            assert!(store.explicit_entries().iter().all(|(k, _)| k != key.key));
+            let flipped = if want == "true" { "false" } else { "true" };
+            store.update(|c| c.set(key.key, flipped).map(drop)).unwrap();
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config.get(key).map(ToString::to_string).as_deref(),
+                Some(flipped)
+            );
+            assert_eq!(
+                store.value("spark.sql.ansi.enabled").as_deref(),
+                Some(flipped)
+            );
+        }
+    }
+
+    /// A `TIME` read from a CSV or JSON file keeps nanoseconds, and inference gives `TIME`, under the 4.3 profile
+    /// only: Spark 4.2 reads every `TIME` as microseconds and infers `TIMESTAMP` (`krishiv-session/tests/time_file_scan.rs`).
+    #[test]
+    fn text_time_nanos_follows_the_profile() {
+        for key in [
+            &krishiv_common::config::IO_TEXT_TIME_NANOS,
+            &krishiv_common::config::IO_TEXT_INFER_TIME,
+        ] {
+            for (profile, want) in [
+                (SparkProfile::V4_1, "false"),
+                (SparkProfile::V4_2, "false"),
+                (SparkProfile::V4_3, "true"),
+            ] {
+                let store = ConfStore::new(Config::default()).with_profile(profile);
+                let (config, _) = store.query_snapshot();
+                assert_eq!(
+                    config.get(key).map(ToString::to_string).as_deref(),
+                    Some(want),
+                    "{profile:?}"
+                );
+            }
+        }
+    }
+
+    /// CSV and JSON writes keep an offset's seconds from the 4.0 profile on
+    /// (`spark.sql.files.supportSecondOffsetFormat`, new in Spark 4.0).
+    #[test]
+    fn text_second_offsets_follow_the_profile() {
+        for (profile, want) in [
+            (SparkProfile::V3_5, "false"),
+            (SparkProfile::V4_0, "true"),
+            (SparkProfile::V4_3, "true"),
+        ] {
+            let store = ConfStore::new(Config::default()).with_profile(profile);
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config
+                    .get(&krishiv_common::config::IO_TEXT_SECOND_OFFSETS)
+                    .map(ToString::to_string)
+                    .as_deref(),
+                Some(want),
+                "{profile:?}"
             );
         }
     }
@@ -626,7 +789,7 @@ mod tests {
     /// Every expected value comes from a Spark 4.2.0 run with that `TZ`.
     #[test]
     fn the_local_zone_is_the_one_java_picks() {
-        let tz = |tz| local_zone_from(Some(tz), Some("/x/zoneinfo/Asia/Dubai"), None);
+        let tz = |tz| local_zone_from(Some(tz), Some("/x/zoneinfo/Asia/Dubai"), None, None);
         for (input, expected) in [
             ("Asia/Kolkata", "Asia/Kolkata"),
             (":Asia/Tokyo", "Asia/Tokyo"),
@@ -658,22 +821,69 @@ mod tests {
     #[test]
     fn without_tz_the_local_zone_comes_from_the_system() {
         let link = "/usr/share/zoneinfo/Europe/Berlin";
-        assert_eq!(local_zone_from(None, Some(link), None), "Europe/Berlin");
         assert_eq!(
-            local_zone_from(None, Some("/usr/share/zoneinfo/posix/Asia/Tokyo"), None),
+            local_zone_from(None, Some(link), None, None),
+            "Europe/Berlin"
+        );
+        assert_eq!(
+            local_zone_from(
+                None,
+                Some("/usr/share/zoneinfo/posix/Asia/Tokyo"),
+                None,
+                None
+            ),
             "Asia/Tokyo"
         );
         assert_eq!(
-            local_zone_from(None, Some("../usr/share/zoneinfo/Etc/UTC"), None),
+            local_zone_from(None, Some("../usr/share/zoneinfo/Etc/UTC"), None, None),
             "Etc/UTC"
         );
         assert_eq!(
-            local_zone_from(None, None, Some("Asia/Tokyo\n")),
+            local_zone_from(None, None, Some("Asia/Tokyo\n"), None),
             "Asia/Tokyo"
         );
-        assert_eq!(local_zone_from(None, Some("/opt/oddity"), None), "UTC");
-        assert_eq!(local_zone_from(None, None, Some("Mars/Base\n")), "UTC");
-        assert_eq!(local_zone_from(None, None, None), "UTC");
+        assert_eq!(
+            local_zone_from(None, Some("/opt/oddity"), None, None),
+            "UTC"
+        );
+        assert_eq!(
+            local_zone_from(None, None, Some("Mars/Base\n"), None),
+            "UTC"
+        );
+        assert_eq!(local_zone_from(None, None, None, None), "UTC");
+    }
+
+    /// Windows has neither file; its own zone comes last, after `TZ`.
+    #[test]
+    fn without_zone_files_the_platform_zone_decides() {
+        let berlin = Some("Europe/Berlin");
+        assert_eq!(local_zone_from(None, None, None, berlin), "Europe/Berlin");
+        assert_eq!(
+            local_zone_from(Some("Asia/Tokyo"), None, None, berlin),
+            "Asia/Tokyo"
+        );
+        assert_eq!(
+            local_zone_from(Some(""), None, None, berlin),
+            "Europe/Berlin"
+        );
+        let link = Some("/usr/share/zoneinfo/Asia/Dubai");
+        assert_eq!(local_zone_from(None, link, None, berlin), "Asia/Dubai");
+        assert_eq!(local_zone_from(None, None, None, Some("Mars/Base")), "UTC");
+    }
+
+    #[test]
+    fn windows_ignores_tz_like_the_jdk() {
+        let ny = || Some("America/New_York".to_owned());
+        assert_eq!(zone_env(true, ny()), None);
+        assert_eq!(zone_env(false, ny()).as_deref(), Some("America/New_York"));
+        assert_eq!(zone_env(false, None), None);
+        // A Windows host set to Berlin with an inherited TZ: Berlin, as Java.
+        let berlin = Some("Europe/Berlin");
+        let tz = zone_env(true, ny());
+        assert_eq!(
+            local_zone_from(tz.as_deref(), None, None, berlin),
+            "Europe/Berlin"
+        );
     }
 
     #[test]

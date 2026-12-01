@@ -25,6 +25,7 @@ use crate::error::{
 };
 
 mod agg_output_filter;
+mod agg_top_n_bound;
 mod build_projection;
 mod direct_keys;
 mod distinct_count;
@@ -38,6 +39,7 @@ mod scan_instance;
 mod ui_hosts_tests;
 
 pub use agg_output_filter::EXEC_AGG_OUTPUT_FILTER;
+pub use agg_top_n_bound::EXEC_AGG_TOP_N_BOUND;
 pub use build_projection::EXEC_JOIN_BUILD_PROJECTION;
 pub use direct_keys::EXEC_AGG_DIRECT_KEYS;
 pub use distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE;
@@ -46,6 +48,10 @@ pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;
 pub use registry_join::*;
 pub use scan_instance::EXEC_SCAN_INSTANCE_PROJECTION;
+
+/// Spark's `TIME` gate, `spark.sql.timeType.enabled` (default off): the
+/// analyzer and the CSV / JSON sources read it under this one name.
+pub const TIME_TYPE_ENABLED: &str = "spark.sql.timeType.enabled";
 
 /// Where a config entry may be set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

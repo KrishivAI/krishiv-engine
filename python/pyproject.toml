@@ -9,7 +9,7 @@ readme = "PYPI.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 keywords = ["spark", "pyspark", "spark-alternative", "sql", "dataframe", "arrow", "rust", "etl", "big-data"]
-dependencies = ["pyarrow>=16"]
+dependencies = ["pyarrow>=16", "tzdata; sys_platform == 'win32'"]
 dynamic = ["version"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -142,7 +142,12 @@ allowed-unresolved-imports = ["krishiv._native", "pandas"]
 
 # pyspark-client is optional: this test skips without it, so ty may not resolve its imports.
 [[tool.ty.overrides]]
-include = ["tests/test_start_local_pyspark.py", "tests/test_pyspark_relation_arms.py"]
+include = [
+    "tests/test_start_local_pyspark.py",
+    "tests/test_pyspark_relation_arms.py",
+    "tests/pyspark_udf/relation/cases.py",
+    "tests/pyspark_udf/relation/gen_goldens.py",
+]
 
 [tool.ty.overrides.rules]
 unresolved-import = "ignore"
