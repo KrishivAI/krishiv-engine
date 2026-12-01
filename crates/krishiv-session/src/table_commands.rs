@@ -556,6 +556,19 @@ impl Session {
                 .into());
             }
         }
+        // The view's `DEFAULT COLLATION`: its query analyses under it, and it is stored with the view.
+        let collation = match &v.collation {
+            Some(c) => krishiv_types::Collation::parse(
+                &c.parts
+                    .iter()
+                    .map(|p| p.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+            )?,
+            None => krishiv_types::Collation::UTF8_BINARY,
+        };
+        let mut env = env;
+        env.analysis.conf.default_collation = collation;
         let sql = original
             .get(query.span.start..query.span.end)
             .unwrap_or_default()
@@ -690,9 +703,11 @@ impl Session {
                 revision: 0,
                 author: self.state.principal.name.clone(),
                 kind: crate::store::ViewKind::Sql,
+                collation,
             }),
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -1099,6 +1114,12 @@ impl Session {
                 .await;
         }
         let mut changed = (*existing).clone();
+        let collation = existing
+            .view
+            .as_ref()
+            .map_or(krishiv_types::Collation::UTF8_BINARY, |v| v.collation);
+        let mut env = env;
+        env.analysis.conf.default_collation = collation;
         match &a.action {
             AlterViewAction::SetQuery {
                 query,
@@ -1178,6 +1199,8 @@ impl Session {
                         .view
                         .as_ref()
                         .map_or(crate::store::ViewKind::Sql, |v| v.kind.clone()),
+                    // `ALTER VIEW .. AS` keeps the view's default collation (design 3.2).
+                    collation,
                 });
             }
             AlterViewAction::SetSchemaBinding(binding) => {
@@ -1241,9 +1264,24 @@ impl Session {
                     // Spark alters the data schema: new columns go before the partition columns.
                     let at = changed.data_columns().count();
                     // Existing files have no such column: it reads as NULL.
+                    // A table `DEFAULT COLLATION` applies to the new string column too.
+                    let spec = match changed.collation.filter(|c| !c.is_utf8_binary()) {
+                        Some(c) => create::with_default_collation(
+                            &def.data_type,
+                            &krishiv_sql::ast::ObjectName {
+                                parts: vec![krishiv_sql::ast::Ident {
+                                    value: c.name(),
+                                    quoted: false,
+                                    span: Default::default(),
+                                }],
+                                span: Default::default(),
+                            },
+                        ),
+                        None => def.data_type.clone(),
+                    };
                     let column = StoreColumn::declared(
                         ident.value.clone(),
-                        &def.data_type,
+                        &spec,
                         None,
                         def.comment.clone(),
                     )?;

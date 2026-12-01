@@ -278,7 +278,13 @@ impl Session {
             }
             .into());
         }
-        let env = self.query_env();
+        let mut env = self.query_env();
+        // The view's `DEFAULT COLLATION`: its query analyses under it, and it is kept with the view.
+        let collation = match &v.collation {
+            Some(c) => krishiv_types::Collation::parse(&c.value)?,
+            None => krishiv_types::Collation::UTF8_BINARY,
+        };
+        env.analysis.conf.default_collation = collation;
         if !v.or_replace
             && self
                 .state
@@ -378,6 +384,7 @@ impl Session {
             original
                 .and_then(|o| o.get(v.query.span.start..v.query.span.end))
                 .map(str::to_owned),
+            collation,
         );
         if v.or_replace {
             self.state.catalog.put(&key, table);
@@ -811,6 +818,16 @@ impl Session {
                 let mut first = self.analyze_variable_query(&inner_sql).await;
                 // A bare `DEFAULT` that is no column of the query reads the target's default.
                 if let Err(e) = &first
+                    && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
+                    && let SetExprKind::Select(select) = &query.body.kind
+                    && select
+                        .projection
+                        .iter()
+                        .any(|i| contains_default(&i.expr) && !is_bare_default(&i.expr))
+                {
+                    // A `DEFAULT` that is only part of an expression cannot read a default.
+                    return Err(DefaultPlacementInvalid {}.into());
+                } else if let Err(e) = &first
                     && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
                     && let Some(rewritten) = default_row_query(query, inner, &stored)
                 {
@@ -1925,6 +1942,24 @@ fn map_variable_error(
 /// the default of the variable it is assigned to; `None` unless the query is a plain `SELECT` with one
 /// item per target and at least one bare `DEFAULT`.
 fn default_row_query(query: &Query, inner: &str, stored: &[StoredVariable]) -> Option<String> {
+    if let SetExprKind::Values(values) = &query.body.kind {
+        // `VALUES (DEFAULT)` into one target: the row is the target's default.
+        let [row] = values.rows.as_slice() else {
+            return None;
+        };
+        let [var] = stored else {
+            return None;
+        };
+        if !is_bare_default(row) {
+            return None;
+        }
+        let replacement = match &var.default_query {
+            Some(q) => format!("({q})"),
+            None => format!("CAST(NULL AS {})", var.data_type.simple_string()),
+        };
+        // A default query is no inline-table value: select it instead.
+        return Some(format!("SELECT {replacement}"));
+    }
     let SetExprKind::Select(select) = &query.body.kind else {
         return None;
     };
