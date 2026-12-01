@@ -1636,6 +1636,34 @@ fn multi_line_inference_reserves_the_decompressed_file() {
     assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
 }
 
+/// While a file read whole is decoded, its bytes and the text made of them are
+/// both held, and both are reserved.
+#[test]
+fn multi_line_inference_reserves_the_bytes_and_the_text_together() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    // Under one read, so the reader holds exactly the file.
+    let file = format!("a,b\n{}", "1,2\n".repeat(1 << 17));
+    let o = options(&serde_json::json!(
+        {"header": "true", "inferSchema": "true", "multiLine": "true"}
+    ));
+    let (sched, f) = in_memory_file(file.as_bytes(), "f.csv");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    rt.block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&f), &o))
+        .expect("infer");
+    assert!(
+        query.peak_reserved() >= 2 * file.len(),
+        "{}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
+}
+
 /// A read with no columns (`count()`) does not tokenize, as Spark's
 /// `UnivocityParser.parse` returns an empty row for every line when column
 /// pruning is on: values the tokenizer refuses and malformed records are

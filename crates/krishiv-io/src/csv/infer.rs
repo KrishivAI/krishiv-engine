@@ -539,8 +539,14 @@ async fn whole_text(
             continue;
         }
         let bytes = r.take().unwrap_or_default();
-        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        let text = o.charset.decode(bytes).into_owned();
+        // The bytes and the text made of them are both held while decoding.
+        io.resize_reservation(&mut held, bytes.capacity() + bytes.len())
+            .await?;
+        let text = o
+            .charset
+            .decode(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
+            .into_owned();
+        drop(bytes);
         io.resize_reservation(&mut held, text.capacity()).await?;
         return Ok((text, held));
     }

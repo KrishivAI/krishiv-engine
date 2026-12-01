@@ -145,10 +145,12 @@ impl Feed {
             // whole file past it: a bomb is an error, not an allocation. The
             // buffer starts at a record (it was compacted), and the lines
             // decoded behind that record do not count towards it.
-            let record = self.records.as_ref().map_or(self.buf.len(), |sep| {
-                terminator(&self.buf, sep, false).map_or(self.buf.len(), |(len, _)| len)
-            });
-            if self.burst.min(record) > MAX_PUSH_OUTPUT {
+            // The record is looked for only once the range is past the limit.
+            let over = self.burst > MAX_PUSH_OUTPUT
+                && self.records.as_ref().is_none_or(|sep| {
+                    terminator(&self.buf, sep, false).is_none_or(|(len, _)| len > MAX_PUSH_OUTPUT)
+                });
+            if over {
                 res = Err(d.too_large());
             } else if self.fetched >= self.size && !d.pending() {
                 res = d.finish(&mut self.buf);
@@ -177,6 +179,9 @@ pub(crate) struct LineReader {
     /// Lines starting at or before this offset belong to the previous split.
     skip_to: Option<u64>,
     finished: bool,
+    /// Bytes from the cursor in which no line's end begins, from searches
+    /// that found none: the next one starts after them.
+    pub(super) searched: usize,
     /// A broken compressed stream ends the file after its complete lines
     /// instead of failing (schema inference under `ignoreCorruptFiles`).
     lenient: bool,
@@ -231,6 +236,7 @@ impl LineReader {
             sep,
             skip_to: (start != 0).then_some(start),
             finished,
+            searched: 0,
             lenient: false,
         }
     }
@@ -285,11 +291,20 @@ impl LineReader {
             // After a break the bytes end mid-stream: a lone `\r` there is
             // not known to end its line.
             let clean_eof = eof && self.feed.broken.is_none();
-            let (len, term) = match terminator(self.feed.rest(), &self.sep, clean_eof) {
-                Some(found) => found,
+            let from = self.searched;
+            let found = terminator(&self.feed.rest()[from..], &self.sep, clean_eof);
+            let (len, term) = match found {
+                Some((len, term)) => (from + len, term),
                 None if eof && (self.feed.rest().is_empty() || !clean_eof) => return self.end(),
                 None if eof => (self.feed.rest().len(), 0),
                 None => {
+                    // The last bytes may begin a terminator that the next
+                    // ones end: a `\r`, or part of a custom separator.
+                    let straddling = match &self.sep {
+                        LineSep::Default => 1,
+                        LineSep::Custom(s) => s.len().saturating_sub(1),
+                    };
+                    self.searched = self.feed.rest().len().saturating_sub(straddling);
                     if self.feed.resume()? {
                         continue;
                     }
@@ -301,6 +316,7 @@ impl LineReader {
             };
             let line = self.feed.rest()[..len].to_vec();
             self.feed.cursor += len + term;
+            self.searched = 0;
             if skipping {
                 continue;
             }
