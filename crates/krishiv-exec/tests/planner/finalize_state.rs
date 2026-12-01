@@ -199,3 +199,59 @@ fn a_finalize_state_in_a_filter_is_refused() {
     let err = physical(&t, &plan).map(|_| ()).unwrap_err();
     assert_eq!(err.error_class().name(), "INTERNAL_ERROR", "{err}");
 }
+
+/// A `FinalizeState` whose call the analyzer typed other than its final step
+/// computes (here `sum(i)` typed `BOOLEAN`) is refused as an internal error
+/// (`INTERNAL_ERROR`), as the final aggregate refuses it.
+#[test]
+fn a_finalize_state_of_the_wrong_type_is_refused() {
+    let rt = runtime();
+    let dir = tempfile::tempdir().unwrap();
+    let t = tables(dir.path(), &[(1, Some(1), Some(1), Some(1))], &[], &rt);
+    let plan = t
+        .optimized("SELECT f.k, sum(f.i) FROM f GROUP BY f.k", Order::Defaults)
+        .unwrap();
+    let fin = finalized(&plan, Shape::Whole);
+    let root = Arc::clone(fin.root());
+    let PlanNode::Project { input, exprs } = &root.node else {
+        panic!("not a projection: {root:?}");
+    };
+    let retyped: Vec<Arc<Expr>> = exprs
+        .iter()
+        .map(|e| {
+            let ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) = &e.node else {
+                return Arc::clone(e);
+            };
+            let ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function,
+                columns,
+                raw_type,
+            }) = &expr.node
+            else {
+                return Arc::clone(e);
+            };
+            let mut function = function.clone();
+            function.data_type = krishiv_types::DataType::Boolean;
+            replaced(
+                e,
+                resolved(ResolvedExpr::FinalizeState {
+                    function,
+                    columns: columns.clone(),
+                    raw_type: raw_type.clone(),
+                }),
+            )
+        })
+        .collect();
+    assert_ne!(&retyped, exprs, "no finalisation to retype");
+    let project = LogicalPlan::new(PlanNode::Project {
+        input: Arc::clone(input),
+        exprs: retyped,
+    });
+    let plan = Plan::try_new(project).unwrap();
+    let err = physical(&t, &plan).map(|_| ()).unwrap_err();
+    assert_eq!(err.error_class().name(), "INTERNAL_ERROR", "{err}");
+    assert!(
+        err.to_string().contains("where the analyzer typed"),
+        "{err}"
+    );
+}

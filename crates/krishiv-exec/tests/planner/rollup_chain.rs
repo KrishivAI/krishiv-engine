@@ -144,8 +144,14 @@ fn fired(plan: &Plan) -> bool {
 }
 
 /// The rows of `sql` with the rule `on` or off and, on, its per-set finalisation (F-C2b)
-/// `finalize` or F-C2's merge above the union.
+/// `finalize` or F-C2's merge above the union, on the fused one-worker lowering.
 fn rows_under(env: &Env, sql: &str, on: bool, finalize: bool) -> Vec<String> {
+    rows_with(env, sql, on, finalize, true)
+}
+
+/// [`rows_under`] with the aggregates `fused` or run as written (partial phase, exchange, merge
+/// phase, as a multi-task plan runs them).
+fn rows_with(env: &Env, sql: &str, on: bool, finalize: bool, fused: bool) -> Vec<String> {
     let mut config = Config::new();
     config
         .set(
@@ -173,7 +179,9 @@ fn rows_under(env: &Env, sql: &str, on: bool, finalize: bool) -> Vec<String> {
     let finalised = plan.root().to_string().contains("finalize(");
     assert_eq!(finalised, on && finalize, "{sql}\n{}", plan.root());
     let cx = PlanningContext::new(Arc::clone(&env.tables) as _, Arc::new(config));
-    let runnable = env.runnable(DefaultPlanner.plan(&plan, &cx).unwrap());
+    let runnable = env
+        .runnable(DefaultPlanner.plan(&plan, &cx).unwrap())
+        .with_worker(|w| w.with_fused_aggregates(fused));
     let mut rows = Vec::new();
     for b in &run(&runnable).unwrap_or_else(|e| panic!("{sql}: {e}")) {
         for r in 0..b.num_rows() {
@@ -197,6 +205,33 @@ fn each_set_from_its_parent_keeps_the_rows() {
             rows_under(&env, q, true, true),
             off,
             "{q} (finalised per set)"
+        );
+    }
+}
+
+/// With the aggregates run as written (no fusion), each merged partial is a partial phase, an
+/// exchange on its keys and a merge phase, and the finalised sets still give the rows of the
+/// plain plan, fused or not.
+#[test]
+fn each_set_from_its_parent_keeps_the_rows_unfused() {
+    let env = env_with_decimal(200);
+    for q in FIRES {
+        let off = rows_with(&env, q, false, true, false);
+        assert!(!off.is_empty(), "{q}");
+        assert_eq!(
+            rows_under(&env, q, false, true),
+            off,
+            "{q} (fused, rule off)"
+        );
+        assert_eq!(
+            rows_with(&env, q, true, false, false),
+            off,
+            "{q} (merged above, unfused)"
+        );
+        assert_eq!(
+            rows_with(&env, q, true, true, false),
+            off,
+            "{q} (finalised per set, unfused)"
         );
     }
 }

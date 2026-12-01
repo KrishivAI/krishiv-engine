@@ -1730,8 +1730,9 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.data_type(raw_type);
                 self.exprs(columns);
             }
-            // The call's arguments, `FILTER` and `WITHIN GROUP` are empty:
-            // the states carry them.
+            // The call's arguments and `FILTER` are empty: the states carry
+            // them. `WITHIN GROUP` is encoded as for a plain call (as the
+            // cache key does); `deterministic` follows from the identity.
             ExprNode::Resolved(ResolvedExpr::FinalizeState {
                 function,
                 columns,
@@ -1741,6 +1742,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     id,
                     kind,
                     distinct,
+                    within_group,
                     data_type,
                     nullable,
                     ..
@@ -1750,6 +1752,11 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.data_type(data_type);
                 self.bool(*nullable);
                 self.bool(*distinct);
+                if within_group.is_empty() {
+                    self.len(0);
+                } else {
+                    self.orders(within_group);
+                }
                 self.data_type(raw_type);
                 self.exprs(columns);
             }

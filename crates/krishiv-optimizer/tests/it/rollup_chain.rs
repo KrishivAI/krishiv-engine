@@ -6,7 +6,7 @@
 use krishiv_common::config::Config;
 use krishiv_optimizer::{ColumnStats, Statistics, TableStats, optimize_with_udfs};
 use krishiv_plan::analyzer::{MemoryCatalog, TableColumn};
-use krishiv_plan::{Literal, Plan, ReadSource, Scan};
+use krishiv_plan::{Literal, LogicalPlan, Plan, PlanNode, ReadSource, Scan};
 use krishiv_udf_sdk::UdfLibrary;
 
 use crate::support::eval::{self, Db, V};
@@ -131,6 +131,26 @@ fn finalised(p: &Plan) -> bool {
     p.root().to_string().contains("finalize(")
 }
 
+/// The first node other than a `Project` holding a `FinalizeState` (in a predicate, a sort
+/// key, an aggregate item or a join condition), printed; a finalisation stands only in a
+/// projection item.
+fn finalize_outside_a_project(p: &LogicalPlan) -> Option<String> {
+    let mut found = None;
+    if !matches!(p.node, PlanNode::Project { .. }) {
+        p.for_each_expr(&mut |e| {
+            if found.is_none() && krishiv_plan::contains_finalize_state(e) {
+                found = Some(p.to_string());
+            }
+        });
+    }
+    p.for_each_child(&mut |c| {
+        if found.is_none() {
+            found = finalize_outside_a_project(c);
+        }
+    });
+    found
+}
+
 /// Optimizes `sql` with the rule on and off, checking the output's attributes, the fixed point,
 /// and that both plans return the unoptimized plan's rows over small data.
 fn run(sql: &str) -> (Plan, Plan) {
@@ -144,6 +164,9 @@ fn run(sql: &str) -> (Plan, Plan) {
         "{sql}: the output keeps its attributes\n{}",
         on.root()
     );
+    if let Some(node) = finalize_outside_a_project(on.root()) {
+        panic!("{sql}: a FinalizeState outside a projection item:\n{node}");
+    }
     let again = optimize_with_udfs(&on, &Stats, &udfs, &config(true)).unwrap();
     assert!(
         again.structurally_eq(&on),

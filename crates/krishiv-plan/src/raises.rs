@@ -18,7 +18,7 @@
 
 use krishiv_types::DataType;
 
-use crate::expr::{CastMode, Expr, ExprNode, ResolvedExpr, SubqueryKind};
+use crate::expr::{CastMode, Expr, ExprNode, ResolvedExpr, ResolvedFunction, SubqueryKind};
 use crate::function::{Builtin, FunctionId, FunctionKind};
 use crate::literal::Literal;
 
@@ -336,10 +336,28 @@ fn never_raises(e: &Expr, ansi: bool) -> bool {
                 && f.args.iter().all(|a| never_raises(a, ansi))
                 && function_never_raises(&f.id, &f.args, ansi)
         }
-        // A finalisation is the final step of its aggregate call, which may
-        // raise (decimal and interval `sum`/`avg` overflow under ANSI, a
-        // UDAF's own error); every `FinalizeState` counts as raising here,
-        // the conservative side of the final call's own classification.
+        // A finalisation is the final step of its aggregate call (F-C2b):
+        // it raises as that call's final step does.
+        ExprNode::Resolved(ResolvedExpr::FinalizeState {
+            function, raw_type, ..
+        }) => finalize_never_raises(function, raw_type, ansi),
+        _ => false,
+    }
+}
+
+/// Whether the final step of the aggregate call `f` over raw values of type
+/// `raw` never raises: `min`/`max` pick among their states; with ANSI off
+/// `count` and a numeric `sum`/`avg` wrap or give NULL on overflow. Under ANSI
+/// they raise, an interval `sum`/`avg` raises either way, and any other call
+/// (a UDAF, a sketch) counts as raising.
+fn finalize_never_raises(f: &ResolvedFunction, raw: &DataType, ansi: bool) -> bool {
+    if f.kind != FunctionKind::Aggregate || f.distinct || f.filter.is_some() {
+        return false;
+    }
+    match f.id.name() {
+        "min" | "max" => true,
+        "count" => !ansi,
+        "sum" | "avg" => !ansi && is_numeric(raw),
         _ => false,
     }
 }
@@ -510,7 +528,7 @@ mod tests {
     use krishiv_types::DecimalType;
 
     use super::*;
-    use crate::expr::{BoundColumn, ResolvedFunction};
+    use crate::expr::BoundColumn;
     use crate::{AttrId, DayTimeField};
 
     fn col(name: &str, t: DataType) -> Expr {
@@ -1077,13 +1095,13 @@ mod tests {
         }
     }
 
-    /// A finalisation is the final step of its aggregate call (F-C2b): a decimal `sum`
-    /// overflows under ANSI and gives NULL with it off, so it counts as raising either way
-    /// (the conservative side), as does any other finalised call.
+    /// A finalisation is the final step of its aggregate call (F-C2b), and raises as it
+    /// does: a decimal `sum` overflows under ANSI and gives NULL with it off; an interval
+    /// `sum` raises either way; `min`/`max` never; a call this does not know always may.
     #[test]
     fn a_finalised_state_may_raise() {
         let state = col("s", dec(38, 2));
-        let finalise = |name: &str, t: DataType| {
+        let finalise_of = |name: &str, t: DataType, raw: DataType| {
             Expr::new(ExprNode::Resolved(ResolvedExpr::FinalizeState {
                 function: Box::new(ResolvedFunction {
                     id: FunctionId::Registry {
@@ -1100,17 +1118,40 @@ mod tests {
                     deterministic: true,
                 }),
                 columns: vec![Arc::new(state.clone())],
-                raw_type: dec(28, 2),
+                raw_type: raw,
             }))
         };
+        let finalise = |name: &str, t: DataType| finalise_of(name, t, dec(28, 2));
+        let interval = DataType::DayTimeInterval {
+            start: DayTimeField::Day,
+            end: DayTimeField::Second,
+        };
+        assert!(may_raise(&finalise("sum", dec(38, 2)), true));
+        assert!(!may_raise(&finalise("sum", dec(38, 2)), false));
+        assert!(may_raise(&gt0(finalise("sum", dec(38, 2))), true));
+        assert!(!may_raise(&gt0(finalise("sum", dec(38, 2))), false));
+        assert!(may_raise(&finalise("avg", dec(38, 6)), true));
+        assert!(!may_raise(&finalise("avg", dec(38, 6)), false));
+        assert!(may_raise(&finalise("count", DataType::Long), true));
+        assert!(!may_raise(&finalise("count", DataType::Long), false));
         for ansi in [true, false] {
-            assert!(may_raise(&finalise("sum", dec(38, 2)), ansi), "ansi {ansi}");
             assert!(
-                may_raise(&finalise("count", DataType::Long), ansi),
+                !may_raise(&finalise("min", dec(28, 2)), ansi),
                 "ansi {ansi}"
             );
             assert!(
-                may_raise(&gt0(finalise("sum", dec(38, 2))), ansi),
+                !may_raise(&finalise("max", dec(28, 2)), ansi),
+                "ansi {ansi}"
+            );
+            assert!(
+                may_raise(
+                    &finalise_of("sum", interval.clone(), interval.clone()),
+                    ansi
+                ),
+                "ansi {ansi}"
+            );
+            assert!(
+                may_raise(&finalise("approx_count_distinct", DataType::Long), ansi),
                 "ansi {ansi}"
             );
         }
