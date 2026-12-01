@@ -1019,7 +1019,8 @@ fn written_files_read_back_and_unknown_codecs_are_refused() {
         e.error_class(),
         krishiv_common::error::ErrorClass::CodecNotAvailableWithAvailableCodecsSuggestion
     );
-    let e = infer_named(b"a,b\n", "a.csv.zst", &options(&serde_json::json!({}))).expect_err("zst");
+    let old = serde_json::json!({"krishiv.io.text.compressionSuffixes": "exact"});
+    let e = infer_named(b"a,b\n", "a.csv.zst", &options(&old)).expect_err("zst");
     assert_eq!(
         e.error_class(),
         krishiv_common::error::ErrorClass::KrishivUnsupportedFeature
@@ -1590,6 +1591,48 @@ fn inference_reserves_what_its_readers_hold() {
         .block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&f), &o))
         .expect_err("a 1 KiB pool cannot hold a chunk")
         .into_error("f.csv");
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+}
+
+/// A file read whole (`multiLine`) is reserved too, at its decompressed size:
+/// a few compressed bytes cannot be held past the query's limit.
+#[test]
+fn multi_line_inference_reserves_the_decompressed_file() {
+    use krishiv_common::error::ErrorClass;
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let file = format!("a,b\n{}", "1,2\n".repeat(1 << 20));
+    let packed = zstd::bulk::compress(file.as_bytes(), 3).expect("compress");
+    assert!(packed.len() < 64 << 10, "{}", packed.len());
+    let o = options(&serde_json::json!(
+        {"header": "true", "inferSchema": "true", "multiLine": "true"}
+    ));
+    let (sched, f) = in_memory_file(&packed, "f.csv.zst");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    let schema = rt
+        .block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&f), &o))
+        .expect("infer");
+    assert_eq!(type_name(schema.field(0).data_type()), "int");
+    assert!(
+        query.peak_reserved() >= file.len(),
+        "{}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
+    let tiny = TreePool::new(&MemoryConfig {
+        limit: Some(1 << 20),
+        ..MemoryConfig::default()
+    });
+    let io = sched.context().with_memory(tiny.child("q", None));
+    let e = rt
+        .block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&f), &o))
+        .expect_err("a 1 MiB pool cannot hold a 4 MiB file")
+        .into_error("f.csv.zst");
     assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
 }
 
