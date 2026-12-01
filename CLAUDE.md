@@ -43,7 +43,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # docs gate
 cargo xtask setup [--install]                    # install .githooks; print (or run) user-level fixes for missing tools
 cargo xtask doctor                               # toolchain/uv/Python/Docker/disk checks, a named fix per failure
 cargo xtask stack up|down|status [--kafka]       # bench/baselines compose project krishiv-bench only
-cargo xtask coverage [--no-branch] [--all-features] [--html]   # cargo-llvm-cov -> target/coverage (branch needs nightly)
+cargo xtask coverage [--no-branch] [--all-features] [--html] [--keep-build]   # cargo-llvm-cov -> target/coverage (branch needs nightly); deletes target/llvm-cov-target after the run (outside CI) unless --keep-build
 cargo xtask coverage-summary | diff-coverage --base <ref>      # per-crate %; coverage of added lines (report only)
 cargo xtask spdx | source-guard | workflow-lint  # SPDX headers; no ParquetObject{Reader,Writer}; no pull_request_target
 cargo xtask file-size [--write-baseline]         # (updates only the lines of files your branch changed; never other files) no src/ file grows past 2,000 lines; xtask/file-size-baseline/<crate>.txt lists the files already over (they may shrink, never grow)
