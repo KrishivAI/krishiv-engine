@@ -66,11 +66,11 @@ pub(crate) fn collapse(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
 /// more often than before: every inlined producer is deterministic and is
 /// either cheap or used once. A subquery that reads an inlined alias, and
 /// (into an aggregate) any subquery, blocks it, as does (into an aggregate)
-/// an inner item holding a `FinalizeState` (F-C2b: it stands only in a
-/// `Project`).
+/// an outer item holding a `FinalizeState` (F-C2b: it stands only in a
+/// `Project`, and folding the `Project` would make it an aggregate item).
 fn inline(outer: &[Arc<Expr>], inner: &[Arc<Expr>], aggregate: bool) -> Option<Vec<Arc<Expr>>> {
     if aggregate
-        && inner
+        && outer
             .iter()
             .any(|e| krishiv_plan::contains_finalize_state(e))
     {
@@ -141,5 +141,105 @@ fn count_uses(e: &Arc<Expr>, uses: &mut AttrMap<usize>, seen: &mut AddrSet<Expr>
             *uses.entry(c.id).or_default() += 1;
         }
         x.for_each_child(&mut |c| stack.push(c));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use krishiv_plan::{
+        AttrId, BoundColumn, Expr, ExprNode, FunctionId, FunctionKind, Grouping, LogicalPlan,
+        PlanNode, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
+    };
+    use krishiv_types::DataType;
+
+    use super::collapse;
+    use crate::expr::column;
+
+    fn long(id: u64, name: &str) -> BoundColumn {
+        BoundColumn {
+            id: AttrId(id),
+            name: name.to_owned(),
+            data_type: DataType::Long,
+            nullable: true,
+        }
+    }
+
+    fn plan(node: PlanNode) -> Arc<LogicalPlan> {
+        Arc::new(LogicalPlan::new(node))
+    }
+
+    fn alias(expr: Arc<Expr>, output: BoundColumn) -> Arc<Expr> {
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Alias {
+            expr,
+            output,
+        })))
+    }
+
+    /// `Project[out := <top>] over Aggregate[GROUP BY s1, s2: s1, s2]` over
+    /// a scan of the two state columns.
+    fn project_over_aggregate(top: Arc<Expr>) -> Arc<LogicalPlan> {
+        let (s1, s2) = (long(1, "sum_state"), long(2, "count_state"));
+        let scan = plan(PlanNode::Scan(Scan {
+            source: ReadSource::Table {
+                name: vec!["t".to_owned()],
+                options: BTreeMap::new(),
+            },
+            output: vec![s1.clone(), s2.clone()],
+            version: None,
+        }));
+        let keys = vec![column(&s1), column(&s2)];
+        let aggregate = plan(PlanNode::Aggregate {
+            input: scan,
+            grouping: Grouping::GroupBy(keys.clone()),
+            aggregates: keys,
+        });
+        plan(PlanNode::Project {
+            input: aggregate,
+            exprs: vec![alias(top, long(3, "s"))],
+        })
+    }
+
+    /// Folding a `Project` whose item finalises merged states into the
+    /// `Aggregate` below would make the `FinalizeState` an aggregate item,
+    /// which only a `Project` may hold (F-C2b): the `Project` stays. The
+    /// same shape with a plain expression folds, so the guard is what
+    /// keeps it.
+    #[test]
+    fn a_finalising_projection_does_not_fold_into_an_aggregate() {
+        let states = vec![
+            column(&long(1, "sum_state")),
+            column(&long(2, "count_state")),
+        ];
+        let finalise = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::FinalizeState {
+            function: Box::new(ResolvedFunction {
+                id: FunctionId::Registry {
+                    name: "sum".to_owned(),
+                    id: 1,
+                },
+                kind: FunctionKind::Aggregate,
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type: DataType::Long,
+                nullable: true,
+                deterministic: true,
+            }),
+            columns: states.clone(),
+            raw_type: DataType::Long,
+        })));
+        let kept = project_over_aggregate(finalise);
+        let out = collapse(Arc::clone(&kept));
+        assert!(Arc::ptr_eq(&out, &kept), "{out:?}");
+
+        let plain = project_over_aggregate(Arc::clone(&states[0]));
+        let folded = collapse(plain);
+        assert!(
+            matches!(folded.node, PlanNode::Aggregate { .. }),
+            "{folded:?}"
+        );
     }
 }
