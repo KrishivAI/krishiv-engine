@@ -74,10 +74,12 @@ impl Parser<'_> {
                     ));
                 }
                 if temporary {
-                    p.temp_function_qualifier(&name, span)?;
+                    p.temp_function_name(&name, TempFunctionStatement::Create, span)?;
                 }
-                let function = name
-                    .parts
+                // A temporary function is named by its last part: the qualifier says only that
+                // it is the session's.
+                let shown = name.parts.len() - if temporary { 1 } else { name.parts.len() };
+                let function = name.parts[shown..]
                     .iter()
                     .map(|part| part.value.as_str())
                     .collect::<Vec<_>>()
@@ -107,18 +109,11 @@ impl Parser<'_> {
             let body = p.function_body()?;
             let span = p.span_from(start);
             p.command_end()?;
-            if temporary && name.parts.len() > 1 {
-                let database: Vec<String> = name.parts[..name.parts.len() - 1]
-                    .iter()
-                    .map(|part| part.value.clone())
-                    .collect();
-                return Self::fatal(error::create_temp_func_with_database(
-                    database.join("."),
-                    span,
-                ));
-            }
             if temporary && if_not_exists {
                 return Self::fatal(error::create_temp_func_with_if_not_exists(span));
+            }
+            if temporary {
+                p.temp_function_name(&name, TempFunctionStatement::Create, span)?;
             }
             if if_not_exists && or_replace {
                 return Self::fatal(error::create_routine_with_if_not_exists_and_replace(span));
@@ -291,6 +286,9 @@ impl Parser<'_> {
         let name = self.object_name()?;
         let span = self.span_from(start);
         self.command_end()?;
+        if temporary {
+            self.temp_function_name(&name, TempFunctionStatement::Drop, span)?;
+        }
         Ok(Statement::DropFunction(DropFunction {
             temporary,
             if_exists,
@@ -300,12 +298,19 @@ impl Parser<'_> {
     }
 }
 
-/// `normalizeFuncIdentifier`: a temporary function is qualified only by
-/// `session` or `system.session`.
+/// The statement naming a temporary function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TempFunctionStatement {
+    Create,
+    Drop,
+}
+
+/// `normalizeFuncIdentifier` (Spark 4.2 on): a temporary function is qualified only by `session`
+/// or `system.session`.
 ///
 /// # Errors
 /// `INVALID_TEMP_OBJ_QUALIFIER` at `span`.
-pub(crate) fn check_temporary_function_name(
+fn check_temporary_function_name(
     name: &ObjectName,
     span: Span,
 ) -> Result<(), crate::error::ParseError> {
@@ -319,7 +324,6 @@ pub(crate) fn check_temporary_function_name(
     if allowed {
         return Ok(());
     }
-    let quote = |w: &str| format!("`{}`", w.replace('`', "``"));
     let (last, init) = words.split_last().unwrap_or((&"", &[]));
     Err(error::invalid_temp_obj_qualifier(
         "FUNCTION",
@@ -329,8 +333,38 @@ pub(crate) fn check_temporary_function_name(
     ))
 }
 
+/// A name part as Spark quotes it in errors.
+fn quote(word: &str) -> String {
+    format!("`{}`", word.replace('`', "``"))
+}
+
 impl Parser<'_> {
-    fn temp_function_qualifier(&self, name: &ObjectName, span: Span) -> PR<()> {
-        check_temporary_function_name(name, span).or_else(Self::fatal)
+    /// The name of a temporary function in `statement`: from Spark 4.2 on,
+    /// [`check_temporary_function_name`]'s; before it, one part
+    /// (`INVALID_SQL_SYNTAX.CREATE_TEMP_FUNC_WITH_DATABASE` for `CREATE` with a database,
+    /// else `INVALID_SQL_SYNTAX.MULTI_PART_NAME`).
+    fn temp_function_name(
+        &self,
+        name: &ObjectName,
+        statement: TempFunctionStatement,
+        span: Span,
+    ) -> PR<()> {
+        if self.opts.qualified_temp_functions {
+            return check_temporary_function_name(name, span).or_else(Self::fatal);
+        }
+        let quoted: Vec<String> = name.parts.iter().map(|p| quote(&p.value)).collect();
+        match (statement, quoted.as_slice()) {
+            (_, [_]) => Ok(()),
+            (TempFunctionStatement::Create, [database, _]) => Self::fatal(
+                error::create_temp_func_with_database(database.clone(), span),
+            ),
+            (statement, parts) => {
+                let statement = match statement {
+                    TempFunctionStatement::Create => "CREATE TEMPORARY FUNCTION",
+                    TempFunctionStatement::Drop => "DROP TEMPORARY FUNCTION",
+                };
+                Self::fatal(error::multi_part_name(statement, parts.join("."), span))
+            }
+        }
     }
 }

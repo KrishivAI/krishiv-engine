@@ -202,15 +202,24 @@ fn a_repeated_characteristic_is_duplicate_clauses() {
 #[test]
 fn temporary_function_rules() {
     let sql = "CREATE TEMPORARY FUNCTION db.f() RETURN 1";
-    let e = fail(sql);
+    // Before Spark 4.2 a temporary function takes no database.
+    let before_4_2 = ParserOptions {
+        qualified_temp_functions: false,
+        ..ParserOptions::default()
+    };
+    let e = parse_statement(sql, &before_4_2).unwrap_err();
     assert_eq!(
         e.error.error_class(),
         ErrorClass::InvalidSqlSyntaxCreateTempFuncWithDatabase
     );
     assert_eq!(
         e.error.message_parameters(),
-        [("database", "db".to_owned())]
+        [("database", "`db`".to_owned())]
     );
+    assert_eq!(e.span.range(), 0..sql.len());
+    // From 4.2 on it takes the session qualifier only.
+    let e = fail(sql);
+    assert_eq!(e.error.error_class(), ErrorClass::InvalidTempObjQualifier);
     assert_eq!(e.span.range(), 0..sql.len());
     let e = fail("CREATE TEMPORARY FUNCTION IF NOT EXISTS f() RETURN 1");
     assert_eq!(
@@ -378,7 +387,7 @@ fn drop_function_forms() {
         f.span.text(sql),
         "drop temporary function if exists `my fn`"
     );
-    let f = drop_fn("DROP TEMP FUNCTION a.b");
+    let f = drop_fn("DROP TEMP FUNCTION session.b");
     assert!(f.temporary);
     assert_eq!(f.name.parts.len(), 2);
     // The name is required; other things fail where they stand.
