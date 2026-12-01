@@ -9,7 +9,7 @@ readme = "PYPI.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 keywords = ["spark", "pyspark", "spark-alternative", "sql", "dataframe", "arrow", "rust", "etl", "big-data"]
-dependencies = ["pyarrow>=16"]
+dependencies = ["pyarrow>=16", "tzdata; sys_platform == 'win32'"]
 dynamic = ["version"]
 classifiers = [
     "Development Status :: 3 - Alpha",
