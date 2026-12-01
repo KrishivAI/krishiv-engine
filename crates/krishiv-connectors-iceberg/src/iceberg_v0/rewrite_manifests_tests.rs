@@ -141,6 +141,10 @@ fn six_manifests_become_one_then_nothing_is_left_to_do() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].existing_files_count, Some(6));
     assert_eq!(list[0].added_files_count, Some(0));
+    // Java's `minDataSequenceNumber`: the oldest entry's (the first append's 1), never the
+    // rewrite snapshot's own sequence number (golden `rewrite_v3`).
+    assert_eq!(list[0].min_sequence_number, 1);
+    assert_eq!(list[0].sequence_number, 7);
     assert_eq!(read_back(&env, &catalog), expected(0..60));
 
     let snapshots = after.snapshots().count();

@@ -511,13 +511,19 @@ pub(crate) async fn prepare(
     } else {
         None
     };
+    // A rewrite's manifests hold only `EXISTING` entries with explicit data sequence
+    // numbers, so their writer's minimum is final: Java's `ManifestWriter` keeps it
+    // (`minDataSequenceNumber`) and only a manifest of new entries inherits the snapshot's.
+    let rewrite = new.replaces.is_some();
     let fresh: Vec<ManifestFile> = new
         .manifests
         .iter()
         .cloned()
         .map(|mut m| {
             m.sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
-            m.min_sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
+            if !rewrite {
+                m.min_sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
+            }
             m.first_row_id = None;
             m
         })
