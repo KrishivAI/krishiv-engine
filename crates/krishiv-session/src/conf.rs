@@ -4,8 +4,9 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use krishiv_common::config::{
-    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS,
-    IO_TEXT_TIME_NANOS, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
+    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, IO_PARQUET_INFER_EMPTY_FILES,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -46,12 +47,14 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 5] = [
+static PROFILE_KEYS: [&ConfigEntry; 7] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
     &IO_TEXT_INFER_TIME,
     &IO_TEXT_SECOND_OFFSETS,
+    &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_TEXT_COMPRESSION_SUFFIXES,
 ];
 
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
@@ -63,6 +66,20 @@ static PROFILE_KEYS: [&ConfigEntry; 5] = [
 fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigValue> {
     // Spark 4.2 reads a `TIME` of a CSV or JSON file in the default grammar as microseconds; 4.3 keeps
     // nanoseconds (a `timeFormat` pattern keeps every digit in both). Only 4.3's text inference gives `TIME`.
+    // Which suffixes name a text file's codec: 3.5 knows the lower-case ones, 4.0 any case, 4.1
+    // `.gzip`, `.zst` and `.zstd` too (the registry's default).
+    if entry.key == IO_TEXT_COMPRESSION_SUFFIXES.key {
+        let rules = match profile {
+            SparkProfile::V3_5 => "exact",
+            SparkProfile::V4_0 => "anyCase",
+            _ => return None,
+        };
+        return Some(ConfigValue::String(rules.into()));
+    }
+    // Up to 4.2, Parquet schema inference opens zero-byte files too.
+    if entry.key == IO_PARQUET_INFER_EMPTY_FILES.key {
+        return (profile < SparkProfile::V4_3).then_some(ConfigValue::Bool(true));
+    }
     let off = if entry.key == ANSI_ENABLED.key {
         profile < SparkProfile::V4_0
     } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
