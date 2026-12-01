@@ -43,7 +43,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # docs gate
 cargo xtask setup [--install]                    # install .githooks; print (or run) user-level fixes for missing tools
 cargo xtask doctor                               # toolchain/uv/Python/Docker/disk checks, a named fix per failure
 cargo xtask stack up|down|status [--kafka]       # bench/baselines compose project krishiv-bench only
-cargo xtask coverage [--no-branch] [--all-features] [--html]   # cargo-llvm-cov -> target/coverage (branch needs nightly)
+cargo xtask coverage [--no-branch] [--all-features] [--html] [--keep-build]   # cargo-llvm-cov -> target/coverage (branch needs nightly); deletes target/llvm-cov-target after the run (outside CI) unless --keep-build
 cargo xtask coverage-summary | diff-coverage --base <ref>      # per-crate %; coverage of added lines (report only)
 cargo xtask spdx | source-guard | workflow-lint  # SPDX headers; no ParquetObject{Reader,Writer}; no pull_request_target
 cargo xtask file-size [--write-baseline]         # (updates only the lines of files your branch changed; never other files) no src/ file grows past 2,000 lines; xtask/file-size-baseline/<crate>.txt lists the files already over (they may shrink, never grow)
@@ -68,7 +68,7 @@ they need user approval; pushes use `git push -u origin p<n>/<branch>`.
 
 ## Layout
 - `crates/` — the workspace (layers below). `xtask/` — repo tooling. `.github/workflows/` — ci, nightly-bench, compat.
-- `deny.toml`, `budgets.json`, `renovate.json` — dependency and size gates. `budgets.json` is a reference record (and the fallback when main has no measurement); the authoritative baseline is the measurement CI makes on every push to main (`main-measure.yml`: `budgets-main`, `wheel-sizes-main` artifacts), picked by `.github/scripts/main-baseline.sh`. A PR's own `budgets.json` is never read by the gate.
+- `deny.toml`, `budgets.json`, `renovate.json` — dependency and size gates. `budgets.json` is a reference record (and the fallback when main has no measurement); the authoritative baseline is the measurement CI makes every night on main (`main-measure.yml`, 23:00 UTC, or on demand: `budgets-main`, `wheel-sizes-main` artifacts), picked by `.github/scripts/main-baseline.sh`. A PR's own `budgets.json` is never read by the gate.
 - `bench/` (uv harness; baselines in `bench/baselines/`, see `bench/README.md`), `tests/` (`spark-golden/` vendored
   Spark goldens + Krishiv-authored goldens, `fixtures/spark-<ver>/` hash fixtures, `sqllogictest/`, `scripts/`),
   `python/` (maturin package), `ui/` (Svelte source; built assets are committed in `crates/krishiv-ui-assets`).

@@ -5,6 +5,7 @@
 //! |---|---|
 //! | footer / metadata cannot be decoded | `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` |
 //! | data cannot be decoded | `FAILED_READ_FILE.NO_HINT` |
+//! | a compressed chunk inflates past the reader's limit | `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` |
 //! | a `STRING` value is not valid UTF-8 | `INVALID_UTF8_STRING` |
 //! | the store failed (after retries, or with a non-retryable error) | `KRISHIV_OBJECT_STORE_REQUEST_FAILED` |
 //! | the file was deleted after listing | `FAILED_READ_FILE.FILE_NOT_EXIST` |
@@ -25,9 +26,9 @@ use std::fmt;
 
 use krishiv_common::error::{
     FailedReadFileCannotReadFileFooter, FailedReadFileFileNotExist, FailedReadFileNoHint,
-    FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String, KrishivError,
-    KrishivFileChangedDuringRead, KrishivObjectStoreRequestFailed, KrishivUnsupportedFeature,
-    OperationCanceled, TaskWriteFailed,
+    FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String,
+    KrishivCompressedChunkTooLarge, KrishivError, KrishivFileChangedDuringRead,
+    KrishivObjectStoreRequestFailed, KrishivUnsupportedFeature, OperationCanceled, TaskWriteFailed,
 };
 
 /// Result alias for this crate.
@@ -47,6 +48,15 @@ pub enum FormatError {
     CorruptFooter(String),
     /// Data cannot be decoded (truncated column chunk, bad checksum).
     Corrupt(String),
+    /// One chunk of a compressed file inflates past what the reader holds at
+    /// once: a resource limit, not [`Self::Corrupt`] (the file may be valid),
+    /// so `ignoreCorruptFiles` does not skip it.
+    ChunkTooLarge {
+        /// The codec's file suffix without the dot, e.g. `zst`.
+        codec: String,
+        /// The most bytes held.
+        limit: usize,
+    },
     /// A column's stored type cannot be read as the requested type.
     TypeMismatch {
         /// The column, e.g. `[a, b]`.
@@ -89,6 +99,12 @@ impl FormatError {
                 }
                 .into()
             }
+            Self::ChunkTooLarge { codec, limit } => KrishivCompressedChunkTooLarge {
+                codec,
+                path: path.to_owned(),
+                limit: limit.to_string(),
+            }
+            .into(),
             Self::InvalidUtf8(reason) => InvalidUtf8String {
                 str: format!("a STRING value in {path} ({reason})"),
             }
@@ -130,6 +146,9 @@ impl fmt::Display for FormatError {
         match self {
             Self::CorruptFooter(r) => write!(f, "cannot read footer: {r}"),
             Self::Corrupt(r) => write!(f, "corrupt data: {r}"),
+            Self::ChunkTooLarge { codec, limit } => {
+                write!(f, "a {codec} chunk inflates past {limit} bytes")
+            }
             Self::InvalidUtf8(r) => write!(f, "invalid UTF-8 in a string: {r}"),
             Self::WriteFailed(r) => write!(f, "cannot write: {r}"),
             Self::Failed(e) => write!(f, "cannot read: {e}"),

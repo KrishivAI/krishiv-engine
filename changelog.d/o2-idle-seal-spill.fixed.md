@@ -1,0 +1,1 @@
+Under a tight memory limit a query no longer fails with `UNABLE_TO_ACQUIRE_MEMORY` when an operator asks for memory while a hash join build is making its tables: the request waits for the build to finish, then has its tables spill if they must.
