@@ -237,8 +237,8 @@ impl Session {
         let statics = match &c.partition {
             None => Vec::new(),
             Some(spec) => {
-                // A Delta table overwrites a static partition by filter; any other table replaces the
-                // partitions the query writes (below).
+                // A Delta table overwrites a static partition by filter; for any other see
+                // `static_overwrite`.
                 if c.if_not_exists {
                     return Err(unsupported("INSERT OVERWRITE ... PARTITION"));
                 }
@@ -537,19 +537,6 @@ impl Session {
                 .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
         }
         let _ = reads_target;
-        // `INSERT OVERWRITE ... PARTITION (k='a')` replaces the partition the rows fall in, as a dynamic
-        // overwrite does. Difference from Spark: a query with no rows leaves the partition alone (Spark's
-        // static mode empties it).
-        let dynamic_table;
-        let table = if overwrite && !statics.is_empty() {
-            let mut t = (**table).clone();
-            t.options
-                .insert("partitionOverwriteMode".to_owned(), "dynamic".to_owned());
-            dynamic_table = Arc::new(t);
-            &dynamic_table
-        } else {
-            table
-        };
         let key = target
             .options
             .and_then(|o| super::explicit_key(o, |v: &OptionValue| v.as_plain()));
@@ -557,6 +544,11 @@ impl Session {
         if let Some(o) = target.options {
             crate::session::writes::write_idempotency_key(&self.state.runtime.config, o)?;
         }
+        let replacing = if overwrite && table.is_partitioned() {
+            static_overwrite(&env, table, statics, target.options)?
+        } else {
+            None
+        };
         if dry {
             // Every check of the write, without writing.
             return self.check_table_write(table, &df, overwrite, key).await;
@@ -575,8 +567,9 @@ impl Session {
         } else {
             None
         };
+        let under = replacing.as_ref().and_then(|r| r.under.as_deref());
         let written = self
-            .write_table_rows(table, &df, mode, key, &mut None)
+            .write_table_rows(table, &df, mode, key, under, &mut None)
             .await;
         // Data may have changed even when the write failed late.
         self.state.catalog.store.bump();
@@ -585,6 +578,14 @@ impl Session {
         let dirs =
             written.map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
         // The partitions written (`AlterTableAddPartitionCommand` after an insert).
+        let mut dirs = dirs;
+        if let Some(replacing) = replacing {
+            // A spec naming every column keeps (or adds) its partition even with no rows.
+            if statics.len() == table.layout.partition_columns.len() {
+                dirs.extend(replacing.under);
+            }
+            self.forget_replaced_partitions(name, statics, &dirs);
+        }
         self.register_partitions(name, &dirs, false);
         Ok(())
     }
@@ -1250,11 +1251,14 @@ impl Session {
         df: &DataFrame,
         mode: &str,
         key: Option<&str>,
+        replace_under: Option<&str>,
         pre: &mut Option<Admitted>,
     ) -> Result<Vec<String>, KrishivError> {
-        table_writer(table, df, mode, key)?
-            .save_reporting(&table.location.display().to_string(), pre.take())
-            .await
+        let mut writer = table_writer(table, df, mode, key)?;
+        writer.replace_under = replace_under.map(str::to_owned);
+        // Boxed: every statement that writes a table holds this future.
+        let location = table.location.display().to_string();
+        Box::pin(writer.save_reporting(&location, pre.take())).await
     }
 
     /// The checks [`Self::write_table_rows`] makes before it writes, without writing.
@@ -1270,6 +1274,90 @@ impl Session {
             .check_save(&table.location.display().to_string())
             .await
     }
+}
+
+impl Session {
+    /// After a static overwrite: forgets the partitions matching `statics` (all of them when it is
+    /// empty) that the write put no file in (`InsertIntoHadoopFsRelationCommand`, Spark 4.2.0). A
+    /// partition outside the table's directory is kept: its files were not replaced.
+    pub(crate) fn forget_replaced_partitions(
+        &self,
+        name: &TableName,
+        statics: &[(String, String)],
+        written: &[String],
+    ) {
+        let store = &self.state.catalog.store;
+        loop {
+            let Some(table) = store.table(&name.namespace, &name.name) else {
+                return;
+            };
+            let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+            let written: Vec<_> = written
+                .iter()
+                .filter_map(|d| {
+                    crate::partitions::spec_of_dir(
+                        d,
+                        &table.layout.partition_columns,
+                        case_sensitive,
+                    )
+                })
+                .collect();
+            let mut changed = (*table).clone();
+            changed.layout.partitions.retain(|p| {
+                !p.location.starts_with(&table.location)
+                    || !statics.iter().all(|kv| p.spec.contains(kv))
+                    || written
+                        .iter()
+                        .any(|w| w.iter().all(|kv| p.spec.contains(kv)))
+            });
+            if changed == *table || store.replace_table(&table, changed) {
+                return;
+            }
+        }
+    }
+}
+
+/// A static overwrite of a partitioned table.
+struct StaticOverwrite {
+    /// The directory below the table's that is replaced; `None`: the whole table.
+    under: Option<String>,
+}
+
+/// How an overwrite of the partitioned `table` with the `statics` of its `PARTITION (...)` replaces
+/// (Spark 4.2.0): `None` when only the partitions written are replaced, which is a `DYNAMIC` overwrite
+/// that leaves some partition column to the query. Else everything matching `statics` is replaced,
+/// even by a query with no rows.
+fn static_overwrite(
+    env: &QueryEnv,
+    table: &CatalogTable,
+    statics: &[(String, String)],
+    options: Option<&BTreeMap<String, OptionValue>>,
+) -> Result<Option<StaticOverwrite>, KrishivError> {
+    let mut merged: BTreeMap<String, OptionValue> = table
+        .options
+        .iter()
+        .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
+        .collect();
+    merged.extend(
+        options
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    let columns = &table.layout.partition_columns;
+    let full_spec = statics.len() == columns.len();
+    if !full_spec && crate::session::partition_overwrite_is_dynamic(&env.config, &merged)? {
+        return Ok(None);
+    }
+    // The static columns lead, in the table's order (`insert_partition_values`).
+    let (names, segments): (Vec<String>, Vec<String>) = columns
+        .iter()
+        .map_while(|c| statics.iter().find(|(k, _)| k == c))
+        .map(|(k, v)| (k.clone(), krishiv_io::partition::partition_segment(Some(v))))
+        .unzip();
+    let under =
+        (!names.is_empty()).then(|| krishiv_io::partition::partition_dir_name(&names, &segments));
+    Ok(Some(StaticOverwrite { under }))
 }
 
 /// What a table command does to the stored table it names.

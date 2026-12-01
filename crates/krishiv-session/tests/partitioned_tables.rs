@@ -980,6 +980,77 @@ fn msck_repair_of_a_denied_partition_directory_is_denied() {
 }
 
 #[test]
+fn static_partition_overwrites_replace_what_spark_replaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(
+        &s,
+        "CREATE TABLE t (a INT, p STRING, q INT) USING parquet PARTITIONED BY (p, q)",
+    );
+    run(
+        &s,
+        "INSERT INTO t VALUES (1, 'w', 1), (2, 'x', 2), (3, 'x', 3), (4, 'y', 4)",
+    );
+    // A query with no rows empties a fully named partition and keeps it (Spark 4.2.0).
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q = 2) SELECT 1 WHERE false",
+    );
+    assert_eq!(
+        rows(&s, "SELECT CAST(a AS STRING) FROM t ORDER BY a").len(),
+        3
+    );
+    assert!(rows(&s, "SHOW PARTITIONS t").contains(&"p=x/q=2".to_owned()));
+    // In the default static mode everything under the named values is replaced.
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q = 2) VALUES (9)",
+    );
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q) VALUES (7, 5)",
+    );
+    assert_eq!(
+        rows(&s, "SELECT CAST(a AS STRING) FROM t WHERE p = 'x'"),
+        ["7"]
+    );
+    assert!(!rows(&s, "SHOW PARTITIONS t").contains(&"p=x/q=2".to_owned()));
+    // In dynamic mode only the partitions written are replaced.
+    run(&s, "INSERT INTO t PARTITION (p = 'x', q = 2) VALUES (9)");
+    run(&s, "SET spark.sql.sources.partitionOverwriteMode=dynamic");
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q) VALUES (8, 5)",
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT CAST(a AS STRING) FROM t WHERE p = 'x' ORDER BY a"
+        ),
+        ["8", "9"]
+    );
+    run(&s, "SET spark.sql.sources.partitionOverwriteMode=static");
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q) SELECT 1, 1 WHERE false",
+    );
+    assert!(rows(&s, "SELECT CAST(a AS STRING) FROM t WHERE p = 'x'").is_empty());
+    assert!(
+        !rows(&s, "SHOW PARTITIONS t")
+            .iter()
+            .any(|p| p.starts_with("p=x/"))
+    );
+    // A column without a value cannot come before one with a value.
+    assert_eq!(
+        class(&s, "INSERT INTO t PARTITION (p, q = 2) SELECT 1, 'x'"),
+        "_LEGACY_ERROR_TEMP_1147"
+    );
+    // A static overwrite of the whole table forgets the partitions it did not write.
+    run(&s, "INSERT OVERWRITE t SELECT 1, 'z', 1 WHERE false");
+    assert!(rows(&s, "SHOW PARTITIONS t").is_empty());
+}
+
+#[test]
 fn partition_values_are_escaped_and_filtered() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(dir.path());
@@ -1036,19 +1107,6 @@ fn partition_values_are_escaped_and_filtered() {
     assert_eq!(
         rows(&s, "SELECT CAST(a AS STRING) FROM t WHERE q = 5"),
         ["4"]
-    );
-    assert_eq!(
-        rows(&s, "SELECT CAST(a AS STRING) FROM t ORDER BY a").len(),
-        4
-    );
-    // A dynamic column replaces the partitions the query writes.
-    run(
-        &s,
-        "INSERT OVERWRITE t PARTITION (p = 'x', q) VALUES (7, 5)",
-    );
-    assert_eq!(
-        rows(&s, "SELECT CAST(a AS STRING) FROM t WHERE q = 5"),
-        ["7"]
     );
     assert_eq!(
         rows(&s, "SELECT CAST(a AS STRING) FROM t ORDER BY a").len(),

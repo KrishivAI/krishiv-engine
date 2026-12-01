@@ -152,6 +152,8 @@ pub(crate) struct WriteTarget {
     /// stored: an option equal to one of them is not asked about again (P3-T067b).
     pub(crate) table_options: BTreeMap<String, OptionValue>,
     pub(crate) partition_by: Vec<String>,
+    /// The partition directory a static `INSERT OVERWRITE ... PARTITION` replaces.
+    pub(crate) replace_under: Option<String>,
 }
 
 /// A fresh job id naming a write's files (`part-00000-<id>-c000...`), in

@@ -33,7 +33,7 @@ use krishiv_common::error::{InvalidSaveMode, PathAlreadyExists};
 use object_store::path::Path;
 
 use crate::commit_log::{AddedFile, CommitLog, CommitMode, Keyed, LOG_DIR, LogEntry};
-use crate::error::Result;
+use crate::error::{Result, internal};
 use crate::format::FileFormat;
 use crate::io::{IoContext, StoreId};
 use crate::options::FormatOptions;
@@ -86,6 +86,9 @@ pub struct DirectoryWrite {
     /// Whether an overwrite replaces only the partition directories the
     /// write produced (`DYNAMIC`) rather than the whole directory.
     dynamic: bool,
+    /// The partition directory a static `INSERT OVERWRITE ... PARTITION` empties: everything under
+    /// it is replaced, whether or not the write produced a file there.
+    under: Option<Path>,
     /// The objects an overwrite replaces, listed at the start (empty for
     /// a `DYNAMIC` overwrite, which lists what it wrote at commit time).
     replaced: Vec<Path>,
@@ -194,6 +197,7 @@ impl DirectoryWrite {
             dir,
             job_uuid: job_uuid.into(),
             dynamic: dynamic_overwrite && matches!(mode, SaveMode::Overwrite),
+            under: None,
             replaced,
             max_attempt: AtomicU32::new(0),
             partitioned: false,
@@ -451,6 +455,26 @@ impl DirectoryWrite {
         self
     }
 
+    /// This write, begun as a dynamic overwrite, replacing everything under `relative` (an
+    /// escaped `col=value/...` directory below the root) and nothing else.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when `relative` is no path.
+    pub fn replacing_under(mut self, relative: &str) -> Result<Self> {
+        let base = self.dir.as_ref();
+        let full = if base.is_empty() {
+            relative.to_owned()
+        } else {
+            format!("{base}/{relative}")
+        };
+        // Parsed, never joined: joining would encode Spark's `%`-escapes again.
+        self.under = Some(
+            Path::parse(&full)
+                .map_err(|e| internal(format!("invalid partition path {full:?}: {e}")))?,
+        );
+        Ok(self)
+    }
+
     /// The writer options of task `task` (no `maxRecordsPerFile`, no
     /// target size, unpartitioned: set them on the result).
     #[must_use]
@@ -521,7 +545,10 @@ impl DirectoryWrite {
         if observed > 0 {
             self.delete_orphans(io, &new).await?;
         }
-        let replaced = if self.dynamic {
+        let replaced = if let Some(under) = &self.under {
+            let listed = io.list(&self.store, under).await?;
+            listed.into_iter().map(|m| m.location).collect()
+        } else if self.dynamic {
             self.dynamic_replaced(io, &files).await?
         } else {
             self.replaced.clone()
