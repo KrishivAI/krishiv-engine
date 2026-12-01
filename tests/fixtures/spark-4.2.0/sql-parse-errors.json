@@ -1207,6 +1207,391 @@
    "parses": false,
    "pos": 18,
    "sql": "SELECT f(1 + a, b c"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, 1 + a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, 1 + a b)"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, 1 + a b c"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, 1 + a b, c)"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'c'",
+    "hint": ": extra input 'c'"
+   },
+   "parses": false,
+   "pos": 16,
+   "sql": "SELECT f(x, a.b c"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 16,
+   "sql": "SELECT f(x, - a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ""
+   },
+   "parses": false,
+   "pos": 14,
+   "sql": "SELECT f(x, a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 14,
+   "sql": "SELECT f(x, a b)"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 17,
+   "sql": "SELECT f(x, g(a) b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 22,
+   "sql": "SELECT f(x, a IS NULL b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'c'",
+    "hint": ": extra input 'c'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, a = b c"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 22,
+   "sql": "SELECT f(1 + x, 1 + a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 21,
+   "sql": "SELECT f(x, y, 1 + a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "end of input",
+    "hint": ""
+   },
+   "parses": false,
+   "pos": 19,
+   "sql": "SELECT f(x, 1 + a +"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'FROM'",
+    "hint": ": extra input 'FROM'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, 1 + a FROM t"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'2'",
+    "hint": ": extra input '2'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, 1 + a 2"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "end of input",
+    "hint": ": extra input end of input"
+   },
+   "parses": false,
+   "pos": 21,
+   "sql": "SELECT f(x, 1 + a 'b'"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 27,
+   "sql": "SELECT f(x, CAST(a AS INT) b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 17,
+   "sql": "SELECT f(x, a[0] b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "end of input",
+    "hint": ": extra input end of input"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT (1, 1 + a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 22,
+   "sql": "SELECT x IN (1, 1 + a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 27,
+   "sql": "SELECT f(DISTINCT x, 1 + a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, 1 + a b FROM t"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 23,
+   "sql": "SELECT f(DISTINCT x, a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "end of input",
+    "hint": ": extra input end of input"
+   },
+   "parses": false,
+   "pos": 22,
+   "sql": "SELECT f(DISTINCT x, a"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "end of input",
+    "hint": ": extra input end of input"
+   },
+   "parses": false,
+   "pos": 26,
+   "sql": "SELECT f(DISTINCT x, 1 + a"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 27,
+   "sql": "SELECT f(DISTINCT 1 + x, a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 22,
+   "sql": "SELECT f(ALL x, 1 + a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'c'",
+    "hint": ": extra input 'c'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT x IN (a, b c"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'c'",
+    "hint": ": extra input 'c'"
+   },
+   "parses": false,
+   "pos": 22,
+   "sql": "SELECT x IN (a, 1 + b c"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'c'",
+    "hint": ": extra input 'c'"
+   },
+   "parses": false,
+   "pos": 22,
+   "sql": "SELECT x IN (1 + a, b c"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, 1 + a b) FROM t"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 23,
+   "sql": "SELECT f(x => 1, 1 + a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'AS'",
+    "hint": ": extra input 'AS'"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x, 1 + a AS b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'c'",
+    "hint": ": extra input 'c'"
+   },
+   "parses": false,
+   "pos": 25,
+   "sql": "SELECT f(x, 1 + a, 1 + b c"
   }
  ],
  "format_version": 1,
