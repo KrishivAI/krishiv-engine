@@ -56,6 +56,7 @@ use krishiv_common::error::{
 };
 
 use crate::error::{FormatError, Result, internal};
+use crate::format::FileMetadata;
 use crate::request::{
     ColumnPath, FieldMapping, PushdownExpr, ROW_INDEX_COLUMN, RowLevel, ScalarValue, ScanRequest,
     WithoutFieldIds, project_schema,
@@ -105,6 +106,8 @@ struct Resolver {
     /// The file has no field id and the mapping reads such files by
     /// position ([`WithoutFieldIds::Position`]).
     positional: bool,
+    /// The file's metadata, when its schema is the file's own.
+    meta: Option<Arc<dyn FileMetadata>>,
 }
 
 /// Maps a table-level request to one file and its batches back (see the
@@ -128,6 +131,16 @@ impl SchemaMapper {
     /// type change of a projected column; `FAILED_READ_FILE.NO_HINT` caused
     /// by `_LEGACY_ERROR_TEMP_2093` for an ambiguous case-insensitive match.
     pub fn new(req: &ScanRequest, file_schema: SchemaRef, path: &str) -> Result<Self> {
+        Self::for_file(req, file_schema, path, None)
+    }
+
+    /// As [`Self::new`], naming a refused column as `meta` stores it.
+    pub(crate) fn for_file(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        path: &str,
+        meta: Option<Arc<dyn FileMetadata>>,
+    ) -> Result<Self> {
         let without_ids = match &req.mapping {
             FieldMapping::FieldIdOr(w) if !has_field_ids(file_schema.fields()) => Some(w),
             _ => None,
@@ -152,6 +165,7 @@ impl SchemaMapper {
             mapping: req.mapping.clone(),
             path: path.to_owned(),
             positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
+            meta,
         });
         let projected = project_schema(&req.table_schema, &req.projection)?;
         let mut file_projection = Vec::new();
@@ -398,6 +412,29 @@ fn spark_name(dt: &DataType) -> String {
     )
 }
 
+/// Where the leaf type `leaf` (that very object, not an equal one) sits among `fields`: its column and its position
+/// among that column's leaves, depth first. `None` for a nested type.
+fn leaf_position(fields: &Fields, leaf: &DataType) -> Option<(usize, usize)> {
+    fn walk(dt: &DataType, leaf: &DataType, seen: &mut usize) -> bool {
+        match dt {
+            DataType::Struct(children) => children.iter().any(|c| walk(c.data_type(), leaf, seen)),
+            DataType::List(e)
+            | DataType::LargeList(e)
+            | DataType::FixedSizeList(e, _)
+            | DataType::Map(e, _) => walk(e.data_type(), leaf, seen),
+            _ if std::ptr::eq(dt, leaf) => true,
+            _ => {
+                *seen += 1;
+                false
+            }
+        }
+    }
+    fields.iter().enumerate().find_map(|(root, field)| {
+        let mut seen = 0;
+        walk(field.data_type(), leaf, &mut seen).then_some((root, seen))
+    })
+}
+
 /// Whether the file type `file` can be read as `table` by a leaf cast.
 fn leaf_castable(file: &DataType, table: &DataType) -> bool {
     use DataType as D;
@@ -627,10 +664,19 @@ impl Resolver {
     }
 
     fn mismatch(&self, at: &[String], t: &DataType, f: &DataType) -> KrishivError {
+        // Spark names a leaf by the file's own column path and physical type.
+        let stored = self.meta.as_deref().and_then(|meta| {
+            let (root, leaf) = leaf_position(self.file.fields(), f)?;
+            meta.stored_column(root, leaf)
+        });
+        let (column, actual) = match stored {
+            Some((parts, stored)) => (parts, stored.to_owned()),
+            None => (at.to_vec(), spark_name(f)),
+        };
         FormatError::TypeMismatch {
-            column: format!("[{}]", at.join(", ")),
+            column: format!("[{}]", column.join(", ")),
             expected: spark_name(t),
-            actual: spark_name(f),
+            actual,
         }
         .into_error(&self.path)
     }

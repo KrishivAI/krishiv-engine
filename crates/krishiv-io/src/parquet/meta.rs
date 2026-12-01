@@ -125,6 +125,26 @@ impl FileMetadata for ParquetMetadata {
     fn unit_count(&self) -> Option<u64> {
         Some(self.row_groups.len() as u64)
     }
+
+    fn stored_column(&self, root: usize, leaf: usize) -> Option<(Vec<String>, &'static str)> {
+        let descr = self.reader.metadata().file_metadata().schema_descr();
+        let column = (0..descr.num_columns())
+            .filter(|&i| descr.get_column_root_idx(i) == root)
+            .nth(leaf)
+            .map(|i| descr.column(i))?;
+        // Parquet's own names, as Spark prints them (arrow-rs calls `BINARY` `BYTE_ARRAY`).
+        let stored = match column.physical_type() {
+            PhysicalType::BOOLEAN => "BOOLEAN",
+            PhysicalType::INT32 => "INT32",
+            PhysicalType::INT64 => "INT64",
+            PhysicalType::INT96 => "INT96",
+            PhysicalType::FLOAT => "FLOAT",
+            PhysicalType::DOUBLE => "DOUBLE",
+            PhysicalType::BYTE_ARRAY => "BINARY",
+            PhysicalType::FIXED_LEN_BYTE_ARRAY => "FIXED_LEN_BYTE_ARRAY",
+        };
+        Some((column.path().parts().to_vec(), stored))
+    }
 }
 
 fn footer_error(e: impl std::fmt::Display) -> FormatError {

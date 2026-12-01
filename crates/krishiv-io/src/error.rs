@@ -63,7 +63,7 @@ pub enum FormatError {
         column: String,
         /// The requested Spark type, e.g. `bigint`.
         expected: String,
-        /// The stored type, e.g. `BINARY`.
+        /// The stored type: the physical type the file names (`BINARY`), else its Spark type.
         actual: String,
     },
     /// A `STRING` value holds invalid UTF-8: Krishiv strings are always

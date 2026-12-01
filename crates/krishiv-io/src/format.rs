@@ -213,6 +213,12 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     fn unit_count(&self) -> Option<u64> {
         None
     }
+    /// How the file itself names the `leaf`th leaf column (depth first) of the `root`th column of [`Self::schema`], and
+    /// the type it stores it as, for errors: Parquet's column path and physical type. `None`: the schema says both.
+    fn stored_column(&self, root: usize, leaf: usize) -> Option<(Vec<String>, &'static str)> {
+        let _ = (root, leaf);
+        None
+    }
 }
 
 /// Whether files of a format can be read in byte ranges.

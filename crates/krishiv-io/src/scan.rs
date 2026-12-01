@@ -364,12 +364,16 @@ impl ScanStream {
             .io
             .read_metadata(format, &self.file, self.options.needs, o)
             .await?;
-        let file_schema = if format.capabilities(o).self_describing {
-            meta.schema()
+        let mapper = if format.capabilities(o).self_describing {
+            SchemaMapper::for_file(
+                req,
+                meta.schema(),
+                &path,
+                Some(std::sync::Arc::clone(&meta)),
+            )?
         } else {
-            std::sync::Arc::clone(&req.table_schema)
+            SchemaMapper::new(req, std::sync::Arc::clone(&req.table_schema), &path)?
         };
-        let mapper = SchemaMapper::new(req, file_schema, &path)?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {
             check_unchanged(self.io.clone(), self.file.clone(), &path).await?;
