@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The argument order of Spark's null-intolerant expressions (acceptance R1-D-10): a NULL argument stops the
+//! evaluation of the later ones, so an error in one of them never surfaces on that row, while an error in an
+//! argument before the NULL one does. `try_divide` and `try_mod` evaluate the divisor first. Every expectation is
+//! the answer of a Spark 4.3.0 run (ANSI on, the row `s = 'x'` and NULL `d`, `n`, `dt`, `a`; code-generated, after
+//! a repartition so the optimizer folds nothing).
+#![cfg(test)]
+
+use std::sync::Arc;
+
+use arrow_array::{ArrayRef, Int32Array, RecordBatch, StringArray};
+use arrow_schema::{DataType, Field, Schema};
+use futures::executor::block_on;
+use krishiv_session::Session;
+
+/// `(expression, Spark's answer)`: `NULL`, a value, or `ERR:<error class>`.
+#[rustfmt::skip]
+const SPARK: &[(&str, &str)] = &[
+    ("try_add(d,cast(s as int))", "NULL"),
+    ("try_add(cast(s as int),d)", "ERR:CAST_INVALID_INPUT"),
+    ("try_subtract(d,cast(s as int))", "NULL"),
+    ("try_subtract(cast(s as int),d)", "ERR:CAST_INVALID_INPUT"),
+    ("try_multiply(d,cast(s as int))", "NULL"),
+    ("try_multiply(cast(s as int),d)", "ERR:CAST_INVALID_INPUT"),
+    ("try_divide(d,cast(s as int))", "ERR:CAST_INVALID_INPUT"),
+    ("try_divide(cast(s as int),d)", "NULL"),
+    ("try_mod(d,cast(s as int))", "ERR:CAST_INVALID_INPUT"),
+    ("try_mod(cast(s as int),d)", "NULL"),
+    ("try_divide(cast(s as int),0)", "NULL"),
+    ("try_mod(cast(s as int),0)", "NULL"),
+    ("d in (cast(s as int))", "NULL"),
+    ("d in (1,cast(s as int))", "NULL"),
+    ("d not in (cast(s as int))", "NULL"),
+    ("cast(s as int) in (d)", "ERR:CAST_INVALID_INPUT"),
+    ("d in (d, cast(s as int))", "NULL"),
+    ("1 in (1,cast(s as int))", "true"),
+    ("1 in (d,2,cast(s as int))", "ERR:CAST_INVALID_INPUT"),
+    ("d between cast(s as int) and 2", "NULL"),
+    ("d between 1 and cast(s as int)", "NULL"),
+    ("1 between 2 and cast(s as int)", "false"),
+    ("substring(n,cast(s as int),1)", "NULL"),
+    ("substring('abc',d,cast(s as int))", "NULL"),
+    ("substring('abc',cast(s as int),d)", "ERR:CAST_INVALID_INPUT"),
+    ("substr(n,1,cast(s as int))", "NULL"),
+    ("make_date(d,cast(s as int),1)", "NULL"),
+    ("make_date(2000,d,cast(s as int))", "NULL"),
+    ("make_date(cast(s as int),d,1)", "ERR:CAST_INVALID_INPUT"),
+    ("repeat(n,cast(s as int))", "NULL"),
+    ("repeat(cast(cast(s as int) as string),d)", "ERR:CAST_INVALID_INPUT"),
+    ("lpad(n,cast(s as int),'a')", "NULL"),
+    ("lpad('a',d,cast(cast(s as int) as string))", "NULL"),
+    ("lpad(cast(cast(s as int) as string),d,'a')", "ERR:CAST_INVALID_INPUT"),
+    ("rpad(n,cast(s as int),'a')", "NULL"),
+    ("rpad('a',d,cast(cast(s as int) as string))", "NULL"),
+    ("left(n,cast(s as int))", "NULL"),
+    ("left(cast(cast(s as int) as string),d)", "ERR:CAST_INVALID_INPUT"),
+    ("right(n,cast(s as int))", "NULL"),
+    ("right(cast(cast(s as int) as string),d)", "ERR:CAST_INVALID_INPUT"),
+    ("split_part(n,cast(cast(s as int) as string),1)", "NULL"),
+    ("split_part('a',n,cast(s as int))", "NULL"),
+    ("split_part(cast(cast(s as int) as string),n,1)", "ERR:CAST_INVALID_INPUT"),
+    ("regexp_replace(n,cast(cast(s as int) as string),'b')", "NULL"),
+    ("regexp_replace('a',n,cast(cast(s as int) as string))", "NULL"),
+    ("regexp_replace(cast(cast(s as int) as string),n,'b')", "ERR:CAST_INVALID_INPUT"),
+    ("array_contains(a,cast(s as int))", "NULL"),
+    ("array_contains(array(cast(s as int)),d)", "ERR:CAST_INVALID_INPUT"),
+    ("n like cast(cast(s as int) as string)", "NULL"),
+    ("cast(cast(s as int) as string) like n", "ERR:CAST_INVALID_INPUT"),
+    ("n rlike cast(cast(s as int) as string)", "NULL"),
+    ("cast(cast(s as int) as string) rlike n", "ERR:CAST_INVALID_INPUT"),
+    ("n ilike cast(cast(s as int) as string)", "NULL"),
+    ("timestamp_seconds(d) + make_interval(0,0,0,cast(s as int))", "NULL"),
+    ("make_interval(0,0,0,cast(s as int),d)", "ERR:CAST_INVALID_INPUT"),
+    ("cast(n as timestamp) + make_interval(0,0,0,cast(s as int))", "NULL"),
+    ("dt + make_interval(0,0,0,cast(s as int))", "NULL"),
+    ("locate(n,cast(cast(s as int) as string))", "NULL"),
+    ("locate(cast(cast(s as int) as string),n)", "ERR:CAST_INVALID_INPUT"),
+    ("locate('a',n,cast(s as int))", "ERR:CAST_INVALID_INPUT"),
+    ("instr(n,cast(cast(s as int) as string))", "NULL"),
+    ("translate(n,cast(cast(s as int) as string),'a')", "NULL"),
+    ("replace(n,cast(cast(s as int) as string),'a')", "NULL"),
+    ("replace('a',n,cast(cast(s as int) as string))", "NULL"),
+    ("split(n,cast(cast(s as int) as string))", "NULL"),
+    ("concat(n,cast(cast(s as int) as string))", "NULL"),
+    ("concat(cast(cast(s as int) as string),n)", "ERR:CAST_INVALID_INPUT"),
+    ("concat_ws(',',n,cast(cast(s as int) as string))", "ERR:CAST_INVALID_INPUT"),
+    ("greatest(d,cast(s as int))", "ERR:CAST_INVALID_INPUT"),
+    ("nvl2(d,cast(s as int),1)", "1"),
+    ("if(d is null,1,cast(s as int))", "1"),
+    ("overlay(n placing cast(cast(s as int) as string) from 1)", "NULL"),
+    ("overlay('a' placing n from cast(s as int))", "NULL"),
+    ("overlay('a' placing 'b' from d for cast(s as int))", "NULL"),
+    ("conv(n,cast(s as int),2)", "NULL"),
+    ("conv('1',d,cast(s as int))", "NULL"),
+    ("width_bucket(d,cast(s as int),2,3)", "NULL"),
+    ("width_bucket(1,d,cast(s as int),3)", "NULL"),
+    ("sequence(d,cast(s as int))", "NULL"),
+    ("sequence(1,d,cast(s as int))", "NULL"),
+    ("slice(a,cast(s as int),1)", "NULL"),
+    ("slice(array(1),d,cast(s as int))", "NULL"),
+    ("element_at(a,cast(s as int))", "NULL"),
+    ("array_position(a,cast(s as int))", "NULL"),
+    ("array_append(a,cast(s as int))", "NULL"),
+    ("array_remove(a,cast(s as int))", "NULL"),
+    ("make_timestamp(d,cast(s as int),1,1,1,1)", "NULL"),
+    ("next_day(dt,cast(cast(s as int) as string))", "NULL"),
+    ("trunc(dt,cast(cast(s as int) as string))", "NULL"),
+    ("date_trunc(n,cast(s as timestamp))", "NULL"),
+    ("date_format(dt,cast(cast(s as int) as string))", "NULL"),
+    ("from_unixtime(d,cast(cast(s as int) as string))", "NULL"),
+    ("months_between(dt,cast(s as date))", "NULL"),
+    ("find_in_set(n,cast(cast(s as int) as string))", "NULL"),
+    ("levenshtein(n,cast(cast(s as int) as string))", "NULL"),
+    ("format_number(d,cast(s as int))", "NULL"),
+    ("shiftleft(d,cast(s as int))", "NULL"),
+    ("to_date(n,cast(cast(s as int) as string))", "NULL"),
+    ("substring_index(n,cast(cast(s as int) as string),1)", "NULL"),
+    ("substring_index('a',n,cast(s as int))", "NULL"),
+];
+
+fn session() -> Session {
+    let s = Session::new().unwrap();
+    s.conf().set("spark.sql.ansi.enabled", "true").unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("s", DataType::Utf8, true),
+        Field::new("d", DataType::Int32, true),
+        Field::new("n", DataType::Utf8, true),
+    ]));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![Some("x")])),
+        Arc::new(Int32Array::from(vec![None::<i32>])),
+        Arc::new(StringArray::from(vec![None::<&str>])),
+    ];
+    let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+    s.register_batches("base", schema, vec![batch]).unwrap();
+    // `dt` and `a` are NULL on the row without being the NULL literal.
+    block_on(s.sql(
+        "create temp view t as select s, d, n, cast(n as date) as dt, \
+         if(d is null, cast(null as array<int>), array(d)) as a from base",
+    ))
+    .unwrap();
+    s
+}
+
+fn answer(s: &Session, expr: &str) -> String {
+    // `IS NULL` keeps the result renderable whatever its type.
+    let sql = format!("select cast(({expr}) is null as string), ({expr}) from t");
+    let batches = block_on(s.sql(&sql)).and_then(|df| block_on(df.collect()));
+    match batches {
+        Err(e) => format!("ERR:{}", e.error_class().name()),
+        Ok(batches) => {
+            let batch = batches.iter().find(|b| b.num_rows() > 0).unwrap();
+            let is_null = arrow_array::cast::AsArray::as_string_view_opt(batch.column(0).as_ref())
+                .map(|a| a.value(0).to_owned());
+            if is_null.as_deref() == Some("true") {
+                return "NULL".to_owned();
+            }
+            arrow_cast::display::array_value_to_string(batch.column(1), 0).unwrap()
+        }
+    }
+}
+
+#[test]
+fn a_null_argument_stops_the_later_ones() {
+    let s = session();
+    let different: Vec<String> = SPARK
+        .iter()
+        .filter_map(|(expr, spark)| {
+            let ours = answer(&s, expr);
+            (ours != *spark).then(|| format!("{expr}: Spark {spark}, Krishiv {ours}"))
+        })
+        .collect();
+    assert!(different.is_empty(), "{}", different.join("\n"));
+}
