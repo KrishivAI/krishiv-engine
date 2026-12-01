@@ -51,8 +51,8 @@ use arrow_schema::{
     ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
 };
 use krishiv_common::error::{
-    CastOverflow, DatetimeOverflow, FailedReadFileNoHint, KrishivError, KrishivUnsupportedFeature,
-    LegacyErrorTemp2093,
+    CastOverflow, DatetimeOverflow, FailedReadFileNoHint, InvalidUtf8String, KrishivError,
+    KrishivUnsupportedFeature, LegacyErrorTemp2093,
 };
 
 use crate::error::{FormatError, Result, internal};
@@ -415,18 +415,28 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
         (D::Duration(TimeUnit::Microsecond), t) => {
             matches!(t, D::Int64) || leaf_castable(&D::Int64, t)
         }
-        (D::Int8 | D::Int16 | D::Int32, D::Interval(IntervalUnit::YearMonth))
+        (D::Int8 | D::Int16 | D::Int32, D::Interval(IntervalUnit::YearMonth) | D::Date32)
         | (D::Int64, D::Duration(TimeUnit::Microsecond))
-        | (D::Utf8 | D::LargeUtf8 | D::Utf8View, D::Utf8 | D::LargeUtf8 | D::Utf8View)
         | (
-            D::Binary | D::LargeBinary | D::BinaryView,
-            D::Binary | D::LargeBinary | D::BinaryView,
+            D::Utf8 | D::LargeUtf8 | D::Utf8View | D::Binary | D::LargeBinary | D::BinaryView,
+            D::Utf8 | D::LargeUtf8 | D::Utf8View | D::Binary | D::LargeBinary | D::BinaryView,
         )
         | (D::Int8, D::Int16 | D::Int32 | D::Int64)
         | (D::Int16, D::Int32 | D::Int64 | D::Int8)
         | (D::Int32, D::Int64 | D::Int16 | D::Int8)
         | (D::Int8 | D::Int16 | D::Int32 | D::Float32, D::Float64)
-        | (D::Date32, D::Timestamp(TimeUnit::Microsecond, None)) => true,
+        | (
+            D::Date32,
+            D::Timestamp(TimeUnit::Microsecond, None)
+            | D::Int8
+            | D::Int16
+            | D::Int32
+            | D::Int64
+            | D::Float64,
+        )
+        // The vectorized reader reads the physical value as the table's type:
+        // a date as its day number and back, a string as binary and back.
+        | (D::Timestamp(TimeUnit::Microsecond, None), D::Int64) => true,
         // Zone labels only (Spark 4.2 reads NTZ as LTZ and LTZ as NTZ with
         // the stored microseconds unchanged).
         (D::Timestamp(u1, _), D::Timestamp(u2, _)) => u1 == u2,
@@ -434,9 +444,21 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
             D::Decimal32(p1, s1) | D::Decimal64(p1, s1) | D::Decimal128(p1, s1),
             D::Decimal64(p2, s2) | D::Decimal128(p2, s2),
         ) => s2 >= s1 && i16::from(*p2) - i16::from(*s2) >= i16::from(*p1) - i16::from(*s1),
+        // Spark reads an integer file column as a decimal only when the
+        // decimal is wider than the physical carrier (INT32: precision > 9,
+        // INT64: precision > 18): smallint -> decimal(9,2) is a mismatch.
         (f, D::Decimal64(p, s) | D::Decimal128(p, s)) => {
-            int_digits(f).is_some_and(|d| i16::from(*p) - i16::from(*s) >= d)
+            let carrier = if matches!(f, D::Int64) { 18 } else { 9 };
+            int_digits(f).is_some_and(|d| *p > carrier && i16::from(*p) - i16::from(*s) >= d)
         }
+        (D::Decimal32(p, _) | D::Decimal64(p, _) | D::Decimal128(p, _), t) => match *p {
+            ..=9 => matches!(
+                t,
+                D::Int8 | D::Int16 | D::Int32 | D::Int64 | D::Float64 | D::Date32
+            ),
+            10..=18 => matches!(t, D::Int64),
+            _ => matches!(t, D::Binary | D::LargeBinary | D::BinaryView),
+        },
         _ => false,
     }
 }
@@ -1256,6 +1278,102 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
                 .as_primitive::<Int64Type>()
                 .reinterpret_cast::<DurationMicrosecondType>(),
         ),
+        (D::Utf8 | D::LargeUtf8 | D::Utf8View, D::Binary | D::LargeBinary | D::BinaryView) => {
+            let values: Vec<Option<&[u8]>> = match from {
+                D::Utf8 => array
+                    .as_string::<i32>()
+                    .iter()
+                    .map(|v| v.map(str::as_bytes))
+                    .collect(),
+                D::LargeUtf8 => array
+                    .as_string::<i64>()
+                    .iter()
+                    .map(|v| v.map(str::as_bytes))
+                    .collect(),
+                _ => array
+                    .as_string_view()
+                    .iter()
+                    .map(|v| v.map(str::as_bytes))
+                    .collect(),
+            };
+            binary_of(values, target)?
+        }
+        (D::Binary | D::LargeBinary | D::BinaryView, D::Utf8 | D::LargeUtf8 | D::Utf8View) => {
+            let values: Vec<Option<&[u8]>> = match from {
+                D::Binary => array.as_binary::<i32>().iter().collect(),
+                D::LargeBinary => array.as_binary::<i64>().iter().collect(),
+                _ => array.as_binary_view().iter().collect(),
+            };
+            let mut text: Vec<Option<&str>> = Vec::with_capacity(values.len());
+            for v in values {
+                text.push(match v {
+                    None => None,
+                    Some(b) => Some(std::str::from_utf8(b).map_err(|e| {
+                        KrishivError::from(InvalidUtf8String {
+                            str: format!("a BINARY value read as a STRING ({e})"),
+                        })
+                    })?),
+                });
+            }
+            match target {
+                D::Utf8 => Arc::new(StringArray::from(text)),
+                D::LargeUtf8 => Arc::new(LargeStringArray::from(text)),
+                _ => Arc::new(StringViewArray::from(text)),
+            }
+        }
+        (D::Date32, D::Int8 | D::Int16 | D::Int32 | D::Int64 | D::Float64) => {
+            let days = array.as_primitive::<Date32Type>();
+            physical(days.iter().map(|v| v.map(i64::from)), target)?
+        }
+        (D::Int8 | D::Int16 | D::Int32, D::Date32) => {
+            let wide = cast_leaf(array, &D::Int32)?;
+            Arc::new(
+                wide.as_primitive::<Int32Type>()
+                    .reinterpret_cast::<Date32Type>(),
+            )
+        }
+        (D::Timestamp(TimeUnit::Microsecond, None), D::Int64) => Arc::new(
+            array
+                .as_primitive::<TimestampMicrosecondType>()
+                .reinterpret_cast::<Int64Type>(),
+        ),
+        (D::Decimal32(p, _) | D::Decimal64(p, _) | D::Decimal128(p, _), t)
+            if *p > 18 && !matches!(t, D::Decimal64(..) | D::Decimal128(..)) =>
+        {
+            // FIXED_LEN_BYTE_ARRAY as BINARY: the big-endian two's complement
+            // of the unscaled value, in the bytes Parquet stores for the precision.
+            let n = decimal_bytes(*p);
+            let values = array.as_primitive::<Decimal128Type>();
+            let bytes: Vec<Option<Vec<u8>>> = values
+                .iter()
+                .map(|v| v.map(|v| v.to_be_bytes()[16 - n..].to_vec()))
+                .collect();
+            binary_of(bytes.iter().map(|v| v.as_deref()).collect(), target)?
+        }
+        (D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..), t)
+            if !matches!(t, D::Decimal64(..) | D::Decimal128(..)) =>
+        {
+            let unscaled: Vec<Option<i64>> = match from {
+                D::Decimal32(..) => array
+                    .as_primitive::<Decimal32Type>()
+                    .iter()
+                    .map(|v| v.map(i64::from))
+                    .collect(),
+                D::Decimal64(..) => array.as_primitive::<Decimal64Type>().iter().collect(),
+                _ => array
+                    .as_primitive::<Decimal128Type>()
+                    .iter()
+                    .map(|v| v.and_then(|v| i64::try_from(v).ok()))
+                    .collect(),
+            };
+            if matches!(target, D::Date32) {
+                #[expect(clippy::cast_possible_truncation, reason = "a 32-bit decimal, INT32")]
+                let days: Vec<Option<i32>> = unscaled.iter().map(|v| v.map(|v| v as i32)).collect();
+                Arc::new(PrimitiveArray::<Date32Type>::from(days))
+            } else {
+                physical(unscaled.into_iter(), target)?
+            }
+        }
         (D::Utf8 | D::LargeUtf8 | D::Utf8View, _) => {
             let values: Vec<Option<&str>> = match from {
                 D::Utf8 => array.as_string::<i32>().iter().collect(),
@@ -1402,6 +1520,55 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
         _ => cast_int(array, target)?,
     };
     Ok(out)
+}
+
+/// Bytes as a binary column of the table's width.
+fn binary_of(values: Vec<Option<&[u8]>>, target: &DataType) -> Result<ArrayRef> {
+    Ok(match target {
+        DataType::Binary => Arc::new(BinaryArray::from(values)),
+        DataType::LargeBinary => Arc::new(LargeBinaryArray::from(values)),
+        DataType::BinaryView => Arc::new(BinaryViewArray::from(values)),
+        other => return Err(internal(format!("cannot read bytes as {other}"))),
+    })
+}
+
+/// The bytes Parquet stores a decimal of `precision` in (the fewest whose
+/// two's complement holds 10^precision - 1).
+fn decimal_bytes(precision: u8) -> usize {
+    (1..=16_usize)
+        .find(|n| {
+            let bits = 8 * n - 1;
+            bits >= 127 || 10_i128.pow(u32::from(precision)) <= 1_i128 << bits
+        })
+        .unwrap_or(16)
+}
+
+/// A physical integer read as the table's integer or `double`: narrower
+/// integers keep the low bits, as Spark's vectorized reader does.
+fn physical(values: impl Iterator<Item = Option<i64>>, target: &DataType) -> Result<ArrayRef> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the physical value read at the table's width, as Spark does"
+    )]
+    Ok(match target {
+        DataType::Int8 => Arc::new(PrimitiveArray::<Int8Type>::from_iter(
+            values.map(|v| v.map(|v| v as i8)),
+        )),
+        DataType::Int16 => Arc::new(PrimitiveArray::<Int16Type>::from_iter(
+            values.map(|v| v.map(|v| v as i16)),
+        )),
+        DataType::Int32 => Arc::new(PrimitiveArray::<Int32Type>::from_iter(
+            values.map(|v| v.map(|v| v as i32)),
+        )),
+        DataType::Int64 => Arc::new(PrimitiveArray::<Int64Type>::from_iter(values)),
+        DataType::Float64 => Arc::new(
+            PrimitiveArray::<arrow_array::types::Float64Type>::from_iter(
+                values.map(|v| v.map(|v| v as f64)),
+            ),
+        ),
+        other => return Err(internal(format!("cannot read an integer as {other}"))),
+    })
 }
 
 /// Integer sources: widening to a wider integer, `double` or decimal, and
