@@ -53,8 +53,9 @@ expect_pass "a green dispatched run on the commit" S
 # 2. the newest run on the commit decides: red newest after a green one, and a green scheduled run ahead on main
 reset; exact S "$(run_json 1 S workflow_dispatch release/x 2026-12-01T10:00:00Z)" "$(run_json 2 S workflow_dispatch release/x 2026-12-01T11:00:00Z)"
 jobs_json 1 success; jobs_json 2 failure
-runs "$(run_json 3 M schedule main 2026-12-02T01:00:00Z)"; jobs_json 3 success; compare S M ahead
-expect_refuse "a red newest run on the commit (a green scheduled run is ahead)" S
+runs "$(run_json 3 M schedule main 2026-12-02T01:00:00Z)"; jobs_json 3 success; compare S M ahead; commit_json S P src/lib.rs
+out=$(gate S) && fail "a red newest run on the commit was accepted: $out"
+case "$out" in *"newest nightly run on S has failing CI jobs"*) echo "ok: a red newest run on the commit (a green scheduled run is ahead) refused" ;; *) fail "refused for another reason: $out" ;; esac
 
 # 3. a dispatched run that is merely ahead of the commit does not count; a green scheduled run ahead on main does
 reset; runs "$(run_json 4 B workflow_dispatch fix/x 2026-12-01T10:00:00Z)"; jobs_json 4 success; compare S B ahead

@@ -168,10 +168,12 @@ or delete the release tag** (`v0.2.0`): a published tag is permanent.
    1. The newest completed run on exactly the commit, scheduled or dispatched (a release branch has no schedule). A red
       run blocks only while it is the newest completed run on the commit (a later green run on the same commit
       accepts it); a green run of other commits never outvotes it.
-   2. For a publish tag (exactly one `.github`-only commit; any second commit, a commit that touches other paths, or a
-      file list too long to check, 300 files, is refused): the newest completed run on its parent decides the same way.
-   3. Without a run on either: a green scheduled run on main at or after the commit. A run dispatched by hand never
-      counts unless it ran on exactly the commit (or the parent of a publish tag).
+   2. Parent coverage, only for a publish tag: the tag commit is exactly one commit that changes only `.github` files
+      (at most 299 files; a second commit, a commit touching other paths, or a longer file list gets no parent
+      coverage). Then the newest completed run on its parent decides the same way.
+   3. Without a run on either: a green scheduled run on main at or after the commit, or, for a publish tag, at or after
+      its parent. A run dispatched by hand never counts unless it ran on exactly the commit (or the parent of a
+      publish tag).
 
 Two things learned from 0.2.0:
 

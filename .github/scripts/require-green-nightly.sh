@@ -65,8 +65,10 @@ run_failures() {
 # or has no `ci /` jobs; returns 0 when it is green; returns 1... never: returns 3 when there is no run on <sha>.
 exact_run_decides() {
   local sha=$1 exact run_id url event rc bad
+  # a failed request is not "no run": exit, so a later green run cannot outvote an unread red one
   exact=$(gh api "$nightly?status=completed&head_sha=$sha&per_page=20" \
-    --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | sort_by(.created_at) | reverse | .[0] | select(. != null) | [.id, .html_url, .event] | @tsv')
+    --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | sort_by(.created_at) | reverse | .[0] | select(. != null) | [.id, .html_url, .event] | @tsv') \
+    || { echo "::error::could not list the nightly runs on $sha"; exit 1; }
   [ -n "$exact" ] || return 3
   IFS=$'\t' read -r run_id url event <<<"$exact"
   echo "nightly run on exactly $sha ($event): $url"
@@ -80,6 +82,12 @@ exact_run_decides() {
   echo "the nightly run is green on $sha"
   return 0
 }
+
+# The candidate list is read BEFORE the exact-commit checks, so a run on the commit that completes meanwhile is seen by
+# them and cannot be outvoted by an older green scheduled run. Scheduled runs on main only, filtered in the request.
+runs=$(gh api "$nightly?status=completed&event=schedule&branch=main&per_page=30" \
+  --jq '.workflow_runs[] | select(.event == "schedule" and .head_branch == "main") | [.id, .head_sha, .html_url, .event] | @tsv') \
+  || { echo "::error::could not list the scheduled nightly runs"; exit 1; }
 
 rc=0; exact_run_decides "$GITHUB_SHA" || rc=$?
 [ "$rc" = 0 ] && exit 0
@@ -96,8 +104,6 @@ if [ "$publish_tag" = 1 ]; then
   if [ "$rc" = 0 ]; then echo "$GITHUB_SHA is one .github-only commit on $parent"; exit 0; fi
 fi
 
-runs=$(gh api "$nightly?status=completed&per_page=30" \
-  --jq '.workflow_runs[] | select(.event == "schedule" and .head_branch == "main") | [.id, .head_sha, .html_url, .event] | @tsv')
 if [ -z "$runs" ]; then
   echo "::error::no completed scheduled nightly run on main and none on the release commit; run the nightly on the release commit and retry"
   exit 1
