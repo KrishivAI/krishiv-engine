@@ -20,6 +20,42 @@ impl Decided {
 }
 
 impl Resolver<'_> {
+    /// Schedules the operands of `x`: all of them, or for an `AND` / `OR` the first one and then
+    /// [`Self::enter_operands`]. Out of line, as that is: their locals would grow the frame of
+    /// the resolver loop, which recurses once per subquery level.
+    #[inline(never)]
+    pub(super) fn enter_children(&self, x: &Arc<Expr>, ctx: Ctx, stack: &mut Vec<Step>) {
+        let mut kids = self.child_ctx(x, ctx, false).into_iter();
+        if Self::decider(x).is_some()
+            && let Some((first, k)) = kids.next()
+        {
+            stack.push(Step::Operands(Arc::clone(x), ctx));
+            stack.push(Step::Enter(first, k));
+        } else {
+            stack.extend(kids.rev().map(|(c, k)| Step::Enter(c, k)));
+        }
+    }
+
+    /// Schedules the operands after the first of the `AND` / `OR` `x`, whose first operand is in
+    /// `done`.
+    #[inline(never)]
+    pub(super) fn enter_operands(
+        &self,
+        decided: &mut Decided,
+        x: &Expr,
+        ctx: Ctx,
+        done: &HashMap<(usize, Ctx), Bound>,
+        stack: &mut Vec<Step>,
+    ) {
+        let first = self
+            .child_ctx(x, ctx, false)
+            .first()
+            .and_then(|(c, k)| done.get(&(addr(&**c), *k)));
+        let skip = first.is_some_and(|b| self.decides(decided, x, ctx, b));
+        let kids = self.child_ctx(x, ctx, skip).into_iter().skip(1);
+        stack.extend(kids.rev().map(|(c, k)| Step::Enter(c, k)));
+    }
+
     /// The operand value that decides `x`, when `x` is an `AND` or an `OR`.
     pub(super) fn decider(x: &Expr) -> Option<bool> {
         let ExprNode::Function(f) = &x.node else {

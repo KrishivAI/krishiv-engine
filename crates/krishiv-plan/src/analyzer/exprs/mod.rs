@@ -560,24 +560,10 @@ impl Resolver<'_> {
                     }
                     self.unknown_routine_first(&x).map_err(mask)?;
                     stack.push(Step::Exit(Arc::clone(&x), ctx));
-                    let mut kids = self.child_ctx(&x, ctx, false).into_iter();
-                    if Self::decider(&x).is_some()
-                        && let Some((first, k)) = kids.next()
-                    {
-                        stack.push(Step::Operands(Arc::clone(&x), ctx));
-                        stack.push(Step::Enter(first, k));
-                    } else {
-                        stack.extend(kids.rev().map(|(c, k)| Step::Enter(c, k)));
-                    }
+                    self.enter_children(&x, ctx, &mut stack);
                 }
                 Step::Operands(x, ctx) => {
-                    let first = self
-                        .child_ctx(&x, ctx, false)
-                        .first()
-                        .and_then(|(c, k)| done.get(&(addr(&**c), *k)).cloned());
-                    let skip = first.is_some_and(|b| self.decides(&mut decided, &x, ctx, &b));
-                    let kids = self.child_ctx(&x, ctx, skip).into_iter().skip(1);
-                    stack.extend(kids.rev().map(|(c, k)| Step::Enter(c, k)));
+                    self.enter_operands(&mut decided, &x, ctx, &done, &mut stack);
                 }
                 Step::Link(from, to, ctx) => {
                     if let Some(mut b) = done.get(&(addr(&*to), ctx)).cloned() {
