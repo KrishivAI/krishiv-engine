@@ -380,6 +380,7 @@ impl Engine for SessionEngine {
                     .register_batches(&table.name, schema, vec![batch])
                     .map_err(|e| engine_error(&e))?;
             } else if let Some(ddl) = nested_view_ddl(table) {
+                check_view_literals(&table.name, &ddl, &setup.configs)?;
                 // A table with array or map columns is a temporary view over literals cast to
                 // the declared types (the batch builder above holds flat columns only).
                 self.block_on(async {
@@ -948,6 +949,28 @@ fn nested_view_ddl(table: &Table) -> Option<String> {
     ))
 }
 
+/// A nested fixture view's strings are written with default-mode escapes. Under
+/// `spark.sql.parser.escapedStringLiterals` the parser keeps backslashes as written, so a view that
+/// needs one is refused rather than loaded with other values.
+fn check_view_literals(
+    table: &str,
+    ddl: &str,
+    configs: &[(String, String)],
+) -> Result<(), EngineError> {
+    let escaped_strings = configs
+        .iter()
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case("spark.sql.parser.escapedStringLiterals"))
+        .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("true"));
+    if escaped_strings && ddl.contains('\\') {
+        return Err(harness_error(format!(
+            "fixture table {table}: a value holding a quote or backslash cannot be written under \
+             spark.sql.parser.escapedStringLiterals"
+        )));
+    }
+    Ok(())
+}
+
 /// `CREATE TABLE` for a fixture table without rows, from its Spark column types as written.
 fn empty_table_ddl(table: &Table) -> Option<String> {
     if !table.rows.is_empty() || table.columns.is_empty() {
@@ -1162,6 +1185,17 @@ mod tests {
     )]
     fn err(e: EngineError) -> Box<dyn std::error::Error> {
         format!("{e:?}").into()
+    }
+
+    #[test]
+    fn escaped_string_literals_refuse_a_view_that_needs_an_escape() {
+        let key = "spark.sql.parser.escapedStringLiterals".to_owned();
+        let on = [(key.clone(), "true".to_owned())];
+        let off = [on[0].clone(), (key, "false".to_owned())];
+        let escaped = r"SELECT 'a\\b'";
+        assert!(check_view_literals("t", escaped, &on).is_err());
+        assert!(check_view_literals("t", escaped, &off).is_ok());
+        assert!(check_view_literals("t", "SELECT 'ab'", &on).is_ok());
     }
 
     #[test]

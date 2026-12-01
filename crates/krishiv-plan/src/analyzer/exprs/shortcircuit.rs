@@ -87,8 +87,10 @@ impl Resolver<'_> {
     /// or call that is not a deterministic scalar built from such operands.
     fn is_foldable_call(&self, decided: &mut Decided, x: &Expr) -> bool {
         let mut stack: Vec<&Expr> = vec![x];
+        // Expressions are DAGs: a shared operand is walked once.
+        let mut seen: HashSet<usize> = HashSet::new();
         while let Some(e) = stack.pop() {
-            if decided.foldable.contains(&addr(e)) {
+            if decided.foldable.contains(&addr(e)) || !seen.insert(addr(e)) {
                 continue;
             }
             let node = match &e.node {

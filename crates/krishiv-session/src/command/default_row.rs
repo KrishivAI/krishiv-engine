@@ -64,9 +64,10 @@ pub(super) fn default_row_query(
 }
 
 impl Session {
-    /// Whether `default` is no column of the row query `query` (`inner`): only then is an embedded
-    /// `DEFAULT` the keyword. A `VALUES` row reads no column. For a `SELECT`, `default` alone is
-    /// resolved over the rest of the query (an error's suggestion list names at most five columns).
+    /// Whether a `DEFAULT` of the row query `query` (`inner`) is no column: only then is an embedded
+    /// `DEFAULT` the keyword. A `VALUES` row reads no column. For a `SELECT`, the `DEFAULT`
+    /// references alone are resolved over the rest of the query (an error's suggestion list names at
+    /// most five columns).
     pub(super) async fn default_is_unresolved(&self, query: &Query, inner: &str) -> bool {
         if matches!(query.body.kind, SetExprKind::Values(_)) {
             return true;
@@ -127,20 +128,34 @@ fn star_probe(query: &Query, inner: &str) -> Option<String> {
     Some(text)
 }
 
-/// `inner` with the whole select list replaced by `default`.
+/// `inner` with the whole select list replaced by its `DEFAULT` references, each as written (under
+/// `spark.sql.caseSensitive` a column answers some spellings and not others).
 fn default_probe(query: &Query, inner: &str) -> Option<String> {
     let SetExprKind::Select(select) = &query.body.kind else {
         return None;
     };
-    let start = select.projection.first()?.expr.span.start;
-    let end = select.projection.last()?.expr.span.end;
-    let start = start.checked_sub(query.span.start)?;
-    let end = end.checked_sub(query.span.start)?;
-    let mut text = inner.to_owned();
-    if !text.is_char_boundary(start) || !text.is_char_boundary(end) || start > end {
-        return None;
+    let range = |from: usize, to: usize| {
+        Some(from.checked_sub(query.span.start)?..to.checked_sub(query.span.start)?)
+    };
+    let mut references: Vec<&str> = Vec::new();
+    let mut stack: Vec<&Expr> = select.projection.iter().map(|i| &i.expr).collect();
+    while let Some(e) = stack.pop() {
+        if is_bare_default(e) {
+            let written = inner.get(range(e.span.start, e.span.end)?)?;
+            if !references.contains(&written) {
+                references.push(written);
+            }
+        } else {
+            e.for_each_child(&mut |child| stack.push(child));
+        }
     }
-    text.replace_range(start..end, "default");
+    let list = range(
+        select.projection.first()?.expr.span.start,
+        select.projection.last()?.expr.span.end,
+    )?;
+    inner.get(list.clone())?;
+    let mut text = inner.to_owned();
+    text.replace_range(list, &references.join(", "));
     Some(text)
 }
 

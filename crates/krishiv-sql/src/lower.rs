@@ -1713,8 +1713,7 @@ impl Lowerer {
 /// The field name Spark's `CreateStruct.apply` gives an unaliased item: a column or field its own
 /// name, a lookup by a string literal that literal; parentheses make no node.
 fn row_field_name(e: &Expr) -> Option<String> {
-    match &e.kind {
-        ExprKind::Nested(inner) => row_field_name(inner),
+    match &without_parens(e).kind {
         ExprKind::Column(parts) => parts.last().map(|p| p.value.clone()),
         ExprKind::Field(_, f) => Some(f.value.clone()),
         ExprKind::Subscript(_, key) => string_key(key),
@@ -1724,11 +1723,18 @@ fn row_field_name(e: &Expr) -> Option<String> {
 
 /// A string literal lookup key, through any parentheses.
 fn string_key(key: &Expr) -> Option<String> {
-    match &key.kind {
-        ExprKind::Nested(inner) => string_key(inner),
+    match &without_parens(key).kind {
         ExprKind::Literal(Literal::String(k)) => Some(k.clone()),
         _ => None,
     }
+}
+
+/// `e` inside any parentheses, however deep (no recursion).
+fn without_parens(mut e: &Expr) -> &Expr {
+    while let ExprKind::Nested(inner) = &e.kind {
+        e = inner;
+    }
+    e
 }
 
 /// Whether a row constructor lowers to `named_struct`: no star and no alias list among its items.

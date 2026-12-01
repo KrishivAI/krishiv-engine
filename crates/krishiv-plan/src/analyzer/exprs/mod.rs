@@ -640,11 +640,15 @@ impl Resolver<'_> {
 
     /// Whether `x` is a conditional expression whose branches Spark folds lazily.
     fn is_conditional(x: &Expr) -> bool {
-        matches!(&x.node, ExprNode::Function(f)
-        if matches!(
-            f.name.to_ascii_lowercase().as_str(),
-            "when" | "case" | "if" | "coalesce" | "nvl" | "ifnull" | "nvl2" | "decode"
-        ))
+        let ExprNode::Function(f) = &x.node else {
+            return false;
+        };
+        match f.name.to_ascii_lowercase().as_str() {
+            "when" | "case" | "if" | "coalesce" | "nvl" | "ifnull" | "nvl2" => true,
+            // `decode(bin, charset)` decodes a charset: only the `CASE`-like form is lazy.
+            "decode" => f.args.len() > 2,
+            _ => false,
+        }
     }
 
     pub(super) fn is_aggregate(&self, e: &Expr) -> bool {

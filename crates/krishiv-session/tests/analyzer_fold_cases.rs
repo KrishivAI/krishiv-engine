@@ -56,6 +56,17 @@ fn a_deciding_literal_skips_a_bad_map_key() {
 }
 
 #[test]
+fn only_a_case_like_decode_is_lazy() {
+    rows(
+        "SELECT decode(1, 2, map(1L, 'x')['bad'], 'y') FROM range(0)",
+        &[],
+    );
+    let sql = "SELECT decode(map(1L, X'41')['bad'], 'UTF-8') FROM range(0)";
+    let e = run(&[sql]).unwrap_err();
+    assert!(e.contains("CAST_INVALID_INPUT"), "{sql}: {e}");
+}
+
+#[test]
 fn only_a_foldable_and_or_skips_its_other_operands() {
     for (sql, value) in [
         ("SELECT (1 = 2) AND map(1L, true)['bad']", "false"),
@@ -127,6 +138,28 @@ fn a_repeated_name_sorts_past_a_having_with_a_computed_column() {
          GROUP BY a HAVING a > 1 ORDER BY a",
         &["1|2|12"],
     );
+}
+
+/// With case-sensitive names a column answers only its own spelling of `DEFAULT`.
+#[test]
+fn a_case_sensitive_default_column_answers_its_own_spelling() {
+    let set = |items: &str| {
+        run(&[
+            "SET spark.sql.caseSensitive=true",
+            "DECLARE v INT DEFAULT 5",
+            &format!("SET VAR (v) = (SELECT {items} FROM VALUES(1) AS t(DEFAULT))"),
+        ])
+        .unwrap_err()
+    };
+    let e = set("DEFAULT + missing");
+    assert!(
+        e.contains("UNRESOLVED_COLUMN") && e.contains("`missing`"),
+        "{e}"
+    );
+    for items in ["default + missing", "DEFAULT + default"] {
+        let e = set(items);
+        assert!(e.contains("DEFAULT_PLACEMENT_INVALID"), "{items}: {e}");
+    }
 }
 
 #[test]
