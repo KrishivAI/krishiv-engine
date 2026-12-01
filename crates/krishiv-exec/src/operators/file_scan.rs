@@ -1066,10 +1066,12 @@ impl FileScanSource {
     /// file stays one morsel, so the first row in file order that raises
     /// is the one reported.
     ///
-    /// The weights use the table-level predicate, as the planner's
-    /// statistics do; a file whose columns map differently prunes less here
-    /// than in its reader (pruning answers Unknown), so its weight is a
-    /// superset of what it reads. A file a partition filter drops keeps
+    /// Each file's units are weighed with the file-level request its reader
+    /// uses (`SchemaMapper::file_request`): with the table-level one a
+    /// field-id read of a file whose names are swapped weighs another
+    /// column's units (rows are never lost: pruned units stay in the pieces,
+    /// `split::pruned_morsels`). A file that does not map (its reader fails)
+    /// gives up pruning. A file a partition filter drops keeps
     /// nothing. When nothing is kept, each partition is one morsel.
     ///
     /// A `small` scan (its byte morsels are at the floor) needs neither a
@@ -1128,7 +1130,25 @@ impl FileScanSource {
                     &self.format_options,
                 )?;
                 meta.unit_count()?;
-                let plan = self.format.plan_units(meta.as_ref(), &s.range, &req).ok()?;
+                // The file-level request, mapped as the reader maps it
+                // (`ScanStream`): by the table's names, a field-id mapping
+                // could prune by another column of the file.
+                let file_schema = if self
+                    .format
+                    .capabilities(&self.format_options)
+                    .self_describing
+                {
+                    meta.schema()
+                } else {
+                    Arc::clone(&req.table_schema)
+                };
+                let file_req = SchemaMapper::new(&req, file_schema, "")
+                    .ok()?
+                    .file_request(&req);
+                let plan = self
+                    .format
+                    .plan_units(meta.as_ref(), &s.range, &file_req)
+                    .ok()?;
                 let units: Vec<KeptUnit> = plan
                     .units
                     .iter()
