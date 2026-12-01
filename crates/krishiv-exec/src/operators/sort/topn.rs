@@ -75,6 +75,8 @@ pub struct TopN {
     bound: Option<(Arc<dyn ValueService>, FilterId)>,
     /// The bound a grouped aggregate below tests its output against.
     output_bound: Option<Arc<TopBound>>,
+    /// The columns of the bound's tail keys (C5b), in order.
+    output_tail: Vec<usize>,
 }
 
 impl TopN {
@@ -110,6 +112,7 @@ impl TopN {
             first_key: keys.first().copied(),
             bound: None,
             output_bound: None,
+            output_tail: Vec::new(),
         })
     }
 
@@ -124,8 +127,17 @@ impl TopN {
     /// `bound`, which the grouped aggregate below tests (`bound.rs`). The
     /// first key must be a 64-bit integer column.
     #[must_use]
-    pub(crate) fn with_output_bound(mut self, bound: Arc<TopBound>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_output_bound(self, bound: Arc<TopBound>) -> Self {
+        self.with_output_bound_tail(bound, Vec::new())
+    }
+
+    /// [`Self::with_output_bound`], also offering the integer keys of
+    /// columns `tail` (the bound's tail, C5b) of the same row.
+    #[must_use]
+    pub(crate) fn with_output_bound_tail(mut self, bound: Arc<TopBound>, tail: Vec<usize>) -> Self {
         self.output_bound = Some(bound);
+        self.output_tail = tail;
         self
     }
 
@@ -150,8 +162,21 @@ impl TopN {
                     key.column
                 ))
             })?;
-        if column.is_valid(rows - 1) {
-            bound.offer(column.value(rows - 1));
+        if !column.is_valid(rows - 1) {
+            return Ok(());
+        }
+        let value = column.value(rows - 1);
+        let columns = batch.data().columns();
+        // A null or unreadable tail key offers no tail (the first key still
+        // tightens).
+        let tail: Option<Vec<i64>> = self
+            .output_tail
+            .iter()
+            .map(|&c| columns.get(c).and_then(|a| int_at(a, rows - 1)))
+            .collect();
+        match tail {
+            Some(t) if !t.is_empty() => bound.offer_with_tail(value, &t),
+            _ => bound.offer(value),
         }
         Ok(())
     }
@@ -433,6 +458,26 @@ impl Source for TopN {
     }
 }
 
+/// Row `i` of a signed integer or `DATE` column widened to `i64` (their
+/// order survives it), `None` for a NULL or another type: the read of
+/// [`RowLayout::int_key`](crate::rows::RowLayout::int_key) on a column.
+fn int_at(a: &arrow_array::ArrayRef, i: usize) -> Option<i64> {
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::{Date32Type, Int8Type, Int16Type, Int32Type, Int64Type};
+    use arrow_schema::DataType;
+    if a.is_null(i) {
+        return None;
+    }
+    Some(match a.data_type() {
+        DataType::Int8 => i64::from(a.as_primitive::<Int8Type>().value(i)),
+        DataType::Int16 => i64::from(a.as_primitive::<Int16Type>().value(i)),
+        DataType::Int32 => i64::from(a.as_primitive::<Int32Type>().value(i)),
+        DataType::Date32 => i64::from(a.as_primitive::<Date32Type>().value(i)),
+        DataType::Int64 => a.as_primitive::<Int64Type>().value(i),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -477,5 +522,72 @@ mod tests {
             .with_output_bound(Arc::clone(&bound));
         top.offer_output_bound(&b).unwrap();
         assert!(bound.test().is_none());
+    }
+
+    fn two(key: ArrayRef, tail: ArrayRef) -> Batch {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", key.data_type().clone(), true),
+            Field::new("t", tail.data_type().clone(), true),
+        ]));
+        Batch::new(RecordBatch::try_new(schema, vec![key, tail]).unwrap())
+    }
+
+    #[test]
+    fn the_last_row_offers_its_tail_keys() {
+        let bound = Arc::new(TopBound::with_tail(true, vec![false]));
+        let b = two(
+            Arc::new(Int64Array::from(vec![5, 1])),
+            Arc::new(Int32Array::from(vec![0, -7])),
+        );
+        let top = TopN::new(
+            b.data().schema(),
+            &[SortKey::desc(0), SortKey::asc(1)],
+            0,
+            2,
+        )
+        .unwrap()
+        .with_output_bound_tail(Arc::clone(&bound), vec![1]);
+        top.offer_output_bound(&b).unwrap();
+        let t = bound.test().unwrap();
+        assert!(t.keeps(1, |_| Some(-7)));
+        assert!(!t.keeps(1, |_| Some(-6)));
+    }
+
+    #[test]
+    fn a_null_or_unreadable_tail_key_offers_the_first_key_alone() {
+        for tail in [
+            Arc::new(Int32Array::from(vec![Some(0), None])) as ArrayRef,
+            Arc::new(arrow_array::StringArray::from(vec!["a", "b"])),
+        ] {
+            let bound = Arc::new(TopBound::with_tail(true, vec![false]));
+            let b = two(Arc::new(Int64Array::from(vec![5, 1])), tail);
+            let top = TopN::new(
+                b.data().schema(),
+                &[SortKey::desc(0), SortKey::asc(1)],
+                0,
+                2,
+            )
+            .unwrap()
+            .with_output_bound_tail(Arc::clone(&bound), vec![1]);
+            top.offer_output_bound(&b).unwrap();
+            let t = bound.test().unwrap();
+            assert!(!t.has_tail());
+            assert!(t.keeps(1, |_| Some(i64::MAX)));
+            assert!(!t.keeps(0, |_| None));
+        }
+    }
+
+    #[test]
+    fn int_at_widens_each_integer_type() {
+        use arrow_array::{Date32Array, Int8Array, Int16Array};
+        let cols: [ArrayRef; 5] = [
+            Arc::new(Int8Array::from(vec![-1])),
+            Arc::new(Int16Array::from(vec![-2])),
+            Arc::new(Int32Array::from(vec![-3])),
+            Arc::new(Date32Array::from(vec![-4])),
+            Arc::new(Int64Array::from(vec![-5])),
+        ];
+        let got: Vec<_> = cols.iter().map(|c| super::int_at(c, 0)).collect();
+        assert_eq!(got, [Some(-1), Some(-2), Some(-3), Some(-4), Some(-5)]);
     }
 }

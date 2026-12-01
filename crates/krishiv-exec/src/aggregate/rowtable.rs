@@ -1582,7 +1582,10 @@ impl RowTable {
         let values = self.per_part(refs, |accs, ids| {
             accs.iter().map(|a| a.evaluate(ids)).collect()
         })?;
-        super::output_filter::output_rows(&self.core, refs, values, |refs| self.key_columns(refs))
+        let l = self.views.as_ref().or(self.core.rows.as_ref());
+        let tail = |r, k| l?.int_key(k, row_at(&self.parts, self.stride, self.refs, r));
+        let keys = |refs: &[u32]| self.key_columns(refs);
+        super::output_filter::output_rows(&self.core, refs, values, keys, &tail)
     }
 
     /// Moves partitions `ranges` out into tables of their own (in order):

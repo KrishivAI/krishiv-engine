@@ -11,7 +11,9 @@
 //! The same place tests a top-N's bound ([`OutputBound`],
 //! `krishiv.exec.agg.topNBound`): groups whose value cannot be among the
 //! rows an `ORDER BY … LIMIT` above keeps are dropped before their keys are
-//! decoded (`operators/sort/bound.rs` has the argument).
+//! decoded (`operators/sort/bound.rs` has the argument); groups that tie
+//! its first key are tested on the integer group keys that follow, read in
+//! place (C5b).
 
 use std::sync::Arc;
 
@@ -72,22 +74,48 @@ impl OutputFilter {
     }
 }
 
-/// The bound of the top-N above on one 64-bit integer value column.
+/// The bound of the top-N above on one 64-bit integer value column, and
+/// on the integer group keys that follow it in the `ORDER BY` (C5b).
 #[derive(Debug)]
 pub(crate) struct OutputBound {
     /// The output column (past the keys) the top-N sorts by first.
     column: usize,
+    /// The group keys the top-N sorts by next, in order: tail key `k` of
+    /// the bound is group key `tail[k]`.
+    tail: Vec<usize>,
     bound: Arc<TopBound>,
 }
 
+/// Reads group key `key` of group `id` as an integer without decoding it
+/// (`None`: a NULL, or a key the table cannot read so).
+pub(crate) type TailKey<'a> = &'a dyn Fn(u32, usize) -> Option<i64>;
+
 impl OutputBound {
+    #[cfg(test)]
     pub(crate) fn new(column: usize, bound: Arc<TopBound>) -> Self {
-        Self { column, bound }
+        Self::with_tail(column, Vec::new(), bound)
     }
 
-    /// The rows of `values` that may still be in the top-N: those not
-    /// strictly worse than the bound, and nulls. `None` when every row may.
-    fn keep(&self, values: &[ArrayRef], keys: usize, rows: usize) -> Result<Option<BooleanArray>> {
+    /// A bound whose ties on the first key are tested on group keys `tail`.
+    pub(crate) fn with_tail(column: usize, tail: Vec<usize>, bound: Arc<TopBound>) -> Self {
+        Self {
+            column,
+            tail,
+            bound,
+        }
+    }
+
+    /// The groups `ids` with values `values` that may still be in the
+    /// top-N: those not strictly worse than the bound, nor tying it with a
+    /// tail (read by `tail_key`) strictly after its tail, and nulls. `None`
+    /// when every group may.
+    fn keep(
+        &self,
+        values: &[ArrayRef],
+        keys: usize,
+        ids: &[u32],
+        tail_key: TailKey<'_>,
+    ) -> Result<Option<BooleanArray>> {
         let column = self
             .column
             .checked_sub(keys)
@@ -100,17 +128,28 @@ impl OutputBound {
                 ))
             })?;
         // Until an offer tightens the bound every row passes: no mask.
-        let Some(pass) = self.bound.test() else {
+        let Some(test) = self.bound.test() else {
             return Ok(None);
         };
         let values = column.values();
-        let kept = match column.nulls() {
-            None => BooleanBuffer::collect_bool(values.len(), |i| pass(values[i])),
-            Some(valid) => {
-                BooleanBuffer::collect_bool(values.len(), |i| !valid.is_valid(i) || pass(values[i]))
+        let valid = |i: usize| column.nulls().is_none_or(|n| n.is_valid(i));
+        let kept = if test.has_tail() && !self.tail.is_empty() {
+            BooleanBuffer::collect_bool(values.len(), |i| {
+                !valid(i)
+                    || test.keeps(values[i], |k| {
+                        let id = *ids.get(i)?;
+                        tail_key(id, *self.tail.get(k)?)
+                    })
+            })
+        } else {
+            match column.nulls() {
+                None => BooleanBuffer::collect_bool(values.len(), |i| test.pass(values[i])),
+                Some(_) => {
+                    BooleanBuffer::collect_bool(values.len(), |i| !valid(i) || test.pass(values[i]))
+                }
             }
         };
-        Ok((kept.count_set_bits() < rows).then(|| BooleanArray::new(kept, None)))
+        Ok((kept.count_set_bits() < ids.len()).then(|| BooleanArray::new(kept, None)))
     }
 }
 
@@ -124,12 +163,13 @@ fn both(a: Option<BooleanArray>, b: Option<BooleanArray>) -> Option<BooleanArray
 
 /// The output batch of groups `ids` whose values are `values`: under an
 /// output filter or a top-N bound only the groups that pass, their keys
-/// decoded by `keys`.
+/// decoded by `keys`; a bound's tie test reads keys with `tail_key`.
 pub(crate) fn output_rows(
     core: &AggCore,
     ids: &[u32],
     values: Vec<ArrayRef>,
     keys: impl FnOnce(&[u32]) -> Result<Vec<ArrayRef>>,
+    tail_key: TailKey<'_>,
 ) -> Result<RecordBatch> {
     let n = core.keys();
     let having = match &core.output_filter {
@@ -137,7 +177,7 @@ pub(crate) fn output_rows(
         None => None,
     };
     let bound = match &core.output_bound {
-        Some(b) => b.keep(&values, n, ids.len())?,
+        Some(b) => b.keep(&values, n, ids, tail_key)?,
         None => None,
     };
     if let Some(mask) = both(having, bound) {

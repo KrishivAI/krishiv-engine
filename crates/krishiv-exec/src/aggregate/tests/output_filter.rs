@@ -3,7 +3,8 @@
 //! values evaluated before the keys are decoded keeps exactly the groups
 //! the filter keeps, in memory and after a spill, in both table layouts.
 //! The top-N bound tested at the same place (`OutputBound`) keeps the
-//! groups not strictly worse than the bound, and those with a null value.
+//! groups not strictly worse than the bound, and those with a null value;
+//! with a tail (C5b) the row layout also drops ties whose tail is after it.
 
 use std::sync::Arc;
 
@@ -188,4 +189,37 @@ async fn an_output_bound_on_a_column_that_is_not_an_integer_value_is_an_error() 
         .await
         .unwrap_err();
     assert!(e.to_string().contains("top-N bound column 0"), "{e}");
+}
+
+/// The keys of the aggregate's rows (count of each of 500 keys: 40) under a
+/// bound of count 40 with the tail key `k`, ascending or `descending`,
+/// in the row layout (`rows`) or the columnar table.
+async fn tied(k: i64, descending: bool, rows_layout: bool) -> Vec<i64> {
+    let (s, b) = grouped_input(20_000, 500);
+    let sp = spec(&s, vec![0], vec![AggregateExpr::count_star("c")]);
+    let bound = Arc::new(TopBound::with_tail(true, vec![descending]));
+    bound.offer_with_tail(40, &[k]);
+    let agg = HashAggregate::with_output_bound(
+        HashAggregate::new(sp).unwrap(),
+        OutputBound::with_tail(1, vec![0], bound),
+    );
+    let node = AggregateNode::new(scan(&s, b), agg);
+    let out = exec_with(node, Opts::default(), rows_layout)
+        .await
+        .unwrap()
+        .0;
+    let mut keys: Vec<i64> = rows(&out)
+        .iter()
+        .map(|r| r.split('|').next().unwrap().parse().unwrap())
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+#[tokio::test]
+async fn an_output_bound_with_a_tail_drops_ties_after_it_in_the_row_layout() {
+    assert_eq!(tied(123, false, true).await, (0..=123).collect::<Vec<_>>());
+    assert_eq!(tied(123, true, true).await, (123..500).collect::<Vec<_>>());
+    // The columnar table stores its keys encoded: its ties all pass.
+    assert_eq!(tied(123, false, false).await, (0..500).collect::<Vec<_>>());
 }

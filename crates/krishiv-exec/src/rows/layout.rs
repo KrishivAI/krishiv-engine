@@ -538,6 +538,34 @@ impl RowLayout {
         self.views.is_empty()
     }
 
+    /// Key `i` of `row` as an `i64` when it is a non-NULL signed integer or
+    /// `DATE` (its order survives the widening), read in place without a
+    /// decode; `None` for a NULL, another type, a short row or a key a
+    /// lenient layout stores without its NULL bit (a top-N bound's tie
+    /// test, `aggregate/output_filter.rs`, passes such rows).
+    pub fn int_key(&self, i: usize, row: &[u8]) -> Option<i64> {
+        let c = self.columns.get(i)?;
+        match c.null_bit {
+            Some(bit) => {
+                if row.get(self.validity_at + bit / 8)? & (1 << (bit % 8)) != 0 {
+                    return None;
+                }
+            }
+            None if self.lenient => return None,
+            None => {}
+        }
+        let at = c.offset;
+        Some(match c.data_type {
+            DataType::Int8 => i64::from(i8::from_le_bytes(*row.get(at..)?.first_chunk()?)),
+            DataType::Int16 => i64::from(i16::from_le_bytes(*row.get(at..)?.first_chunk()?)),
+            DataType::Int32 | DataType::Date32 => {
+                i64::from(i32::from_le_bytes(*row.get(at..)?.first_chunk()?))
+            }
+            DataType::Int64 => i64::from_le_bytes(*row.get(at..)?.first_chunk()?),
+            _ => return None,
+        })
+    }
+
     /// The key columns of `rows` (rows of this layout, in output order), in
     /// key order: the inverse of [`encode`](Self::encode). Floats come back
     /// normalized, as they were stored; NULL keys come back NULL.
@@ -1430,6 +1458,64 @@ fn normalize32(v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `int_key` reads each signed integer and `DATE` key in place, sign
+    /// and all, and gives `None` for NULLs and other types.
+    #[test]
+    fn int_key_reads_integer_keys_in_place() {
+        use arrow_array::{
+            Date32Array, Int8Array, Int16Array, Int32Array, Int64Array, StringViewArray,
+        };
+        let types = [
+            DataType::Int8,
+            DataType::Int16,
+            DataType::Int32,
+            DataType::Int64,
+            DataType::Date32,
+            DataType::Utf8View,
+        ];
+        let layout = RowLayout::new(&types, &[true; 6]).unwrap();
+        let cols: Vec<ArrayRef> = vec![
+            Arc::new(Int8Array::from(vec![Some(-3), None])),
+            Arc::new(Int16Array::from(vec![Some(-300), Some(7)])),
+            Arc::new(Int32Array::from(vec![Some(-70_000), None])),
+            Arc::new(Int64Array::from(vec![Some(i64::MIN), Some(5)])),
+            Arc::new(Date32Array::from(vec![Some(-1), Some(19_000)])),
+            Arc::new(StringViewArray::from(vec![Some("a"), None])),
+        ];
+        let keys = layout.encode(&cols).unwrap();
+        let read = |r: usize| {
+            (0..6)
+                .map(|i| layout.int_key(i, keys.row(r)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read(0),
+            [
+                Some(-3),
+                Some(-300),
+                Some(-70_000),
+                Some(i64::MIN),
+                Some(-1),
+                None
+            ]
+        );
+        assert_eq!(read(1), [None, Some(7), None, Some(5), Some(19_000), None]);
+        assert_eq!(layout.int_key(6, keys.row(0)), None);
+        assert_eq!(layout.int_key(3, &[]), None);
+        // A non-null key of a layout without validity bytes.
+        let plain = RowLayout::new(&[DataType::Int32], &[false]).unwrap();
+        let keys = plain
+            .encode(&[Arc::new(Int32Array::from(vec![-9])) as ArrayRef])
+            .unwrap();
+        assert_eq!(plain.int_key(0, keys.row(0)), Some(-9));
+        // A lenient join layout stores a non-null-safe key's NULL as zeros.
+        let join = RowLayout::for_join(&[DataType::Int64], &[false]).unwrap();
+        let keys = join
+            .encode(&[Arc::new(Int64Array::from(vec![4])) as ArrayRef])
+            .unwrap();
+        assert_eq!(join.int_key(0, keys.row(0)), None);
+    }
 
     /// Study 19 L3: a dropped batch's buffers are the next batch's, cleared and
     /// zero-filled, so a reused set encodes exactly what a fresh one does

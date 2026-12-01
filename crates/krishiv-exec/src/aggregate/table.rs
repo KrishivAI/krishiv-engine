@@ -372,7 +372,14 @@ impl AggTable {
             .iter()
             .map(|a| a.evaluate(ids))
             .collect::<Result<_>>()?;
-        super::output_filter::output_rows(&self.core, ids, values, |ids| self.key_columns(ids))
+        // Keys are stored encoded: ties pass to the top-N (C5b reads rows).
+        super::output_filter::output_rows(
+            &self.core,
+            ids,
+            values,
+            |ids| self.key_columns(ids),
+            &|_, _| None,
+        )
     }
 
     fn key_columns(&self, ids: &[u32]) -> Result<Vec<ArrayRef>> {

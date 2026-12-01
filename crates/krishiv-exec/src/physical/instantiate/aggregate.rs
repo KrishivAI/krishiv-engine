@@ -143,10 +143,12 @@ pub(super) fn having_target(
 }
 
 /// A `TopN`'s bound on its first key for the aggregate below, before the
-/// aggregate is built: the aggregate output column it bounds.
+/// aggregate is built: the aggregate output column it bounds, and the
+/// group keys of its tail (C5b).
 #[derive(Debug, Clone)]
 pub(super) struct PendingBound {
     column: usize,
+    tail: Vec<usize>,
     bound: Arc<TopBound>,
 }
 
@@ -157,9 +159,41 @@ pub(super) struct PendingBound {
 /// computed item could raise on a group the bound drops), the key one of
 /// its values.
 pub(super) fn bound_target(input: &PhysNode, key: usize) -> Option<(usize, usize)> {
+    let (node, column) = trace(input, key)?;
+    let PhysNode::Aggregate { aggregate, .. } = node else {
+        return None;
+    };
+    (aggregate.output == AggregateOutput::Final
+        && column >= aggregate.group_by.len()
+        && !aggregate.group_by.is_empty()
+        && !aggregate.distinct.iter().any(|d| *d))
+    .then(|| (std::ptr::from_ref(node).addr(), column))
+}
+
+/// The tail of a bound on the aggregate at `addr` (see [`bound_target`]):
+/// the leading sort keys of `keys` that are its group keys passed through
+/// (group key index, descending), up to the first that is not. Comparing a
+/// prefix of the tail is sound (`operators/sort/bound.rs`).
+fn bound_tail(input: &PhysNode, addr: usize, keys: &[SortKey]) -> Vec<(usize, bool)> {
+    keys.iter()
+        .map_while(|k| {
+            let (node, column) = trace(input, k.column)?;
+            let PhysNode::Aggregate { aggregate, .. } = node else {
+                return None;
+            };
+            (std::ptr::from_ref(node).addr() == addr && column < aggregate.group_by.len())
+                .then_some((column, k.descending))
+        })
+        .collect()
+}
+
+/// Column `column` of `input` traced down through projections that only
+/// pass columns through or add literals (`column` itself not a literal)
+/// to the first other node: that node and the column there.
+fn trace(input: &PhysNode, key: usize) -> Option<(&PhysNode, usize)> {
     let mut column = key;
     let mut node = input;
-    let aggregate = loop {
+    loop {
         match node {
             PhysNode::Project {
                 input,
@@ -183,15 +217,18 @@ pub(super) fn bound_target(input: &PhysNode, key: usize) -> Option<(usize, usize
                 column = at?;
                 node = input.as_ref();
             }
-            PhysNode::Aggregate { aggregate, .. } => break aggregate,
-            _ => return None,
+            _ => return Some((node, column)),
         }
-    };
-    (aggregate.output == AggregateOutput::Final
-        && column >= aggregate.group_by.len()
-        && !aggregate.group_by.is_empty()
-        && !aggregate.distinct.iter().any(|d| *d))
-    .then(|| (std::ptr::from_ref(node).addr(), column))
+    }
+}
+
+/// Whether a key of type `t` can be in a bound's tail: a signed integer or
+/// `DATE` (`RowLayout::int_key`).
+fn tail_type(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 | DataType::Date32
+    )
 }
 
 /// Whether `e` is a literal, under any aliases (a session's optimizer drops
@@ -256,9 +293,17 @@ impl Instantiation<'_> {
             return;
         }
         if let Some((addr, column)) = bound_target(input, key.column) {
-            let bound = Arc::new(TopBound::new(key.descending));
-            self.output_bounds
-                .insert(addr, PendingBound { column, bound });
+            let (tail, descending): (Vec<_>, Vec<_>) =
+                bound_tail(input, addr, &keys[1..]).into_iter().unzip();
+            let bound = Arc::new(TopBound::with_tail(key.descending, descending));
+            self.output_bounds.insert(
+                addr,
+                PendingBound {
+                    column,
+                    tail,
+                    bound,
+                },
+            );
         }
     }
 
@@ -278,7 +323,24 @@ impl Instantiation<'_> {
             self.output_bounds.get(&addr)
         });
         match pending {
-            Some(p) => top.with_output_bound(Arc::clone(&p.bound)),
+            Some(p) => {
+                // The tail's columns here, up to the first of a type the
+                // aggregate cannot read in place (`with_output_bound` cuts
+                // its tail at the same key).
+                let tail = keys
+                    .iter()
+                    .skip(1)
+                    .take(p.tail.len())
+                    .map(|k| k.column)
+                    .take_while(|&c| {
+                        schema
+                            .fields()
+                            .get(c)
+                            .is_some_and(|f| tail_type(f.data_type()))
+                    })
+                    .collect();
+                top.with_output_bound_tail(Arc::clone(&p.bound), tail)
+            }
             None => top,
         }
     }
@@ -297,7 +359,18 @@ impl Instantiation<'_> {
                 if schema.fields().get(p.column).map(|f| f.data_type())
                     == Some(&DataType::Int64) =>
             {
-                let bound = OutputBound::new(p.column, Arc::clone(&p.bound));
+                let tail = p
+                    .tail
+                    .iter()
+                    .copied()
+                    .take_while(|&c| {
+                        schema
+                            .fields()
+                            .get(c)
+                            .is_some_and(|f| tail_type(f.data_type()))
+                    })
+                    .collect();
+                let bound = OutputBound::with_tail(p.column, tail, Arc::clone(&p.bound));
                 HashAggregate::with_output_bound(agg, bound)
             }
             _ => agg,

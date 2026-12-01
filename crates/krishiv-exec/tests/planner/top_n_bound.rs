@@ -7,6 +7,10 @@
 //! receives fewer rows, and a first key that is a group key, a computed
 //! projection or a value of another type leaves the aggregate's output
 //! whole.
+//!
+//! With C5b the groups that tie the first key are tested on the integer
+//! group keys that follow it in the `ORDER BY`, so a top-N whose first key
+//! ties almost every group (ClickBench q33) also receives few rows.
 
 use std::sync::Arc;
 
@@ -130,6 +134,17 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
             false,
         ),
     ];
+    check(&t, &cases);
+}
+
+/// Runs each `(query, applies)` with the bound on and off: the same rows,
+/// and with it on the `TopN` receives under half the rows where it
+/// applies, the same rows where it does not.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper: a missing plan node fails the test with the plan"
+)]
+fn check(t: &super::tpch::Tpch, cases: &[(&str, bool)]) {
     // Small output batches (the query's batch size), so every driver reads
     // several and the bound of its first ones meets the later ones.
     super::BATCH_SIZE.set(Some(512));
@@ -146,7 +161,7 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
     let mut off = krishiv_common::config::Config::new();
     off.set("krishiv.exec.agg.topNBound", "false").unwrap();
     let off = Arc::new(off);
-    for (q, applies) in cases {
+    for &(q, applies) in cases {
         let (want, off_in) = run(&t
             .plan_sql(q)
             .unwrap()
@@ -171,4 +186,63 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
             assert_eq!(on_in, off_in, "{q}\n{plan}");
         }
     }
+}
+
+#[test]
+fn ties_on_the_first_key_are_tested_on_the_integer_group_keys_after_it() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = 47;
+    // Keys from a wide domain: almost every group has a count of 1, so the
+    // first key ties nearly every group (q33's shape); the NULL key's group
+    // is the largest.
+    write(
+        dir.path(),
+        "t.parquet",
+        &table(&mut rng, 40_000, 1 << 30, 5),
+    );
+    let sources = [("t", vec!["t.parquet".to_owned()])];
+    let t = parquet_files(dir.path(), &sources, true, &rt);
+    let cases = [
+        (
+            "SELECT k64, count(*) AS c FROM t GROUP BY k64 ORDER BY c DESC, k64 LIMIT 10",
+            true,
+        ),
+        (
+            "SELECT k64, count(*) AS c FROM t GROUP BY k64 ORDER BY c DESC, k64 DESC LIMIT 10",
+            true,
+        ),
+        // Ascending first key; an `OFFSET`.
+        (
+            "SELECT k32, count(*) AS c FROM t GROUP BY k32 ORDER BY c, k32 LIMIT 5 OFFSET 20",
+            true,
+        ),
+        // Two tail keys, mixed directions, through a renaming projection.
+        (
+            "SELECT b, a, n FROM (SELECT k64 AS a, k32 AS b, count(*) AS n FROM t \
+             GROUP BY k64, k32) ORDER BY n DESC, b DESC, a LIMIT 7",
+            true,
+        ),
+        // q33's shape: the tail's last key is not a sort key's prefix end.
+        (
+            "SELECT k64, k32, count(*) AS c, sum(v) AS total FROM t GROUP BY k64, k32 \
+             ORDER BY c DESC, k64, k32 LIMIT 10",
+            true,
+        ),
+        // A string tail key: no tail, so the ties all pass (C5 alone).
+        (
+            "SELECT s, count(*) AS c FROM t GROUP BY s ORDER BY c DESC, s LIMIT 10",
+            false,
+        ),
+        // A value as the second key: no tail.
+        (
+            "SELECT k64, count(*) AS c, min(k32) AS m FROM t GROUP BY k64 \
+             ORDER BY c DESC, m, k64 LIMIT 10",
+            false,
+        ),
+    ];
+    check(&t, &cases);
 }
