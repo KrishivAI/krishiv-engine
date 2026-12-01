@@ -95,6 +95,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.events.file.maxFiles", &EVENTS_FILE_MAX_FILES),
     ("krishiv.events.queueCapacity", &EVENTS_QUEUE_CAPACITY),
     ("krishiv.io.cache.memoryBytes", &IO_CACHE_MEMORY_BYTES),
+    ("krishiv.io.text.javaCharsets", &IO_TEXT_JAVA_CHARSETS),
     ("krishiv.memory.residentGuard", &MEMORY_RESIDENT_GUARD),
     ("krishiv.resultCache.maxBytes", &RESULT_CACHE_MAX_BYTES),
     ("krishiv.sql.session.timeZone", &SESSION_TIME_ZONE),

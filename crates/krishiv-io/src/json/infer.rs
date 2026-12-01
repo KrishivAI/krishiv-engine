@@ -13,7 +13,7 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Reason, Top, parse_line, parse_next};
+use super::decode::{JVal, Reason, Top, no_record, parse_line, parse_next};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;
@@ -432,13 +432,10 @@ async fn for_each_line(
                 } else {
                     &line[..]
                 };
-                if line
-                    .iter()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                {
+                let text = ctx.o.charset.decode(line).into_owned();
+                if no_record(&text, syntax) {
                     continue;
                 }
-                let text = ctx.o.charset.decode(line).into_owned();
                 if !f(&parse_line(&text, syntax))? {
                     return Ok(());
                 }

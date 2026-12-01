@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 
 use crate::error::Result;
 use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
-use crate::text::{Charset, LineSep, invalid_option, write_codec};
+use crate::text::{Charset, LineSep, file_charset, invalid_option, parse_mode, write_codec};
+use krishiv_kernels::csv::ParseMode;
 
 fn string(name: &'static str, doc: &'static str) -> OptionSpec {
     OptionSpec {
@@ -49,9 +50,6 @@ fn conf(
     }
 }
 
-/// The parse modes.
-const MODES: &[&str] = &["PERMISSIVE", "DROPMALFORMED", "FAILFAST"];
-
 /// The options as one list (a brace-delimited macro: `rustfmt` leaves the
 /// table one option per line).
 macro_rules! options {
@@ -76,6 +74,8 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         string("timestampFormat", "The pattern of TIMESTAMP values.");
         string("timestampNTZFormat", "The pattern of TIMESTAMP_NTZ values.");
         crate::text::compression_suffixes_spec();
+        crate::text::java_charsets_spec(crate::text::JAVA_CHARSETS_CONF);
+        crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
         conf(crate::text::TIME_TYPE_CONF, OptionKind::Bool, OptionDefault::Bool(false), crate::text::TIME_TYPE_CONF, "The session's `spark.sql.timeType.enabled`: inference may give `TIME`.");
         string("timeFormat", "The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write).");
         conf(crate::text::TIME_NANOS_CONF, OptionKind::Bool, OptionDefault::Bool(true), crate::text::TIME_NANOS_CONF, "The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six.");
@@ -117,7 +117,7 @@ pub(super) static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchem
 fn mode_spec() -> OptionSpec {
     OptionSpec {
         name: "mode",
-        kind: OptionKind::Enum(MODES),
+        kind: OptionKind::String,
         default: OptionDefault::Str("PERMISSIVE"),
         conf_fallback: None,
         metadata_key: false,
@@ -210,12 +210,17 @@ impl JsonOptions {
         if let Some(l) = o.str("locale") {
             krishiv_kernels::json::check_locale(l)?;
         }
-        let charset = Charset::parse(o.str("encoding").or_else(|| o.str("charset")))?;
+        let class = if writing {
+            "JSONOptions"
+        } else {
+            "JSONOptionsInRead"
+        };
+        let charset = file_charset(o, class)?;
         let line_sep = LineSep::parse(o.str("lineSep"), charset, "json")?;
-        let mode = match o.str("mode") {
-            Some("DROPMALFORMED") => Mode::DropMalformed,
-            Some("FAILFAST") => Mode::FailFast,
-            _ => Mode::Permissive,
+        let mode = match parse_mode("json", o.str("mode")) {
+            ParseMode::DropMalformed => Mode::DropMalformed,
+            ParseMode::FailFast => Mode::FailFast,
+            ParseMode::Permissive => Mode::Permissive,
         };
         Ok(Self {
             multi_line: o.bool("multiLine").unwrap_or(false),

@@ -73,9 +73,18 @@ limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the fil
 
 ## UTF-16 and other character sets in CSV and JSON
 
-The `encoding` (`charset`) option of CSV and JSON accepts UTF-8, ISO-8859-1 and US-ASCII. Any other, UTF-16 and
-UTF-32 included, fails with `KRISHIV_UNSUPPORTED_FEATURE`. Spark 4.3.0 reads a UTF-16 file with `multiLine`;
-without it, Spark refuses such a JSON file and returns damaged rows for CSV. Convert the file to UTF-8 first.
+Krishiv reads and writes CSV and JSON as UTF-8, ISO-8859-1 or US-ASCII. The `encoding` (`charset`) option takes
+Spark's names: from the 4.0 profile `iso-8859-1`, `us-ascii` and `utf-8` in any case, with
+`INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`). UTF-16 and UTF-32 fail with
+`KRISHIV_UNSUPPORTED_FEATURE`: Spark 4.3.0 reads a UTF-16 file with `multiLine`; without it, Spark refuses such a
+JSON file and returns damaged rows for CSV. Convert the file to UTF-8 first. Under the 3.5 profile, or with
+`spark.sql.legacy.javaCharsets`, the three supported charsets are also taken by their Java aliases; Spark takes every
+Java charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
+
+## A JSON field name with a lone surrogate under the 3.5 profile
+
+A `\ud800` escape without its pair reads as `?` in a JSON string value, as in Spark. In a field name it leaves the
+record malformed under every profile, as in Spark 4; Spark 3.5.9 reads such a name as `?`.
 
 ## A malformed value of a Spark config key fails at `SET`
 

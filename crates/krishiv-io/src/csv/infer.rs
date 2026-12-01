@@ -672,6 +672,7 @@ pub(crate) fn infer<'a>(
                 let (text, _held) = whole_text(io, file, &opts)
                     .await
                     .map_err(|e| e.at(&file.display_path()))?;
+                let record_tok = record_tok.for_text(&text);
                 let (mut pos, mut first_of_file) = (0, true);
                 while let Some((_, tokens, next)) =
                     record_tok.next_record(&text, pos, opts.syntax.comment)

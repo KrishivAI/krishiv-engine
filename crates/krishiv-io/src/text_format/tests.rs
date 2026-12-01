@@ -267,26 +267,38 @@ fn wholetext_reads_one_row() {
 #[test]
 fn encodings_and_line_separators() {
     use ErrorClass::KrishivUnsupportedFeature as Unsupported;
-    // Latin-1 decodes; invalid bytes become U+FFFD like Spark.
-    let latin = [0xE9, b'\n'];
-    for (name, value) in [("encoding", "ISO-8859-1"), ("charset", "LATIN1")] {
-        let o = options(&serde_json::json!({name: value}));
-        let got = read(&latin, &o, &ScanRequest::all(value_schema())).expect("read");
-        assert_eq!(rows_of(&got), [Some("é".to_owned())]);
+    // As Spark's text source, whatever `encoding` says: the file is read as UTF-8 and a byte that is
+    // not UTF-8 becomes U+FFFD.
+    let latin = [b'C', 0xE9, b'\n'];
+    for opts in [
+        serde_json::json!({"encoding": "ISO-8859-1"}),
+        serde_json::json!({"encoding": "US-ASCII"}),
+        serde_json::json!({"encoding": "NOPE"}),
+        serde_json::json!({"charset": "ISO-8859-1"}),
+    ] {
+        let got = read(&latin, &options(&opts), &ScanRequest::all(value_schema())).expect("read");
+        assert_eq!(rows_of(&got), [Some("C\u{fffd}".to_owned())], "{opts}");
     }
-    let o = options(&serde_json::json!({"encoding": "US-ASCII"}));
-    let got = read(&latin, &o, &ScanRequest::all(value_schema())).expect("read");
-    assert_eq!(rows_of(&got), [Some("�".to_owned())]);
-    let bad = BTreeMap::from([(
-        "encoding".to_owned(),
-        krishiv_common::secret::OptionValue::from_user("encoding", "EBCDIC"),
-    )]);
-    let e = TextFormat
-        .options()
-        .parse(&bad, &Config::new())
-        .expect("parse")
-        .0;
-    let e = super::options::TextOptions::new(&e, false).expect_err("charset");
+    // `encoding` encodes `lineSep` only; `charset` is not an option of the format.
+    for (opts, bytes) in [
+        (
+            serde_json::json!({"encoding": "ISO-8859-1", "lineSep": "é"}),
+            &b"a\xE9b\xE9"[..],
+        ),
+        (
+            serde_json::json!({"charset": "ISO-8859-1", "lineSep": "é"}),
+            "aébé".as_bytes(),
+        ),
+    ] {
+        let got = read(bytes, &options(&opts), &ScanRequest::all(value_schema())).expect("read");
+        assert_eq!(
+            rows_of(&got),
+            [Some("a".to_owned()), Some("b".to_owned())],
+            "{opts}"
+        );
+    }
+    let bad = options(&serde_json::json!({"encoding": "EBCDIC", "lineSep": ";"}));
+    let e = super::options::TextOptions::new(&bad, false).expect_err("charset");
     assert_eq!(e.error_class(), Unsupported);
     // A custom separator splits lines and ends written ones.
     let o = options(&serde_json::json!({"lineSep": ";"}));
@@ -301,6 +313,16 @@ fn encodings_and_line_separators() {
     )
     .expect("batch");
     assert_eq!(encode(&batch, &o).expect("encode"), b"a;b;");
+    // Writes are UTF-8 whatever `encoding` says.
+    let accented = RecordBatch::try_new(
+        value_schema(),
+        vec![Arc::new(arrow_array::StringViewArray::from(vec![Some(
+            "é",
+        )]))],
+    )
+    .expect("batch");
+    let latin = options(&serde_json::json!({"encoding": "ISO-8859-1"}));
+    assert_eq!(encode(&accented, &latin).expect("encode"), "é\n".as_bytes());
     // An empty separator is rejected.
     let o = options(&serde_json::json!({"lineSep": ""}));
     assert!(super::options::TextOptions::new(&o, false).is_err());

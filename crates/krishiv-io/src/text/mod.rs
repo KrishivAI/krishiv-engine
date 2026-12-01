@@ -299,6 +299,81 @@ impl Charset {
     }
 }
 
+/// Spark's `ParseMode.fromString` over a source's `mode` option: the three names in any case, and
+/// PERMISSIVE, with a warning, for any other text (not trimmed).
+pub(crate) fn parse_mode(format: &str, value: Option<&str>) -> krishiv_kernels::csv::ParseMode {
+    use krishiv_kernels::csv::ParseMode;
+    match value {
+        Some(m) if m.eq_ignore_ascii_case("DROPMALFORMED") => ParseMode::DropMalformed,
+        Some(m) if m.eq_ignore_ascii_case("FAILFAST") => ParseMode::FailFast,
+        Some(m) if !m.eq_ignore_ascii_case("PERMISSIVE") => {
+            tracing::warn!(
+                format,
+                "unknown parse mode {m:?}: reading in PERMISSIVE mode"
+            );
+            ParseMode::Permissive
+        }
+        _ => ParseMode::Permissive,
+    }
+}
+
+/// The charset names Spark 4 takes for CSV and JSON files (any case), as its error lists them.
+const SPARK_CHARSETS: [&str; 7] = [
+    "iso-8859-1",
+    "us-ascii",
+    "utf-16",
+    "utf-16be",
+    "utf-16le",
+    "utf-32",
+    "utf-8",
+];
+
+/// The `encoding` (`charset`) of a CSV or JSON read or write by `class` (Spark's options class, named
+/// in the error). Spark 4 takes only [`SPARK_CHARSETS`]; with Java's names on
+/// ([`java_charsets_spec`]) any alias Krishiv has a decoder for is taken.
+///
+/// # Errors
+/// `INVALID_PARAMETER_VALUE.CHARSET` for another name; `KRISHIV_UNSUPPORTED_FEATURE` for a charset
+/// without a decoder (UTF-16, UTF-32).
+pub(crate) fn file_charset(
+    o: &crate::options::FormatOptions,
+    class: &str,
+) -> crate::error::Result<Charset> {
+    let name = o.str("encoding").or_else(|| o.str("charset"));
+    let java = [JAVA_CHARSETS_CONF, LEGACY_JAVA_CHARSETS_CONF]
+        .iter()
+        .any(|c| o.bool(c) == Some(true));
+    if let Some(n) = name
+        && !java
+        && !SPARK_CHARSETS.iter().any(|s| s.eq_ignore_ascii_case(n))
+    {
+        return Err(krishiv_common::error::InvalidParameterValueCharset {
+            parameter: "`charset`".to_owned(),
+            function_name: format!("`{class}`"),
+            charsets: SPARK_CHARSETS.join(", "),
+            charset: n.to_owned(),
+        }
+        .into());
+    }
+    Charset::parse(name)
+}
+
+pub(crate) const JAVA_CHARSETS_CONF: &str = "krishiv.io.text.javaCharsets";
+pub(crate) const LEGACY_JAVA_CHARSETS_CONF: &str = "spark.sql.legacy.javaCharsets";
+
+/// One of the session's two switches for Java charset names in CSV and JSON files
+/// ([`JAVA_CHARSETS_CONF`], [`LEGACY_JAVA_CHARSETS_CONF`]), as a conf option.
+pub(crate) fn java_charsets_spec(conf: &'static str) -> crate::options::OptionSpec {
+    crate::options::OptionSpec {
+        name: conf,
+        kind: crate::options::OptionKind::Bool,
+        default: crate::options::OptionDefault::Bool(false),
+        conf_fallback: Some(conf),
+        metadata_key: false,
+        doc: "The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does.",
+    }
+}
+
 /// How lines end: `\n`, `\r` or `\r\n` (the default), or the `lineSep`
 /// option's bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]

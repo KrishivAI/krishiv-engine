@@ -65,7 +65,7 @@ pub(super) fn options(map: &Value) -> FormatOptions {
 }
 
 /// Options `map` under the session settings `conf` (a golden case's `conf`).
-fn options_under(map: &Value, conf: &Value) -> FormatOptions {
+pub(super) fn options_under(map: &Value, conf: &Value) -> FormatOptions {
     let mut config = Config::new();
     if let Some(c) = conf.as_object() {
         for (k, v) in c {
@@ -132,7 +132,7 @@ fn ddl_type(t: &str) -> DataType {
     }
 }
 
-fn ddl(s: &str) -> SchemaRef {
+pub(super) fn ddl(s: &str) -> SchemaRef {
     let mut fields = Vec::new();
     let mut depth = 0;
     let mut start = 0;
@@ -292,7 +292,7 @@ pub(super) fn read(
     read_split(bytes, o, req, ByteRange::whole(bytes.len() as u64))
 }
 
-fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
+pub(super) fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
     let mut rows = Vec::new();
     for b in batches {
         for i in 0..b.num_rows() {
@@ -1006,8 +1006,8 @@ fn written_files_read_back_and_unknown_codecs_are_refused() {
     let rows = rows_of(&got);
     assert_eq!(rows.len(), 18);
     assert_eq!(rows[3][1].as_deref(), Some("line\nbreak"));
-    // A multi-line reader turns every line end inside quotes into `\n`.
-    assert_eq!(rows[10][1].as_deref(), Some("a\nb"));
+    // The file's records end with `\n`, so a `\r` inside quotes stays, as Spark reads it.
+    assert_eq!(rows[10][1].as_deref(), Some("a\rb"));
     assert_eq!(rows[1][1].as_deref(), Some("a,b"));
     // Spark has no zstd text codec; the others are covered in `text::format_codec_tests`.
     let e = encode(
@@ -1061,15 +1061,6 @@ fn bad_option_values_are_typed_errors() {
             .or_else(|| infer(b"1\n", &o).err());
         assert_eq!(e.expect("error").error_class(), class, "{opts}");
     }
-    let user = BTreeMap::from([(
-        "mode".to_owned(),
-        OptionValue::from_user("mode", "WHATEVER".to_owned()),
-    )]);
-    let e = CsvFormat
-        .options()
-        .parse(&user, &Config::new())
-        .expect_err("mode");
-    assert_eq!(e.error_class(), Invalid);
 }
 
 #[test]
