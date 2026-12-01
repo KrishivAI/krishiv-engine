@@ -2031,8 +2031,9 @@ class DataFrame:
 
     def toArrow(self) -> Any:
         """The result as a ``pyarrow.Table`` (needs pyarrow). As PySpark's Connect client, it refuses a year-month or
-        calendar interval at any depth, by its Spark type. Top-level ``string_view`` and ``binary_view`` columns are
-        returned as ``string`` and ``binary``, which every Arrow reader accepts; ``pa.table(df)`` keeps the views."""
+        calendar interval at any depth, by its Spark type. ``string_view`` and ``binary_view`` columns and nested fields
+        are returned as ``string`` and ``binary``, which every Arrow reader accepts; ``pa.table(df)`` keeps the
+        views."""
         table = self._arrow()
         if any(_convert.not_collectable_arrow(f.type) for f in table.schema):
             raise PySparkTypeError(

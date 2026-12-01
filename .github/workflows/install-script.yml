@@ -47,7 +47,7 @@ jobs:
           - { image: "ubuntu:22.04", pre: "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null" }
           - { image: "ubuntu:24.04", pre: "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null" }
           - { image: "debian:12", pre: "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null" }
-          - { image: "fedora:41", pre: "dnf install -y -q curl >/dev/null" }
+          - { image: "fedora:41", pre: "command -v curl >/dev/null || dnf install -y -q curl >/dev/null" }
           - { image: "alpine:3.21", pre: "apk add --no-cache curl bash >/dev/null" }
     steps:
       - name: Harden the runner (audit egress)
@@ -57,7 +57,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Tests in the container (Alpine must refuse: no musl binary)
+      - name: "Tests in the container (Alpine must refuse: no musl binary)"
         env:
           IMAGE: ${{ matrix.image }}
           PRE: ${{ matrix.pre }}

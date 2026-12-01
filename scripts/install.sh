@@ -5,10 +5,10 @@
 #
 #   curl -fsSL https://krishiv.ai/install.sh | sh
 #
-# Picks the build for this machine (Linux x86-64 and aarch64 on glibc, macOS arm64), downloads it and
-# SHA256SUMS from the GitHub Release, checks the checksum and only then installs it. On x86-64 Linux
-# it takes the `x86-64-v3` build when the CPU has the features it needs and the plain `krishiv-compat`
-# build otherwise.
+# Picks the build for this machine (Linux x86-64 and aarch64 on glibc, macOS arm64 and, when the
+# release has it, macOS x86-64), downloads it and SHA256SUMS from the GitHub Release, checks the
+# checksum and only then installs it. On x86-64 Linux it takes the `x86-64-v3` build when the CPU has
+# the features it needs and the plain `krishiv-compat` build otherwise.
 #
 # Flags: --version X.Y.Z (same as KRISHIV_VERSION), --dry-run (say what would happen, change nothing),
 # --uninstall (remove the installed binary), --help.
@@ -31,7 +31,7 @@ die() { say "error: $*"; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # The flags the x86-64-v3 build needs (the same list as the CPU check at the binary's start).
-V3_FLAGS="avx avx2 bmi1 bmi2 fma f16c movbe abm"
+V3_FLAGS="pni ssse3 sse4_1 sse4_2 popcnt cx16 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave"
 
 fetch() { # url dest
   if have curl; then
@@ -120,7 +120,8 @@ pick_artifact() {
       if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
         echo krishiv-macos-arm64
       else
-        die "no prebuilt binary for an Intel Mac yet: use  cargo install krishiv-cli"
+        # Not every release has this build: a failed download says what to use instead.
+        echo krishiv-macos-x86_64
       fi ;;
     *) die "no build for $os $arch" ;;
   esac
@@ -177,7 +178,12 @@ main() {
   trap 'exit 130' INT TERM
 
   say "downloading $artifact"
-  fetch "$base/$artifact" "$tmp/$artifact" || die "could not download $base/$artifact (no such release or no build of $artifact in it; pip install krishiv is the fallback)"
+  case "$artifact" in
+    # There is no Intel Mac wheel, so pip is no fallback there.
+    krishiv-macos-x86_64) fallback="not every release has an Intel Mac build; use  cargo install krishiv-cli" ;;
+    *) fallback="pip install krishiv is the fallback" ;;
+  esac
+  fetch "$base/$artifact" "$tmp/$artifact" || die "could not download $base/$artifact (no such release or no build of $artifact in it; $fallback)"
   fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "could not download $base/SHA256SUMS"
 
   want=$(awk -v f="$artifact" '$2 == f || $2 == "*" f { print $1; exit }' "$tmp/SHA256SUMS")

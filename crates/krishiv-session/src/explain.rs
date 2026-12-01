@@ -446,7 +446,11 @@ impl DataFrame {
         // A cached relation with data shows as Spark's `InMemoryTableScan` (PY-036): the plan
         // that would run, its cached subplans replaced by scans of their snapshots.
         self.session.register_pending_caches().await;
-        let (substituted, _lease) = self.cache_substituted(&analysis)?;
+        let (substituted, _lease) = match self.cache_substituted(&analysis) {
+            Ok(s) => s,
+            Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
+            Err(e) => return Err(e),
+        };
         let shown = substituted.as_ref().unwrap_or(&analysis.analyzed);
         let (optimized, physical, scanned) =
             match self.session.physical_inspected(shown, &analysis.env).await {
@@ -471,7 +475,7 @@ impl DataFrame {
         );
         let mut text = krishiv_exec::profile::dense_ids(&render(mode, &parsed, &planned, &stats));
         if substituted.is_some() {
-            text = in_memory_table_scans(&text);
+            text = in_memory_nodes(&text);
         }
         // Which estimates came from distinct-value samples and which stayed
         // the defaults (only when a table was sampled, so a query that
@@ -778,11 +782,20 @@ fn f64_to_u64(v: f64) -> u64 {
     n
 }
 
-/// Renames the scans of hidden cache snapshots (`__krishiv_cache_<n>`) to Spark's
-/// `InMemoryTableScan` in a rendered plan.
-fn in_memory_table_scans(text: &str) -> String {
+/// Renames the scans of hidden cache snapshots (`__krishiv_cache_<n>`) in a rendered plan to
+/// Spark's node names: `InMemoryRelation` in a logical plan section, `InMemoryTableScan` elsewhere.
+fn in_memory_nodes(text: &str) -> String {
+    let mut logical = false;
     text.lines()
         .map(|line| {
+            if line.starts_with("== ") {
+                logical = line.ends_with("Logical Plan ==");
+            }
+            let node = if logical {
+                "InMemoryRelation"
+            } else {
+                "InMemoryTableScan"
+            };
             let lower = line.to_ascii_lowercase();
             match lower.find(crate::cache::CACHE_PREFIX) {
                 Some(at) => {
@@ -790,9 +803,9 @@ fn in_memory_table_scans(text: &str) -> String {
                         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                         .map_or(line.len(), |n| at + n);
                     let head = &line[..at];
-                    // `... Scan <provider> __krishiv_cache_1` -> `... InMemoryTableScan`.
+                    // `... Scan <provider> __krishiv_cache_1` -> `... <node>`.
                     let cut = head.rfind("Scan").unwrap_or(head.len());
-                    format!("{}InMemoryTableScan{}", &line[..cut], &line[end..])
+                    format!("{}{node}{}", &line[..cut], &line[end..])
                 }
                 None => line.to_owned(),
             }

@@ -37,7 +37,7 @@ check() { # name, expected-exit(0|1), expected output of installed binary (or "-
 }
 
 os=$(uname -s); arch=$(uname -m)
-v3="avx avx2 bmi1 bmi2 fma f16c movbe abm sse4_2"
+v3="pni ssse3 sse4_1 sse4_2 popcnt cx16 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave"
 if [ "$os" = Linux ] && { [ "$arch" = x86_64 ] || [ "$arch" = amd64 ]; }; then
   check v3-cpu 0 krishiv-linux-x86_64 KRISHIV_CPU_FLAGS="$v3"
   check old-cpu 0 krishiv-compat-linux-x86_64 KRISHIV_CPU_FLAGS="sse4_2 avx"
@@ -106,10 +106,16 @@ grep -q -- '--signer-workflow KrishivAI/krishiv-engine/.github/workflows/publish
   && echo "ok attestation-signer" || { echo "FAIL attestation-signer"; fails=$((fails + 1)); }
 attest attestation-skipped "$work/gh-bad" 0 'checksum ok' KRISHIV_NO_ATTEST=1
 
-# An Intel Mac has no prebuilt binary: say so before any download.
+# An Intel Mac takes the x86-64 macOS build; a release without it is refused with what to use instead.
 mkdir -p "$work/intelmac"; printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n' >"$work/intelmac/uname"; chmod +x "$work/intelmac/uname"
 rc=0; env PATH="$work/intelmac:$PATH" KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$work/bin-intel" sh "$script" >"$work/log-intel" 2>&1 || rc=$?
-if [ "$rc" != 0 ] && grep -q 'cargo install krishiv-cli' "$work/log-intel" && ! grep -q 'downloading' "$work/log-intel"; then echo "ok intel-mac-refused"; else echo "FAIL intel-mac-refused"; cat "$work/log-intel"; fails=$((fails + 1)); fi
+if [ "$rc" != 0 ] && grep -q 'downloading krishiv-macos-x86_64' "$work/log-intel" && grep -q 'cargo install krishiv-cli' "$work/log-intel" \
+  && [ ! -e "$work/bin-intel/krishiv" ]; then echo "ok intel-mac-missing-build"; else echo "FAIL intel-mac-missing-build"; cat "$work/log-intel"; fails=$((fails + 1)); fi
+
+mkdir -p "$work/rel-intel"; printf '#!/bin/sh\necho krishiv-macos-x86_64\n' >"$work/rel-intel/krishiv-macos-x86_64"
+(cd "$work/rel-intel" && sum krishiv-macos-x86_64 >SHA256SUMS)
+rc=0; env PATH="$work/intelmac:$PATH" KRISHIV_NO_ATTEST=1 KRISHIV_BASE_URL="file://$work/rel-intel" KRISHIV_INSTALL_DIR="$work/bin-intel-ok" sh "$script" >"$work/log-intel-ok" 2>&1 || rc=$?
+if [ "$rc" = 0 ] && [ "$("$work/bin-intel-ok/krishiv")" = krishiv-macos-x86_64 ]; then echo "ok intel-mac-installed"; else echo "FAIL intel-mac-installed"; cat "$work/log-intel-ok"; fails=$((fails + 1)); fi
 
 # Under Rosetta an Apple Silicon Mac reports x86_64: the arm64 build runs there.
 printf '#!/bin/sh\necho 1\n' >"$work/intelmac/sysctl"; chmod +x "$work/intelmac/sysctl"

@@ -82,7 +82,7 @@ Each release attaches the `krishiv` binary to its [GitHub release](https://githu
 with a `.sha256` file for each, an SBOM and a build provenance attestation.
 
 From 0.3.1 the quickest way is the install script (until that release, krishiv.ai does not serve it; download by
-hand as below). It picks the build for your machine (Linux x86-64 and aarch64, macOS arm64; on
+hand as below). It picks the build for your machine (Linux x86-64 and aarch64, macOS arm64 and, when the release has it, x86-64; on
 x86-64 Linux the `krishiv-compat` build when the CPU lacks AVX2), downloads it and `SHA256SUMS` from the release, checks the
 checksum and only then installs `krishiv` into `~/.local/bin`:
 
@@ -109,7 +109,8 @@ The script installs nothing, and says what to use instead, where there is no bui
 
 - Alpine and other musl systems: `pip install krishiv` (the musllinux wheel), the Docker image or a glibc
   distribution.
-- An Intel Mac: `cargo install krishiv-cli`. A shell running under Rosetta on Apple Silicon gets the arm64 build.
+- An Intel Mac, for a release without a macOS x86-64 build: `cargo install krishiv-cli`. A shell running under
+  Rosetta on Apple Silicon gets the arm64 build.
 - A system where the downloaded binary does not start (an older glibc, for example): an earlier install stays as
   it was.
 

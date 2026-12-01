@@ -55,17 +55,38 @@ def not_collectable(t: DataType) -> DataType | None:
     return next((x for x in _leaves(t) if isinstance(x, YearMonthIntervalType | CalendarIntervalType)), None)
 
 
-def without_views(table: Any) -> Any:
-    """``table`` with its top-level view columns cast to ``string`` / ``binary`` (PY-007)."""
+def _plain_type(t: Any) -> Any:
+    """The Arrow type ``t`` with every ``string_view`` / ``binary_view`` in it as ``string`` / ``binary``."""
     import pyarrow as pa
 
-    types = table.schema.types
-    if not any(pa.types.is_string_view(t) or pa.types.is_binary_view(t) for t in types):
+    def plain(f: Any) -> Any:
+        return f.with_type(_plain_type(f.type))
+
+    if pa.types.is_string_view(t):
+        return pa.string()
+    if pa.types.is_binary_view(t):
+        return pa.binary()
+    if pa.types.is_struct(t):
+        return pa.struct([plain(t.field(i)) for i in range(t.num_fields)])
+    if pa.types.is_map(t):
+        return pa.map_(plain(t.key_field), plain(t.item_field), keys_sorted=t.keys_sorted)
+    if pa.types.is_list(t):
+        return pa.list_(plain(t.value_field))
+    if pa.types.is_large_list(t):
+        return pa.large_list(plain(t.value_field))
+    if pa.types.is_fixed_size_list(t):
+        return pa.list_(plain(t.value_field), t.list_size)
+    return t
+
+
+def without_views(table: Any) -> Any:
+    """``table`` with its view columns, at any depth, cast to ``string`` / ``binary`` (PY-007)."""
+    import pyarrow as pa
+
+    target = [f.with_type(_plain_type(f.type)) for f in table.schema]
+    if all(f.type == t.type for f, t in zip(table.schema, target, strict=True)):
         return table
-    target = [
-        pa.string() if pa.types.is_string_view(t) else pa.binary() if pa.types.is_binary_view(t) else t for t in types
-    ]
-    return table.cast(pa.schema([f.with_type(t) for f, t in zip(table.schema, target, strict=True)]))
+    return table.cast(pa.schema(target, metadata=table.schema.metadata))
 
 
 def not_collectable_arrow(arrow_type: Any) -> str | None:
