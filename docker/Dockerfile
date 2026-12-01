@@ -16,7 +16,13 @@ ARG KRISHIV_GIT_SHA=unknown
 ENV KRISHIV_GIT_SHA=${KRISHIV_GIT_SHA} \
     CARGO_INCREMENTAL=0 \
     CARGO_TERM_COLOR=never
+# The image's cargo features: the build and its third-party notices read the same list.
+ARG KRISHIV_FEATURES=server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest
 WORKDIR /src
+# python3: .github/scripts/third_party_notices.py writes the image's third-party notices.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
 COPY . .
 # TARGETARCH is set by buildx (amd64, arm64).
 ARG TARGETARCH
@@ -25,7 +31,7 @@ ARG TARGETARCH
 # `cargo xtask pgo use` prints), as for the compat binary; there is no arm64 profile. The profile
 # applies only to crates with the training build's ids (version, features, --target; `cargo xtask
 # pgo check-ids`, which needs no xtask here: the krishiv-kernels id must be in the provenance).
-# The features are binaries.yml's RELEASE_FEATURES (an xtask test keeps them equal).
+# KRISHIV_FEATURES is binaries.yml's RELEASE_FEATURES (an xtask test keeps them equal).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     if [ "$TARGETARCH" = amd64 ]; then \
@@ -37,14 +43,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         TRIPLE=aarch64-unknown-linux-gnu; \
     fi \
     && cargo build --profile dist --locked --target "$TRIPLE" -p krishiv-cli \
-        --features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest \
+        --features "$KRISHIV_FEATURES" \
     && if [ "$TARGETARCH" = amd64 ]; then \
         rlib=$(ls -t target/"$TRIPLE"/dist/deps/libkrishiv_kernels-*.rlib | head -n 1) \
         && id=$(grep -aoE 'Cs[0-9A-Za-z]{1,11}_15krishiv_kernels' "$rlib" | sort | uniq -c | sort -rn | awk 'NR==1 {print $2}') \
         && { grep -qF "\"$id\"" pgo/krishiv-x86_64.provenance.toml \
              || { echo "krishiv-kernels id $id is not the PGO profile's (rerun cargo xtask pgo train)" >&2; exit 1; }; }; \
     fi \
-    && install -D target/"$TRIPLE"/dist/krishiv /out/krishiv
+    && install -D target/"$TRIPLE"/dist/krishiv /out/krishiv \
+    && python3 -I .github/scripts/third_party_notices.py --package krishiv-cli \
+        --cargo-args "--features $KRISHIV_FEATURES" --target "$TRIPLE" \
+        --title "the krishiv container image" --out /out/doc/THIRD-PARTY-NOTICES.txt \
+    && cp LICENSE NOTICE /out/doc/
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 # ca-certificates: TLS to object stores; curl: the health check; openssl: the first-start certificate.
@@ -56,6 +66,8 @@ RUN apt-get update \
     && install -d -o 10001 -g 10001 /data /var/lib/krishiv/tls
 VOLUME /data
 COPY --from=build /out/krishiv /usr/local/bin/krishiv
+# Krishiv's license and notice, and the third-party crates linked into the binary with their license texts.
+COPY --from=build /out/doc/ /usr/share/doc/krishiv/
 COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 USER 10001:10001
 WORKDIR /var/lib/krishiv

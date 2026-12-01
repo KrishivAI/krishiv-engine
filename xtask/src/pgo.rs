@@ -872,14 +872,13 @@ mod tests {
         assert!(docker.contains("--target \"$TRIPLE\""));
         assert!(docker.contains(&format!("TRIPLE={TARGET}")));
         assert!(docker.contains("_15krishiv_kernels"));
+        // The build and the image's third-party notices both read the ARG.
+        assert!(docker.contains("--features \"$KRISHIV_FEATURES\""));
         let features = docker
             .lines()
-            .find_map(|l| l.trim().strip_prefix("--features "))
+            .find_map(|l| l.trim().strip_prefix("ARG KRISHIV_FEATURES="))
             .unwrap();
-        assert_eq!(
-            feature_set(features.trim_end_matches('\\')),
-            feature_set(CLI_FEATURES)
-        );
+        assert_eq!(feature_set(features), feature_set(CLI_FEATURES));
 
         assert!(!read(".github/workflows/wheels.yml").contains("profile-use"));
     }

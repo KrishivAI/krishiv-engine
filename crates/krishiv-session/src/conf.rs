@@ -325,14 +325,41 @@ impl ConfStore {
 /// The zone Java's `TimeZone.getDefault` gives on this host, which is the
 /// default of `spark.sql.session.timeZone`.
 pub(crate) fn local_zone() -> String {
-    let tz = std::env::var("TZ").ok();
+    let tz = zone_env(cfg!(windows), std::env::var("TZ").ok());
     let link = std::fs::read_link("/etc/localtime").ok();
     let file = std::fs::read_to_string("/etc/timezone").ok();
+    let system = system_zone();
     local_zone_from(
         tz.as_deref(),
         link.as_deref().and_then(std::path::Path::to_str),
         file.as_deref(),
+        system.as_deref(),
     )
+}
+
+/// The `TZ` that decides the zone: none on Windows, where the JDK reads the
+/// zone Windows is set to (`GetDynamicTimeZoneInformation` mapped through
+/// `tzmappings`, `TimeZone_md.c`) and never `TZ`. From the JDK source, not a
+/// Spark run on Windows; the Windows wheel job sets a `TZ` that differs from
+/// the system zone and checks the system zone wins.
+fn zone_env(windows: bool, tz: Option<String>) -> Option<String> {
+    tz.filter(|_| !windows)
+}
+
+/// The IANA name of the zone Windows is set to (Windows has no
+/// `/etc/localtime`). Java maps the Windows zone through its own
+/// `tzmappings`, so for the same zone and region the name can differ from
+/// Java's (a legacy alias such as `Asia/Calcutta`, or another city of the
+/// same zone); [`java_zone_id`] keeps or drops the name as it is.
+#[cfg(windows)]
+fn system_zone() -> Option<String> {
+    iana_time_zone::get_timezone().ok()
+}
+
+/// Unix hosts name their zone through `/etc/localtime` or `/etc/timezone`.
+#[cfg(not(windows))]
+fn system_zone() -> Option<String> {
+    None
 }
 
 /// [`local_zone`] with its inputs as arguments. Checked against Spark 4.2.0
@@ -341,8 +368,14 @@ pub(crate) fn local_zone() -> String {
 /// links to (without `posix/`). Java compares a non-link `/etc/localtime` with the zoneinfo
 /// files; this reads `/etc/timezone` instead, else `UTC`. Java asks libc for
 /// the offset of a `TZ` it does not know, which reads POSIX strings
-/// ([`posix_zone_id`]).
-fn local_zone_from(tz: Option<&str>, link: Option<&str>, file: Option<&str>) -> String {
+/// ([`posix_zone_id`]). `system` is the platform's own zone name where it has
+/// no such files (Windows), read last.
+fn local_zone_from(
+    tz: Option<&str>,
+    link: Option<&str>,
+    file: Option<&str>,
+    system: Option<&str>,
+) -> String {
     if let Some(tz) = tz.filter(|tz| !tz.is_empty()) {
         let name = tz.strip_prefix(':').unwrap_or(tz);
         let name = name.strip_prefix("posix/").unwrap_or(name);
@@ -353,6 +386,7 @@ fn local_zone_from(tz: Option<&str>, link: Option<&str>, file: Option<&str>) -> 
     link.and_then(|link| link.rsplit_once("zoneinfo/"))
         .map(|(_, zone)| zone.strip_prefix("posix/").unwrap_or(zone))
         .or_else(|| file.map(str::trim))
+        .or(system)
         .and_then(java_zone_id)
         .unwrap_or_else(|| "UTC".to_owned())
 }
@@ -605,7 +639,7 @@ mod tests {
 
     use krishiv_common::config::Config;
 
-    use super::{ConfStore, get, local_zone_from};
+    use super::{ConfStore, get, local_zone_from, zone_env};
     use krishiv_common::config::{ANSI_ENABLED, PYTHON_UDTF_ARROW_ENABLED};
     use krishiv_plan::analyzer::SparkProfile;
 
@@ -738,7 +772,7 @@ mod tests {
     /// Every expected value comes from a Spark 4.2.0 run with that `TZ`.
     #[test]
     fn the_local_zone_is_the_one_java_picks() {
-        let tz = |tz| local_zone_from(Some(tz), Some("/x/zoneinfo/Asia/Dubai"), None);
+        let tz = |tz| local_zone_from(Some(tz), Some("/x/zoneinfo/Asia/Dubai"), None, None);
         for (input, expected) in [
             ("Asia/Kolkata", "Asia/Kolkata"),
             (":Asia/Tokyo", "Asia/Tokyo"),
@@ -770,22 +804,69 @@ mod tests {
     #[test]
     fn without_tz_the_local_zone_comes_from_the_system() {
         let link = "/usr/share/zoneinfo/Europe/Berlin";
-        assert_eq!(local_zone_from(None, Some(link), None), "Europe/Berlin");
         assert_eq!(
-            local_zone_from(None, Some("/usr/share/zoneinfo/posix/Asia/Tokyo"), None),
+            local_zone_from(None, Some(link), None, None),
+            "Europe/Berlin"
+        );
+        assert_eq!(
+            local_zone_from(
+                None,
+                Some("/usr/share/zoneinfo/posix/Asia/Tokyo"),
+                None,
+                None
+            ),
             "Asia/Tokyo"
         );
         assert_eq!(
-            local_zone_from(None, Some("../usr/share/zoneinfo/Etc/UTC"), None),
+            local_zone_from(None, Some("../usr/share/zoneinfo/Etc/UTC"), None, None),
             "Etc/UTC"
         );
         assert_eq!(
-            local_zone_from(None, None, Some("Asia/Tokyo\n")),
+            local_zone_from(None, None, Some("Asia/Tokyo\n"), None),
             "Asia/Tokyo"
         );
-        assert_eq!(local_zone_from(None, Some("/opt/oddity"), None), "UTC");
-        assert_eq!(local_zone_from(None, None, Some("Mars/Base\n")), "UTC");
-        assert_eq!(local_zone_from(None, None, None), "UTC");
+        assert_eq!(
+            local_zone_from(None, Some("/opt/oddity"), None, None),
+            "UTC"
+        );
+        assert_eq!(
+            local_zone_from(None, None, Some("Mars/Base\n"), None),
+            "UTC"
+        );
+        assert_eq!(local_zone_from(None, None, None, None), "UTC");
+    }
+
+    /// Windows has neither file; its own zone comes last, after `TZ`.
+    #[test]
+    fn without_zone_files_the_platform_zone_decides() {
+        let berlin = Some("Europe/Berlin");
+        assert_eq!(local_zone_from(None, None, None, berlin), "Europe/Berlin");
+        assert_eq!(
+            local_zone_from(Some("Asia/Tokyo"), None, None, berlin),
+            "Asia/Tokyo"
+        );
+        assert_eq!(
+            local_zone_from(Some(""), None, None, berlin),
+            "Europe/Berlin"
+        );
+        let link = Some("/usr/share/zoneinfo/Asia/Dubai");
+        assert_eq!(local_zone_from(None, link, None, berlin), "Asia/Dubai");
+        assert_eq!(local_zone_from(None, None, None, Some("Mars/Base")), "UTC");
+    }
+
+    #[test]
+    fn windows_ignores_tz_like_the_jdk() {
+        let ny = || Some("America/New_York".to_owned());
+        assert_eq!(zone_env(true, ny()), None);
+        assert_eq!(zone_env(false, ny()).as_deref(), Some("America/New_York"));
+        assert_eq!(zone_env(false, None), None);
+        // A Windows host set to Berlin with an inherited TZ: Berlin, as Java.
+        let berlin = Some("Europe/Berlin");
+        let tz = zone_env(true, ny());
+        assert_eq!(
+            local_zone_from(tz.as_deref(), None, None, berlin),
+            "Europe/Berlin"
+        );
     }
 
     #[test]
