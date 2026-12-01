@@ -21,7 +21,7 @@ pub enum Newline {
 
 impl Newline {
     /// The first line ending of `text`, inside quotes or not; `\n` for a text with none in its
-    /// first [`DETECTION_WINDOW`] code units. A `\r\n` cut by the window's end is `\r`.
+    /// first 1,048,576 UTF-16 code units. A `\r\n` cut by that window's end is `\r`.
     #[must_use]
     pub fn of(text: &str) -> Self {
         let bytes = text.as_bytes();
