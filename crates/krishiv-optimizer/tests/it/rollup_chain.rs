@@ -225,7 +225,7 @@ fn assert_finalises(sql: &str) -> Plan {
 /// The rule fires and keeps F-C2's merge above the union.
 #[expect(
     dead_code,
-    reason = "refusal cases arrive with F-C2b's tests (commit 6)"
+    reason = "kept for refusal cases SQL can reach; the hand-built ones are in the rule's unit tests"
 )]
 fn assert_merges(sql: &str) {
     let on = assert_fires(sql);
@@ -335,5 +335,43 @@ fn expressions_over_the_merges_keep_their_rows() {
     assert_fires(
         "SELECT a, b, c, d, t + 1 FROM (SELECT a, b, c, d, sum(w) AS t, count(*) AS n FROM r \
          GROUP BY ROLLUP(a, b, c, d))",
+    );
+}
+
+/// Operators over a finalised alias: the second optimizer pass (CSE, prune, pushdown,
+/// project inlining) must not move a predicate, a sort key, an outer aggregate or a join key
+/// below the `FinalizeState` that computes it. Each runs against the unoptimized rows.
+#[test]
+fn a_filter_on_a_finalised_alias_stays_above() {
+    assert_finalises(
+        "SELECT a, b, c, d, sum(w) AS s FROM r GROUP BY ROLLUP(a, b, c, d) HAVING sum(w) > 10",
+    );
+    assert_finalises(
+        "SELECT * FROM (SELECT a, b, c, d, sum(w) AS s FROM r GROUP BY ROLLUP(a, b, c, d)) \
+         WHERE s > 10",
+    );
+}
+
+#[test]
+fn an_outer_aggregate_reads_the_finalised_rows() {
+    run(
+        "SELECT a, sum(s), count(*) FROM (SELECT a, b, c, d, sum(w) AS s FROM r \
+         GROUP BY ROLLUP(a, b, c, d)) GROUP BY a",
+    );
+}
+
+#[test]
+fn a_sort_on_a_finalised_alias_keeps_its_order() {
+    assert_finalises(
+        "SELECT a, b, c, d, sum(w) AS s FROM r GROUP BY ROLLUP(a, b, c, d) \
+         ORDER BY s DESC, a, b, c, d LIMIT 7",
+    );
+}
+
+#[test]
+fn a_self_join_on_a_finalised_alias_keeps_its_rows() {
+    run(
+        "WITH g AS (SELECT a, b, c, d, sum(w) AS s FROM r GROUP BY ROLLUP(a, b, c, d)) \
+         SELECT x.a, x.b, y.c, x.s FROM g x JOIN g y ON x.s = y.s AND x.a = y.a",
     );
 }
