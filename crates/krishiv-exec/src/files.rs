@@ -30,10 +30,9 @@
 //! all of them. Local paths and cloud URLs (`s3://`, `s3a://`, `gs://`,
 //! `abfs://`, `abfss://`, `az://`, resolved by [`ObjectPaths`] through the
 //! [`StoreRegistry`]) are supported. Not yet supported, failing with
-//! `KRISHIV_UNSUPPORTED_FEATURE`: paths with any other scheme, file sources Spark
-//! knows but the engine has no [`FileFormat`] for, and merging the files'
-//! schemas (`mergeSchema`). A name Spark does not know at all fails with
-//! Spark's `DATA_SOURCE_NOT_FOUND`.
+//! `KRISHIV_UNSUPPORTED_FEATURE`: paths with any other scheme and file sources Spark
+//! knows but the engine has no [`FileFormat`] for. A name Spark does not know at all
+//! fails with Spark's `DATA_SOURCE_NOT_FOUND`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -43,9 +42,9 @@ use arrow_schema::{FieldRef, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    CannotMergeIncompatibleDataType, ErrorClass, FailedReadFileUnsupportedFileSystem,
-    InvalidEmptyLocation, KrishivError, KrishivUnsupportedFeature, PathNotFound,
-    UnableToInferSchema,
+    CannotMergeIncompatibleDataType, CannotMergeSchemas, ErrorClass,
+    FailedReadFileUnsupportedFileSystem, InvalidEmptyLocation, KrishivError,
+    KrishivUnsupportedFeature, PathNotFound, UnableToInferSchema,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{
@@ -1325,23 +1324,39 @@ impl FileReads {
 }
 
 /// Spark's `StructType.merge`: the columns of `a`, then those only in `b`;
-/// a column in both keeps its type (structs merge field by field) and is
-/// nullable if either is.
+/// a column in both keeps its type (structs merge field by field, decimals of
+/// one scale take the larger precision) and is nullable if either is.
 ///
 /// # Errors
-/// `CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE` when a column has two types.
+/// `CANNOT_MERGE_SCHEMAS` naming both schemas when a column has two types,
+/// caused by `CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE` naming that column's types
+/// (Spark's `SchemaMergeUtils`).
 fn merge_schemas(a: &SchemaRef, b: &SchemaRef, case_sensitive: bool) -> Result<SchemaRef> {
-    let fields = merge_fields(a.fields(), b.fields(), case_sensitive)?;
+    let refused = |x: &FieldRef, y: &FieldRef| {
+        let sql = |s: &SchemaRef| {
+            let t = arrow_schema::DataType::Struct(s.fields().clone());
+            sql_type(&arrow_schema::Field::new("s", t, true))
+        };
+        KrishivError::from(CannotMergeSchemas {
+            left: sql(a),
+            right: sql(b),
+        })
+        .with_cause(merge_refusal(x, x.data_type(), y, y.data_type()).into())
+    };
+    let fields = merge_fields(a.fields(), b.fields(), case_sensitive, &refused)?;
     Ok(Arc::new(arrow_schema::Schema::new_with_metadata(
         fields,
         a.metadata().clone(),
     )))
 }
 
+/// The merged columns of `a` and `b`. `refused` words the error of a column
+/// both have whose types do not merge.
 fn merge_fields(
     a: &arrow_schema::Fields,
     b: &arrow_schema::Fields,
     case_sensitive: bool,
+    refused: &dyn Fn(&FieldRef, &FieldRef) -> KrishivError,
 ) -> Result<Vec<FieldRef>> {
     let same = |x: &str, y: &str| {
         if case_sensitive {
@@ -1354,7 +1369,9 @@ fn merge_fields(
     for f in a {
         match b.iter().find(|g| same(g.name(), f.name())) {
             None => out.push(Arc::clone(f)),
-            Some(g) => out.push(merge_field(f, g, case_sensitive)?),
+            Some(g) => {
+                out.push(merge_field(f, g, case_sensitive).map_err(|_| refused(f, g))?);
+            }
         }
     }
     out.extend(
@@ -1378,7 +1395,11 @@ fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<Field
         }
         (x, y) if x == y => x.clone(),
         (Arrow::Struct(x), Arrow::Struct(y)) => {
-            Arrow::Struct(merge_fields(x, y, case_sensitive)?.into())
+            // The top-level column words the refusal, so this one is replaced.
+            let refused = |f: &FieldRef, g: &FieldRef| {
+                merge_refusal(f, f.data_type(), g, g.data_type()).into()
+            };
+            Arrow::Struct(merge_fields(x, y, case_sensitive, &refused)?.into())
         }
         // Collections merge their element (or key and value) types the same way.
         (Arrow::List(x), Arrow::List(y)) => Arrow::List(merge_field(x, y, case_sensitive)?),
@@ -1388,7 +1409,10 @@ fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<Field
         (Arrow::Map(x, sorted), Arrow::Map(y, _)) => {
             Arrow::Map(merge_field(x, y, case_sensitive)?, *sorted)
         }
-        (x, y) => return Err(merge_refusal(a, x, b, y).into()),
+        (x, y) => match wider_decimal(x, y) {
+            Some(wider) => wider,
+            None => return Err(merge_refusal(a, x, b, y).into()),
+        },
     };
     Ok(Arc::new(
         a.as_ref()
@@ -1396,6 +1420,21 @@ fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<Field
             .with_data_type(data_type)
             .with_nullable(nullable),
     ))
+}
+
+/// Of two decimals of one scale, the type with the larger precision (on the
+/// carrier that precision uses), which reads both.
+fn wider_decimal(
+    x: &arrow_schema::DataType,
+    y: &arrow_schema::DataType,
+) -> Option<arrow_schema::DataType> {
+    use arrow_schema::DataType as Arrow;
+    let parts = |t: &Arrow| match t {
+        Arrow::Decimal32(p, s) | Arrow::Decimal64(p, s) | Arrow::Decimal128(p, s) => Some((*p, *s)),
+        _ => None,
+    };
+    let ((p, s), (q, t)) = (parts(x)?, parts(y)?);
+    (s == t).then(|| if p >= q { x.clone() } else { y.clone() })
 }
 
 /// The precision of a TIMESTAMP(p) / TIMESTAMP_NTZ(p) field (`None` for any other field).
@@ -1419,12 +1458,18 @@ fn merge_refusal(
     let sql = |f: &FieldRef, t: &arrow_schema::DataType| {
         let field =
             arrow_schema::Field::new(f.name(), t.clone(), true).with_metadata(f.metadata().clone());
-        DataType::from_arrow_field(&field).map_or_else(|_| format!("{t}"), |d| d.sql())
+        sql_type(&field)
     };
     CannotMergeIncompatibleDataType {
-        left: format!("\"{}\"", sql(a, x)),
-        right: format!("\"{}\"", sql(b, y)),
+        left: sql(a, x),
+        right: sql(b, y),
     }
+}
+
+/// A field's type as Spark's messages quote it: `"INT"`.
+fn sql_type(f: &arrow_schema::Field) -> String {
+    let sql = DataType::from_arrow_field(f).map_or_else(|_| f.data_type().to_string(), |d| d.sql());
+    format!("\"{sql}\"")
 }
 
 /// How a read lists files: `recursiveFileLookup` (every file below the

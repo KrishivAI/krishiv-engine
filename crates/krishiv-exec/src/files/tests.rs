@@ -350,3 +350,21 @@ fn merging_timestamp_fields_of_two_precisions_is_refused() {
     let merged = merge_field(&ntz(7, "t"), &ntz(7, "t"), true).map_err(|e| e.to_string());
     assert_eq!(merged.map(|f| nanos_precision(&f)), Ok(Some(7)),);
 }
+
+#[test]
+fn merged_decimals_of_one_scale_take_the_larger_precision_and_its_carrier() {
+    use arrow_schema::DataType as Arrow;
+    let merged = |a: Arrow, b: Arrow| {
+        let field = |t| Arc::new(arrow_schema::Field::new("c", t, true));
+        merge_field(&field(a), &field(b), true)
+            .map(|f| f.data_type().clone())
+            .map_err(|e| e.error_class().name())
+    };
+    let (narrow, wide) = (Arrow::Decimal64(9, 2), Arrow::Decimal128(20, 2));
+    assert_eq!(merged(narrow.clone(), wide.clone()), Ok(wide.clone()));
+    assert_eq!(merged(wide.clone(), narrow.clone()), Ok(wide));
+    assert_eq!(
+        merged(narrow, Arrow::Decimal64(9, 3)),
+        Err("CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE")
+    );
+}
