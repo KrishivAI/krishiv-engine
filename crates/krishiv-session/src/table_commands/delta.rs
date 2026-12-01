@@ -65,8 +65,11 @@ pub(super) fn keep_not_null(
 
 /// Whether `path` is absolute as Hadoop's `Path.isAbsolute` reads it: a leading `/`, or a URI
 /// scheme followed by one (`file:/t`, `s3://b/t`).
+/// On Windows a drive path (`C:\Users\t`, `C:/Users/t`) is absolute too.
 fn absolute(path: &str) -> bool {
     path.starts_with('/')
+        || (cfg!(windows)
+            && matches!(path.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic()))
         || path.split_once(':').is_some_and(|(scheme, rest)| {
             !scheme.is_empty()
                 && scheme
@@ -480,8 +483,13 @@ impl Session {
         // the occupancy check, the directory made and the table written all use that path.
         let checked = match qualified.strip_prefix("file:") {
             Some(local) => Some(
-                self.authorize_path(Path::new(local), &[Privilege::Create], StatementClass::Ddl)
-                    .await?,
+                // `native_path`: on Windows `file:/C:/t` names `C:/t`, not `/C:/t` on the current drive
+                self.authorize_path(
+                    &krishiv_exec::files::native_path(local),
+                    &[Privilege::Create],
+                    StatementClass::Ddl,
+                )
+                .await?,
             ),
             None => {
                 self.authorize_qualified_root(
