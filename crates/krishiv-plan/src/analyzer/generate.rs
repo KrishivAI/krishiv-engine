@@ -408,6 +408,8 @@ impl Resolver<'_> {
             ExprNode::Literal(Literal::Integer(n)) => Some(i64::from(*n)),
             _ => match self.fold(&count.expr, self.ctx.conf.ansi) {
                 Some(super::Constant::Integral(n)) => Some(n),
+                // A NULL count reads as 0, which Spark's range check refuses.
+                Some(super::Constant::Null) => Some(0),
                 _ => None,
             },
         };
