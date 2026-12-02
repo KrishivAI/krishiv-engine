@@ -109,7 +109,12 @@ fn documents_nest_to_jacksons_limit_and_no_further() {
         get(&deepest, &format!("${}", "[0]".repeat(1000))),
         Some("1".to_owned())
     );
-    assert!(get(&deepest, &format!("${}", "[*]".repeat(1000))).is_some());
+    // Spark 4.2.0 (`spark-shell`): `n` wildcards over `n` levels give `1`, `[1]`, `[1]`, `[[1]]`,
+    // ..., that is `n / 2` levels (`n` even) or `(n - 1) / 2` (`n` odd, 3 and up).
+    assert_eq!(
+        get(&deepest, &format!("${}", "[*]".repeat(1000))),
+        Some(nested(500))
+    );
     let skipped = format!("{{\"a\":{},\"b\":2}}", nested(999));
     assert_eq!(get(&skipped, "$.b"), Some("2".to_owned()));
     let past = nested(1100);

@@ -1808,3 +1808,47 @@ fn read_more_map_key_shapes() {
     let out = read(&[Some("{\"1e2\":1}")], &target, &opts);
     assert!(!out.as_any().downcast_ref::<MapArray>().unwrap().is_null(0));
 }
+
+#[test]
+fn a_struct_map_key_is_escaped_once_and_has_no_layout_of_its_own() {
+    // The key prints as the array of its values (no escaping, no `pretty` layout of its own);
+    // the field name is then escaped once, as `JacksonGenerator.writeMapData` writes it.
+    let key_fields = vec![
+        Field::new("a", DataType::Int32, true),
+        Field::new("b", DataType::Utf8View, true),
+    ];
+    let keys = StructArray::new(
+        key_fields.clone().into(),
+        vec![
+            Arc::new(Int32Array::from(vec![Some(1)])) as ArrayRef,
+            Arc::new(StringViewArray::from(vec![Some("\u{e9}")])) as ArrayRef,
+        ],
+        None,
+    );
+    let values: ArrayRef = Arc::new(Int32Array::from(vec![Some(9)]));
+    let entries = StructArray::new(
+        vec![
+            Field::new("key", DataType::Struct(key_fields.into()), false),
+            Field::new("value", DataType::Int32, true),
+        ]
+        .into(),
+        vec![Arc::new(keys) as ArrayRef, values],
+        None,
+    );
+    let field = Arc::new(Field::new("entries", entries.data_type().clone(), false));
+    let map: ArrayRef = Arc::new(MapArray::new(
+        field,
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 1])),
+        entries,
+        None,
+        false,
+    ));
+    let escaped = opts_map(&[("writeNonAsciiCharacterAsCodePoint", "true")]);
+    assert_eq!(
+        write(&map, &escaped),
+        [Some("{\"[1,\\\"\\u00E9\\\"]\":9}".to_owned())]
+    );
+    let pretty = opts_map(&[("pretty", "true")]);
+    let text = write(&map, &pretty).remove(0).expect("a row");
+    assert!(text.contains("\"[1,\\\"\u{e9}\\\"]\" : 9"), "{text}");
+}

@@ -224,10 +224,10 @@ fn a_select_list_json_tuple_takes_a_list_of_names() {
     assert_eq!(
         rows(
             &s,
-            "select json_tuple(s, 'a', 'b') as (k, v) from (select '{\"a\":1,\"b\":2}' s)"
+            "select v, k from (select json_tuple(s, 'a', 'b') as (k, v) from (select '{\"a\":1,\"b\":2}' s))"
         )
         .expect("rows"),
-        ["1,2"]
+        ["2,1"]
     );
     assert_eq!(
         class_of(
@@ -240,5 +240,29 @@ fn a_select_list_json_tuple_takes_a_list_of_names() {
     assert_eq!(
         rows(&s, "select stack(2, 'a', 1, 'b', 2) as (k, v)").expect("rows"),
         ["a,1", "b,2"]
+    );
+}
+
+#[test]
+fn a_json_tuple_nested_in_a_json_tuple_argument_is_a_nested_generator() {
+    let s = Session::new().expect("session");
+    assert_eq!(
+        class_of(
+            &s,
+            "select * from (select '{\"a\":\"x\"}' s) lateral view json_tuple(cast(json_tuple(s, 'a') as string), 'a') jt as a"
+        ),
+        ErrorClass::UnsupportedGeneratorNestedInExpressions
+    );
+}
+
+#[test]
+fn a_stack_count_that_fails_to_fold_raises_the_fold_error() {
+    let s = Session::new().expect("session");
+    assert_eq!(
+        class_of(
+            &s,
+            "select * from (select 1 x) lateral view stack(cast('bad' as int), 1) t as c"
+        ),
+        ErrorClass::CastInvalidInput
     );
 }

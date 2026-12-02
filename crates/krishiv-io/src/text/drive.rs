@@ -36,7 +36,11 @@ pub(crate) trait InferPartition: Send + Sized + 'static {
 /// compressed chunk is inflated as it is pushed. Without a runtime it runs on
 /// the caller's task. The bytes the reader holds after a push are reserved
 /// from the query's pool, waiting for memory, so partitions in flight stay
-/// within the limit. A dropped future leaves at most the chunk being inferred
+/// within the limit once they are reserved. The reservation follows the push
+/// (the inflated size is known only after it), so each partition in flight can
+/// hold one chunk's inflated bytes that the pool has not yet admitted; with
+/// partitions inferred together the unreserved overshoot is at most one chunk
+/// per lane (a lane per core), an accepted bound that is not checked up front. A dropped future leaves at most the chunk being inferred
 /// to finish.
 pub(crate) async fn infer_partition<P: InferPartition>(
     io: &IoContext,

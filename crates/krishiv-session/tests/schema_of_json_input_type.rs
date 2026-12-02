@@ -73,13 +73,17 @@ fn null_and_columns_are_refused_first_as_before() {
         ErrorClass::DatatypeMismatchNonFoldableInput
     );
     // A string still works.
+    // Spark 4.2.0: `STRUCT<a: BIGINT>` (a `spark-shell` run).
     let ok = block_on(async {
         s.sql("select schema_of_json('{\"a\":1}')")
             .await?
             .collect()
             .await
-    });
-    assert!(ok.is_ok());
+    })
+    .expect("a string constant");
+    let column = arrow_cast::cast(ok[0].column(0), &arrow_schema::DataType::Utf8).expect("cast");
+    let column = arrow_array::cast::AsArray::as_string::<i32>(&column);
+    assert_eq!(column.value(0), "STRUCT<a: BIGINT>");
 }
 
 #[test]
@@ -89,8 +93,10 @@ fn before_4_3_the_check_is_not_made() {
         .build()
         .expect("session");
     let e = error_of(&s, "select schema_of_json(1)");
-    assert_ne!(
+    // The engine's own refusal (Spark 4.2.0 fails with a ClassCastException in the evaluator).
+    assert_eq!(
         e.error_class(),
-        ErrorClass::DatatypeMismatchUnexpectedInputType
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
     );
 }

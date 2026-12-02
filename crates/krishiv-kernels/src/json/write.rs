@@ -80,6 +80,7 @@ fn internal(message: String) -> KrishivError {
 }
 
 /// The compiled output patterns of one call.
+#[derive(Clone)]
 struct Output {
     /// `dateFormat`, or Spark's default.
     date: DateTimePattern,
@@ -587,18 +588,33 @@ fn write_key(
             text.push_str(&base64::encode(&col_bytes(keys, index)));
             Ok(())
         }
-        ArrowType::Struct(_) => {
-            let st = keys.as_struct();
-            text.push('[');
-            for (i, child) in st.columns().iter().enumerate() {
-                if i > 0 {
-                    text.push(',');
+        // A key that is not text is Spark's `toString` of it: no layout and no escaping of its
+        // own (the field name's escaping, applied once by the caller, covers it).
+        other => {
+            let plain = Output {
+                pretty: false,
+                escape_non_ascii: false,
+                ..ctx.out.clone()
+            };
+            let plain_ctx = Ctx {
+                out: &plain,
+                zone: ctx.zone,
+                depth: std::cell::Cell::new(0),
+            };
+            if let ArrowType::Struct(_) = other {
+                let st = keys.as_struct();
+                text.push('[');
+                for (i, child) in st.columns().iter().enumerate() {
+                    if i > 0 {
+                        text.push(',');
+                    }
+                    write_value(child, index, text, &plain_ctx)?;
                 }
-                write_value(child, index, text, ctx)?;
+                text.push(']');
+                Ok(())
+            } else {
+                write_value(keys, index, text, &plain_ctx)
             }
-            text.push(']');
-            Ok(())
         }
-        _ => write_value(keys, index, text, ctx),
     }
 }

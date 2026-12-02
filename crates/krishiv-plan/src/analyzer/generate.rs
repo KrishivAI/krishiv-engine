@@ -202,10 +202,14 @@ impl Resolver<'_> {
         if json_tuple.is_some() {
             // The call is an ordinary scalar call of the kernel here (as in a select list,
             // `Resolver::generator_project`): the node leaves no generator call in the plan.
-            b.expr = b.expr.transform_up(&mut |e| match &e.node {
+            // Only the call the wrapper introduced (the outermost generator) is demoted: a
+            // generator nested in its argument stays one, for the nested-generator check below.
+            let mut demoted = false;
+            b.expr = b.expr.transform_down(&mut |e| match &e.node {
                 ExprNode::Resolved(ResolvedExpr::Function(f))
-                    if f.kind == crate::FunctionKind::Generator =>
+                    if f.kind == crate::FunctionKind::Generator && !demoted =>
                 {
+                    demoted = true;
                     let call = crate::ResolvedFunction {
                         kind: crate::FunctionKind::Scalar,
                         ..f.clone()
@@ -410,6 +414,10 @@ impl Resolver<'_> {
                 Some(super::Constant::Integral(n)) => Some(n),
                 // A NULL count reads as 0, which Spark's range check refuses.
                 Some(super::Constant::Null) => Some(0),
+                // A count that fails to fold raises that error at the argument.
+                Some(super::Constant::Error(e)) => {
+                    return Err(AnalysisError::new(e, count.expr.origin));
+                }
                 _ => None,
             },
         };
