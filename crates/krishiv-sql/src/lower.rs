@@ -949,14 +949,38 @@ impl Lowerer {
 
     /// `LATERAL VIEW [OUTER] generator(arg) table AS columns` over `plan`:
     /// a [`PlanNode::Generate`] per view, in order, as Spark's `AstBuilder`
-    /// stacks them. Only the one-argument generators (`explode`,
-    /// `posexplode`, `inline` and their `_outer` forms) are lowered.
+    /// stacks them. The one-argument generators (`explode`, `posexplode`,
+    /// `inline`, `variant_explode` and their `_outer` forms), `stack` and
+    /// `json_tuple` are lowered.
     fn lateral_views(&mut self, mut plan: LogicalPlan, views: &[LateralView]) -> R<LogicalPlan> {
         for v in views {
             let [name] = &v.function.parts[..] else {
                 return Err(unsupported("a qualified generator name", v.span));
             };
             let lower = name.value.to_ascii_lowercase();
+            // `stack` and `json_tuple` are generated as `inline` over the rows the
+            // analyzer builds from the call itself (`Resolver::generate_node`).
+            if matches!(lower.as_str(), "stack" | "json_tuple") {
+                let args = v
+                    .args
+                    .iter()
+                    .map(|a| self.expr(a).map(arc))
+                    .collect::<R<Vec<_>>>()?;
+                let call = arc(self.call(&lower, args, v.span));
+                plan = self.node(
+                    PlanNode::Generate {
+                        input: arc(plan),
+                        kind: krishiv_plan::GeneratorKind::Inline,
+                        outer: v.outer,
+                        arg: call,
+                        output: Vec::new(),
+                        names: v.columns.iter().map(|c| c.value.clone()).collect(),
+                        qualifier: Some(v.table.value.clone()),
+                    },
+                    v.span,
+                );
+                continue;
+            }
             let Some((kind, outer_name)) = krishiv_plan::GeneratorKind::of_name(&lower) else {
                 return Err(unsupported(
                     &format!("the generator function {}", name.value),

@@ -89,6 +89,24 @@ fn generated(kind: GeneratorKind, ty: &DataType) -> Option<Vec<(String, DataType
     }
 }
 
+/// `json_tuple(..)` as the array of its one struct (`array(json_tuple(..))`), the
+/// rows `inline` generates a `LATERAL VIEW`'s one row from; any other
+/// argument gives `None`.
+fn json_tuple_rows(arg: &Arc<Expr>) -> Option<Arc<Expr>> {
+    let ExprNode::Function(f) = &arg.node else {
+        return None;
+    };
+    if !f
+        .unqualified()
+        .is_some_and(|n| n.eq_ignore_ascii_case("json_tuple"))
+    {
+        return None;
+    }
+    Some(Arc::new(
+        Expr::function("array", vec![(**arg).clone()]).with_origin(arg.origin),
+    ))
+}
+
 impl Resolver<'_> {
     /// `e`, raised resolving the generators under a select list, as Spark
     /// raises it: a generator argument naming an alias written earlier in
@@ -178,7 +196,28 @@ impl Resolver<'_> {
         let cx = Self::cx(&scope, &rels, env, "Generate");
         let arg = &self.stack_rows(arg, &cx)?;
         let arg = &self.unnest_rows(arg, &cx)?;
+        let json_tuple = json_tuple_rows(arg);
+        let arg = json_tuple.as_ref().unwrap_or(arg);
         let mut b = self.bind(arg, &cx)?;
+        if json_tuple.is_some() {
+            // The call is an ordinary scalar call of the kernel here (as in a select list,
+            // `Resolver::generator_project`): the node leaves no generator call in the plan.
+            b.expr = b.expr.transform_up(&mut |e| match &e.node {
+                ExprNode::Resolved(ResolvedExpr::Function(f))
+                    if f.kind == crate::FunctionKind::Generator =>
+                {
+                    let call = crate::ResolvedFunction {
+                        kind: crate::FunctionKind::Scalar,
+                        ..f.clone()
+                    };
+                    Ok::<_, AnalysisError>(Arc::new(
+                        Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call)))
+                            .with_origin(e.origin),
+                    ))
+                }
+                _ => Ok(e),
+            })?;
+        }
         // `variant_explode` expects a VARIANT: an untyped NULL is cast to one
         // (and gives no rows), as `ExpectsInputTypes` casts it.
         if kind == GeneratorKind::VariantExplode

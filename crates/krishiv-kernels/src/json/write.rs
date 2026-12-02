@@ -14,6 +14,13 @@
 //! them). Binary prints base64. A map key that is not a string prints
 //! as its JSON value does, except a struct key, which prints as the JSON
 //! array of its values (`{"[1,2]":...}`, as Spark does).
+//!
+//! `pretty` is Jackson's `DefaultPrettyPrinter`, as Spark 4.3.0 prints it:
+//! an object opens `{`, puts each member on its own line indented two
+//! spaces per object level as `"name" : value`, and closes on a line of its
+//! own (`{ }` when empty); an array stays on one line as `[ 1, 2 ]` (`[ ]`
+//! when empty) and adds no level. `writeNonAsciiCharacterAsCodePoint` writes
+//! every character past U+007F as `\uXXXX` UTF-16 escapes, names included.
 
 use std::sync::Arc;
 
@@ -48,7 +55,11 @@ pub fn write_json(
     zone: &dyn TimeZoneRules,
 ) -> Result<ArrayRef, KrishivError> {
     let out = Output::new(opts)?;
-    let ctx = Ctx { out: &out, zone };
+    let ctx = Ctx {
+        out: &out,
+        zone,
+        depth: std::cell::Cell::new(0),
+    };
     let mut strs = Vec::with_capacity(values.len());
     for row in 0..values.len() {
         if values.is_null(row) {
@@ -83,6 +94,10 @@ struct Output {
     /// `ignoreNullFields` (Spark's default): struct fields that are `NULL`
     /// are not written (maps and arrays still write `null`).
     ignore_null_fields: bool,
+    /// `pretty`.
+    pretty: bool,
+    /// `writeNonAsciiCharacterAsCodePoint`.
+    escape_non_ascii: bool,
 }
 
 impl Output {
@@ -105,6 +120,8 @@ impl Output {
             time: opts.time_output.clone(),
             sort_keys: opts.sort_keys,
             ignore_null_fields: opts.ignore_null_fields,
+            pretty: opts.pretty,
+            escape_non_ascii: opts.escape_non_ascii,
         })
     }
 }
@@ -113,6 +130,38 @@ impl Output {
 struct Ctx<'a> {
     out: &'a Output,
     zone: &'a dyn TimeZoneRules,
+    /// The object levels open around the value being written (`pretty`).
+    depth: std::cell::Cell<usize>,
+}
+
+impl Ctx<'_> {
+    /// A quoted string, its non-ASCII characters escaped when asked.
+    fn quote(&self, s: &str, text: &mut String) {
+        if self.out.escape_non_ascii {
+            text.push('"');
+            for c in s.chars() {
+                if u32::from(c) > 0x7F {
+                    let mut pair = [0_u16; 2];
+                    for unit in c.encode_utf16(&mut pair) {
+                        push_unit(*unit, text);
+                    }
+                } else {
+                    push_escaped(c, text);
+                }
+            }
+            text.push('"');
+        } else {
+            push_quoted(s, text);
+        }
+    }
+
+    /// A line break and the indentation of `level` object levels.
+    fn line(level: usize, text: &mut String) {
+        text.push('\n');
+        for _ in 0..level {
+            text.push_str("  ");
+        }
+    }
 }
 
 /// One value (known valid) as JSON text.
@@ -157,7 +206,7 @@ fn write_value(
             if v.is_finite() {
                 text.push_str(&java_float_string32(v));
             } else {
-                push_quoted(&java_float_string32(v), text);
+                ctx.quote(&java_float_string32(v), text);
             }
         }
         ArrowType::Float64 => {
@@ -166,7 +215,7 @@ fn write_value(
             if v.is_finite() {
                 text.push_str(&java_double_string(v));
             } else {
-                push_quoted(&java_double_string(v), text);
+                ctx.quote(&java_double_string(v), text);
             }
         }
         ArrowType::Decimal128(..) => {
@@ -177,7 +226,7 @@ fn write_value(
             text.push_str(&java_decimal_string(v, *s));
         }
         ArrowType::Utf8View | ArrowType::Utf8 | ArrowType::LargeUtf8 => {
-            push_quoted(&col_str(col, row), text);
+            ctx.quote(&col_str(col, row), text);
         }
         ArrowType::BinaryView | ArrowType::Binary | ArrowType::LargeBinary => {
             push_quoted(&base64::encode(&col_bytes(col, row)), text);
@@ -185,7 +234,7 @@ fn write_value(
         ArrowType::Date32 => {
             let days = col.as_primitive::<Date32Type>().value(row);
             let rendered = ctx.out.date.format_date(days)?;
-            push_quoted(&rendered, text);
+            ctx.quote(&rendered, text);
         }
         ArrowType::Time64(TimeUnit::Nanosecond) => {
             let nanos = col.as_primitive::<Time64NanosecondType>().value(row);
@@ -195,7 +244,7 @@ fn write_value(
                     .map_err(|e| internal(format!("a to_json time pattern: {e}")))?,
                 None => crate::cast::time::format_time(nanos),
             };
-            push_quoted(&rendered, text);
+            ctx.quote(&rendered, text);
         }
         // A nanosecond timestamp (Spark 4.3 `formatNanos` / `formatWithoutTimeZoneNanos`): the
         // value is already at its precision, so only the pattern decides the digits.
@@ -221,7 +270,7 @@ fn write_value(
                     .format_local_nanos(micros, rest)
                     .map_err(|e| internal(format!("a to_json timestamp pattern: {e}")))?
             };
-            push_quoted(&rendered, text);
+            ctx.quote(&rendered, text);
         }
         ArrowType::Timestamp(TimeUnit::Microsecond, tz) => {
             let micros = col.as_primitive::<TimestampMicrosecondType>().value(row);
@@ -244,7 +293,7 @@ fn write_value(
                     .format_local(micros)
                     .map_err(|e| internal(format!("a to_json timestamp pattern: {e}")))?
             };
-            push_quoted(&rendered, text);
+            ctx.quote(&rendered, text);
         }
         ArrowType::List(_) | ArrowType::LargeList(_) => write_list(col, row, text, ctx)?,
         ArrowType::Map(_, _) => write_map(col, row, text, ctx)?,
@@ -360,12 +409,23 @@ fn write_list(
     ctx: &Ctx<'_>,
 ) -> Result<(), KrishivError> {
     let (offsets, values) = list_rows(col, row)?;
+    let pretty = ctx.out.pretty;
     text.push('[');
+    if pretty {
+        text.push(' ');
+    }
     for (i, index) in offsets.iter().enumerate() {
         if i > 0 {
             text.push(',');
+            if pretty {
+                text.push(' ');
+            }
         }
         write_value(&values, *index, text, ctx)?;
+    }
+    // `[ ]` when empty, `[ 1, 2 ]` otherwise.
+    if pretty && !offsets.is_empty() {
+        text.push(' ');
     }
     text.push(']');
     Ok(())
@@ -408,6 +468,7 @@ fn write_struct(
     ctx: &Ctx<'_>,
 ) -> Result<(), KrishivError> {
     let st = col.as_struct();
+    let (pretty, depth) = (ctx.out.pretty, ctx.depth.get());
     text.push('{');
     let mut fields: Vec<(String, ArrayRef)> = st
         .columns()
@@ -423,6 +484,7 @@ fn write_struct(
     // field, `named_struct('b', null)`) has no validity buffer, so
     // `is_null` alone calls its rows valid.
     let mut first = true;
+    ctx.depth.set(depth.saturating_add(1));
     for (name, child) in fields.iter() {
         if ctx.out.ignore_null_fields
             && (child.is_null(row) || *child.data_type() == ArrowType::Null)
@@ -433,12 +495,28 @@ fn write_struct(
             text.push(',');
         }
         first = false;
-        push_quoted(name, text);
-        text.push(':');
+        if pretty {
+            Ctx::line(depth.saturating_add(1), text);
+        }
+        ctx.quote(name, text);
+        text.push_str(if pretty { " : " } else { ":" });
         write_value(child, row, text, ctx)?;
     }
-    text.push('}');
+    ctx.depth.set(depth);
+    close_object(first, depth, pretty, text);
     Ok(())
+}
+
+/// The end of an object: `}` on its own line, or ` }` when it is empty.
+fn close_object(empty: bool, depth: usize, pretty: bool, text: &mut String) {
+    if pretty {
+        if empty {
+            text.push(' ');
+        } else {
+            Ctx::line(depth, text);
+        }
+    }
+    text.push('}');
 }
 
 /// One map value.
@@ -461,7 +539,9 @@ fn write_map(
     let values = entries.column(1);
     // Keys render first (a struct key renders as the array of its values),
     // then sort by the rendered key with `sortKeys`.
+    let (pretty, depth) = (ctx.out.pretty, ctx.depth.get());
     let mut rendered: Vec<(String, String)> = Vec::with_capacity(end.saturating_sub(start));
+    ctx.depth.set(depth.saturating_add(1));
     for index in start..end {
         let mut key = String::new();
         write_key(keys, index, &mut key, ctx)?;
@@ -469,6 +549,7 @@ fn write_map(
         write_value(values, index, &mut value, ctx)?;
         rendered.push((key, value));
     }
+    ctx.depth.set(depth);
     if ctx.out.sort_keys {
         rendered.sort_by(|a, b| a.0.cmp(&b.0));
     }
@@ -477,11 +558,14 @@ fn write_map(
         if i > 0 {
             text.push(',');
         }
-        push_quoted(key, text);
-        text.push(':');
+        if pretty {
+            Ctx::line(depth.saturating_add(1), text);
+        }
+        ctx.quote(key, text);
+        text.push_str(if pretty { " : " } else { ":" });
         text.push_str(value);
     }
-    text.push('}');
+    close_object(rendered.is_empty(), depth, pretty, text);
     Ok(())
 }
 
