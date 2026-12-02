@@ -89,7 +89,10 @@ impl crate::operator::Source for Range {
         // Spark keeps every requested slice, the empty ones too: the rows
         // sit in partitions `i * n / slices` apart, which `spark_partition_id()`
         // and `monotonically_increasing_id()` show. The empty slices only cost
-        // the cursor's counter (the cursor is built unseeded).
+        // the cursor's counter (the cursor is built unseeded). A count past 2^24
+        // claims its empty slices one by one (tens of seconds for 2^31, as in
+        // Spark), and split ids past the runner's 2^24 span can overlap a
+        // following `UNION ALL` member's.
         let rows =
             krishiv_plan::analyzer::table_functions::range_count(self.start, self.end, self.step);
         let partitions = wanted;

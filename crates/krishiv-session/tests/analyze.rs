@@ -2187,5 +2187,9 @@ fn an_oversized_repeat_is_not_folded_by_analysis() {
     let text =
         futures::executor::block_on(df.explain(krishiv_session::ExplainMode::Extended)).unwrap();
     let optimized = text.split("== Optimized Logical Plan ==").nth(1).unwrap();
-    assert!(optimized.contains("repeat("), "{optimized}");
+    assert!(
+        optimized.contains("repeat("),
+        "{}",
+        optimized.chars().take(500).collect::<String>()
+    );
 }
