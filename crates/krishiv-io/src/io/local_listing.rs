@@ -317,7 +317,7 @@ fn read_range_uninit(file: &std::fs::File, start: u64, len: usize) -> Option<byt
 ///
 /// Without the advice the kernel reads ahead past the end of a range of more than its
 /// read-ahead window: a single read of a 1.1 MB column chunk pulls about 0.9 MB more from the
-/// disk (cold TPC-H SF10 q01: 944 MB for the 522 MB asked). The bytes after a range belong to
+/// disk (cold TPC-H SF10 q01: 969 MB for the 534 MB asked). The bytes after a range belong to
 /// columns the query does not read. The advice changes no result and a kernel or file system
 /// that refuses it is not an error.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -350,6 +350,9 @@ fn open_for_ranges(path: &FsPath, longest: u64) -> Option<std::fs::File> {
 /// The bytes of `ranges` of the file at `path`, each read into a buffer that is never zeroed
 /// first. `None` when any range cannot be read in full, so the caller can take the slow path
 /// that reports why.
+///
+/// The longest range decides the read-ahead advice for the whole batch: one range over the bound
+/// leaves the kernel's default read-ahead on for every range of that call.
 fn read_ranges_uninit(path: &FsPath, ranges: &[Range<u64>]) -> Option<Vec<bytes::Bytes>> {
     let longest = ranges
         .iter()
