@@ -312,7 +312,7 @@ fn written_session_keys(
         && p.origin.sql.is_some()
         && super::ops::is_bare_all(keys)
         && not_in_input("all")
-        && !aggregates.iter().any(|a| alias_of(a, "all"));
+        && !(names.aliases && aggregates.iter().any(|a| alias_of(a, "all")));
     // The expression a written key stands for: a select item's, or its own.
     let item_of = |k: &Arc<Expr>| -> Arc<Expr> {
         let item = match &k.node {

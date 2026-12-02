@@ -36,8 +36,10 @@ def test_a_global_temp_view_of_a_file_read_is_read_as_global_temp_name(
     frame.createGlobalTempView(f"gf_{reader}")
     assert spark.table(f"global_temp.gf_{reader}").count() == 3
     assert spark.sql(f"SELECT count(*) AS n FROM global_temp.gf_{reader}").collect()[0]["n"] == 3
-    frame.createOrReplaceGlobalTempView(f"gf_{reader}")
-    assert spark.table(f"global_temp.gf_{reader}").count() == 3
+    other = str(tmp_path / f"g_{reader}")
+    getattr(spark.range(5).write, reader)(other)
+    getattr(spark.read, reader)(other).createOrReplaceGlobalTempView(f"gf_{reader}")
+    assert spark.table(f"global_temp.gf_{reader}").count() == 5
     assert any(t.name == f"gf_{reader}" for t in spark.catalog.listTables("global_temp"))
 
 

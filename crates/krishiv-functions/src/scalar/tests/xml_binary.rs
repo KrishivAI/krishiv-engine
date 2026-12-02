@@ -12,7 +12,7 @@ use krishiv_kernels::{KernelCtx, SparkVersion};
 
 use super::{BindArg, BindOptions, bind_scalar, col, lit, strs};
 
-fn read_b(version: SparkVersion) -> (bool, Option<Vec<u8>>) {
+fn read_b(version: SparkVersion) -> (Option<i32>, Option<Vec<u8>>) {
     let xml = strs(&[Some("<ROW><b>[01 FF]</b><n>7</n></ROW>")]);
     let schema: ArrayRef = strs(&[Some("b binary, n int")]);
     let opts = BindOptions::default().with_kernel(KernelCtx::new().with_spark_version(version));
@@ -34,14 +34,17 @@ fn read_b(version: SparkVersion) -> (bool, Option<Vec<u8>>) {
         arrow_schema::DataType::LargeBinary => b.as_binary::<i64>().value(0).to_vec(),
         _ => b.as_binary::<i32>().value(0).to_vec(),
     });
-    (!n.is_null(0) && n.value(0) == 7, bytes)
+    (n.is_valid(0).then(|| n.value(0)), bytes)
 }
 
 #[test]
 fn binary_reads_back_from_4_1_and_always_misses_on_4_0() {
     // The miss ends the reading, so `n` after it is not read.
-    assert_eq!(read_b(SparkVersion::V4_0), (false, None));
-    assert_eq!(read_b(SparkVersion::V4_1), (true, Some(vec![0x01, 0xFF])));
+    assert_eq!(read_b(SparkVersion::V4_0), (None, None));
+    assert_eq!(
+        read_b(SparkVersion::V4_1),
+        (Some(7), Some(vec![0x01, 0xFF]))
+    );
 }
 
 /// Spark 4.0 has no BINARY case: every style, in both modes, is a miss (NULL) or the parse-mode error.

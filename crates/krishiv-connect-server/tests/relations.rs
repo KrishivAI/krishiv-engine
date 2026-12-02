@@ -1716,9 +1716,15 @@ async fn describe_gives_sparks_rows_for_numeric_and_string_columns() {
     let rows = run(&server, describe(sql(STATS), &["d", "i"]))
         .await
         .expect("runs");
-    assert!(
-        rows.contains(&strings(&[&["mean", "2.5", "2.0"]])[0]),
-        "{rows:?}"
+    assert_eq!(
+        rows,
+        sorted(&[
+            &["count", "3", "3"],
+            &["mean", "2.5", "2.0"],
+            &["stddev", "1.3228756555322954", "1.0"],
+            &["min", "1.5", "1"],
+            &["max", "4.0", "3"],
+        ])
     );
     let rows = run(&server, describe(sql(STATS), &["b"]))
         .await
@@ -1731,9 +1737,21 @@ async fn describe_gives_sparks_rows_for_numeric_and_string_columns() {
     let rows = run(&server, describe(sql(STATS), &["*"]))
         .await
         .expect("runs");
-    assert!(
-        rows.contains(&strings(&[&["count", "3", "3", "3", "3"]])[0]),
-        "{rows:?}"
+    assert_eq!(
+        rows,
+        sorted(&[
+            &["count", "3", "3", "3", "3"],
+            &["mean", "2.0", "NULL", "2.5", "20.0"],
+            &[
+                "stddev",
+                "1.0",
+                "NULL",
+                "1.3228756555322954",
+                "14.142135623730951"
+            ],
+            &["min", "1", "a", "1.5", "10"],
+            &["max", "3", "b", "4.0", "x"],
+        ])
     );
     // A statistics relation may be another's input.
     let counted = "SELECT i, d FROM VALUES (1, 1.5D), (3, 4.5D) AS t(i, d)";
@@ -1767,14 +1785,25 @@ async fn describe_gives_sparks_rows_for_numeric_and_string_columns() {
 async fn summary_gives_sparks_statistics_and_errors() {
     let server = start().await;
     let rows = run(&server, summary(sql(STATS), &[])).await.expect("runs");
-    assert_eq!(rows.len(), 8);
-    for expected in strings(&[
-        &["25%", "1", "NULL", "1.5", "10.0"],
-        &["50%", "2", "NULL", "2.0", "10.0"],
-        &["75%", "3", "NULL", "4.0", "30.0"],
-    ]) {
-        assert!(rows.contains(&expected), "{rows:?}");
-    }
+    assert_eq!(
+        rows,
+        sorted(&[
+            &["count", "3", "3", "3", "3"],
+            &["mean", "2.0", "NULL", "2.5", "20.0"],
+            &[
+                "stddev",
+                "1.0",
+                "NULL",
+                "1.3228756555322954",
+                "14.142135623730951"
+            ],
+            &["min", "1", "a", "1.5", "10"],
+            &["25%", "1", "NULL", "1.5", "10.0"],
+            &["50%", "2", "NULL", "2.0", "10.0"],
+            &["75%", "3", "NULL", "4.0", "30.0"],
+            &["max", "3", "b", "4.0", "x"],
+        ])
+    );
     let asked = [
         "count",
         "count_distinct",
@@ -1813,7 +1842,13 @@ async fn summary_gives_sparks_statistics_and_errors() {
     let rows = run(&server, summary(sql(STATS), &["count", "count"]))
         .await
         .expect("runs");
-    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows,
+        strings(&[
+            &["count", "3", "3", "3", "3"],
+            &["count", "3", "3", "3", "3"]
+        ])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -240,8 +240,9 @@ pub static CONNECT_MAX_RESPONSE_BYTES: ConfigEntry = startup(
     "Most bytes of encoded `ExecutePlan` responses all operations of the server may hold at \
      once. Each operation reserves its worst case (`krishiv.connect.execute.aheadBytes` plus, \
      reattachable, `krishiv.connect.execute.retryBufferSize`) before its first response. Once \
-     its result is complete it keeps only the bytes it still buffers, and returns those when \
-     released, abandoned or ended; past the cap a new operation waits, a running one never waits. Must be at least that worst case (checked at startup). \
+     its result is complete it keeps the lesser of that reservation and the bytes it buffers \
+     at that moment, and that amount stays reserved until the operation is released, abandoned \
+     or ended (releasing buffered responses earlier does not shrink it); past the cap a new operation waits, a running one never waits. Must be at least that worst case (checked at startup). \
      The reservation assumes responses smaller than the ahead budget: a reattachable operation \
      can hold up to two responses more (the one being sent and the one crossing the retry \
      window), each at most `spark.connect.grpc.arrow.maxBatchSize`; every held response is also \

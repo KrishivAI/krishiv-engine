@@ -752,6 +752,13 @@ impl Translator<'_> {
                 "relation references around anything but SQL text (lateral joins, subqueries)",
             ));
         }
+        if w.references.is_empty() {
+            return Err(unsupported_field(
+                "WithRelations",
+                "references",
+                "an empty reference list around SQL text (Spark refuses it)",
+            ));
+        }
         let input = self.input("WithRelations", root)?;
         let ctes = w
             .references

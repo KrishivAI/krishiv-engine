@@ -208,6 +208,9 @@ fn java_double(text: &str) -> Option<f64> {
         .ok()
 }
 
+/// Most cells (statistics times columns) one `describe` or `summary` result may have.
+const MAX_SUMMARY_CELLS: usize = 1_000_000;
+
 fn unrecognized(statistic: &str) -> KrishivError {
     UnrecognizedStatistic {
         stats: format!("'{statistic}'"),
@@ -355,7 +358,18 @@ async fn summary(
         ));
     }
     let width = columns.len();
-    let mut cells: Vec<Option<String>> = vec![None; statistics.len() * width];
+    // The result has one cell per statistic and column; refuse a size no response could hold
+    // before anything of that size is allocated.
+    let Some(cell_count) = statistics
+        .len()
+        .checked_mul(width)
+        .filter(|n| *n <= MAX_SUMMARY_CELLS)
+    else {
+        return Err(unsupported(
+            "describe or summary with too many statistics and columns (the result is capped in cells)",
+        ));
+    };
+    let mut cells: Vec<Option<String>> = vec![None; cell_count];
     // The engine takes no `approx_count_distinct` beside `DISTINCT` aggregates, so
     // `count_distinct` is aggregated on its own.
     for distinct in [false, true] {

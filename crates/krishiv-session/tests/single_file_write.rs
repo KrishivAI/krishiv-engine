@@ -29,6 +29,18 @@ fn write(s: &Session, query: &str, dir: &Path) -> usize {
     parts(dir)
 }
 
+/// Rows of the CSV directory `out` that satisfy `pred` (over `_c0`, `_c1`).
+fn count_where(s: &Session, out: &Path, pred: &str) -> usize {
+    let q = format!("SELECT * FROM csv.`{}` WHERE {pred}", out.display());
+    usize::try_from(block_on(block_on(s.sql(&q)).unwrap().count()).unwrap()).unwrap()
+}
+
+/// Rows of `out` with distinct `_c0`.
+fn distinct_ids(s: &Session, out: &Path) -> usize {
+    let q = format!("SELECT DISTINCT _c0 FROM csv.`{}`", out.display());
+    usize::try_from(block_on(block_on(s.sql(&q)).unwrap().count()).unwrap()).unwrap()
+}
+
 #[test]
 fn a_one_partition_hint_writes_one_file() {
     let s = Session::new().unwrap();
@@ -50,6 +62,14 @@ fn a_one_partition_hint_writes_one_file() {
         let read = format!("SELECT * FROM csv.`{}`", out.display());
         let read = block_on(s.sql(&read)).unwrap();
         assert_eq!(block_on(read.count()).unwrap(), 3, "{query}");
+        // Each of the three values once (the projection adds one).
+        let set = if i == 3 { "(2, 3, 4)" } else { "(1, 2, 3)" };
+        assert_eq!(distinct_ids(&s, &out), 3, "{query}");
+        assert_eq!(
+            count_where(&s, &out, &format!("CAST(_c0 AS BIGINT) IN {set}")),
+            3,
+            "{query}"
+        );
     }
 }
 
@@ -86,5 +106,18 @@ fn one_partition_stays_through_a_grouping_distinct_and_window() {
         let read = format!("SELECT * FROM csv.`{}`", out.display());
         let read = block_on(s.sql(&read)).unwrap();
         assert_eq!(block_on(read.count()).unwrap(), 300_000, "{query}");
+        assert_eq!(distinct_ids(&s, &out), 300_000, "{query}");
+        assert_eq!(
+            count_where(&s, &out, "CAST(_c0 AS BIGINT) BETWEEN 0 AND 299999"),
+            300_000,
+            "{query}"
+        );
+        if i != 1 {
+            assert_eq!(
+                count_where(&s, &out, "CAST(_c1 AS BIGINT) = 1"),
+                300_000,
+                "{query}"
+            );
+        }
     }
 }

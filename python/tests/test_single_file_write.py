@@ -41,7 +41,8 @@ def test_one_partition_writes_one_file(spark: SparkSession, tmp_path: Path, name
     out = tmp_path / name
     _ONE_PARTITION[name](spark).write.option("header", True).csv(str(out))
     assert len(_parts(out)) == 1, _parts(out)
-    assert spark.read.option("header", True).csv(str(out)).count() == 3
+    frame = spark.read.option("header", True).csv(str(out))
+    assert sorted(int(r[0]) for r in frame.collect()) == [1, 2, 3]
 
 
 def test_a_one_partition_parquet_scan_writes_one_file(spark: SparkSession, tmp_path: Path) -> None:
@@ -53,7 +54,8 @@ def test_a_one_partition_parquet_scan_writes_one_file(spark: SparkSession, tmp_p
     out = tmp_path / "one"
     spark.read.parquet(str(source)).coalesce(1).write.parquet(str(out))
     assert len(_parts(out)) == 1, _parts(out)
-    assert spark.read.parquet(str(out)).count() == 100_000
+    ids = sorted(r["id"] for r in spark.read.parquet(str(out)).collect())
+    assert ids == sorted(i for i in range(25_000) for _ in range(4))
 
 
 def test_an_insert_with_a_one_partition_hint_writes_one_file(spark: SparkSession, tmp_path: Path) -> None:
@@ -62,5 +64,6 @@ def test_an_insert_with_a_one_partition_hint_writes_one_file(spark: SparkSession
     try:
         spark.sql(f"insert into one_file select /*+ COALESCE(1) */ * from ({_UNION})")
         assert len(_parts(out)) == 1, _parts(out)
+        assert sorted(r["a"] for r in spark.table("one_file").collect()) == [1, 2, 3]
     finally:
         spark.sql("drop table one_file")

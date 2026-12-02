@@ -538,7 +538,7 @@ fn bind_from_csv(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
         if let Some(field) = declared
             .fields()
             .iter()
-            .rfind(|f| f.name() == parsed.corrupt_column)
+            .find(|f| f.name() == parsed.corrupt_column)
         {
             super::json::check_corrupt_column(&parsed.corrupt_column, field.data_type())?;
         }

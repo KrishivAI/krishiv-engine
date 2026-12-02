@@ -939,6 +939,11 @@ async fn finished_results_never_released_do_not_block_new_operations() {
             .await
             .unwrap_or_else(|_| panic!("operation {i} waits for the response budget"));
         read.end.expect("ok");
+        assert_every_batch_once(&read.responses, 3, 3);
+        assert!(
+            read.responses.iter().any(is_complete),
+            "operation {i} completes"
+        );
     }
     assert_eq!(run.entry().operations().all().len(), 40, "none released");
     assert!(run.budget.cap() - run.budget.available() < 1024 * 1024);

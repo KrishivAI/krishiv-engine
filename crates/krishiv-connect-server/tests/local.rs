@@ -338,10 +338,15 @@ fn a_pinned_spark_profile_sets_the_sessions_ansi_default() {
         let ProfileChoice::Pinned(profile) = choice else {
             panic!("{line} pins a profile");
         };
-        let base = Session::builder()
-            .profile(profile)
-            .build()
-            .expect("session");
+        // The base session has the other ANSI default, so a start that ignored the choice
+        // (the base session's profile) would give the wrong answer.
+        let ProfileChoice::Pinned(other) =
+            ProfileChoice::parse(if ansi == "false" { "4.3" } else { "3.5" }).expect("a line")
+        else {
+            panic!("a release line pins a profile");
+        };
+        let _ = profile;
+        let base = Session::builder().profile(other).build().expect("session");
         let mut server = LocalServer::start_with_profile(base, None, choice).expect("start");
         let got = runtime.block_on(config_get(
             server.addr(),

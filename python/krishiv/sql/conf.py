@@ -28,7 +28,7 @@ def _warn_if_cluster_setting(key: str, value: str, stacklevel: int) -> None:
     from the caller of this function (1 is the caller), so the warning points at the user's line."""
     if key.startswith(_LOADED_CODE_KEY_PREFIXES):
         warnings.warn(
-            f"{key}={value} has no effect: Krishiv loads no JARs, packages or archives.",
+            f"{key} has no effect: Krishiv loads no JARs, packages or archives.",
             UserWarning,
             stacklevel=stacklevel + 1,
         )

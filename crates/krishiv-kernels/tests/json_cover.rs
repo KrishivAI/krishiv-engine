@@ -873,6 +873,16 @@ fn read_every_scalar_type() {
         let st = out.as_any().downcast_ref::<StructArray>().unwrap();
         assert_eq!(!st.column(0).is_null(0), check, "{ty:?} {json}");
     }
+    // 128 wraps to -128 in a byte.
+    let target = struct_of(vec![Field::new("a", DataType::Int8, true)]);
+    let out = read(&[Some("{\"a\":128}")], &target, &opts);
+    let st = out.as_any().downcast_ref::<StructArray>().unwrap();
+    assert_eq!(
+        st.column(0)
+            .as_primitive::<arrow_array::types::Int8Type>()
+            .value(0),
+        -128
+    );
     // Float/double via integers and floats; float narrowing.
     let t = struct_of(vec![
         Field::new("f", DataType::Float32, true),
