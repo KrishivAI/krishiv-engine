@@ -12,8 +12,12 @@
 //! What allocates or reads files is done before step 2 lowers `RLIMIT_AS`: the `exec` command, the Landlock
 //! ruleset (with the ELF loader read from the interpreter) and the seccomp programs. Under a low limit an
 //! allocation after it can fail, and the loader lookup failing that way left the loader without its execute
-//! rule, so `execve` failed with `EACCES` at random (QA3-19). After the limits only system calls that install
-//! what was built remain.
+//! rule, so `execve` failed with `EACCES` at random (QA3-19). After the limits, the remaining steps install what
+//! was built, with one exception: std's `Command::exec` still builds the environment block at `exec` time (the
+//! command clears the environment, so `exec` captures it: a map, one C string per variable and the `envp`
+//! array). Those few hundred bytes come from heap freed before the limit (the loader lookup's buffer among it);
+//! if one ever failed, the allocation-failure handler would abort the trampoline and the pool would report the
+//! worker's exit (`KRISHIV_PYTHON_WORKER_EXITED`), not a named step.
 //!
 //! Landlock and seccomp both survive `execve`, so the interpreter starts confined. File descriptors above 2
 //! are closed by the worker module before it reads any client code (`os.closerange`), not here: closing an
@@ -34,7 +38,7 @@ use crate::{SandboxError, SandboxSpec, fs_rules, probe};
 /// Call it from a process that exists to become the worker (the trampoline), never from the server: it
 /// restricts the calling thread for good and changes process-wide limits.
 pub(crate) fn enter_and_exec(spec: &SandboxSpec) -> SandboxError {
-    // Built before the limits (see the module note).
+    // Built before the limits; `exec` still allocates the environment block after them (see the module note).
     let mut command = Command::new(&spec.interpreter);
     command
         .args(&spec.args)

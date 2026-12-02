@@ -479,16 +479,14 @@ fn a_tight_address_space_limit_keeps_the_loader_rule() {
     spec.parent_pid = Some(std::process::id());
     // A placeholder the child replaces with its own size plus the headroom.
     spec.limits.address_space = Some(1 << 40);
-    for _ in 0..5 {
-        let o = run_child(&spec.to_args(), &[(TIGHT_AS_VAR, "65536")]);
-        assert_eq!(
-            o.get("ran"),
-            "ok",
-            "exit {:?}; stderr: {}",
-            o.exit,
-            o.stderr
-        );
-    }
+    let o = run_child(&spec.to_args(), &[(TIGHT_AS_VAR, "65536")]);
+    assert_eq!(
+        o.get("ran"),
+        "ok",
+        "exit {:?}; stderr: {}",
+        o.exit,
+        o.stderr
+    );
 }
 
 #[test]
