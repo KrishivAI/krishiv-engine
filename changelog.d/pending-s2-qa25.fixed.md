@@ -1,1 +1,0 @@
-- QA2-5: the embedded Connect guide and the `start_local` docstring say to call `spark.stop()` before the local server stops; otherwise the `pyspark-client` exit cleanup retries against the stopped server and the script appears to hang.
