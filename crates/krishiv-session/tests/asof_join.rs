@@ -1545,3 +1545,91 @@ fn a_forward_timestamp_join_runs_in_a_dst_zone_away_from_a_fallback() {
     // Backward compares the values as Spark's scan does: no row here, no check.
     assert!(rows(&s, &q("dt.a >= dq.b", "dt.k = dq.k")).is_empty());
 }
+
+/// As-of values of different types in the SQL form against Spark 4.3.0
+/// (`tests/fixtures/spark-4.3.0/asof-types.json`, `tests/scripts/gen_asof_type_goldens.py`):
+/// INT vs STRUCT or ARRAY and DATE vs STRING are `ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE` in
+/// either ANSI mode; INT vs STRING runs, and under ANSI only the pairs the scan reaches are cast
+/// (backward stops before `'abc'`; forward evaluates the stop pair's distance and raises).
+#[test]
+fn as_of_values_of_different_types_are_sparks() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/spark-4.3.0/asof-types.json"
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(doc["spark"], "4.3.0");
+    let s = Session::new().unwrap();
+    let run = |sql: &str| {
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+    };
+    run("SET spark.sql.join.asofJoin.enabled=true");
+    run("SET spark.sql.session.timeZone=UTC");
+    for (name, t) in doc["tables"].as_object().unwrap() {
+        run(&format!(
+            "CREATE TEMPORARY VIEW {name} AS {}",
+            t["sql"].as_str().unwrap()
+        ));
+    }
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for case in doc["cases"].as_array().unwrap() {
+        if case["form"] != "sql" {
+            continue;
+        }
+        let ansi = case["ansi"].as_bool().unwrap();
+        let op = match case["direction"].as_str().unwrap() {
+            "backward" => ">=",
+            "forward" => "<=",
+            other => panic!("{other}"),
+        };
+        let (left, right) = (
+            case["left"].as_str().unwrap(),
+            case["right"].as_str().unwrap(),
+        );
+        run(&format!("SET spark.sql.ansi.enabled={ansi}"));
+        let sql = format!(
+            "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM {left} t LEFT ASOF JOIN {right} q \
+             MATCH_CONDITION (t.v {op} q.w)"
+        );
+        checked += 1;
+        let got = block_on(async { s.sql(&sql).await?.collect().await });
+        let outcome = match &got {
+            Ok(_) => format!("rows {:?}", rows(&s, &sql)),
+            Err(e) => format!("error {}: {e}", e.error_class().name()),
+        };
+        let ok = match (case["error"].as_str(), &got) {
+            // Refused for now, never answered differently: a forward join whose comparison casts
+            // out of the values' order (design unit 2), and an implicit string cast without ANSI
+            // (refused by every Krishiv operator, not only this join).
+            (_, Err(e))
+                if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE"
+                    && right == "r_str_int"
+                    && (op == "<=" || !ansi) =>
+            {
+                true
+            }
+            (Some(class), Err(e)) => e.error_class().name() == class,
+            (None, Ok(_)) => {
+                let want: Vec<String> = case["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.as_str().unwrap().to_owned())
+                    .collect();
+                rows(&s, &sql) == want
+            }
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "ansi {ansi} {op} {left} {right}: Spark {} {}, Krishiv {outcome}",
+                case["error"], case["rows"]
+            ));
+        }
+    }
+    assert!(checked >= 24, "the fixture's SQL cases");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

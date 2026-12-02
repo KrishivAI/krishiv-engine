@@ -806,3 +806,121 @@ async fn a_connect_as_of_join_coerces_its_ordering_subtraction() {
         }
     }
 }
+
+/// As-of values of different types in the Connect form against Spark 4.3.0
+/// (`tests/fixtures/spark-4.3.0/asof-types.json`, `tests/scripts/gen_asof_type_goldens.py`): a
+/// comparison that does not resolve is reported on the comparison, before the distance; without
+/// ANSI the distance (`date_sub` over a DOUBLE) decides which direction resolves; with ANSI a
+/// malformed right string raises even where no scan reaches it, since the Connect form casts
+/// every right row. Nearest, and an implicit string cast without ANSI, are refused for now.
+#[tokio::test]
+async fn as_of_values_of_different_types_are_sparks() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/spark-4.3.0/asof-types.json"
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json");
+    assert_eq!(doc["spark"], "4.3.0");
+    let s = start().await;
+    let table = |name: &str| {
+        relation(RelType::Sql(pb::Sql {
+            query: doc["tables"][name]["sql"].as_str().expect("sql").to_owned(),
+            ..Default::default()
+        }))
+    };
+    let text = |name: &str| {
+        expr(ExprType::Cast(Box::new(expression::Cast {
+            expr: Some(Box::new(attr(name))),
+            eval_mode: 0,
+            cast_to_type: Some(expression::cast::CastToType::TypeStr("string".to_owned())),
+        })))
+    };
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for case in doc["cases"].as_array().expect("cases") {
+        if case["form"] != "connect" {
+            continue;
+        }
+        let ansi = case["ansi"].as_bool().expect("ansi");
+        let direction = case["direction"].as_str().expect("direction");
+        let (left, right) = (
+            case["left"].as_str().expect("left"),
+            case["right"].as_str().expect("right"),
+        );
+        let name = format!("ansi {ansi} {direction} {left} {right}");
+        set_conf(
+            &s,
+            &[
+                (
+                    "spark.sql.ansi.enabled",
+                    if ansi { "true" } else { "false" },
+                ),
+                ("spark.sql.session.timeZone", "UTC"),
+            ],
+        )
+        .await;
+        let join = relation(RelType::AsOfJoin(Box::new(pb::AsOfJoin {
+            left: Some(Box::new(table(left))),
+            right: Some(Box::new(table(right))),
+            left_as_of: Some(attr("v")),
+            right_as_of: Some(attr("w")),
+            join_expr: None,
+            using_columns: Vec::new(),
+            join_type: "left".to_owned(),
+            tolerance: None,
+            allow_exact_matches: true,
+            direction: direction.to_owned(),
+        })));
+        let shown = relation(RelType::Project(Box::new(pb::Project {
+            input: Some(Box::new(join)),
+            expressions: vec![text("v"), text("w")],
+        })));
+        let got = execute(&s.channel, shown).await;
+        checked += 1;
+        let outcome = match &got {
+            Ok(r) => format!("rows {:?}", rows(r)),
+            Err(e) => format!("error {}: {}", error_class(e), e.message()),
+        };
+        let want_error = case["error"].as_str();
+        let ok = match (want_error, &got) {
+            // Refused for now, never answered differently: the nearest direction, where Spark
+            // runs or fails only at run time, and an implicit string cast without ANSI (refused
+            // by every Krishiv operator, not only this join).
+            (_, Err(e))
+                if error_class(e) == "KRISHIV_UNSUPPORTED_FEATURE"
+                    && ((direction == "nearest" && case["expression"].is_null())
+                        || (!ansi && (left.contains("str") || right.contains("str")))) =>
+            {
+                true
+            }
+            (Some(class), Err(e)) => {
+                error_class(e) == class
+                    && case["expression"]
+                        .as_str()
+                        .is_none_or(|x| e.message().contains(&format!("\"{x}\"")))
+            }
+            (None, Ok(r)) => {
+                let want: Vec<String> = case["rows"]
+                    .as_array()
+                    .expect("rows")
+                    .iter()
+                    .map(|r| r.as_str().expect("row").to_owned())
+                    .collect();
+                rows(r) == want
+            }
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "{name}: Spark {}, Krishiv {outcome}",
+                want_error.map_or_else(
+                    || format!("rows {}", case["rows"]),
+                    |c| format!("error {c} {}", case["expression"])
+                )
+            ));
+        }
+    }
+    assert!(checked >= 36, "the fixture's Connect cases");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
