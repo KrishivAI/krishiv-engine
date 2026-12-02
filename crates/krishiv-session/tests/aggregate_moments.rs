@@ -464,22 +464,24 @@ fn variance_window_aggregates_match_spark() -> R {
     Ok(())
 }
 
-/// The moment aggregates run over every frame (`moment_window_goldens.rs`
-/// checks the values against Spark); the approximate aggregates still have no
-/// window form: refused, never computed as another function.
+/// The approximate aggregates run over a window too (QA3-14;
+/// `approx_window_goldens.rs` checks every frame against Spark 4.2.0): over
+/// the whole partition each row gets its group's aggregate value.
 #[test]
-fn approximate_window_aggregates_are_refused() -> R {
+fn approximate_window_aggregates_match_their_groups() -> R {
     let s = session()?;
-    for q in [
-        "SELECT approx_count_distinct(a) OVER (PARTITION BY b) FROM testData",
-        "SELECT percentile_approx(a, 0.5) OVER (PARTITION BY b ORDER BY a) FROM testData",
-    ] {
-        let e = run(&s, q).expect_err("not implemented");
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivUnsupportedFeature,
-            "{q}"
-        );
+    for f in ["approx_count_distinct(a)", "percentile_approx(a, 0.5)"] {
+        let (_, batches) = run(
+            &s,
+            &format!("SELECT b, {f} FROM testData GROUP BY b ORDER BY b"),
+        )?;
+        let (_, groups) = render(&batches[0].schema(), &batches);
+        let (_, batches) = run(
+            &s,
+            &format!("SELECT DISTINCT b, {f} OVER (PARTITION BY b) FROM testData ORDER BY b"),
+        )?;
+        let (_, windows) = render(&batches[0].schema(), &batches);
+        assert_eq!(windows, groups, "{f}");
     }
     Ok(())
 }
