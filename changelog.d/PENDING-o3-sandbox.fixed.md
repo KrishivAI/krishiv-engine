@@ -1,0 +1,1 @@
+Python UDF workers in server mode no longer fail at random with `KRISHIV_UDF_SANDBOX_UNAVAILABLE` under the default `krishiv.python.worker.memoryLimit`; when a worker cannot start in the sandbox, the server log names the step that failed.
