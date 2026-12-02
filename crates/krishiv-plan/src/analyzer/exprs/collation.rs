@@ -489,6 +489,19 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
         }
         ExprNode::Literal(Literal::String(_)) => Some((memo.default, Strength::Default)),
         ExprNode::Alias { expr, .. } => strength_of(expr, memo),
+        // A written `CAST(x AS STRING)` under a default collation was typed with it at binding: it
+        // is the plain cast below, whose result takes the default, not an explicit collation.
+        ExprNode::Cast {
+            expr,
+            to: DataType::CollatedString(c),
+            mode,
+        } if *mode != CastMode::Default && !c.is_utf8_binary() && *c == memo.default => Some((
+            memo.default,
+            match strength_of(expr, memo) {
+                Some(_) => Strength::Implicit,
+                None => Strength::Default,
+            },
+        )),
         // A written `CAST(x AS STRING COLLATE c)` (bound, so never in `Default` mode) is
         // explicit; the analyzer's own implicit cast, shown in `Default` mode, takes its
         // child's strength.

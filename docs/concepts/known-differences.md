@@ -71,13 +71,12 @@ of it inflates to more than 128 MiB that Krishiv would have to hold at once: for
 read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
 limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
 
-## A malformed value of a Spark config key fails at `SET`
+## A value of a Spark config key that Spark accepts and Krishiv refuses
 
-A Spark key that Krishiv maps to a typed setting (for example
-`spark.sql.autoBroadcastJoinThreshold`) is checked when it is set: a value
-that does not parse fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE`.
-Spark stores the string and fails when a query reads it, with
-`INVALID_CONF_VALUE.TYPE_MISMATCH` (SQLSTATE 22022).
+A Spark key that Krishiv maps to a typed setting is checked when it is set, as Spark checks a registered key
+(`SET spark.sql.autoBroadcastJoinThreshold=abc` is `INVALID_CONF_VALUE.TYPE_MISMATCH` in both). What is left
+of the difference: a value Spark accepts but Krishiv does not, such as `spark.sql.files.openCostInBytes=-1`
+(a size Krishiv holds as unsigned). It fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE` (SQLSTATE 22023).
 
 ## Encryption keys in column names
 

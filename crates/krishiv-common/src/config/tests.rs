@@ -1983,3 +1983,67 @@ fn the_connect_spark_profile_parses_and_defaults_to_auto() {
         assert!(c.set("krishiv.connect.sparkProfile", bad).is_err(), "{bad}");
     }
 }
+
+/// The options text of every enum-typed Spark alias is what a Spark 4.3.0 `SET` of a bad value
+/// prints (run 2026-12-02), in Spark's order, so a new alias or a reorder cannot drift.
+#[test]
+fn enum_aliases_list_their_options_in_spark_order() {
+    let expected: &[(&str, &str)] = &[
+        (
+            "spark.sql.defaultCacheStorageLevel",
+            "NONE, DISK_ONLY, DISK_ONLY_2, DISK_ONLY_3, MEMORY_ONLY, MEMORY_ONLY_2, \
+             MEMORY_ONLY_SER, MEMORY_ONLY_SER_2, MEMORY_AND_DISK, MEMORY_AND_DISK_2, \
+             MEMORY_AND_DISK_SER, MEMORY_AND_DISK_SER_2, OFF_HEAP",
+        ),
+        (
+            "spark.sql.binaryOutputStyle",
+            "UTF-8, BASIC, BASE64, HEX, HEX_DISCRETE",
+        ),
+        (
+            "spark.sql.legacy.timeParserPolicy",
+            "EXCEPTION, LEGACY, CORRECTED",
+        ),
+        (
+            "spark.sql.avro.compression.codec",
+            "bzip2, deflate, uncompressed, xz, snappy, zstandard",
+        ),
+        (
+            "spark.sql.avro.datetimeRebaseModeInRead",
+            "EXCEPTION, LEGACY, CORRECTED",
+        ),
+        (
+            "spark.sql.sources.partitionOverwriteMode",
+            "STATIC, DYNAMIC",
+        ),
+        ("spark.sql.storeAssignmentPolicy", "ANSI, LEGACY, STRICT"),
+        (
+            "spark.sql.legacy.ctePrecedencePolicy",
+            "EXCEPTION, LEGACY, CORRECTED",
+        ),
+        ("spark.sql.mapKeyDedupPolicy", "EXCEPTION, LAST_WIN"),
+        ("spark.sql.timestampType", "TIMESTAMP_NTZ, TIMESTAMP_LTZ"),
+        (
+            "spark.sql.execution.pandas.structHandlingMode",
+            "legacy, row, dict",
+        ),
+    ];
+    let mut seen = BTreeSet::new();
+    for e in REGISTRY {
+        let (Some(alias), ValueType::Enum(allowed) | ValueType::ExactEnum(allowed)) =
+            (e.spark_alias, e.value_type)
+        else {
+            continue;
+        };
+        let want = expected
+            .iter()
+            .find(|(k, _)| *k == alias)
+            .unwrap_or_else(|| panic!("{alias}: enum alias without a pinned Spark options text"));
+        assert_eq!(allowed.join(", "), want.1, "{alias}");
+        seen.insert(alias);
+    }
+    assert_eq!(
+        seen.len(),
+        expected.len(),
+        "a pinned alias is not registered"
+    );
+}

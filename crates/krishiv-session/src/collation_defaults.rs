@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Default collations the engine does not honour yet (ADR 0043 Decision 7, design
-//! `P2-collations.md` section 3.2). The parser accepts the syntax; running such a statement would
-//! ignore the default and type its strings as `UTF8_BINARY`, so it is refused instead.
+//! The collation checks `CREATE TABLE` and `ALTER TABLE .. ADD COLUMNS` need before they run (ADR
+//! 0043 Decision 7, design `P2-collations.md` section 3.2): a schema default while schema-level
+//! collations are off, and a collated map key, read on the type after the table's `DEFAULT
+//! COLLATION` is applied (Spark checks the resolved type). Table and view defaults themselves are
+//! honoured where the statement runs, except a CTAS under a table default, which is refused.
 
 use krishiv_common::error::{
-    KrishivError, UnsupportedFeatureCollationsInMapKeys, UnsupportedFeatureSchemaLevelCollations,
+    KrishivError, UnsupportedFeatureCollationsInMapKeys, UnsupportedFeatureObjectLevelCollations,
+    UnsupportedFeatureSchemaLevelCollations,
 };
 use krishiv_sql::ast::{AlterTableAction, Statement, TableElement};
 use krishiv_types::DataType;
@@ -14,12 +17,31 @@ fn collated_map_key(dt: &DataType) -> bool {
     dt.any_type(&|x| matches!(x, DataType::Map(m) if m.key_type().contains_collation()))
 }
 
-/// Fails for a default collation or collated map key the engine would silently ignore.
+/// The type of a column as the table stores it: `spec` under the table's `DEFAULT COLLATION`.
+fn declared(
+    spec: &krishiv_sql::ast::DataTypeSpec,
+    default: Option<&krishiv_sql::ast::ObjectName>,
+) -> Result<DataType, KrishivError> {
+    match default {
+        Some(c) => crate::table_commands::with_default_collation(spec, c).to_data_type(),
+        None => spec.to_data_type(),
+    }
+}
+
+/// Whether `dt` holds a map whose key holds a collated string (`pub(crate)`: `ADD COLUMNS` asks it
+/// again once the table's default is known).
+pub(crate) fn refuse_collated_map_key(dt: &DataType) -> Result<(), KrishivError> {
+    if collated_map_key(dt) {
+        return Err(UnsupportedFeatureCollationsInMapKeys {}.into());
+    }
+    Ok(())
+}
+
+/// Fails for a schema default collation with the switch off, or a collated map key.
 ///
 /// # Errors
-/// `UNSUPPORTED_FEATURE.SCHEMA_LEVEL_COLLATIONS`, `.OBJECT_LEVEL_COLLATIONS` and
-/// `.COLLATIONS_IN_MAP_KEYS` as Spark 4.2 raises them with its switches off;
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a view default; `COLLATION_INVALID_NAME` for an unknown name.
+/// `UNSUPPORTED_FEATURE.SCHEMA_LEVEL_COLLATIONS`, `.OBJECT_LEVEL_COLLATIONS` (a CTAS under a table
+/// default) and `.COLLATIONS_IN_MAP_KEYS` as Spark 4.2 raises them with its switches off.
 ///
 /// With `schema_level` (`spark.sql.collation.schemaLevel.enabled`) a schema's default is stored and
 /// shown (`DESCRIBE SCHEMA`); a table or view in such a schema is refused where it is created.
@@ -32,9 +54,14 @@ pub(crate) fn refuse_unhonoured(
             Err(UnsupportedFeatureSchemaLevelCollations {}.into())
         }
         Statement::CreateTable(t) => {
+            // A CTAS query is not analysed under the table's default (its literals and casts would
+            // stay `UTF8_BINARY` where Spark types them with it), so it is refused.
+            if t.collation.is_some() && t.as_query.is_some() {
+                return Err(UnsupportedFeatureObjectLevelCollations {}.into());
+            }
             for element in &t.elements {
                 if let TableElement::Column(c) = element
-                    && let Ok(dt) = c.data_type.to_data_type()
+                    && let Ok(dt) = declared(&c.data_type, t.collation.as_ref())
                     && collated_map_key(&dt)
                 {
                     return Err(UnsupportedFeatureCollationsInMapKeys {}.into());

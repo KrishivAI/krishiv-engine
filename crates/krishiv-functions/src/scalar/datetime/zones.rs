@@ -115,9 +115,10 @@ pub(super) fn convert(
         {
             return Ok(Arc::new(null_wall_clocks(x.rows())) as ArrayRef);
         }
+        // Spark resolves the source zone first, so with two invalid zones it names the source.
         let pairs = [
-            (Some(&target), source.as_ref(), 0),
             (source.as_ref(), Some(&target), target_index),
+            (Some(&target), source.as_ref(), 0),
         ];
         for (zone, other, other_index) in pairs {
             let Some(ConversionZone::Invalid(name)) = zone else {

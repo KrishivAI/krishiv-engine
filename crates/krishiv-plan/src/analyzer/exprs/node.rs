@@ -1510,6 +1510,14 @@ impl Resolver<'_> {
                 mode,
             } => {
                 let from_literal = is_time_literal_cast(inner, to, *mode);
+                // A written cast to `STRING` in the text of a view or table with a `DEFAULT
+                // COLLATION` is typed with it (`ApplyDefaultCollation`, a `USER_SPECIFIED_CAST`).
+                let to = &if *mode == CastMode::Default && !self.default_collation.is_utf8_binary()
+                {
+                    to.with_default_collation(self.default_collation)
+                } else {
+                    to.clone()
+                };
                 let mode = match mode {
                     CastMode::Default if self.ctx.conf.ansi => CastMode::Ansi,
                     CastMode::Default => CastMode::Legacy,

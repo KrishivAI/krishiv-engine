@@ -1279,6 +1279,10 @@ impl Session {
                         ),
                         None => def.data_type.clone(),
                     };
+                    // Spark checks the resolved type: a table default can collate a map key.
+                    if let Ok(dt) = spec.to_data_type() {
+                        crate::collation_defaults::refuse_collated_map_key(&dt)?;
+                    }
                     let column = StoreColumn::declared(
                         ident.value.clone(),
                         &spec,
@@ -1970,6 +1974,7 @@ mod insert_parameters;
 mod writes;
 
 mod create;
+pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
 mod metric_view;

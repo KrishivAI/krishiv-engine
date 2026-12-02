@@ -585,6 +585,9 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     # `QueryExecutionErrors.invalidRegexGroupIndexError`.
     ("INVALID_PARAMETER_VALUE.REGEX_GROUP_INDEX", SparkRuntimeException),
     ("INVALID_PARAMETER_VALUE", IllegalArgumentException),
+    # `ConfigHelpers`: a rejected value of a registered config key (22022) is an
+    # `SparkIllegalArgumentException`, which PySpark raises as `IllegalArgumentException`.
+    ("INVALID_CONF_VALUE.", IllegalArgumentException),
     # Classes whose SQLSTATE does not say which exception Spark 4.3.0 raises.
     ("INVALID_INTERVAL_FORMAT", IllegalArgumentException),
     ("INVALID_TIMEZONE", DateTimeException),

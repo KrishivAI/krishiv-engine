@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! How a string meets another type with `spark.sql.ansi.enabled` off
 //! (Spark's `TypeCoercion`, not `AnsiTypeCoercion`).
+//!
+//! A collated string beside a number (`('a' COLLATE UTF8_LCASE) = 1`) is refused as a collated
+//! comparison (`KRISHIV_UNSUPPORTED_FEATURE`); Spark casts the string to the number.
 
 use krishiv_types::DataType;
 

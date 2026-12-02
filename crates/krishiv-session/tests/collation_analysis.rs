@@ -582,6 +582,19 @@ fn a_permanent_view_default_collation_types_its_literals() {
         value("SELECT collation(c1) FROM vb"),
         "SYSTEM.BUILTIN.UTF8_BINARY"
     );
+    // A written cast to `STRING` takes the view's default, also inside nested targets.
+    go(
+        "CREATE VIEW vc DEFAULT COLLATION UTF8_LCASE AS SELECT CAST(1 AS STRING) AS c, \
+        CAST(array('x') AS ARRAY<STRING>) AS a",
+    );
+    assert_eq!(
+        value("SELECT collation(c) FROM vc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    assert_eq!(
+        value("SELECT collation(a[0]) FROM vc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
     // SHOW CREATE TABLE prints it before the schema binding line.
     let shown = value("SHOW CREATE TABLE vd");
     assert!(
@@ -2098,4 +2111,40 @@ fn a_table_default_collation_collates_its_undeclared_string_columns() {
         "{shown}"
     );
     assert!(shown.matches("COLLATE UTF8_BINARY").count() == 1, "{shown}");
+}
+
+/// A table's `DEFAULT COLLATION` reaches `CHAR` and `VARCHAR` columns, refuses a map key it would
+/// collate (in `CREATE TABLE` and `ADD COLUMNS`), and a CTAS under it is refused.
+#[test]
+fn a_table_default_collation_reaches_char_columns_and_map_keys() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    go("CREATE TABLE tc (c CHAR(3), v VARCHAR(3)) USING parquet DEFAULT COLLATION UTF8_LCASE");
+    let shown = {
+        let b = go("SHOW CREATE TABLE tc");
+        let c = &b[0].columns()[0];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    assert!(shown.contains("CHAR(3) COLLATE UTF8_LCASE"), "{shown}");
+    assert!(shown.contains("VARCHAR(3) COLLATE UTF8_LCASE"), "{shown}");
+    for sql in [
+        "CREATE TABLE tm (m MAP<STRING, INT>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "ALTER TABLE tc ADD COLUMNS (m MAP<STRING, INT>)",
+    ] {
+        assert_eq!(
+            class_of(&s, sql),
+            ErrorClass::UnsupportedFeatureCollationsInMapKeys,
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        class_of(
+            &s,
+            "CREATE TABLE tt USING parquet DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c"
+        ),
+        ErrorClass::UnsupportedFeatureObjectLevelCollations
+    );
 }

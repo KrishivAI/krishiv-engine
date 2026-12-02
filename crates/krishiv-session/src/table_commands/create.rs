@@ -1314,8 +1314,9 @@ fn table_collation(t: &CreateTable) -> Result<Option<krishiv_types::Collation>, 
         .transpose()
 }
 
-/// `spec` with `collation` on every `STRING` (also inside arrays, maps and structs) that names none.
-pub(super) fn with_default_collation(
+/// `spec` with `collation` on every `STRING`, `CHAR` and `VARCHAR` (also inside arrays, maps and
+/// structs) that names none.
+pub(crate) fn with_default_collation(
     spec: &krishiv_sql::ast::DataTypeSpec,
     collation: &krishiv_sql::ast::ObjectName,
 ) -> krishiv_sql::ast::DataTypeSpec {
@@ -1323,7 +1324,10 @@ pub(super) fn with_default_collation(
     let mut out = spec.clone();
     match &mut out.kind {
         DataTypeKind::Primitive { name, .. }
-            if name.eq_ignore_ascii_case("string") && out.collation.is_none() =>
+            if ["string", "char", "varchar", "character"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n))
+                && out.collation.is_none() =>
         {
             out.collation = Some(collation.clone());
         }

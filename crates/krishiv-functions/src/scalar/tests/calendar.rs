@@ -622,6 +622,23 @@ fn convert_timezone_resolves_literal_zones_when_bound() {
     let nulls = ntz(&[None]);
     let out = f.invoke(&[lit(&utc), lit(&none), col(&nulls)], 1).unwrap();
     assert_eq!(stamp_values(&out), [None]);
+    // With two invalid zones Spark resolves the source first, so the error names it.
+    let f = bind_scalar(
+        "convert_timezone",
+        &[
+            zone("bad1"),
+            zone("bad2"),
+            DataType::Timestamp(TimeUnit::Microsecond, None).into(),
+        ],
+        &BindOptions::new(),
+    )
+    .unwrap();
+    let (bad1, bad2) = (strs(&[Some("bad1")]), strs(&[Some("bad2")]));
+    let e = f
+        .invoke(&[lit(&bad1), lit(&bad2), col(&walls)], 1)
+        .unwrap_err();
+    assert_eq!(class(&e), ErrorClass::InvalidTimezone);
+    assert!(e.to_string().contains("bad1"), "{e}");
 }
 
 #[test]

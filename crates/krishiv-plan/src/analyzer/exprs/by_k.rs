@@ -201,11 +201,7 @@ impl Resolver<'_> {
                 e.origin,
             ));
         }
-        let k_int = if castable {
-            self.implicit_cast(&kids[2], Some(DataType::Integer))
-        } else {
-            kids[2].clone()
-        };
+        let k_int = self.implicit_cast(&kids[2], Some(DataType::Integer));
         // A NULL count (written, or a string that fails to cast) is
         // as out of range as 0 is.
         let bad_k = match self.fold(&k_int.expr, self.ctx.conf.ansi) {

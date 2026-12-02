@@ -124,6 +124,13 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
         first(ErrorClass::InvalidConfValueRequirement),
         "java.lang.IllegalArgumentException"
     );
+    // A rejected value of a Spark key: `SparkIllegalArgumentException`.
+    for c in [
+        ErrorClass::InvalidConfValueTypeMismatch,
+        ErrorClass::InvalidConfValueOutOfRangeOfOptions,
+    ] {
+        assert_eq!(first(c), "org.apache.spark.SparkIllegalArgumentException");
+    }
     assert_eq!(
         first(ErrorClass::OperationCanceled),
         "org.apache.spark.SparkSQLException"

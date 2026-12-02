@@ -202,6 +202,10 @@ pub(crate) fn exception_classes(
         // `SparkConnectConfigHandler` on a null value: `require(value != null, ...)`, an
         // `IllegalArgumentException` (the class itself is Krishiv's, a recorded difference).
         ("INVALID_CONF_VALUE.REQUIREMENT", ILLEGAL_ARGUMENT_EXCEPTION),
+        // `ConfigHelpers` (`configTypeMismatchError`, `configOutOfRangeOfOptionsError`,
+        // `configRequirementError`) throw `SparkIllegalArgumentException`: the rejected value of a
+        // registered key, which PySpark raises as `IllegalArgumentException`.
+        ("INVALID_CONF_VALUE.", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
         // `QueryCompilationErrors.cannotModifyValueOf*ConfigError`.
         ("CANNOT_MODIFY_", ANALYSIS_EXCEPTION),
         ("KRISHIV_SESSION_LIMIT", SPARK_EXCEPTION),
