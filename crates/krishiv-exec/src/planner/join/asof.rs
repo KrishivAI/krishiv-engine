@@ -233,21 +233,27 @@ impl Planner<'_> {
             .and_then(|d| residual_of(&probe, &build, &[d]));
         // The casts' checks read only their own side's sort column.
         let cast_check = |c: Option<Arc<Expr>>| c.and_then(|c| residual_of(&probe, &build, &[&c]));
+        // An ANSI cast check raises on a bad sort value as the residual does.
+        let cast_raises = [&left_cast, &right_cast]
+            .into_iter()
+            .flatten()
+            .any(|c| krishiv_plan::may_raise(c, self.env.ansi));
         let (left_cast, right_cast) = (cast_check(left_cast), cast_check(right_cast));
         let null_safe = keys.iter().map(|k| k.2).collect();
         let mut layout = probe.layout.clone();
         layout.extend(&build.layout);
         // A runtime filter a join above pushes into the left scan would drop rows before the
-        // merge evaluates the residual or the distance on them: where either may raise, the
-        // filter must not hide the row that raises (as `no_runtime_filters_before`).
-        let raises = residual
-            .iter()
-            .copied()
-            .chain(as_of.distance.as_deref().filter(|_| {
-                // Spark's SQL scan evaluates no distance backward.
-                as_of.distance_on_every_pair || direction == AsOfMergeDirection::Forward
-            }))
-            .any(|e| krishiv_plan::may_raise(e, self.env.ansi));
+        // merge evaluates the residual, the distance or a cast check on them: where any may
+        // raise, the filter must not hide the row that raises (as `no_runtime_filters_before`).
+        let raises = cast_raises
+            || residual
+                .iter()
+                .copied()
+                .chain(as_of.distance.as_deref().filter(|_| {
+                    // Spark's SQL scan evaluates no distance backward.
+                    as_of.distance_on_every_pair || direction == AsOfMergeDirection::Forward
+                }))
+                .any(|e| krishiv_plan::may_raise(e, self.env.ansi));
         let sites = if raises {
             Vec::new()
         } else {

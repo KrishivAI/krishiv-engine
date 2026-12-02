@@ -125,7 +125,7 @@ pub(crate) fn concat_chunks(chunks: &[ArrayRef], t: &DataType) -> Result<ArrayRe
 }
 
 /// Whether a string or binary view type is `t` or inside it.
-fn has_view(t: &DataType) -> bool {
+pub(crate) fn has_view(t: &DataType) -> bool {
     match t {
         DataType::Utf8View | DataType::BinaryView => true,
         DataType::Struct(fields) => fields.iter().any(|f| has_view(f.data_type())),

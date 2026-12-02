@@ -54,6 +54,7 @@ use arrow_array::{Array, ArrayRef, ListArray, UInt32Array};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
 use arrow_select::concat::concat;
+use arrow_select::interleave::interleave;
 use arrow_select::take::take;
 
 use super::collect::{kept_bytes, normalize};
@@ -243,6 +244,26 @@ impl Group {
                     .map_err(|e| internal(e.to_string()))?;
                 out.push(piece);
             }
+        }
+        Ok(())
+    }
+}
+
+impl Group {
+    /// The group's chunks appended to `sources` and its keys' first samples
+    /// to `picks` as `(source, row)`, in key order, for one `interleave`.
+    fn picks<'a>(
+        &'a self,
+        sources: &mut Vec<&'a dyn Array>,
+        picks: &mut Vec<(usize, usize)>,
+    ) -> Result<()> {
+        let base = sources.len();
+        sources.extend(self.chunks.iter().map(AsRef::as_ref));
+        for &(c, r) in &self.loc {
+            if self.chunks.get(c).is_none_or(|chunk| r >= chunk.len()) {
+                return Err(internal("a mode sample out of range".to_owned()));
+            }
+            picks.push((base + c, r));
         }
         Ok(())
     }
@@ -477,11 +498,22 @@ impl ModeAcc {
         let mut count_offsets = Vec::with_capacity(ids.len() + 1);
         key_offsets.push(0);
         count_offsets.push(0);
+        // Without a view inside, the keys are copied once, straight into the
+        // state's child: one `interleave` of every group's first samples, no
+        // per-chunk piece alive beside the result. A view type's pieces copy
+        // only views (its data buffers are shared), so it keeps the pieces.
+        let direct = !super::chunks::has_view(&self.arg_type);
+        let mut sources: Vec<&dyn Array> = Vec::new();
+        let mut picks: Vec<(usize, usize)> = Vec::new();
         for &g in ids {
             let group = &self.groups[g as usize];
-            // Every group's pieces go into one concatenation, so a buffer
-            // list the groups share is added to the state once.
-            group.pieces(&mut children)?;
+            if direct {
+                group.picks(&mut sources, &mut picks)?;
+            } else {
+                // Every group's pieces go into one concatenation, so a buffer
+                // list the groups share is added to the state once.
+                group.pieces(&mut children)?;
+            }
             key_total = key_total
                 .checked_add(
                     i32::try_from(group.loc.len())
@@ -504,7 +536,13 @@ impl ModeAcc {
                     + i32::try_from(group.counts.len()).unwrap_or(i32::MAX),
             );
         }
-        let key_values = super::chunks::concat_chunks(&children, &self.arg_type)?;
+        let key_values = if !direct {
+            super::chunks::concat_chunks(&children, &self.arg_type)?
+        } else if picks.is_empty() {
+            arrow_array::new_empty_array(&self.arg_type)
+        } else {
+            interleave(&sources, &picks).map_err(|e| internal(e.to_string()))?
+        };
         let count_values = if counts.is_empty() {
             Arc::new(arrow_array::Int64Array::new_null(0)) as ArrayRef
         } else {
@@ -878,6 +916,27 @@ mod tests {
         let counts = states[1].as_list::<i32>().value(0);
         let counts: Vec<i64> = counts.as_primitive::<Int64Type>().values().to_vec();
         assert_eq!(counts, [2, 2, 1, 1, 1, 1]);
+    }
+
+    /// Groups whose samples interleave across shared chunks: each group's
+    /// keys, in its first-seen order, from one copy into the state.
+    #[test]
+    fn interleaved_groups_state_their_own_keys() {
+        let mut a = acc();
+        a.resize(2);
+        a.reserve(2);
+        a.fold(&[0, 1, 0, 1], &ints(vec![1, 2, 3, 4]), &|_| true)
+            .unwrap();
+        a.fold(&[1, 0, 1, 0], &ints(vec![5, 1, 2, 6]), &|_| true)
+            .unwrap();
+        let states = a.state(&[1, 0]).unwrap();
+        let keys = |g: usize| -> Vec<i64> {
+            let k = states[0].as_list::<i32>().value(g);
+            k.as_primitive::<Int64Type>().values().to_vec()
+        };
+        assert_eq!(keys(0), [2, 4, 5]);
+        assert_eq!(keys(1), [1, 3, 6]);
+        assert!(a.state(&[]).unwrap()[0].is_empty());
     }
 
     fn texts(a: &ArrayRef) -> Vec<Option<String>> {
