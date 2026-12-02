@@ -68,6 +68,10 @@ pub enum OptionKind {
     /// `true` / `false` as `CSVOptions.getBool` reads them: lower-cased,
     /// not trimmed; anything else is `_LEGACY_ERROR_TEMP_2147`.
     GetBool,
+    /// `true` / `false` as a data source's `DataSourceOptions` cast reads
+    /// them (Avro's flags): Java's `equalsIgnoreCase`, not trimmed; anything
+    /// else is `STDS_INVALID_OPTION_VALUE.WITH_MESSAGE`.
+    SourceBoolean,
     /// An integer within `min..=max`.
     Int {
         /// Smallest value.
@@ -87,7 +91,10 @@ impl OptionKind {
     /// Whether the value is a boolean (any of the three readings).
     #[must_use]
     pub const fn is_bool(self) -> bool {
-        matches!(self, Self::Bool | Self::ToBoolean | Self::GetBool)
+        matches!(
+            self,
+            Self::Bool | Self::ToBoolean | Self::GetBool | Self::SourceBoolean
+        )
     }
 }
 
@@ -117,7 +124,8 @@ pub struct OptionSpec {
     /// `spark.sql.parquet.mergeSchema`.
     pub conf_fallback: Option<&'static str>,
     /// Whether the value changes how file metadata decodes (a footer
-    /// decryption key): its fingerprint joins the metadata cache key.
+    /// decryption key, the compression suffix rules): its fingerprint joins
+    /// the metadata cache key.
     pub metadata_key: bool,
     /// One-line description.
     pub doc: &'static str,
@@ -432,6 +440,9 @@ impl OptionSchema {
             }
             OptionKind::GetBool => {
                 krishiv_kernels::text::option_get_bool(spec.name, raw).map(Value::Bool)
+            }
+            OptionKind::SourceBoolean => {
+                krishiv_kernels::text::option_source_boolean(spec.name, raw).map(Value::Bool)
             }
             OptionKind::Int { min, max } => s
                 .parse::<i64>()
