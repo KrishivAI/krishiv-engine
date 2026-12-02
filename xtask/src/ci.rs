@@ -53,6 +53,9 @@ const EXCLUDED_PREFIXES: &[&str] = &[
     "docs/reference/rust/",
     "docs/reference/config/index.md",
     "docs/reference/errors/",
+    // The LLVM profile `cargo xtask pgo train` writes (N1); every release PR regenerates it. The large-file
+    // check (`.github/large-files-allow.txt`) still sees it.
+    "pgo/krishiv-",
 ];
 /// Suffixes of machine-written files. Kept specific: a loose suffix such as
 /// `.out` or `.map` would also exclude hand-written files.

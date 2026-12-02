@@ -8,6 +8,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_io::FileRef;
 
 use super::FileReads;
+use crate::error::Result;
 
 /// Takes the zero-byte files out of `files` (no Spark line scans one) and returns the files schema
 /// inference opens when they are not the scanned ones: `all` (every listed file, where the partition
@@ -41,21 +42,30 @@ impl FileReads {
     }
 
     /// Whether the read asks to merge the files' schemas: the
-    /// `mergeSchema` option, else `spark.sql.<format>.mergeSchema`.
+    /// `mergeSchema` option, else `spark.sql.<format>.mergeSchema` (a
+    /// boolean conf, trimmed). Parquet and ORC read the option with
+    /// `toBoolean`, not trimmed, so another value fails as in Spark (4.2.1
+    /// and 4.3.0 runs, `file-bool-options.json`).
     pub(super) fn merges_schemas(
         &self,
         format: &str,
         options: &BTreeMap<String, OptionValue>,
-    ) -> bool {
+    ) -> Result<bool> {
         let on = |v: &str| v.trim().eq_ignore_ascii_case("true");
         let option = options
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("mergeSchema"))
-            .map(|(_, v)| v.as_plain().is_some_and(on));
-        option.unwrap_or_else(|| {
+            .map(|(_, v)| match v.as_plain() {
+                Some(v) if matches!(format, "parquet" | "orc") => {
+                    krishiv_kernels::text::option_to_boolean(format, "mergeSchema", v)
+                }
+                v => Ok(v.is_some_and(on)),
+            })
+            .transpose()?;
+        Ok(option.unwrap_or_else(|| {
             self.session
                 .get_unregistered(&format!("spark.sql.{format}.mergeSchema"))
                 .is_some_and(on)
-        })
+        }))
     }
 }

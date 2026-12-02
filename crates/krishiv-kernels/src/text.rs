@@ -297,6 +297,30 @@ pub fn option_get_bool(name: &str, value: &str) -> Result<bool, KrishivError> {
     }
 }
 
+/// A boolean option of a data source that reads it through Spark's
+/// `DataSourceOptions` cast (Avro's `ignoreExtension` and
+/// `positionalFieldMatching`): Java's `equalsIgnoreCase` against `true` and
+/// `false`, not trimmed, as `toBoolean`; anything else is
+/// `STDS_INVALID_OPTION_VALUE.WITH_MESSAGE` with `Cannot cast value '<v>' to
+/// Boolean.` (Spark 4.2.1 and 4.3.0 runs,
+/// `tests/fixtures/spark-<v>/file-bool-options.json`).
+///
+/// # Errors
+/// `STDS_INVALID_OPTION_VALUE.WITH_MESSAGE` naming `name`.
+pub fn option_source_boolean(name: &str, value: &str) -> Result<bool, KrishivError> {
+    if java_equals_ignore_case(value, "true") {
+        Ok(true)
+    } else if java_equals_ignore_case(value, "false") {
+        Ok(false)
+    } else {
+        Err(krishiv_common::error::StdsInvalidOptionValueWithMessage {
+            option_name: name.to_owned(),
+            message: format!("Cannot cast value '{value}' to Boolean."),
+        }
+        .into())
+    }
+}
+
 /// Java's `String.equalsIgnoreCase` for an ASCII lower-case `word`: equal
 /// UTF-16 lengths, and each pair of units equal after `Character.toUpperCase`
 /// or, failing that, `Character.toLowerCase` of the upper-cased ones (so the
