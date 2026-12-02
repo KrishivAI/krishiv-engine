@@ -45,6 +45,12 @@ fn build_info_names_the_profile_the_target_cpu_and_the_branch_alignment() {
         "{text}"
     );
     assert!(
+        fields
+            .next()
+            .is_some_and(|f| ["pgo=use", "pgo=generate", "pgo=off"].contains(&f)),
+        "{text}"
+    );
+    assert!(
         fields.next().is_some_and(|f| f
             .strip_prefix("kernel-target=")
             .and_then(krishiv_kernels::Target::from_name)
