@@ -13,7 +13,7 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Reason, Top, WholeText, no_record, parse_line};
+use super::decode::{JVal, Reason, Top, WholeText, no_record};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;
@@ -434,11 +434,11 @@ async fn for_each_line(
                 } else {
                     &line[..]
                 };
-                let text = ctx.o.charset.decode(line).into_owned();
-                if no_record(&text, syntax) {
+                let text = WholeText::line(ctx.o, line);
+                if no_record(text.text(), syntax) {
                     continue;
                 }
-                if !f(&parse_line(&text, syntax))? {
+                if !f(&text.parse_line(syntax).and_then(Top::whole))? {
                     return Ok(());
                 }
             }
@@ -607,10 +607,7 @@ pub(crate) fn infer<'a>(
                 // sees it (Spark's `JsonInferSchema` over one root).
                 match text.record(syntax) {
                     Ok(None) => {}
-                    Ok(Some(top)) if top.broken() => {
-                        part = rm.absorb(&inf, part, &Err("malformed UTF-8"))?;
-                    }
-                    Ok(Some(top)) => part = rm.absorb(&inf, part, &Ok(top))?,
+                    Ok(Some(top)) => part = rm.absorb(&inf, part, &top.whole())?,
                     Err(reason) => part = rm.absorb(&inf, part, &Err(reason))?,
                 }
             }

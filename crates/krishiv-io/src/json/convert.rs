@@ -6,7 +6,8 @@
 use arrow_schema::Field;
 use krishiv_common::error::KrishivError;
 use krishiv_kernels::text::{
-    java_parse_decimal, java_parse_double, java_parse_float, java_parse_integral,
+    java_double_string, java_parse_decimal, java_parse_double, java_parse_float,
+    java_parse_integral,
 };
 
 use super::decode::JVal;
@@ -31,12 +32,27 @@ pub(crate) fn kind_of(f: &Field) -> Result<Kind, KrishivError> {
     })
 }
 
+/// How a string column reads a value that is neither a string nor null
+/// (Spark 4.3.0, run: `2026-12-02-s4-r-3-json-text-probe.scala`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NonString {
+    /// Its text as written.
+    Exact,
+    /// Jackson's text of it (an `encoding` is named).
+    Compact,
+    /// Not at all: the value is malformed (a UTF-16 or UTF-32 file that was
+    /// detected, where Spark cannot take the text from the file's bytes).
+    Malformed,
+}
+
 /// Converts the fields of records.
 pub(crate) struct JsonConverter<'a> {
     pub dt: &'a Datetimes,
     /// `allowNonNumericNumbers`: `"NaN"`, `"Infinity"` and the like read as
     /// floating point values.
     pub non_numeric: bool,
+    /// How a string column reads what is not a string.
+    pub text: NonString,
 }
 
 /// Jackson's token type of a value, for conversion errors.
@@ -60,7 +76,7 @@ impl JsonConverter<'_> {
     /// its own JSON tokens (a boolean only `true`/`false`, an integer only an
     /// integral number, a float a number or a non-numeric string, a date,
     /// timestamp, binary or interval only a string), and a string column
-    /// reads any value, a non-string one as its exact text.
+    /// reads any value, a non-string one as `NonString` says.
     ///
     /// # Errors
     /// [`Conv::Malformed`] for a value of the right token that is not a value
@@ -82,6 +98,13 @@ impl JsonConverter<'_> {
         Ok(match (kind, v) {
             (_, JVal::Null) | (Kind::Null, _) => Val::Null,
             (Kind::Str, JVal::Str(s)) => Val::Text(s.clone()),
+            (Kind::Str, JVal::Broken(_)) => return Err(bad()),
+            (Kind::Str, _) if self.text == NonString::Malformed => return Err(bad()),
+            (Kind::Str, _) if self.text == NonString::Compact => {
+                let mut text = String::new();
+                push_compact(v, &mut text);
+                Val::Text(text)
+            }
             (Kind::Str, JVal::Bool(b)) => Val::Text(b.to_string()),
             (Kind::Str, JVal::Num(t, _)) => Val::Text(t.clone()),
             (Kind::Str, JVal::Object(_, span) | JVal::Array(_, span)) => {
@@ -196,6 +219,79 @@ fn not_a_float(record: &str, name: &str, s: &str, target: &str) -> Conv {
         }
         .into(),
     )
+}
+
+/// Appends `v` as Jackson's generator writes it: no white space, numbers as
+/// Java prints them, characters above U+FFFF escaped.
+fn push_compact(v: &JVal, out: &mut String) {
+    match v {
+        JVal::Null | JVal::Broken(_) => out.push_str("null"),
+        JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        JVal::Num(t, false) => {
+            let (sign, digits) = match t.strip_prefix('-') {
+                Some(d) => ("-", d),
+                None => ("", t.as_str()),
+            };
+            match digits.trim_start_matches('0') {
+                "" => out.push('0'),
+                d => {
+                    out.push_str(sign);
+                    out.push_str(d);
+                }
+            }
+        }
+        JVal::Num(t, true) => match java_parse_double(t) {
+            Some(d) if d.is_finite() => out.push_str(&java_double_string(d)),
+            Some(d) => push_string(&java_double_string(d), out),
+            None => out.push_str(t),
+        },
+        JVal::Str(s) => push_string(s, out),
+        JVal::Object(fields, _) => {
+            out.push('{');
+            for (i, (name, v)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_string(name, out);
+                out.push(':');
+                push_compact(v, out);
+            }
+            out.push('}');
+        }
+        JVal::Array(items, _) => {
+            out.push('[');
+            for (i, v) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_compact(v, out);
+            }
+            out.push(']');
+        }
+    }
+}
+
+/// Appends `s` quoted, escaped as Jackson's generator does.
+fn push_string(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0'..' ' | '\u{10000}'.. => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\u{unit:04X}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// A value as text, for conversion errors.

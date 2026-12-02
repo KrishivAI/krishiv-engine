@@ -150,6 +150,8 @@ pub(crate) struct Syntax {
     pub unquoted_controls: bool,
     /// `NaN` and `Infinity` are numbers (`allowNonNumericNumbers`).
     pub non_numeric: bool,
+    /// An `encoding` is named: Jackson parses characters, else bytes.
+    pub named: bool,
 }
 
 impl From<&JsonOptions> for Syntax {
@@ -162,6 +164,7 @@ impl From<&JsonOptions> for Syntax {
             backslash_any: o.syntax.backslash_any,
             unquoted_controls: o.syntax.unquoted_controls,
             non_numeric: o.syntax.non_numeric,
+            named: o.syntax.named,
         }
     }
 }
@@ -245,6 +248,7 @@ impl JsonOptions {
                     .unwrap_or(false),
                 unquoted_controls: o.bool("allowUnquotedControlChars").unwrap_or(false),
                 non_numeric: o.bool("allowNonNumericNumbers").unwrap_or(true),
+                named: o.str("encoding").or_else(|| o.str("charset")).is_some(),
             },
             mode,
             corrupt_column: o

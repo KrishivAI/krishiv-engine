@@ -344,7 +344,11 @@ fn tokenizer_reads_flat_values() {
         assert!(parse_line(lone, s).is_ok(), "{lone:?}");
     }
     assert!(parse_line("{\"\\uD83D\":1}", s).is_err());
-    assert!(parse_line("{\"s\":\"\\u12\"}", s).is_err());
+    // A bad escape fails the string, not the record, when the parser can read on.
+    let bad = parse_line("{\"s\":\"\\u12\"}", s).expect("reads on");
+    assert!(bad.whole().is_err());
+    assert!(parse_line("{\"s\":\"\\u12\",\"t\":1}", s).is_ok());
+    assert!(parse_line("{\"s\":\"\\u1z2\"}", s).is_err());
     // Duplicates are kept as written (a read takes the last; a map keeps
     // both).
     let Top::Object(o) = parse_line(r#"{"a":1,"a":2}"#, s).expect("dup") else {
@@ -1295,7 +1299,7 @@ fn multi_line_records_span_lines() {
 
 #[test]
 fn encodings_and_line_separators() {
-    // Latin-1 and ASCII decode; invalid bytes become U+FFFD like Spark.
+    // Latin-1 and ASCII decode; a line that is not ASCII is corrupt (Spark 4.3.0).
     let latin = [b'{', b'"', b'a', b'"', b':', b'"', 0xE9, b'"', b'}', b'\n'];
     let schema = ddl("a string");
     for (name, value) in [("encoding", "ISO-8859-1"), ("charset", "iso-8859-1")] {
@@ -1305,7 +1309,7 @@ fn encodings_and_line_separators() {
     }
     let o = options(&serde_json::json!({"encoding": "US-ASCII"}));
     let got = read(&latin, &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
-    assert_eq!(rows_of(&got), [vec![Some("�".into())]]);
+    assert_eq!(rows_of(&got), [vec![None]]);
     let o = options(&serde_json::json!({"encoding": "EBCDIC"}));
     let e = read(b"{}\n", &o, &ScanRequest::all(Arc::clone(&schema))).expect_err("charset");
     assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);

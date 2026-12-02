@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The bytes of a `multiLine` file read without an `encoding`, when they are
-//! not valid UTF-8, as Jackson's byte parser decodes them (Spark 4.3.0, run:
-//! `2026-12-02-s4-r-3-json-utf8-probe.scala`). Every other JSON text is
-//! decoded first and reads a malformed byte as U+FFFD.
+//! The bytes of a line or a `multiLine` file read without an `encoding`, when
+//! they are not valid UTF-8, as Jackson's byte parser decodes them (Spark
+//! 4.3.0, run: `2026-12-02-s4-r-3-json-utf8-probe.scala`, lines in
+//! `2026-12-02-s4-r-3-json-text-probe2.scala`). With an `encoding` the text
+//! is decoded first: a whole file reads a malformed byte as U+FFFD, a line
+//! holding one is a corrupt record.
 
 /// What a U+FFFD of the decoded text stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

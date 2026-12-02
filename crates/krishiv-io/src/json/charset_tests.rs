@@ -440,3 +440,175 @@ fn malformed_utf8_in_nested_values() {
         assert_eq!(nulls(json), want, "{}", json.escape_ascii());
     }
 }
+
+/// The rows of one file under each of `(multiLine, encoding)`.
+fn rows_under(json: &[u8], columns: &str, multi: bool, encoding: &str) -> Vec<Vec<Option<String>>> {
+    let o = match encoding {
+        "" => options(&serde_json::json!({"multiLine": multi.to_string()})),
+        e => opts(e, multi),
+    };
+    rows_of(&read(json, &o, &ScanRequest::all(ddl(columns))).expect("read"))
+}
+
+const MODES: [(bool, &str); 4] = [(true, ""), (false, ""), (true, "UTF-8"), (false, "UTF-8")];
+
+/// What a string column takes of a value that is not a string (probes
+/// `2026-12-02-s4-r-3-json-text-probe.scala` and `-probe2.scala`).
+#[test]
+fn a_string_column_takes_other_values_as_spark() {
+    for (value, compact) in [
+        (
+            r#"{ "x" : 1.0, "y":[ 1e2 ,"\u0041"] }"#,
+            r#"{"x":1.0,"y":[100.0,"A"]}"#,
+        ),
+        (
+            "[ 1.10, 1e-7, -0, -0.0, 1e400, 123456789012345678901234567890, 1.0E5 ]",
+            r#"[1.1,1.0E-7,0,-0.0,"Infinity",123456789012345678901234567890,100000.0]"#,
+        ),
+        (
+            r#"[ "\/", "\n\t\b\f\r", "\"", "\\", "\u0001", "😀", "é" ]"#,
+            r#"["/","\n\t\b\f\r","\"","\\","\u0001","\uD83D\uDE00","é"]"#,
+        ),
+        (
+            "[ null , true,false, {}, [ ], { } ]",
+            "[null,true,false,{},[],{}]",
+        ),
+        (r#"{ "x" : 1, "x" : 2 }"#, r#"{"x":1,"x":2}"#),
+        (r#"[ NaN , -Infinity ]"#, r#"["NaN","-Infinity"]"#),
+        ("{ 'x' : 'q' }", r#"{"x":"q"}"#),
+        ("1.10", "1.1"),
+        ("-0", "0"),
+        ("1e400", "\"Infinity\""),
+        (
+            "1234567890.123456789012345678901234567890",
+            "1.2345678901234567E9",
+        ),
+        ("true", "true"),
+    ] {
+        let json = format!("{{\"a\":1,\"b\":{value}}}");
+        for (multi, encoding) in MODES {
+            let b = if encoding.is_empty() { value } else { compact };
+            assert_eq!(
+                rows_under(json.as_bytes(), "a bigint, b string", multi, encoding),
+                [[Some("1".to_owned()), Some(b.to_owned())]],
+                "{value} {multi} {encoding}"
+            );
+        }
+        let wide = utf16(&json, true, false);
+        assert_eq!(
+            rows_under(&wide, "a bigint, b string", true, "UTF-16LE"),
+            [[Some("1".to_owned()), Some(compact.to_owned())]],
+        );
+        // Detected, the column is null and the record corrupt.
+        let columns = "a bigint, b string, _corrupt_record string";
+        let got = rows_under(&wide, columns, true, "").remove(0);
+        assert_eq!(got[..2], [Some("1".to_owned()), None], "{value}");
+        assert!(got[2].is_some(), "{value}");
+    }
+    for (json, b) in [
+        ("{\"a\":1,\"b\":\"s\"}", Some("s".to_owned())),
+        ("{\"a\":1,\"b\":null}", None),
+    ] {
+        let columns = "a bigint, b string, _corrupt_record string";
+        let got = rows_under(&utf16(json, true, false), columns, true, "");
+        assert_eq!(got, [[Some("1".to_owned()), b, None]]);
+    }
+}
+
+/// Control characters and escapes that are none (the same probes).
+#[test]
+fn a_string_jackson_fails_in_reads_on() {
+    let columns = "a bigint, b string, _corrupt_record string";
+    let (one, z) = (Some("1".to_owned()), Some("z".to_owned()));
+    let on = [one.clone(), z];
+    let none = [None, None];
+    for (json, want) in [
+        ("{\"a\":1,\"b\":\"x\u{1},\"b\":\"z\"}", &on),
+        ("{\"a\":1,\"b\":\"x\u{1}y,\"b\":\"z\"}", &none),
+        ("{\"a\":1,\"b\":\"x\u{1}\"}", &none),
+        ("{\"a\":1,\"zz\":\"\u{1},\"b\":\"z\"}", &none),
+        ("{\"a\":1,\"n\u{1}\":2,\"b\":\"k\"}", &none),
+        ("{\"a\":1,\"b\":'x\u{1},\"b\":\"z\"}", &none),
+        ("{\"a\":1,\"b\":\"\\q,\"b\":\"z\"}", &on),
+        ("{\"a\":1,\"b\":'\\q,\"b\":\"z\"}", &none),
+        ("{\"a\":1,\"zz\":\"\\q,\"b\":\"z\"}", &none),
+        ("{\"a\":1,\"b\":\"\\\u{1},\"b\":\"z\"}", &on),
+        ("{\"a\":1,\"b\":\"\\é,\"b\":\"z\"}", &on),
+        ("{\"a\":1,\"b\":\"\\u00z,\"b\":\"z\"}", &on),
+        ("{\"a\":1,\"b\":\"\\u0\",\"b\":\"z\"}", &on),
+        ("{\"a\":1,\"zz\":\"\\u0\",\"b\":\"z\"}", &none),
+        ("{\"a\":1,\"b\":\"x\\u00zzy\"}", &none),
+        ("{\"a\":\"\u{1},\"b\":\"k\"}", &[None, Some("k".to_owned())]),
+        (
+            "{\"a\":1,\"b\":{\"x\":\"\u{1},\"y\":\"z\"}}",
+            &[one.clone(), None],
+        ),
+    ] {
+        for (multi, encoding) in MODES {
+            let row = [want[0].clone(), want[1].clone(), Some(json.to_owned())];
+            let got = rows_under(json.as_bytes(), columns, multi, encoding);
+            assert_eq!(got, [row], "{json:?} {multi} {encoding}");
+        }
+        assert!(infer(json.as_bytes(), &detected()).map_or(true, |s| s.fields().len() == 1));
+    }
+    let json = "{\"a\":1,\"b\":\"\\u00é,\"b\":\"z\"}";
+    for (multi, encoding) in MODES {
+        let want = if encoding.is_empty() { &none } else { &on };
+        let got = rows_under(json.as_bytes(), columns, multi, encoding).remove(0);
+        assert_eq!(&got[..2], want, "{multi} {encoding}");
+    }
+    let name = "{\"a\":1,\"\\ud83d\":1,\"b\":\"k\"}".as_bytes();
+    let got = rows_under(name, "a bigint, b string", true, "UTF-8");
+    assert_eq!(got, [[one, Some("k".to_owned())]]);
+    assert_eq!(
+        rows_under(name, "a bigint, b string", true, ""),
+        [[None, None]]
+    );
+}
+
+/// Malformed bytes in lines, and in single-quoted strings (the same probes).
+#[test]
+fn malformed_bytes_in_lines_read_as_spark() {
+    let columns = "a bigint, b string, _corrupt_record string";
+    let row = |json: &[u8], multi: bool, encoding: &str| {
+        rows_under(json, columns, multi, encoding).remove(0)
+    };
+    let raw = |json: &[u8]| Some(String::from_utf8_lossy(json).into_owned());
+    let (one, z) = (Some("1".to_owned()), Some("z".to_owned()));
+    let k = Some("k".to_owned());
+    for (json, a, b) in [
+        (&b"{\"a\":1,\"b\":\"\xff,\"b\":\"z\"}"[..], one.clone(), z),
+        (b"{\"a\":1,\"b\":\"c\xc3\",\"c\":2}", one.clone(), None),
+        (b"{\"a\":1,\"n\xc3\":2,\"b\":\"k\"}", None, None),
+        (b"{\"a\":1,\"b\":\"x\xed\xa0\x80y\"}", None, None),
+        (b"{\"a\":1,\"b\":'x\xff,\"b\":\"z\"}", None, None),
+        (b"{\"a\":1,\"zz\":'x\xed\xa0\x80y',\"b\":\"k\"}", None, None),
+    ] {
+        for multi in [true, false] {
+            let want = [a.clone(), b.clone(), raw(json)];
+            assert_eq!(row(json, multi, ""), want, "{}", json.escape_ascii());
+        }
+        let whole = [None, None, raw(json)];
+        assert_eq!(row(json, false, "UTF-8"), whole, "{}", json.escape_ascii());
+    }
+    let over = b"{\"a\":1,\"b\":\"x\xc0\xa2y\"}";
+    assert_eq!(
+        row(over, false, ""),
+        [one.clone(), Some("x\"y".to_owned()), None]
+    );
+    let late = b"{\"a\":1,\"b\":\"k\"} \xff";
+    assert_eq!(row(late, false, ""), [one.clone(), k.clone(), None]);
+    assert_eq!(row(late, true, "UTF-8"), [one, k.clone(), None]);
+    for encoding in ["UTF-8", "US-ASCII"] {
+        let o = serde_json::json!({"encoding": encoding, "lineSep": "\n"});
+        let req = ScanRequest::all(ddl(columns));
+        for json in [&late[..], b"{\"a\":1,\"b\":\"caf\xe9\"}"] {
+            let got = rows_of(&read(json, &options(&o), &req).expect("read"));
+            assert_eq!(got, [[None, None, raw(json)]], "{encoding}");
+        }
+        let two = b"{\"a\":1,\"b\":\"\xff\"}\n{\"a\":2,\"b\":\"k\"}";
+        let got = rows_of(&read(two, &options(&o), &req).expect("read"));
+        assert_eq!(got[1], [Some("2".to_owned()), k.clone(), None]);
+        assert_eq!(got[0][..2], [None, None]);
+    }
+}
