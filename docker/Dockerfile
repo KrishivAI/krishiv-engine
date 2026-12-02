@@ -11,11 +11,13 @@
 # one it generates) and a self-signed certificate it generates on first start. See docker/README.md.
 #
 # The runtime is distroless (glibc, CA certificates; no shell, no package manager). For a shell, build
-# the debug variant: --build-arg RUNTIME_BASE=<the cc-debian12:debug reference below>.
+# the debug variant (adds busybox): --build-arg RUNTIME_BASE=base-debug.
 
-# debug variant: gcr.io/distroless/cc-debian12:debug@sha256:bc3546a529388660b583cc85ca6559927652d54391dc8059419d7b4bf3921154
-ARG RUNTIME_BASE=gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
 # Base images are pinned by digest; refresh with `docker pull <tag>` + `docker image inspect --format "{{index .RepoDigests 0}}" <tag>`.
+# Keep `base` and `base-debug` on the same distroless release. BuildKit builds only the stage RUNTIME_BASE names.
+ARG RUNTIME_BASE=base
+FROM gcr.io/distroless/cc-debian12:latest@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa AS base
+FROM gcr.io/distroless/cc-debian12:debug@sha256:bc3546a529388660b583cc85ca6559927652d54391dc8059419d7b4bf3921154 AS base-debug
 FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS build
 ARG KRISHIV_GIT_SHA=unknown
 ENV KRISHIV_GIT_SHA=${KRISHIV_GIT_SHA} \

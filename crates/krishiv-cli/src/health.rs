@@ -42,19 +42,21 @@ pub(crate) fn run(args: &HealthArgs) -> i32 {
     }
 }
 
-/// Plain HTTP first; when that gets no HTTP answer at all, HTTPS.
+/// Plain HTTP first; HTTPS unless that was a 200 (a TLS port may answer a plain request with a 400).
 fn check(port: u16, timeout: Duration) -> Result<(), String> {
     let plain = connect(port, timeout)
         .and_then(ask)
         .map_err(|e| e.to_string());
     match plain {
-        Ok(answer) if answer.starts_with(b"HTTP/") => verdict(&answer),
+        Ok(answer) if verdict(&answer).is_ok() => Ok(()),
         plain => {
             let tls = connect(port, timeout).and_then(|tcp| ask(tls_stream(tcp)?));
             match tls {
                 Ok(answer) => verdict(&answer),
                 Err(e) => Err(match plain {
                     Err(p) => format!("no answer over HTTP ({p}) or HTTPS ({e})"),
+                    // HTTPS did not answer either: the plain answer is the verdict.
+                    Ok(answer) if answer.starts_with(b"HTTP/") => return verdict(&answer),
                     Ok(_) => format!("no answer over HTTPS ({e})"),
                 }),
             }

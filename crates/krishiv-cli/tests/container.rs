@@ -68,7 +68,7 @@ fn health_follows_a_server_started_by_the_entry_point() {
     let health = || output(&mut krishiv(&["health", "--port", &port_arg]));
     assert_eq!(health().status.code(), Some(1));
 
-    // A generated token and certificate: the server must accept both, and serve TLS.
+    // A generated token and certificate: the server must accept both.
     let mut server = Server(
         krishiv(&[
             "container-entrypoint",

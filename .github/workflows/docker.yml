@@ -51,6 +51,21 @@ jobs:
           docker run --rm krishiv:ci --version
           docker run --rm krishiv:ci sql -e "SELECT 1"
           .github/scripts/docker-smoke.sh krishiv:ci
+      # The image's size, unpacked and compressed (the reason for the distroless base): compare PRs by these lines.
+      - name: Image size
+        run: |
+          unpacked=$(docker image inspect -f '{{.Size}}' krishiv:ci)
+          compressed=$(docker save krishiv:ci | gzip | wc -c)
+          echo "image size linux/amd64: unpacked $unpacked bytes, compressed $compressed bytes"
+          echo "image size (linux/amd64): unpacked $((unpacked / 1000000)) MB, compressed $((compressed / 1000000)) MB" >> "$GITHUB_STEP_SUMMARY"
+      # The debug variant (RUNTIME_BASE=base-debug, docker/README.md) builds and has a working shell.
+      - name: Debug variant
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          docker buildx build --platform linux/amd64 -f docker/Dockerfile \
+            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg RUNTIME_BASE=base-debug --load -t krishiv:ci-debug .
+          docker run --rm --entrypoint /busybox/sh krishiv:ci-debug -c '/usr/local/bin/krishiv --version'
       # The compose quickstart (examples/docker-compose): Krishiv, MinIO and JupyterLab up, its
       # notebook run headless (a Delta table written to and read from MinIO).
       - name: Compose quickstart
@@ -94,3 +109,9 @@ jobs:
           docker run --rm krishiv:ci --version
           docker run --rm krishiv:ci sql -e "SELECT 1"
           .github/scripts/docker-smoke.sh krishiv:ci
+      - name: Image size
+        run: |
+          unpacked=$(docker image inspect -f '{{.Size}}' krishiv:ci)
+          compressed=$(docker save krishiv:ci | gzip | wc -c)
+          echo "image size linux/arm64: unpacked $unpacked bytes, compressed $compressed bytes"
+          echo "image size (linux/arm64): unpacked $((unpacked / 1000000)) MB, compressed $((compressed / 1000000)) MB" >> "$GITHUB_STEP_SUMMARY"

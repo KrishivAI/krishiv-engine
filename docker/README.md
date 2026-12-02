@@ -27,7 +27,7 @@ For a shell inside the container (troubleshooting), build the debug variant, whi
 
 ```text
 docker buildx build -f docker/Dockerfile -t krishiv:debug \
-  --build-arg RUNTIME_BASE=gcr.io/distroless/cc-debian12:debug@sha256:bc3546a529388660b583cc85ca6559927652d54391dc8059419d7b4bf3921154 .
+  --build-arg RUNTIME_BASE=base-debug .
 docker run --rm -it --entrypoint /busybox/sh krishiv:debug
 ```
 

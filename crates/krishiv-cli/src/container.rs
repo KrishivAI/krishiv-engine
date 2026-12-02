@@ -198,6 +198,8 @@ fn self_signed(host: &str) -> Result<(String, String), String> {
         names.push(host.to_owned());
     }
     let mut params = rcgen::CertificateParams::new(names).map_err(fail)?;
+    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     params.distinguished_name = rcgen::DistinguishedName::new();
     params
         .distinguished_name
@@ -276,6 +278,7 @@ fn say(message: &str) {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     use super::*;
 
@@ -343,6 +346,8 @@ mod tests {
             ("KRISHIV_TLS_DIR", state.to_str().unwrap()),
             ("KRISHIV_AUTH_TOKEN", ""),
         ];
+        // The date is read before and after the run: UTC midnight may pass between them.
+        let day_before = last_day().unwrap().to_string();
         // No command is `server`.
         let got = line(&[], &env).unwrap();
         assert_eq!(got[1..4], ["server", "--host", "0.0.0.0"]);
@@ -372,14 +377,64 @@ mod tests {
         assert!(pem.starts_with("-----BEGIN CERTIFICATE-----"), "{pem}");
         assert!(fs::read_to_string(&key).unwrap().contains("PRIVATE KEY"));
         assert_eq!(conf(&got, "krishiv.io.local.allowedRoots"), "/data");
-        assert_eq!(
-            conf(&got, "krishiv.auth.principals.docker.expires"),
-            last_day().unwrap().to_string()
+        let expires = conf(&got, "krishiv.auth.principals.docker.expires");
+        assert!(
+            expires == day_before || expires == last_day().unwrap().to_string(),
+            "{expires}"
         );
 
         assert_eq!(line(&["server"], &env).unwrap(), got);
         assert_eq!(fs::read_to_string(&token).unwrap(), first);
         assert_eq!(fs::read_to_string(&cert).unwrap(), pem);
+    }
+
+    /// The generated pair is a working server identity: a client trusting only the certificate
+    /// completes a handshake for each name the certificate carries.
+    #[test]
+    fn the_generated_certificate_serves_its_names() {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+
+        let (cert_pem, key_pem) = self_signed("krishiv-host").unwrap();
+        let cert = CertificateDer::from_pem_slice(cert_pem.as_bytes()).unwrap();
+        let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.clone()], key)
+                .unwrap(),
+        );
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let client = Arc::new(
+            rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        for name in ["localhost", "127.0.0.1", "krishiv-host"] {
+            let name = ServerName::try_from(name.to_owned()).unwrap();
+            let mut c = rustls::ClientConnection::new(Arc::clone(&client), name).unwrap();
+            let mut s = rustls::ServerConnection::new(Arc::clone(&server)).unwrap();
+            for _ in 0..10 {
+                if !c.is_handshaking() && !s.is_handshaking() {
+                    break;
+                }
+                let mut wire = Vec::new();
+                c.write_tls(&mut wire).unwrap();
+                s.read_tls(&mut wire.as_slice()).unwrap();
+                s.process_new_packets().unwrap();
+                let mut wire = Vec::new();
+                s.write_tls(&mut wire).unwrap();
+                c.read_tls(&mut wire.as_slice()).unwrap();
+                c.process_new_packets().unwrap();
+            }
+            assert!(!c.is_handshaking() && !s.is_handshaking());
+        }
     }
 
     #[test]
