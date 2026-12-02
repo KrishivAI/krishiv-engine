@@ -31,7 +31,7 @@ fn kind_text(kind: OptionKind) -> String {
         | OptionKind::GetBool
         | OptionKind::SourceBoolean => "boolean".to_owned(),
         OptionKind::Int { min, max } => {
-            if max >= i64::from(i32::MAX) {
+            if max == i64::MAX {
                 format!("integer ≥ {min}")
             } else {
                 format!("integer {min} to {max}")

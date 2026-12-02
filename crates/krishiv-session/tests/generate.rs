@@ -995,5 +995,7 @@ fn a_table_alias_ending_in_names_is_not_a_generator_name_list() {
         let sql = format!("SELECT explode(array(1)), col FROM (SELECT 5 AS col) AS {alias}");
         error_of(&s, &sql).error_class()
     };
-    assert_eq!(error("t_names"), error("t"));
+    // Both aliases leave `col` ambiguous between the generator output and the subquery column.
+    assert_eq!(error("t"), ErrorClass::AmbiguousReference);
+    assert_eq!(error("t_names"), ErrorClass::AmbiguousReference);
 }

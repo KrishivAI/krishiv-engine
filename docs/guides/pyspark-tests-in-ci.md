@@ -18,7 +18,7 @@ This page tests a function that takes a Spark session. Every code block on it wa
 pip install "krishiv[pyarrow]" pytest
 ```
 
-`collect()` and `toArrow()` return Arrow data, so the `pyarrow` extra is needed. Krishiv needs Python 3.11 or newer.
+`collect()` returns a list of `Row` objects; `toArrow()` returns Arrow data and needs `pyarrow`. Krishiv needs Python 3.11 or newer.
 
 ## The session fixture
 
@@ -104,7 +104,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
       - run: pip install "krishiv[pyarrow]" pytest
       - run: pytest
 ```

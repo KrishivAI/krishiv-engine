@@ -937,8 +937,8 @@ table). They differ in:
 Spark 4.3.0 previews `TIMESTAMP_NTZ(7..9)` and `TIMESTAMP_LTZ(7..9)` behind the internal
 `spark.sql.timestampNanosTypes.enabled` (off). With the key off Krishiv answers as Spark does:
 `FEATURE_NOT_ENABLED` for a precision of 7 to 9 (also `current_timestamp(p)`, `now(p)`,
-`localtimestamp(p)`), `INVALID_TIMESTAMP_PRECISION` for any precision but 6. Krishiv has no
-nanosecond timestamp types are present: with `spark.sql.timestampNanosTypes.enabled=true`, `TIMESTAMP_NTZ(7..9)` and
+`localtimestamp(p)`), `INVALID_TIMESTAMP_PRECISION` for any precision but 6. With
+the key on, the nanosecond timestamp types are present: with `spark.sql.timestampNanosTypes.enabled=true`, `TIMESTAMP_NTZ(7..9)` and
 `TIMESTAMP_LTZ(7..9)` exist, and a `cast` to `timestamp_ntz(9)`, the cast from its string form and a Parquet write
 and read give what Spark 4.3.0 gives. `SET` and `RESET` of the key work under every profile; under the Spark 4.2
 profile it changes nothing, as in Spark 4.2.
@@ -1023,7 +1023,7 @@ these differences:
 operand's collation alone decides: `'Ab' LIKE 'a%' COLLATE UTF8_LCASE` is false, as in Spark. Spark 4.0.0 differs
 from 4.1 to 4.3 for `'ſ' ILIKE 'S'` over a column (false on 4.0); Krishiv follows 4.1 to 4.3. Still refused with a
 `KRISHIV_UNSUPPORTED_FEATURE` error that names the call: `LIKE` over `UTF8_LCASE_RTRIM`, `LIKE` over an ICU collation
-(Spark itself raises `DATATYPE_MISMATCH` there), `RLIKE` and the `regexp_*` family, and the `LIKE ANY`/`ALL` forms.
+(Spark itself raises `DATATYPE_MISMATCH` there), `RLIKE` and the `regexp_*` family (except `regexp_count` over `UTF8_LCASE` without `_RTRIM`, which is rewritten to a case-insensitive count), and the `LIKE ANY`/`ALL` forms.
 Krishiv never matches such strings by bytes.
 
 Two smaller differences in `UTF8_LCASE` `LIKE`: case folding uses Rust's Unicode tables, which are newer than the JDK 17/21 tables Spark runs on, so a case pair added after Unicode 15 matches in Krishiv and not in Spark; and a malformed pattern (invalid or trailing escape) is reported with the case-folded pattern text, where Spark reports it as written. Java's matching is one-directional for a few characters (the pattern `ß` matches only `ß`, the pattern `ẞ` matches both), which a folded comparison cannot express: the value `ẞ` against the pattern `ß` matches in Krishiv and not in Spark.
@@ -1102,8 +1102,9 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **`session_window` by position, alias or `GROUP BY ALL`** (QA3-21) does not merge the sessions in 0.3.0 (no error).
   Write the `session_window(..)` call in the `GROUP BY`.
 - **Python UDTFs over Spark Connect** (R1-D-11): not reachable; use `mapInPandas`, `mapInArrow` or a UDF.
-- **Choosing the Spark 3.5 profile on a server** (S4M-3) has no setting: a 3.5 client gets the 4.x ANSI behaviour
-  (see "Spark 3.5 error-message parameters follow 4.x" above).
+- **Choosing the Spark 3.5 profile on a server** (S4M-3): set `krishiv server --spark-profile 3.5` or
+  `krishiv.connect.sparkProfile=3.5` to run every session as Spark 3.5. Under the default `auto`, a PySpark 3.5 client gets
+  Spark 3.5 behaviour with ANSI mode off.
 - **Two ASOF JOIN examples over a DST zone** (S2-6) are refused (`KRISHIV_UNSUPPORTED_FEATURE`).
 - **`vector_sum` and `vector_avg` of float vectors** (QA3-23 f) differ from Spark from the 7th significant digit on
   about 200 rows per group (`6.349999905` against Spark's `6.350003242`).

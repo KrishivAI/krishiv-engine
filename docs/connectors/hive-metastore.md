@@ -11,5 +11,5 @@ it: `krishiv.catalog.<name>.type = hive` is a recognised value, and a server or 
 
 The declaration keys that exist for it are `uri` (required) and `option.requestTimeout`; the common keys are in [Iceberg REST catalog](iceberg-rest-catalog.md#iceberg-rest-catalog).
 
-**What to do instead.** Read the table's files directly (`spark.read.parquet("s3://warehouse/db/table/")`, see [Reading and writing files](../io/index.md)),
+**What to do instead.** For an ordinary Parquet table, read its files directly (`spark.read.parquet("s3://warehouse/db/table/")`, see [Reading and writing files](../io/index.md)); read a Delta table with `spark.read.format("delta")`, because a plain Parquet read ignores the transaction log and can return obsolete rows,
 or serve the tables through an [Iceberg REST catalog](iceberg-rest-catalog.md).

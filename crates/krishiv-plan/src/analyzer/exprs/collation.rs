@@ -17,7 +17,7 @@ use krishiv_types::{Collation, CollationFamily};
 use super::*;
 
 mod names;
-use names::{binary_result, collation_args, distinct_listagg, is_result_arg, selector_args};
+use names::{binary_result, collation_args, is_result_arg, keeps_arg_collation, selector_args};
 
 /// How firmly an operand carries its collation, weakest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -452,8 +452,7 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
             if {
                 let lower = f.name.to_ascii_lowercase();
                 INSPECTS.contains(&lower.as_str())
-                    || (binary_result(&lower, f.args.len())
-                        && !distinct_listagg(&lower, f.distinct))
+                    || (binary_result(&lower, f.args.len()) && !keeps_arg_collation(&lower))
             } =>
         {
             // `collation(x)` and `typeof(x)` return an ordinary string, and so do the
@@ -465,7 +464,7 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
             if INSPECTS.contains(&f.id.name()) || {
                 let mut count = 0;
                 e.for_each_child(&mut |_| count += 1);
-                binary_result(f.id.name(), count) && !distinct_listagg(f.id.name(), f.distinct)
+                binary_result(f.id.name(), count) && !keeps_arg_collation(f.id.name())
             } =>
         {
             Some((Collation::UTF8_BINARY, Strength::Default))
@@ -1884,7 +1883,10 @@ impl Resolver<'_> {
     ) -> Result<(Option<Collation>, bool), AnalysisError> {
         // `LIKE`/`ILIKE` (Spark 4.1 to 4.3 runs, `tests/fixtures/spark-*/like-lcase.json`) match by the
         // collation of the value operand alone: `'Ab' LIKE 'a%' COLLATE UTF8_LCASE` is false.
-        if matches!(name, "like" | "ilike") && matches!(n, 2 | 3) {
+        // `regexp_count` takes its case flags from its subject alone too (Spark's `RegExpExtractAll.subject`).
+        if (matches!(name, "like" | "ilike") && matches!(n, 2 | 3))
+            || (name == "regexp_count" && n == 2)
+        {
             match kids[0].ty.data_type.as_ref() {
                 Some(DataType::CollatedString(c)) => return Ok((Some(*c), false)),
                 Some(DataType::String) => return Ok((Some(Collation::UTF8_BINARY), false)),

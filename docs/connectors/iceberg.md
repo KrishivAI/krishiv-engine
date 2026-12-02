@@ -19,7 +19,7 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | Position deletes, deletion vectors, equality deletes | read |
 | Schema evolution by field id, name mapping for files without ids | yes |
 | `INSERT`, `CREATE TABLE ... USING iceberg`, `DELETE`, `UPDATE`, `MERGE` | no: every table is read-only (`INSERT INTO lake.ns.t` is refused with `REQUIRES_SINGLE_PART_NAMESPACE`) |
-| Time travel (a read option that chooses a snapshot) | refused with `UNSUPPORTED_FEATURE.TIME_TRAVEL`, never ignored |
+| Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
 | Streaming | no |
 
 **Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials

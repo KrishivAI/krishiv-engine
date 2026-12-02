@@ -18,8 +18,8 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Hive metastore catalog | declared, not served | no | n/a | no | no | no | [Hive metastore](hive-metastore.md) |
 | Unity Catalog | declared, not served | no | n/a | no | no | no | [Unity Catalog](unity-catalog.md) |
 | Object stores: S3, GCS, Azure | yes | yes | batch | yes | yes | yes | [Object stores](object-stores.md) |
-| `hf://` Hugging Face datasets | yes | no | batch | yes | no | yes | [Object stores](object-stores.md#hugging-face-datasets-hf) |
-| `http://`, `https://` | limited | no | batch | yes | no | yes | [Object stores](object-stores.md#http-and-https) |
+| `hf://` Hugging Face datasets | yes | no | batch | yes | yes | yes | [Object stores](object-stores.md#hugging-face-datasets-hf) |
+| `http://`, `https://` | limited | no | batch | yes | yes | yes | [Object stores](object-stores.md#http-and-https) |
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
 | Kafka | no | no | n/a | no | no | no | [Kafka](kafka.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |

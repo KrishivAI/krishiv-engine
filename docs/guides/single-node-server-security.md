@@ -76,9 +76,11 @@ S3 regions are validated, so a region cannot point the client at another host.
 
 Embedded use, where the Python or Rust code runs in your own process, is not affected by these rules.
 
+## The Spark Connect server
+
+It is part of 0.3 (see [Deployment](deploy.md)). The authentication and TLS settings on this page and in the deployment guide apply to it.
+
 ## What is not in this release
 
 - **OpenID Connect (OIDC) sign-in.** No released build enables the `oidc` feature, so the OIDC settings are refused
   at start-up. Use static tokens.
-- **The Spark Connect server.** It is part of 0.3 (see [Deployment](deploy.md)). The authentication and TLS
-  settings on this page and in the deployment guide apply to it.

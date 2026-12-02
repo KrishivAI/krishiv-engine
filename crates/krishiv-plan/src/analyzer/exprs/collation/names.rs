@@ -9,9 +9,10 @@ pub(super) fn selector_args(name: &str) -> usize {
     usize::from(name.eq_ignore_ascii_case("nvl2"))
 }
 
-/// `listagg(DISTINCT x)` keeps the collation of `x` in its result; the plain call returns an ordinary string.
-pub(super) fn distinct_listagg(name: &str, distinct: bool) -> bool {
-    distinct && matches!(name, "listagg" | "string_agg")
+/// `listagg(x)` and `string_agg(x)`, with or without DISTINCT, keep the collation of `x` in their result
+/// (Spark's `ListAgg.dataType` is `child.dataType`).
+pub(super) fn keeps_arg_collation(name: &str) -> bool {
+    matches!(name, "listagg" | "string_agg")
 }
 
 /// Whether `name` called with `count` arguments returns a binary-collated string whatever its

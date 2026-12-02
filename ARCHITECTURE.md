@@ -70,8 +70,8 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 `krishiv-scheduler` cuts a plan into stages at its exchanges and runs them as tasks in one process over
 `krishiv-shuffle`'s local shuffle (P2-T176 unit 1); the session still runs every query on one worker.
 
-Several crates are placeholders with a short `lib.rs` and no implementation yet: `krishiv-state`, `krishiv-stream`, both SDK crates and
-the four connector crates. `krishiv-flight-sql` (Arrow Flight SQL on the Connect port) and `krishiv-mcp` are implemented.
+Several crates are placeholders with a short `lib.rs` and no implementation yet: `krishiv-state`, `krishiv-stream`, `krishiv-connector-sdk`,
+`krishiv-connectors-kafka` and `krishiv-connectors-cdc`. `krishiv-connectors-delta` and `krishiv-connectors-iceberg` are implemented. `krishiv-flight-sql` (Arrow Flight SQL on the Connect port) and `krishiv-mcp` are implemented.
 
 ## Where does X live
 

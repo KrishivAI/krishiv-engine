@@ -55,8 +55,8 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `krishiv.io.text.timeNanos` | boolean | `true` | `krishiv.io.text.timeNanos` | The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six. |
 | `lineSep` | string | unset | — | The line separator (read: \r, \r\n, \n; write: \n). |
 | `locale` | string | unset | — | The locale of numbers (only en-US). |
-| `maxCharsPerColumn` | integer ≥ -1 | `-1` | — | Most characters of a value (-1: any). |
-| `maxColumns` | integer ≥ 1 | `20480` | — | Most columns of a record. |
+| `maxCharsPerColumn` | integer -1 to 2147483647 | `-1` | — | Most characters of a value (-1: any). |
+| `maxColumns` | integer 1 to 2147483647 | `20480` | — | Most columns of a record. |
 | `mode` | `PERMISSIVE`, `DROPMALFORMED`, `FAILFAST` | `PERMISSIVE` | — | How malformed records are handled. |
 | `multiLine` | boolean | `false` | — | Records may span lines (the file is read whole). |
 | `nanValue` | string | unset | — | The text of NaN (default `NaN`). |

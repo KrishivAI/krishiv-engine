@@ -183,7 +183,8 @@ pub enum AggregateFunction {
     /// rows, and for one row unless `moments.legacy_nan` (then NaN). Over
     /// several rows of which one argument is constant it is
     /// `DIVIDE_BY_ZERO` with `ansi` and NULL without, whatever
-    /// `moments.legacy_nan` says.
+    /// `moments.legacy_nan` says. From Spark 4.3 (SPARK-58213) an exactly zero
+    /// sum of squares is NULL under `ansi` too.
     Corr,
     /// `covar_samp(x, y)`: as `Corr` for its arguments and its single-row
     /// rule.

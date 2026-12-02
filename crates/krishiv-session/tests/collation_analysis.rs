@@ -2020,6 +2020,19 @@ fn regexp_count_over_utf8_lcase_ignores_case() {
 }
 
 #[test]
+fn regexp_count_takes_its_case_flags_from_the_subject_alone() {
+    // A collated pattern over a binary subject stays case-sensitive; a collated subject is not.
+    assert_eq!(
+        one("SELECT CAST(regexp_count('aAbB', 'a' COLLATE UTF8_LCASE) AS STRING)"),
+        "1"
+    );
+    assert_eq!(
+        one("SELECT CAST(regexp_count('aAbB' COLLATE UTF8_LCASE, 'a') AS STRING)"),
+        "2"
+    );
+}
+
+#[test]
 fn listagg_distinct_keeps_the_collation() {
     assert_eq!(
         one(
@@ -2027,4 +2040,17 @@ fn listagg_distinct_keeps_the_collation() {
         ),
         "2"
     );
+    // The result type keeps the collation, with and without DISTINCT (Spark's `ListAgg.dataType` is `child.dataType`).
+    for call in [
+        "listagg(DISTINCT c COLLATE utf8_lcase)",
+        "listagg(c COLLATE utf8_lcase)",
+    ] {
+        assert_eq!(
+            one(&format!(
+                "SELECT collation({call}) FROM VALUES ('a'),('A'),('b'),('B') t(c)"
+            )),
+            "SYSTEM.BUILTIN.UTF8_LCASE",
+            "{call}"
+        );
+    }
 }

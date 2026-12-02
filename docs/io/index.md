@@ -78,4 +78,4 @@ spark.read.parquet("out/").filter("region = 'east'").count()
 | CSV, JSON, Text | `none`, `uncompressed`, `bzip2`, `deflate`, `gzip`, `lz4`, `snappy` | none |
 | Avro | `uncompressed`, `snappy`, `deflate`, `bzip2`, `xz`, `zstandard` | `snappy` |
 
-A codec the build cannot write is refused with Spark's `CODEC_NOT_AVAILABLE`. Reading detects the codec from the file name suffix.
+A codec the build cannot write is refused with Spark's `CODEC_NOT_AVAILABLE`. For CSV, JSON and Text, reading detects the codec from the file name suffix; Avro reads it from the `avro.codec` header and Parquet from the file metadata.
