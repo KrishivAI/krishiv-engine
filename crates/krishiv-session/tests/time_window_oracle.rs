@@ -518,19 +518,22 @@ fn the_alias_and_all_merge_over_a_table_a_join_and_a_star_unless_a_column_shadow
     run("CREATE TABLE t USING parquet AS SELECT * FROM v".to_owned())?;
     run("CREATE TEMPORARY VIEW wv AS SELECT c, ts, 1 AS w FROM v".to_owned())?;
     run("CREATE TEMPORARY VIEW av AS SELECT c, ts, 1 AS `all` FROM v".to_owned())?;
+    let merged = [
+        "{2020-01-01 10:00:00, 2020-01-01 10:08:00}\t3",
+        "{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+    ];
     let froms = [
         "t",
-        "v JOIN (SELECT 'a' AS k) j ON v.c = j.k",
+        "v JOIN (SELECT DISTINCT c AS k FROM v) j ON v.c = j.k",
         "(SELECT * FROM v)",
     ];
     for from in froms {
         for tail in ["GROUP BY ALL", "GROUP BY w", "GROUP BY 1"] {
-            let rows = run(format!(
-                "SELECT {CALL} AS w, count(*) AS n FROM {from} {tail}"
-            ))
-            .map_err(|e| format!("{from} {tail}: {e}"))?;
-            let n: usize = rows.iter().map(arrow_array::RecordBatch::num_rows).sum();
-            assert!(n >= 1, "{from} {tail}");
+            let sql = format!(
+                "SELECT CAST(w AS STRING), CAST(n AS STRING) \
+                 FROM (SELECT {CALL} AS w, count(*) AS n FROM {from} {tail}) ORDER BY 1"
+            );
+            assert_eq!(rows(&s, &sql)?, merged, "{from} {tail}");
         }
     }
     for (from, tail) in [
@@ -539,6 +542,11 @@ fn the_alias_and_all_merge_over_a_table_a_join_and_a_star_unless_a_column_shadow
         ("wv JOIN (SELECT 'a' AS k) j ON wv.c = j.k", "GROUP BY w"),
         ("av", "GROUP BY ALL"),
         ("(SELECT * FROM av)", "GROUP BY ALL"),
+        // An input whose columns cannot be listed is not guessed at.
+        (
+            "(WITH c AS (SELECT * FROM wv) SELECT * FROM c)",
+            "GROUP BY w",
+        ),
     ] {
         let err = run(format!(
             "SELECT {CALL} AS w, count(*) AS n FROM {from} {tail}"

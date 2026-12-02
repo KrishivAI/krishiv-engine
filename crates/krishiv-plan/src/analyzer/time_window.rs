@@ -1307,14 +1307,16 @@ fn known_names(p: &Arc<LogicalPlan>) -> Option<Vec<String>> {
     }
 }
 
-/// Whether the tables Bind loaded give an input of `guards` a column the rewrite took it not to have.
+/// Whether the guess behind `guards` may be wrong: the tables Bind loaded give an input a column the rewrite
+/// took it not to have, or an input's columns cannot be listed (a CTE reference, a read of files, a
+/// generator), so nothing checked the guess. The plan is then rewritten again without it.
 pub(super) fn shadowed(
     guards: &[Guard],
     tables: &std::collections::HashMap<Vec<String>, super::bind::BoundTable>,
     case_sensitive: bool,
 ) -> bool {
     guards.iter().any(|g| {
-        bound_names(&g.input, tables).is_some_and(|ns| {
+        bound_names(&g.input, tables).is_none_or(|ns| {
             g.names
                 .iter()
                 .any(|n| ns.iter().any(|c| same_name(c, n, case_sensitive)))
