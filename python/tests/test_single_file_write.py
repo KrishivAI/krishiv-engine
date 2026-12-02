@@ -58,7 +58,7 @@ def test_a_one_partition_parquet_scan_writes_one_file(spark: SparkSession, tmp_p
 
 def test_an_insert_with_a_one_partition_hint_writes_one_file(spark: SparkSession, tmp_path: Path) -> None:
     out = tmp_path / "table"
-    spark.sql(f"create table one_file (a int) using parquet location '{out}'")
+    spark.sql(f"create table one_file (a int) using parquet location '{out.as_posix()}'")
     try:
         spark.sql(f"insert into one_file select /*+ COALESCE(1) */ * from ({_UNION})")
         assert len(_parts(out)) == 1, _parts(out)
