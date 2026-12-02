@@ -1268,7 +1268,7 @@ impl Resolver<'_> {
     /// filter (`restore`), and that is not such a stack: Spark does not
     /// resolve a sort through it (`GROUP BY x + 1 HAVING sum(l) > 1 ORDER BY
     /// x + 1` is UNRESOLVED_COLUMN, checked against 4.2.0).
-    fn through_to_agg(c: &Rel) -> Option<(Vec<Rel>, Rel)> {
+    fn through_to_agg(c: &Rel, past_restore: bool) -> Option<(Vec<Rel>, Rel)> {
         let mut layers = Vec::new();
         let mut cur = c.clone();
         loop {
@@ -1284,6 +1284,20 @@ impl Resolver<'_> {
             }
             let child = match cur.widen.as_deref() {
                 Some(Widen::Through { child }) => child.clone(),
+                // The projection `restore` puts over a `HAVING` that read a
+                // grouping column its select list drops (`SELECT 1 AS a, 2 AS a
+                // ... GROUP BY a HAVING a > 1 ORDER BY a`).
+                Some(Widen::Project { input, exprs })
+                    if past_restore
+                        && exprs.iter().all(|e| {
+                            matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)))
+                        })
+                        && matches!(cur.plan.node, PlanNode::Project { .. })
+                        && matches!(input.widen.as_deref(), Some(Widen::Through { .. }))
+                        && input.agg.is_none() =>
+                {
+                    input.clone()
+                }
                 _ => return None,
             };
             layers.push(cur);
@@ -1296,6 +1310,11 @@ impl Resolver<'_> {
     fn rewrapped(&self, layers: &[Rel], inner: Rel) -> Rel {
         let mut built = inner;
         for rel in layers.iter().rev() {
+            // A `restore` projection is dropped: the caller restores the
+            // columns it widened past.
+            if matches!(rel.widen.as_deref(), Some(Widen::Project { .. })) {
+                continue;
+            }
             let child = built;
             let plan = Arc::clone(&rel.plan)
                 .map_children(|_| Ok::<_, Infallible>(Arc::clone(&child.plan)))

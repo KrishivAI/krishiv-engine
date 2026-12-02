@@ -1040,6 +1040,12 @@ impl Resolver<'_> {
                     }
                     (&owned[..], 3)
                 } else if is_builtin_entry(&entry)
+                    && let Some((args, total)) = tuple_args(entry.id.name(), &kids, n, e.origin)
+                {
+                    // The Tuple sketch functions' omitted size and mode (see `tuple_defaults`).
+                    owned = args;
+                    (&owned[..], total)
+                } else if is_builtin_entry(&entry)
                     && let Some(default) = hll_default(entry.id.name(), n, e.origin)
                 {
                     // Spark's constructors write the omitted constants (see `hll_default`).

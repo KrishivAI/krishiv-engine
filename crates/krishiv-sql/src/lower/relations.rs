@@ -913,18 +913,31 @@ impl Lowerer {
                     {
                         return Err(unsupported("table-valued functions", a.span));
                     }
-                    // `variant_explode` names its one parameter `input`
-                    // (Spark's `FunctionSignature(InputParameter("input"))`).
+                    // Spark 4.3 declares one parameter per generator: `collection`
+                    // for `explode` and `posexplode` (and their `_outer` forms),
+                    // `input` for `inline` (`_outer`) and `variant_explode`. A
+                    // name is taken only as that parameter of a one-argument call.
+                    let param = match kind {
+                        krishiv_plan::GeneratorKind::Explode
+                        | krishiv_plan::GeneratorKind::PosExplode => "collection",
+                        _ => "input",
+                    };
                     let named = |a: &&crate::ast::FunctionArg| match &a.name {
-                        Some(n) => {
-                            kind != krishiv_plan::GeneratorKind::VariantExplode
-                                || args.len() != 1
-                                || !n.value.eq_ignore_ascii_case("input")
-                        }
+                        Some(n) => args.len() != 1 || !n.value.eq_ignore_ascii_case(param),
                         None => false,
                     };
                     if let Some(a) = args.iter().find(named) {
-                        return Err(unsupported("table-valued functions", a.span));
+                        return Err(match &a.name {
+                            Some(n) if !n.value.eq_ignore_ascii_case(param) => err(
+                                UnrecognizedParameterName {
+                                    routine_name: format!("`{lname}`"),
+                                    argument_name: format!("`{}`", n.value),
+                                    proposal: format!("`{param}`"),
+                                },
+                                a.span,
+                            ),
+                            _ => unsupported("table-valued functions", a.span),
+                        });
                     }
                     let arg = &self.generator_arg(&name.parts[0], args, tf.span)?;
                     let one_row = self.node(PlanNode::OneRowRelation, tf.span);
