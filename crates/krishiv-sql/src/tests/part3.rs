@@ -379,6 +379,20 @@ fn create_table_builder_checks() {
         assert_eq!(span, 0..sql.len());
     }
 
+    // `ADD COLUMNS` with a second position descriptor: its own class, at the column (Spark 4.2.0 run).
+    let sql = "ALTER TABLE t ADD COLUMNS (z INT FIRST AFTER a)";
+    let (class, message, span) = fail(sql);
+    assert_eq!(
+        class,
+        ErrorClass::AlterTableColumnDescriptorDuplicate,
+        "{sql}"
+    );
+    assert!(
+        message.contains("ALTER TABLE ADD column z specifies descriptor \"FIRST|AFTER\""),
+        "{message}"
+    );
+    assert_eq!(&sql[span], "z INT FIRST AFTER a");
+
     // Identity options: negative counts parse; a repeated option and a
     // zero step fail, after the column's descriptors.
     let sql =

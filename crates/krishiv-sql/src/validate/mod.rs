@@ -59,9 +59,10 @@ use self::analyze::analyze_option;
 use self::keys::{duplicate_key, key_text, misvalued_keys, reserved_namespace_properties};
 use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
-    CreateTableColumnDescriptorDuplicate, DescribeJsonNotExtended, DuplicateClauses,
-    DuplicatedCteNames, FeatureNotEnabled, IdentityColumnsDuplicatedSequenceGeneratorOption,
-    IdentityColumnsIllegalStep, IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
+    AlterTableColumnDescriptorDuplicate, CreateTableColumnDescriptorDuplicate,
+    DescribeJsonNotExtended, DuplicateClauses, DuplicatedCteNames, FeatureNotEnabled,
+    IdentityColumnsDuplicatedSequenceGeneratorOption, IdentityColumnsIllegalStep,
+    IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
     InsertReplaceWhereTableAliasNotAllowed, InvalidBucketCount,
     InvalidInlineTableNumColumnsMismatch, InvalidParameterValueDatetimeUnit, InvalidSetSyntax,
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
@@ -728,9 +729,22 @@ impl Checker<'_> {
     fn alter_table(&self, a: &AlterTable) -> R {
         self.ddl_name(&a.table)?;
         match &a.action {
-            AlterTableAction::AddColumns(columns, _) => {
-                columns.iter().try_for_each(|c| self.column_def(c, a.span))
-            }
+            AlterTableAction::AddColumns(columns, _) => columns.iter().try_for_each(|c| {
+                // A repeated `FIRST`/`AFTER` is the only descriptor `ADD COLUMNS` can repeat; Spark reports it
+                // at the column, with its own class.
+                if let Some(option) = c.duplicate_descriptor {
+                    self.column_name(&c.name)?;
+                    return Err(at(
+                        AlterTableColumnDescriptorDuplicate {
+                            r#type: "ADD".to_owned(),
+                            column_name: self.column_label(&c.name),
+                            option_name: option.to_owned(),
+                        },
+                        c.span,
+                    ));
+                }
+                self.column_def(c, a.span)
+            }),
             AlterTableAction::DropColumns(columns) => {
                 columns.iter().try_for_each(|c| self.column_name(c))
             }

@@ -260,8 +260,6 @@ fn a_temporary_view_is_renamed_and_a_view_is_no_alternative_for_set_location_and
 /// Steps where Krishiv still differs from the Spark run, as `case/step-index/version-prefix` (`*` = every version).
 /// Each is a named gap, not a skip: the replay asserts these still differ so a fix removes the entry.
 const OPEN: &[&str] = &[
-    // Review finding 6: the column descriptor loop does not yet report `ALTER_TABLE_COLUMN_DESCRIPTOR_DUPLICATE`.
-    "recover_parse/11/4",
     // Review finding 7: Spark 4.3.0 names the cross-database rename `RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH`.
     "alter_view_rename_cross_db/2/4.3",
 ];
