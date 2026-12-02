@@ -451,6 +451,35 @@ impl Resolver<'_> {
             AnalysisError::new(err, origin)
         })?;
         let mut call_kids = call_kids;
+        // A constant map key cast to the key type: Spark folds the cast before it runs, so a key
+        // that cannot be cast raises even over no rows (`m.field` on `MAP<BIGINT, ..>`).
+        if is_builtin_entry(entry)
+            && !self.in_cond
+            && matches!(entry.id.name(), "__subscript" | "element_at")
+            && matches!(
+                kids.first().and_then(|k| k.ty.data_type.as_ref()),
+                Some(DataType::Map(_))
+            )
+            && let Some(map) = call_kids.first()
+        {
+            let null_map = matches!(
+                self.fold_array(&map.expr, ansi),
+                Some(Ok(a)) if a.logical_null_count() > 0
+            );
+            if let Some(key) = call_kids.get_mut(1)
+                && let Some(Constant::Error(err)) = self.fold(&key.expr, ansi)
+            {
+                if !null_map {
+                    return Err(AnalysisError::new(err, kids[1].expr.origin));
+                }
+                // A constant NULL map is NULL before its key is read: the failing cast never runs.
+                key.shown = Some(Arc::clone(&key.expr));
+                key.expr = Arc::new(
+                    Expr::new(ExprNode::Literal(Literal::Null(key.ty.data_type.clone())))
+                        .with_origin(key.expr.origin),
+                );
+            }
+        }
         if is_builtin_entry(entry)
             && matches!(entry.id.name(), "from_protobuf" | "to_protobuf")
             && Self::descriptor_literal(kids).is_some()
