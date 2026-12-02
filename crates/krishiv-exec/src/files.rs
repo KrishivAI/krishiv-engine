@@ -61,10 +61,13 @@ use crate::error::Result;
 use crate::operators::PathRoots;
 use crate::operators::spark_dir_text;
 
+mod inference;
 mod local_url;
 mod nanos_pin;
+mod path_filters;
 mod user_schema;
 mod windows_path;
+use inference::scanned_files;
 pub use local_url::{file_display, file_url, native_path};
 use user_schema::{UserPartitions, check_user_schema, user_schema_columns};
 
@@ -635,7 +638,8 @@ impl FileReads {
             }
             Err(e) => return Err(e),
         };
-        let merge = self.merges_schemas(format.name(), options);
+        let options_given = options;
+        let merge = self.merges_schemas(format.name(), options)?;
         let ignore_invalid_partition_paths = self.ignores_invalid_partition_paths(options);
         let given = format.options().without_session_confs(options);
         // The pin goes after the session-only options are dropped, so nothing a user wrote undoes it.
@@ -702,7 +706,17 @@ impl FileReads {
             .iter()
             .map(|(f, segs)| (f.display_path(), segs.clone()))
             .collect();
-        let files: Vec<FileRef> = listed.into_iter().map(|(f, _)| f).collect();
+        let mut files: Vec<FileRef> = listed.into_iter().map(|(f, _)| f).collect();
+        // `pathGlobFilter`, `modifiedBefore`, `modifiedAfter` (Spark 4.3.0's `PathFilterFactory`): files
+        // only, after partition discovery, which still sees every listed file's directories.
+        let filters = path_filters::PathFilters::new(format.name(), options_given, &self.session)?;
+        if !filters.is_empty() {
+            files.retain(|f| filters.accepts(f));
+            if let Some(all) = &mut all_files {
+                all.retain(|f| filters.accepts(f));
+            }
+        }
+        let all_files = scanned_files(&mut files, all_files, self.skips_empty_files(format.name()));
         // A known table's partition values take its declared types: they
         // are never inferred (nor refused for looking like timestamps).
         let infer = known.is_none() && self.infers_partition_types();
@@ -853,21 +867,6 @@ impl FileReads {
         option.unwrap_or_else(|| {
             self.session
                 .get_unregistered("spark.sql.files.ignoreInvalidPartitionPaths")
-                .is_some_and(on)
-        })
-    }
-
-    /// Whether the read asks to merge the files' schemas: the
-    /// `mergeSchema` option, else `spark.sql.<format>.mergeSchema`.
-    fn merges_schemas(&self, format: &str, options: &BTreeMap<String, OptionValue>) -> bool {
-        let on = |v: &str| v.trim().eq_ignore_ascii_case("true");
-        let option = options
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("mergeSchema"))
-            .map(|(_, v)| v.as_plain().is_some_and(on));
-        option.unwrap_or_else(|| {
-            self.session
-                .get_unregistered(&format!("spark.sql.{format}.mergeSchema"))
                 .is_some_and(on)
         })
     }
@@ -1482,9 +1481,9 @@ pub struct KnownPartitions {
 /// as Spark's `CatalogFileIndex` reads only the registered locations), so a
 /// mismatch is left only for an unpartitioned table with partition
 /// directories. A partition column of a type whose directory
-/// value the scan does not read yet is refused (only strings, integers and
-/// dates are: a timestamp is local time in the session zone, which the scan
-/// does not have).
+/// value the scan does not read yet is refused (only strings, integers, dates
+/// and timestamps without a zone are: a timestamp with a zone is local time in
+/// the session zone, which the scan does not have).
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` in those cases.
@@ -1512,7 +1511,14 @@ fn declared_partitions(
         }
         if !matches!(
             field.data_type(),
-            T::Utf8 | T::Utf8View | T::Int8 | T::Int16 | T::Int32 | T::Int64 | T::Date32
+            T::Utf8
+                | T::Utf8View
+                | T::Int8
+                | T::Int16
+                | T::Int32
+                | T::Int64
+                | T::Date32
+                | T::Timestamp(_, None)
         ) {
             return Err(unsupported(format!(
                 "reading the partition column {} of type {} of a table",

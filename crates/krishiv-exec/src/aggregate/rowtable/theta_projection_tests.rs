@@ -181,3 +181,64 @@ fn the_buffer_of_the_largest_array_is_projected() {
     let big = growth(vec![vec![Some(1); 4], vec![Some(1); 1_000_000]]);
     assert!(big >= small + 7_900_000, "{big} against {small}");
 }
+
+/// The KLL merge and Tuple union charge the sketch column they read, from raw rows and from partial states, through
+/// the row table (by partition) and through the whole-column projection of a table without partitions.
+#[test]
+fn kll_and_tuple_merges_charge_their_sketch_column() {
+    use crate::aggregate::accumulator::Accumulator;
+    use crate::aggregate::{KllType, TupleMode};
+    use krishiv_functions::sketch::{kll, tuple};
+
+    let mut longs = kll::Kll::new(KllType::Bigint, 200, "kll_sketch_agg_bigint").unwrap();
+    for v in 0..100_000_i64 {
+        longs.update_long(v);
+    }
+    let mut keys =
+        tuple::new_sketch::<f64>(12, tuple::Mode::Sum, "tuple_sketch_agg_double").unwrap();
+    for v in 0..100_000_i64 {
+        tuple::update_long(&mut keys, v, 1.0);
+    }
+    let cases = [
+        (
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Bigint,
+                k: None,
+            },
+            longs.to_bytes(),
+        ),
+        (
+            AggregateFunction::TupleUnionAgg {
+                integer: false,
+                lg_nom: 12,
+                mode: TupleMode::Sum,
+            },
+            tuple::to_bytes(&tuple::compact(&keys)),
+        ),
+    ];
+    for (function, bytes) in cases {
+        let core = core(function.clone(), DataType::Binary);
+        let seed = HashSeed::new(Some(3));
+        let t = RowTable::new(&core, &seed, Mode::Grow, true, RADIX_BITS).unwrap();
+        let sk: ArrayRef = Arc::new(BinaryArray::from_iter_values((0..8).map(|_| bytes.clone())));
+        let cols: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(vec![7; 8])), Arc::clone(&sk)];
+        let b = Batch::new(RecordBatch::try_new(Arc::clone(&core.spec.input), cols).unwrap());
+        for states in [false, true] {
+            let p = t.prepare(&b, states).unwrap();
+            let growth = t.projected(&p) - t.memory_size();
+            // At least the one input a fold holds decoded.
+            assert!(
+                growth >= bytes.len(),
+                "{function:?} states={states}: {growth} < {}",
+                bytes.len()
+            );
+        }
+        let acc = Accumulator::new(&core.spec.aggregates[0], true).unwrap();
+        let with = acc.projected(1, Some(&sk), None, true);
+        let without = acc.projected(1, None, None, true);
+        assert!(
+            with >= without + bytes.len(),
+            "{function:?}: {with} against {without}"
+        );
+    }
+}
