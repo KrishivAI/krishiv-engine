@@ -86,7 +86,7 @@ fn recover_partitions_of_an_unpartitioned_table_or_a_view_is_refused() {
     run(&s, "create view v as select 1 as a");
     assert_eq!(
         class(&s, "alter table v recover partitions"),
-        "EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW"
+        "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE"
     );
 }
 

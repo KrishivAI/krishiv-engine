@@ -1247,8 +1247,10 @@ impl Session {
                         if !changed.columns.iter().any(|c| same(&c.name)) {
                             return Err(krishiv_common::error::FieldNotFound {
                                 field_name: format!("`{}`", after.value.replace('`', "``")),
+                                // Spark lists every column, the partition columns included.
                                 fields: changed
-                                    .data_columns()
+                                    .columns
+                                    .iter()
                                     .map(|c| c.name.as_str())
                                     .collect::<Vec<_>>()
                                     .join(", "),
@@ -1516,9 +1518,11 @@ impl Session {
                     Some("ALTER TABLE ... RENAME TO PARTITION")
                 }
                 AlterTableAction::RecoverPartitions => Some("ALTER TABLE ... RECOVER PARTITIONS"),
+                AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
                 _ => None,
             };
-            if let (true, Some(operation)) = (metric, partition_operation) {
+            // Spark 4.2.0 refuses these on a plain view the same way (goldens `view_partition_actions`).
+            if let Some(operation) = partition_operation {
                 return Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
                     operation: operation.to_owned(),
                     view_name: name.quoted(),

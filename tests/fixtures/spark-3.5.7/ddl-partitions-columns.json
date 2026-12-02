@@ -1,0 +1,1032 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_ddl_partitions_columns_goldens.py",
+ "spark_version": "3.5.7",
+ "image": "apache/spark:3.5.7",
+ "cases": [
+  {
+   "name": "recover_registers_dirs",
+   "steps": [
+    {
+     "sql": "create table p(a int, k string) using parquet partitioned by (k)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "insert into p values (1,'a')",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "mkdir p/k=b",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "show partitions p",
+     "ok": true,
+     "rows": [
+      "k=a"
+     ]
+    },
+    {
+     "sql": "alter table p recover partitions",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "show partitions p",
+     "ok": true,
+     "rows": [
+      "k=a",
+      "k=b"
+     ]
+    },
+    {
+     "sql": "select a, k from p order by a",
+     "ok": true,
+     "rows": [
+      "1\ta"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "recover_unpartitioned",
+   "steps": [
+    {
+     "sql": "create table np(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table np recover partitions",
+     "ok": false,
+     "class": "NOT_A_PARTITIONED_TABLE",
+     "sqlstate": "null",
+     "params": [
+      "operation=ALTER TABLE RECOVER PARTITIONS",
+      "tableIdentWithDB=`spark_catalog`.`c2`.`np`"
+     ],
+     "message": "[NOT_A_PARTITIONED_TABLE] Operation ALTER TABLE RECOVER PARTITIONS is not allowed for `spark_catalog`.`c2`.`np` because it is not a partitioned table."
+    }
+   ]
+  },
+  {
+   "name": "recover_view",
+   "steps": [
+    {
+     "sql": "create view v as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table v recover partitions",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=ALTER TABLE ... RECOVER PARTITIONS",
+      "hintStr= Please use ALTER VIEW instead.",
+      "nameParts=spark_catalog.c3.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c3.v is a view. 'ALTER TABLE ... RECOVER PARTITIONS' expects a table. Please use ALTER VIEW instead..; line 1 pos 12"
+    }
+   ]
+  },
+  {
+   "name": "recover_missing",
+   "steps": [
+    {
+     "sql": "alter table nothing recover partitions",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`nothing`"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nothing` cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS.; line 1 pos 12;\n'RecoverPartitions\n+- 'UnresolvedTable [nothing], ALTER TABLE ... RECOVER PARTITIONS, Please use ALTER VIEW instead.\n"
+    }
+   ]
+  },
+  {
+   "name": "recover_parse",
+   "steps": [
+    {
+     "sql": "parse alter table t recover partitions",
+     "parse": "ok",
+     "plan": "'RecoverPartitions\n+- 'UnresolvedTable [t], ALTER TABLE ... RECOVER PARTITIONS, Please use ALTER VIEW instead.\n"
+    },
+    {
+     "sql": "parse alter table db.t recover partitions",
+     "parse": "ok",
+     "plan": "'RecoverPartitions\n+- 'UnresolvedTable [db, t], ALTER TABLE ... RECOVER PARTITIONS, Please use ALTER VIEW instead.\n"
+    },
+    {
+     "sql": "parse truncate table q partition (a=1)",
+     "parse": "ok",
+     "plan": "'TruncatePartition unresolvedpartitionspec((a,1), None)\n+- 'UnresolvedTable [q], TRUNCATE TABLE\n"
+    },
+    {
+     "sql": "parse truncate table q partition (a=1, b)",
+     "parse": "error",
+     "class": "INVALID_SQL_SYNTAX.EMPTY_PARTITION_VALUE",
+     "sqlstate": "42000",
+     "message": "\n[INVALID_SQL_SYNTAX.EMPTY_PARTITION_VALUE] Invalid SQL syntax: Partition key `b` must set value.(line 1, pos 17)\n\n== SQL ==\ntruncate table q partition (a=1, b)\n-----------------^^^\n"
+    },
+    {
+     "sql": "parse truncate table q partition (a)",
+     "parse": "error",
+     "class": "INVALID_SQL_SYNTAX.EMPTY_PARTITION_VALUE",
+     "sqlstate": "42000",
+     "message": "\n[INVALID_SQL_SYNTAX.EMPTY_PARTITION_VALUE] Invalid SQL syntax: Partition key `a` must set value.(line 1, pos 17)\n\n== SQL ==\ntruncate table q partition (a)\n-----------------^^^\n"
+    },
+    {
+     "sql": "parse alter table t add columns (n1 int, n2 int first, n3 int after b)",
+     "parse": "ok",
+     "plan": "'AddColumns [QualifiedColType(None,n1,IntegerType,true,None,None,None), QualifiedColType(None,n2,IntegerType,true,None,Some(unresolvedfieldposition(FIRST)),None), QualifiedColType(None,n3,IntegerType,true,None,Some(unresolvedfieldposition(AFTER b)),None)]\n+- 'UnresolvedTable [t], ALTER TABLE ... ADD COLUMNS\n"
+    },
+    {
+     "sql": "parse alter table t add column z int after K",
+     "parse": "ok",
+     "plan": "'AddColumns [QualifiedColType(None,z,IntegerType,true,None,Some(unresolvedfieldposition(AFTER K)),None)]\n+- 'UnresolvedTable [t], ALTER TABLE ... ADD COLUMN\n"
+    },
+    {
+     "sql": "parse alter table t add columns z int first",
+     "parse": "ok",
+     "plan": "'AddColumns [QualifiedColType(None,z,IntegerType,true,None,Some(unresolvedfieldposition(FIRST)),None)]\n+- 'UnresolvedTable [t], ALTER TABLE ... ADD COLUMNS\n"
+    },
+    {
+     "sql": "parse alter view v1 rename to V2",
+     "parse": "ok",
+     "plan": "'RenameTable [V2], true\n+- 'UnresolvedTableOrView [v1], ALTER VIEW ... RENAME TO, true\n"
+    },
+    {
+     "sql": "parse alter view db.v1 rename to db.v2",
+     "parse": "ok",
+     "plan": "'RenameTable [db, v2], true\n+- 'UnresolvedTableOrView [db, v1], ALTER VIEW ... RENAME TO, true\n"
+    },
+    {
+     "sql": "parse alter table t add columns (z int after a.b)",
+     "parse": "error",
+     "class": "PARSE_SYNTAX_ERROR",
+     "sqlstate": "42601",
+     "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near '.'.(line 1, pos 40)\n\n== SQL ==\nalter table t add columns (z int after a.b)\n----------------------------------------^^^\n"
+    },
+    {
+     "sql": "parse alter table t add columns (z int first after a)",
+     "parse": "error",
+     "class": "ALTER_TABLE_COLUMN_DESCRIPTOR_DUPLICATE",
+     "sqlstate": "42710",
+     "message": "\n[ALTER_TABLE_COLUMN_DESCRIPTOR_DUPLICATE] ALTER TABLE ADD column z specifies descriptor \"FIRST|AFTER\" more than once, which is invalid.(line 1, pos 39)\n\n== SQL ==\nalter table t add columns (z int first after a)\n---------------------------------------^^^\n"
+    },
+    {
+     "sql": "parse alter table t add columns (z int not null)",
+     "parse": "ok",
+     "plan": "'AddColumns [QualifiedColType(None,z,IntegerType,false,None,None,None)]\n+- 'UnresolvedTable [t], ALTER TABLE ... ADD COLUMNS\n"
+    },
+    {
+     "sql": "parse alter table t add columns (z int comment 'c' first)",
+     "parse": "ok",
+     "plan": "'AddColumns [QualifiedColType(None,z,IntegerType,true,Some(c),Some(unresolvedfieldposition(FIRST)),None)]\n+- 'UnresolvedTable [t], ALTER TABLE ... ADD COLUMNS\n"
+    }
+   ]
+  },
+  {
+   "name": "truncate_partition_data",
+   "steps": [
+    {
+     "sql": "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "insert into q values (1,1,1),(2,1,2),(3,2,1)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "truncate table q partition (a=1)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "show partitions q",
+     "ok": true,
+     "rows": [
+      "a=1/b=1",
+      "a=1/b=2",
+      "a=2/b=1"
+     ]
+    },
+    {
+     "sql": "select v from q order by v",
+     "ok": true,
+     "rows": [
+      "3"
+     ]
+    },
+    {
+     "sql": "truncate table q partition (b=1)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select count(*) from q",
+     "ok": true,
+     "rows": [
+      "0"
+     ]
+    },
+    {
+     "sql": "show partitions q",
+     "ok": true,
+     "rows": [
+      "a=1/b=1",
+      "a=1/b=2",
+      "a=2/b=1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "truncate_partition_errors",
+   "steps": [
+    {
+     "sql": "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "insert into q values (1,1,1)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "truncate table q partition (a=9, b=9)",
+     "ok": false,
+     "class": "PARTITIONS_NOT_FOUND",
+     "sqlstate": "428FT",
+     "params": [
+      "partitionList=PARTITION (`a` = 9, `b` = 9)",
+      "tableName=`c7`.`q`"
+     ],
+     "message": "[PARTITIONS_NOT_FOUND] The partition(s) PARTITION (`a` = 9, `b` = 9) cannot be found in table `c7`.`q`.\nVerify the partition specification and table name.\nTo tolerate the error on drop use ALTER TABLE … DROP IF EXISTS PARTITION."
+    },
+    {
+     "sql": "truncate table q partition (nope=1)",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1231",
+     "sqlstate": "null",
+     "params": [
+      "key=nope",
+      "tblName=`spark_catalog`.`c7`.`q`"
+     ],
+     "message": "nope is not a valid partition column in table `spark_catalog`.`c7`.`q`."
+    },
+    {
+     "sql": "truncate table q partition (v=1)",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1231",
+     "sqlstate": "null",
+     "params": [
+      "key=v",
+      "tblName=`spark_catalog`.`c7`.`q`"
+     ],
+     "message": "v is not a valid partition column in table `spark_catalog`.`c7`.`q`."
+    },
+    {
+     "sql": "select v from q",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "truncate_partition_unpartitioned",
+   "steps": [
+    {
+     "sql": "create table np(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "truncate table np partition (a=1)",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1267",
+     "sqlstate": "null",
+     "params": [
+      "tableIdentWithDB=`spark_catalog`.`c8`.`np`"
+     ],
+     "message": "Operation not allowed: TRUNCATE TABLE ... PARTITION is not supported for tables that are not partitioned: `spark_catalog`.`c8`.`np`."
+    }
+   ]
+  },
+  {
+   "name": "truncate_partition_missing_value_ok",
+   "steps": [
+    {
+     "sql": "create table q(v int, a int) using parquet partitioned by (a)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "insert into q values (1,1)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "truncate table q partition (a)",
+     "ok": false,
+     "class": "INVALID_SQL_SYNTAX.EMPTY_PARTITION_VALUE",
+     "sqlstate": "42000",
+     "params": [
+      "partKey=`a`"
+     ],
+     "message": "\n[INVALID_SQL_SYNTAX.EMPTY_PARTITION_VALUE] Invalid SQL syntax: Partition key `a` must set value.(line 1, pos 17)\n\n== SQL ==\ntruncate table q partition (a)\n-----------------^^^\n"
+    },
+    {
+     "sql": "select count(*) from q",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "truncate_partition_view",
+   "steps": [
+    {
+     "sql": "create view v as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "truncate table v partition (a=1)",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=TRUNCATE TABLE",
+      "hintStr=",
+      "nameParts=spark_catalog.c10.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c10.v is a view. 'TRUNCATE TABLE' expects a table..; line 1 pos 15"
+    }
+   ]
+  },
+  {
+   "name": "add_columns_positions",
+   "steps": [
+    {
+     "sql": "create table t(a int, b int, k int) using parquet partitioned by (k)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table t add columns (n1 int, n2 int first, n3 int after b, n4 int after n1)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from t limit 0",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "describe t",
+     "ok": true,
+     "rows": [
+      "a\tint\tNULL",
+      "b\tint\tNULL",
+      "n1\tint\tNULL",
+      "n2\tint\tNULL",
+      "n3\tint\tNULL",
+      "n4\tint\tNULL",
+      "k\tint\tNULL",
+      "# Partition Information\t\t",
+      "# col_name\tdata_type\tcomment",
+      "k\tint\tNULL"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "add_columns_after_missing",
+   "steps": [
+    {
+     "sql": "create table t(a int, b int, k int) using parquet partitioned by (k)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table t add columns (z int after missing)",
+     "ok": false,
+     "class": "FIELD_NOT_FOUND",
+     "sqlstate": "42704",
+     "params": [
+      "fieldName=`z`",
+      "fields=a, b, k"
+     ],
+     "message": "[FIELD_NOT_FOUND] No such struct field `z` in a, b, k."
+    }
+   ]
+  },
+  {
+   "name": "add_columns_first_duplicate",
+   "steps": [
+    {
+     "sql": "create table t(a int, b int, k int) using parquet partitioned by (k)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table t add columns (a int first)",
+     "ok": false,
+     "class": "COLUMN_ALREADY_EXISTS",
+     "sqlstate": "42711",
+     "params": [
+      "columnName=`a`"
+     ],
+     "message": "[COLUMN_ALREADY_EXISTS] The column `a` already exists. Consider to choose another name or rename the existing column."
+    }
+   ]
+  },
+  {
+   "name": "add_columns_after_partition_col",
+   "steps": [
+    {
+     "sql": "create table t(a int, b int, k int) using parquet partitioned by (k)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table t add column z int after K",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "describe t",
+     "ok": true,
+     "rows": [
+      "a\tint\tNULL",
+      "b\tint\tNULL",
+      "z\tint\tNULL",
+      "k\tint\tNULL",
+      "# Partition Information\t\t",
+      "# col_name\tdata_type\tcomment",
+      "k\tint\tNULL"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "add_columns_after_same_statement_later",
+   "steps": [
+    {
+     "sql": "create table t(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table t add columns (x int after y, y int)",
+     "ok": false,
+     "class": "FIELD_NOT_FOUND",
+     "sqlstate": "42704",
+     "params": [
+      "fieldName=`x`",
+      "fields=a"
+     ],
+     "message": "[FIELD_NOT_FOUND] No such struct field `x` in a."
+    }
+   ]
+  },
+  {
+   "name": "add_columns_after_case",
+   "steps": [
+    {
+     "sql": "create table t(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table t add columns (x int after A)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "describe t",
+     "ok": true,
+     "rows": [
+      "a\tint\tNULL",
+      "x\tint\tNULL"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "add_columns_after_case_sensitive",
+   "steps": [
+    {
+     "sql": "set spark.sql.caseSensitive=true",
+     "ok": true,
+     "rows": [
+      "spark.sql.caseSensitive\ttrue"
+     ]
+    },
+    {
+     "sql": "create table t(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table t add columns (x int after A)",
+     "ok": false,
+     "class": "FIELD_NOT_FOUND",
+     "sqlstate": "42704",
+     "params": [
+      "fieldName=`x`",
+      "fields=a"
+     ],
+     "message": "[FIELD_NOT_FOUND] No such struct field `x` in a."
+    }
+   ]
+  },
+  {
+   "name": "add_columns_first_view",
+   "steps": [
+    {
+     "sql": "create view v as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table v add columns (z int first)",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=ALTER TABLE ... ADD COLUMNS",
+      "hintStr=",
+      "nameParts=spark_catalog.c18.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c18.v is a view. 'ALTER TABLE ... ADD COLUMNS' expects a table..; line 1 pos 12"
+    },
+    {
+     "sql": "alter view v add columns (z int)",
+     "ok": false,
+     "class": "PARSE_SYNTAX_ERROR",
+     "sqlstate": "42601",
+     "params": [
+      "error='columns'",
+      "hint="
+     ],
+     "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'columns'.(line 1, pos 17)\n\n== SQL ==\nalter view v add columns (z int)\n-----------------^^^\n"
+    }
+   ]
+  },
+  {
+   "name": "alter_view_rename_plain",
+   "steps": [
+    {
+     "sql": "create view v1 as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create view taken as select 2 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create table tbl(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view v1 rename to V2",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select a from v2",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "select a from v1",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`v1`"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `v1` cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS.; line 1 pos 14;\n'Project ['a]\n+- 'UnresolvedRelation [v1], [], false\n"
+    },
+    {
+     "sql": "alter view v2 rename to taken",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+     "sqlstate": "42P07",
+     "params": [
+      "relationName=`c19`.`taken`"
+     ],
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `c19`.`taken` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects."
+    },
+    {
+     "sql": "alter view v2 rename to v2",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+     "sqlstate": "42P07",
+     "params": [
+      "relationName=`c19`.`v2`"
+     ],
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `c19`.`v2` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects."
+    },
+    {
+     "sql": "alter view tbl rename to w",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1253",
+     "sqlstate": "null",
+     "params": [],
+     "message": "Cannot alter a table with ALTER VIEW. Please use ALTER TABLE instead."
+    },
+    {
+     "sql": "alter view nothing rename to w",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`nothing`"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nothing` cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS.; line 1 pos 11;\n'RenameTable [w], true\n+- 'UnresolvedTableOrView [nothing], ALTER VIEW ... RENAME TO, true\n"
+    },
+    {
+     "sql": "alter table v2 rename to w",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1252",
+     "sqlstate": "null",
+     "params": [],
+     "message": "Cannot alter a view with ALTER TABLE. Please use ALTER VIEW instead."
+    },
+    {
+     "sql": "show views",
+     "ok": true,
+     "rows": [
+      "c19\ttaken\tfalse",
+      "c19\tv2\tfalse"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "alter_view_rename_cross_db",
+   "steps": [
+    {
+     "sql": "create database other",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create view v1 as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view v1 rename to other.v2",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1073",
+     "sqlstate": "null",
+     "params": [
+      "db=c20",
+      "newDb=other"
+     ],
+     "message": "RENAME TABLE source and destination databases do not match: 'c20' != 'other'."
+    }
+   ]
+  },
+  {
+   "name": "alter_view_rename_temp",
+   "steps": [
+    {
+     "sql": "create temporary view tv as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view tv rename to tv2",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from tv2",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "alter_view_rename_to_table_name",
+   "steps": [
+    {
+     "sql": "create view v1 as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create table tbl(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view v1 rename to tbl",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+     "sqlstate": "42P07",
+     "params": [
+      "relationName=`c22`.`tbl`"
+     ],
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `c22`.`tbl` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects."
+    }
+   ]
+  },
+  {
+   "name": "view_partition_actions",
+   "steps": [
+    {
+     "sql": "create view v as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table v add partition (a=1)",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=ALTER TABLE ... ADD PARTITION ...",
+      "hintStr= Please use ALTER VIEW instead.",
+      "nameParts=spark_catalog.c23.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c23.v is a view. 'ALTER TABLE ... ADD PARTITION ...' expects a table. Please use ALTER VIEW instead..; line 1 pos 12"
+    },
+    {
+     "sql": "alter table v drop partition (a=1)",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=ALTER TABLE ... DROP PARTITION ...",
+      "hintStr= Please use ALTER VIEW instead.",
+      "nameParts=spark_catalog.c23.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c23.v is a view. 'ALTER TABLE ... DROP PARTITION ...' expects a table. Please use ALTER VIEW instead..; line 1 pos 12"
+    },
+    {
+     "sql": "alter table v partition (a=1) rename to partition (a=2)",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=ALTER TABLE ... RENAME TO PARTITION",
+      "hintStr= Please use ALTER VIEW instead.",
+      "nameParts=spark_catalog.c23.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c23.v is a view. 'ALTER TABLE ... RENAME TO PARTITION' expects a table. Please use ALTER VIEW instead..; line 1 pos 12"
+    },
+    {
+     "sql": "alter table v set location '/tmp/x'",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=ALTER TABLE ... SET LOCATION ...",
+      "hintStr= Please use ALTER VIEW instead.",
+      "nameParts=spark_catalog.c23.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c23.v is a view. 'ALTER TABLE ... SET LOCATION ...' expects a table. Please use ALTER VIEW instead..; line 1 pos 12"
+    },
+    {
+     "sql": "alter table v set tblproperties ('k'='v')",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=ALTER TABLE ... SET TBLPROPERTIES",
+      "hintStr= Please use ALTER VIEW instead.",
+      "nameParts=spark_catalog.c23.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c23.v is a view. 'ALTER TABLE ... SET TBLPROPERTIES' expects a table. Please use ALTER VIEW instead..; line 1 pos 12"
+    },
+    {
+     "sql": "msck repair table v",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=MSCK REPAIR TABLE",
+      "hintStr=",
+      "nameParts=spark_catalog.c23.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c23.v is a view. 'MSCK REPAIR TABLE' expects a table..; line 1 pos 18"
+    },
+    {
+     "sql": "show partitions v",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=SHOW PARTITIONS",
+      "hintStr=",
+      "nameParts=spark_catalog.c23.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c23.v is a view. 'SHOW PARTITIONS' expects a table..; line 1 pos 16"
+    },
+    {
+     "sql": "alter table v add columns (z int)",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1013",
+     "sqlstate": "null",
+     "params": [
+      "cmd=ALTER TABLE ... ADD COLUMNS",
+      "hintStr=",
+      "nameParts=spark_catalog.c23.v",
+      "viewStr=view"
+     ],
+     "message": "spark_catalog.c23.v is a view. 'ALTER TABLE ... ADD COLUMNS' expects a table..; line 1 pos 12"
+    },
+    {
+     "sql": "alter table v rename to w",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1252",
+     "sqlstate": "null",
+     "params": [],
+     "message": "Cannot alter a view with ALTER TABLE. Please use ALTER VIEW instead."
+    }
+   ]
+  },
+  {
+   "name": "recover_nonexistent_db",
+   "steps": [
+    {
+     "sql": "alter table nodb.t recover partitions",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`nodb`.`t`"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nodb`.`t` cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS.; line 1 pos 12;\n'RecoverPartitions\n+- 'UnresolvedTable [nodb, t], ALTER TABLE ... RECOVER PARTITIONS, Please use ALTER VIEW instead.\n"
+    }
+   ]
+  },
+  {
+   "name": "recover_noop_existing",
+   "steps": [
+    {
+     "sql": "create table p(a int, k string) using parquet partitioned by (k)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "insert into p values (1,'a')",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table p recover partitions",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "show partitions p",
+     "ok": true,
+     "rows": [
+      "k=a"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "recover_ignores_invalid_dir",
+   "steps": [
+    {
+     "sql": "create table p(a int, k int) using parquet partitioned by (k)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "mkdir p/k=notint",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "mkdir p/junk",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table p recover partitions",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "show partitions p",
+     "ok": true,
+     "rows": [
+      "k=notint"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "truncate_partition_multi_equal",
+   "steps": [
+    {
+     "sql": "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "insert into q values (1,1,1),(2,1,2)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "truncate table q partition (a=1, a=1)",
+     "ok": false,
+     "class": "DUPLICATE_KEY",
+     "sqlstate": "23505",
+     "params": [
+      "keyColumn=`a`"
+     ],
+     "message": "\n[DUPLICATE_KEY] Found duplicate keys `a`.(line 1, pos 17)\n\n== SQL ==\ntruncate table q partition (a=1, a=1)\n-----------------^^^\n"
+    },
+    {
+     "sql": "truncate table q partition (a=1, b=2)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select v from q order by v",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "show partitions q",
+     "ok": true,
+     "rows": [
+      "a=1/b=1",
+      "a=1/b=2"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "truncate_partition_case_insensitive",
+   "steps": [
+    {
+     "sql": "create table q(v int, a int) using parquet partitioned by (a)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "insert into q values (1,1)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "truncate table q partition (A=1)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select count(*) from q",
+     "ok": true,
+     "rows": [
+      "0"
+     ]
+    }
+   ]
+  }
+ ]
+}
