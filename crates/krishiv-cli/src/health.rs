@@ -182,6 +182,12 @@ mod tests {
     /// The same over TLS with a self-signed certificate; the first (plain HTTP) connection fails
     /// the handshake and is dropped.
     fn serve_tls(answer: &'static str) -> u16 {
+        serve_tls_after(None, answer)
+    }
+
+    /// Like `serve_tls`, but the first connection is answered in plain text with `plain` (what a TLS
+    /// port that sniffs the protocol does with an HTTP request).
+    fn serve_tls_after(plain: Option<&'static str>, answer: &'static str) -> u16 {
         let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
         let key =
             rustls::pki_types::PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
@@ -197,9 +203,16 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
-            for stream in listener.incoming().take(2) {
+            for (n, stream) in listener.incoming().take(2).enumerate() {
+                let mut stream = stream.unwrap();
+                if let (0, Some(plain)) = (n, plain) {
+                    let mut request = [0; 512];
+                    let _ = stream.read(&mut request).unwrap();
+                    stream.write_all(plain.as_bytes()).unwrap();
+                    continue;
+                }
                 let conn = rustls::ServerConnection::new(Arc::clone(&config)).unwrap();
-                let mut tls = StreamOwned::new(conn, stream.unwrap());
+                let mut tls = StreamOwned::new(conn, stream);
                 let mut request = [0; 512];
                 if tls.read(&mut request).is_ok() {
                     tls.write_all(answer.as_bytes()).unwrap();
@@ -216,6 +229,13 @@ mod tests {
         let ok = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
         assert_eq!(check(serve(ok, 1), SHORT), Ok(()));
         assert_eq!(check(serve_tls(ok), SHORT), Ok(()));
+    }
+
+    #[test]
+    fn a_plain_400_from_a_tls_port_falls_through_to_https() {
+        let ok = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+        let bad = "HTTP/1.1 400 Bad Request\r\n\r\n";
+        assert_eq!(check(serve_tls_after(Some(bad), ok), SHORT), Ok(()));
     }
 
     #[test]
