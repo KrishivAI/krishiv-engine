@@ -65,6 +65,8 @@ fn refuses_the_written_type_and_the_time_functions_with_the_key_off() {
         "SELECT to_time('12:00')",
         "SELECT CAST(NULL AS TIME)",
         "SELECT time_trunc('HOUR', TIME'12:34:56')",
+        // A field of a TIME lambda variable is gated as one of a column (review of #1133).
+        "SELECT transform(array(TIME'12:00:00'), x -> hour(x))",
     ] {
         assert_eq!(run(&s, q).unwrap_err(), "UNSUPPORTED_TIME_TYPE", "{q}");
     }

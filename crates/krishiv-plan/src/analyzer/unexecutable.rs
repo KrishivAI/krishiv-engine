@@ -67,6 +67,7 @@ fn expr_type(e: &crate::Expr) -> Option<&DataType> {
         ExprNode::Literal(Literal::Null(Some(t))) | ExprNode::Cast { to: t, .. } => Some(t),
         ExprNode::Resolved(
             ResolvedExpr::Column(c)
+            | ResolvedExpr::LambdaVar(c)
             | ResolvedExpr::OuterColumn(c)
             | ResolvedExpr::Alias { output: c, .. },
         ) => Some(&c.data_type),
