@@ -46,7 +46,7 @@ const TABLE_BYTES_PER_STATE_BYTE: usize = 32;
 
 /// The `binary` column of state rows. Arrow's 32-bit offsets overflow past 2 GiB (and `from_iter_values` wraps
 /// without a check), which a batch of large sketches can reach.
-fn binary_array(rows: Vec<Vec<u8>>) -> Result<BinaryArray> {
+pub(crate) fn binary_array(rows: Vec<Vec<u8>>) -> Result<BinaryArray> {
     check_total_len(rows.iter().map(Vec::len))?;
     Ok(BinaryArray::from_iter_values(rows))
 }
@@ -82,6 +82,14 @@ pub(crate) fn largest_array_bytes(a: &dyn arrow_array::Array) -> usize {
         }
         _ => 0,
     }
+}
+
+/// The byte length of the largest sketch of a sketch column: a fold decodes one input at a time.
+pub(crate) fn largest_sketch_bytes(a: &dyn arrow_array::Array) -> usize {
+    (0..a.len())
+        .map(|i| sketch_row_bytes(a, i))
+        .max()
+        .unwrap_or(0)
 }
 
 /// The byte length of row `i` of a sketch column (0 for a null row); a column of another carrier is shared

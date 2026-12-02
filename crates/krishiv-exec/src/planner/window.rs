@@ -380,11 +380,17 @@ impl Planner<'_> {
                 | AggregateFunction::BitmapConstructAgg
                 | AggregateFunction::BitmapOrAgg
                 | AggregateFunction::BitmapAndAgg
+                | AggregateFunction::CountMinSketch { .. }
                 | AggregateFunction::HllSketchAgg { .. }
                 | AggregateFunction::HllUnionAgg { .. }
                 | AggregateFunction::ThetaSketchAgg { .. }
                 | AggregateFunction::ThetaUnionAgg { .. }
                 | AggregateFunction::ThetaIntersectionAgg
+                | AggregateFunction::KllSketchAgg { .. }
+                | AggregateFunction::KllMergeAgg { .. }
+                | AggregateFunction::TupleSketchAgg { .. }
+                | AggregateFunction::TupleUnionAgg { .. }
+                | AggregateFunction::TupleIntersectionAgg { .. }
         ) {
             return Err(unsupported(&format!("the window aggregate {name}")));
         }

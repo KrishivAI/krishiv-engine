@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Records the cargo profile, the `target-cpu` and the x86-64 branch alignment this runner is
-//! built with, so a bench result can say what it measured (`krishiv-bench-runner --build-info`).
+//! Records the cargo profile, the `target-cpu`, the x86-64 branch alignment and whether a PGO
+//! profile is used this runner is built with, so a bench result can say what it measured (`krishiv-bench-runner --build-info`).
 
 use std::path::Path;
 
@@ -36,5 +36,9 @@ fn main() {
     println!(
         "cargo:rustc-env=KRISHIV_BUILD_BRANCH_ALIGN={}",
         build_flags::branch_align(&flags)
+    );
+    println!(
+        "cargo:rustc-env=KRISHIV_BUILD_PGO={}",
+        build_flags::pgo(&flags)
     );
 }
