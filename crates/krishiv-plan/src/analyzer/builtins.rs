@@ -100,6 +100,8 @@ pub(super) enum NamedDefault {
     Text(&'static str),
     /// A boolean literal default (as `variant_set`'s `create_if_missing` does).
     Bool(bool),
+    /// An `INT` literal default (as the Tuple sketches' `lgNomEntries` does).
+    Int(i32),
 }
 
 /// The named-parameter signature of the functions Spark 4.2 documents with
@@ -107,7 +109,7 @@ pub(super) enum NamedDefault {
 /// and `count_min_sketch`. Any other function rejects
 /// named arguments with `NAMED_PARAMETERS_NOT_SUPPORTED`.
 pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
-    use NamedDefault::{Bool, Null, Required, Text};
+    use NamedDefault::{Bool, Int, Null, Required, Text};
     const MASK: &[NamedParam] = &[
         NamedParam {
             name: "str",
@@ -188,6 +190,56 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
             default: Bool(true),
         },
     ];
+    const TUPLE_SKETCH_AGG: &[NamedParam] = &[
+        NamedParam {
+            name: "key",
+            default: Required,
+        },
+        NamedParam {
+            name: "summary",
+            default: Required,
+        },
+        NamedParam {
+            name: "lgNomEntries",
+            default: Int(12),
+        },
+        NamedParam {
+            name: "mode",
+            default: Text("sum"),
+        },
+    ];
+    const TUPLE_UNION_AGG: &[NamedParam] = &[
+        NamedParam {
+            name: "child",
+            default: Required,
+        },
+        NamedParam {
+            name: "lgNomEntries",
+            default: Int(12),
+        },
+        NamedParam {
+            name: "mode",
+            default: Text("sum"),
+        },
+    ];
+    const TUPLE_BINARY: &[NamedParam] = &[
+        NamedParam {
+            name: "first",
+            default: Required,
+        },
+        NamedParam {
+            name: "second",
+            default: Required,
+        },
+        NamedParam {
+            name: "lgNomEntries",
+            default: Int(12),
+        },
+        NamedParam {
+            name: "mode",
+            default: Text("sum"),
+        },
+    ];
     // Spark's generator builders declare their one parameter, in a select list as in `FROM`.
     const COLLECTION: &[NamedParam] = &[NamedParam {
         name: "collection",
@@ -205,6 +257,12 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
         "mask" => Some(MASK),
         "counter_diff" => Some(COUNTER_DIFF),
         "count_min_sketch" => Some(COUNT_MIN_SKETCH),
+        "tuple_sketch_agg_double" | "tuple_sketch_agg_integer" => Some(TUPLE_SKETCH_AGG),
+        "tuple_union_agg_double" | "tuple_union_agg_integer" => Some(TUPLE_UNION_AGG),
+        "tuple_union_double"
+        | "tuple_union_integer"
+        | "tuple_union_theta_double"
+        | "tuple_union_theta_integer" => Some(TUPLE_BINARY),
         _ => None,
     }
 }

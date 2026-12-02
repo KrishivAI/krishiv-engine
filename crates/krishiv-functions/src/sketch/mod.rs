@@ -5,4 +5,6 @@
 
 pub mod count_min;
 pub mod hll;
+pub mod kll;
 pub mod theta;
+pub mod tuple;

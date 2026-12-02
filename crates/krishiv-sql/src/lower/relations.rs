@@ -920,8 +920,9 @@ impl Lowerer {
                 if let (Some(kind), 1) = (kind, name.parts.len()) {
                     // A `TABLE(...)` argument reaches the analyzer, which
                     // types it and refuses it as Spark does.
+                    // `stack` checks its arguments in `generator_arg` first (no names, at least two).
                     let arg = &match args.as_slice() {
-                        [a] => match &a.expr.kind {
+                        [a] if lname != "stack" => match &a.expr.kind {
                             // Already lowered above (its name checked); reuse it
                             // without the name's alias.
                             crate::ast::ExprKind::TableArgument(_) => match &lowered[0].node {

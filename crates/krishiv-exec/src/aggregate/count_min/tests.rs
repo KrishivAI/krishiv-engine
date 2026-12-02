@@ -191,3 +191,32 @@ fn the_charge_keeps_the_capacity_a_batch_without_new_groups_already_has() {
     let size = acc.size();
     assert_eq!(acc.projected(0), size);
 }
+
+/// (total, sum of counters, depth) read straight from a version 1 serialized sketch (Spark's layout: version, total,
+/// depth, width, then the depth coefficients and the counters, all big-endian), so no expectation comes from `update`.
+fn decoded(bytes: &[u8]) -> (i64, i64, usize) {
+    let be8 = |at: usize| i64::from_be_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
+    let depth = u32::from_be_bytes(bytes[12..16].try_into().expect("four bytes")) as usize;
+    let counters = bytes[20 + depth * 8..].chunks(8).map(be8_of).sum();
+    (be8(4), counters, depth)
+}
+
+fn be8_of(chunk: &[u8]) -> i64 {
+    i64::from_be_bytes(chunk.try_into().expect("eight bytes"))
+}
+
+#[test]
+fn counted_rows_reach_the_sketch_as_its_total_and_one_counter_a_row() {
+    // Three non-NULL values; each adds 1 to one counter of each of the 2 rows, so the counters sum to 3 * 2.
+    let all = column(Int32Array::from(vec![Some(1), None, Some(2), Some(1)]));
+    let mut acc = acc_of(2, 8, 3);
+    acc.resize(1);
+    acc.update(&[0; 4], &all, |_| true).expect("update");
+    let rows = acc.rows(&[0], true).expect("rows");
+    assert_eq!(decoded(&rows[0]), (3, 6, 2));
+    // Strings, handed out to two groups in turn: "a" and "ccc" to group 0, "bb" to group 1.
+    let strings = column(StringArray::from_iter_values(["a", "bb", "ccc"]));
+    let by_group = sketches(&strings);
+    assert_eq!(decoded(&by_group[0]), (2, 4, 2));
+    assert_eq!(decoded(&by_group[1]), (1, 2, 2));
+}

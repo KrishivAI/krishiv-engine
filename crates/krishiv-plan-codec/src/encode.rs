@@ -30,8 +30,8 @@ use krishiv_plan::{
 use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
-use crate::encode_aggregate::{count_min_expr, percentile_expr};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
+use crate::encode_sketch::count_min_expr;
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, formats_offsets, legacy_level, plan_features};
@@ -1280,13 +1280,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         } => *accuracy <= 0 || bad_percentages(percentages),
         AggregateFunction::ApproxCountDistinct { p } => !(4..=30).contains(p),
         AggregateFunction::HistogramNumeric { nb } => *nb < 2,
-        AggregateFunction::HllSketchAgg { lg_k } => !(4..=21).contains(lg_k),
-        AggregateFunction::CountMinSketch { depth, width, .. } => {
-            !krishiv_exec::aggregate::count_min_shape_fits(*depth, *width)
-        }
-        AggregateFunction::ThetaSketchAgg { lg_nom }
-        | AggregateFunction::ThetaUnionAgg { lg_nom } => !(4..=26).contains(lg_nom),
-        _ => false,
+        f => crate::encode_sketch::bad_parameter(f),
     };
     if invalid {
         return Err(CodecError::Unsupported(
@@ -1423,70 +1417,17 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
                 nested,
             ));
         }
-        AggregateFunction::HllSketchAgg { lg_k } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::HllSketchAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_k),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaSketchAgg { lg_nom } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaSketchAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_nom),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaUnionAgg { lg_nom } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaUnionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_nom),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaIntersectionAgg => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaIntersectionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                0,
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::HllUnionAgg { allow_different } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::HllUnionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*allow_different),
-                a,
-                nested,
-            ));
+        AggregateFunction::HllSketchAgg { .. }
+        | AggregateFunction::HllUnionAgg { .. }
+        | AggregateFunction::ThetaSketchAgg { .. }
+        | AggregateFunction::ThetaUnionAgg { .. }
+        | AggregateFunction::ThetaIntersectionAgg
+        | AggregateFunction::KllSketchAgg { .. }
+        | AggregateFunction::KllMergeAgg { .. }
+        | AggregateFunction::TupleSketchAgg { .. }
+        | AggregateFunction::TupleUnionAgg { .. }
+        | AggregateFunction::TupleIntersectionAgg { .. } => {
+            return Ok(crate::encode_sketch::sketch_expr(a, nested));
         }
         AggregateFunction::CountMinSketch { depth, width, seed } => {
             return Ok(count_min_expr(*depth, *width, *seed, a, nested));
@@ -1560,6 +1501,44 @@ fn udaf_call(call: &UdafCall, nested: &Cell<bool>) -> Result<pb::UdafCall> {
         nullable: call.nullable,
         state: fields(&call.state),
     })
+}
+
+/// An [`AggregateExpr`] of the percentile family or `approx_count_distinct`,
+/// with its folded parameters.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site, every folded parameter"
+)]
+pub(crate) fn percentile_expr(
+    function: pb::AggregateFunction,
+    percentages: &[f64],
+    array: bool,
+    reverse: bool,
+    accuracy: i64,
+    legacy: bool,
+    precision: u32,
+    a: &AggregateExpr,
+    nested: &Cell<bool>,
+) -> pb::AggregateExpr {
+    pb::AggregateExpr {
+        function: function as i32,
+        ignore_nulls: false,
+        args: indexes(&a.args),
+        input: match a.input {
+            AggInput::Raw => pb::AggregateInput::Raw,
+            AggInput::State => pb::AggregateInput::State,
+        } as i32,
+        arg_type: arrow_bytes(&a.arg_type, nested),
+        name: a.name.clone(),
+        percentages: percentages.to_vec(),
+        percentile_array: array,
+        percentile_reverse: reverse,
+        percentile_accuracy: accuracy,
+        percentile_legacy: legacy,
+        hll_precision: precision,
+        mask: a.mask.map(|m| m as u64),
+        ..Default::default()
+    }
 }
 
 fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {

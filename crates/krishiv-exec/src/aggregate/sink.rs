@@ -1269,15 +1269,19 @@ impl HashAggregate {
         let ids = src.state_ids(inner.merged..(inner.merged + CHUNK).min(src.len()));
         let end = inner.merged + ids.len();
         // The states a sketch builds (the serialized rows and the column's copy) are reserved before they are built.
+        // What arbitration granted a retry pays for them first; the destination's check below gets the rest.
+        let granted: usize = inner.granted.iter().map(Reservation::size).sum();
+        let building_bytes = src.state_bound(&ids).saturating_mul(2);
+        let credit = granted.min(building_bytes);
         let mut building = ctx.consumer().reservation();
-        if let Err(need) = reserve_to(&mut building, src.state_bound(&ids).saturating_mul(2)) {
+        if let Err(need) = reserve_to(&mut building, building_bytes - credit) {
             if self.core.spec.spill.is_none() {
                 return Ok(Step::Grow(need));
             }
             return self.must_free(inner, ctx, need);
         }
+        let granted = granted - credit;
         let p = dst.prepare(&Batch::new(src.state_batch(&ids)?), true)?;
-        let granted: usize = inner.granted.iter().map(Reservation::size).sum();
         let want = dst.projected(&p)? + dst.transient(&p);
         if let Err(need) = reserve_to(dst_res, want.saturating_sub(granted)) {
             if self.core.spec.spill.is_none() {

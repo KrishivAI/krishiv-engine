@@ -2,8 +2,7 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = spark.sql("SELECT get_json_object(a) FROM t7")
-df = spark.sql("SELECT sin(a) FROM t7")
-df = df.select(F.json_tuple("a"), F.col("b"))
-df = spark.sql("SELECT java_method(a) FROM t7")
-df = df.select(F.legacy_fn_35("a"), F.col("b"))
+df = df.select(F.legacy_fn_28("a"), F.col("b"))
+df = df.select(F.shiftright("a"), F.col("b"))
+df = spark.sql("SELECT legacy_fn_39(a) FROM t7")
+df = spark.sql("SELECT legacy_fn_34(a) FROM t7")

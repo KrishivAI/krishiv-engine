@@ -2,6 +2,9 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.tuple_difference_double("a"), F.col("b"))
-df = df.select(F.legacy_fn_12("a"), F.col("b"))
-df = df.select(F.tuple_difference_theta_integer("a"), F.col("b"))
+df = df.select(F.listagg("a"), F.col("b"))
+df = df.select(F.tuple_sketch_agg_integer("a"), F.col("b"))
+df = spark.sql("SELECT signum(a) FROM t20")
+df = df.select(F.trunc("a"), F.col("b"))
+df = df.select(F.sentences("a"), F.col("b"))
+df = df.select(F.min("a"), F.col("b"))

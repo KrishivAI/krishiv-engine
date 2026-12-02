@@ -62,6 +62,8 @@ impl Accumulator {
                     | Kind::CountMin(_)
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
+                    | Kind::KllSketch(_)
+                    | Kind::TupleSketch(_)
             ))
             && !is_unit(w)
         {
@@ -108,6 +110,8 @@ impl Accumulator {
                     | Kind::CountMin(_)
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
+                    | Kind::KllSketch(_)
+                    | Kind::TupleSketch(_)
                     | Kind::MinMax {
                         values: Values::Bytes(_),
                         ..
@@ -956,11 +960,11 @@ impl Accumulator {
                 };
                 h.merge(groups, states)?;
             }
-            (Kind::CountMin(c), false) => c.update(groups, args[0], valid)?,
-            (Kind::CountMin(c), true) => {
+            (Kind::CountMin(h), false) => h.update(groups, args[0], valid)?,
+            (Kind::CountMin(h), true) => {
                 let [states] = args else {
                     return Err(internal(
-                        "a count-min state of another column than its sketch".to_owned(),
+                        "a count-min state of another column than its bytes".to_owned(),
                     ));
                 };
                 let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
@@ -968,7 +972,35 @@ impl Accumulator {
                         "a count-min state of another type than binary".to_owned(),
                     ));
                 };
-                c.merge(groups, states)?;
+                h.merge(groups, states)?;
+            }
+            (Kind::TupleSketch(h), false) => h.update(groups, args, valid)?,
+            (Kind::TupleSketch(h), true) => {
+                let [states] = args else {
+                    return Err(internal(
+                        "a Tuple sketch state of another column than its bytes".to_owned(),
+                    ));
+                };
+                let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
+                    return Err(internal(
+                        "a Tuple sketch state of another type than binary".to_owned(),
+                    ));
+                };
+                h.merge(groups, states)?;
+            }
+            (Kind::KllSketch(h), false) => h.update(groups, args[0], valid)?,
+            (Kind::KllSketch(h), true) => {
+                let [states] = args else {
+                    return Err(internal(
+                        "a KLL sketch state of another column than its bytes".to_owned(),
+                    ));
+                };
+                let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
+                    return Err(internal(
+                        "a KLL sketch state of another type than binary".to_owned(),
+                    ));
+                };
+                h.merge(groups, states)?;
             }
             (Kind::Bitmap(b), false) => b.update(groups, args[0], valid)?,
             (Kind::Bitmap(b), true) => {

@@ -2,6 +2,9 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.approx_top_k("a"), F.col("b"))
-df = spark.sql("SELECT quote(a) FROM t14")
-df = spark.sql("SELECT reflect(a) FROM t14")
+df = spark.sql("SELECT legacy_fn_24(a) FROM t14")
+df = spark.sql("SELECT validate_utf8(a) FROM t14")
+df = spark.sql("SELECT xpath(a) FROM t14")
+df = spark.sql("SELECT legacy_fn_21(a) FROM t14")
+df = spark.sql("SELECT sentences(a) FROM t14")
+df = spark.sql("SELECT approx_top_k_estimate(a) FROM t14")

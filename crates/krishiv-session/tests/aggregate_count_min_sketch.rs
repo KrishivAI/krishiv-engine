@@ -205,11 +205,30 @@ fn an_untouched_sketch_past_the_memory_limit_is_refused() -> R {
             "{rows}: {error}"
         );
     }
-    // A small one over the same inputs is the empty sketch.
+    // A small one over the same inputs is the empty sketch: eps 0.5 is width 4 and confidence 0.5 depth 1, so its
+    // version 1 form is 20 header bytes, 1 coefficient and 4 counters of 8 bytes each.
     let (_, got) = run(
         &s,
         "SELECT length(count_min_sketch(id, 0.5d, 0.5d, 1)) FROM range(0)",
     )?;
-    assert_eq!(got.len(), 1);
+    assert_eq!(got, vec!["60".to_owned()]);
+    Ok(())
+}
+
+/// Sketches of 1.6 MB each, one a driver (eps 1e-5), merge under a tight limit as they do under none: the merge reserves what it
+/// builds, and a retry after the pool granted more counts that grant.
+#[test]
+fn a_merge_of_many_drivers_under_a_tight_limit_gives_the_one_driver_sketch() -> R {
+    let query = |parts: u32| {
+        format!(
+            "SELECT sha2(count_min_sketch(id, 1e-5d, 0.5d, 1), 256) FROM range(0, 4000, 1, {parts})"
+        )
+    };
+    let (_, whole) = run(&Session::builder().build()?, &query(1))?;
+    let tight = Session::builder()
+        .config("krishiv.memory.limit", "24m")
+        .build()?;
+    let (_, merged) = run(&tight, &query(8))?;
+    assert_eq!(merged, whole);
     Ok(())
 }

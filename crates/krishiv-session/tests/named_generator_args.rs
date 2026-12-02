@@ -134,3 +134,19 @@ fn range_over_an_outer_column_is_not_foldable() {
         4
     );
 }
+
+// A lone `TABLE(..)` argument of `stack` meets stack's own argument checks
+// (no names, at least two arguments), not the `inline` path other generators take.
+#[test]
+fn stack_with_a_table_argument_gets_its_own_argument_checks() {
+    let s = Session::new().unwrap();
+    block_on(s.sql("CREATE TEMP VIEW stack_t AS SELECT id FROM range(0, 3)")).unwrap();
+    assert_eq!(
+        class(&s, "SELECT * FROM stack(n => TABLE(stack_t))"),
+        "NAMED_PARAMETERS_NOT_SUPPORTED"
+    );
+    assert_eq!(
+        class(&s, "SELECT * FROM stack(TABLE(stack_t))"),
+        class(&s, "SELECT * FROM stack(1)")
+    );
+}
