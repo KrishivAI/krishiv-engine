@@ -21,8 +21,7 @@ Paths are relative to this crate.
   sides, so the encoding is unversioned and never stored)
 - `src/probe.rs` `probe()` and `Capabilities::require`: what the kernel can enforce, and the refusal
   `KRISHIV_UDF_SANDBOX_UNAVAILABLE` (0A000)
-- `src/enter.rs` the entry order (setsid, pdeathsig and parent check, no-new-privs, rlimits, Landlock, seccomp, the
-  address-space limit, `exec`)
+- `src/enter.rs` the entry order (setsid, pdeathsig and parent check, no-new-privs, rlimits, Landlock, seccomp, `exec`)
 - `src/fs_rules.rs` the Landlock ruleset and the ELF `PT_INTERP` reader (the loader needs the execute right)
 - `src/seccomp.rs` the seccomp filters (x86_64: `ENOSYS` for x32 numbers, installed first; the `EPERM` denylist;
   `ENOSYS` for `clone3`)
@@ -38,10 +37,7 @@ Paths are relative to this crate.
   (the ruleset is best effort except for a TCP allowlist, which is a hard requirement).
 
 ## Invariants
-- Seccomp is installed after Landlock: it forbids calls the earlier steps make.
-- The address-space limit comes last, right before `exec`: the trampoline can already hold more than the limit (the
-  server's allocator reserves arenas), so any large allocation after it fails (the loader lookup once did, and
-  `exec` was refused). Only the address-space limit may follow seccomp.
+- Seccomp is installed last, after Landlock: it forbids calls the earlier steps make.
 - No layer is dropped silently: `Capabilities::require` refuses a spec the kernel cannot enforce (no Landlock, no
   seccomp, a TCP allowlist below Landlock ABI 4), and `restrict_self` reporting `NotEnforced` is an error.
 - The worker never creates a socket unless ports are allowed; then only plain TCP streams (protocol 0 or 6) over IPv4

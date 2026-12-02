@@ -36,12 +36,15 @@ fn trampoline_child() {
         return;
     };
     let encoded = encoded.to_string_lossy().into_owned();
-    let args = encoded.split(SEP).map(OsString::from);
+    let mut args: Vec<OsString> = encoded.split(SEP).map(OsString::from).collect();
+    if let Some(headroom) = std::env::var_os(TIGHT_AS_VAR) {
+        tighten_address_space(&mut args, &headroom.to_string_lossy());
+    }
+    let args = args.into_iter();
     if std::env::var_os(NO_EXEC_VAR).is_some() {
         rust_side_checks(args);
         return;
     }
-    let _held = std::env::var_os(BALLAST_VAR).map(|_| hold_address_space());
     // Returns only on failure. The test then returns normally rather than exiting from this (possibly
     // confined) thread, so libtest's unconfined main thread exits and coverage data is written.
     let code = trampoline_main(args);
@@ -52,19 +55,27 @@ fn trampoline_child() {
     );
 }
 
-/// Set with [`CHILD_VAR`]: hold 1 GiB of address space before entering the sandbox.
-const BALLAST_VAR: &str = "KRISHIV_SANDBOX_TEST_BALLAST";
+/// Set with [`CHILD_VAR`] to a byte count: the child replaces the spec's `RLIMIT_AS` with its own address-space
+/// size at entry plus that many bytes, so an allocation the trampoline makes after the limits needs fresh
+/// address space and fails (QA3-19).
+const TIGHT_AS_VAR: &str = "KRISHIV_SANDBOX_TEST_TIGHT_AS";
 
-/// Leaves this process as the server's trampoline can be: 1 GiB of address space held already, and an
-/// allocator that serves small blocks from memory it has but needs the kernel for a large one. The returned
-/// values must live until the sandbox is entered.
-fn hold_address_space() -> (Vec<u8>, Vec<u8>) {
-    let ballast = Vec::<u8>::with_capacity(1 << 30);
-    // A freed block between two live ones: room for the small allocations, none for 64 KiB.
-    let spare = Vec::<u8>::with_capacity(48 << 10);
-    let guard = Vec::<u8>::with_capacity(2 << 10);
-    drop(std::hint::black_box(spare));
-    std::hint::black_box((ballast, guard))
+fn tighten_address_space(args: &mut [OsString], headroom: &str) {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .unwrap_or_else(|e| panic!("reading /proc/self/status: {e}"));
+    let kib: u64 = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmSize:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+        .unwrap_or_else(|| panic!("no VmSize in /proc/self/status"));
+    let headroom: u64 = headroom
+        .parse()
+        .unwrap_or_else(|e| panic!("{TIGHT_AS_VAR}: {e}"));
+    let at = args
+        .iter()
+        .position(|a| a == "--as")
+        .unwrap_or_else(|| panic!("the spec sets no address-space limit"));
+    args[at + 1] = (kib * 1024 + headroom).to_string().into();
 }
 
 /// Set with [`CHILD_VAR`]: confine this thread with `confine` (no `exec`) and check the layers from Rust.
@@ -449,34 +460,31 @@ check("huge_alloc", lambda: bytearray(1 << 31))
     assert_eq!(o.get("huge_alloc"), "MemoryError:");
 }
 
-/// QA3-19: the worker's address-space limit binds the interpreter, not the trampoline's own entry. The
-/// server's trampoline can be above the limit already; with the limit set early, its next mapping failed, the
-/// interpreter's loader went unfound and `execve` was refused with `EACCES`. The trampoline here is above the
-/// limit too ([`hold_address_space`]); the tunables keep glibc from holding spare room of its own.
+/// QA3-19: under an address-space limit just above the trampoline's own size, the interpreter still starts.
+/// The ELF loader's execute rule (and everything else that allocates) is prepared before the limit, so no
+/// allocation the limit refuses can drop it; before the fix `execve` failed with `EACCES` at random.
 #[test]
-fn a_trampoline_above_the_limit_still_starts_the_worker() {
+fn a_tight_address_space_limit_keeps_the_loader_rule() {
     let d = dirs();
     let python = python();
     let mut spec = SandboxSpec::new(&python, &d.private);
-    spec.args = vec!["-I".into(), "-c".into(), "print('R:started:ok')".into()];
+    spec.args = vec![
+        "-I".into(),
+        "-S".into(),
+        "-c".into(),
+        "print('R:ran:ok')".into(),
+    ];
     spec.read_paths = SandboxSpec::system_read_paths();
     spec.read_paths.extend(interpreter_paths(&python));
-    spec.limits.address_space = Some(256 << 20);
-    let o = run_child(
-        &spec.to_args(),
-        &[
-            (BALLAST_VAR, "1"),
-            (
-                "GLIBC_TUNABLES",
-                "glibc.malloc.top_pad=0:glibc.malloc.arena_max=1",
-            ),
-        ],
-    );
+    spec.parent_pid = Some(std::process::id());
+    // A placeholder the child replaces with its own size plus the headroom.
+    spec.limits.address_space = Some(1 << 40);
+    let o = run_child(&spec.to_args(), &[(TIGHT_AS_VAR, "65536")]);
     assert_eq!(
-        o.results.get("started").map(String::as_str),
-        Some("ok"),
-        "{:?}\nstderr: {}",
-        o.results,
+        o.get("ran"),
+        "ok",
+        "exit {:?}; stderr: {}",
+        o.exit,
         o.stderr
     );
 }
