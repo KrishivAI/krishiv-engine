@@ -86,11 +86,19 @@ impl crate::operator::Source for Range {
             Some(n) => n.max(1),
             None => u32::try_from(ctx.layout_parallelism().max(1)).unwrap_or(u32::MAX),
         };
-        // Slices beyond the row count are empty: they only cost the
-        // morsel cursor (a seeded one allocates a permutation of them).
+        // Spark keeps every requested slice, the empty ones too: the rows
+        // sit in partitions `i * n / slices` apart, which `spark_partition_id()`
+        // and `monotonically_increasing_id()` show (CR-9). Up to `KEPT_SLICES`
+        // so is here; past it the empty slices beyond the row count only cost
+        // the morsel cursor (a seeded one allocates a permutation of them).
+        const KEPT_SLICES: u32 = 1 << 16;
         let rows =
             krishiv_plan::analyzer::table_functions::range_count(self.start, self.end, self.step);
-        let partitions = u32::try_from(rows.clamp(1, i128::from(wanted))).unwrap_or(wanted);
+        let partitions = if wanted <= KEPT_SLICES {
+            wanted
+        } else {
+            u32::try_from(rows.clamp(1, i128::from(wanted))).unwrap_or(wanted)
+        };
         Ok(Arc::new(RangeGlobal {
             start: self.start,
             end: self.end,
