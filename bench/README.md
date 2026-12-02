@@ -781,3 +781,25 @@ Parquet file as a CSV under the benchmark's file name (`G1_1e9_1e2_0_0.csv`; for
 three right-hand tables `J1_1e9_1e3_0_0.csv`, `J1_1e9_1e6_0_0.csv`, `J1_1e9_1e9_0_0.csv`) and pass the directory as
 `DBB_DATA_DIR`: nothing is generated or deleted then. The container is not the benchmark's machine, so its times
 are ours, not the published ones.
+
+`DBB_SOLUTIONS` names the solutions the dry run installs and runs (default `duckdb krishiv`; also `polars`,
+`datafusion`, `spark`) and `DBB_MACHINE_TYPE` the machine label they see (default `c6id.metal`).
+`bench/dbbench/samebox.sh <work dir> <1e7|1e8|1e9> [groupby|join]...` is the same-box comparison: all five solutions,
+`MACHINE_TYPE=c6id.4xlarge` (the benchmark's Small machine, so at 1e9 each solution takes its own small-machine path:
+DuckDB's on-disk database, Polars' streaming engine, Spark's smaller heap) and a 32 GB container without swap. It
+refuses to start on a loaded box (`DBB_MAX_LOAD`, default 2), logs the load before and after, runs the answer check
+and writes `<work dir>/samebox-<rows>.md` with `krishiv_bench.dbbench_samebox`:
+
+```bash
+uv run python -m krishiv_bench.dbbench_samebox --checkout <work dir>/db-benchmark --machine-type c6id.4xlarge
+```
+
+Per data set that report has the first-run and second-run seconds of every solution per question (the benchmark ranks
+by the first run; a question without a time shows `timeout`, `killed`, `exit N`, `no finish` or `absent` from the
+launcher's log), and per solution the questions finished, the first-run sum, the highest `mem_gb`, the script's wall
+time next to the launcher's limit, and the seconds of the script outside its questions (wall time minus every question
+and check time: start, CSV load, re-save, printing). That last column is the load-only timing: at 1e9 rows the load and
+the questions share the launcher's 60 minutes. Krishiv's ratio to DuckDB and Polars is over the questions both
+finished, and `here / published` is each solution's first-run sum on this box over its published sum for the same
+machine label (the newest published batch): factors that are about equal across solutions mean the box ranks them as
+the published machine does. The report does not compare answers; `dbbench_report --check` does.

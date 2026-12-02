@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # A dry run of db-benchmark (https://github.com/duckdblabs/db-benchmark) with its own launcher, for the duckdb and
-# krishiv solutions, in a container. One data set at a time: the benchmark's R generator writes the CSVs, the
-# benchmark's run.sh runs both solutions on them, the CSVs are deleted. Results add up in <work>/db-benchmark/
+# krishiv solutions (or the ones DBB_SOLUTIONS names), in a container. One data set at a time: the benchmark's R generator writes the CSVs, the
+# benchmark's run.sh runs the solutions on them, the CSVs are deleted. Results add up in <work>/db-benchmark/
 # time.csv and logs.csv; compare the answers afterwards with
 #   uv run python -m krishiv_bench.dbbench_report --ours <work>/db-benchmark/time.csv --check duckdb
 #
 #   bench/dbbench/dryrun.sh <work dir> <rows: 1e7|1e8|1e9> [groupby|join]...
 #
 # Environment:
+#   DBB_SOLUTIONS         the solutions to run, in the launcher's order (default "duckdb krishiv"; also polars,
+#                         datafusion, spark). A solution is installed with the benchmark's own setup script the
+#                         first time it is named; samebox.sh runs all five
+#   DBB_MACHINE_TYPE      the MACHINE_TYPE the solutions see (default c6id.metal; c6id.4xlarge makes each solution
+#                         take its small-machine path at 1e9: on-disk, streaming or a smaller heap)
 #   KRISHIV_WHEEL         a wheel file to install instead of the released package (copied into the work dir)
 #   KRISHIV_MEMORY_LIMIT  krishiv.memory.limit of the solution (default: the engine's own default)
 #   DBB_RUN_MEMORY        memory of the container that runs the solutions (default 16g); the answer a solution
@@ -32,7 +37,13 @@ tasks=("$@")
 case "$rows" in 1e7 | 1e8 | 1e9) ;; *) echo "rows must be 1e7, 1e8 or 1e9" >&2; exit 2 ;; esac
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-image=${DBB_IMAGE:-krishiv-dbbench:1}
+image=${DBB_IMAGE:-krishiv-dbbench:2}
+machine=${DBB_MACHINE_TYPE:-c6id.metal}
+case "$machine" in c6id.metal | c6id.8xlarge | c6id.4xlarge) ;; *) echo "unknown DBB_MACHINE_TYPE $machine" >&2; exit 2 ;; esac
+read -r -a solutions <<<"${DBB_SOLUTIONS:-duckdb krishiv}"
+for s in "${solutions[@]}"; do
+  case "$s" in duckdb | polars | datafusion | spark | krishiv) ;; *) echo "unknown solution $s" >&2; exit 2 ;; esac
+done
 commit=${DBB_COMMIT:-2f05a6f}
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
@@ -56,7 +67,7 @@ box() {
   docker run --rm --user "$(id -u):$(id -g)" --memory "$mem" --memory-swap "$mem" \
     -v "$board:/work" -v "$work:/dbb:ro" "${data_mount[@]}" -w /work \
     -e HOME=/work/.home -e IGNORE_SWAP=true -e TEST_RUN=true -e TEST_MOUNT_DIR=/work/mount \
-    -e MACHINE_TYPE=c6id.metal -e KRISHIV_WHEEL="$wheel" -e KRISHIV_ON_DISK -e KRISHIV_MEMORY_LIMIT \
+    -e MACHINE_TYPE="$machine" -e KRISHIV_WHEEL="$wheel" -e KRISHIV_ON_DISK -e KRISHIV_MEMORY_LIMIT \
     "$image" "$@"
 }
 
@@ -64,8 +75,7 @@ if [[ ! -d $board ]]; then
   git clone -q https://github.com/duckdblabs/db-benchmark "$board"
   git -C "$board" checkout -q "$commit"
   (cd "$here/.." && uv run -q python -m krishiv_bench.dbbench_solution --checkout "$board")
-  sed -i -e 's/^export RUN_SOLUTIONS=.*/export RUN_SOLUTIONS="duckdb krishiv"/' \
-    -e 's/^export DO_REPORT=.*/export DO_REPORT=false/' -e 's/^export DO_PUBLISH=.*/export DO_PUBLISH=false/' \
+  sed -i -e 's/^export DO_REPORT=.*/export DO_REPORT=false/' -e 's/^export DO_PUBLISH=.*/export DO_PUBLISH=false/' \
     -e 's/^export FORCE_RUN=.*/export FORCE_RUN=true/' "$board/run.conf"
   mkdir -p "$board/.home" "$board/mount" "$board/data"
   # The checkout carries the published results; the dry run's files start with the header alone.
@@ -73,9 +83,12 @@ if [[ ! -d $board ]]; then
     mv "$board/$f.csv" "$board/$f.published.csv"
     head -1 "$board/$f.published.csv" >"$board/$f.csv"
   done
-  box 4g ./duckdb/setup-duckdb.sh
-  box 4g ./krishiv/setup-krishiv.sh
 fi
+sed -i "s/^export RUN_SOLUTIONS=.*/export RUN_SOLUTIONS=\"${solutions[*]}\"/" "$board/run.conf"
+for s in "${solutions[@]}"; do
+  # Each setup script makes the solution's virtualenv <solution>/py-<solution>; one that exists is kept.
+  [[ -d $board/$s/py-$s ]] || box 4g "./$s/setup-$s.sh"
+done
 
 # one <task> <generator> <data set> <nrow,k,na,sort> <generator arguments...>
 one() {
@@ -105,7 +118,7 @@ one() {
   # a .ret of an earlier run must not stand in for a solution that never started.
   rm -f "$board/run.lock" "$board"/out/run_*_"${task}"_"${name}".ret
   box "${DBB_RUN_MEMORY:-16g}" ./run.sh 2>&1 | grep -E '^(start|finish|# Bench)|error|Error|timed out|Killed' || true
-  for s in duckdb krishiv; do
+  for s in "${solutions[@]}"; do
     if [[ $(cat "$board/out/run_${s}_${task}_${name}.ret" 2>/dev/null) != 0 ]]; then
       echo "FAILED: $s $task $name (see $board/out/run_${s}_${task}_${name}.err)"
       failed=1
