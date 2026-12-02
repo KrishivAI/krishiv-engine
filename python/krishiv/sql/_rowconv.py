@@ -531,13 +531,26 @@ def _localized(array: Any, target: DataType | None, zone: str, pa: Any, pc: Any,
         bounds = array.offsets
         low = bounds[0].as_py() if len(bounds) else 0
         high = bounds[-1].as_py() if len(bounds) else 0
-        offsets = pc.subtract(bounds, pa.scalar(low, pa.int32())).buffers()[1]
+        rebased = pc.subtract(bounds, pa.scalar(low, pa.int32()))
         if pa.types.is_list(t):
-            values = child(array.values.slice(low, high - low), ArrayType, "elementType")
+            parts = [array.values.slice(low, high - low)]
+        else:
+            parts = [array.keys.slice(low, high - low), array.items.slice(low, high - low)]
+        if array.null_count:
+            # Arrow lets a null row own child values: they are no part of the logical value, so a skipped
+            # wall time among them must not raise. Drop them and close the gaps in the offsets.
+            sizes = pc.if_else(array.is_valid(), pc.subtract(rebased[1:], rebased[:-1]), pa.scalar(0, pa.int32()))
+            shape = pa.ListArray.from_arrays(rebased, pa.nulls(high - low))
+            keep = pc.take(array.is_valid(), pc.list_parent_indices(shape))
+            parts = [part.filter(keep) for part in parts]
+            rebased = pa.concat_arrays([pa.array([0], pa.int32()), pc.cumulative_sum(sizes)])
+        offsets = rebased.buffers()[1]
+        if pa.types.is_list(t):
+            values = child(parts[0], ArrayType, "elementType")
             new_type = pa.list_(pa.field(t.value_field.name, values.type, nullable=t.value_field.nullable))
         else:
-            keys = child(array.keys.slice(low, high - low), MapType, "keyType")
-            items = child(array.items.slice(low, high - low), MapType, "valueType")
+            keys = child(parts[0], MapType, "keyType")
+            items = child(parts[1], MapType, "valueType")
             new_type = pa.map_(keys.type, pa.field(t.item_field.name, items.type, nullable=t.item_field.nullable))
             # A kernel leaves the keys' null count unknown, and pyarrow 16 aborts on a map built from such keys.
             # Reading the count stores it.
