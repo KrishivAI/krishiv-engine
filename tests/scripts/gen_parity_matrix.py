@@ -2,12 +2,17 @@
 """Builds the interface parity matrix (SQL, Python, Rust, JS/TS, PySpark) from the code.
 
 Sources: the generated SQL function pages, ``krishiv-session/public-api.txt``, the Python and JS/TS
-sources, the Connect coverage table and an unpacked PySpark (``--pyspark DIR``, the ``pyspark``
-package of the release to compare with). Nothing is imported or built.
+sources, the Connect coverage table and PySpark's public names (``tests/parity/pyspark-names.json``).
+Nothing is imported or built. The matrix is not checked in: most feature changes would edit it.
 
-    python3 -I tests/scripts/gen_parity_matrix.py --pyspark $SPARK_HOME/python/pyspark --out DIR
+    python3 -I tests/scripts/gen_parity_matrix.py --out DIR   # parity-matrix.md and .json
+    python3 -I tests/scripts/gen_parity_matrix.py --check     # CI: every source still parses
 
-Writes ``parity-matrix.md`` and ``parity-matrix.json`` into ``--out``.
+``--check`` fails when a source yields no names (its format changed, so a column would read "no"
+everywhere) or when a statement pairs with a method PySpark does not have. For a new Spark release,
+rewrite the snapshot from an unpacked ``pyspark`` package:
+
+    python3 -I tests/scripts/gen_parity_matrix.py --snapshot-from $SPARK_HOME/python/pyspark
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ import re
 from collections import Counter
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+SNAPSHOT = ROOT / "tests/parity/pyspark-names.json"
 SURFACES = ("python", "rust", "js")
 
 # Method tables: PySpark class -> (PySpark file, Rust types, JS classes, JS exports counted too).
@@ -162,8 +168,9 @@ def python_functions(pkg: pathlib.Path) -> dict[str, bool]:
     for node in parse(sql / "functions.py").body:
         if isinstance(node, ast.Assign | ast.AnnAssign):
             target = node.targets[0] if isinstance(node, ast.Assign) else node.target
-            if isinstance(target, ast.Name) and target.id == "_HAND_WRITTEN":
-                names += [e.value for e in node.value.elts]  # type: ignore[union-attr]
+            hand_written = isinstance(target, ast.Name) and target.id == "_HAND_WRITTEN"
+            if hand_written and isinstance(node.value, ast.List | ast.Tuple):
+                names += [e.value for e in node.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
     defined = [n for n in stubs if public(n)]
     return {n: stubs.get(n, False) for n in sorted(set(names) | set(defined))}
 
@@ -237,18 +244,44 @@ def status(name: str, have: dict[str, bool]) -> str:
     return "stub" if have[name] else "yes"
 
 
-def build(pyspark: pathlib.Path) -> dict:
+def pyspark_names(pyspark: pathlib.Path) -> dict:
+    """The snapshot of an unpacked ``pyspark`` package: its version, functions and class members."""
+    spark = pyspark / "sql"
+    version = re.search(r"""__version__[^=]*=\s*['"]([^'"]+)""", (pyspark / "version.py").read_text(encoding="utf-8"))
+    if not version:
+        raise SystemExit(f"no __version__ in {pyspark / 'version.py'}")
+    return {
+        "version": version.group(1),
+        "functions": sorted(set(exported(spark / "functions/__init__.py"))),
+        "classes": {cls: sorted(members(classes_in(spark / file), cls)) for cls, (file, _, _) in CLASSES.items()},
+    }
+
+
+def source_problems(spark: dict, found: dict[str, int]) -> list[str]:
+    """Why a matrix built from these inputs would be wrong; empty when it is usable."""
+    problems = [f"{source}: no names found" for source, count in found.items() if not count]
+    problems += [f"snapshot class {c}: no members" for c in CLASSES if not spark["classes"].get(c)]
+    known = {f"{c}.{m}" for c, names in spark["classes"].items() for m in names}
+    problems += [
+        f"statement {statement}: PySpark has no {method}"
+        for statement, methods in STATEMENTS.items()
+        for method in methods
+        if method not in known
+    ]
+    return problems
+
+
+def build(snapshot: dict) -> tuple[dict, list[str]]:
+    """The matrix, and the problems of its sources."""
     pkg = ROOT / "python/krishiv"
     if not pkg.is_dir():
         pkg = ROOT / "python/python/krishiv"
-    spark = pyspark / "sql"
     api = (ROOT / "crates/krishiv-session/public-api.txt").read_text(encoding="utf-8")
     rust_functions, rust_methods = rust_api(api)
     js_functions, js_classes = js_api(ROOT / "js/src")
     sql = sql_functions()
     py = python_functions(pkg)
-    builtin = spark / "functions"
-    spark_functions = exported(builtin / "__init__.py")
+    spark_functions = snapshot["functions"]
 
     rust_by_key = {norm(n): n for n in rust_functions | rust_methods.get("Column", set())}
     js_by_key = {norm(n): n for n in js_functions | js_classes.get("Column", set())}
@@ -273,13 +306,13 @@ def build(pyspark: pathlib.Path) -> dict:
     # `krishiv.sql.session.Catalog` is the class `spark.catalog` returns; `catalog.py` holds records.
     ours.update({n: c for n, c in classes_in(pkg / "sql/session.py").items() if n == "Catalog"})
     methods = []
-    for cls, (file, rust_types, js_types) in CLASSES.items():
-        theirs = members(classes_in(spark / file), cls)
+    for cls, (_, rust_types, js_types) in CLASSES.items():
+        theirs = set(snapshot["classes"].get(cls, []))
         mine = members(ours, cls)
         rust = {norm(m): m for t in rust_types for m in rust_methods.get(t, set())}
         js = {norm(m): m for t in js_types for m in js_classes.get(t, set())}
         keys = {norm(n) for n in theirs} | {norm(n) for n in mine}
-        spelled = sorted(set(theirs) | set(mine))
+        spelled = sorted(theirs | set(mine))
         for name in spelled:
             methods.append(
                 {
@@ -313,13 +346,28 @@ def build(pyspark: pathlib.Path) -> dict:
         statements.append(row)
 
     coverage = json.loads((ROOT / "tests/connect/coverage.json").read_text(encoding="utf-8"))
-    return {
+    found = {
+        "PySpark snapshot functions": len(spark_functions),
+        "docs/reference/sql/functions": len(sql),
+        "krishiv.sql.functions": len(py),
+        "krishiv.sql classes": sum(name in ours for name in CLASSES),
+        "public-api.txt functions": len(rust_functions),
+        "public-api.txt methods": sum(
+            len(rust_methods.get(t, set())) for _, types, _ in CLASSES.values() for t in types
+        ),
+        "js/src functions": len(js_functions),
+        "js/src class members": sum(len(m) for m in js_classes.values()),
+        "tests/connect/coverage.json": len(coverage),
+    }
+    data = {
         "schema": "krishiv.parity-matrix.v1",
+        "pyspark_version": snapshot["version"],
         "functions": functions,
         "methods": methods,
         "statements": statements,
         "connect": [{k: c[k] for k in ("oneof", "field", "status", "refused")} for c in coverage],
     }
+    return data, source_problems(snapshot, found)
 
 
 def gaps(rows: list[dict], surface: str) -> dict[str, list[str]]:
@@ -413,19 +461,26 @@ def markdown(data: dict, version: str) -> str:
 
 
 def main() -> None:
-    args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("--pyspark", type=pathlib.Path, required=True, help="the pyspark package directory")
-    args.add_argument("--out", type=pathlib.Path, required=True)
+    args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = args.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--out", type=pathlib.Path, help="write the matrix into this directory")
+    mode.add_argument("--check", action="store_true", help="fail when a source no longer parses")
+    mode.add_argument("--snapshot-from", type=pathlib.Path, help="rewrite the PySpark names snapshot")
     opts = args.parse_args()
-    version = re.search(
-        r"""__version__[^=]*=\s*['"]([^'"]+)""", (opts.pyspark / "version.py").read_text(encoding="utf-8")
-    )
-    data = build(opts.pyspark)
-    data["pyspark_version"] = version.group(1) if version else "unknown"
+    if opts.snapshot_from:
+        SNAPSHOT.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(pyspark_names(opts.snapshot_from), indent=1)
+        SNAPSHOT.write_text(text + "\n", encoding="utf-8")
+        return
+    data, problems = build(json.loads(SNAPSHOT.read_text(encoding="utf-8")))
+    if problems:
+        raise SystemExit("parity matrix sources:\n" + "\n".join(f"  {p}" for p in problems))
+    # `markdown` also adds the ranked gaps to `data`, so it runs before the JSON is written.
     text = markdown(data, data["pyspark_version"])
-    opts.out.mkdir(parents=True, exist_ok=True)
-    (opts.out / "parity-matrix.md").write_text(text, encoding="utf-8")
-    (opts.out / "parity-matrix.json").write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    if opts.out:
+        opts.out.mkdir(parents=True, exist_ok=True)
+        (opts.out / "parity-matrix.md").write_text(text, encoding="utf-8")
+        (opts.out / "parity-matrix.json").write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
