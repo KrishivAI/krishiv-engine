@@ -1198,17 +1198,35 @@ fn referenced_sql(
     })
 }
 
-/// `original` rewritten without the guess about an input's column names, and bound.
-async fn rebind_without_guess(
-    original: &Plan,
+/// `plan` with its `window(..)` and `session_window(..)` calls rewritten (`None`: it has none), and bound. A
+/// key named by an alias or `ALL` over an input whose columns are not listed is taken for the select item;
+/// the loaded tables then say whether the input has a column of that name, and the plan is rewritten and
+/// bound again without the guess if it does. (SQL text is rewritten as Bind lowers it.)
+async fn bind_windowed(
+    plan: &Plan,
     ctx: &AnalysisContext,
-    names: time_window::Names,
     first_source: u32,
-) -> Result<(Plan, bind::Bindings), AnalysisError> {
-    let root = time_window::rewrite(Arc::clone(original.root()), names)?;
-    let plan = Plan::try_new(root).map_err(|e| AnalysisError::new(e, original.root().origin))?;
-    let bindings = bind::bind(&plan, ctx, first_source).await?;
-    Ok((plan, bindings))
+) -> Result<(Option<Plan>, bind::Bindings), AnalysisError> {
+    let names = time_window::Names::of(&ctx.conf);
+    let (root, guards) = time_window::rewrite_guarded(Arc::clone(plan.root()), names.optimistic())?;
+    let windowed = if Arc::ptr_eq(&root, plan.root()) {
+        None
+    } else {
+        Some(Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?)
+    };
+    let bindings = bind::bind(windowed.as_ref().unwrap_or(plan), ctx, first_source).await?;
+    if !time_window::shadowed(&guards, &bindings.tables, ctx.conf.case_sensitive) {
+        return Ok((windowed, bindings));
+    }
+    drop(bindings);
+    let root = time_window::rewrite(Arc::clone(plan.root()), names)?;
+    let careful = if Arc::ptr_eq(&root, plan.root()) {
+        None
+    } else {
+        Some(Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?)
+    };
+    let bindings = bind::bind(careful.as_ref().unwrap_or(plan), ctx, first_source).await?;
+    Ok((careful, bindings))
 }
 
 async fn analyze_with(
@@ -1258,33 +1276,11 @@ async fn analyze_with(
     } else {
         plan
     };
-    // `window(..)` and `session_window(..)` calls of a plan that is not SQL text (SQL text is rewritten as
-    // Bind lowers it).
-    // A key named by an alias or `ALL` over an input whose columns are not listed is taken for the select
-    // item; the loaded tables then say whether the input has a column of that name, and the plan is
-    // rewritten again without the guess if it does.
-    let names = time_window::Names::of(&ctx.conf);
-    let (root, guards) = time_window::rewrite_guarded(Arc::clone(plan.root()), names.optimistic())?;
-    let original = plan;
-    let windowed;
-    let mut plan = if Arc::ptr_eq(&root, plan.root()) {
-        plan
-    } else {
-        windowed = Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?;
-        &windowed
-    };
     // The statement's text under a `WITH`, lowered above, has source 0.
     let first_source = u32::from(statement_text(input.root()).is_some());
-    let mut bindings = bind::bind(plan, ctx, first_source).await?;
-    let careful;
-    if time_window::shadowed(&guards, &bindings.tables, ctx.conf.case_sensitive) {
-        // Boxed: the rare path keeps its locals out of this future, which sits on a small stack.
-        let (again, rebound) =
-            Box::pin(rebind_without_guess(original, ctx, names, first_source)).await?;
-        careful = again;
-        plan = &careful;
-        bindings = rebound;
-    }
+    // Boxed with everything it holds: this future sits on the caller's stack, which tests make small.
+    let (windowed, bindings) = Box::pin(bind_windowed(plan, ctx, first_source)).await?;
+    let plan = windowed.as_ref().unwrap_or(plan);
     let metadata = started.elapsed();
     let resolving = std::time::Instant::now();
     let context = fingerprint(ctx, bindings.epochs.clone());
