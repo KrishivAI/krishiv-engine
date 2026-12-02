@@ -56,6 +56,11 @@ ruff_check() {
 scoped_checks() {
   changed=$(git diff --name-only --no-renames --diff-filter=ACMRDT "$1" "$2" 2>/dev/null || true)
   [ -n "$changed" ] || return 0
+  # The checks read the working tree, so they say nothing about a commit that is not checked out.
+  if [ "$(git rev-parse --verify -q "$2^{commit}")" != "$(git rev-parse --verify -q HEAD)" ]; then
+    echo "pre-push: the pushed commit is not checked out, so its scoped checks are skipped (CI still runs everything)" >&2
+    return 0
+  fi
   if printf '%s\n' "$changed" | command grep -q '^\.github/'; then
     cargo xtask workflow-lint </dev/null || return 1
   fi
