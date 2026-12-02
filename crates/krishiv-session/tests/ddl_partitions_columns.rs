@@ -200,3 +200,57 @@ fn alter_view_rename_to_renames_a_plain_view() {
         "EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW"
     );
 }
+
+#[test]
+fn truncate_with_a_partial_spec_that_matches_nothing_is_a_no_op() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(
+        &s,
+        "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
+    );
+    run(&s, "insert into q values (1,1,1)");
+    run(&s, "truncate table q partition (a=9)");
+    run(&s, "truncate table q partition (b=9)");
+    assert_eq!(rows(&s, "select v from q"), ["1"]);
+}
+
+#[test]
+fn truncate_refuses_a_key_without_a_value_in_the_parser() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(
+        &s,
+        "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
+    );
+    for sql in [
+        "truncate table q partition (a)",
+        "truncate table q partition (a=1, b)",
+    ] {
+        assert_eq!(class(&s, sql), "INVALID_SQL_SYNTAX.EMPTY_PARTITION_VALUE");
+    }
+}
+
+#[test]
+fn add_columns_after_a_missing_column_names_the_column_being_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "create table t(a int, b int) using parquet");
+    let e = err(&s, "alter table t add columns (z int after missing)");
+    assert_eq!(e.error_class().name(), "FIELD_NOT_FOUND");
+    assert!(e.to_string().contains("`z`"), "{e}");
+}
+
+#[test]
+fn a_temporary_view_is_renamed_and_a_view_is_no_alternative_for_set_location_and_show_partitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "create temporary view tv as select 1 as a");
+    run(&s, "alter view tv rename to tv2");
+    assert_eq!(rows(&s, "select * from tv2"), ["1"]);
+    assert_eq!(class(&s, "select * from tv"), "TABLE_OR_VIEW_NOT_FOUND");
+    run(&s, "create view v as select 1 as a");
+    for sql in ["alter table v set location '/tmp/x'", "show partitions v"] {
+        assert_eq!(class(&s, sql), "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE");
+    }
+}

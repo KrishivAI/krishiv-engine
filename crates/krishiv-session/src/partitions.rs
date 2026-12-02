@@ -1376,7 +1376,8 @@ impl Session {
 
     /// `TRUNCATE TABLE name PARTITION (...)` (`TruncateTableCommand`, Spark 4.2.0): the data of every partition the
     /// spec matches (a partial spec matches each sub-partition, any column may be left out) is deleted and the
-    /// partitions stay in the catalog; no match is `PARTITIONS_NOT_FOUND`. The files go as `DROP PARTITION`'s do:
+    /// partitions stay in the catalog; a full spec that matches nothing is `PARTITIONS_NOT_FOUND`, a partial one is a
+    /// no-op (`TruncateTableCommand`). The files go as `DROP PARTITION`'s do:
     /// the commit log first, then the files it removed (without a log, the directories' contents).
     pub(crate) async fn truncate_partitions(
         &self,
@@ -1420,6 +1421,9 @@ impl Session {
             .cloned()
             .collect();
         if matched.is_empty() {
+            if typed.len() != table.layout.partition_columns.len() {
+                return Ok(());
+            }
             return Err(PartitionsNotFound {
                 partition_list: spec_text(&typed),
                 table_name: db_table(table),

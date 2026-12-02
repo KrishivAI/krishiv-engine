@@ -958,7 +958,24 @@ impl Checker<'_> {
     /// A `TRUNCATE`: its table and partition values.
     fn truncate(&self, t: &Truncate) -> R {
         self.ddl_name(&t.table)?;
-        self.partition_values(t.partition.as_ref())
+        self.partition_values(t.partition.as_ref())?;
+        // `visitNonOptionalPartitionSpec`: every key of a TRUNCATE's spec carries a value.
+        if let Some(spec) = &t.partition {
+            let keys: Vec<&str> = spec.parts.iter().map(|p| p.key.value.as_str()).collect();
+            if let Some(key) = keys::to_map_order(&keys).into_iter().find(|k| {
+                spec.parts
+                    .iter()
+                    .any(|p| p.key.value == *k && p.value.is_none())
+            }) {
+                return Err(at(
+                    InvalidSqlSyntaxEmptyPartitionValue {
+                        part_key: quote(key),
+                    },
+                    t.span,
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// A `DESCRIBE`: its names and query, with the checks Spark's builder

@@ -139,6 +139,26 @@ impl SessionCatalog {
         removed
     }
 
+    /// Renames the temporary entry `from` to `to` (`SessionCatalog.renameTempView`): the entry keeps its
+    /// definition and pins. `Some(false)` when `from` is missing, `Some(true)` when renamed, `None` when
+    /// `to` is taken (nothing changes). Hidden names never exist for this call.
+    pub(crate) fn rename_table(&self, from: &str, to: &str, case_sensitive: bool) -> Option<bool> {
+        if is_hidden_name(from) || is_hidden_name(to) {
+            return Some(false);
+        }
+        let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
+        if !Self::holds(&tables, from, case_sensitive) {
+            return Some(false);
+        }
+        if Self::holds(&tables, to, case_sensitive) {
+            return None;
+        }
+        let (_, table) = tables.remove(&from.to_lowercase())?;
+        tables.insert(to.to_lowercase(), (to.to_owned(), table));
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        Some(true)
+    }
+
     /// The names, as registered, in order, without snapshot pins.
     pub(crate) fn names(&self) -> Vec<String> {
         self.tables

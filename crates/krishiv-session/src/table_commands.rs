@@ -1076,6 +1076,36 @@ impl Session {
                     .into(),
             );
         }
+        if let AlterViewAction::RenameTo { name: to, .. } = &a.action
+            && self.temp_entry_of(&name, &env)
+        {
+            let target = self.table_name(to, &env)?;
+            if !target.bare {
+                return Err(krishiv_common::error::RenameTempViewWithDatabase {
+                    old_name: name.quoted(),
+                    new_name: target.quoted(),
+                    db: format!("`{}`", target.namespace),
+                }
+                .into());
+            }
+            let case_sensitive = env.analysis.conf.case_sensitive;
+            return match self
+                .state
+                .catalog
+                .rename_table(&name.name, &target.name, case_sensitive)
+            {
+                Some(true) => {
+                    self.state.cache.forget_table(&name.name);
+                    self.state.cache.forget_table(&target.name);
+                    self.empty_frame().await
+                }
+                Some(false) => Err(name.not_found(self.search_path())),
+                None => Err(krishiv_common::error::TempTableOrViewAlreadyExists {
+                    relation_name: target.quoted(),
+                }
+                .into()),
+            };
+        }
         let Some(existing) = self.state.catalog.store.table(&name.namespace, &name.name) else {
             return Err(name.not_found(self.search_path()));
         };
@@ -1234,7 +1264,7 @@ impl Session {
                 )?;
                 for ((def, ident), position) in defs.iter().zip(added).zip(positions) {
                     // Spark 4.2.0 runs `FIRST` and `AFTER` on a file table but ignores the position: the
-                    // columns are appended in statement order. An `AFTER` column must exist among the data
+                    // columns are appended in statement order. An `AFTER` column must exist among the table's
                     // columns and the ones added before it (`AlterTableAddColumnsCommand`).
                     if let Some(ChangeColumnAction::After(ColumnName::Ident(after))) = position {
                         let same = |c: &str| {
@@ -1246,7 +1276,8 @@ impl Session {
                         };
                         if !changed.columns.iter().any(|c| same(&c.name)) {
                             return Err(krishiv_common::error::FieldNotFound {
-                                field_name: format!("`{}`", after.value.replace('`', "``")),
+                                // Spark names the column being added, not the `AFTER` target.
+                                field_name: format!("`{}`", ident.value.replace('`', "``")),
                                 // Spark lists every column, the partition columns included.
                                 fields: changed
                                     .columns
@@ -1518,6 +1549,9 @@ impl Session {
                     Some("ALTER TABLE ... RENAME TO PARTITION")
                 }
                 AlterTableAction::RecoverPartitions => Some("ALTER TABLE ... RECOVER PARTITIONS"),
+                AlterTableAction::SetLocation(..) if !metric => {
+                    Some("ALTER TABLE ... SET LOCATION ...")
+                }
                 AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
                 _ => None,
             };
@@ -1533,6 +1567,8 @@ impl Session {
                 // Spark quotes the operation for a plain view only (4.2.1 goldens).
                 operation: if metric {
                     "ALTER TABLE"
+                } else if matches!(a.action, AlterTableAction::SetTblProperties(..)) {
+                    "ALTER TABLE ... SET TBLPROPERTIES"
                 } else {
                     "`ALTER TABLE`"
                 }
