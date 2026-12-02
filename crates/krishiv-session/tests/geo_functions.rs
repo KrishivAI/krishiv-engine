@@ -425,9 +425,10 @@ fn a_null_struct_hides_its_invalid_geography() {
 #[test]
 fn spatial_functions_read_a_stored_geometry_column() {
     let dir = tempfile::tempdir().unwrap();
-    let s = Session::new().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+    // The warehouse is a static key (as in Spark): set it when the session is built.
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
         .unwrap();
     let exec = |sql: &str| {
         let df = block_on(s.sql(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
