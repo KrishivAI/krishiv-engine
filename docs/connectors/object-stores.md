@@ -6,7 +6,7 @@ description: "Read and write Amazon S3, Google Cloud Storage, Azure Blob Storage
 
 **Source: yes. Sink: yes** for S3, GCS and Azure; **source only** for `hf://` and `http(s)://`. Batch only. **Artifacts:** the Python wheel, the
 Docker image and the `krishiv` release binary (the `cloud` feature; without it these URLs fail with `KRISHIV_UNSUPPORTED_FEATURE`; the 0.2.0 wheels
-did not have it).
+did not have it; 0.3 does).
 
 | Scheme | Store | Read | Write |
 |---|---|---|---|

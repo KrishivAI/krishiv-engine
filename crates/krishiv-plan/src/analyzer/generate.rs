@@ -201,7 +201,13 @@ impl Resolver<'_> {
         if super::ops::has_generator(&b.expr) {
             return Err(AnalysisError::new(
                 UnsupportedGeneratorNestedInExpressions {
-                    expression: format!("\"{}\"", pretty(&b.expr, self.ctx.conf.session_zone)),
+                    // Spark names the whole generator call, the nested one inside it.
+                    expression: format!(
+                        "\"{}{}({})\"",
+                        kind.name(),
+                        if outer { "_outer" } else { "" },
+                        pretty(&b.expr, self.ctx.conf.session_zone)
+                    ),
                 },
                 b.expr.origin,
             ));

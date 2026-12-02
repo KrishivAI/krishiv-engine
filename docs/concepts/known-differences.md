@@ -57,6 +57,20 @@ Spark readers, but other tools that list the directory see it. `krishiv.sql.file
 Spark's plain commit for a new directory; a directory that already has a log keeps being written through it, so
 do not delete the log from a table you still append to.
 
+## Zstandard text files under the Spark 3.5 and 4.0 profiles
+
+CSV, JSON and text reads decompress `.zst` and `.zstd` files from the 4.1 profile on. Under the 3.5 and 4.0 profiles
+Krishiv refuses them with `KRISHIV_UNSUPPORTED_FEATURE`: stock Spark 3.5.9 and 4.0.5 fail on `.zst`, and read a
+`.zstd` file's compressed bytes as text, which Krishiv does not do. `krishiv.io.text.compressionSuffixes = extended`
+(an admin setting) reads both there.
+
+## A compressed text chunk that inflates past 128 MiB
+
+A read of a compressed CSV, JSON or text file fails with `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` when one 64 KiB chunk
+of it inflates to more than 128 MiB that Krishiv would have to hold at once: for Zstandard, one record, or a file
+read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
+limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
+
 ## A malformed value of a Spark config key fails at `SET`
 
 A Spark key that Krishiv maps to a typed setting (for example
@@ -189,10 +203,12 @@ and differs from it, and so from Krishiv, in these cases (checked on PySpark 4.2
 With `spark.sql.execution.arrow.pyspark.validateSchema.enabled` set (Spark 4.1 and later), Krishiv checks each
 result batch as Spark does and raises `ARROW_TYPE_MISMATCH` with Spark's message. With it off (the default, and on
 Spark 3.5 and 4.0, which have no such setting), Spark does not check the result's types and reads the batch as if it
-had the declared ones. Krishiv refuses such a result instead, and the error depends on where the UDF runs:
+had the declared ones. Krishiv converts a `mapInPandas` column to the declared type where it can (as PySpark's worker does) and refuses a `mapInArrow` column of another type; the error depends on where the UDF runs:
 
 - **Server mode (the Python worker pool).** `PYTHON_EXCEPTION` ("The Python worker returned an invalid result"),
-  also for a null in a column declared non-nullable.
+  also for a null in a column declared non-nullable. `mapInPandas` converts each column to its declared type as the
+  embedded runtime does (a `long` column declared `int` is returned as `int`); a `mapInArrow` column of another
+  type is refused, as written.
 - **Embedded (`krishiv.session()`).** A `mapInArrow` column of another type is `KRISHIV_INVALID_ARROW_DATA`
   (SQLSTATE 22000), which names the returned and the declared type. `mapInPandas` converts each column to its
   declared type as PySpark's worker does (a `long` column declared `int` is returned as `int`) and raises
@@ -314,6 +330,28 @@ returning a result:
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
 
+## `createDataFrame` inputs in Python
+
+The embedded Python package checks and converts rows as classic PySpark does, which differs from the Spark Connect
+client in three places:
+
+- A list of scalar values or a string with no schema (`createDataFrame([1, 2, 3])`) raises
+  `CANNOT_INFER_SCHEMA_FOR_TYPE`; the Connect client makes one column of it. Pass a schema (`"int"`) or rows.
+- An `int` for a `DOUBLE` field raises `FIELD_DATA_TYPE_UNACCEPTABLE_WITH_NAME`, and is NULL with
+  `verifySchema=False`; the Connect client converts it.
+- A NumPy `datetime64` or `timedelta64` array in seconds, milliseconds or nanoseconds is accepted, its values
+  truncated to microseconds; Spark takes only microseconds (and days for dates) and fails for these units. NumPy
+  datetimes are `timestamp_ntz`, as in Spark.
+
+An Arrow producer other than a `pyarrow.Table` (a Polars result, categorical columns included) is accepted and its
+columns are matched to an explicit schema by position; PySpark does not read such objects as Arrow data.
+
+In a session zone with daylight saving time, the Connect client raises for a naive time in a `pyarrow.Table` that
+the clock skips or repeats, and for a pandas time it skips (a pandas cell nested in a struct, array or map also for a
+repeated one). Krishiv converts them: a skipped time of an Arrow table or of pandas becomes the end of the gap, a
+repeated time of an Arrow table is the earlier instant, and a repeated pandas time is the later one, which is Spark's
+answer for a pandas datetime column.
+
 ## `describe`, `summary`, `freqItems` and sampling in Python
 
 - `describe`, `summary` and `freqItems` evaluate when called and return a local DataFrame (a snapshot: it is not
@@ -379,9 +417,9 @@ The rows returned are the same. ADR 0023 (update 2026-11-06).
 
 `FROM source INSERT INTO a SELECT ... INSERT INTO b SELECT ...` writes each clause's rows of the shared source. Every
 clause is resolved and checked first, so a missing table, an unknown column or a column count mismatch in any clause
-writes nothing, as in Spark. Spark plans the clauses as one statement, so a failure while one of them runs (a cast of a
-malformed value under ANSI, say) also leaves the other targets unwritten; Krishiv writes the clauses in order, and the
-ones before the failing clause stay written.
+writes nothing, as in Spark. A failure while one of the clauses runs (a cast of a malformed value under ANSI, say)
+leaves the clauses written before it in both engines: Spark 4.3.0 also keeps them (checked with Parquet tables, in
+two, three and reversed clause orders), so this is the same behaviour, not a difference. Neither engine undoes them.
 
 ## Correlated subqueries with `spark.sql.optimizer.decorrelateInnerQuery.enabled` off
 
@@ -891,20 +929,17 @@ Spark 4.3.0 previews `TIMESTAMP_NTZ(7..9)` and `TIMESTAMP_LTZ(7..9)` behind the 
 `spark.sql.timestampNanosTypes.enabled` (off). With the key off Krishiv answers as Spark does:
 `FEATURE_NOT_ENABLED` for a precision of 7 to 9 (also `current_timestamp(p)`, `now(p)`,
 `localtimestamp(p)`), `INVALID_TIMESTAMP_PRECISION` for any precision but 6. Krishiv has no
-nanosecond timestamp type yet (planned for 0.3.1), so:
+nanosecond timestamp types are present: with `spark.sql.timestampNanosTypes.enabled=true`, `TIMESTAMP_NTZ(7..9)` and
+`TIMESTAMP_LTZ(7..9)` exist, and a `cast` to `timestamp_ntz(9)`, the cast from its string form and a Parquet write
+and read give what Spark 4.3.0 gives. `SET` and `RESET` of the key work under every profile; under the Spark 4.2
+profile it changes nothing, as in Spark 4.2.
 
-- With `spark.sql.timestampNanosTypes.enabled=true`, a `TIMESTAMP*(7..9)` type is
-  `KRISHIV_UNSUPPORTED_FEATURE` where Spark builds the type. `SET` and `RESET` of the key work under
-  every profile; under the Spark 4.2 profile it changes nothing, as in Spark 4.2.
-- A schema in Spark's JSON form naming `timestamp_ntz(p)` or `timestamp_ltz(p)` is
-  `KRISHIV_UNSUPPORTED_FEATURE` (Spark's `DataType.fromJson` builds the type with the key off too).
-  `timestamp_ntz(6)` and `timestamp_ltz(6)` there are the microsecond types under every profile;
-  Spark 4.2's `DataType.fromJson` has no such names and refuses them.
-- Spark Connect's `timestamp_ntz_nanos` and `timestamp_ltz_nanos` types and literals are refused
-  as every arm Krishiv does not translate (`CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`).
+- A schema in Spark's JSON form naming `timestamp_ntz(6)` or `timestamp_ltz(6)` is the microsecond type under every
+  profile; Spark 4.2's `DataType.fromJson` has no such names and refuses them.
+- The clock is the exception: `current_timestamp(9)` has microsecond digits (below).
 
 `TIME(p)` takes `p` up to 9 under the Spark 4.3 profile and keeps nanoseconds, but the query clock
-is in microseconds: `current_time(7..9)` and `LOCALTIME(7..9)` have zero digits below the
+is in microseconds: `current_timestamp(7..9)`, `current_time(7..9)` and `LOCALTIME(7..9)` have zero digits below the
 microsecond, where Spark 4.3 reads a nanosecond clock.
 
 ## HLL sketches: the compact form (`hll_sketch_agg`, `hll_union_agg`, `hll_union`)
@@ -1002,6 +1037,70 @@ marker. Krishiv ignores them (its log does not list them) and deletes them in th
 Spark reader that reads the directory before that next write counts them, so a count can be larger there than
 Krishiv's. A file that was still being uploaded is staged under a name starting with `.` and Spark skips it. Fix the
 state by writing the directory again, or check for `_SUCCESS` before reading a directory a writer may have died on.
+
+## Found in the 0.3.0 acceptance tests
+
+Each line is a difference checked against Spark 4.3.0, with the workaround that was run. <!-- RELEASE-DAY: delete each line whose fix is in the 0.3.1 changelog (research/qa/2026-11-26-acceptance-0.3.1-issues.md, FINAL TRIAGE: rows 1-18 of ops/release-0.3.1-plan.md). -->
+
+- **A spill directory under `$HOME` in a read-only container** (QA3-1). The default `krishiv.spill.dir` is
+  `~/.cache/krishiv/spill`; with only `/tmp` writable a query that spills fails with `KRISHIV_SPILL_IO_ERROR`
+  (Spark spills under `/tmp`). Set `krishiv.spill.dir=/tmp/spill`.
+- **A group-writable `krishiv.spill.dir`** (QA3-3) is refused with `KRISHIV_SPILL_IO_ERROR` ("writable by group or
+  others"; deliberate hardening, Spark accepts it). `chmod go-w` the directory.
+- **`_krishiv_log` is never pruned** (QA3-4). Every write and read of a directory that was overwritten thousands of
+  times slows with the log's length (about 0.3 s per write after 12,000 overwrites of one directory, against 0.1 s
+  on a fresh one). Spark keeps no log. Write to a new directory for a table that is rewritten in a loop; never
+  delete the log of a table that is still written.
+- **`LATERAL VIEW json_tuple(..)` and `LATERAL VIEW stack(..)`** (QA3-5) are `KRISHIV_UNSUPPORTED_FEATURE`
+  (`explode`, `posexplode` and `inline` work). Use the call in the select list:
+  `select id, stack(2, 'a', 1, 'b', 2) as (k, v) from t`, and `select c0, c1 from (select json_tuple(s, 'a', 'b') from t)`.
+- **`split` and `str_to_map` over a collated string** (QA3-6) are refused, as `rlike` and `regexp_*` are. Cast
+  the string to the binary collation first: `split(s collate utf8_binary, ',')`. The error message names ICU, not
+  only the operation.
+- **`st_*` functions over a stored geometry column** (QA3-10) are refused (`count(g)` and `select g` work, and
+  `collect()` returns a `(srid, bytes)` tuple where PySpark returns a `Geometry`). Apply the function to a value
+  built in the same query, or store WKB in a binary column and convert it in the query.
+- **`ALTER TABLE .. RECOVER PARTITIONS` and `TRUNCATE TABLE .. PARTITION (..)`** (QA3-11) are refused. Use
+  `MSCK REPAIR TABLE t`, and `ALTER TABLE t DROP PARTITION (..)` (then `ADD PARTITION` to keep the empty partition).
+- **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** (R1-D-5) is refused. Set
+  `spark.sql.sources.partitionOverwriteMode=dynamic` and write `insert overwrite t select ..` without the clause,
+  or use the DataFrame writer; both replace only the partitions written.
+- **When both operands of a division raise** (QA3-17), the error class can differ from Spark's. For
+  `cast(s as int) % (a / b)` Spark reports `DIVIDE_BY_ZERO` and Krishiv `CAST_INVALID_INPUT`; for `(a/b) % cast(s as int)`
+  the reverse. Both fail. A NULL divisor behaves as Spark.
+- **`krishiv.start_local()` and `krishiv.connect.sparkProfile`** (QA3-18). The key is validated (a bad value is
+  `KRISHIV_INVALID_CONFIG_VALUE`) but the local server answers as Spark 4.3 for every value, so `1/0` raises
+  `DIVIDE_BY_ZERO` whatever the profile. Run `krishiv server` for another profile, or set the Spark conf in the
+  session (`spark.sql.ansi.enabled=false`).
+- **`from_json` and `from_xml` leave the corrupt-record column NULL** (QA3-8). For a bad record
+  `from_json('{"a":x', 'a int, _corrupt_record string')` is `{null, null}` where Spark gives `{null, '{"a":x'}`, so
+  bad records cannot be found with a filter on that column. `read.json`, `read.csv` and `from_csv` fill it as Spark
+  does: parse with `read.json`.
+- **Python UDFs in server mode can fail at random with `KRISHIV_UDF_SANDBOX_UNAVAILABLE`** (QA3-19) when the
+  worker's memory limit is low relative to the interpreter's start-up. Set `krishiv.python.worker.memoryLimit=8g`.
+- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested, variant or NULL values** (QA3-22) are refused
+  with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
+  before the `dropDuplicates`.
+- **Two columns of one name in `createDataFrame` over Spark Connect** (FX1-1) are an `INTERNAL_ERROR`; this blocks
+  `describe` and `summary` of a column named `summary`. Rename the column.
+- **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` in the acceptance run of
+  a client over the release wheel; check the result of your own call.
+- **zstd-compressed or UTF-16 CSV and JSON files** (S4-R-2, S4-R-3) are refused with a clear error; decompress or
+  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) fails the whole read, where Spark skips it:
+  delete the empty file or list the non-empty paths.
+- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the
+  0.3.0 file readers, so every file was read. Filter the file list yourself (pass the paths, or a glob in the
+  path). A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
+- **Inference time of a JSON file** (QA2-13): schema inference reads the file; a day of GH Archive 
+  took 12 minutes. Pass a schema.
+- **`session_window` by position, alias or `GROUP BY ALL`** (QA3-21) does not merge the sessions in 0.3.0 (no error).
+  Write the `session_window(..)` call in the `GROUP BY`.
+- **Python UDTFs over Spark Connect** (R1-D-11): not reachable; use `mapInPandas`, `mapInArrow` or a UDF.
+- **Choosing the Spark 3.5 profile on a server** (S4M-3) has no setting: a 3.5 client gets the 4.x ANSI behaviour
+  (see "Spark 3.5 error-message parameters follow 4.x" above).
+- **Two ASOF JOIN examples over a DST zone** (S2-6) are refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+- **`vector_sum` and `vector_avg` of float vectors** (QA3-23 f) differ from Spark from the 7th significant digit on
+  about 200 rows per group (`6.349999905` against Spark's `6.350003242`).
 
 ## Not in 0.3
 

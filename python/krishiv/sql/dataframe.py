@@ -2028,14 +2028,15 @@ class DataFrame:
 
     def toArrow(self) -> Any:
         """The result as a ``pyarrow.Table`` (needs pyarrow). As PySpark's Connect client, it refuses a year-month or
-        calendar interval at any depth, by its Spark type."""
+        calendar interval at any depth, by its Spark type. Strings and binaries are ``string`` and ``binary``
+        columns, as in PySpark; ``__arrow_c_stream__`` hands out the engine's own types, which may be Arrow views."""
         table = self._arrow()
         if any(_convert.not_collectable_arrow(f.type) for f in table.schema):
             raise PySparkTypeError(
                 errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION",
                 messageParameters={"data_type": repr(_convert.not_collectable(self.schema))},
             )
-        return table
+        return _convert.without_views(table)
 
     def _arrow(self, action: str = "toArrow") -> Any:
         """The result as a ``pyarrow.Table``, whatever its types; ``action`` names the caller in the
@@ -2376,15 +2377,15 @@ class DataFrame:
 
     @property
     def writeStream(self) -> Any:
-        """Not available: streaming writes are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming writes are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("DataFrame.writeStream (streaming)")
 
     def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.withWatermark (streaming)")
 
     def dropDuplicatesWithinWatermark(self, subset: list[str] | None = None) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.dropDuplicatesWithinWatermark (streaming)")
 
     @property
