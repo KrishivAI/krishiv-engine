@@ -26,6 +26,8 @@ pub const CHECKPOINT_EVERY: u64 = 64;
 const FORMAT: u64 = 1;
 /// Commits re-tried after losing a race to an append.
 const MAX_RACES: u32 = 32;
+/// How often a read lists the log again when a concurrent prune removed what it listed.
+const MAX_PRUNED_REREADS: u32 = 3;
 
 /// A data file a commit adds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,11 +185,82 @@ impl<'a> CommitLog<'a> {
     /// # Errors
     /// As [`Self::snapshot`].
     pub async fn snapshot_if_exists(&self) -> Result<Option<Snapshot>> {
-        let (entries, checkpoint) = self.versions().await?;
-        if entries.is_empty() && checkpoint.is_none() {
-            return Ok(None);
+        let listed = self.versions().await?;
+        self.snapshot_listed(listed).await
+    }
+
+    /// The newest snapshot from `listed` (entries and the newest checkpoint of one listing); `None`
+    /// for an empty log. When a writer pruned what the listing named (two checkpoints were written
+    /// since it was made), the log is listed again: a fresh listing starts from a newer checkpoint.
+    async fn snapshot_listed(
+        &self,
+        mut listed: (Vec<u64>, Option<u64>),
+    ) -> Result<Option<Snapshot>> {
+        let mut attempt = 0;
+        loop {
+            let (entries, checkpoint) = listed;
+            if entries.is_empty() && checkpoint.is_none() {
+                return Ok(None);
+            }
+            match self.replay(entries, checkpoint, u64::MAX).await {
+                Ok(snap) => return Ok(Some(snap)),
+                Err(e) if attempt < MAX_PRUNED_REREADS && self.pruned_since(checkpoint).await? => {
+                    tracing::debug!(%e, "commit log pruned during a read; listing again");
+                    attempt += 1;
+                    listed = self.versions().await?;
+                }
+                Err(e) => return Err(e),
+            }
         }
-        self.replay(entries, checkpoint, u64::MAX).await.map(Some)
+    }
+
+    /// Whether the log's oldest checkpoint is now newer than `checkpoint` (the newest one an earlier
+    /// listing found), or a log without a checkpoint got one: what a prune since that listing leaves.
+    async fn pruned_since(&self, checkpoint: Option<u64>) -> Result<bool> {
+        let (_, checkpoints) = self.listing().await?;
+        Ok(match (checkpoints.first(), checkpoint) {
+            (Some(oldest), Some(c)) => *oldest > c,
+            (Some(_), None) => true,
+            (None, _) => false,
+        })
+    }
+
+    /// Deletes what no reader starting now needs, after the checkpoint of `version` was written:
+    /// the entries up to the checkpoint before it and every older checkpoint. The entries between
+    /// the two checkpoints stay, so a reader that listed the log before `version`'s checkpoint
+    /// existed still replays from the older one; a pinned version older than that one is no longer
+    /// readable ([`Self::snapshot_at`]). Without an older checkpoint nothing is deleted. Objects are
+    /// deleted oldest first, so a prune that stops part way leaves the log readable and the next
+    /// one deletes the rest.
+    async fn prune(&self, version: u64) -> Result<()> {
+        let (entries, checkpoints) = self.listing().await?;
+        let Some(keep) = checkpoints.iter().rev().find(|c| **c < version).copied() else {
+            return Ok(());
+        };
+        let mut doomed: Vec<(u64, Path)> = entries
+            .into_iter()
+            .filter(|v| *v <= keep)
+            .map(|v| (v, self.entry_path(v)))
+            .chain(
+                checkpoints
+                    .into_iter()
+                    .filter(|c| *c < keep)
+                    .map(|c| (c, self.checkpoint_path(c))),
+            )
+            .collect();
+        doomed.sort_by_key(|(v, _)| *v);
+        // Oldest first in chunks of 16, as replay reads: a chunk ends before the next one starts.
+        for chunk in doomed.chunks(16) {
+            let deletes: Vec<_> = chunk
+                .iter()
+                .map(|(_, path)| self.io.delete(&self.store, path))
+                .collect();
+            futures::future::join_all(deletes)
+                .await
+                .into_iter()
+                .collect::<Result<Vec<()>>>()?;
+        }
+        Ok(())
     }
 
     /// The files visible at exactly `version`, not at a later one: what a catalog entry that pins the version it
@@ -201,10 +274,16 @@ impl<'a> CommitLog<'a> {
     pub async fn snapshot_at(&self, version: u64) -> Result<Snapshot> {
         let snap = self.snapshot_to(version).await?;
         if snap.version == Some(version) {
-            Ok(snap)
-        } else {
-            Err(self.corrupt(&format!("version {version} does not exist")))
+            return Ok(snap);
         }
+        let (entries, checkpoints) = self.listing().await?;
+        let oldest = entries.first().into_iter().chain(checkpoints.first()).min();
+        Err(match oldest.copied() {
+            Some(oldest) if version < oldest => self.corrupt(&format!(
+                "version {version} was pruned: the log keeps versions from {oldest}"
+            )),
+            _ => self.corrupt(&format!("version {version} does not exist")),
+        })
     }
 
     /// Entry versions (ascending) and the newest checkpoint.
@@ -324,8 +403,16 @@ impl<'a> CommitLog<'a> {
                 PutIfAbsent::Created => {
                     if (version + 1).is_multiple_of(CHECKPOINT_EVERY) {
                         // A failed checkpoint only costs a longer replay.
-                        if let Err(e) = self.write_checkpoint(version).await {
-                            tracing::warn!(%e, version, "commit log checkpoint failed");
+                        match self.write_checkpoint(version).await {
+                            // A failed prune only leaves old objects for the next checkpoint's.
+                            Ok(()) => {
+                                if let Err(e) = self.prune(version).await {
+                                    tracing::warn!(%e, version, "commit log prune failed");
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(%e, version, "commit log checkpoint failed");
+                            }
                         }
                     }
                     return Ok(Keyed::Committed(version));
