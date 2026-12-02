@@ -639,7 +639,7 @@ impl FileReads {
             Err(e) => return Err(e),
         };
         let options_given = options;
-        let merge = self.merges_schemas(format.name(), options);
+        let merge = self.merges_schemas(format.name(), options)?;
         let ignore_invalid_partition_paths = self.ignores_invalid_partition_paths(options);
         let given = format.options().without_session_confs(options);
         // The pin goes after the session-only options are dropped, so nothing a user wrote undoes it.
