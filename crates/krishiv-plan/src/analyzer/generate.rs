@@ -240,15 +240,25 @@ impl Resolver<'_> {
             };
         }
         if super::ops::has_generator(&b.expr) {
+            // A wrapped `json_tuple` is the call itself in Spark: the `array(..)` the wrapper
+            // added (and the kind name) are an engine detail that never reaches the message.
+            let wrapped = json_tuple.as_ref().and_then(|_| match &b.expr.node {
+                ExprNode::Resolved(ResolvedExpr::Function(f)) => f.args.first(),
+                _ => None,
+            });
+            let expression = match wrapped {
+                Some(call) => format!("\"{}\"", pretty(call, self.ctx.conf.session_zone)),
+                None => format!(
+                    "\"{}{}({})\"",
+                    kind.name(),
+                    if outer { "_outer" } else { "" },
+                    pretty(&b.expr, self.ctx.conf.session_zone)
+                ),
+            };
             return Err(AnalysisError::new(
                 UnsupportedGeneratorNestedInExpressions {
                     // Spark names the whole generator call, the nested one inside it.
-                    expression: format!(
-                        "\"{}{}({})\"",
-                        kind.name(),
-                        if outer { "_outer" } else { "" },
-                        pretty(&b.expr, self.ctx.conf.session_zone)
-                    ),
+                    expression,
                 },
                 b.expr.origin,
             ));

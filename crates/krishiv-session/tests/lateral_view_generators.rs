@@ -246,12 +246,20 @@ fn a_select_list_json_tuple_takes_a_list_of_names() {
 #[test]
 fn a_json_tuple_nested_in_a_json_tuple_argument_is_a_nested_generator() {
     let s = Session::new().expect("session");
+    let err = rows(
+        &s,
+        "select * from (select '{\"a\":\"x\"}' s) lateral view json_tuple(cast(json_tuple(s, 'a') as string), 'a') jt as a",
+    )
+    .expect_err("nested generator");
     assert_eq!(
-        class_of(
-            &s,
-            "select * from (select '{\"a\":\"x\"}' s) lateral view json_tuple(cast(json_tuple(s, 'a') as string), 'a') jt as a"
-        ),
+        err.error_class(),
         ErrorClass::UnsupportedGeneratorNestedInExpressions
+    );
+    // Spark 4.3.0 names the call as written, not the engine's `inline(array(..))` wrapper.
+    assert!(
+        err.to_string()
+            .contains("\"json_tuple(CAST(json_tuple(s, a) AS STRING), a)\""),
+        "{err}"
     );
 }
 

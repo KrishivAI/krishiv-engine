@@ -40,8 +40,8 @@ pub(crate) trait InferPartition: Send + Sized + 'static {
 /// (the inflated size is known only after it), so each partition in flight can
 /// hold one chunk's inflated bytes that the pool has not yet admitted; with
 /// partitions inferred together the unreserved overshoot is at most one chunk
-/// per lane (a lane per core), an accepted bound that is not checked up front. A dropped future leaves at most the chunk being inferred
-/// to finish.
+/// per lane (a lane per core), an accepted bound that is not checked up front. A
+/// dropped future leaves at most the chunk being inferred to finish.
 pub(crate) async fn infer_partition<P: InferPartition>(
     io: &IoContext,
     shared: &Arc<P::Shared>,

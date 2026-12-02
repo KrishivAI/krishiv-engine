@@ -590,7 +590,7 @@ fn write_key(
         }
         // A key that is not text is Spark's `toString` of it: no layout and no escaping of its
         // own (the field name's escaping, applied once by the caller, covers it).
-        other => {
+        _ => {
             let plain = Output {
                 pretty: false,
                 escape_non_ascii: false,
@@ -601,20 +601,75 @@ fn write_key(
                 zone: ctx.zone,
                 depth: std::cell::Cell::new(0),
             };
-            if let ArrowType::Struct(_) = other {
-                let st = keys.as_struct();
-                text.push('[');
-                for (i, child) in st.columns().iter().enumerate() {
-                    if i > 0 {
-                        text.push(',');
-                    }
-                    write_value(child, index, text, &plain_ctx)?;
-                }
-                text.push(']');
-                Ok(())
-            } else {
-                write_value(keys, index, text, &plain_ctx)
-            }
+            write_to_string(keys, index, text, &plain_ctx)
         }
     }
+}
+
+/// Spark's `toString` of an internal value, as a map key prints it: a string raw (no quotes),
+/// a date as its day number, a timestamp or time as its microseconds or nanoseconds, a null as
+/// `null`, a non-finite float bare, a struct or array as `[a,b]` of its elements.
+fn write_to_string(
+    col: &ArrayRef,
+    row: usize,
+    text: &mut String,
+    ctx: &Ctx<'_>,
+) -> Result<(), KrishivError> {
+    if col.is_null(row) {
+        text.push_str("null");
+        return Ok(());
+    }
+    match col.data_type() {
+        ArrowType::Utf8View | ArrowType::Utf8 | ArrowType::LargeUtf8 => {
+            text.push_str(&col_str(col, row));
+        }
+        ArrowType::Date32 => push_int(i64::from(col.as_primitive::<Date32Type>().value(row)), text),
+        ArrowType::Time64(TimeUnit::Nanosecond) => {
+            push_int(col.as_primitive::<Time64NanosecondType>().value(row), text);
+        }
+        ArrowType::Timestamp(TimeUnit::Microsecond, _) => {
+            push_int(
+                col.as_primitive::<TimestampMicrosecondType>().value(row),
+                text,
+            );
+        }
+        ArrowType::Timestamp(TimeUnit::Nanosecond, _) => push_int(
+            col.as_primitive::<arrow_array::types::TimestampNanosecondType>()
+                .value(row),
+            text,
+        ),
+        ArrowType::Float32 => {
+            text.push_str(&java_float_string32(
+                col.as_primitive::<Float32Type>().value(row),
+            ));
+        }
+        ArrowType::Float64 => {
+            text.push_str(&java_double_string(
+                col.as_primitive::<Float64Type>().value(row),
+            ));
+        }
+        ArrowType::Struct(_) => {
+            text.push('[');
+            for (i, child) in col.as_struct().columns().iter().enumerate() {
+                if i > 0 {
+                    text.push(',');
+                }
+                write_to_string(child, row, text, ctx)?;
+            }
+            text.push(']');
+        }
+        ArrowType::List(_) | ArrowType::LargeList(_) => {
+            let (rows, values) = list_rows(col, row)?;
+            text.push('[');
+            for (i, r) in rows.into_iter().enumerate() {
+                if i > 0 {
+                    text.push(',');
+                }
+                write_to_string(&values, r, text, ctx)?;
+            }
+            text.push(']');
+        }
+        _ => write_value(col, row, text, ctx)?,
+    }
+    Ok(())
 }
