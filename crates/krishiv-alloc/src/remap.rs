@@ -78,7 +78,10 @@ impl<A: GlobalAlloc, const T: usize> Remap<A, T> {
                     rustix::mm::mremap(ptr.cast(), old_size, new_size, MremapFlags::MAYMOVE)
                 } {
                     Ok(p) => {
-                        if new_size > old_size {
+                        // The advice stays with the block across an in-place
+                        // extension and a move; only a block that crosses
+                        // the huge-page size needs it now.
+                        if old_size < HUGE && new_size >= HUGE {
                             advise(p, new_size);
                         }
                         p.cast()
@@ -113,7 +116,7 @@ impl<A: GlobalAlloc, const T: usize> Remap<A, T> {
                     // mapping (owned here) is released.
                     unsafe {
                         ptr::copy_nonoverlapping(ptr, p, new_size);
-                        let _ = rustix::mm::munmap(ptr.cast(), old_size);
+                        unmap(ptr, old_size);
                     }
                 }
                 p
@@ -130,7 +133,10 @@ impl<A: GlobalAlloc, const T: usize> Remap<A, T> {
 #[inline(never)]
 unsafe fn unmap(ptr: *mut u8, size: usize) {
     // SAFETY: the caller's contract.
-    let _ = unsafe { rustix::mm::munmap(ptr.cast(), size) };
+    let unmapped = unsafe { rustix::mm::munmap(ptr.cast(), size) };
+    // It fails only with ENOMEM at `vm.max_map_count` (splitting a merged
+    // VMA); the block then stays mapped (leaked), which tests should see.
+    debug_assert!(unmapped.is_ok(), "munmap failed: {unmapped:?}");
 }
 
 /// A fresh anonymous mapping of `size` bytes (zeroed), or null. Out of line
@@ -140,11 +146,11 @@ unsafe fn unmap(ptr: *mut u8, size: usize) {
 #[cold]
 #[inline(never)]
 fn map(size: usize) -> *mut u8 {
-    map_with(size, crate::bounded())
+    map_with(size, crate::huge_mappings())
 }
 
-/// [`map`] with the memory-bound state given.
-fn map_with(size: usize, bounded: bool) -> *mut u8 {
+/// [`map`] with the huge-page choice given.
+fn map_with(size: usize, huge: bool) -> *mut u8 {
     // SAFETY: an anonymous private mapping at an address the kernel picks
     // touches no existing memory; the result is checked for failure.
     match unsafe {
@@ -156,23 +162,25 @@ fn map_with(size: usize, bounded: bool) -> *mut u8 {
         )
     } {
         Ok(p) => {
-            advise_unless(p, size, bounded);
+            advise_if(p, size, huge);
             p.cast()
         }
         Err(_) => ptr::null_mut(),
     }
 }
 
-/// Offers huge pages for a mapping of 2 MiB and more, unless the process
-/// runs memory-bound ([`crate::bounded`]), where mimalloc's huge pages are
-/// off too: a huge page holds 2 MiB resident for one touched byte.
+/// Offers huge pages for a mapping of 2 MiB and more when
+/// [`crate::huge_mappings`]: the user's `MIMALLOC_ALLOW_THP` if set, else
+/// not when the process runs memory-bound ([`crate::bounded`]), where
+/// mimalloc's huge pages are off too (a huge page holds 2 MiB resident for
+/// one touched byte).
 fn advise(p: *mut c_void, size: usize) {
-    advise_unless(p, size, crate::bounded());
+    advise_if(p, size, crate::huge_mappings());
 }
 
-/// [`advise`] with the memory-bound state given (tests pass both).
-fn advise_unless(p: *mut c_void, size: usize, bounded: bool) {
-    if size >= HUGE && !bounded {
+/// [`advise`] with the huge-page choice given (tests pass both).
+fn advise_if(p: *mut c_void, size: usize, huge: bool) {
+    if size >= HUGE && huge {
         // SAFETY: `p..p+size` is a mapping this module owns; advice only
         // changes how the kernel backs it, and a failure leaves it as it was.
         let _ = unsafe { rustix::mm::madvise(p, size, Advice::LinuxHugepage) };
@@ -355,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn huge_pages_are_offered_unless_memory_bound() {
+    fn huge_pages_follow_the_choice() {
         const { assert!(4 * T >= super::HUGE) };
         let thp = std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists();
         let layout = Layout::from_size_align(4 * T, 8).unwrap();
@@ -363,19 +371,22 @@ mod tests {
         let p = unsafe { A.alloc(layout) };
         assert!(!p.is_null());
         if thp {
-            assert_eq!(advised(p), !crate::bounded());
+            assert_eq!(advised(p), crate::huge_mappings());
         }
         // SAFETY: `p` holds `layout` from `A`.
         unsafe { A.dealloc(p, layout) };
 
-        // Memory-bound: a fresh mapping is left without the advice. (The
-        // global flag is not set here: another test asserts it is off.)
+        // Huge pages off (memory-bound, or `MIMALLOC_ALLOW_THP=0`): a fresh
+        // mapping is left without the advice; on: it gets it. (The global
+        // flag is the constructor's; the child tests in `lib.rs` cover it.)
         let size = 4 * T;
-        let p = super::map_with(size, true);
-        assert!(!p.is_null());
-        assert!(!advised(p), "memory-bound: no huge pages");
-        // SAFETY: `p` is a mapping of `size` bytes made just above.
-        unsafe { rustix::mm::munmap(p.cast(), size).unwrap() };
+        for huge in [false, true] {
+            let p = super::map_with(size, huge);
+            assert!(!p.is_null());
+            assert_eq!(advised(p), huge && thp, "huge pages {huge}");
+            // SAFETY: `p` is a mapping of `size` bytes made just above.
+            unsafe { rustix::mm::munmap(p.cast(), size).unwrap() };
+        }
     }
 
     #[test]
