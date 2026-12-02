@@ -522,12 +522,12 @@ fn the_alias_and_all_merge_over_a_table_a_join_and_a_star_unless_a_column_shadow
         "{2020-01-01 10:00:00, 2020-01-01 10:08:00}\t3",
         "{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
     ];
-    let froms = [
+    let inputs = [
         "t",
         "v JOIN (SELECT DISTINCT c AS k FROM v) j ON v.c = j.k",
         "(SELECT * FROM v)",
     ];
-    for from in froms {
+    for from in inputs {
         for tail in ["GROUP BY ALL", "GROUP BY w", "GROUP BY 1"] {
             let sql = format!(
                 "SELECT CAST(w AS STRING), CAST(n AS STRING) \
