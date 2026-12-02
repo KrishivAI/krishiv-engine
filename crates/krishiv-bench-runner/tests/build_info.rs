@@ -45,6 +45,12 @@ fn build_info_names_the_profile_the_target_cpu_the_branch_alignment_and_the_allo
             .is_some_and(|f| f == "branch-align=32B" || f == "branch-align=off"),
         "{text}"
     );
+    assert!(
+        fields
+            .next()
+            .is_some_and(|f| ["pgo=use", "pgo=generate", "pgo=off"].contains(&f)),
+        "{text}"
+    );
     // The allocator names the remap threshold the binary is built with, so
     // results before and after a threshold change stay apart.
     #[cfg(feature = "heap-stats")]

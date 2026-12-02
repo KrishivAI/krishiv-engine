@@ -95,8 +95,8 @@ pub enum RunnerError {
 }
 
 /// How this runner was built, as
-/// `profile=<cargo profile> target-cpu=<cpu> branch-align=<32B|off>`. `--build-info` prints it
-/// followed by ` allocator=<`[`ALLOCATOR`]`> kernel-target=<name>`, the kernel target this run uses
+/// `profile=<cargo profile> target-cpu=<cpu> branch-align=<32B|off> pgo=<use|generate|off>`. `--build-info`
+/// prints it followed by ` allocator=<`[`ALLOCATOR`]`> kernel-target=<name>`, the kernel target this run uses
 /// (`Target::best`: the CPU's, lowered by `KRISHIV_KERNEL_TARGET`).
 pub const BUILD_INFO: &str = concat!(
     "profile=",
@@ -104,7 +104,9 @@ pub const BUILD_INFO: &str = concat!(
     " target-cpu=",
     env!("KRISHIV_BUILD_TARGET_CPU"),
     " branch-align=",
-    env!("KRISHIV_BUILD_BRANCH_ALIGN")
+    env!("KRISHIV_BUILD_BRANCH_ALIGN"),
+    " pgo=",
+    env!("KRISHIV_BUILD_PGO")
 );
 
 /// The binary's global allocator, as `--build-info` reports it after

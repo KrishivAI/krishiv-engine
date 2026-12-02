@@ -201,6 +201,14 @@ def test_kernel_target_is_recorded_when_the_runner_reports_it(tmp_path: Path):
     assert "kernel_target A=x86_64v3 B=x86_64v4" in msg
 
 
+def test_pgo_is_recorded_when_the_runner_reports_it(tmp_path: Path):
+    info = {"profile": "dist", "target-cpu": "x86-64-v3", "pgo": "66fd6c68"}
+    eng = KrishivEngine(binary=make_runner(tmp_path, "pgo", info))
+    build = eng.runner_build_info()
+    assert build is not None
+    assert build["pgo"] == "66fd6c68"
+
+
 def test_build_mismatch_names_the_fields_that_differ():
     plain = {"build_profile": "dist", "target_cpu": "x86-64-v3"}
     aligned = {**plain, "branch_align": "32B"}

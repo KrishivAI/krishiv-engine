@@ -1838,6 +1838,26 @@ impl<'a> Planner<'a> {
             match node {
                 PhysNode::Scan(s) => Some(s),
                 PhysNode::Filter { input, .. } => scan_below(input),
+                // Column pruning puts a column-only projection between the
+                // top-N and its filter (ClickBench q25-q27: the sort key is
+                // not selected). It evaluates nothing, so it raises on no
+                // row the bound drops; the site below still checks that the
+                // key is the scan's own column. A computed item may raise.
+                PhysNode::Project {
+                    input,
+                    items,
+                    subqueries,
+                    ..
+                } if subqueries.is_empty()
+                    && items.iter().all(|i| {
+                        matches!(
+                            i,
+                            ProjectItemPlan::Column { .. } | ProjectItemPlan::NullOf { .. }
+                        )
+                    }) =>
+                {
+                    scan_below(input)
+                }
                 _ => None,
             }
         }
