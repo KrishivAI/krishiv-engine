@@ -599,10 +599,11 @@ impl Session {
             }
             .into());
         }
-        // Spark: the columns with a value come first, in the table's order (`INSERT INTO` too).
+        // Spark (`convertStaticPartitions`, file sources only): valued columns first, in table order; Delta (v2) by name.
         let columns = &table.layout.partition_columns;
         let has_value = |c: &String| normalized.iter().any(|(k, v)| k == c && v.is_some());
-        if !normalized.is_empty() && columns.iter().skip_while(|c| has_value(c)).any(has_value) {
+        let file_source = !table.provider.eq_ignore_ascii_case("delta");
+        if file_source && columns.iter().skip_while(|c| has_value(c)).any(has_value) {
             return Err(LegacyErrorTemp1147 {
                 part_columns: format!("[{}]", columns.join(",")),
             }

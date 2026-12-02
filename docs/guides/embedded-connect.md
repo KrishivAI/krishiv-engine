@@ -32,7 +32,7 @@ Stop the client before the server. If an error leaves the `with` block while the
 
 `server.stop()` closes the listener and waits for the server's thread, so the port is free when it returns. Leaving the `with` block does the same, and so does the end of the interpreter if you forget. Stopping a stopped server does nothing.
 
-**Stop the client first.** Call `spark.stop()` before the server stops (before leaving the `with` block). `pyspark-client` runs a cleanup command against its server when the interpreter exits; if the server is already gone, that command retries for minutes and the script appears to hang. A script that starts the server without a `with` block and never calls `spark.stop()` ends normally, because the server stops after the client's cleanup, at interpreter exit.
+`pyspark-client` runs a cleanup command against its server when the interpreter exits; if the server is already gone, that command retries for minutes and the script appears to hang. A script that starts the server without a `with` block and never calls `spark.stop()` ends normally, because the server stops after the client's cleanup, at interpreter exit.
 
 ## What it is, and what it is not
 
