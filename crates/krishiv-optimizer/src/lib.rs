@@ -1293,6 +1293,7 @@ fn order_and_restrict(
         let mut done = Arc::ptr_eq(&inferred, &ordered) && !sorted_stack && !moved_semi;
         // Pushed down and merged before ordering reads them again, so the
         // next round sees the inputs a second `optimize` would see.
+        let mut handed_back = false;
         root = if Arc::ptr_eq(&inferred, &rewritten) {
             inferred
         } else {
@@ -1301,6 +1302,7 @@ fn order_and_restrict(
             // already there, spelled another way): nothing to do again.
             if same_plan(&tidied, &input) {
                 done = true;
+                handed_back = true;
                 input
             } else {
                 tidied
@@ -1308,11 +1310,14 @@ fn order_and_restrict(
         };
         // Ordering can form the tree a semi or anti join moves through (`(A x B) join C` ordered
         // into `A x (B join C)` gives the join an input holding every column it reads): the round
-        // is then not the last, or a second optimization would make the move.
+        // is then not the last, or a second optimization would make the move. Not when tidying
+        // handed back the round's input: the probe would find the round's own move again and
+        // repeat the round to the iteration limit.
         if done
             && options.semi_join_through_join
             && joins.semi_through_join
             && !Arc::ptr_eq(&root, &unordered)
+            && !handed_back
         {
             let moved = semi_through_join::rewrite(Arc::clone(&root), stats, propagate)?;
             done = Arc::ptr_eq(&moved, &root);
