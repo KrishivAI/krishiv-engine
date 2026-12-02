@@ -424,6 +424,11 @@ fn tokenizer_options_change_the_syntax() {
         panic!("object")
     };
     assert_eq!(o.fields[0].1, JVal::Str("b'c".to_owned()));
+    // Spark's default is on (S4-R-1); an explicit false refuses them.
+    let default = syntax_of(&serde_json::json!({}));
+    assert!(parse_line("{'a':'b'}", default).is_ok());
+    let off = syntax_of(&serde_json::json!({"allowSingleQuotes": "false"}));
+    assert!(parse_line("{'a':'b'}", off).is_err());
     // Leading zeros.
     let zeros = syntax_of(&serde_json::json!({"allowNumericLeadingZeros": "true"}));
     assert!(matches!(
