@@ -82,6 +82,8 @@ fn writer_schema_json() {
         ErrorClass::KrishivUnsupportedFeature
     );
     assert_eq!(AvroFormat.file_suffix(&env_options_none()), ".snappy.avro");
+    let plain = Env::new().options(&[("compression", "uncompressed")]);
+    assert_eq!(AvroFormat.file_suffix(&plain), ".avro");
 }
 
 /// A file written by Spark 3.0 or later says how it was written: its rebase

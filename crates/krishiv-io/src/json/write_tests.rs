@@ -84,3 +84,63 @@ fn map_keys_use_internal_values_and_intervals_stay_refused() {
     let o = options(&serde_json::json!({}));
     assert!(JsonEncoder::new(&Schema::new(vec![list]), &o).is_err());
 }
+
+/// Large lists, timestamp, integer and string map keys, and a struct inside a large list write
+/// as `JacksonGenerator` does (a timestamp key is its microseconds).
+#[test]
+fn large_lists_and_other_map_keys_write_as_jackson_does() {
+    use arrow_array::builder::{
+        Int32Builder, LargeListBuilder, MapBuilder, StringBuilder, TimestampMicrosecondBuilder,
+    };
+    let mut large = LargeListBuilder::new(Int32Builder::new());
+    large.values().append_value(7);
+    large.values().append_null();
+    large.append(true);
+    let large = large.finish();
+
+    let mut ts = MapBuilder::new(
+        None,
+        TimestampMicrosecondBuilder::new(),
+        Int32Builder::new(),
+    );
+    ts.keys().append_value(1_500_000);
+    ts.values().append_value(2);
+    ts.append(true).unwrap();
+    let ts = ts.finish();
+
+    let mut ints = MapBuilder::new(None, Int32Builder::new(), StringBuilder::new());
+    ints.keys().append_value(5);
+    ints.values().append_value("v");
+    ints.keys().append_value(6);
+    ints.values().append_null();
+    ints.append(true).unwrap();
+    let ints = ints.finish();
+
+    let mut strs = MapBuilder::new(None, StringBuilder::new(), Int32Builder::new());
+    strs.keys().append_value("a");
+    strs.values().append_value(1);
+    strs.append(true).unwrap();
+    let strs = strs.finish();
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("l", large.data_type().clone(), true),
+        Field::new("t", ts.data_type().clone(), true),
+        Field::new("i", ints.data_type().clone(), true),
+        Field::new("s", strs.data_type().clone(), true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(large),
+            Arc::new(ts),
+            Arc::new(ints),
+            Arc::new(strs),
+        ],
+    )
+    .unwrap();
+    let out = encode(&batch, &options(&serde_json::json!({}))).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "{\"l\":[7,null],\"t\":{\"1500000\":2},\"i\":{\"5\":\"v\",\"6\":null},\"s\":{\"a\":1}}\n"
+    );
+}
