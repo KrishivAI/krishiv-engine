@@ -1990,18 +1990,8 @@ impl Resolver<'_> {
     }
 }
 
-/// `t` with every plain `STRING` in it (map keys and values included) made `string collate null`.
-fn indeterminate_strings(t: &DataType) -> DataType {
-    match t {
-        DataType::String => DataType::collated_string(Collation::INDETERMINATE),
-        DataType::Map(m) => DataType::Map(Arc::new(krishiv_types::MapType::new(
-            indeterminate_strings(m.key_type()),
-            indeterminate_strings(m.value_type()),
-            m.value_contains_null(),
-        ))),
-        other => other.clone(),
-    }
-}
+mod indeterminate;
+use indeterminate::indeterminate_strings;
 
 #[cfg(test)]
 mod tests;
