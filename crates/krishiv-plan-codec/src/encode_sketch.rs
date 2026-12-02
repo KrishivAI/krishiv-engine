@@ -33,10 +33,30 @@ pub(crate) fn mode_code(m: Mode) -> u32 {
     }
 }
 
+/// A `count_min_sketch` call with its folded shape and seed.
+pub(crate) fn count_min_expr(
+    depth: u32,
+    width: u32,
+    seed: i32,
+    a: &AggregateExpr,
+    nested: &Cell<bool>,
+) -> pb::AggregateExpr {
+    let function = pb::AggregateFunction::CountMinSketch;
+    pb::AggregateExpr {
+        count_min_depth: depth,
+        count_min_width: width,
+        count_min_seed: seed,
+        ..crate::encode::percentile_expr(function, &[], false, false, 0, false, 0, a, nested)
+    }
+}
+
 /// Whether a sketch aggregate's folded parameter is out of range (the encoder refuses it).
 pub(crate) fn bad_parameter(function: &AggregateFunction) -> bool {
     match function {
         AggregateFunction::HllSketchAgg { lg_k } => !(4..=21).contains(lg_k),
+        AggregateFunction::CountMinSketch { depth, width, .. } => {
+            !krishiv_exec::aggregate::count_min_shape_fits(*depth, *width)
+        }
         AggregateFunction::KllSketchAgg { k, .. }
         | AggregateFunction::KllMergeAgg { k: Some(k), .. } => !(8..=65_535).contains(k),
         AggregateFunction::ThetaSketchAgg { lg_nom }
