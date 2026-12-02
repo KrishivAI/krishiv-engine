@@ -7,8 +7,8 @@ Expected rows, types and error classes are those of ``pyspark-client`` 4.3.0 aga
 
 import datetime as dt
 import re
-from zoneinfo import ZoneInfo
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -539,7 +539,6 @@ def test_arrow_nested_dst_times_raise(new_york, wall, array):
 
 def _null_map_with_hidden_entry():
     """A map column whose null row still owns the entry ("k", SKIPPED) in its child storage."""
-    kind = pa.map_(pa.string(), pa.timestamp("us"))
     entries = pa.StructArray.from_arrays(
         [pa.array(["k", "ok"]), pa.array([SKIPPED, dt.datetime(2024, 3, 11, 12, 0)])], names=["key", "value"]
     )
