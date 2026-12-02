@@ -223,19 +223,6 @@ pub(in crate::analyzer) fn lateral_refs(e: &Arc<Expr>, ids: &[AttrId]) -> Arc<Ex
     })
 }
 
-/// Spark's `quoteIfNeeded`: a name of letters, digits and `_` (not all
-/// digits) stays bare.
-pub(in crate::analyzer) fn quote_if_needed(name: &str) -> String {
-    let bare = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.chars().all(|c| c.is_ascii_digit());
-    if bare {
-        name.to_owned()
-    } else {
-        quoted(&[name.to_owned()])
-    }
-}
-
 /// The attribute an aliased item defines.
 pub(in crate::analyzer) fn alias_id(e: &Expr) -> Option<AttrId> {
     match &e.node {

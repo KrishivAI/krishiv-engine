@@ -584,7 +584,13 @@ impl Resolver<'_> {
             return Err(AnalysisError::new(
                 GroupByPosAggregate {
                     index: n.to_string(),
-                    agg_expr: format!("{text} AS {}", quote_if_needed(&output.name)),
+                    agg_expr: format!(
+                        "{text} AS {}",
+                        krishiv_common::names::quote_if_needed(
+                            &output.name,
+                            krishiv_common::names::NameRule::Spark4
+                        )
+                    ),
                 },
                 origin,
             ));

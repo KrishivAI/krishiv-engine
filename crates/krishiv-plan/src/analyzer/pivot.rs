@@ -1039,23 +1039,14 @@ fn value_sql(e: &Arc<Expr>, alias: &Option<String>, zone: Option<SessionZone>) -
         _ => alias.clone(),
     };
     let inner = match name {
-        Some(name) => format!("{} AS {}", pretty(e, zone), quote_if_needed(&name)),
+        Some(name) => format!(
+            "{} AS {}",
+            pretty(e, zone),
+            krishiv_common::names::quote_if_needed(&name, krishiv_common::names::NameRule::Spark4)
+        ),
         None => pretty(e, zone),
     };
     format!("\"{inner}\"")
-}
-
-/// Spark's `quoteIfNeeded`: a name of letters, digits and `_` (not all
-/// digits) stays bare.
-pub(super) fn quote_if_needed(name: &str) -> String {
-    let bare = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.chars().all(|c| c.is_ascii_digit());
-    if bare {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
 }
 
 /// The output name of one pivot value: the alias field, an `Alias` node

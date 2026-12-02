@@ -81,6 +81,17 @@ impl SparkProfile {
         }
     }
 
+    /// Which `quoteIfNeeded` this line writes names with.
+    #[must_use]
+    pub const fn name_rule(self) -> krishiv_common::names::NameRule {
+        match self {
+            Self::V3_5 => krishiv_common::names::NameRule::Spark35,
+            Self::V4_0 | Self::V4_1 | Self::V4_2 | Self::V4_3 => {
+                krishiv_common::names::NameRule::Spark4
+            }
+        }
+    }
+
     /// A stable code per profile (`42` for 4.2), for fingerprints.
     #[must_use]
     pub const fn code(self) -> u8 {

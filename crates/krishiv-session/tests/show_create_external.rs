@@ -161,3 +161,13 @@ fn replace_table_is_create_or_replace_table() {
         krishiv_common::error::ErrorClass::UnsupportedFeatureTableOperation
     );
 }
+
+#[test]
+fn show_create_table_quotes_a_column_name_that_needs_it() {
+    let s = Session::new().unwrap();
+    block_on(s.sql("CREATE TABLE q (`1a` INT, `b``c` INT, ok INT) USING parquet")).unwrap();
+    let text = show_create(&s, "q");
+    assert!(text.contains("`1a` INT"), "{text}");
+    assert!(text.contains("`b``c` INT"), "{text}");
+    assert!(text.contains("  ok INT"), "{text}");
+}
