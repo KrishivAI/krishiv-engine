@@ -64,7 +64,7 @@ jobs:
           set -eu
           if [ -n "$INPUT_VERSION" ]; then
             KRISHIV_VERSION="$INPUT_VERSION"; export KRISHIV_VERSION
-            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$INPUT_VERSION/install.sh"
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/v${INPUT_VERSION#v}/install.sh"
           else
             url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh"
           fi

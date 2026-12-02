@@ -257,6 +257,8 @@ fn spawn_server(spill: &std::path::Path, conf: &[String], json_logs: bool) -> Ru
     let mut command = krishiv();
     if json_logs {
         command.env("KRISHIV_LOG", "json");
+    } else {
+        command.env_remove("KRISHIV_LOG");
     }
     let mut child = command
         // `--allow-root`: CI containers may run as root.
