@@ -4,13 +4,13 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use krishiv_common::config::{
-    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, IO_PARQUET_INFER_EMPTY_FILES,
+    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_PARQUET_INFER_EMPTY_FILES,
     IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
     PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
-    InvalidConfValueTimeZone, KrishivError,
+    InvalidConfValueTimeZone, InvalidConfValueTypeMismatch, KrishivError,
 };
 use krishiv_common::redact::{REDACTED, is_redacted_option, is_redacted_setting};
 use krishiv_kernels::cast::FixedOffset;
@@ -520,6 +520,97 @@ pub enum SparkConfValue {
     NoValue,
     /// `SQL_CONF_NOT_FOUND`: no entry registers the key and it is unset.
     NotFound,
+    /// An entry that falls back to a core key, and the value set for that key does not convert to the entry's
+    /// type: `INVALID_CONF_VALUE.TYPE_MISMATCH` ([`SparkConfValue::into_error`]).
+    Invalid {
+        /// The core key that holds the value.
+        conf_name: String,
+        /// The value, as set.
+        conf_value: String,
+        /// The type Spark names: `int`, `boolean`, `time` or `bytes`.
+        conf_type: &'static str,
+    },
+}
+
+impl SparkConfValue {
+    /// Spark's error for [`SparkConfValue::Invalid`]; `None` for the other answers.
+    #[must_use]
+    pub fn into_error(self) -> Option<KrishivError> {
+        match self {
+            Self::Invalid {
+                conf_name,
+                conf_value,
+                conf_type,
+            } => Some(
+                InvalidConfValueTypeMismatch {
+                    conf_value,
+                    conf_name,
+                    conf_type: conf_type.to_owned(),
+                }
+                .into(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// The text of a core key's value read through the converter of the entry that falls back to it
+/// (`ConfigEntry.stringConverter` of the entry's `valueConverter`), or the type name Spark reports when the
+/// text does not convert.
+fn convert_core(raw: &str, ty: CoreType) -> Result<String, &'static str> {
+    match ty {
+        CoreType::Text => Ok(raw.to_owned()),
+        CoreType::Bool => match raw.trim().to_ascii_lowercase().as_str() {
+            "true" => Ok("true".to_owned()),
+            "false" => Ok("false".to_owned()),
+            _ => Err("boolean"),
+        },
+        CoreType::Int => raw
+            .trim()
+            .parse::<i32>()
+            .map(|n| n.to_string())
+            .map_err(|_| "int"),
+        CoreType::TimeSeconds => {
+            // `JavaUtils.timeStringAs`: a number and an optional unit; a bare number is seconds.
+            let (n, unit) = split_unit(raw).ok_or("time")?;
+            let ms: i128 = match unit.as_str() {
+                "us" => return Ok(format!("{}ms", n / 1000)),
+                "ms" => n,
+                "" | "s" => n.checked_mul(1000).ok_or("time")?,
+                "m" | "min" => n.checked_mul(60_000).ok_or("time")?,
+                "h" => n.checked_mul(3_600_000).ok_or("time")?,
+                "d" => n.checked_mul(86_400_000).ok_or("time")?,
+                _ => return Err("time"),
+            };
+            Ok(format!("{ms}ms"))
+        }
+        CoreType::Bytes => {
+            // `JavaUtils.byteStringAs`: a bare number is bytes; `k`, `m`, `g`, `t`, `p` take an optional `b`.
+            let (n, unit) = split_unit(raw).ok_or("bytes")?;
+            let shift: u32 = match unit.as_str() {
+                "" | "b" => 0,
+                "k" | "kb" => 10,
+                "m" | "mb" => 20,
+                "g" | "gb" => 30,
+                "t" | "tb" => 40,
+                "p" | "pb" => 50,
+                _ => return Err("bytes"),
+            };
+            let bytes = n.checked_mul(1_i128 << shift).ok_or("bytes")?;
+            if bytes > i128::from(i64::MAX) {
+                return Err("bytes");
+            }
+            Ok(format!("{bytes}b"))
+        }
+    }
+}
+
+/// `<digits><unit>` of a Spark time or size string (the unit lower-cased, possibly empty).
+fn split_unit(raw: &str) -> Option<(i128, String)> {
+    let t = raw.trim().to_ascii_lowercase();
+    let at = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    let n = t[..at].parse::<i128>().ok()?;
+    Some((n, t[at..].to_owned()))
 }
 
 /// The runtime configuration of a session (Spark's `spark.conf`). Changes
@@ -591,11 +682,20 @@ impl RuntimeConf {
                 SparkDefault::Value(v) => return SparkConfValue::Value(v.to_owned()),
                 SparkDefault::NoValue => return SparkConfValue::NoValue,
                 SparkDefault::Fallback(next) => at = next,
-                SparkDefault::CoreFallback(core, unset) => {
-                    return self
-                        .get(core)
-                        .or_else(|| unset.map(str::to_owned))
-                        .map_or(SparkConfValue::NoValue, SparkConfValue::Value);
+                SparkDefault::CoreFallback(core, unset, ty) => {
+                    return match self.get(core) {
+                        Some(raw) => match convert_core(&raw, ty) {
+                            Ok(v) => SparkConfValue::Value(v),
+                            Err(conf_type) => SparkConfValue::Invalid {
+                                conf_name: core.to_owned(),
+                                conf_value: raw,
+                                conf_type,
+                            },
+                        },
+                        None => unset.map_or(SparkConfValue::NoValue, |v| {
+                            SparkConfValue::Value(v.to_owned())
+                        }),
+                    };
                 }
             }
         }

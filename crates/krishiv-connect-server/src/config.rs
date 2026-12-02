@@ -288,11 +288,13 @@ pub(crate) async fn config(
                 let value = match value {
                     SparkConfValue::Value(v) if !is_redacted(key, Some(&v)) => Some(v),
                     SparkConfValue::NoValue if !is_redacted(key, None) => None,
-                    _ => {
-                        return Err(SqlConfNotFound {
-                            sql_conf: format!("\"{key}\""),
-                        }
-                        .into());
+                    other => {
+                        return Err(other.into_error().unwrap_or_else(|| {
+                            SqlConfNotFound {
+                                sql_conf: format!("\"{key}\""),
+                            }
+                            .into()
+                        }));
                     }
                 };
                 out.pairs.push(pair(key, value));

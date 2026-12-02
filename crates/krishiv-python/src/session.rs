@@ -583,11 +583,15 @@ impl PySession {
     /// What Spark's `spark.conf.get(key)` answers (acceptance SV-3): `(found, value)`; a key Spark registers
     /// and Krishiv does not answers Spark's default, `(true, None)` for an optional one, and `(false, None)`
     /// is `SQL_CONF_NOT_FOUND`.
-    fn conf_get_as_spark(&self, key: &str) -> (bool, Option<String>) {
+    fn conf_get_as_spark(&self, py: Python<'_>, key: &str) -> PyResult<(bool, Option<String>)> {
         match self.inner.conf().get_as_spark(key) {
-            krishiv_session::SparkConfValue::Value(v) => (true, Some(v)),
-            krishiv_session::SparkConfValue::NoValue => (true, None),
-            krishiv_session::SparkConfValue::NotFound => (false, None),
+            krishiv_session::SparkConfValue::Value(v) => Ok((true, Some(v))),
+            krishiv_session::SparkConfValue::NoValue => Ok((true, None)),
+            krishiv_session::SparkConfValue::NotFound => Ok((false, None)),
+            invalid => match invalid.into_error() {
+                Some(e) => Err(to_py(py, &e)),
+                None => Ok((false, None)),
+            },
         }
     }
 

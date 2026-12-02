@@ -125,7 +125,10 @@ impl Session {
                 // A key Spark registers and Krishiv does not shows Spark's default (SV-3).
                 let value = match RuntimeConf::new(Arc::clone(&self.state.conf)).get_as_spark(key) {
                     crate::conf::SparkConfValue::Value(v) => v,
-                    _ => UNDEFINED.to_owned(),
+                    other => match other.into_error() {
+                        Some(e) => return Err(e),
+                        None => UNDEFINED.to_owned(),
+                    },
                 };
                 let value = shown(key, value);
                 self.string_frame(cols::SET, vec![vec![Some(key.clone()), Some(value)]])

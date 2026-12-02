@@ -1119,3 +1119,60 @@ fn a_fallback_to_a_core_key_reads_the_value_set_for_it() {
     assert_eq!(s.conf().get_as_spark(key), value("131072"));
     assert_eq!(s.conf().get_as_spark(unset_optional), value("secret"));
 }
+
+/// Spark 4.3.0 (`spark-sql`, 2026-12-01): a core value is read through the entry's converter, so the answer
+/// is in the entry's canonical form, and a value that does not convert is `INVALID_CONF_VALUE.TYPE_MISMATCH`.
+#[test]
+fn a_core_fallback_answers_the_converted_value_or_fails_as_spark() {
+    use krishiv_session::SparkConfValue;
+    let s = Session::new().unwrap();
+    block_on(s.sql("SET spark.sql.legacy.setCommandRejectsSparkCoreConfs=false")).unwrap();
+    let answers = [
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "5",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "5000ms",
+        ),
+        (
+            "spark.python.worker.tracebackDumpIntervalSeconds",
+            "7s",
+            "spark.sql.execution.pyspark.udf.tracebackDumpIntervalSeconds",
+            "7000ms",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "1g",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "1073741824b",
+        ),
+        (
+            "spark.python.worker.faulthandler.enabled",
+            "TRUE",
+            "spark.sql.execution.pyspark.udf.faulthandler.enabled",
+            "true",
+        ),
+    ];
+    for (core, set, key, want) in answers {
+        block_on(s.sql(&format!("SET {core}={set}"))).unwrap();
+        assert_eq!(
+            s.conf().get_as_spark(key),
+            SparkConfValue::Value(want.to_owned()),
+            "{key}"
+        );
+    }
+    block_on(s.sql("SET spark.buffer.size=64k")).unwrap();
+    let bad = s
+        .conf()
+        .get_as_spark("spark.sql.execution.pandas.udf.buffer.size");
+    let e = bad.into_error().expect("64k is not an int");
+    let shown = e.to_string();
+    assert!(
+        shown.contains("INVALID_CONF_VALUE.TYPE_MISMATCH"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("spark.buffer.size") && shown.contains("'int'"),
+        "{shown}"
+    );
+}

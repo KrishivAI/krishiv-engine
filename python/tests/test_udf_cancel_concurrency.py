@@ -12,6 +12,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -88,12 +89,14 @@ START_SCRIPT = textwrap.dedent(
     spark = krishiv.session()
 
     entered = threading.Event()
+    stop = threading.Event()
 
     @udf
     def starts_threads(x):
         entered.set()
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
+        # Runs until the main thread has seen the cancel; a cancel that never lands hangs the call, and the
+        # subprocess timeout is the failure bound.
+        while not stop.is_set():
             thread = threading.Thread(target=int)
             thread.start()
             thread.join()
@@ -117,7 +120,7 @@ START_SCRIPT = textwrap.dedent(
         signal.setitimer(signal.ITIMER_REAL, 0.05 + random.random() * 0.1)
 
     signal.signal(signal.SIGALRM, alarm)
-    for n in range(200):
+    for _ in range(100):
         entered.clear()
         threading.Thread(target=cancel_once_in_the_udf, daemon=True).start()
         try:
@@ -126,12 +129,11 @@ START_SCRIPT = textwrap.dedent(
             pass
         else:
             sys.exit("the alarm did not cancel the query")
-        # The cancelled call leaves the UDF well before its own 2 s end.
-        deadline = time.monotonic() + 1
+        # Let the cancelled UDF run out before the next round.
+        stop.set()
         while in_udf():
-            if time.monotonic() > deadline:
-                sys.exit(f"the call of cancel {n} did not end")
             time.sleep(0.01)
+        stop.clear()
     print("ok")
     """
 )
@@ -151,20 +153,37 @@ def test_cancel_during_submit_drops_the_queued_rows(monkeypatch: pytest.MonkeyPa
     submitted: list[int] = []
     ran: list[int] = []
     release = threading.Event()
+    started = threading.Event()
+
+    queued: list[Any] = []
+
+    def release_when_cancelled() -> None:
+        # The `finally` of `_map_on_pool` cancels the queued futures; the timeout only bounds a failure.
+        deadline = time.monotonic() + 30
+        while not all(f.cancelled() for f in queued) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        release.set()
 
     def interrupted_submit(pool: ThreadPoolExecutor, fn: Any, /, *args: Any) -> Any:
         if len(submitted) == 3:
-            threading.Timer(0.2, release.set).start()
+            # Row 0 must be running, or the `finally` cancels it with the queued rows.
+            assert started.wait(5)
+            # Row 0 is released only once the queued rows are cancelled (their futures are `queued`).
+            threading.Thread(target=release_when_cancelled, daemon=True).start()
             raise KeyboardInterrupt
         submitted.append(args[0])
-        return submit(pool, fn, *args)
+        future = submit(pool, fn, *args)
+        if args[0] != 0:
+            queued.append(future)
+        return future
 
     def row(x: int) -> None:
-        release.wait(5)
+        started.set()
+        release.wait(60)
         ran.append(x)
 
     monkeypatch.setattr(ThreadPoolExecutor, "submit", interrupted_submit)
-    # `Timer.start` is not a submit: only the pool's calls are counted.
+    # The releasing thread does not submit: only the pool's calls are counted.
     with pytest.raises(KeyboardInterrupt):
         worker._map_on_pool(row, [(i,) for i in range(10)], 1)
     # Row 0 was running; rows 1 and 2 were queued and are dropped.

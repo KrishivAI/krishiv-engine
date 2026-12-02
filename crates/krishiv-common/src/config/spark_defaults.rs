@@ -15,7 +15,7 @@
 //! Spark's default for it unset is what a stock client expects of the release it talks to.
 
 mod table {
-    use super::SparkDefault;
+    use super::{CoreType, SparkDefault};
     /// A row of an older release: its line, the key, and its `(default, static)` there (`None`: not registered).
     type OlderRow = (&'static str, &'static str, Option<(SparkDefault, bool)>);
     include!("spark_defaults_table.rs");
@@ -37,8 +37,24 @@ pub enum SparkDefault {
     /// The entry reads this other key when unset.
     Fallback(&'static str),
     /// The entry reads this key of an entry that is not a SQL one when unset; with that key unset too, it
-    /// answers the second field (`None`: no value).
-    CoreFallback(&'static str, Option<&'static str>),
+    /// answers the second field (`None`: no value). The value set for the core key is read through the entry's
+    /// converter ([`CoreType`]), as Spark does.
+    CoreFallback(&'static str, Option<&'static str>, CoreType),
+}
+
+/// The value type of an entry that falls back to a core key: how the core key's text is converted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreType {
+    /// `true` or `false`, case-insensitive; answers `true` or `false`.
+    Bool,
+    /// A 32-bit integer; answers its decimal text.
+    Int,
+    /// A duration read in seconds when it has no unit; answers milliseconds as `<n>ms`.
+    TimeSeconds,
+    /// A size read in bytes when it has no unit; answers `<n>b`.
+    Bytes,
+    /// Any text, answered as set.
+    Text,
 }
 
 /// A SQL config entry of the default profile's Spark release that Krishiv does not register.
@@ -152,7 +168,7 @@ mod tests {
                 .chain(SPARK_SQL_DEFAULTS_BEFORE.iter().map(|(_, k, _)| *k));
             for key in keys {
                 let default = spark_default(line, key).map(|e| e.default);
-                if let Some(SparkDefault::CoreFallback(to, _)) = default {
+                if let Some(SparkDefault::CoreFallback(to, _, _)) = default {
                     assert!(
                         spark_default(line, to).is_none(),
                         "{line}: {key}: {to} is a SQL entry"
@@ -163,6 +179,17 @@ mod tests {
                         spark_default(line, to).is_some() || super::super::lookup(to).is_some(),
                         "{line}: {key} falls back to the unregistered {to}"
                     );
+                }
+                // The chain ends within the runtime's hop limit (`RuntimeConf::get_as_spark`: 8), so two
+                // entries that point at each other fail here.
+                let mut at = key;
+                let mut hops = 0;
+                while let Some(SparkDefault::Fallback(next)) =
+                    spark_default(line, at).map(|e| e.default)
+                {
+                    at = next;
+                    hops += 1;
+                    assert!(hops < 8, "{line}: {key}: the fallback chain does not end");
                 }
             }
         }

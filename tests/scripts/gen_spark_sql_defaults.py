@@ -34,6 +34,8 @@ Output is deterministic.
 
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -64,16 +66,21 @@ Row = tuple[str, str, str, bool]
 def read_release(image: str) -> tuple[list[Row], list[str]]:
     """(key, kind, value, static) rows of the SQL entries, and the keys of the other entries. The script goes in
     on stdin (`-I` runs silently on 4.x); a cold container can stall, so it is tried twice."""
-    cmd = ["docker", "run", "--rm", "-i", "--entrypoint", "", "-e", "HOME=/tmp", "-e", "TZ=UTC", image]
-    cmd += ["/opt/spark/bin/spark-shell", "--master", "local[1]"]
     stderr = ""
-    for _ in range(2):
+    for attempt in range(2):
+        # A named container: on a timeout `subprocess.run` kills the Docker CLI, not the JVM, so the attempt's
+        # container is removed by name before the retry.
+        name = f"krishiv-sparkdefaults-{os.getpid()}-{attempt}"
+        cmd = ["docker", "run", "--rm", "-i", "--name", name, "--entrypoint", ""]
+        cmd += ["-e", "HOME=/tmp", "-e", "TZ=UTC", image]
+        cmd += ["/opt/spark/bin/spark-shell", "--master", "local[1]"]
         try:
             done = subprocess.run(
                 cmd, input=SCALA.read_text(encoding="utf-8"), capture_output=True, text=True, check=False, timeout=900
             )
         except subprocess.TimeoutExpired:
             stderr = "timed out after 900 s"
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
             continue
         stderr = done.stderr
         # the REPL echoes a prompt before a line (`scala> @@END`)
@@ -110,6 +117,22 @@ def rust_str(s: str) -> str:
     return '"' + esc.replace("\r", "\\r") + '"'
 
 
+def core_type(value: str, answer: str) -> str:
+    """The converter of an entry that falls back to a core key, from what Spark answers for it unset (its
+    `stringConverter`: `true`/`false`, `<n>ms`, `<n>b`, a bare integer; no value: text)."""
+    if answer == "none":
+        return "Text"
+    if value in ("true", "false"):
+        return "Bool"
+    if re.fullmatch(r"\d+ms", value):
+        return "TimeSeconds"
+    if re.fullmatch(r"\d+b", value):
+        return "Bytes"
+    if re.fullmatch(r"\d+", value):
+        return "Int"
+    raise SystemExit(f"unknown converter for a core fallback answering {value!r}")
+
+
 def entry(key: str, kind: str, value: str, static: bool) -> str:
     """The Rust `(SparkDefault, static)` of a row."""
     if kind == "fallback":
@@ -118,7 +141,7 @@ def entry(key: str, kind: str, value: str, static: bool) -> str:
         # `core-value:<target>` / `core-none:<target>`: a fallback to an entry that is not a SQL one.
         answer, target = kind.removeprefix("core-").split(":", 1)
         unset = f"Some({rust_str(value)})" if answer == "value" else "None"
-        d = f"SparkDefault::CoreFallback({rust_str(target)}, {unset})"
+        d = f"SparkDefault::CoreFallback({rust_str(target)}, {unset}, CoreType::{core_type(value, answer)})"
     elif kind == "none" or key in HOST_DEFAULTS:
         d = "SparkDefault::NoValue"
     else:

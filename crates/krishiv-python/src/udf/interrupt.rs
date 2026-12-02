@@ -199,12 +199,13 @@ fn drain(py: Python<'_>) {
 /// (frozen too): a call inside those waits as well, at most until it leaves
 /// them. A frame whose file name cannot be read counts as not importlib; a
 /// stack that cannot be read at all counts as neither (the interrupt is raised
-/// as before). So does `Thread.start` if its code object cannot be read.
+/// as before). So does `Thread.start` if its code object cannot be read. A thread started with
+/// `_thread.start_new_thread` directly has no `Thread.start` frame and is not covered.
 fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
     /// Frames walked at most: deeper stacks are taken as not importing.
     const MAX_DEPTH: usize = 2048;
-    // `sys._current_frames`, looked up once: not through `__import__`, which a
-    // user hook may replace with Python code.
+    // `sys._current_frames`, looked up once (each import goes through `__import__` once; a user hook
+    // that replaces it with Python code is not consulted again).
     static CURRENT_FRAMES: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     static THREAD_START: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let frames = || -> PyResult<bool> {

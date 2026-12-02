@@ -62,7 +62,9 @@ do not delete the log from a table you still append to.
 `spark.conf.get` of a Spark SQL config Krishiv does not use answers the default of the session profile's Spark
 release, as Spark does. Spark computes the warehouse directory's default from its host (a path under its working
 directory); unset, Krishiv answers no value for it (`<undefined>` in `SET`) and keeps managed tables in its own
-default warehouse. Set it when the session is built (it is a static key) to read it back.
+default warehouse. That default warehouse is temporary: it is deleted when the runtime ends, so managed table
+files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
+static key) to keep them, and to read it back.
 
 ## Zstandard text files under the Spark 3.5 and 4.0 profiles
 
