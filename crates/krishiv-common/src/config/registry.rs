@@ -1011,7 +1011,8 @@ pub static SPILL_DIR: ConfigEntry = ConfigEntry {
           can write and that is not on a RAM file system (tmpfs); with none on disk (a read-only \
           root), the first writable one. Prefer a local SSD; network and FUSE file systems are \
           refused, and so is a directory owned by another user or writable by group or others \
-          (`chmod go-w` it).",
+          (`chmod go-w` it; for a shared sticky directory such as `/tmp`, use a private \
+          subdirectory instead: `mkdir -m 700 /tmp/krishiv-spill`).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",

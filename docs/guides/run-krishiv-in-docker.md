@@ -119,9 +119,11 @@ by that uid (`chown 10001:10001 data`), and the key and token files must be read
 
 With `docker run --read-only` the home directory and `/var/tmp` cannot be written, so spill files go to the temporary
 directory (`$TMPDIR`, else `/tmp`), as Spark's do; mount one there (`--tmpfs /tmp`, or better a volume, since a tmpfs
-holds spilled data in memory) or set `krishiv.spill.dir`. The spill directory must belong to the server's user and not
-be writable by group or others: a directory made with `mkdir` under umask 002 is refused until you run
-`chmod go-w` on it (or `chmod 700`).
+holds spilled data in memory) or set `krishiv.spill.dir`. A volume at `/tmp` must be writable by uid `10001` (owned by
+it, or mode `1777` like `/tmp` itself); a root-owned `755` mount is not, and spilling then fails. The spill directory
+itself must belong to the server's user and not be writable by group or others: a directory made with `mkdir` under
+umask 002 is refused until you run `chmod go-w` on it (or `chmod 700`). Never change the mode of a shared directory
+such as `/tmp`: point `krishiv.spill.dir` at a private subdirectory of it (`mkdir -m 700 /tmp/krishiv-spill`) instead.
 
 When you configure authentication yourself, the same limit is the setting `krishiv.io.local.allowedRoots`. See
 [Securing a single-node server](single-node-server-security.md#path-confinement).

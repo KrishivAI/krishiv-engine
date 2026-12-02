@@ -575,6 +575,9 @@ pub(crate) fn writable(path: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{Access, access};
+        // A relative path (a relative `$XDG_CACHE_HOME`, which the XDG spec says to ignore) ends
+        // in the empty path, which does not exist: it is skipped, not resolved against the
+        // working directory.
         let Some(existing) = path.ancestors().find(|p| p.exists()) else {
             return false;
         };
@@ -740,12 +743,20 @@ pub(crate) fn validate_owner_and_mode(meta: &fs::Metadata, uid: u32) -> io::Resu
             "directory is owned by another user",
         ));
     }
-    if meta.permissions().mode() & 0o022 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+    let mode = meta.permissions().mode();
+    if mode & 0o022 != 0 {
+        // A sticky directory (`/tmp`, `/var/tmp`, mode 1777) is shared on purpose: removing its
+        // write bits would break every other user of it, so the advice is a private
+        // subdirectory, never `chmod` (review of #1136).
+        let advice = if mode & 0o1000 != 0 {
+            "directory is shared (sticky and writable by group or others, like `/tmp`); spilled \
+             query data must be private: set `krishiv.spill.dir` to a private subdirectory of it \
+             (`mkdir -m 700 /tmp/krishiv-spill`) and leave this directory's mode as it is"
+        } else {
             "directory is writable by group or others (as `mkdir` makes it under umask 002); \
-             spilled query data must be private: run `chmod go-w` on it",
-        ));
+             spilled query data must be private: run `chmod go-w` on it"
+        };
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, advice));
     }
     Ok(())
 }

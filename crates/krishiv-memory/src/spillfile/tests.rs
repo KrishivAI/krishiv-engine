@@ -934,6 +934,14 @@ fn open_checks_who_owns_and_can_write_the_directory() {
             (other, _) => panic!("mode {mode:o}: {other:?}"),
         }
     }
+    // A shared sticky directory (mode 1777, like `/tmp` for its owner, root) is refused too, but
+    // the advice is a private subdirectory: `chmod go-w` there would break every other user.
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o1777)).unwrap();
+    let e = SpillManager::open(&dir.config(SpillCodec::Lz4)).unwrap_err();
+    assert!(is_io(&e, "use"), "{e:?}");
+    assert!(e.to_string().contains("mkdir -m 700"), "{e}");
+    assert!(!e.to_string().contains("chmod"), "{e}");
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
     // Another owner is refused, whatever the mode.
     let meta = fs::metadata(&dir.0).unwrap();
     assert!(dir::validate_owner_and_mode(&meta, meta.uid()).is_ok());
