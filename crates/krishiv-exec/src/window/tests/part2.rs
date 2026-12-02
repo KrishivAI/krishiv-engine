@@ -1082,3 +1082,100 @@ fn a_sketch_window_costs_its_registers() {
     let cost = super::super::eval::cost(&window, rows, 1, rows, 0).unwrap();
     assert!(cost >= rows * 40, "{cost}");
 }
+
+/// A sketch folded across a partition on disk (a running frame, a frame
+/// from the start, the whole partition) charges its state as it grows, as an
+/// exact percentile's does: the HyperLogLog registers its groups allocate
+/// (not `m` per snapshot slot) and the summary of the values folded; and the
+/// partition's opening headroom counts a frame from the start's fold.
+#[tokio::test]
+async fn sketch_folds_on_disk_charge_their_state() {
+    use super::super::disk::Shed;
+    use super::super::stream::Fold;
+    use arrow_array::Int64Array;
+    let (root, ctx) = task(64 << 20);
+    let consumer = Arc::clone(ctx.consumer().consumer());
+    let rows = 5_000;
+    let values: ArrayRef = Arc::new(Int64Array::from_iter_values(0..rows));
+    let rows = usize::try_from(rows).unwrap();
+    for f in sketch_aggregates() {
+        let WindowFunction::Aggregate(a) = &f else {
+            panic!("an aggregate");
+        };
+        let mut fold = Fold::new(a, false, false, None)
+            .unwrap()
+            .charged(a, &consumer, false);
+        let snap: Vec<bool> = (0..rows).map(|i| i % 7 == 0).collect();
+        fold.fold(&[Arc::clone(&values)], None, rows, &snap, &mut Shed::none())
+            .unwrap();
+        let Fold::Rows { acc, charge } = &fold else {
+            panic!("a sketch folds through its accumulator");
+        };
+        assert!(charge.is_some(), "{f:?} is charged");
+        let held = acc.held_bytes();
+        assert!(held > 0);
+        assert!(
+            root.reserved() >= held,
+            "{f:?}: {} < {held}",
+            root.reserved()
+        );
+        if matches!(a.function, AggregateFunction::ApproxCountDistinct { .. }) {
+            // The live group's registers; the 715 snapshot groups take none
+            // (`size` counts `m = 16` bytes for each).
+            assert!(acc.size() - held >= 714 * 16, "{held} vs {}", acc.size());
+        }
+        drop(fold);
+        assert_eq!(root.reserved(), 0, "{f:?}: the charge goes with the fold");
+        let window = plan(
+            vec![(
+                f.clone(),
+                between(
+                    FrameUnits::Rows,
+                    FrameBound::UnboundedPreceding,
+                    FrameBound::Offset(3),
+                ),
+            )],
+            true,
+        );
+        let op = Window::new(schema(), window, true, None).unwrap();
+        let opened = super::super::disk::opened(&op.env, 0).unwrap();
+        assert_eq!(
+            opened,
+            Fold::opened_bytes(a, &op.env).unwrap(),
+            "{f:?}: the prefix fold opens from the headroom"
+        );
+    }
+}
+
+/// An in-order fold's summaries are bounded by the rows and the accuracy,
+/// not by the frame: a `RANGE` sliding `percentile_approx` over 300 rows
+/// costs what 256 groups of 300 entries hold (not a summary's bound per
+/// group, about a gigabyte), while at an accuracy where nothing merges a
+/// frame of 100,000 rows costs an entry per value.
+#[test]
+fn an_in_order_summary_costs_its_rows_at_its_accuracy() {
+    let percentile = |accuracy| {
+        agg(
+            AggregateFunction::PercentileApprox {
+                percentages: vec![0.5],
+                array: false,
+                accuracy,
+            },
+            Some(3),
+        )
+    };
+    let sliding = between(
+        FrameUnits::Range,
+        FrameBound::RangeInt(-5),
+        FrameBound::RangeInt(5),
+    );
+    let entry = 2 * 8 + 2 * 24;
+    let window = plan(vec![(percentile(10_000), sliding)], true);
+    let cost = super::super::eval::cost(&window, 300, 1, 300, 0).unwrap();
+    assert!(cost >= 256 * 300 * entry, "{cost}");
+    assert!(cost < 4 * 256 * 300 * entry, "{cost}");
+    let window = plan(vec![(percentile(1_000_000), sliding)], true);
+    let rows = 100_000;
+    let cost = super::super::eval::cost(&window, rows, 1, rows, 0).unwrap();
+    assert!(cost >= 256 * rows * entry, "{cost}");
+}

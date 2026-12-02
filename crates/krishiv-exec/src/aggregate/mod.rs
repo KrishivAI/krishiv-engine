@@ -117,7 +117,7 @@ pub use node::{AggregateNode, PartialNode, distinct_plan, distinct_plan_with, un
 pub(crate) use observe::{CollectMetrics, Finalizer};
 pub(crate) use output_filter::{OutputBound, OutputFilter};
 pub use partial::{BypassPolicy, PartialAggregate};
-pub(crate) use quantile::SUMMARY_ROWS;
+
 pub(crate) use quantile::decimal_to_double;
 #[cfg(test)]
 use sink::row_merge_running;

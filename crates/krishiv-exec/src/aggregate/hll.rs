@@ -146,6 +146,23 @@ impl HllAcc {
             )
     }
 
+    /// The bytes held now: the registers of the groups that took a value,
+    /// the group slots and the snapshots (unlike [`size`](Self::size),
+    /// which counts every group's registers in advance). A window fold
+    /// charges its live state by it: its snapshot groups take no value.
+    pub(crate) fn held(&self) -> usize {
+        self.regs
+            .iter()
+            .map(Vec::capacity)
+            .sum::<usize>()
+            .saturating_add(self.frozen.capacity().saturating_mul(16))
+            .saturating_add(
+                self.regs
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Vec<u8>>()),
+            )
+    }
+
     /// The projected size after adding groups: their registers, and the
     /// group slots' growth (doubling past their capacity).
     pub(crate) fn projected(&self, new: usize) -> usize {

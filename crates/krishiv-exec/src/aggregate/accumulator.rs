@@ -664,9 +664,31 @@ impl Accumulator {
         }
     }
 
+    /// The bytes the state holds now: [`size`](Self::size), except that
+    /// `approx_count_distinct` counts only the registers its groups
+    /// allocated (a window fold's snapshot groups never take a value).
+    pub(crate) fn held_bytes(&self) -> usize {
+        match &self.kind {
+            Kind::Hll(h) => h.held(),
+            _ => self.size(),
+        }
+    }
+
     /// Bytes one group's state takes (heap bytes of string values aside).
     pub(crate) fn group_bytes(&self) -> usize {
         self.vecs().iter().map(|&(_, _, e)| e).sum()
+    }
+
+    /// The entries one `percentile_approx` group that folds `rows` values
+    /// holds at most ([`quantile::summary_rows`] at its accuracy; `rows`
+    /// for the other aggregates). Subadditive in `rows`.
+    pub(crate) fn summary_rows(&self, rows: usize) -> usize {
+        match &self.expr.function {
+            AggregateFunction::PercentileApprox { accuracy, .. } => {
+                quantile::summary_rows(*accuracy, rows)
+            }
+            _ => rows,
+        }
     }
 
     /// The bytes a window evaluation of `approx_count_distinct` or
@@ -674,11 +696,11 @@ impl Accumulator {
     /// which counts none of theirs (0 for the other aggregates): `groups`
     /// group slots, each with room for a frozen snapshot answer; the
     /// HyperLogLog registers of the `live` groups that take values (`m`
-    /// bytes each); and the Greenwald-Khanna summaries of `rows` folded
-    /// values (a head entry and a sampled entry per value, each in a vector
-    /// that may double; a summary never holds more entries than values, so
-    /// a caller whose groups fold wide frames bounds each group's rows by
-    /// [`quantile::SUMMARY_ROWS`]). Linear in its arguments.
+    /// bytes each); and the Greenwald-Khanna summaries of `rows` entries
+    /// (a head value and a sampled entry each, each in a vector that may
+    /// double; a caller bounds each group's entries by
+    /// [`summary_rows`](Self::summary_rows) of the values it folds). Linear
+    /// in its arguments.
     pub(crate) fn window_sketch_bytes(&self, groups: usize, live: usize, rows: usize) -> usize {
         match &self.kind {
             Kind::Hll(h) => groups
@@ -693,9 +715,9 @@ impl Accumulator {
                     + size_of::<i64>()
                     + size_of::<Option<Option<Vec<f64>>>>()
                     + percentages * size_of::<f64>();
-                groups
-                    .saturating_mul(slot)
-                    .saturating_add(rows.saturating_mul(2 * size_of::<f64>() + 2 * 24))
+                groups.saturating_mul(slot).saturating_add(
+                    rows.saturating_mul(2 * size_of::<f64>() + 2 * size_of::<quantile::Stat>()),
+                )
             }
             _ => 0,
         }

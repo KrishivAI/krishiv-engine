@@ -78,10 +78,24 @@ const HEAD_SIZE: usize = 50_000;
 /// The compression threshold (`defaultCompressThreshold`).
 const COMPRESS_THRESHOLD: usize = 10_000;
 
-/// The values one summary holds at most before it compresses: a full head
-/// buffer inserted into a sampled list just under the compression
-/// threshold. A window cost bounds a group that folds a wide frame by it.
-pub(crate) const SUMMARY_ROWS: usize = HEAD_SIZE + COMPRESS_THRESHOLD;
+/// The entries (head values and sampled entries) a summary of `rows` values
+/// at `accuracy` (relative error `1 / accuracy`) holds at most: never more
+/// than its values, else a full head buffer and what compression keeps.
+/// Compression keeps a pair apart while `g + g' + delta' >= 2 * N /
+/// accuracy`, which has no simple closed bound; measured, it keeps up to
+/// about `accuracy * (1 + 1.7 * log10(N))` entries (descending input, the
+/// worst order), so the bound is `accuracy * (2 + 2 * log2(N) / 3)`, twice
+/// that at every size measured (`summary_rows_bound_the_entries_kept`). At
+/// a high accuracy nothing merges and the bound is the values. A window
+/// cost bounds each group that folds a wide frame by it.
+pub(crate) fn summary_rows(accuracy: i64, rows: usize) -> usize {
+    let per = 2 + 2 * usize::try_from(rows.max(1).ilog2()).unwrap_or(64) / 3;
+    let kept = usize::try_from(accuracy)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(per)
+        .max(COMPRESS_THRESHOLD);
+    rows.min(HEAD_SIZE.saturating_add(kept))
+}
 
 /// Whether `t` is a type the exact percentiles take here: Spark's
 /// `NumericAndAnsiInterval` input; the approximate one also reads dates and
@@ -1143,5 +1157,49 @@ mod tests {
         }
         assert!(compared > 100, "{compared}");
         assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// [`summary_rows`] bounds what a summary holds as it folds, in every
+    /// order (ascending, descending, random, a sawtooth), from a coarse
+    /// accuracy to one where nothing merges.
+    #[test]
+    fn summary_rows_bound_the_entries_kept() {
+        let n: u64 = 400_000;
+        for accuracy in [20_i64, 100, 1_000, 10_000, 1_000_000] {
+            let eps = 1.0 / accuracy as f64;
+            for order in 0..4 {
+                let mut g = GkAcc::default();
+                g.resize(1);
+                let mut x: u64 = 12_345;
+                let mut most = 0_usize;
+                for i in 0..n {
+                    let v = match order {
+                        0 => i,
+                        1 => n - i,
+                        2 => {
+                            x = x
+                                .wrapping_mul(6_364_136_223_846_793_005)
+                                .wrapping_add(1_442_695_040_888_963_407);
+                            x >> 11
+                        }
+                        _ => (i * 7_919) % 100_003,
+                    };
+                    g.insert(0, v as f64, eps);
+                    let held = g.sampled[0].len() + g.heads[0].len();
+                    let bound = summary_rows(accuracy, usize::try_from(i + 1).unwrap());
+                    assert!(
+                        held <= bound,
+                        "acc={accuracy} order={order} i={i}: {held} > {bound}"
+                    );
+                    most = most.max(held);
+                }
+                // Nothing merges at a high accuracy: the bound is the values.
+                if accuracy == 1_000_000 {
+                    assert_eq!(most, usize::try_from(n).unwrap(), "order={order}");
+                }
+            }
+        }
+        assert_eq!(summary_rows(1_000_000, 100_000), 100_000);
+        assert_eq!(summary_rows(10_000, 10), 10);
     }
 }

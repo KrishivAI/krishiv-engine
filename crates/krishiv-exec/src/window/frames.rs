@@ -51,9 +51,7 @@ use super::eval::{
     passes, picks_bytes, replaces, to_view, view_type, width,
 };
 use super::{FrameBound, FrameUnits, WindowFrame, WindowFunction, WindowFunctionPlan};
-use crate::aggregate::{
-    Accumulator, AggInput, AggregateExpr, AggregateFunction, Running, SUMMARY_ROWS,
-};
+use crate::aggregate::{Accumulator, AggInput, AggregateExpr, AggregateFunction, Running};
 use krishiv_common::error::{ArithmeticOverflow, BinaryArithmeticOverflow};
 
 use crate::aggregate::long_overflow;
@@ -789,7 +787,7 @@ pub(super) fn aggregate(
 /// Whether `a` keeps a sketch whose state is large or changes as it is
 /// evaluated: `percentile_approx` (its summary compresses in place) and
 /// `approx_count_distinct` (its registers).
-fn sketches(a: &AggregateExpr) -> bool {
+pub(super) fn sketches(a: &AggregateExpr) -> bool {
     matches!(
         a.function,
         AggregateFunction::PercentileApprox { .. } | AggregateFunction::ApproxCountDistinct { .. }
@@ -1240,8 +1238,9 @@ pub(super) fn cost(
 /// empty frame, a partition and a snapshot per row; the partitions'
 /// registers or summaries of every row), or one block of
 /// [`SKETCH_BLOCK_ROWS`] frames of [`in_order`], each its own live group
-/// folding its frame (`ROWS` offsets give its width, else a summary's
-/// [`SUMMARY_ROWS`] bound). Subadditive in `rows` and `parts`.
+/// folding its frame: no more than the rows, or a `ROWS` frame's width, and
+/// a summary's entries bounded at its accuracy
+/// ([`Accumulator::summary_rows`]). Subadditive in `rows` and `parts`.
 fn sketch_cost(
     acc: &Accumulator,
     a: &AggregateExpr,
@@ -1263,7 +1262,7 @@ fn sketch_cost(
     acc.window_sketch_bytes(
         block,
         block,
-        block.saturating_mul(frame_rows(&f.frame).min(SUMMARY_ROWS)),
+        block.saturating_mul(acc.summary_rows(rows.min(frame_rows(&f.frame)))),
     )
 }
 

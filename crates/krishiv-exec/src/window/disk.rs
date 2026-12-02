@@ -657,15 +657,16 @@ fn fold_from_file(
     // drawn from the lent credit first, and given back to it, so a pool another consumer took whole does not
     // refuse them.
     let mut charge = consumer.reservation().releasing_to_credit().unguarded();
-    // A `percentile_approx` summary holds up to an entry per value its frame folds.
-    let summaries: usize = frames
-        .iter()
-        .map(|&(s, e)| e.saturating_sub(s).min(crate::aggregate::SUMMARY_ROWS))
-        .sum();
+    // A `percentile_approx` summary holds up to an entry per value its frame folds, bounded at its accuracy.
     let sketch = if super::udaf::is_udf(a) {
         0
     } else {
-        crate::aggregate::Accumulator::new(a, env.ansi)?.window_sketch_bytes(0, 0, summaries)
+        let acc = crate::aggregate::Accumulator::new(a, env.ansi)?;
+        let summaries: usize = frames
+            .iter()
+            .map(|&(s, e)| acc.summary_rows(e.saturating_sub(s)))
+            .sum();
+        acc.window_sketch_bytes(0, 0, summaries)
     };
     shed.grow(
         &mut charge,
@@ -832,7 +833,7 @@ pub(super) fn opened(env: &Env, frame: usize) -> Result<usize> {
                 Shape::RunningRows | Shape::RunningPeers => Fold::opened_bytes(a, env)?,
                 Shape::Frame
                     if f.frame.lower == FrameBound::UnboundedPreceding
-                        && super::udaf::is_udf(a) =>
+                        && (super::udaf::is_udf(a) || super::frames::sketches(a)) =>
                 {
                     Fold::opened_bytes(a, env)?
                 }
@@ -933,7 +934,7 @@ impl Framed {
                 Self::Prefix(Box::new(Prefix {
                     edges: Edges::open(env, f, file, consumer)?,
                     stream: Stream::open(file, consumer)?,
-                    fold: if super::udaf::is_udf(a) {
+                    fold: if super::udaf::is_udf(a) || super::frames::sketches(a) {
                         Fold::new(a, env.ansi, env.legacy, env.udafs.as_ref())?
                             .charged(a, consumer, true)
                     } else {
