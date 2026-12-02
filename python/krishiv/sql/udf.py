@@ -78,8 +78,8 @@ _RUNNABLE = {
 
 
 #: The relation kinds an embedded session runs (design P3-T085 PR-48a): map, grouped map, cogrouped map and
-#: grouped aggregate. Each runs as itself (``krishiv._udf.relations``); window aggregates and scalar iterators
-#: (PR-48b) are not run yet.
+#: grouped aggregate, and the scalar iterators (task-wide: one call per task, not per batch). Each runs as
+#: itself (``krishiv._udf.relations``); window aggregates (PR-48b) are not run yet.
 _RELATION_RUNNABLE = frozenset(
     {
         PythonEvalType.SQL_GROUPED_MAP_PANDAS_UDF,
@@ -94,6 +94,8 @@ _RELATION_RUNNABLE = frozenset(
         PythonEvalType.SQL_GROUPED_AGG_PANDAS_ITER_UDF,
         PythonEvalType.SQL_GROUPED_AGG_ARROW_UDF,
         PythonEvalType.SQL_GROUPED_AGG_ARROW_ITER_UDF,
+        PythonEvalType.SQL_SCALAR_PANDAS_ITER_UDF,
+        PythonEvalType.SQL_SCALAR_ARROW_ITER_UDF,
     }
 )
 
@@ -164,7 +166,9 @@ def _engine_registration(
             messageParameters={"feature": f"Python UDFs of eval type {eval_type}"},
         )
     ddl = _engine_ddl(return_type)
-    return run, ddl, make_wrapper(func, run, _parse_datatype_string(ddl))
+    # The wrapper is built for the declared kind: a SQL_BATCHED_UDF (useArrow=False) runs Arrow-batched but
+    # keeps off the legacy pandas conversion, which Spark applies to SQL_ARROW_BATCHED_UDF only.
+    return run, ddl, make_wrapper(func, eval_type, _parse_datatype_string(ddl))
 
 
 # --- pyspark/sql/udf.py:73-85 ---
