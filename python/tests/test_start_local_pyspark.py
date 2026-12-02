@@ -309,6 +309,11 @@ def test_sql_over_data_frames_and_arguments_matches_spark(server: Any) -> None:
             with pytest.raises(kind) as error:
                 spark.sql(query, t=t).collect()
             assert [c.fragment() for c in error.value.getQueryContext()] == [fragment]
+        # A bound argument longer than its marker moves the spans: the fragment is still the cast.
+        text = "select :a as a, cast(s as int) as i from values ('x') t(s)"
+        with pytest.raises(NumberFormatException) as bound:
+            spark.sql(text, args={"a": "0123456789"}).collect()
+        assert [c.fragment() for c in bound.value.getQueryContext()] == ["cast(s as int)"]
         local = spark.createDataFrame([(7,)], "v int")
         assert values(spark.sql("select v from {t}", t=local)) == [(7,)]
         assert values(spark.sql("select * from {t} where id >= :m order by id", args={"m": 3}, t=t)) == [(3,), (4,)]

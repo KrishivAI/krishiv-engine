@@ -150,7 +150,13 @@ pub(super) async fn bind(
         let source = SourceId(count.saturating_add(first_source));
         let root = lower_sql(ctx, query, args, p.origin, source)?;
         if std::ptr::eq(p, &**plan.root()) {
-            b.query_text = ctx.sql.as_ref().map(|f| f.redact(query));
+            // The text the spans index: the one the arguments are bound into.
+            b.query_text = ctx.sql.as_ref().map(|f| match args {
+                SqlArgs::None => f.redact(query),
+                _ => f
+                    .bind(query, args)
+                    .map_or_else(|_| f.redact(query), |t| f.redact(&t)),
+            });
         }
         b.sql.insert(addr(p), Arc::clone(&root));
         roots.push(root);

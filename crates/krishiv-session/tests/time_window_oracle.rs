@@ -449,6 +449,40 @@ fn a_session_window_in_a_rollup_by_position_or_beside_a_column_alias_errors_as_s
     Ok(())
 }
 
+/// An input column called like the alias (or `all`) comes first even where the input's names are not listed
+/// in the plan (a view, `SELECT *`): Spark raises, the call is not rewritten to a merge.
+#[test]
+fn an_input_column_named_like_the_alias_or_all_wins_over_a_view_or_a_star() -> R {
+    let s = utc()?;
+    block_on(async {
+        s.sql(&format!(
+            "CREATE TEMPORARY VIEW v AS SELECT * {SESSION_ROWS}"
+        ))
+        .await?
+        .collect()
+        .await
+    })?;
+    block_on(async {
+        s.sql(
+            "CREATE TEMPORARY VIEW va AS SELECT c AS `all`, ts FROM VALUES \
+             ('a', TIMESTAMP '2020-01-01 10:00:00') AS x(c, ts)",
+        )
+        .await?
+        .collect()
+        .await
+    })?;
+    for sql in [
+        format!("SELECT {CALL} AS c, count(*) FROM v GROUP BY c"),
+        format!("SELECT {CALL} AS c, count(*) FROM (SELECT * {SESSION_ROWS}) GROUP BY c"),
+        format!("SELECT {CALL}, count(*) FROM va GROUP BY ALL"),
+    ] {
+        let err = block_on(async { s.sql(&sql).await?.collect().await });
+        let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+        assert!(text.contains("MissingAggregation"), "{sql}: {text}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_dataframe_session_window_key_merges_and_a_selected_one_is_refused() -> R {
     use krishiv_session::functions::{call_function, col, lit};

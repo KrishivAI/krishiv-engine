@@ -252,11 +252,13 @@ fn written_session_keys(p: Arc<LogicalPlan>, names: Names) -> Arc<LogicalPlan> {
         Grouping::GroupBy(keys) | Grouping::Rollup(keys) | Grouping::Cube(keys) => keys,
         Grouping::GroupingSets { exprs, .. } => exprs,
     };
-    let input_names = output_names(input);
-    let in_input = |name: &str| {
+    // The input's column names, when they are known (a table, a view, a join or a `*` hides them: the
+    // resolver then decides what a written name is, as an input column comes before an alias).
+    let input_names = known_names(input);
+    let not_in_input = |name: &str| {
         input_names
-            .iter()
-            .any(|n| same_name(n, name, names.case_sensitive))
+            .as_ref()
+            .is_some_and(|ns| !ns.iter().any(|n| same_name(n, name, names.case_sensitive)))
     };
     let alias_of = |item: &Arc<Expr>, name: &str| {
         matches!(&item.node, ExprNode::Alias { name: n, .. }
@@ -266,7 +268,7 @@ fn written_session_keys(p: Arc<LogicalPlan>, names: Names) -> Arc<LogicalPlan> {
     let all = matches!(grouping, Grouping::GroupBy(_))
         && p.origin.sql.is_some()
         && super::ops::is_bare_all(keys)
-        && !in_input("all")
+        && not_in_input("all")
         && !aggregates.iter().any(|a| alias_of(a, "all"));
     // The expression a written key stands for: a select item's, or its own.
     let item_of = |k: &Arc<Expr>| -> Arc<Expr> {
@@ -282,7 +284,7 @@ fn written_session_keys(p: Arc<LogicalPlan>, names: Names) -> Arc<LogicalPlan> {
                 aggregates.iter().find(|a| {
                     is_session_item(a)
                         && alias_of(a, name)
-                        && !in_input(name)
+                        && not_in_input(name)
                         && !reads_column(unaliased(a), name, names.case_sensitive)
                 })
             }
@@ -1228,6 +1230,23 @@ fn is_window_item(input: &Arc<LogicalPlan>, e: &Expr) -> bool {
     // A projection that forwards a column (`SELECT a.iw AS w FROM (..) a`). The whole reference
     // counts: `a.payload.iw` is a struct field, not the column `iw`.
     derived_column_name(input, &c.name).is_some_and(|inner| is_window_column(input, inner))
+}
+
+/// [`output_names`] when they are all known: `None` for a node that does not list its columns (a table or view
+/// reference, a join, a set operation) and for a projection or aggregate holding a `*`.
+fn known_names(p: &Arc<LogicalPlan>) -> Option<Vec<String>> {
+    if let Some(input) = kept_columns_input(&p.node) {
+        return known_names(input);
+    }
+    match &p.node {
+        PlanNode::SubqueryAlias { input, columns, .. } if columns.is_empty() => known_names(input),
+        PlanNode::SubqueryAlias { columns, .. } => Some(columns.clone()),
+        PlanNode::Project { exprs, .. }
+        | PlanNode::Aggregate {
+            aggregates: exprs, ..
+        } if !exprs.iter().any(|e| matches!(e.node, ExprNode::Star(_))) => Some(output_names(p)),
+        _ => None,
+    }
 }
 
 /// The output column names of a projection or aggregate (an alias, or a bare column's own name; `""` for an
