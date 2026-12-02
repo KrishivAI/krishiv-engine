@@ -12,9 +12,9 @@ use arrow_array::{BooleanArray, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use krishiv_exec::{
     AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, ExecConfig, JoinSpec, JoinType, Predicate,
-    Result, SortMergeJoin, SortMergeJoinNode,
+    QueryContext, QueryId, Result, SortMergeJoin, SortMergeJoinNode, WorkloadClass,
 };
-use krishiv_memory::TreePool;
+use krishiv_memory::{MemoryPool, TreePool};
 use proptest::prelude::*;
 
 use super::util::*;
@@ -633,6 +633,51 @@ async fn the_distance_raises_where_spark_raises() {
             }
         }
     }
+}
+
+/// A spilled group's file is opened and finished on a blocking thread, never in the driver's poll:
+/// with both made slower than the stall threshold (a disk under pressure: `File::create`, the
+/// `fdatasync` at finish), the query still runs and reports no stall.
+#[tokio::test]
+async fn a_slow_spill_file_open_or_finish_is_not_a_stall() {
+    let pause = std::time::Duration::from_millis(150);
+    let left: Vec<Row> = (0..12).map(|i| row(Some(1), Some(i * 2), i)).collect();
+    let right: Vec<Row> = (0..12)
+        .map(|i| row(Some(1), Some(i * 3), 100 + i))
+        .collect();
+    let case = cases()[0];
+    let limit = 64 << 20;
+    let root: Arc<TreePool> = root(limit);
+    let (_manager, scope) = spill();
+    scope.set_test_writer_hook(Arc::new(move || std::thread::sleep(pause)));
+    scope.set_test_finish_hook(Arc::new(move || std::thread::sleep(pause)));
+    let config = ExecConfig {
+        batch_size: 5,
+        join_merge_buffer_bytes: 64,
+        fail_on_stall: true,
+        stall_threshold: std::time::Duration::from_millis(50),
+        ..ExecConfig::default()
+    };
+    let q = QueryContext::new(
+        QueryId(1),
+        WorkloadClass::Interactive,
+        config,
+        root.child("q1", None),
+    );
+    let plan: Arc<dyn krishiv_exec::ExecNode> = Arc::new(SortMergeJoinNode {
+        join: Arc::new(case.join(None, scope.clone())),
+        probe: scan(&schema(), batches(&data(&left), 4)),
+        build: scan(&schema(), batches(&data(&right), 4)),
+    });
+    let out = run(&runner_for(1, limit), plan, &q).await;
+    assert_released(&root);
+    assert_eq!(spill_files(&scope), 0, "spill files are deleted");
+    let out = out.expect("no stall");
+    assert!(
+        metric(&q, "SortMergeAsOfJoin", "groups_spilled") > 0,
+        "the group spilled"
+    );
+    assert_eq!(render(&out), case.oracle(&left, &right));
 }
 
 proptest! {

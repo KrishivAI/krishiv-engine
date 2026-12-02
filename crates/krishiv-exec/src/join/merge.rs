@@ -839,10 +839,13 @@ impl Merge {
             || self.memory.try_grow(missing).is_ok()
     }
 
-    /// Writes `chunks` to the group's spill file, opening it first.
+    /// Writes `chunks` to the group's spill file, opening it first. Opening,
+    /// writing and (in [`Self::finish_collect`]) finishing the file are disk
+    /// I/O, so they run off the driver's poll: a slow disk blocks a blocking
+    /// thread, never the driver.
     async fn write_chunks(&mut self, chunks: Vec<Chunk>) -> Result<()> {
-        let mut writer = match self.group.writer.take() {
-            Some(w) => w,
+        let open = match self.group.writer.take() {
+            Some(w) => Ok(w),
             None => {
                 let scope = self
                     .shared
@@ -858,16 +861,21 @@ impl Merge {
                 lent.grow(missing).await.map_err(KrishivError::from)?;
                 lent.shrink_to_credit(missing);
                 self.counters.groups_spilled.fetch_add(1, Ordering::Relaxed);
-                scope
-                    .writer(
-                        Arc::clone(&self.right_schema),
-                        self.handle.reservation().releasing_to_credit(),
-                    )
-                    .map_err(KrishivError::from)?
+                Err((
+                    scope,
+                    Arc::clone(&self.right_schema),
+                    self.handle.reservation().releasing_to_credit(),
+                ))
             }
         };
         let query = Arc::clone(&self.query);
         let writer = counted(&self.query, &self.executor, &self.ran, move || {
+            let mut writer = match open {
+                Ok(w) => w,
+                Err((scope, schema, scratch)) => {
+                    scope.writer(schema, scratch).map_err(KrishivError::from)?
+                }
+            };
             for c in &chunks {
                 query.check_cancelled()?;
                 let rows = c
@@ -887,7 +895,11 @@ impl Merge {
     /// first read-back.
     async fn finish_collect(&mut self) -> Result<()> {
         if let Some(writer) = self.group.writer.take() {
-            let file = writer.finish().map_err(KrishivError::from)?;
+            // The footer, `fdatasync` and rename: disk I/O, off the poll.
+            let file = counted(&self.query, &self.executor, &self.ran, move || {
+                writer.finish().map_err(KrishivError::from)
+            })
+            .await?;
             self.counters
                 .spill_bytes
                 .fetch_add(file.bytes(), Ordering::Relaxed);

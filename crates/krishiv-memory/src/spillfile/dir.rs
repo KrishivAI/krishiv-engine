@@ -275,6 +275,7 @@ impl SpillManager {
                 cancelled: AtomicBool::new(false),
                 next_file: AtomicU64::new(0),
                 writer_hook: std::sync::OnceLock::new(),
+                finish_hook: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -308,6 +309,8 @@ pub(crate) struct ScopeInner {
     next_file: AtomicU64,
     /// Runs before each writer starts ([`SpillScope::set_test_writer_hook`]).
     writer_hook: std::sync::OnceLock<WriterHook>,
+    /// Runs before each writer finishes ([`SpillScope::set_test_finish_hook`]).
+    finish_hook: std::sync::OnceLock<WriterHook>,
 }
 
 /// A test's code run on the writing thread before a writer starts.
@@ -322,6 +325,13 @@ impl std::fmt::Debug for WriterHook {
 impl ScopeInner {
     pub(crate) fn manager(&self) -> &ManagerInner {
         &self.manager
+    }
+
+    /// Runs the test finish hook, if one is set.
+    pub(crate) fn run_finish_hook(&self) {
+        if let Some(WriterHook(hook)) = self.finish_hook.get() {
+            hook();
+        }
     }
 
     pub(crate) fn check_cancelled(&self) -> Result<(), SpillError> {
@@ -357,6 +367,16 @@ impl SpillScope {
     #[doc(hidden)]
     pub fn set_test_writer_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         let _ = self.inner.writer_hook.set(WriterHook(hook));
+    }
+
+    /// For tests only: runs `hook` on the finishing thread at the start of
+    /// every later [`SpillWriter::finish`](super::SpillWriter::finish) of a
+    /// writer of this scope and its clones (the footer, `fdatasync` and
+    /// rename follow it), to make a finish slow. The first hook set stays
+    /// for the scope's life.
+    #[doc(hidden)]
+    pub fn set_test_finish_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.inner.finish_hook.set(WriterHook(hook));
     }
 
     /// The drop-behind window of this scope's writers in bytes
