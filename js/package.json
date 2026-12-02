@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
+    },
+    "./platform": {
+      "types": "./dist/platform.d.ts",
+      "import": "./dist/platform.js",
+      "require": "./dist/platform.cjs"
     }
   },
   "files": [
@@ -24,7 +29,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm,cjs --dts --clean --external @grpc/grpc-js --external protobufjs",
+    "build": "tsup --entry.index src/index.ts --entry.platform src/platform/index.ts --format esm,cjs --dts --clean --external @grpc/grpc-js --external protobufjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

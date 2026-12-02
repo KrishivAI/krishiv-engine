@@ -59,3 +59,9 @@ the `.node` file (`cargo build -p krishiv-node`, then copy `libkrishiv_node.so` 
 `libkrishiv_node.dylib` on macOS, to `krishiv.node`).
 
 Node 22 or newer. Apache-2.0.
+
+## `krishiv/platform`
+
+`import { connect } from "krishiv/platform"` is the Krishiv Platform client, a subpath of this package (like Python's
+`krishiv.platform`). In this release it is a stub: `available` is `false` and `connect` throws a `KrishivError`. The
+generated client ships with Platform 0.1.
