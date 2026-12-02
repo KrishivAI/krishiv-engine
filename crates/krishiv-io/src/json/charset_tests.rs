@@ -303,12 +303,12 @@ fn malformed_utf8_reads_as_jackson() {
     for (v, a, b, skipped) in [
         // A cut sequence takes the closing quote: the row reads on.
         (&b"c\xc3"[..], some("1"), None, false),
-        (b"caf\xe9", some("1"), None, false),
+        (b"x\xe9", some("1"), None, false),
         (b"\xe2\x82", some("1"), None, false),
         (b"\xf0\x9f\x98", some("1"), None, false),
         (b"\xff", None, None, false),
         (b"x\xff", None, None, false),
-        (b"caf\xe9 au", None, None, false),
+        (b"x\xe9 au", None, None, false),
         (b"\x80", None, None, false),
         (b"\xc3\xc3", None, None, false),
         (b"\xf8", None, None, false),
@@ -602,7 +602,7 @@ fn malformed_bytes_in_lines_read_as_spark() {
     for encoding in ["UTF-8", "US-ASCII"] {
         let o = serde_json::json!({"encoding": encoding, "lineSep": "\n"});
         let req = ScanRequest::all(ddl(columns));
-        for json in [&late[..], b"{\"a\":1,\"b\":\"caf\xe9\"}"] {
+        for json in [&late[..], b"{\"a\":1,\"b\":\"x\xe9\"}"] {
             let got = rows_of(&read(json, &options(&o), &req).expect("read"));
             assert_eq!(got, [[None, None, raw(json)]], "{encoding}");
         }
