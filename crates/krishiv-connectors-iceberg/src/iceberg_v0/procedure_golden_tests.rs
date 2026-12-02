@@ -369,6 +369,8 @@ fn state(env: &Env, root: &Path, table_dir: &str, cat: &Hadoop, ids: &mut Ids) -
         "current_manifests": manifests,
         "spec_ids": m.partition_specs_iter().map(|s| s.spec_id()).collect::<BTreeSet<_>>(),
         "schema_ids": m.schemas_iter().map(|s| s.schema_id()).collect::<BTreeSet<_>>(),
+        // v3 only: the goldens hold null before it.
+        "next_row_id": (m.format_version() as u8 >= 3).then(|| m.next_row_id()),
         "file_kinds": kinds(&files),
         "files": files,
     })
@@ -443,6 +445,7 @@ fn expected_state(j: &Value) -> Value {
         "current_manifests": j["current_manifests"],
         "spec_ids": j["spec_ids"],
         "schema_ids": j["schema_ids"],
+        "next_row_id": j["next_row_id"],
         "file_kinds": j["file_kinds"],
         "files": j["files"],
     })

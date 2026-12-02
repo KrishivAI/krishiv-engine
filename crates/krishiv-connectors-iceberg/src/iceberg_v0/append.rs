@@ -742,18 +742,19 @@ fn rewritten_list(
     replaces: &[String],
     parent_id: Option<i64>,
 ) -> Result<Arranged, FilterError> {
-    if let Some(missing) = replaces
-        .iter()
-        .find(|p| !base.iter().any(|m| &m.manifest_path == *p))
-    {
+    let in_base: std::collections::HashSet<&str> =
+        base.iter().map(|m| m.manifest_path.as_str()).collect();
+    if let Some(missing) = replaces.iter().find(|p| !in_base.contains(p.as_str())) {
         return Err(FilterError::Missing(format!(
             "Deleted manifest {missing} could not be found in the latest snapshot {}",
             parent_id.map_or_else(|| "null".to_owned(), |id| id.to_string())
         )));
     }
-    let kept = base
+    let replaced: std::collections::HashSet<&str> = replaces.iter().map(String::as_str).collect();
+    let kept: Vec<ManifestFile> = base
         .into_iter()
-        .filter(|m| !replaces.contains(&m.manifest_path));
+        .filter(|m| !replaced.contains(m.manifest_path.as_str()))
+        .collect();
     Ok(Arranged {
         manifests: fresh.into_iter().chain(kept).collect(),
         replaced: replaces.len(),

@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use iceberg::spec::{ManifestContentType, ManifestFile, Operation, TableMetadata};
+use iceberg::spec::{
+    DataContentType, DataFileBuilder, DataFileFormat, Datum, Literal, ManifestContentType,
+    ManifestFile, ManifestStatus, Operation, PrimitiveLiteral, Struct, TableMetadata, Transform,
+};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{ErrorClass, KrishivError};
 
@@ -15,10 +18,11 @@ use super::commit::{CommitOutcome, CommitTable};
 use super::commit_tests::TestClock;
 use super::cow_tests::{append, create};
 use super::maintenance::rewrite_manifests::{
-    ManifestsRewritten, RewriteManifestsArgs, cluster, rewrite_manifests,
+    ManifestsRewritten, RewriteManifestsArgs, cluster, entry_bytes, rewrite_manifests, roll_entries,
 };
-use super::merge::read_copies;
-use super::provider_tests::{Env, env};
+use super::merge::{CopiedEntry, read_copies};
+use super::overwrite_tests::create_with;
+use super::provider_tests::{Env, env, ixn_schema};
 use super::scan::read_manifest_files;
 use super::sink_tests::{Catalog, expected, range, read_back};
 
@@ -372,6 +376,10 @@ fn cluster_keeps_equal_keys_together() {
             }
         }
     }
+    // A target far above the entry count allocates for the entries only.
+    let groups = cluster(entries.clone(), &[0], 1_000_000_000);
+    assert!(groups.len() <= n);
+    assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), n);
     // Unpartitioned order: even groups in manifest order.
     let groups = cluster(entries, &[], 2);
     assert_eq!(groups.len(), 2.min(n));
@@ -524,6 +532,7 @@ fn entries_past_the_pool_are_refused() {
     assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
     assert_eq!(catalog.metadata().snapshots().count(), snapshots);
     assert_eq!(avro_files(&catalog.metadata()), files_before);
+    assert_eq!(small.reserved(), 0);
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
     run(
         &env,
@@ -532,6 +541,7 @@ fn entries_past_the_pool_are_refused() {
         Some(&pool),
     )
     .unwrap();
+    assert_eq!(pool.reserved(), 0);
 }
 
 /// Delete manifests are rewritten apart from data manifests.
@@ -579,4 +589,250 @@ fn delete_manifests_are_rewritten_apart() {
     let mut got = read_back(&env, &catalog);
     got.sort();
     assert_eq!(got, want);
+}
+
+/// Every entry of `manifest`, as the rewrite reads it.
+fn copies(env: &Env, m: &TableMetadata, manifest: &ManifestFile) -> Vec<CopiedEntry> {
+    env.rt
+        .block_on(read_copies(
+            &env.reg.file_io(),
+            m,
+            manifest,
+            m.format_version(),
+            MAX,
+        ))
+        .unwrap()
+}
+
+/// The `int` partition values of `e` at `positions`.
+fn int_key(e: &CopiedEntry, positions: &[usize]) -> Vec<Option<i32>> {
+    let values: Vec<Option<i32>> = e
+        .file
+        .partition()
+        .iter()
+        .map(|l| match l {
+            Some(Literal::Primitive(PrimitiveLiteral::Int(v))) => Some(*v),
+            None => None,
+            other => panic!("an int partition value, got {other:?}"),
+        })
+        .collect();
+    positions.iter().map(|&i| values[i]).collect()
+}
+
+/// `sort_by` orders the entries across the new manifests by the named fields, in the order they
+/// are named; a key lives in one manifest and no row changes.
+#[test]
+fn sort_by_orders_the_entries_by_the_named_fields() {
+    for (sort_by, positions) in [
+        (None, vec![0, 1]),
+        (Some(vec!["p1"]), vec![1]),
+        (Some(vec!["p1", "p0"]), vec![1, 0]),
+    ] {
+        let env = env();
+        let t = create_with(
+            &env,
+            ixn_schema(),
+            2,
+            &[("x", Transform::Identity), ("id", Transform::Bucket(4))],
+            &[("commit.manifest.target-size-bytes", "4000")],
+        );
+        let catalog = Catalog::new(&t);
+        for i in 0..8 {
+            append(&env, &catalog, range(i * 10, i * 10 + 10));
+        }
+        let args = RewriteManifestsArgs {
+            spec_id: None,
+            sort_by: sort_by
+                .clone()
+                .map(|v| v.into_iter().map(str::to_owned).collect()),
+        };
+        let done = run(&env, &*catalog, &args, None).unwrap();
+        assert_eq!(done.rewritten, 8, "{sort_by:?}");
+        assert!(done.added > 1, "{sort_by:?} {done:?}");
+        let meta = catalog.metadata();
+        let mut keys = Vec::new();
+        let mut owner = std::collections::HashMap::new();
+        for mf in manifests(&env, &meta) {
+            for e in copies(&env, &meta, &mf) {
+                let k = int_key(&e, &positions);
+                let path = owner
+                    .entry(k.clone())
+                    .or_insert_with(|| mf.manifest_path.clone());
+                assert_eq!(*path, mf.manifest_path, "{sort_by:?}: {k:?} split");
+                keys.push(k);
+            }
+        }
+        assert!(keys.is_sorted(), "{sort_by:?}: {keys:?}");
+        assert!(owner.len() > 1);
+        assert_eq!(read_back(&env, &catalog), expected(0..80), "{sort_by:?}");
+    }
+}
+
+/// The estimated roll: never for free entries, a multiple of 250, at least one interval.
+#[test]
+fn roll_entries_is_a_multiple_of_the_interval() {
+    assert_eq!(roll_entries(1000, 0.0), usize::MAX);
+    assert_eq!(roll_entries(1000, 10.0), 250);
+    assert_eq!(roll_entries(1000, 1.0), 1250);
+    assert_eq!(roll_entries(1, 1.0), 250);
+    assert_eq!(roll_entries(8 << 20, 0.001) % 250, 0);
+}
+
+/// A group past the roll point is written as several manifests, each but the last of a group
+/// holding exactly the roll's entries, and no entry is lost.
+#[test]
+fn a_large_group_rolls_to_a_second_manifest() {
+    let env = env();
+    let t = create_with(
+        &env,
+        ixn_schema(),
+        2,
+        &[("x", Transform::Identity), ("id", Transform::Identity)],
+        &[],
+    );
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 780));
+    append(&env, &catalog, range(780, 783));
+    let meta = catalog.metadata();
+    let total: i64 = manifests(&env, &meta)
+        .iter()
+        .map(|m| m.manifest_length)
+        .sum();
+    // Three `x` values of 261 entries each: groups of one key, over the 250-entry roll.
+    let location = catalog.location();
+    let built = meta
+        .into_builder(Some(location.clone()))
+        .set_properties(
+            [(
+                "commit.manifest.target-size-bytes".to_owned(),
+                (total / 9).to_string(),
+            )]
+            .into(),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let catalog = Catalog::with_metadata(built.metadata, location);
+    let args = RewriteManifestsArgs {
+        spec_id: None,
+        sort_by: Some(vec!["p0".to_owned()]),
+    };
+    let done = run(&env, &*catalog, &args, None).unwrap();
+    assert_eq!(
+        done,
+        ManifestsRewritten {
+            rewritten: 2,
+            added: 6
+        }
+    );
+    let counts: Vec<u32> = manifests(&env, &catalog.metadata())
+        .iter()
+        .map(|m| m.existing_files_count.unwrap())
+        .collect();
+    assert_eq!(counts, [250, 11, 250, 11, 250, 11]);
+    assert_eq!(read_back(&env, &catalog), expected(0..783));
+}
+
+/// The charge of a wide entry (200 columns in every metrics map, string bounds) covers the bytes
+/// it holds and is at most twice them.
+#[test]
+fn a_wide_entry_is_charged_what_it_holds() {
+    const COLUMNS: i32 = 200;
+    let counts = || (0..COLUMNS).map(|c| (c, 7_u64)).collect();
+    let bounds = |v: &str| {
+        (0..COLUMNS)
+            .map(|c| (c, Datum::string(v.repeat(16))))
+            .collect()
+    };
+    let file = DataFileBuilder::default()
+        .content(DataContentType::Data)
+        .file_path("file:///warehouse/db/t/data/0.parquet".to_owned())
+        .file_format(DataFileFormat::Parquet)
+        .file_size_in_bytes(100)
+        .record_count(10)
+        .partition(Struct::empty())
+        .partition_spec_id(0)
+        .column_sizes(counts())
+        .value_counts(counts())
+        .null_value_counts(counts())
+        .nan_value_counts(counts())
+        .lower_bounds(bounds("a"))
+        .upper_bounds(bounds("z"))
+        .build()
+        .unwrap();
+    let e = CopiedEntry {
+        status: ManifestStatus::Added,
+        file,
+        snapshot_id: 1,
+        data_sequence_number: Some(1),
+        file_sequence_number: Some(1),
+        own_sequence_number: None,
+    };
+    let f = &e.file;
+    let count_maps: usize = [
+        f.column_sizes(),
+        f.value_counts(),
+        f.null_value_counts(),
+        f.nan_value_counts(),
+    ]
+    .iter()
+    .map(|m| m.capacity() * size_of::<(i32, u64)>())
+    .sum();
+    let bound_maps: usize = [f.lower_bounds(), f.upper_bounds()]
+        .iter()
+        .map(|m| m.capacity() * size_of::<(i32, Datum)>() + m.len() * 16)
+        .sum();
+    let real = size_of::<CopiedEntry>() + f.file_path().len() + count_maps + bound_maps;
+    let charged = entry_bytes(&e);
+    assert!(
+        real <= charged && charged <= 2 * real,
+        "holds {real}, charged {charged}"
+    );
+}
+
+/// A call dropped after a manifest is written deletes it; nothing is committed.
+#[test]
+fn a_dropped_call_deletes_the_manifests_it_wrote() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+    let env = env();
+    let catalog = appended(
+        &env,
+        2,
+        true,
+        8,
+        &[("commit.manifest.target-size-bytes", "4000")],
+    );
+    let before = avro_files(&catalog.metadata());
+    let snapshots = catalog.metadata().snapshots().count();
+    let io = env.reg.file_io();
+    let clock = clock();
+    let args = RewriteManifestsArgs::default();
+    env.rt.block_on(async {
+        let mut call = Box::pin(rewrite_manifests(&*catalog, &io, &clock, MAX, &args, None));
+        // One poll, then a wait for the I/O it started: the call advances one request at a time,
+        // so the first manifest is seen settled before the next write or the commit starts.
+        loop {
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(
+                matches!(call.as_mut().poll(&mut cx), Poll::Pending),
+                "the rewrite finished before it was dropped"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if avro_files(&catalog.metadata()) > before {
+                break;
+            }
+        }
+        drop(call);
+        for _ in 0..500 {
+            if avro_files(&catalog.metadata()) == before {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    assert_eq!(avro_files(&catalog.metadata()), before);
+    assert_eq!(catalog.metadata().snapshots().count(), snapshots);
+    assert_eq!(read_back(&env, &catalog), expected(0..80));
 }

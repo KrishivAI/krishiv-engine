@@ -29,14 +29,21 @@
 //!   snapshot %d", `KRISHIV_ICEBERG_COMMIT_CONFLICT`); manifests a concurrent append added are
 //!   kept. A failure before the loop deletes the manifests written; the loop's §7.4 rules apply
 //!   after.
+//! - **Memory.** Each held entry is charged by [`entry_bytes`]: its maps, bounds, partition
+//!   tuple and lists, sized as hashbrown lays them out. `read_copies` parses one whole manifest
+//!   before its entries are charged, so one manifest's entries are held uncharged at a time,
+//!   bounded by `max_metadata_bytes`.
+//! - **Cancellation (design §6.5).** Dropping the call before the commit loop starts deletes the
+//!   manifests written so far (a [`Written`] guard, in a task on the caller's runtime); once the
+//!   loop has started, its cancellation rules hold (`commit.rs`: an unknown outcome keeps them).
 
 use std::cmp::Ordering;
 use std::sync::Arc;
 
 use iceberg::io::FileIO;
 use iceberg::spec::{
-    FormatVersion, ManifestContentType, ManifestFile, ManifestStatus, PartitionSpec,
-    PrimitiveLiteral, TableMetadata,
+    Datum, FormatVersion, Literal, ManifestContentType, ManifestFile, ManifestStatus,
+    PartitionSpec, PrimitiveLiteral, TableMetadata,
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivIcebergProcedureArgument};
 
@@ -45,7 +52,7 @@ use super::super::commit::{CommitClock, CommitContext, CommitTable, commit_appen
 use super::super::merge::{CopiedEntry, MergeConfig, manifest_writer, read_copies};
 use super::super::rolling::{ROWS_DIVISOR, divide};
 use super::super::scan::read_manifest_files;
-use super::super::sink::{random_uuid, snapshot_id};
+use super::super::sink::{Written, random_uuid, snapshot_id};
 use super::super::storage::from_iceberg;
 use super::expire::Charge;
 
@@ -66,9 +73,6 @@ pub(crate) struct ManifestsRewritten {
     /// Manifests written.
     pub(crate) added: usize,
 }
-
-/// Bytes held per entry beyond its path and bounds: the `DataFile`'s maps and header.
-const ENTRY_OVERHEAD: usize = 512;
 
 /// Java's `RollingManifestWriter` target: 1.2 × the manifest target size.
 const ROLL_FACTOR: f64 = 1.2;
@@ -147,11 +151,16 @@ pub(crate) fn check(
     Ok((spec, positions))
 }
 
-/// Java's `totalSizeBytes` precondition and the active file count of `manifests`.
+/// Java's `hasFileCounts` precondition (added, existing and deleted counts present; a
+/// `ValidationException`) and the active file count of `manifests`.
 fn active_files(manifests: &[ManifestFile]) -> Result<u64, KrishivError> {
     let mut n = 0_u64;
     for m in manifests {
-        let (Some(added), Some(existing)) = (m.added_files_count, m.existing_files_count) else {
+        let (Some(added), Some(existing), Some(_)) = (
+            m.added_files_count,
+            m.existing_files_count,
+            m.deleted_files_count,
+        ) else {
             return Err(argument(format!(
                 "No file counts in manifest: {}",
                 m.manifest_path
@@ -216,7 +225,7 @@ pub(crate) fn cluster(
     keyed.sort_by(|a, b| compare(&a.0, &b.0));
     let n = keyed.len();
     let size = n.div_ceil(target).max(1);
-    let mut groups = Vec::with_capacity(target);
+    let mut groups = Vec::with_capacity(target.min(n));
     let mut current: Vec<CopiedEntry> = Vec::with_capacity(size);
     let mut previous: Option<Vec<Option<PrimitiveLiteral>>> = None;
     for (k, e) in keyed {
@@ -236,28 +245,88 @@ pub(crate) fn cluster(
     groups
 }
 
-/// The memory one held entry is charged.
-fn entry_bytes(e: &CopiedEntry) -> usize {
-    let f = &e.file;
-    let bounds: usize = f
-        .lower_bounds()
-        .values()
-        .chain(f.upper_bounds().values())
-        .map(|d| d.to_bytes().map_or(16, |b| b.len()))
-        .sum();
-    ENTRY_OVERHEAD
-        .saturating_add(f.file_path().len())
-        .saturating_add(bounds)
+/// The heap bytes a hash map of `len` entries of `slot` bytes holds: hashbrown's buckets (a
+/// power of two, at most 7/8 full), each a slot and one control byte, plus one group of control
+/// bytes. A map grown one insert at a time holds at most twice this.
+pub(crate) fn map_bytes(len: usize, slot: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    len.saturating_mul(8)
+        .div_ceil(7)
+        .next_power_of_two()
+        .saturating_mul(slot.saturating_add(1))
+        .saturating_add(16)
 }
 
-/// Where the rewrite writes: the table, names and the paths written so far.
+/// The heap bytes of a primitive value beyond its inline size.
+fn literal_heap(l: &PrimitiveLiteral) -> usize {
+    match l {
+        PrimitiveLiteral::String(s) => s.len(),
+        PrimitiveLiteral::Binary(b) => b.len(),
+        _ => 0,
+    }
+}
+
+/// The memory one held entry is charged: the entry itself, its path, the four count maps, the
+/// two bound maps with their values' heap bytes, the partition tuple, split offsets, equality
+/// ids and key metadata.
+pub(crate) fn entry_bytes(e: &CopiedEntry) -> usize {
+    let f = &e.file;
+    let counts = [
+        f.column_sizes().len(),
+        f.value_counts().len(),
+        f.null_value_counts().len(),
+        f.nan_value_counts().len(),
+    ]
+    .into_iter()
+    .map(|n| map_bytes(n, size_of::<(i32, u64)>()))
+    .fold(0_usize, usize::saturating_add);
+    let bound_slot = size_of::<(i32, Datum)>();
+    let bounds = map_bytes(f.lower_bounds().len(), bound_slot)
+        .saturating_add(map_bytes(f.upper_bounds().len(), bound_slot))
+        .saturating_add(
+            f.lower_bounds()
+                .values()
+                .chain(f.upper_bounds().values())
+                .map(|d| literal_heap(d.literal()))
+                .sum(),
+        );
+    let partition = f.partition();
+    let partition = partition
+        .fields()
+        .len()
+        .saturating_mul(size_of::<Option<Literal>>())
+        .saturating_add(
+            partition
+                .iter()
+                .flatten()
+                .map(|l| match l {
+                    Literal::Primitive(p) => literal_heap(p),
+                    _ => 0,
+                })
+                .sum(),
+        );
+    let lists = f.split_offsets().map_or(0, <[i64]>::len) * size_of::<i64>()
+        + f.equality_ids().map_or(0, |v| v.len()) * size_of::<i32>()
+        + f.key_metadata().map_or(0, <[u8]>::len);
+    size_of::<CopiedEntry>()
+        .saturating_add(f.file_path().len())
+        .saturating_add(counts)
+        .saturating_add(bounds)
+        .saturating_add(partition)
+        .saturating_add(lists)
+}
+
+/// Where the rewrite writes: the table, names and the manifests written so far (deleted on a
+/// failure, or when the call is dropped, until the commit loop owns them).
 struct Writing<'a> {
     io: &'a FileIO,
     meta: &'a TableMetadata,
     snapshot_id: i64,
     prefix: String,
     next: usize,
-    written: Vec<String>,
+    written: Written,
 }
 
 impl Writing<'_> {
@@ -276,7 +345,7 @@ impl Writing<'_> {
             let tail = rest.split_off(take);
             let path = format!("{}{}.avro", self.prefix, self.next);
             self.next += 1;
-            self.written.push(path.clone());
+            self.written.manifests.push(path.clone());
             let mut writer = manifest_writer(
                 self.io,
                 &path,
@@ -301,7 +370,7 @@ impl Writing<'_> {
 
 /// The number of entries a manifest holds before it rolls: the first multiple of 250 whose
 /// estimated length reaches 1.2 × `target_bytes`, at `bytes_per_entry` (module docs).
-fn roll_entries(target_bytes: i64, bytes_per_entry: f64) -> usize {
+pub(crate) fn roll_entries(target_bytes: i64, bytes_per_entry: f64) -> usize {
     if bytes_per_entry <= 0.0 {
         return usize::MAX;
     }
@@ -333,7 +402,7 @@ pub(crate) async fn rewrite_manifests(
     args: &RewriteManifestsArgs,
     memory: Option<&Arc<dyn krishiv_memory::MemoryPool>>,
 ) -> Result<ManifestsRewritten, KrishivError> {
-    let meta = table.load(false).await?;
+    let meta = table.load(true).await?;
     let (spec, positions) = check(&meta, args)?;
     let Some(current) = meta.current_snapshot() else {
         return Ok(ManifestsRewritten::default());
@@ -357,7 +426,7 @@ pub(crate) async fn rewrite_manifests(
         snapshot_id,
         prefix: format!("{}/{commit_uuid}-m", metadata_dir(&meta)),
         next: 0,
-        written: Vec::new(),
+        written: Written::on_current_runtime(io.clone()),
     };
     let planned = plan_and_write(
         &mut writing,
@@ -374,12 +443,12 @@ pub(crate) async fn rewrite_manifests(
     let (replaced, added) = match planned {
         Ok(p) => p,
         Err(e) => {
-            for path in &writing.written {
-                let _ = io.delete(path).await;
-            }
+            writing.written.delete().await;
             return Err(e);
         }
     };
+    // From here the commit loop owns the manifests (§7.4 cleanup; an unknown outcome keeps them).
+    writing.written.armed = false;
     if replaced.is_empty() {
         return Ok(ManifestsRewritten::default());
     }
@@ -467,7 +536,8 @@ async fn plan_and_write(
         let per_entry = total as f64 / entries.len().max(1) as f64;
         let roll = roll_entries(target_bytes, per_entry);
         let mut written = Vec::new();
-        let positions = if spec.fields().is_empty() {
+        // Java's `spec.isUnpartitioned()`: no fields, or only `void` ones.
+        let positions = if spec.is_unpartitioned() {
             &[][..]
         } else {
             positions
