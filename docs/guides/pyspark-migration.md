@@ -34,7 +34,7 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).
 
-## Spark functions Krishiv does not run yet (22)
+## Spark functions Krishiv does not run yet (21)
 
 A name that is not in the data is reported as unknown and is not supported. A workaround is given only where one exists;
 an empty cell means there is none yet.
@@ -46,7 +46,6 @@ an empty cell means there is none yet.
 | [`approx_top_k_combine`](../reference/sql/functions/approx_top_k_combine.md) | not yet |  |
 | [`approx_top_k_estimate`](../reference/sql/functions/approx_top_k_estimate.md) | not yet |  |
 | [`collations`](../reference/sql/functions/collations.md) | not yet |  |
-| [`count_min_sketch`](../reference/sql/functions/count_min_sketch.md) | not yet |  |
 | [`java_method`](../reference/sql/functions/java_method.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
 | [`python_worker_logs`](../reference/sql/functions/python_worker_logs.md) | not yet |  |
 | [`reflect`](../reference/sql/functions/reflect.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
@@ -76,6 +75,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Result cache, reproducible results (Krishiv extensions, off by default)](../concepts/known-differences.md#result-cache-reproducible-results-krishiv-extensions-off-by-default) |
 | [`EXPLAIN FORMAT JSON`, `EXPLAIN ANALYZE`, `EXPLAIN VERBOSE` (Krishiv extensions)](../concepts/known-differences.md#explain-format-json-explain-analyze-explain-verbose-krishiv-extensions) |
 | [Writers leave a `_krishiv_log` directory](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory) |
+| [An unset `spark.sql.warehouse.dir` has no value](../concepts/known-differences.md#an-unset-sparksqlwarehousedir-has-no-value) |
 | [Zstandard text files under the Spark 3.5 and 4.0 profiles](../concepts/known-differences.md#zstandard-text-files-under-the-spark-35-and-40-profiles) |
 | [A compressed text chunk that inflates past 128 MiB](../concepts/known-differences.md#a-compressed-text-chunk-that-inflates-past-128-mib) |
 | [A malformed value of a Spark config key fails at `SET`](../concepts/known-differences.md#a-malformed-value-of-a-spark-config-key-fails-at-set) |

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use krishiv_memory::{SpillError, SpillFile, SpillWriter};
 use krishiv_types::batch::Batch;
 
-use super::{Spiller, bump, row_chunks, spill_chunk};
+use super::{Run, Spiller, bump, row_chunks, spill_chunk};
 use crate::aggregate::rowtable::RowTable;
 use crate::error::{Result, internal};
 
@@ -98,6 +98,41 @@ impl Spiller {
             .spill_write_max_ns
             .fetch_max(ns, AtomicOrdering::Relaxed);
     }
+}
+
+/// Makes the per-partition tasks of `runs` at `level`: runs of one
+/// partition merge in partition-index order (stable), so order-sensitive
+/// aggregates merge deterministically whatever thread spilled first.
+///
+/// # Errors
+/// `INTERNAL_ERROR` when the runs of one level differ in width.
+pub(super) fn tasks_of(
+    mut runs: Vec<Run>,
+    level: u32,
+    tasks: &mut Vec<(u32, Vec<SpillFile>)>,
+) -> Result<()> {
+    runs.sort_by_key(|r| r.partition);
+    let width = runs.first().map_or(0, |r| r.files.len());
+    if runs.iter().any(|r| r.files.len() != width) {
+        return Err(internal(format!(
+            "aggregate spill runs of level {level} differ in width"
+        )));
+    }
+    let mut by_part: Vec<Vec<SpillFile>> = (0..width).map(|_| Vec::new()).collect();
+    for run in runs {
+        for (p, f) in run.files.into_iter().enumerate() {
+            if let Some(f) = f {
+                by_part[p].push(f);
+            }
+        }
+    }
+    tasks.extend(
+        by_part
+            .into_iter()
+            .filter(|f| !f.is_empty())
+            .map(|f| (level, f)),
+    );
+    Ok(())
 }
 
 #[cfg(test)]
