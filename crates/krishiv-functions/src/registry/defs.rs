@@ -738,7 +738,9 @@ fn seconds_input() -> InputType {
     ))
 }
 
-/// The `(date[, time[, zone]])` forms of `make_timestamp`.
+/// The `(date[, time[, zone]])` forms of `make_timestamp`. The zone is checked, never cast: Spark's
+/// `MakeTimestampFromDateTime` takes it as `ExpectsInputTypes`, so a number, boolean, binary, date or
+/// timestamp zone is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` (registry matrix, 4.3.0).
 fn make_timestamp_date_inputs(n: usize) -> Vec<InputType> {
     let time = InputType::OneOf(
         (0..=DataType::TIME_MAX_PRECISION)
@@ -748,7 +750,7 @@ fn make_timestamp_date_inputs(n: usize) -> Vec<InputType> {
     [
         InputType::Strict(DataType::Date),
         time,
-        exact(DataType::String),
+        InputType::Strict(DataType::String),
     ]
     .into_iter()
     .take(n)
