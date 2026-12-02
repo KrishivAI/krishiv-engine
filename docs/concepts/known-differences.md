@@ -71,6 +71,14 @@ of it inflates to more than 128 MiB that Krishiv would have to hold at once: for
 read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
 limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
 
+## UTF-16 and UTF-32 CSV and JSON files need `multiLine`
+
+CSV and JSON reads take `encoding` UTF-16, UTF-16LE, UTF-16BE and UTF-32 with `multiLine` set: the file is read whole
+and decoded as Spark decodes it. Without `multiLine`, Spark refuses such a JSON read, and reads a CSV file by
+splitting its bytes on `\n`, which returns damaged rows; Krishiv refuses both, the JSON read with Spark's message and
+the CSV read with `KRISHIV_UNSUPPORTED_FEATURE`. A JSON read with UTF-16LE or UTF-16BE and a `lineSep` (which Spark
+reads line by line) is refused too. Writing CSV or JSON in these charsets is not supported yet.
+
 ## A malformed value of a Spark config key fails at `SET`
 
 A Spark key that Krishiv maps to a typed setting (for example

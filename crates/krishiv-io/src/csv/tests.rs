@@ -132,7 +132,7 @@ fn ddl_type(t: &str) -> DataType {
     }
 }
 
-fn ddl(s: &str) -> SchemaRef {
+pub(super) fn ddl(s: &str) -> SchemaRef {
     let mut fields = Vec::new();
     let mut depth = 0;
     let mut start = 0;
@@ -292,7 +292,7 @@ pub(super) fn read(
     read_split(bytes, o, req, ByteRange::whole(bytes.len() as u64))
 }
 
-fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
+pub(super) fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
     let mut rows = Vec::new();
     for b in batches {
         for i in 0..b.num_rows() {

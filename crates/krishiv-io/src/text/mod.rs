@@ -235,15 +235,30 @@ pub(crate) enum Charset {
     Latin1,
     /// US-ASCII: bytes above 0x7F are malformed.
     Ascii,
+    /// UTF-16 as Java's `UTF-16` decodes it: a byte order mark decides the
+    /// byte order and is dropped; without one, big endian.
+    Utf16,
+    /// UTF-16LE; a leading U+FEFF is dropped, as Spark's readers drop it.
+    Utf16Le,
+    /// UTF-16BE; a leading U+FEFF is dropped.
+    Utf16Be,
+    /// UTF-32 as Java's `UTF-32` decodes it: a byte order mark decides the
+    /// byte order and is dropped; without one, big endian.
+    Utf32,
 }
+
+/// The charsets Spark's CSV and JSON readers accept (`CharsetProvider`'s
+/// valid set), as its `INVALID_PARAMETER_VALUE.CHARSET` lists them.
+const SPARK_CHARSETS: &str = "iso-8859-1, us-ascii, utf-16, utf-16be, utf-16le, utf-32, utf-8";
 
 impl Charset {
     /// The charset named by the option (Java names and aliases,
-    /// case-insensitive).
+    /// case-insensitive). `owner` names the options class in Spark's error
+    /// (`CSVOptions`, `JSONOptionsInRead`).
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for any other charset.
-    pub(crate) fn parse(name: Option<&str>) -> crate::error::Result<Self> {
+    /// `INVALID_PARAMETER_VALUE.CHARSET` for any other charset.
+    pub(crate) fn parse(name: Option<&str>, owner: &str) -> crate::error::Result<Self> {
         let Some(name) = name else {
             return Ok(Self::Utf8);
         };
@@ -253,9 +268,82 @@ impl Charset {
             "ISO-8859-1" | "ISO8859-1" | "LATIN1" | "ISO-LATIN-1" | "L1" | "8859-1" | "CP819"
             | "IBM819" => Ok(Self::Latin1),
             "US-ASCII" | "ASCII" | "ASCII7" | "646" | "ISO646-US" => Ok(Self::Ascii),
-            _ => Err(unsupported(format!(
-                "the file encoding {name} (UTF-8, ISO-8859-1 and US-ASCII are supported)"
-            ))),
+            "UTF-16" => Ok(Self::Utf16),
+            "UTF-16LE" => Ok(Self::Utf16Le),
+            "UTF-16BE" => Ok(Self::Utf16Be),
+            "UTF-32" => Ok(Self::Utf32),
+            _ => Err(krishiv_common::error::InvalidParameterValueCharset {
+                parameter: "`charset`".to_owned(),
+                function_name: format!("`{owner}`"),
+                charsets: SPARK_CHARSETS.to_owned(),
+                charset: name.to_owned(),
+            }
+            .into()),
+        }
+    }
+
+    /// Whether ASCII characters are single bytes of the same value, so lines
+    /// can be found in the bytes. UTF-16 and UTF-32 files are read whole.
+    pub(crate) fn ascii_compatible(self) -> bool {
+        matches!(self, Self::Utf8 | Self::Latin1 | Self::Ascii)
+    }
+
+    /// Refuses what a CSV or JSON scan cannot read in this charset: a
+    /// UTF-16 or UTF-32 file is read only with `multiLine` (as a whole) and
+    /// never written. JSON keeps Spark's messages; Spark's CSV reader splits
+    /// such a file on `\n` bytes and returns damaged rows, refused here.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` / `KRISHIV_UNSUPPORTED_FEATURE`.
+    pub(crate) fn check_scan(
+        self,
+        format: &str,
+        multi_line: bool,
+        writing: bool,
+        line_sep: bool,
+    ) -> crate::error::Result<()> {
+        if self.ascii_compatible() {
+            return Ok(());
+        }
+        let name = self.name();
+        if writing {
+            return Err(unsupported(format!("writing {format} files in {name}")));
+        }
+        if multi_line {
+            return Ok(());
+        }
+        Err(match (format, self) {
+            ("json", Self::Utf16 | Self::Utf32) => invalid_option(
+                format,
+                "encoding",
+                name,
+                &format!(
+                    "The {name} encoding must not be included in the denyList when multiLine is \
+                     disabled: UTF-16, UTF-32"
+                ),
+            ),
+            ("json", _) if !line_sep => invalid_option(
+                format,
+                "encoding",
+                name,
+                &format!("The lineSep option must be specified for the {name} encoding"),
+            ),
+            _ => unsupported(format!(
+                "reading {format} files in {name} without multiLine (set multiLine to true)"
+            )),
+        })
+    }
+
+    /// The Java name of the charset.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Latin1 => "ISO-8859-1",
+            Self::Ascii => "US-ASCII",
+            Self::Utf16 => "UTF-16",
+            Self::Utf16Le => "UTF-16LE",
+            Self::Utf16Be => "UTF-16BE",
+            Self::Utf32 => "UTF-32",
         }
     }
 
@@ -282,11 +370,24 @@ impl Charset {
                         .collect(),
                 ),
             },
+            Self::Utf16 => match bytes {
+                [0xFF, 0xFE, rest @ ..] => Cow::Owned(utf16(rest, false)),
+                [0xFE, 0xFF, rest @ ..] => Cow::Owned(utf16(rest, true)),
+                _ => Cow::Owned(utf16(bytes, true)),
+            },
+            Self::Utf16Le => Cow::Owned(drop_bom(utf16(bytes, false))),
+            Self::Utf16Be => Cow::Owned(drop_bom(utf16(bytes, true))),
+            Self::Utf32 => match bytes {
+                [0xFF, 0xFE, 0, 0, rest @ ..] => Cow::Owned(utf32(rest, false)),
+                [0, 0, 0xFE, 0xFF, rest @ ..] => Cow::Owned(utf32(rest, true)),
+                _ => Cow::Owned(utf32(bytes, true)),
+            },
         }
     }
 
     /// `text` in this charset; characters it cannot hold become `?`, as
-    /// Java's encoders write them.
+    /// Java's encoders write them. UTF-16 and UTF-32 are written without a
+    /// byte order mark, big endian unless named otherwise.
     pub(crate) fn encode(self, text: &str, out: &mut Vec<u8>) {
         match self {
             Self::Utf8 => out.extend_from_slice(text.as_bytes()),
@@ -295,7 +396,63 @@ impl Charset {
                 text.chars()
                     .map(|c| u8::try_from(c).ok().filter(u8::is_ascii).unwrap_or(b'?')),
             ),
+            Self::Utf16 | Self::Utf16Be => {
+                out.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+            }
+            Self::Utf16Le => out.extend(text.encode_utf16().flat_map(u16::to_le_bytes)),
+            Self::Utf32 => out.extend(text.chars().flat_map(|c| u32::from(c).to_be_bytes())),
         }
+    }
+}
+
+/// UTF-16 code units in one byte order as text: unpaired surrogates and an
+/// odd last byte become U+FFFD, as Java's decoder replaces them.
+fn utf16(bytes: &[u8], big_endian: bool) -> String {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    let odd = !rest.is_empty();
+    let units = pairs.iter().map(|&pair| {
+        if big_endian {
+            u16::from_be_bytes(pair)
+        } else {
+            u16::from_le_bytes(pair)
+        }
+    });
+    let mut s: String = char::decode_utf16(units)
+        .map(|c| c.unwrap_or('\u{fffd}'))
+        .collect();
+    if odd {
+        s.push('\u{fffd}');
+    }
+    s
+}
+
+/// UTF-32 code points in one byte order as text: values that are not
+/// Unicode scalar values and a partial last unit become U+FFFD.
+fn utf32(bytes: &[u8], big_endian: bool) -> String {
+    let (units, rest) = bytes.as_chunks::<4>();
+    let partial = !rest.is_empty();
+    let mut s: String = units
+        .iter()
+        .map(|&unit| {
+            let v = if big_endian {
+                u32::from_be_bytes(unit)
+            } else {
+                u32::from_le_bytes(unit)
+            };
+            char::from_u32(v).unwrap_or('\u{fffd}')
+        })
+        .collect();
+    if partial {
+        s.push('\u{fffd}');
+    }
+    s
+}
+
+/// `text` without a leading U+FEFF.
+fn drop_bom(text: String) -> String {
+    match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
     }
 }
 

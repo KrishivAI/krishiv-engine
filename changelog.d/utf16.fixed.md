@@ -1,0 +1,1 @@
+CSV and JSON reads with `multiLine` decode UTF-16, UTF-16LE, UTF-16BE and UTF-32 files as Spark 4.3.0 does (a byte order mark decides for UTF-16 and UTF-32, big endian without one); without `multiLine` they are refused with Spark's messages for JSON. An `encoding` Spark does not accept is `INVALID_PARAMETER_VALUE.CHARSET`.

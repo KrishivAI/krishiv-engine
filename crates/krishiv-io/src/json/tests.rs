@@ -85,7 +85,7 @@ fn ddl_type(t: &str) -> DataType {
     }
 }
 
-fn ddl(s: &str) -> SchemaRef {
+pub(super) fn ddl(s: &str) -> SchemaRef {
     let mut fields = Vec::new();
     let mut depth = 0;
     let mut start = 0;
@@ -1281,7 +1281,6 @@ fn multi_line_records_span_lines() {
 
 #[test]
 fn encodings_and_line_separators() {
-    use ErrorClass::KrishivUnsupportedFeature as Unsupported;
     // Latin-1 and ASCII decode; invalid bytes become U+FFFD like Spark.
     let latin = [b'{', b'"', b'a', b'"', b':', b'"', 0xE9, b'"', b'}', b'\n'];
     let schema = ddl("a string");
@@ -1295,7 +1294,7 @@ fn encodings_and_line_separators() {
     assert_eq!(rows_of(&got), [vec![Some("�".into())]]);
     let o = options(&serde_json::json!({"encoding": "EBCDIC"}));
     let e = read(b"{}\n", &o, &ScanRequest::all(Arc::clone(&schema))).expect_err("charset");
-    assert_eq!(e.error_class(), Unsupported);
+    assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
     let o = options(&serde_json::json!({"lineSep": ";"}));
     let got = read(b"{\"a\":1};{\"a\":2};", &o, &ScanRequest::all(ddl("a int"))).expect("read");
     assert_eq!(
@@ -1609,7 +1608,7 @@ fn read_path_option_negatives() {
         &ScanRequest::all(ddl("a int")),
     )
     .expect_err("bad charset");
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
     let e = super::options::JsonOptions::new(&options(&serde_json::json!({"lineSep": ""})), false)
         .expect_err("empty lineSep");
     assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
@@ -1632,9 +1631,7 @@ fn read_path_option_negatives() {
 
 #[test]
 fn bad_option_values_are_typed_errors() {
-    use ErrorClass::{
-        KrishivInvalidFormatOptionValue as Invalid, KrishivUnsupportedFeature as Unsupported,
-    };
+    use ErrorClass::KrishivInvalidFormatOptionValue as Invalid;
     for opts in [
         serde_json::json!({"mode": "WHATEVER"}),
         serde_json::json!({"samplingRatio": "0"}),
@@ -1673,7 +1670,11 @@ fn bad_option_values_are_typed_errors() {
     let Err(e) = super::options::JsonOptions::new(&o, true) else {
         panic!("want an error for {opts}")
     };
-    assert_eq!(e.error_class(), Unsupported, "{opts}");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidParameterValueCharset,
+        "{opts}"
+    );
     let o = options(&serde_json::json!({"compression": "zstd"}));
     let Err(e) = super::options::JsonOptions::new(&o, true) else {
         panic!("want an error for zstd")

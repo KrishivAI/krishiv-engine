@@ -266,7 +266,6 @@ fn wholetext_reads_one_row() {
 
 #[test]
 fn encodings_and_line_separators() {
-    use ErrorClass::KrishivUnsupportedFeature as Unsupported;
     // Latin-1 decodes; invalid bytes become U+FFFD like Spark.
     let latin = [0xE9, b'\n'];
     for (name, value) in [("encoding", "ISO-8859-1"), ("charset", "LATIN1")] {
@@ -287,7 +286,7 @@ fn encodings_and_line_separators() {
         .expect("parse")
         .0;
     let e = super::options::TextOptions::new(&e, false).expect_err("charset");
-    assert_eq!(e.error_class(), Unsupported);
+    assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
     // A custom separator splits lines and ends written ones.
     let o = options(&serde_json::json!({"lineSep": ";"}));
     let got = read(b"a;b;", &o, &ScanRequest::all(value_schema())).expect("read");

@@ -71,7 +71,15 @@ impl TextOptions {
         if writing {
             write_codec(o)?;
         }
-        let charset = Charset::parse(o.str("encoding").or_else(|| o.str("charset")))?;
+        let charset = Charset::parse(
+            o.str("encoding").or_else(|| o.str("charset")),
+            "TextOptions",
+        )?;
+        if !charset.ascii_compatible() {
+            return Err(crate::error::unsupported(
+                "text files in UTF-16 or UTF-32 (read them with the CSV reader and multiLine)",
+            ));
+        }
         let line_sep = LineSep::parse(o.str("lineSep"), charset, "text")?;
         Ok(Self {
             wholetext: o.bool("wholetext").unwrap_or(false),

@@ -103,13 +103,15 @@ fn custom_line_separators_and_a_last_line_without_one() {
 
 #[test]
 fn charsets_decode_and_encode_like_java() {
-    assert_eq!(Charset::parse(None).expect("utf8"), Charset::Utf8);
-    assert_eq!(Charset::parse(Some("latin1")).expect("l1"), Charset::Latin1);
-    assert_eq!(
-        Charset::parse(Some("us_ascii")).expect("ascii"),
-        Charset::Ascii
-    );
-    assert!(Charset::parse(Some("UTF-16")).is_err());
+    let parse = |name| Charset::parse(name, "CSVOptions");
+    assert_eq!(parse(None).expect("utf8"), Charset::Utf8);
+    assert_eq!(parse(Some("latin1")).expect("l1"), Charset::Latin1);
+    assert_eq!(parse(Some("us_ascii")).expect("ascii"), Charset::Ascii);
+    assert_eq!(parse(Some("utf-16")).expect("utf16"), Charset::Utf16);
+    assert_eq!(parse(Some("UTF-16LE")).expect("le"), Charset::Utf16Le);
+    assert_eq!(parse(Some("utf-16be")).expect("be"), Charset::Utf16Be);
+    assert_eq!(parse(Some("UTF-32")).expect("utf32"), Charset::Utf32);
+    assert!(parse(Some("EBCDIC")).is_err());
     assert_eq!(Charset::Latin1.decode(b"a\xe9"), "a\u{e9}");
     assert_eq!(Charset::Ascii.decode(b"a\xe9"), "a\u{fffd}");
     assert_eq!(Charset::Utf8.decode(b"a\xff"), "a\u{fffd}");
@@ -119,6 +121,41 @@ fn charsets_decode_and_encode_like_java() {
     out.clear();
     Charset::Ascii.encode("\u{e9}z", &mut out);
     assert_eq!(out, b"?z");
+}
+
+#[test]
+fn utf16_and_utf32_decode_like_java() {
+    // `UTF-16`: the mark decides and is dropped; big endian without one.
+    assert_eq!(Charset::Utf16.decode(b"\xff\xfea\x00"), "a");
+    assert_eq!(Charset::Utf16.decode(b"\xfe\xff\x00a"), "a");
+    assert_eq!(Charset::Utf16.decode(b"\x00a"), "a");
+    // Named orders drop only a matching mark.
+    assert_eq!(Charset::Utf16Le.decode(b"\xff\xfea\x00"), "a");
+    assert_eq!(Charset::Utf16Be.decode(b"\xff\xfe\x00a"), "\u{fffe}a");
+    // Unpaired surrogates and an odd last byte are U+FFFD.
+    assert_eq!(
+        Charset::Utf16Be.decode(b"\xd8\x3d\x00a\x00"),
+        "\u{fffd}a\u{fffd}"
+    );
+    assert_eq!(Charset::Utf16Le.decode(b"\x3d\xd8\x00\xde"), "\u{1f600}");
+    assert_eq!(Charset::Utf32.decode(b"\x00\x00\x00a"), "a");
+    assert_eq!(Charset::Utf32.decode(b"\xff\xfe\x00\x00a\x00\x00\x00"), "a");
+    assert_eq!(
+        Charset::Utf32.decode(b"\x00\x00\xfe\xff\x00\x11\x00\x00"),
+        "\u{fffd}"
+    );
+    let mut out = Vec::new();
+    for (cs, want) in [
+        (Charset::Utf16, &b"\x00\n"[..]),
+        (Charset::Utf16Be, b"\x00\n"),
+        (Charset::Utf16Le, b"\n\x00"),
+        (Charset::Utf32, b"\x00\x00\x00\n"),
+    ] {
+        out.clear();
+        cs.encode("\n", &mut out);
+        assert_eq!(out, want, "{cs:?}");
+        assert!(!cs.ascii_compatible());
+    }
 }
 
 #[test]
