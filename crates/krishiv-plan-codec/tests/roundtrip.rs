@@ -649,6 +649,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "legacy_charset_switches"
             | "legacy_time_parser"
             | "binary_output_style"
+            | "second_offsets"
             | "spark_version"
             | "session_zone_name"
             | "aggregate_filter"
@@ -670,10 +671,13 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "aggregate_bitmaps"
             | "aggregate_hll_sketches"
             | "aggregate_theta_sketches"
+            | "aggregate_kll_sketches"
+            | "aggregate_tuple_sketches"
             | "options_map_literal"
             | "nested_literals"
             | "file_source_schema"
-            | "local_relation_source" => 6,
+            | "local_relation_source"
+            | "timestamp_nanos" => 6,
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")

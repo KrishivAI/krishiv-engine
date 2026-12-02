@@ -77,9 +77,9 @@ returns all rows, `teardown()`; optional `begin_measure()/end_measure()` bracket
   line protocol until the Python facade can execute queries. Tables are Parquet views registered at `setup()`; `timed_run` reports
   runner-side seconds, `run` dumps the result to Parquet (outside the timed region) and returns the rows for correctness checks.
   Build (always `dist` at the shipped x86-64-v3 level; the runner refuses to start on a CPU without it), with branch alignment on x86-64:
-  `RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries' cargo build --profile dist -p krishiv-bench-runner` (on arm64: `-C target-cpu=neoverse-n1`, no alignment flag).
+  `cargo xtask pgo runner` on x86-64 Linux: `RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries'` plus the checked-in PGO profile of the shipped builds (`-Cprofile-use=... -C llvm-args=-pgso=false`, from `cargo xtask pgo use`), then `cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli -p krishiv-bench-runner --features krishiv-cli/<the release features>` (the profile applies only to that invocation's crate ids; it checks them with `cargo xtask pgo check-ids`) and a copy to `target/dist/`. The same command line without the profile flags gives the unprofiled build (an A/B of PGO itself); on arm64: `-C target-cpu=neoverse-n1`, no alignment flag, no profile.
   The alignment flag keeps jumps off 32-byte boundaries: on Intel cores with the JCC erratum (the laptop) four plain builds of one commit spread 2.9% in user cycles on six scan-bound TPC-H queries from code placement alone, and two aligned builds agree to 0.01%; on Ice Lake and Zen 2 it was neutral (research `gap-ledger.md` §4 item 11). Shipped binaries do not use it yet.
-  The result's engine `config` records `build_profile`, `target_cpu` and `branch_align` (from `krishiv-bench-runner --build-info`). Override the path with `$KRISHIV_BENCH_RUNNER`.
+  The result's engine `config` records `build_profile`, `target_cpu`, `branch_align` and `pgo` (`use`, `generate` or `off`; from `krishiv-bench-runner --build-info`). Override the path with `$KRISHIV_BENCH_RUNNER`.
 - `polars` (lazy `scan_parquet` + `SQLContext`), `datafusion` (datafusion-python, fair spill pool), `spark-local` (Spark 4.2 `local[N]`, AQE on,
   `shuffle.partitions` = cores) and `sail` (pysail Spark Connect server on loopback, pinned pyspark client): used by `reproduce`, hosted by
   `worker.py` (one process session per engine). Versions are pinned in `pyproject.toml`/`uv.lock`; Java 21 must be on `PATH` for Spark.
@@ -211,6 +211,9 @@ matching frame from the leaf up and shared per 20 ms bin); DuckDB warm median pl
 build/probe by child rows). Output `$KRISHIV_DATA/results/<ts>_ledger_<suite>_sf<N>.json` and `.md`: the per-query and
 per-bucket tables with a "geomean if this bucket's positive gap were zero" column and the delta against the previous
 ledger of the same suite. `other` has no DuckDB counterpart, so its gap is an upper bound. Runs hold the bench lock.
+DuckDB runs its own text of a query where one exists (ClickBench q29, `queries/<suite>/duckdb/`), as `abba` does; a
+query whose two engines return different row counts is reported as failed and gets no ratio.
+Against a previous ledger from before this (DuckDB on Krishiv's text), deltas are shown only for queries with one text.
 
 ## Minimise a differing query (`krishiv-bench minimize`)
 ```bash

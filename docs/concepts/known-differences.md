@@ -28,6 +28,13 @@ The parameters inside an error message follow Spark 4.x, also for a Spark
 (`` `spark_catalog`.`dummy` ``) where Spark 3.5 names it without
 (`` `dummy` ``).
 
+## Python UDF errors with an older PySpark client
+
+In server mode a Python UDF worker runs the result checks of Spark 4.2.0 with every client version. Where the
+client's PySpark (3.5, or an older 4.x) has no error class of that name, the exception keeps its Python type and its
+message is the 4.2.0 class name and its parameters. For example, a grouped map that returns the wrong columns raises
+`[RESULT_COLUMN_NAMES_MISMATCH]` where Spark 3.5 raises `[RESULT_COLUMNS_MISMATCH_FOR_PANDAS_UDF]`.
+
 ## Result cache, reproducible results (Krishiv extensions, off by default)
 
 `krishiv.resultCache.enabled` and `krishiv.deterministicOrder` add behaviour Spark does not have; with
@@ -49,6 +56,20 @@ writing files under their final names plus `_SUCCESS`. The underscore prefix hid
 Spark readers, but other tools that list the directory see it. `krishiv.sql.files.commitProtocol=NONE` selects
 Spark's plain commit for a new directory; a directory that already has a log keeps being written through it, so
 do not delete the log from a table you still append to.
+
+## Zstandard text files under the Spark 3.5 and 4.0 profiles
+
+CSV, JSON and text reads decompress `.zst` and `.zstd` files from the 4.1 profile on. Under the 3.5 and 4.0 profiles
+Krishiv refuses them with `KRISHIV_UNSUPPORTED_FEATURE`: stock Spark 3.5.9 and 4.0.5 fail on `.zst`, and read a
+`.zstd` file's compressed bytes as text, which Krishiv does not do. `krishiv.io.text.compressionSuffixes = extended`
+(an admin setting) reads both there.
+
+## A compressed text chunk that inflates past 128 MiB
+
+A read of a compressed CSV, JSON or text file fails with `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` when one 64 KiB chunk
+of it inflates to more than 128 MiB that Krishiv would have to hold at once: for Zstandard, one record, or a file
+read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
+limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
 
 ## A malformed value of a Spark config key fails at `SET`
 
@@ -193,11 +214,10 @@ had the declared ones. Krishiv refuses such a result instead, and the error depe
   a column declared `NOT NULL` fails with `PYTHON_EXCEPTION`: see the last paragraph of
   [Several grouped-aggregate pandas UDFs in one `agg`](#several-grouped-aggregate-pandas-udfs-in-one-agg).
 
-A `mapInArrow` result with more columns than declared is refused too by the server (Spark reads the declared columns
+A `mapInArrow` result with more columns than declared is refused by the server too (Spark reads the declared columns
 and ignores the rest when the setting is off, as the embedded runtime does; with it on, all raise
-`ARROW_TYPE_MISMATCH`). Krishiv does not know the client's Spark version
-here, so the setting is honoured whatever the version: under a Spark 3.5 or 4.0 client, which has no such setting,
-setting it still turns the check on.
+`ARROW_TYPE_MISMATCH`). Krishiv does not know the client's Spark version here, so the setting is honoured whatever
+the version: under a Spark 3.5 or 4.0 client, which has no such setting, setting it still turns the check on.
 
 ## Python UDF workers per session (server mode)
 
@@ -301,6 +321,28 @@ returning a result:
   not by the collation;
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
+
+## `createDataFrame` inputs in Python
+
+The embedded Python package checks and converts rows as classic PySpark does, which differs from the Spark Connect
+client in three places:
+
+- A list of scalar values or a string with no schema (`createDataFrame([1, 2, 3])`) raises
+  `CANNOT_INFER_SCHEMA_FOR_TYPE`; the Connect client makes one column of it. Pass a schema (`"int"`) or rows.
+- An `int` for a `DOUBLE` field raises `FIELD_DATA_TYPE_UNACCEPTABLE_WITH_NAME`, and is NULL with
+  `verifySchema=False`; the Connect client converts it.
+- A NumPy `datetime64` or `timedelta64` array in seconds, milliseconds or nanoseconds is accepted, its values
+  truncated to microseconds; Spark takes only microseconds (and days for dates) and fails for these units. NumPy
+  datetimes are `timestamp_ntz`, as in Spark.
+
+An Arrow producer other than a `pyarrow.Table` (a Polars result, categorical columns included) is accepted and its
+columns are matched to an explicit schema by position; PySpark does not read such objects as Arrow data.
+
+In a session zone with daylight saving time, the Connect client raises for a naive time in a `pyarrow.Table` that
+the clock skips or repeats, and for a pandas time it skips (a pandas cell nested in a struct, array or map also for a
+repeated one). Krishiv converts them: a skipped time of an Arrow table or of pandas becomes the end of the gap, a
+repeated time of an Arrow table is the earlier instant, and a repeated pandas time is the later one, which is Spark's
+answer for a pandas datetime column.
 
 ## `describe`, `summary`, `freqItems` and sampling in Python
 
@@ -482,7 +524,19 @@ thread that runs the action. `removeTag` of a tag the thread does not have does 
 
 Global temporary views (`createGlobalTempView`, `CREATE GLOBAL TEMPORARY VIEW`) belong to the session that
 made them: another session, `spark.newSession()` included, does not see `global_temp.<name>`. In Spark they are
-shared by every session of the application.
+shared by every session of the application. Sharing them across `newSession()` on a server would cross principals,
+so it stays per session.
+
+## ORC files
+
+ORC files are not supported in 0.3.x: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
+`KRISHIV_UNSUPPORTED_FEATURE`.
+
+## Window pandas UDFs in an embedded session
+
+A grouped-aggregate pandas UDF used as a window function (`agg_udf("v").over(window)`, where `agg_udf` is a
+`pandas_udf(.., GROUPED_AGG)`) is not
+supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs it.
 
 ## `krishiv server` (Spark Connect)
 

@@ -65,8 +65,8 @@ pub struct ExecConfig {
     /// Hash joins use the row layout and its size-adaptive index
     /// (`krishiv.exec.join.rowLayout`; P2-T158).
     pub join_row_layout: bool,
-    /// A tiny build with one integer key is probed through an array indexed
-    /// by the key (`krishiv.exec.join.directIndex`; perf lever J1).
+    /// A small build with one integer key is probed through an array indexed
+    /// by the key (`krishiv.exec.join.directIndex`; perf levers J1, J2).
     pub join_direct_index: bool,
     /// Level-0 radix bits of a row-layout join build
     /// (`krishiv.exec.join.radixBits`, 3 to 6).
@@ -1076,6 +1076,15 @@ impl TaskContext {
     /// closures have run so far (a closure counts once it returns).
     pub(crate) fn blocking_time(&self) -> Duration {
         Duration::from_nanos(self.blocking_ns.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The counter [`run_blocking`](Self::run_blocking) adds to, for a
+    /// source's state: `get_data` has no context, so a source that runs
+    /// work on the blocking pool adds its run time here
+    /// (`operators::sort::counted`) and the driver counts it as the
+    /// source's compute, not as a wait.
+    pub(crate) fn blocking_counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.blocking_ns)
     }
 
     /// The operator this context belongs to.

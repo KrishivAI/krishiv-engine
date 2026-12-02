@@ -191,6 +191,7 @@ name = "krishiv"
 source = { editable = "." }
 dependencies = [
     { name = "pyarrow" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 
 [package.optional-dependencies]
@@ -218,6 +219,7 @@ requires-dist = [
     { name = "pandas", marker = "extra == 'pandas'", specifier = ">=2.2" },
     { name = "pyarrow", specifier = ">=16" },
     { name = "pyarrow", marker = "extra == 'pandas'", specifier = ">=16" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 provides-extras = ["pandas", "pyarrow"]
 

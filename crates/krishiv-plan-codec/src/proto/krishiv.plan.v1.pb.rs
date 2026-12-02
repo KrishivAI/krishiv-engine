@@ -139,6 +139,15 @@ pub struct ExprEnv {
     /// feature: spark_version
     #[prost(string, optional, tag = "12")]
     pub spark_version: ::core::option::Option<::prost::alloc::string::String>,
+    /// `spark.sql.files.supportSecondOffsetFormat`: whether the default `timestampFormat` of
+    /// `to_json`, `to_csv` and `to_xml` keeps an offset's seconds (`\[XXXXX\]`, true, the Spark 4
+    /// default) or drops them (`XXX`, false, the 3.5 profile). True is written only for a plan that
+    /// calls one of them, and lists the feature: a reader without it would drop the seconds. Absent
+    /// means what every plan written before the field meant: false for a plan that calls one of them
+    /// (the seconds are dropped), true for any other plan (where it changes nothing).
+    /// feature: second_offsets
+    #[prost(bool, optional, tag = "13")]
+    pub second_offsets: ::core::option::Option<bool>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExplainNode {
@@ -1757,8 +1766,11 @@ pub struct PythonUdfFunction {
 pub struct DataType {
     #[prost(enumeration = "data_type::Kind", tag = "1")]
     pub kind: i32,
-    /// `KIND_DECIMAL` and `KIND_TIME` only. A `KIND_TIME` precision of 7 to 9
-    /// (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos.
+    /// `KIND_DECIMAL`, `KIND_TIME`, `KIND_TIMESTAMP_NANOS` and
+    /// `KIND_TIMESTAMP_NTZ_NANOS` only. A `KIND_TIME` precision of 7 to 9
+    /// (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos; the two
+    /// nanosecond timestamp kinds (Spark 4.3's `TIMESTAMP_LTZ(p)` and
+    /// `TIMESTAMP_NTZ(p)`) hold 7 to 9.
     #[prost(uint32, tag = "2")]
     pub precision: u32,
     /// `KIND_DECIMAL` only.
@@ -1849,6 +1861,10 @@ pub mod data_type {
         Variant = 23,
         /// feature: udt_type
         Udt = 24,
+        /// feature: timestamp_nanos_types
+        TimestampNanos = 25,
+        /// feature: timestamp_nanos_types
+        TimestampNtzNanos = 26,
     }
     impl Kind {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -1882,6 +1898,8 @@ pub mod data_type {
                 Self::CollatedString => "KIND_COLLATED_STRING",
                 Self::Variant => "KIND_VARIANT",
                 Self::Udt => "KIND_UDT",
+                Self::TimestampNanos => "KIND_TIMESTAMP_NANOS",
+                Self::TimestampNtzNanos => "KIND_TIMESTAMP_NTZ_NANOS",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1912,6 +1930,8 @@ pub mod data_type {
                 "KIND_COLLATED_STRING" => Some(Self::CollatedString),
                 "KIND_VARIANT" => Some(Self::Variant),
                 "KIND_UDT" => Some(Self::Udt),
+                "KIND_TIMESTAMP_NANOS" => Some(Self::TimestampNanos),
+                "KIND_TIMESTAMP_NTZ_NANOS" => Some(Self::TimestampNtzNanos),
                 _ => None,
             }
         }
@@ -2478,6 +2498,42 @@ pub enum AggregateFunction {
     /// `theta_intersection_agg(sketch)`.
     /// feature: theta_sketch_aggregates
     ThetaIntersectionAgg = 57,
+    /// `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+    /// feature: kll_sketch_aggregates
+    KllSketchAggBigint = 58,
+    /// `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+    /// feature: kll_sketch_aggregates
+    KllSketchAggFloat = 59,
+    /// `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+    /// feature: kll_sketch_aggregates
+    KllSketchAggDouble = 60,
+    /// `kll_merge_agg_*(sketch\[, k\])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+    /// feature: kll_sketch_aggregates
+    KllMergeAggBigint = 61,
+    /// `kll_merge_agg_*(sketch\[, k\])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+    /// feature: kll_sketch_aggregates
+    KllMergeAggFloat = 62,
+    /// `kll_merge_agg_*(sketch\[, k\])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+    /// feature: kll_sketch_aggregates
+    KllMergeAggDouble = 63,
+    /// `tuple_sketch_agg_double(key, summary\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleSketchAggDouble = 64,
+    /// `tuple_sketch_agg_integer(key, summary\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleSketchAggInteger = 65,
+    /// `tuple_union_agg_double(sketch\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleUnionAggDouble = 66,
+    /// `tuple_union_agg_integer(sketch\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleUnionAggInteger = 67,
+    /// `tuple_intersection_agg_double(sketch\[, mode\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleIntersectionAggDouble = 68,
+    /// `tuple_intersection_agg_integer(sketch\[, mode\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleIntersectionAggInteger = 69,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2544,6 +2600,22 @@ impl AggregateFunction {
             Self::ThetaSketchAgg => "AGGREGATE_FUNCTION_THETA_SKETCH_AGG",
             Self::ThetaUnionAgg => "AGGREGATE_FUNCTION_THETA_UNION_AGG",
             Self::ThetaIntersectionAgg => "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG",
+            Self::KllSketchAggBigint => "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_BIGINT",
+            Self::KllSketchAggFloat => "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_FLOAT",
+            Self::KllSketchAggDouble => "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_DOUBLE",
+            Self::KllMergeAggBigint => "AGGREGATE_FUNCTION_KLL_MERGE_AGG_BIGINT",
+            Self::KllMergeAggFloat => "AGGREGATE_FUNCTION_KLL_MERGE_AGG_FLOAT",
+            Self::KllMergeAggDouble => "AGGREGATE_FUNCTION_KLL_MERGE_AGG_DOUBLE",
+            Self::TupleSketchAggDouble => "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE",
+            Self::TupleSketchAggInteger => "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER",
+            Self::TupleUnionAggDouble => "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE",
+            Self::TupleUnionAggInteger => "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER",
+            Self::TupleIntersectionAggDouble => {
+                "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE"
+            }
+            Self::TupleIntersectionAggInteger => {
+                "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER"
+            }
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2608,6 +2680,30 @@ impl AggregateFunction {
             "AGGREGATE_FUNCTION_THETA_UNION_AGG" => Some(Self::ThetaUnionAgg),
             "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG" => {
                 Some(Self::ThetaIntersectionAgg)
+            }
+            "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_BIGINT" => Some(Self::KllSketchAggBigint),
+            "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_FLOAT" => Some(Self::KllSketchAggFloat),
+            "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_DOUBLE" => Some(Self::KllSketchAggDouble),
+            "AGGREGATE_FUNCTION_KLL_MERGE_AGG_BIGINT" => Some(Self::KllMergeAggBigint),
+            "AGGREGATE_FUNCTION_KLL_MERGE_AGG_FLOAT" => Some(Self::KllMergeAggFloat),
+            "AGGREGATE_FUNCTION_KLL_MERGE_AGG_DOUBLE" => Some(Self::KllMergeAggDouble),
+            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE" => {
+                Some(Self::TupleSketchAggDouble)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER" => {
+                Some(Self::TupleSketchAggInteger)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE" => {
+                Some(Self::TupleUnionAggDouble)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER" => {
+                Some(Self::TupleUnionAggInteger)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE" => {
+                Some(Self::TupleIntersectionAggDouble)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER" => {
+                Some(Self::TupleIntersectionAggInteger)
             }
             _ => None,
         }

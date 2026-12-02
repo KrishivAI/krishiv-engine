@@ -170,6 +170,13 @@ pub fn is_calendar_struct(arrow: &ArrowType) -> bool {
         && *arrow == calendar_struct()
 }
 
+/// Whether `arrow` is the struct of a spatial value (`GEOMETRY` or `GEOGRAPHY`): `(srid, wkb)`, both children
+/// non-null (a NULL value holds empty ones).
+#[must_use]
+pub fn is_spatial_struct(arrow: &ArrowType) -> bool {
+    *arrow == spatial_struct()
+}
+
 /// Whether `arrow` is the struct of a variant value.
 #[must_use]
 pub fn is_variant_struct(arrow: &ArrowType) -> bool {
@@ -574,6 +581,8 @@ impl DataType {
                     // The tag is the engine's own `json()`, which writes INDETERMINATE as `string collate null`.
                     Self::from_canonical_json(tag)?
                 } else {
+                    // A tag names a type something already stored, so the nanosecond types read
+                    // whatever the session's flag says (the reader of the column decides).
                     crate::parse_data_type_in(tag, crate::TypeGrammar::V4_3Nanos)?
                 };
                 if depth + t.nesting_depth() > Self::MAX_NESTING_DEPTH {

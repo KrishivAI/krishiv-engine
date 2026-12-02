@@ -40,6 +40,9 @@ pub(crate) struct AggCore {
     /// A `HAVING` over the values, evaluated before the keys are decoded
     /// (`output_filter.rs`); set by instantiation, `None` by default.
     pub(crate) output_filter: Option<super::output_filter::OutputFilter>,
+    /// The bound of a top-N above on one value, tested before the keys are
+    /// decoded (`output_filter.rs`); set by instantiation, `None` by default.
+    pub(crate) output_bound: Option<super::output_filter::OutputBound>,
 }
 
 impl AggCore {
@@ -85,6 +88,7 @@ impl AggCore {
             rows,
             pairs,
             output_filter: None,
+            output_bound: None,
         })
     }
 
@@ -452,12 +456,12 @@ impl Table {
     /// is still being folded, see [`RowTable::wants_widen_early`]), if
     /// `reserve` grants the bytes it needs while it runs (returned to the
     /// caller after); a table that cannot stays narrow. No-op for other
-    /// tables.
+    /// tables. Returns the rows copied when it widened.
     pub(crate) fn widen_if(
         &mut self,
         early: bool,
         reserve: impl FnOnce(usize) -> bool,
-    ) -> Result<()> {
+    ) -> Result<Option<usize>> {
         if let Self::Rows(t) = self
             && (if early {
                 t.wants_widen_early()
@@ -466,9 +470,11 @@ impl Table {
             })
             && reserve(t.widen_bytes())
         {
+            let rows = t.len();
             t.widen()?;
+            return Ok(Some(rows));
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) fn not_worth_spilling(&self) -> bool {
