@@ -95,7 +95,7 @@ pub enum RunnerError {
 }
 
 /// How this runner was built, as
-/// `profile=<cargo profile> target-cpu=<cpu> branch-align=<32B|off>`. `--build-info` prints it
+/// `profile=<cargo profile> target-cpu=<cpu> branch-align=<32B|off> pgo=<use|generate|off>`. `--build-info` prints it
 /// followed by ` kernel-target=<name>`, the kernel target this run uses (`Target::best`: the
 /// CPU's, lowered by `KRISHIV_KERNEL_TARGET`).
 pub const BUILD_INFO: &str = concat!(
@@ -104,7 +104,9 @@ pub const BUILD_INFO: &str = concat!(
     " target-cpu=",
     env!("KRISHIV_BUILD_TARGET_CPU"),
     " branch-align=",
-    env!("KRISHIV_BUILD_BRANCH_ALIGN")
+    env!("KRISHIV_BUILD_BRANCH_ALIGN"),
+    " pgo=",
+    env!("KRISHIV_BUILD_PGO")
 );
 
 /// Name of the temporary view a `DUMP` writes from.
