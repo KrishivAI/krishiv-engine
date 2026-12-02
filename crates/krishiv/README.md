@@ -1,6 +1,6 @@
 # krishiv
 
-**Spark alternative in Rust: run Spark SQL and DataFrames embedded, vectorized on Arrow, no JVM.**
+**The compute engine for machine-generated data: run Spark SQL and DataFrames embedded, vectorized on Arrow, no JVM.**
 
 Krishiv runs inside your process: no cluster and no JVM. Queries follow Spark's SQL and DataFrame semantics and
 error classes, execute vectorized on Apache Arrow, and return Arrow record batches.
@@ -30,6 +30,18 @@ assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
 
 Actions are `async` and run on the session's own executor, so any runtime (or none, with
 `futures::executor::block_on`) can await them.
+
+<!-- whats-new:begin -->
+## What's new in 0.3
+
+- **A Spark Connect server.** `krishiv server` answers Spark Connect from a stock PySpark client (`pip install pyspark-client`): queries, DataFrame writes, `spark.catalog`, caching, artifacts, reattachable results and interrupts.
+- **Arrow Flight SQL.** In the Docker image the same port serves Flight SQL, so ADBC and Arrow JDBC drivers run statements and prepared statements.
+- **Lakehouse tables** (Delta is in the Docker image and the Python wheels; Iceberg, with its REST catalogs, is in the Docker image only; the release binary includes neither, see What each artifact includes).
+- **Security and access control.** TLS, client certificates and OIDC tokens; server access by token role or an external policy service (`GRANT` and `REVOKE` work in Rust library sessions only, not in `krishiv server`; row filters and column masks are planned); confined file paths; trusted impersonation for a front end acting for a user.
+- **Python UDFs in worker processes.** Scalar, pandas, Arrow, grouped, cogrouped, window and table-function UDFs run in sandboxed worker processes, kept apart per tenant.
+- **Operate it.** Workload management with resource groups, draining on SIGTERM, an admin API, `krishiv doctor`, query history with partition advice, and a console with catalog, SQL editor, sessions and plan pages.
+- **More Spark.** Many Spark 4.3 functions and syntax (`ASOF JOIN`, `TIME`, metric views, `JSON_TABLE`), the Python Data Source API, Avro and Protobuf functions, and a golden-test pass rate of about 90% against Spark 4.3.0.
+<!-- whats-new:end -->
 
 ## Speed
 

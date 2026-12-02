@@ -31,16 +31,31 @@ df.groupBy("region").agg(F.sum("amount").alias("revenue")).orderBy("region").sho
 table = df.toArrow()  # a pyarrow.Table; also pa.table(df), polars.DataFrame(df), duckdb.from_arrow(df)
 ```
 
-## What works in 0.2
+<!-- whats-new:begin -->
+## What's new in 0.3
+
+- **A Spark Connect server.** `krishiv server` answers Spark Connect from a stock PySpark client (`pip install pyspark-client`): queries, DataFrame writes, `spark.catalog`, caching, artifacts, reattachable results and interrupts.
+- **Arrow Flight SQL.** In the Docker image the same port serves Flight SQL, so ADBC and Arrow JDBC drivers run statements and prepared statements.
+- **Lakehouse tables** (Delta is in the Docker image and the Python wheels; Iceberg, with its REST catalogs, is in the Docker image only; the release binary includes neither, see What each artifact includes).
+- **Security and access control.** TLS, client certificates and OIDC tokens; server access by token role or an external policy service (`GRANT` and `REVOKE` work in Rust library sessions only, not in `krishiv server`; row filters and column masks are planned); confined file paths; trusted impersonation for a front end acting for a user.
+- **Python UDFs in worker processes.** Scalar, pandas, Arrow, grouped, cogrouped, window and table-function UDFs run in sandboxed worker processes, kept apart per tenant.
+- **Operate it.** Workload management with resource groups, draining on SIGTERM, an admin API, `krishiv doctor`, query history with partition advice, and a console with catalog, SQL editor, sessions and plan pages.
+- **More Spark.** Many Spark 4.3 functions and syntax (`ASOF JOIN`, `TIME`, metric views, `JSON_TABLE`), the Python Data Source API, Avro and Protobuf functions, and a golden-test pass rate of about 90% against Spark 4.3.0.
+<!-- whats-new:end -->
+
+## What works
 
 - Batch Spark SQL and DataFrames, in process, over Arrow. `krishiv.sql` mirrors `pyspark.sql`
   (import paths and signatures); errors in `krishiv.errors` carry Spark's error classes.
-- Reading and writing Parquet files; `EXPLAIN` and `EXPLAIN ANALYZE` with per-operator rows, time and memory.
-- Spark's function library, with Spark's results (hashing, casts, null handling and error behaviour follow Spark).
+- Spark's function library, with Spark's results (hashing, casts, null handling and error behaviour follow Spark),
+  and Spark 4.3 as the default profile.
+- Parquet, and Delta Lake tables (read, `INSERT`, `DELETE`, `UPDATE`, `MERGE`); Iceberg tables are read-only.
+  `EXPLAIN` and `EXPLAIN ANALYZE` with per-operator rows, time and memory.
+- `krishiv.start_local()` starts a Spark Connect server in your process, so a stock PySpark client can connect to it.
+- Python UDFs (scalar, pandas, Arrow, grouped, window and table functions) run in sandboxed worker processes.
 - `krishiv.testing`: `assertDataFrameEqual` and a pytest fixture, to run your PySpark tests without a JVM.
 
-Streaming, incremental views, Spark Connect and distributed execution are still being built. This is an alpha:
-there is no stable API yet.
+Streaming, incremental views and distributed execution are not included yet. The API is not stable before 1.0.
 
 ## Speed
 
