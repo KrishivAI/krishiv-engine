@@ -7,6 +7,7 @@ use arrow_array::cast::AsArray;
 use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 
 fn session(dir: &std::path::Path) -> Session {
@@ -259,10 +260,7 @@ fn a_temporary_view_is_renamed_and_a_view_is_no_alternative_for_set_location_and
 
 /// Steps where Krishiv still differs from the Spark run, as `case/step-index/version-prefix` (`*` = every version).
 /// Each is a named gap, not a skip: the replay asserts these still differ so a fix removes the entry.
-const OPEN: &[&str] = &[
-    // Review finding 7: Spark 4.3.0 names the cross-database rename `RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH`.
-    "alter_view_rename_cross_db/2/4.3",
-];
+const OPEN: &[&str] = &[];
 
 fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -395,7 +393,17 @@ fn replays_the_spark_goldens_for_every_version() {
         for case in doc["cases"].as_array().unwrap() {
             let cname = str_field(case, "name");
             let dir = tempfile::tempdir().unwrap();
-            let s = session(dir.path());
+            let profile = match ver {
+                v if v.starts_with("3.5") => SparkProfile::V3_5,
+                v if v.starts_with("4.0") => SparkProfile::V4_0,
+                v if v.starts_with("4.1") => SparkProfile::V4_1,
+                v if v.starts_with("4.2") => SparkProfile::V4_2,
+                _ => SparkProfile::V4_3,
+            };
+            let s = Session::builder().profile(profile).build().unwrap();
+            s.conf()
+                .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+                .unwrap();
             for (i, step) in case["steps"].as_array().unwrap().iter().enumerate() {
                 let key = format!("{cname}/{i}/{ver}");
                 let open = OPEN.iter().any(|o| {

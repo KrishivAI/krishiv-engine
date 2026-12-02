@@ -1621,6 +1621,17 @@ impl Session {
         check_new_name(&to.name)?;
         self.check_namespace(&to)?;
         if to.namespace != table.namespace {
+            // Spark 4.3 gave the error its own class and quotes both names (a run of 4.2.0 and 4.3.0).
+            if self.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_3 {
+                let quote = |n: &str| format!("`{}`", n.replace('`', "``"));
+                return Err(
+                    krishiv_common::error::RenameTableSourceDestinationDatabaseMismatch {
+                        db: quote(&table.namespace),
+                        new_db: quote(&to.namespace),
+                    }
+                    .into(),
+                );
+            }
             return Err(krishiv_common::error::LegacyErrorTemp1073 {
                 db: table.namespace.clone(),
                 new_db: to.namespace.clone(),
