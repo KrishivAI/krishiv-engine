@@ -202,10 +202,9 @@ fn alter_view() {
         class(&s, "ALTER VIEW v AS SELECT * FROM tv"),
         "INVALID_TEMP_OBJ_REFERENCE"
     );
-    assert_eq!(
-        class(&s, "ALTER VIEW v RENAME TO v2"),
-        "KRISHIV_UNSUPPORTED_FEATURE"
-    );
+    run(&s, "ALTER VIEW v RENAME TO v2");
+    assert_eq!(col0(&s, "SELECT CAST(a AS STRING) FROM v2"), ["2"]);
+    assert_eq!(class(&s, "SELECT * FROM v"), "TABLE_OR_VIEW_NOT_FOUND");
 }
 
 #[test]
@@ -266,7 +265,7 @@ fn rename_moves_a_managed_table() {
     // A table never changes namespace.
     assert_eq!(
         class(&s, "ALTER TABLE u RENAME TO d.w"),
-        "_LEGACY_ERROR_TEMP_1073"
+        "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH"
     );
     assert!(dir.path().join("u").is_dir());
     run(&s, "CREATE TABLE x (a INT)");

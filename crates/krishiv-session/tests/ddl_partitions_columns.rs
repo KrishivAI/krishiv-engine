@@ -260,34 +260,55 @@ fn a_temporary_view_is_renamed_and_a_view_is_no_alternative_for_set_location_and
 
 /// Steps where Krishiv still differs from the Spark run, as `case/step-index/version-prefix` (`*` = every version).
 /// Each is a named gap, not a skip: the replay asserts these still differ so a fix removes the entry.
-const OPEN: &[&str] = &[];
+const OPEN: &[&str] = &[
+    // Spark 3.5 words these refusals as `_LEGACY_ERROR_TEMP_*` (1013 for a view where a table is expected, 1231,
+    // 1252, 1253); Krishiv answers with the 4.x class under the 3.5 profile too. Known difference: the 3.5 classes.
+    "recover_view/1/3.5",
+    "truncate_partition_errors/3/3.5",
+    "truncate_partition_errors/4/3.5",
+    "truncate_partition_view/1/3.5",
+    "add_columns_first_view/1/3.5",
+    "alter_view_rename_plain/8/3.5",
+    "alter_view_rename_plain/10/3.5",
+    "view_partition_actions/1/3.5",
+    "view_partition_actions/2/3.5",
+    "view_partition_actions/3/3.5",
+    "view_partition_actions/4/3.5",
+    "view_partition_actions/5/3.5",
+    "view_partition_actions/6/3.5",
+    "view_partition_actions/7/3.5",
+    "view_partition_actions/8/3.5",
+    "view_partition_actions/9/3.5",
+];
 
 fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 
-/// Spark 3.5 words most of these errors as `_LEGACY_ERROR_TEMP_*`; Krishiv answers with the 4.x class, so a 3.5
-/// replay checks success, failure and rows only.
-fn replay_step(
-    s: &Session,
-    dir: &std::path::Path,
-    step: &serde_json::Value,
-    legacy_classes: bool,
-) -> Result<(), String> {
-    let sql = str_field(step, "sql");
+/// One golden step: success and rows, or the error class and every message parameter (values included).
+fn replay_step(s: &Session, dir: &std::path::Path, step: &serde_json::Value) -> Result<(), String> {
+    // `{db}` is the Spark run's own database; Krishiv's is `default`.
+    let sql = &str_field(step, "sql").replace("{db}", "default");
     if let Some(path) = sql.strip_prefix("mkdir ") {
         std::fs::create_dir_all(dir.join(path)).map_err(|e| e.to_string())?;
         return Ok(());
     }
     if let Some(parse) = step.get("parse") {
-        // Parse-ok steps carry a Spark plan string; the parser snapshots cover those. A parse error must surface.
+        // A parse-ok step carries a Spark plan string; the statement must get past the parser (a later analysis
+        // error, for a table the case does not have, is not a parse failure).
         if parse == "ok" {
-            return Ok(());
+            let stmt = sql.strip_prefix("parse ").unwrap_or(sql);
+            return match block_on(async { s.sql(stmt).await?.collect().await }) {
+                Err(e) if e.error_class().name().starts_with("PARSE_") => Err(format!(
+                    "{stmt}: parse error {}, Spark parses it",
+                    e.error_class().name()
+                )),
+                _ => Ok(()),
+            };
         }
         let stmt = sql.strip_prefix("parse ").unwrap_or(sql);
         return match block_on(async { s.sql(stmt).await?.collect().await }) {
             Ok(_) => Err(format!("{stmt}: parsed, Spark refuses")),
-            Err(_) if legacy_classes => Ok(()),
             Err(e) if e.error_class().name() == str_field(step, "class") => Ok(()),
             Err(e) => Err(format!(
                 "{stmt}: class {} != {}",
@@ -344,28 +365,56 @@ fn replay_step(
         )),
         Err(e) => {
             let want = str_field(step, "class");
-            if legacy_classes {
-                return Ok(());
-            }
             if e.error_class().name() != want {
                 return Err(format!("{sql}: class {} != {want}", e.error_class().name()));
             }
-            let want_keys: Vec<&str> = step["params"]
+            // A Spark run names its database `c<N>`; Krishiv's is `default`.
+            let want_params: Vec<String> = step["params"]
                 .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|p| p.as_str().and_then(|p| p.split('=').next()))
-                        .collect()
-                })
+                .map(|a| a.iter().map(|p| unrun_database(&str_field_of(p))).collect())
                 .unwrap_or_default();
-            let got: Vec<&str> = e.message_parameters().iter().map(|(k, _)| *k).collect();
-            for k in want_keys {
-                if !got.contains(&k) {
-                    return Err(format!("{sql}: parameter {k} missing, have {got:?}"));
+            let got_params: Vec<String> = e
+                .message_parameters()
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            for p in &want_params {
+                if !got_params.contains(p) {
+                    return Err(format!("{sql}: parameter {p} missing, have {got_params:?}"));
                 }
             }
             Ok(())
         }
+    }
+}
+
+/// ``c19`` (a Spark run's database) as `default`, wherever it appears quoted in a parameter.
+fn unrun_database(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("`c") {
+        let tail = &rest[i + 2..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        out.push_str(&rest[..i]);
+        if digits > 0 && tail[digits..].starts_with('`') {
+            out.push_str("`default`");
+            rest = &tail[digits + 1..];
+        } else {
+            out.push_str("`c");
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    // `db=c19` (before 4.3 a database parameter is not quoted).
+    match out.split_once('=') {
+        Some((key, db))
+            if db.starts_with('c')
+                && db.len() > 1
+                && db[1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            format!("{key}=default")
+        }
+        _ => out,
     }
 }
 
@@ -377,7 +426,6 @@ fn str_field_of(v: &serde_json::Value) -> String {
 fn replays_the_spark_goldens_for_every_version() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let mut seen = 0;
-    let mut open_hit = Vec::new();
     let mut failures = Vec::new();
     for entry in std::fs::read_dir(&root).unwrap().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -413,13 +461,9 @@ fn replays_the_spark_goldens_for_every_version() {
                         && n == Some(&i.to_string())
                         && (v == "*" || ver.starts_with(v))
                 });
-                match (
-                    replay_step(&s, dir.path(), step, ver.starts_with("3.5")),
-                    open,
-                ) {
+                match (replay_step(&s, dir.path(), step), open) {
                     (Ok(()), true) => failures.push(format!("{key}: listed open but now passes")),
-                    (Ok(()), false) => {}
-                    (Err(_), true) => open_hit.push(key),
+                    (Ok(()), false) | (Err(_), true) => {}
                     (Err(e), false) => failures.push(format!("{key}: {e}")),
                 }
             }

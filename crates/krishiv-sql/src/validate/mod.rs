@@ -976,21 +976,7 @@ impl Checker<'_> {
         self.ddl_name(&t.table)?;
         self.partition_values(t.partition.as_ref())?;
         // `visitNonOptionalPartitionSpec`: every key of a TRUNCATE's spec carries a value.
-        if let Some(spec) = &t.partition {
-            let keys: Vec<&str> = spec.parts.iter().map(|p| p.key.value.as_str()).collect();
-            if let Some(key) = keys::to_map_order(&keys).into_iter().find(|k| {
-                spec.parts
-                    .iter()
-                    .any(|p| p.key.value == *k && p.value.is_none())
-            }) {
-                return Err(at(
-                    InvalidSqlSyntaxEmptyPartitionValue {
-                        part_key: quote(key),
-                    },
-                    t.span,
-                ));
-            }
-        }
+        t.partition.as_ref().map_or(Ok(()), non_optional)?;
         Ok(())
     }
 

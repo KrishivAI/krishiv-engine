@@ -79,7 +79,7 @@ CASES: dict[str, list[str]] = {
         "select v from q",
     ],
     "truncate_partition_unpartitioned": ["create table np(a int) using parquet", "truncate table np partition (a=1)"],
-    "truncate_partition_missing_value_ok": [
+    "truncate_partition_empty_value": [
         "create table q(v int, a int) using parquet partitioned by (a)",
         "insert into q values (1,1)",
         "truncate table q partition (a)",
@@ -193,6 +193,27 @@ CASES: dict[str, list[str]] = {
         "truncate table q partition (A=1)",
         "select count(*) from q",
     ],
+    # A partial spec that matches nothing is a no-op (`TruncateTableCommand`), unlike a full spec.
+    "truncate_partition_partial_miss": [
+        "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
+        "insert into q values (1,1,1)",
+        "truncate table q partition (a=9)",
+        "select v from q",
+        "truncate table q partition (b=9)",
+        "select v from q",
+    ],
+    # `SessionCatalog.renameTable` of a temporary view; `{db}` is the case's own database (`default` in Krishiv).
+    "alter_view_rename_temp_errors": [
+        "create temporary view tv as select 1 as a",
+        "create temporary view tw as select 2 as a",
+        "alter view tv rename to tw",
+        "alter view tv rename to tv",
+        "alter view tv rename to {db}.x",
+        "alter view tv rename to nodb.x",
+        "alter table tw rename to tw2",
+        "select * from tw2",
+        "select * from tw",
+    ],
 }
 
 SCRIPT = r"""
@@ -228,7 +249,7 @@ for ((cname, steps) <- lines.groupBy(_._1).toList.sortBy(g => lines.indexWhere(_
         new java.io.File(new java.net.URI(p.toString + "/" + d)).mkdirs()
         "{\"ok\":true,\"rows\":[]}"
       } else {
-        val df = spark.sql(sql)
+        val df = spark.sql(sql.replace("{db}", db))
         val rows = df.collect().map(_.toSeq.map(v => if (v == null) "NULL" else v.toString).mkString("\t")).toSeq
         "{\"ok\":true,\"rows\":" + arr(rows) + "}"
       }

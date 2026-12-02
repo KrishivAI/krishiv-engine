@@ -81,6 +81,20 @@ pub(crate) fn check_new_name(name: &str) -> Result<(), KrishivError> {
     }
 }
 
+/// The parts of a name as written, each quoted (`` `db`.`t` ``); `None` for a computed name.
+fn written_parts(name: &DdlName) -> Option<String> {
+    match name {
+        DdlName::Parts(n) => Some(
+            n.parts
+                .iter()
+                .map(|p| format!("`{}`", p.value.replace('`', "``")))
+                .collect::<Vec<_>>()
+                .join("."),
+        ),
+        _ => None,
+    }
+}
+
 /// `spark_catalog`.`ns`.`name`, as Spark prints a table.
 fn quoted(namespace: &str, name: &str) -> String {
     format!("`spark_catalog`.`{namespace}`.`{name}`")
@@ -1079,39 +1093,22 @@ impl Session {
         if let AlterViewAction::RenameTo { name: to, .. } = &a.action
             && self.temp_entry_of(&name, &env)
         {
-            let target = self.table_name(to, &env)?;
-            if !target.bare {
-                return Err(krishiv_common::error::RenameTempViewWithDatabase {
-                    old_name: name.quoted(),
-                    new_name: target.quoted(),
-                    db: format!("`{}`", target.namespace),
-                }
-                .into());
-            }
-            let case_sensitive = env.analysis.conf.case_sensitive;
-            return match self
-                .state
-                .catalog
-                .rename_table(&name.name, &target.name, case_sensitive)
-            {
-                Some(true) => {
-                    self.state.cache.forget_table(&name.name);
-                    self.state.cache.forget_table(&target.name);
-                    self.empty_frame().await
-                }
-                Some(false) => Err(name.not_found(self.search_path())),
-                None => Err(krishiv_common::error::TempTableOrViewAlreadyExists {
-                    relation_name: target.quoted(),
-                }
-                .into()),
-            };
+            return self.rename_temp_view(&a.name, &name, to, &env).await;
         }
         let Some(existing) = self.state.catalog.store.table(&name.namespace, &name.name) else {
-            return Err(name.not_found(self.search_path()));
+            let path = self.search_path();
+            // `ALTER VIEW .. RENAME TO` resolves its view with a path that lacks `system.builtin` (4.2 and 4.3 runs).
+            let path = if matches!(a.action, AlterViewAction::RenameTo { .. }) {
+                path.replacen("`system`.`builtin`, ", "", 1)
+            } else {
+                path
+            };
+            return Err(name.not_found(path));
         };
         if existing.view.is_none() {
             return Err(krishiv_common::error::ExpectViewNotTableUseAlterTable {
-                table_name: name.quoted(),
+                // The table as written (`tbl`), not qualified.
+                table_name: written_parts(&a.name).unwrap_or_else(|| name.quoted()),
                 operation: "ALTER VIEW".to_owned(),
             }
             .into());
@@ -1242,6 +1239,13 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
+        if let AlterTableAction::RenameTo { name: to, .. } = &a.action {
+            // `AlterTableRenameCommand` renames a temporary view before it checks the table's type.
+            let name = self.table_name(&a.table, &env)?;
+            if self.temp_entry_of(&name, &env) {
+                return self.rename_temp_view(&a.table, &name, to, &env).await;
+            }
+        }
         let (name, table) = self.altered_table(a, &env)?;
         let mut changed = (*table).clone();
         match &a.action {
@@ -1563,9 +1567,12 @@ impl Session {
                 }
                 .into());
             }
+            // `AlterTableRenameCommand` (`verifyAlterTableType`) names the operation and the view as written,
+            // for a plain view too (4.0 to 4.3 goldens `alter_view_rename_plain`).
+            let as_written = metric || matches!(a.action, AlterTableAction::RenameTo { .. });
             return Err(krishiv_common::error::ExpectTableNotViewUseAlterView {
                 // Spark quotes the operation for a plain view only (4.2.1 goldens).
-                operation: if metric {
+                operation: if as_written {
                     "ALTER TABLE"
                 } else if matches!(a.action, AlterTableAction::SetTblProperties(..)) {
                     "ALTER TABLE ... SET TBLPROPERTIES"
@@ -1574,7 +1581,7 @@ impl Session {
                 }
                 .to_owned(),
                 // ... and names a metric view as written, a plain one fully qualified.
-                view_name: if metric {
+                view_name: if as_written {
                     match &a.table {
                         DdlName::Parts(n) => n
                             .parts
@@ -1621,22 +1628,7 @@ impl Session {
         check_new_name(&to.name)?;
         self.check_namespace(&to)?;
         if to.namespace != table.namespace {
-            // Spark 4.3 gave the error its own class and quotes both names (a run of 4.2.0 and 4.3.0).
-            if self.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_3 {
-                let quote = |n: &str| format!("`{}`", n.replace('`', "``"));
-                return Err(
-                    krishiv_common::error::RenameTableSourceDestinationDatabaseMismatch {
-                        db: quote(&table.namespace),
-                        new_db: quote(&to.namespace),
-                    }
-                    .into(),
-                );
-            }
-            return Err(krishiv_common::error::LegacyErrorTemp1073 {
-                db: table.namespace.clone(),
-                new_db: to.namespace.clone(),
-            }
-            .into());
+            return Err(self.database_mismatch(&table.namespace, &to.namespace));
         }
         if self
             .state
@@ -1646,7 +1638,12 @@ impl Session {
             .is_some()
         {
             return Err(krishiv_common::error::TableOrViewAlreadyExists {
-                relation_name: to.quoted(),
+                // Spark's `TableAlreadyExistsException(db, table)`: no catalog.
+                relation_name: format!(
+                    "`{}`.`{}`",
+                    to.namespace.replace('`', "``"),
+                    to.name.replace('`', "``")
+                ),
             }
             .into());
         }
@@ -1922,6 +1919,8 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 mod partition_fields;
+mod rename;
+use crate::catalog::TempRename;
 use partition_fields::partition_fields;
 mod provider;
 pub(crate) use provider::short_provider;

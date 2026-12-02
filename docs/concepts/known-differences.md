@@ -71,6 +71,13 @@ of it inflates to more than 128 MiB that Krishiv would have to hold at once: for
 read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
 limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
 
+## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
+
+Spark deletes the files of every matched partition wherever its location points. Krishiv refuses (`KRISHIV_UNSUPPORTED_FEATURE`)
+a matched partition whose directory does not resolve to its own path inside the table's directory (a partition added with
+`LOCATION` elsewhere, or reached through a link), so a truncate never deletes outside the table. Drop the partition, or
+`ALTER TABLE ... PARTITION ... SET LOCATION` it into the table, to truncate.
+
 ## A malformed value of a Spark config key fails at `SET`
 
 A Spark key that Krishiv maps to a typed setting (for example

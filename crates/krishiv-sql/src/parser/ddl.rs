@@ -582,26 +582,12 @@ impl<'s> Parser<'s> {
         Ok(AlterTableAction::AddColumns(defs, positions))
     }
 
-    /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`.
+    /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
+    /// (a repeat is flagged on the column, which the validator reports as Spark does in its analysis).
     fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
         let start = self.start();
-        let mut def = self.table_column()?;
         let mut position = None;
-        // Spark reads the position descriptors as a list and refuses a second one (any mix of `FIRST` and
-        // `AFTER`) in the statement's analysis, so the repeat is consumed here and flagged on the column.
-        while self.kw_at(0, "FIRST") || self.kw_at(0, "AFTER") {
-            let this = if self.eat_kw("FIRST") {
-                ChangeColumnAction::First
-            } else {
-                self.pos += 1;
-                ChangeColumnAction::After(self.column_name()?)
-            };
-            if position.is_some() {
-                def.duplicate_descriptor.get_or_insert("FIRST|AFTER");
-            } else {
-                position = Some(this);
-            }
-        }
+        let mut def = self.table_column_at(Some(&mut position))?;
         def.span = self.span_from(start);
         Ok((def, position))
     }
@@ -662,6 +648,10 @@ impl<'s> Parser<'s> {
                 name: self.rename_target()?,
                 span: self.span_from(start),
             });
+        }
+        // `ADD` starts `ADD PARTITION` in Spark's `ALTER VIEW` grammar: the error is at the word after it.
+        if self.kw_at(0, "ADD") {
+            self.pos += 1;
         }
         self.fail()
     }

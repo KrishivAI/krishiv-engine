@@ -325,7 +325,7 @@
    ]
   },
   {
-   "name": "truncate_partition_missing_value_ok",
+   "name": "truncate_partition_empty_value",
    "steps": [
     {
      "sql": "create table q(v int, a int) using parquet partitioned by (a)",
@@ -1016,6 +1016,126 @@
      "rows": [
       "0"
      ]
+    }
+   ]
+  },
+  {
+   "name": "truncate_partition_partial_miss",
+   "steps": [
+    {
+     "sql": "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "insert into q values (1,1,1)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "truncate table q partition (a=9)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select v from q",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "truncate table q partition (b=9)",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select v from q",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "alter_view_rename_temp_errors",
+   "steps": [
+    {
+     "sql": "create temporary view tv as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create temporary view tw as select 2 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view tv rename to tw",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+     "sqlstate": "42P07",
+     "params": [
+      "relationName=`tw`"
+     ],
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `tw` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects. SQLSTATE: 42P07"
+    },
+    {
+     "sql": "alter view tv rename to tv",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+     "sqlstate": "42P07",
+     "params": [
+      "relationName=`tv`"
+     ],
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `tv` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects. SQLSTATE: 42P07"
+    },
+    {
+     "sql": "alter view tv rename to {db}.x",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1074",
+     "sqlstate": "null",
+     "params": [
+      "db=c30",
+      "newName=`c30`.`x`",
+      "oldName=`tv`"
+     ],
+     "message": "RENAME TEMPORARY VIEW from '`tv`' to '`c30`.`x`': cannot specify database name 'c30' in the destination table."
+    },
+    {
+     "sql": "alter view tv rename to nodb.x",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1073",
+     "sqlstate": "null",
+     "params": [
+      "db=c30",
+      "newDb=nodb"
+     ],
+     "message": "RENAME TABLE source and destination databases do not match: 'c30' != 'nodb'."
+    },
+    {
+     "sql": "alter table tw rename to tw2",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from tw2",
+     "ok": true,
+     "rows": [
+      "2"
+     ]
+    },
+    {
+     "sql": "select * from tw",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`tw`",
+      "searchPath=[`system`.`builtin`, `system`.`session`, `spark_catalog`.`c30`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `tw` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c30`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [tw], [], false\n"
     }
    ]
   }
