@@ -39,11 +39,12 @@ use krishiv_plan::{
 use krishiv_sql::ast::{
     Cache, CacheKind, ColumnDef, ColumnName, CreateFunction, CreateView, DataTypeSpec, DdlName,
     DeclareVariable, DropVariable, Expr, ExprKind, FunctionBodyKind, FunctionReturnsKind, Ident,
-    ObjectName, Query, Refresh, RefreshKind, Reset, Set, SetExprKind, SetKind, SetVariable,
-    SetVariableKind, Span, SqlDataAccess, TimeZone,
+    ObjectName, Refresh, RefreshKind, Reset, Set, SetKind, SetVariable, SetVariableKind, Span,
+    SqlDataAccess, TimeZone,
 };
 use krishiv_types::DataType;
 
+use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
 use crate::catalog::TempTable;
@@ -821,10 +822,18 @@ impl Session {
                 // A bare `DEFAULT` that is no column of the query reads the target's default.
                 if let Err(e) = &first
                     && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
-                    && let Some(rewritten) = default_row_query(query, inner, &stored)
                 {
-                    inner_sql = padded_select("", &rewritten, query.span.start, "");
-                    first = self.analyze_variable_query(&inner_sql).await;
+                    // An embedded `DEFAULT` is invalid even beside a bare one (which would read the default).
+                    if row_query_has_embedded_default(query, keys.len())
+                        && !self.star_row_is_wider(query, inner, keys.len()).await
+                        && self.default_is_unresolved(query, inner).await
+                    {
+                        return Err(DefaultPlacementInvalid {}.into());
+                    }
+                    if let Some(rewritten) = default_row_query(query, inner, &stored) {
+                        inner_sql = padded_select("", &rewritten, query.span.start, "");
+                        first = self.analyze_variable_query(&inner_sql).await;
+                    }
                 }
                 let inner_analysis =
                     first.map_err(|e| map_variable_error(e, text, v.span, query.span))?;
@@ -1883,37 +1892,6 @@ fn map_variable_error(
 }
 /// Whether `e` is exactly the bare `DEFAULT` keyword (through
 /// parentheses): `SET var = DEFAULT` reads the variable's default.
-/// The text of the row query `query` (`inner`) with each bare `DEFAULT` of its select list replaced by
-/// the default of the variable it is assigned to; `None` unless the query is a plain `SELECT` with one
-/// item per target and at least one bare `DEFAULT`.
-fn default_row_query(query: &Query, inner: &str, stored: &[StoredVariable]) -> Option<String> {
-    let SetExprKind::Select(select) = &query.body.kind else {
-        return None;
-    };
-    if select.projection.len() != stored.len()
-        || !select.projection.iter().any(|i| is_bare_default(&i.expr))
-    {
-        return None;
-    }
-    let mut text = inner.to_owned();
-    for (item, var) in select.projection.iter().zip(stored).rev() {
-        if !is_bare_default(&item.expr) {
-            continue;
-        }
-        let replacement = match &var.default_query {
-            Some(q) => format!("({q})"),
-            None => format!("CAST(NULL AS {})", var.data_type.simple_string()),
-        };
-        let start = item.expr.span.start.checked_sub(query.span.start)?;
-        let end = item.expr.span.end.checked_sub(query.span.start)?;
-        if !text.is_char_boundary(start) || !text.is_char_boundary(end) || start > end {
-            return None;
-        }
-        text.replace_range(start..end, &replacement);
-    }
-    Some(text)
-}
-
 pub(crate) use krishiv_sql::is_bare_default;
 
 /// Whether any node of the top-level expression tree `e` (windows
@@ -1949,6 +1927,7 @@ pub(crate) fn contains_subquery(e: &Expr) -> bool {
     })
 }
 
+mod default_row;
 mod drop_view;
 mod frames;
 mod persisted_function;
