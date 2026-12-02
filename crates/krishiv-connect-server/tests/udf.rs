@@ -467,6 +467,10 @@ fn sql(query: &str) -> pb::Plan {
 
 /// The single `Long` column of the result.
 fn longs(responses: &[pb::ExecutePlanResponse]) -> Vec<Option<i64>> {
+    long_column(responses, 0)
+}
+
+fn long_column(responses: &[pb::ExecutePlanResponse], index: usize) -> Vec<Option<i64>> {
     let mut out = Vec::new();
     for r in responses {
         let Some(ResponseType::ArrowBatch(b)) = &r.response_type else {
@@ -478,7 +482,7 @@ fn longs(responses: &[pb::ExecutePlanResponse]) -> Vec<Option<i64>> {
         for batch in reader {
             let batch: RecordBatch = batch.expect("batch");
             let col = batch
-                .column(0)
+                .column(index)
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .expect("a long column");
@@ -561,6 +565,95 @@ async fn client_code_needs_usage_on_udf_and_starts_no_worker_without_it() {
         0,
         "no worker started for a refused caller"
     );
+}
+
+/// `range(3).select(udf(id) AS r)` pivoted on `r` without values, counting rows: the values query
+/// runs the UDF while the pivot is planned.
+fn pivot_over_a_udf(python: Option<&Path>) -> pb::Plan {
+    let attr = |n: &str| {
+        expr(ExprType::UnresolvedAttribute(
+            pb::expression::UnresolvedAttribute {
+                unparsed_identifier: n.to_owned(),
+                ..Default::default()
+            },
+        ))
+    };
+    let input = relation(RelType::Project(Box::new(pb::Project {
+        input: Some(Box::new(range(3))),
+        expressions: vec![alias(
+            call(udf(python, "f", PLUS_ONE, long(), vec![id()])),
+            "r",
+        )],
+    })));
+    root(relation(RelType::Aggregate(Box::new(pb::Aggregate {
+        input: Some(Box::new(input)),
+        group_type: pb::aggregate::GroupType::Pivot as i32,
+        grouping_expressions: Vec::new(),
+        aggregate_expressions: vec![alias(
+            expr(ExprType::UnresolvedFunction(
+                pb::expression::UnresolvedFunction {
+                    function_name: "count".to_owned(),
+                    arguments: vec![attr("r")],
+                    ..Default::default()
+                },
+            )),
+            "n",
+        )],
+        pivot: Some(pb::aggregate::Pivot {
+            col: Some(attr("r")),
+            values: Vec::new(),
+        }),
+        grouping_sets: Vec::new(),
+    }))))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pivot_without_values_over_a_udf_is_client_code_on_execute_and_analyze() {
+    let py = python();
+    let run = start(py.as_deref()).await;
+    for token in [VIEWER, OPERATOR] {
+        let s = execute(&run.channel, pivot_over_a_udf(py.as_deref()), token)
+            .await
+            .expect_err("the values query runs client code");
+        assert_eq!(s.code(), Code::PermissionDenied);
+        assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        // The values query runs on AnalyzePlan too, so its UDF needs the privilege there.
+        let s = analyze_schema(&run.channel, pivot_over_a_udf(py.as_deref()), token)
+            .await
+            .expect_err("the values query runs client code");
+        assert_eq!(s.code(), Code::PermissionDenied);
+        assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        release(&run.channel, token).await;
+    }
+    assert_eq!(
+        run.pool.live_workers(),
+        0,
+        "no worker started for a refused caller"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_pivots_over_a_udf_on_execute_and_analyze() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let schema = analyze_schema(&run.channel, pivot_over_a_udf(Some(&py)), ADMIN)
+        .await
+        .expect("an admin may run the values query on analysis");
+    let Some(pb::analyze_plan_response::Result::Schema(schema)) = schema.result else {
+        panic!("a schema result");
+    };
+    let Some(pb::data_type::Kind::Struct(fields)) = schema.schema.and_then(|t| t.kind) else {
+        panic!("a struct schema");
+    };
+    let names: Vec<&str> = fields.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["1", "2", "3"]);
+    let responses = execute(&run.channel, pivot_over_a_udf(Some(&py)), ADMIN)
+        .await
+        .expect("an admin runs the pivot");
+    // One row, the three pivot columns "1", "2", "3" each counting one value.
+    assert_eq!(long_column(&responses, 0), [Some(1)]);
+    assert_eq!(long_column(&responses, 1), [Some(1)]);
+    assert_eq!(long_column(&responses, 2), [Some(1)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1236,6 +1329,163 @@ fn file_store(path: &Path) -> Arc<dyn krishiv_connect_server::FunctionStore> {
     )))
 }
 
+/// SQL `CREATE FUNCTION ... AS 'python' USING PYTHON` keeps a registered UDF in the catalog and `DROP FUNCTION` removes
+/// it (P3-T072d): a new session of a restarted server types it; a dropped one is gone, and dropping it again is
+/// `ROUTINE_NOT_FOUND` unless `IF EXISTS`.
+#[cfg(feature = "function-catalog")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sql_creates_and_drops_a_persisted_udf() {
+    let dir = tempfile::tempdir().expect("dir");
+    let file = dir.path().join("functions.db");
+    #[expect(deprecated, reason = "the field every client version sends")]
+    let command = |text: &str| pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(CommandType::SqlCommand(Box::new(pb::SqlCommand {
+                sql: text.to_owned(),
+                ..Default::default()
+            }))),
+        }))),
+    };
+    let query = || sql("SELECT plus_one(id) FROM range(3)");
+    {
+        let run = start_store(
+            None,
+            Some(Arc::new(Spy::default())),
+            Some(file_store(&file)),
+        )
+        .await;
+        // Nothing registered: refused.
+        let e = execute(
+            &run.channel,
+            command("CREATE FUNCTION plus_one AS 'python' USING PYTHON 'plus_one'"),
+            ADMIN,
+        )
+        .await
+        .expect_err("not registered");
+        assert_eq!(error_class(&e), "KRISHIV_UNSUPPORTED_FEATURE", "{e:?}");
+        execute(
+            &run.channel,
+            register(udf(None, "plus_one", PLUS_ONE, long(), Vec::new())),
+            ADMIN,
+        )
+        .await
+        .expect("registered");
+        execute(
+            &run.channel,
+            command("CREATE FUNCTION plus_one AS 'python' USING PYTHON 'plus_one'"),
+            ADMIN,
+        )
+        .await
+        .expect("created");
+        let e = execute(
+            &run.channel,
+            command("CREATE FUNCTION plus_one AS 'python' USING PYTHON 'plus_one'"),
+            ADMIN,
+        )
+        .await
+        .expect_err("exists");
+        assert_eq!(error_class(&e), "ROUTINE_ALREADY_EXISTS", "{e:?}");
+        // A second, different registration under the name: `IF NOT EXISTS` keeps the stored one.
+        execute(
+            &run.channel,
+            register(udf(
+                None,
+                "plus_one",
+                "def f(x):\n    return x > 0",
+                boolean(),
+                Vec::new(),
+            )),
+            ADMIN,
+        )
+        .await
+        .expect("registered again");
+        execute(
+            &run.channel,
+            command("CREATE FUNCTION IF NOT EXISTS plus_one AS 'python' USING PYTHON 'plus_one'"),
+            ADMIN,
+        )
+        .await
+        .expect("if not exists");
+    }
+    {
+        let run = start_store(
+            None,
+            Some(Arc::new(Spy::default())),
+            Some(file_store(&file)),
+        )
+        .await;
+        let kept = analyze_schema(&run.channel, query(), ADMIN)
+            .await
+            .expect("typed after IF NOT EXISTS");
+        assert!(
+            format!("{kept:?}").contains("Long") && !format!("{kept:?}").contains("Boolean"),
+            "IF NOT EXISTS kept the stored long function: {kept:?}"
+        );
+        execute(
+            &run.channel,
+            register(udf(
+                None,
+                "plus_one",
+                "def f(x):\n    return x > 0",
+                boolean(),
+                Vec::new(),
+            )),
+            ADMIN,
+        )
+        .await
+        .expect("registered boolean");
+        execute(
+            &run.channel,
+            command("CREATE OR REPLACE FUNCTION plus_one AS 'python' USING PYTHON 'plus_one'"),
+            ADMIN,
+        )
+        .await
+        .expect("or replace");
+    }
+    let run = start_store(
+        None,
+        Some(Arc::new(Spy::default())),
+        Some(file_store(&file)),
+    )
+    .await;
+    let replaced = analyze_schema(&run.channel, query(), ADMIN)
+        .await
+        .expect("typed in a new session of a restarted server");
+    assert!(
+        format!("{replaced:?}").contains("Boolean"),
+        "OR REPLACE stored the new function: {replaced:?}"
+    );
+    // Another principal neither sees it nor drops it.
+    let e = execute(&run.channel, command("DROP FUNCTION plus_one"), ADMIN2)
+        .await
+        .expect_err("not erin's");
+    assert_eq!(error_class(&e), "ROUTINE_NOT_FOUND", "{e:?}");
+    execute(&run.channel, command("DROP FUNCTION plus_one"), ADMIN)
+        .await
+        .expect("dropped");
+    let e = execute(&run.channel, command("DROP FUNCTION plus_one"), ADMIN)
+        .await
+        .expect_err("gone");
+    assert_eq!(error_class(&e), "ROUTINE_NOT_FOUND", "{e:?}");
+    execute(
+        &run.channel,
+        command("DROP FUNCTION IF EXISTS plus_one"),
+        ADMIN,
+    )
+    .await
+    .expect("if exists");
+    let run = start_store(
+        None,
+        Some(Arc::new(Spy::default())),
+        Some(file_store(&file)),
+    )
+    .await;
+    let e = analyze_schema(&run.channel, query(), ADMIN)
+        .await
+        .expect_err("dropped for good");
+    assert_eq!(error_class(&e), "UNRESOLVED_ROUTINE", "{e:?}");
+}
+
 /// A UDF persisted over the Connect service survives a server restart: a new server on the reopened catalog
 /// file types it in a fresh session whose first request is `AnalyzePlan`; another principal of that file
 /// does not see it (tenants are keyed the same way, `t:<tenant>` instead of `p:<principal>`).
@@ -1354,4 +1604,95 @@ async fn a_persisted_udf_survives_a_restart_and_is_typed_by_the_first_analysis()
         .await
         .expect_err("dropped");
     assert_eq!(error_class(&e), "UNRESOLVED_ROUTINE", "{e:?}");
+}
+
+/// Allows everything until `revoked` is set, then refuses `System(..)` securables (the privilege
+/// of client code).
+#[derive(Default)]
+struct Revocable(std::sync::atomic::AtomicBool);
+
+impl krishiv_session::AccessPolicy for Revocable {
+    fn version(&self) -> krishiv_session::PolicyVersion {
+        krishiv_session::PolicyVersion(0)
+    }
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        _: krishiv_session::Privilege,
+    ) -> krishiv_session::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        let revoked = self.0.load(std::sync::atomic::Ordering::SeqCst)
+            && matches!(securable, krishiv_session::Securable::System(_));
+        Box::pin(std::future::ready(Ok(if revoked {
+            krishiv_session::AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            krishiv_session::AccessDecision::Allow
+        })))
+    }
+}
+
+/// A UDF the session already holds is still client code: after the privilege is revoked, a pivot
+/// without values over it is refused on AnalyzePlan, and the values query reaches no worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pivot_over_a_registered_udf_is_refused_once_the_privilege_is_revoked() {
+    let policy = Arc::new(Revocable::default());
+    let spy = Spy::default();
+    let log = Arc::clone(&spy.0);
+    let for_factory = Arc::clone(&policy);
+    let factory = move |_: &krishiv_session::auth::Authenticated,
+                        _: krishiv_session::Transport,
+                        _: Option<krishiv_plan::analyzer::SparkProfile>| {
+        Session::builder()
+            .access_policy(Arc::clone(&for_factory) as Arc<dyn krishiv_session::AccessPolicy>)
+            .build()
+    };
+    let manager = Arc::new(
+        SessionManager::new(Box::new(factory), SessionLimits::default())
+            .with_udf_host(Arc::new(spy)),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = ConnectServer::new(manager, ConnectServerConfig::default());
+    let (stop, stopped) = oneshot::channel::<()>();
+    tokio::spawn(server.serve(listener, async {
+        let _ = stopped.await;
+    }));
+    let channel = Channel::from_shared(format!("http://{addr}"))
+        .expect("uri")
+        .connect()
+        .await
+        .expect("connect");
+    // While the privilege holds, the UDF is registered (the spy's worker refuses to run it).
+    let _ = execute(
+        &channel,
+        select(3, call(udf(None, "f", PLUS_ONE, long(), vec![id()]))),
+        ADMIN,
+    )
+    .await;
+    assert!(
+        log.lock()
+            .expect("spy")
+            .iter()
+            .any(|e| e.starts_with("register f@")),
+        "{:?}",
+        log.lock().expect("spy")
+    );
+    policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let prepared = log.lock().expect("spy").len();
+    let s = analyze_schema(&channel, pivot_over_a_udf(None), ADMIN)
+        .await
+        .expect_err("the values query is client code");
+    assert_eq!(s.code(), Code::PermissionDenied);
+    assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(
+        log.lock().expect("spy").len(),
+        prepared,
+        "the refused values query prepared nothing"
+    );
+    drop(stop);
 }

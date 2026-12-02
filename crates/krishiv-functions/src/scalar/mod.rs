@@ -48,10 +48,12 @@ mod hll;
 mod interval;
 mod json;
 mod json_tuple;
+mod kll;
 mod map;
 mod math;
 mod mersenne;
 mod misc;
+mod nanos;
 mod number;
 mod predicate;
 mod protobuf;
@@ -64,6 +66,7 @@ mod r#struct;
 mod text43;
 mod theta;
 mod time_window;
+mod tuple;
 mod udf;
 mod url;
 mod variant;
@@ -177,6 +180,10 @@ pub struct BindOptions {
     /// use `SimpleDateFormat`, and the JSON, CSV and XML functions the
     /// lenient `FastDateFormat` for their `DATE` and `TIMESTAMP` fields.
     pub legacy_time_parser: bool,
+    /// `spark.sql.files.supportSecondOffsetFormat` (`krishiv.io.text.secondOffsets`, off under
+    /// the 3.5 profile): outside `LEGACY`, the default `timestampFormat` of `to_json`, `to_csv`
+    /// and `to_xml` keeps the seconds of a zone offset (`-07:52:58`), as the file writers do.
+    pub second_offsets: bool,
     /// `spark.sql.binaryOutputStyle`: how `to_csv` and `to_xml` print a `BINARY` field (an
     /// unset config prints `[45 61]`, which is `HEX_DISCRETE`).
     pub binary_style: krishiv_kernels::binary_style::BinaryStyle,
@@ -208,6 +215,7 @@ impl BindOptions {
                 replace_malformed: false,
             },
             legacy_time_parser: false,
+            second_offsets: true,
             binary_style: krishiv_kernels::binary_style::BinaryStyle::HexDiscrete,
             user: Arc::from("unknown"),
             seed_salt: Arc::new(AtomicU64::new(0)),
@@ -269,6 +277,25 @@ impl BindOptions {
     pub const fn with_legacy_time_parser(mut self, on: bool) -> Self {
         self.legacy_time_parser = on;
         self
+    }
+
+    /// With `spark.sql.files.supportSecondOffsetFormat = on`.
+    #[must_use]
+    pub const fn with_second_offsets(mut self, on: bool) -> Self {
+        self.second_offsets = on;
+        self
+    }
+
+    /// The default `timestampFormat` of `to_json`, `to_csv` and `to_xml`
+    /// outside `LEGACY`: Spark's `FileSourceOptions.commonTimestampFormat`
+    /// (`[.SSS]` prints the fraction whenever it formats).
+    #[must_use]
+    pub(crate) const fn timestamp_write_default(&self) -> &'static str {
+        if self.second_offsets {
+            "yyyy-MM-dd'T'HH:mm:ss[.SSS][XXXXX]"
+        } else {
+            "yyyy-MM-dd'T'HH:mm:ss[.SSS][XXX]"
+        }
     }
 
     /// With `spark.sql.binaryOutputStyle = style`.
@@ -507,6 +534,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (collection::NAMES, collection::bind),
     (string::NAMES, string::bind),
     (datetime::NAMES, datetime::bind),
+    (nanos::NAMES, nanos::bind_family),
     (math::NAMES, math::bind),
     (regex::NAMES, regex::bind),
     (arith::NAMES, arith::bind),
@@ -515,6 +543,8 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (bitmap::NAMES, bitmap::bind),
     (hll::NAMES, hll::bind),
     (theta::NAMES, theta::bind),
+    (tuple::NAMES, tuple::bind),
+    (kll::NAMES, kll::bind),
     (interval::NAMES, interval::bind),
     (avro::NAMES, avro::bind),
     (protobuf::NAMES, protobuf::bind),
@@ -629,6 +659,9 @@ pub fn bind_scalar(
             "{lower}: a literal argument of {} rows",
             a.len()
         )));
+    }
+    if let Some(bound) = nanos::bind(&lower, args, opts) {
+        return bound;
     }
     let Some((name, binding)) = FAMILIES
         .iter()

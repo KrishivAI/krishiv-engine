@@ -372,7 +372,7 @@ fn modes_and_partial_duplicates() {
     assert_eq!(all.len(), 40);
     // Spilling from a position skips exactly the rows before it.
     for from in [0, 1, 17, 39, 40, 41] {
-        let mut got: Vec<u32> = append.ids_by_partition(0, from).concat();
+        let mut got: Vec<u32> = append.ids_by_partition(0, 3, from).concat();
         let mut want = append.ids(from..append.len());
         got.sort_unstable();
         want.sort_unstable();
@@ -1624,4 +1624,134 @@ fn a_restored_index_holds_the_recurring_working_set() {
     assert_eq!(limit, (1 << 17) * 2 / 3);
     assert_eq!(RowTable::restored_limit(21_845, RECUR_KEYS), RECUR_KEYS);
     assert_eq!(RowTable::restored_limit(1, usize::MAX / 2), RECUR_KEYS);
+}
+
+/// The append loop specialized by stride (E2) gives the rows and refs of
+/// the general loop, for strides 24 and 32, with and without runs and
+/// NULL keys.
+#[test]
+fn the_fixed_stride_append_loop_matches_the_general_one() {
+    let shape = |fields: Vec<Field>| {
+        let n = fields.len();
+        let spec = AggregateSpec {
+            input: Arc::new(Schema::new(fields)),
+            group_by: (0..n).collect(),
+            aggregates: vec![AggregateExpr::count_star("c")],
+            ..core().spec.clone()
+        };
+        Arc::new(AggCore::new(spec).unwrap())
+    };
+    let cores = [
+        shape(vec![Field::new("a", DataType::Int64, true)]),
+        shape(vec![
+            Field::new("a", DataType::Int64, true),
+            Field::new("b", DataType::Int64, true),
+        ]),
+    ];
+    let seed = HashSeed::new(Some(5));
+    let mut strides = Vec::new();
+    for core in &cores {
+        let n = core.spec.input.fields().len();
+        let nullable = core.spec.input.field(0).is_nullable();
+        // Runs of 1-3 equal keys; the second batch has no runs.
+        let runs: Vec<i64> = (0..3000_i64).map(|i| i / (1 + i % 3)).collect();
+        let plain: Vec<i64> = (0..3000_i64).map(|i| i * 7).collect();
+        for keys in [runs, plain] {
+            let col = |shift: i64| -> ArrayRef {
+                Arc::new(Int64Array::from_iter(
+                    keys.iter()
+                        .map(|&k| (!nullable || k % 11 != 5).then_some(k + shift)),
+                ))
+            };
+            let cols: Vec<ArrayRef> = (0..n).map(|c| col(c as i64)).collect();
+            let encoded = layout(core).unwrap().encode(&cols).unwrap();
+            let mut fast = RowTable::new(core, &seed, Mode::Append, true, RADIX_BITS).unwrap();
+            let mut general = RowTable::new(core, &seed, Mode::Append, true, RADIX_BITS).unwrap();
+            strides.push(fast.stride);
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            fast.lookup(&encoded, &mut a).unwrap();
+            general.append_rows(&encoded, &mut b).unwrap();
+            assert_eq!(a, b);
+            assert_eq!(fast.len(), general.len());
+            assert!(fast.len() < keys.len() || keys.windows(2).all(|w| w[0] != w[1]));
+            for (i, &r) in a.iter().enumerate() {
+                let row = row_at(&fast.parts, fast.stride, fast.refs, r);
+                assert_eq!(row, encoded.row(i), "row {i}");
+            }
+        }
+    }
+    strides.dedup();
+    assert_eq!(strides, [24, 32]);
+}
+
+/// The first decision sets the early-widening rate from the input sample's
+/// new distinct keys since `FIRST_ADAPT_ROWS / 2`: an input still bringing
+/// new keys (half its rows) is due to widen at `FIRST_ADAPT_ROWS`, one whose
+/// keys were all seen by then (TPC-DS q22's) is not, though its cleared
+/// index made rows of them.
+#[test]
+fn the_first_decision_widens_an_input_of_new_keys_early() {
+    let core = core();
+    let seed = HashSeed::new(Some(2));
+    let fixed = || {
+        RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, 0)
+            .unwrap()
+            .widening(RADIX_BITS, WIDEN_GROUPS)
+    };
+    let (mut fresh, mut seen) = (fixed(), fixed());
+    let step = 8192;
+    for start in (0..FIRST_ADAPT_ROWS + step).step_by(step) {
+        let s = i64::try_from(start).unwrap();
+        // Every other row a new key, the rows between from 1,000 keys.
+        apply(
+            &mut fresh,
+            &batch(
+                &core,
+                (s..s + 8192).map(|i| {
+                    if i % 2 == 0 {
+                        i
+                    } else {
+                        -i64::try_from(mix(i.unsigned_abs()) % 1000).unwrap() - 1
+                    }
+                }),
+            ),
+        );
+        apply(&mut seen, &batch(&core, (s..s + 8192).map(|i| i % 50_000)));
+    }
+    let early = |t: &RowTable| t.adapt.as_ref().is_some_and(|a| a.early);
+    assert!(
+        early(&fresh),
+        "{:?}",
+        fresh.adapt.as_ref().map(|a| (a.half, a.rows))
+    );
+    assert!(fresh.wants_widen_early());
+    assert!(!early(&seen));
+}
+
+/// Batches larger than `FIRST_ADAPT_ROWS / 2` still decide early: the half
+/// sample is taken before the batch that crosses it, so a batch that crosses
+/// both marks at once leaves the first decision a window of one batch, not of
+/// none (which gave a rate of 0).
+#[test]
+fn the_first_decision_widens_early_after_batches_past_half_its_rows() {
+    let core = core();
+    let seed = HashSeed::new(Some(2));
+    let step = FIRST_ADAPT_ROWS * 3 / 4;
+    for batches in [1, 2] {
+        let mut t = RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, 0)
+            .unwrap()
+            .widening(RADIX_BITS, WIDEN_GROUPS);
+        // One batch of 1.5 * FIRST_ADAPT_ROWS crosses both marks; two of 0.75 * cross one each.
+        let len = if batches == 1 { step * 2 } else { step };
+        for b in 0..batches {
+            let s = i64::try_from(b * len).unwrap();
+            let n = i64::try_from(len).unwrap();
+            apply(&mut t, &batch(&core, s..s + n));
+        }
+        // The decision runs when the next batch comes in.
+        let s = i64::try_from(batches * len).unwrap();
+        apply(&mut t, &batch(&core, s..s + 1024));
+        let a = t.adapt.as_ref().unwrap();
+        assert!(a.early, "{batches} batch(es): {:?}", (a.half, a.rows));
+    }
 }

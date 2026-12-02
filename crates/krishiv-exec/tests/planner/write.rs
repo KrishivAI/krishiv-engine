@@ -33,7 +33,9 @@ fn query_results_are_written_committed_and_read_back() {
     let want = rows(&super::run(&db.plan_sql(sql).unwrap()).unwrap());
 
     let out = tempfile::tempdir().unwrap();
-    let store = Arc::new(LocalFileSystem::new_with_prefix(out.path()).unwrap());
+    let store = Arc::new(krishiv_io::LocalDirsAsMissing::new(
+        LocalFileSystem::new_with_prefix(out.path()).unwrap(),
+    ));
     let sched = IoScheduler::new(IoConfig::default());
     let id = StoreId::new("file://out");
     sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
@@ -145,6 +147,7 @@ fn query_results_are_written_committed_and_read_back() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
         },
@@ -193,6 +196,7 @@ fn query_results_are_written_committed_and_read_back() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
         },
@@ -367,6 +371,7 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                no_second_offsets: false,
                 binary_output_style: None,
                 spark_version: None,
             },
@@ -556,6 +561,7 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                no_second_offsets: false,
                 binary_output_style: None,
                 spark_version: None,
             },
@@ -762,6 +768,7 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                no_second_offsets: false,
                 binary_output_style: None,
                 spark_version: None,
             },
@@ -846,6 +853,7 @@ fn a_write_without_a_write_plan_is_refused() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
         },
@@ -902,6 +910,7 @@ fn a_write_without_a_configuration_is_refused() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
         },
@@ -1017,6 +1026,7 @@ fn a_write_with_an_out_of_range_partition_column_is_refused() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
         },

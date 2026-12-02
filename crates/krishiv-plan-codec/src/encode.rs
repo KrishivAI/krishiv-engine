@@ -14,15 +14,15 @@ use krishiv_exec::aggregate::{
     AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall,
 };
 use krishiv_exec::physical::{
-    AggregatePlan, ExchangeFilterPlan, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme,
-    JoinDistribution, JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan,
-    ProbeSelect, ProjectItemPlan, Residual, ScanFilter, ScanNode, ScanRuntimeFilter,
-    SortMergeJoinPlan, SubqueryPlan, SubqueryValueKind, TableWriteRequest, WritePlan,
+    AggregatePlan, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
+    NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProbeSelect, ProjectItemPlan, Residual,
+    ScanFilter, ScanNode, SortMergeJoinPlan, SubqueryPlan, SubqueryValueKind, TableWriteRequest,
+    WritePlan,
 };
 use krishiv_exec::planner::{ExplainNode, RowLevelOperation, WriteMode};
 use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, WindowFunctionPlan};
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
-use krishiv_io::{ColumnPath, KeyFilterOptions};
+use krishiv_io::ColumnPath;
 use krishiv_plan::{
     AttrId, BoundColumn, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind, Literal,
     Origin, ReadSource, ResolvedExpr, ResolvedFunction, Scan, YearMonthField,
@@ -30,6 +30,7 @@ use krishiv_plan::{
 use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
+use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -104,7 +105,9 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         explain,
         explain_root,
         warnings: plan.warnings().to_vec(),
-        env: Some(env(plan.env())?),
+        // `plan_features` listed `second_offsets` exactly where the plan formats offsets and the
+        // session keeps their seconds, the one case the flag is written true.
+        env: Some(env(plan.env(), features.contains(&Feature::SecondOffsets))?),
         exprs: e.exprs,
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
@@ -156,7 +159,7 @@ fn index(n: usize) -> Result<u32> {
 
 /// The wire form of `env`. A Spark version the decoder does not accept (`decode.rs`: 4.0, 4.1
 /// and 4.3; absent is 4.2) is refused here, so no writer sends bytes its reader calls corrupt.
-fn env(env: &ExprEnv) -> Result<pb::ExprEnv> {
+fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
     if let Some(line) = env.spark_version.as_deref()
         && !matches!(line, "4.0" | "4.1" | "4.3")
     {
@@ -175,6 +178,13 @@ fn env(env: &ExprEnv) -> Result<pb::ExprEnv> {
         legacy_java_charsets: env.legacy_java_charsets.then_some(true),
         legacy_coding_error_action: env.legacy_coding_error_action.then_some(true),
         legacy_time_parser: env.legacy_time_parser.then_some(true),
+        // True only where it matters and is listed as a feature; false always, so a 3.5-profile
+        // plan decodes as it was written (absent is true for a plan without the calls).
+        second_offsets: if env.no_second_offsets {
+            Some(false)
+        } else {
+            formats_offsets.then_some(true)
+        },
         binary_output_style: env.binary_output_style.as_deref().map(str::to_owned),
         spark_version: env.spark_version.as_deref().map(str::to_owned),
     })
@@ -1061,7 +1071,7 @@ fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn>
     })
 }
 
-fn column_path(p: &ColumnPath) -> pb::ColumnPath {
+pub(crate) fn column_path(p: &ColumnPath) -> pb::ColumnPath {
     pb::ColumnPath { parts: p.0.clone() }
 }
 
@@ -1124,60 +1134,6 @@ fn partitioning(p: &Partitioning) -> pb::Partitioning {
                 keys: keys.iter().map(sort_key).collect(),
             }),
         }),
-    }
-}
-
-fn join_filter(f: &JoinFilterPlan) -> pb::JoinFilter {
-    let KeyFilterOptions {
-        max_values,
-        exact_max_values,
-        bloom,
-        scan_waits,
-        bloom_max_items,
-        bloom_max_bytes,
-        bloom_fpp,
-        bloom_max_fpp,
-        bloom_bytes,
-        bloom_spill_bytes,
-    } = f.options;
-    pb::JoinFilter {
-        id: f.id.0,
-        key: f.key as u64,
-        options: Some(pb::KeyFilterOptions {
-            max_values: max_values as u64,
-            exact_max_values: exact_max_values as u64,
-            bloom,
-            scan_waits,
-            bloom_max_items,
-            bloom_max_bytes: bloom_max_bytes as u64,
-            bloom_fpp,
-            bloom_max_fpp,
-            bloom_bytes,
-            bloom_spill_bytes,
-        }),
-    }
-}
-
-fn exchange_filter(f: &ExchangeFilterPlan, nested: &Cell<bool>) -> pb::ExchangeFilter {
-    pb::ExchangeFilter {
-        id: f.id.0,
-        column: u64::try_from(f.column).unwrap_or(u64::MAX),
-        key_type: arrow_bytes(&f.key_type, nested),
-        options: join_filter(&JoinFilterPlan {
-            id: f.id,
-            key: 0,
-            options: f.options,
-        })
-        .options,
-        null_safe: f.null_safe,
-    }
-}
-
-fn scan_filter(f: &ScanRuntimeFilter, nested: &Cell<bool>) -> pb::ScanRuntimeFilter {
-    pb::ScanRuntimeFilter {
-        id: f.id.0,
-        column: Some(column_path(&f.column)),
-        key_type: arrow_bytes(&f.key_type, nested),
     }
 }
 
@@ -1325,10 +1281,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         } => *accuracy <= 0 || bad_percentages(percentages),
         AggregateFunction::ApproxCountDistinct { p } => !(4..=30).contains(p),
         AggregateFunction::HistogramNumeric { nb } => *nb < 2,
-        AggregateFunction::HllSketchAgg { lg_k } => !(4..=21).contains(lg_k),
-        AggregateFunction::ThetaSketchAgg { lg_nom }
-        | AggregateFunction::ThetaUnionAgg { lg_nom } => !(4..=26).contains(lg_nom),
-        _ => false,
+        f => crate::encode_sketch::bad_parameter(f),
     };
     if invalid {
         return Err(CodecError::Unsupported(
@@ -1465,70 +1418,17 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
                 nested,
             ));
         }
-        AggregateFunction::HllSketchAgg { lg_k } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::HllSketchAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_k),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaSketchAgg { lg_nom } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaSketchAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_nom),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaUnionAgg { lg_nom } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaUnionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_nom),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaIntersectionAgg => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaIntersectionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                0,
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::HllUnionAgg { allow_different } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::HllUnionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*allow_different),
-                a,
-                nested,
-            ));
+        AggregateFunction::HllSketchAgg { .. }
+        | AggregateFunction::HllUnionAgg { .. }
+        | AggregateFunction::ThetaSketchAgg { .. }
+        | AggregateFunction::ThetaUnionAgg { .. }
+        | AggregateFunction::ThetaIntersectionAgg
+        | AggregateFunction::KllSketchAgg { .. }
+        | AggregateFunction::KllMergeAgg { .. }
+        | AggregateFunction::TupleSketchAgg { .. }
+        | AggregateFunction::TupleUnionAgg { .. }
+        | AggregateFunction::TupleIntersectionAgg { .. } => {
+            return Ok(crate::encode_sketch::sketch_expr(a, nested));
         }
         AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
         AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),
@@ -1607,7 +1507,7 @@ fn udaf_call(call: &UdafCall, nested: &Cell<bool>) -> Result<pb::UdafCall> {
     clippy::too_many_arguments,
     reason = "one call site, every folded parameter"
 )]
-fn percentile_expr(
+pub(crate) fn percentile_expr(
     function: pb::AggregateFunction,
     percentages: &[f64],
     array: bool,
@@ -1762,7 +1662,7 @@ fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
 
 /// The IPC bytes of the Arrow type `t`; `nested` is set when it is or holds an
 /// array, map or struct.
-fn arrow_bytes(t: &arrow_schema::DataType, nested: &Cell<bool>) -> Vec<u8> {
+pub(crate) fn arrow_bytes(t: &arrow_schema::DataType, nested: &Cell<bool>) -> Vec<u8> {
     if arrow_type_is_nested(t) {
         nested.set(true);
     }
@@ -1812,6 +1712,12 @@ fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
         DataType::Timestamp => (Kind::Timestamp, 0, 0, 0),
         DataType::TimestampNtz => (Kind::TimestampNtz, 0, 0, 0),
         DataType::Time { precision } => (Kind::Time, u32::from(*precision), 0, 0),
+        DataType::TimestampNanos { precision } => {
+            (Kind::TimestampNanos, u32::from(*precision), 0, 0)
+        }
+        DataType::TimestampNtzNanos { precision } => {
+            (Kind::TimestampNtzNanos, u32::from(*precision), 0, 0)
+        }
         DataType::Geometry { srid } => (Kind::Geometry, 0, 0, srid.to_i32()),
         DataType::Geography { srid } => (Kind::Geography, 0, 0, srid.to_i32()),
         DataType::Variant => (Kind::Variant, 0, 0, 0),

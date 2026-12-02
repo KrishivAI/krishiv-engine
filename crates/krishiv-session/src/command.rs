@@ -20,8 +20,8 @@ use krishiv_common::error::{
     DuplicateRoutineReturnsColumns, DuplicateVariableNameInsideDeclare, ErrorClass,
     ErrorQueryContext, InvalidDefaultValueSubqueryExpression, InvalidSqlFunctionDataAccess,
     KrishivError, KrishivUnsupportedFeature, RoutineAlreadyExists, RoutineNotFound,
-    RowSubqueryTooManyRows, SchemaNotFound, TableOrViewNotFound, TempTableOrViewAlreadyExists,
-    UnresolvedVariable, UnsupportedCharOrVarcharAsString, UnsupportedFeatureSetPathWhenDisabled,
+    RowSubqueryTooManyRows, TableOrViewNotFound, TempTableOrViewAlreadyExists, UnresolvedVariable,
+    UnsupportedCharOrVarcharAsString, UnsupportedFeatureSetPathWhenDisabled,
     UnsupportedFeatureSetVariableUsingSet, UserDefinedFunctionsCannotReplaceNonSqlUdfWithSqlUdf,
     UserDefinedFunctionsNotAValidDefaultExpression,
     UserDefinedFunctionsNotAValidDefaultParameterPosition,
@@ -29,7 +29,7 @@ use krishiv_common::error::{
     UserDefinedFunctionsSqlTableUdfBodyMustBeAQuery, VariableAlreadyExists, VariableNotFound,
 };
 use krishiv_common::names::check_column_name_duplication;
-use krishiv_common::redact::RedactedSql;
+use krishiv_common::redact::{REDACTED, RedactedSql, is_redacted_setting};
 use krishiv_plan::analyzer::{
     FunctionLookup, SqlFunction, SqlParam, TableColumn, VariableValue, variable_name,
 };
@@ -39,16 +39,18 @@ use krishiv_plan::{
 use krishiv_sql::ast::{
     Cache, CacheKind, ColumnDef, ColumnName, CreateFunction, CreateView, DataTypeSpec, DdlName,
     DeclareVariable, DropFunction, DropVariable, Expr, ExprKind, FunctionBodyKind,
-    FunctionReturnsKind, Ident, ObjectName, Query, Refresh, RefreshKind, Reset, Set, SetExprKind,
-    SetKind, SetVariable, SetVariableKind, Span, SqlDataAccess, TimeZone,
+    FunctionReturnsKind, Ident, ObjectName, Refresh, RefreshKind, Reset, Set, SetKind, SetVariable,
+    SetVariableKind, Span, SqlDataAccess, TimeZone,
 };
 use krishiv_types::DataType;
 
+use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
 use crate::catalog::TempTable;
 use crate::catalog::{is_reserved_view_name, reserved_temp_view_name};
 use crate::column::Column;
+use crate::conf::shown;
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session};
 use crate::sql_functions::Entry;
@@ -81,7 +83,10 @@ impl Session {
                 self.string_frame(
                     cols::SET,
                     rows.into_iter()
-                        .map(|(key, value)| vec![Some(key), Some(value)])
+                        .map(|(key, value)| {
+                            let value = shown(&key, value);
+                            vec![Some(key), Some(value)]
+                        })
                         .collect(),
                 )
                 .await
@@ -97,6 +102,15 @@ impl Session {
                             .state
                             .conf
                             .value(entry.key)
+                            .map(|v| {
+                                // Spark's `SET -v` hides nothing; a registered key that holds
+                                // a secret (`krishiv.access.external.token`) is hidden here.
+                                if is_redacted_setting(entry.key, Some(&v)) {
+                                    REDACTED.to_owned()
+                                } else {
+                                    v
+                                }
+                            })
                             .unwrap_or_else(|| UNDEFINED.to_owned());
                         vec![
                             Some(entry.key.to_owned()),
@@ -114,6 +128,7 @@ impl Session {
                     .conf
                     .value(key)
                     .unwrap_or_else(|| UNDEFINED.to_owned());
+                let value = shown(key, value);
                 self.string_frame(cols::SET, vec![vec![Some(key.clone()), Some(value)]])
                     .await
             }
@@ -383,7 +398,7 @@ impl Session {
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a permanent table's name while a declared catalog is
-    /// current ([`Session::refuse_declared_current`]).
+    /// current ([`Session::refuse_declared_current`]); [`Session::refuse_nested_name`]'s.
     fn cache_key(&self, parts: &[String]) -> Result<Option<String>, KrishivError> {
         let env = self.query_env();
         let case_sensitive = env.analysis.conf.case_sensitive;
@@ -395,6 +410,7 @@ impl Session {
             }
         };
         let store = &self.state.catalog.store;
+        self.refuse_nested_name(parts)?;
         match parts {
             [only] => {
                 if self.state.catalog.exists(only, case_sensitive) {
@@ -584,7 +600,11 @@ impl Session {
                 };
                 self.refresh_table(&key);
             }
-            RefreshKind::Function { .. } => {}
+            RefreshKind::Function { name, .. } => {
+                if let Some(parts) = ddl_table_parts(name) {
+                    self.refuse_nested_name(&parts)?;
+                }
+            }
             RefreshKind::Path { .. } => {
                 self.refresh_files();
                 // As REFRESH TABLE: the key counts' answers are counted again.
@@ -793,10 +813,18 @@ impl Session {
                 // A bare `DEFAULT` that is no column of the query reads the target's default.
                 if let Err(e) = &first
                     && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
-                    && let Some(rewritten) = default_row_query(query, inner, &stored)
                 {
-                    inner_sql = padded_select("", &rewritten, query.span.start, "");
-                    first = self.analyze_variable_query(&inner_sql).await;
+                    // An embedded `DEFAULT` is invalid even beside a bare one (which would read the default).
+                    if row_query_has_embedded_default(query, keys.len())
+                        && !self.star_row_is_wider(query, inner, keys.len()).await
+                        && self.default_is_unresolved(query, inner).await
+                    {
+                        return Err(DefaultPlacementInvalid {}.into());
+                    }
+                    if let Some(rewritten) = default_row_query(query, inner, &stored) {
+                        inner_sql = padded_select("", &rewritten, query.span.start, "");
+                        first = self.analyze_variable_query(&inner_sql).await;
+                    }
                 }
                 let inner_analysis =
                     first.map_err(|e| map_variable_error(e, text, v.span, query.span))?;
@@ -1265,6 +1293,8 @@ impl Session {
                 (ns.value.clone(), part)
             }
             _ => {
+                let written: Vec<String> = parts.iter().map(|p| p.value.clone()).collect();
+                self.refuse_nested_name(&written)?;
                 return Err(unsupported(
                     "functions of catalogs other than spark_catalog",
                 ));
@@ -1276,10 +1306,7 @@ impl Session {
             namespace.to_lowercase()
         };
         if !self.state.catalog.store.has_namespace(&namespace) {
-            return Err(SchemaNotFound {
-                schema_name: quote(&namespace),
-            }
-            .into());
+            return Err(crate::catalog::schema_not_found(&namespace));
         }
         Ok((namespace, part))
     }
@@ -1457,10 +1484,7 @@ impl Session {
             // A namespace dropped while the body was checked is not one to
             // store into.
             if !store.has_namespace(namespace) {
-                return Err(SchemaNotFound {
-                    schema_name: quote(namespace),
-                }
-                .into());
+                return Err(crate::catalog::schema_not_found(namespace));
             }
             let current = store.functions();
             if !f.or_replace && current.get(namespace, &entry.def.name).is_some() {
@@ -1535,10 +1559,23 @@ impl Session {
             }
         } else {
             let (namespace, part) = self.stored_function_name(&f.name.parts)?;
-            self.state
+            let in_catalog = self
+                .state
                 .catalog
                 .store
-                .drop_function(&namespace, &part.value)
+                .drop_function(&namespace, &part.value);
+            // Not a SQL function of the catalog: a persisted Python UDF of the same name.
+            if in_catalog {
+                true
+            } else if f.name.parts.len() == 1
+                && let Some(hook) = self.persisted_functions()
+                && hook.exists(self, &part.value).await?
+            {
+                hook.remove(self, &part.value).await?;
+                true
+            } else {
+                false
+            }
         };
         if !dropped && !f.if_exists {
             let parts: Vec<String> = f.name.parts.iter().map(|p| quote(&p.value)).collect();
@@ -1893,37 +1930,6 @@ fn map_variable_error(
 }
 /// Whether `e` is exactly the bare `DEFAULT` keyword (through
 /// parentheses): `SET var = DEFAULT` reads the variable's default.
-/// The text of the row query `query` (`inner`) with each bare `DEFAULT` of its select list replaced by
-/// the default of the variable it is assigned to; `None` unless the query is a plain `SELECT` with one
-/// item per target and at least one bare `DEFAULT`.
-fn default_row_query(query: &Query, inner: &str, stored: &[StoredVariable]) -> Option<String> {
-    let SetExprKind::Select(select) = &query.body.kind else {
-        return None;
-    };
-    if select.projection.len() != stored.len()
-        || !select.projection.iter().any(|i| is_bare_default(&i.expr))
-    {
-        return None;
-    }
-    let mut text = inner.to_owned();
-    for (item, var) in select.projection.iter().zip(stored).rev() {
-        if !is_bare_default(&item.expr) {
-            continue;
-        }
-        let replacement = match &var.default_query {
-            Some(q) => format!("({q})"),
-            None => format!("CAST(NULL AS {})", var.data_type.simple_string()),
-        };
-        let start = item.expr.span.start.checked_sub(query.span.start)?;
-        let end = item.expr.span.end.checked_sub(query.span.start)?;
-        if !text.is_char_boundary(start) || !text.is_char_boundary(end) || start > end {
-            return None;
-        }
-        text.replace_range(start..end, &replacement);
-    }
-    Some(text)
-}
-
 pub(crate) use krishiv_sql::is_bare_default;
 
 /// Whether any node of the top-level expression tree `e` (windows
@@ -1959,8 +1965,10 @@ pub(crate) fn contains_subquery(e: &Expr) -> bool {
     })
 }
 
+mod default_row;
 mod drop_view;
 mod frames;
+mod persisted_function;
 
 #[cfg(test)]
 mod tests;

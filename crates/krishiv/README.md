@@ -43,6 +43,11 @@ Actions are `async` and run on the session's own executor, so any runtime (or no
 - **More Spark.** Many Spark 4.3 functions and syntax (`ASOF JOIN`, `TIME`, metric views, `JSON_TABLE`), the Python Data Source API, Avro and Protobuf functions, and a golden-test pass rate of about 90% against Spark 4.3.0.
 <!-- whats-new:end -->
 
+## Cargo features
+
+Reserved features: `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `wasm-udf`, `celeborn`
+and `mimalloc` are reserved names that enable no code yet. Naming them is safe.
+
 ## Speed
 
 Benchmark results against Spark 4.2.0 on TPC-H-derived queries (not official TPC results) are published with their

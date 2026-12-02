@@ -275,6 +275,7 @@ impl DirectoryWrite {
             let (dead, overwrite) = (dead_jobs.clone(), self.overwrite);
             io.sweep_staging(&self.store, &self.dir, move |name, modified| {
                 let base = name.split_once('#').map_or(name, |(base, _)| base);
+                let base = base.strip_prefix('.').unwrap_or(base);
                 dead.iter().any(|j| is_job_file(base, j)) || (overwrite && modified <= cutoff)
             })
             .await
@@ -295,6 +296,12 @@ impl DirectoryWrite {
                 visible.iter().map(String::as_str).collect();
             for meta in io.list(&self.store, &self.dir).await? {
                 let rel = self.relative(&meta.location);
+                if self.overwrite && !self.dynamic && rel != SUCCESS_MARKER && is_old_hidden(&rel) {
+                    // Spark's static overwrite empties the directory: checksum files, `_`-prefixed
+                    // markers and hidden directories of the old output go with it (QA2-24).
+                    stale.push(meta.location);
+                    continue;
+                }
                 if rel.is_empty() || rel.split('/').any(is_hidden) || seen.contains(rel.as_str()) {
                     continue;
                 }
@@ -378,7 +385,9 @@ impl DirectoryWrite {
         for chunk in add.chunks(32) {
             let mut heads = Vec::with_capacity(chunk.len());
             for f in chunk {
-                let path = Path::from(format!("{}/{}", self.dir, f.path));
+                let path = Path::parse(format!("{}/{}", self.dir, f.path)).map_err(|e| {
+                    crate::error::unsupported(format!("committed file names ({e})"))
+                })?;
                 heads.push(Box::pin(async move { io.head(&self.store, &path).await }));
             }
             for head in futures::future::join_all(heads).await {
@@ -803,6 +812,17 @@ fn is_hidden(name: &str) -> bool {
         || (name.starts_with('_') && !name.contains('='))
         || name.ends_with("._COPYING_");
     exclude && !(name.starts_with("_common_metadata") || name.starts_with("_metadata"))
+}
+
+/// Whether the relative path is a hidden file of the old output a static overwrite removes: some
+/// component is hidden, and it is not the commit log's own (`_krishiv_log/`). Parquet summary
+/// files (`_metadata`, `_common_metadata`) go too: reads keep them, but Spark's overwrite deletes
+/// the whole directory, and a summary of the old output would describe the wrong schema.
+fn is_old_hidden(rel: &str) -> bool {
+    let swept = |name: &str| {
+        is_hidden(name) || name.starts_with("_common_metadata") || name.starts_with("_metadata")
+    };
+    !rel.is_empty() && rel.split('/').next() != Some(LOG_DIR) && rel.split('/').any(swept)
 }
 
 /// The `name=value` directories of the relative file path `rel`.

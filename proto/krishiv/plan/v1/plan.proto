@@ -131,6 +131,14 @@ message ExprEnv {
   // it as Spark 4.2) refuses it.
   // feature: spark_version
   optional string spark_version = 12;
+  // `spark.sql.files.supportSecondOffsetFormat`: whether the default `timestampFormat` of
+  // `to_json`, `to_csv` and `to_xml` keeps an offset's seconds (`[XXXXX]`, true, the Spark 4
+  // default) or drops them (`XXX`, false, the 3.5 profile). True is written only for a plan that
+  // calls one of them, and lists the feature: a reader without it would drop the seconds. Absent
+  // means what every plan written before the field meant: false for a plan that calls one of them
+  // (the seconds are dropped), true for any other plan (where it changes nothing).
+  // feature: second_offsets
+  optional bool second_offsets = 13;
 }
 
 message ExplainNode {
@@ -902,6 +910,42 @@ enum AggregateFunction {
   // `theta_intersection_agg(sketch)`.
   // feature: theta_sketch_aggregates
   AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG = 57;
+  // `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_SKETCH_AGG_BIGINT = 58;
+  // `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_SKETCH_AGG_FLOAT = 59;
+  // `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_SKETCH_AGG_DOUBLE = 60;
+  // `kll_merge_agg_*(sketch[, k])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_MERGE_AGG_BIGINT = 61;
+  // `kll_merge_agg_*(sketch[, k])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_MERGE_AGG_FLOAT = 62;
+  // `kll_merge_agg_*(sketch[, k])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_MERGE_AGG_DOUBLE = 63;
+  // `tuple_sketch_agg_double(key, summary[, lgNomEntries[, mode]])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE = 64;
+  // `tuple_sketch_agg_integer(key, summary[, lgNomEntries[, mode]])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER = 65;
+  // `tuple_union_agg_double(sketch[, lgNomEntries[, mode]])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE = 66;
+  // `tuple_union_agg_integer(sketch[, lgNomEntries[, mode]])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER = 67;
+  // `tuple_intersection_agg_double(sketch[, mode])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE = 68;
+  // `tuple_intersection_agg_integer(sketch[, mode])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER = 69;
 }
 
 enum AggregateInput {
@@ -1131,6 +1175,18 @@ message JoinFilter {
   uint64 id = 1;
   uint64 key = 2;
   KeyFilterOptions options = 3;
+  // feature: join_filter_bound
+  // A build column the filter is collected from instead of the key `key`
+  // (a bound from a comparison conjunct of the join's residual).
+  optional uint64 bound_column = 4;
+}
+
+// feature: join_filter_bound
+// Which end of the collected min/max range drops rows.
+enum RangeSide {
+  RANGE_SIDE_BOTH = 0;
+  RANGE_SIDE_UPPER = 1;
+  RANGE_SIDE_LOWER = 2;
 }
 
 message KeyFilterOptions {
@@ -1149,6 +1205,8 @@ message KeyFilterOptions {
   // ignorable: a reader that skips it loses the Bloom form of a build past
   // `bloom_max_items` or one that sheds its hashes to spill (a range only).
   optional uint32 bloom_spill_bytes = 10;
+  // feature: join_filter_bound
+  RangeSide side = 11;
 }
 
 message UnionNode {
@@ -1517,10 +1575,17 @@ message DataType {
     KIND_VARIANT = 23;
     // feature: udt_type
     KIND_UDT = 24;
+    // feature: timestamp_nanos_types
+    KIND_TIMESTAMP_NANOS = 25;
+    // feature: timestamp_nanos_types
+    KIND_TIMESTAMP_NTZ_NANOS = 26;
   }
   Kind kind = 1;
-  // `KIND_DECIMAL` and `KIND_TIME` only. A `KIND_TIME` precision of 7 to 9
-  // (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos.
+  // `KIND_DECIMAL`, `KIND_TIME`, `KIND_TIMESTAMP_NANOS` and
+  // `KIND_TIMESTAMP_NTZ_NANOS` only. A `KIND_TIME` precision of 7 to 9
+  // (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos; the two
+  // nanosecond timestamp kinds (Spark 4.3's `TIMESTAMP_LTZ(p)` and
+  // `TIMESTAMP_NTZ(p)`) hold 7 to 9.
   uint32 precision = 2;
   // `KIND_DECIMAL` only.
   uint32 scale = 3;

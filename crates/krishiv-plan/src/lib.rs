@@ -144,6 +144,7 @@ mod literal;
 mod local;
 mod origin;
 mod partial;
+mod pivot_build;
 mod plan;
 pub mod procedure;
 mod python;
@@ -154,6 +155,10 @@ pub(crate) mod spark_fmt;
 mod tests;
 pub mod udtf;
 mod walk;
+
+/// The helper column a `NEAREST BY` join's lowering gives each left row (its id); the analyzer finds the
+/// join's ranking window by it.
+pub const NEAREST_BY_ID_COLUMN: &str = "__nearest_qid__";
 
 /// The option key under which a table reference's time-travel clause (`VERSION AS OF`, `@v1`, ...)
 /// rides on its read: no table reads an older version yet, so the session refuses it when the
@@ -179,6 +184,7 @@ pub use literal::{DayTimeField, Literal, YearMonthField};
 pub use local::LocalRelation;
 pub use origin::{Origin, PlanId, SourceId, Span};
 pub use partial::partial_state_columns;
+pub use pivot_build::grouped_pivot;
 pub use select_generators::{select_with_generators, with_column_generator};
 /// The call lowering gives a generator for `UNNEST(arrays)` in `FROM`; the analyzer expands it
 /// into `inline` over an array of structs (as it does `stack`). Not a function a query can name.
@@ -211,6 +217,7 @@ pub use python::{
     plan_is_deterministic, python_relation_is_deterministic,
 };
 pub use raises::{
-    conjuncts, exact_decimal, has_subquery, is_deterministic, leakproof, may_raise, runs_on_any_row,
+    conjuncts, decimal_never_raises, exact_decimal, has_subquery, is_deterministic, leakproof,
+    may_raise, runs_on_any_row,
 };
 pub use walk::{MAX_DEPTH, check_depth};

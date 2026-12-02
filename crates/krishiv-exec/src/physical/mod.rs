@@ -63,6 +63,9 @@ pub use data::{PlanData, assert_plan_data};
 #[cfg(test)]
 mod shared_tests;
 
+mod union_columns;
+pub(crate) use union_columns::same_columns;
+
 #[cfg(test)]
 pub(crate) use instantiate::node_ids;
 pub(crate) use instantiate::{
@@ -345,6 +348,11 @@ pub struct ExprEnv {
     /// functions use the `SimpleDateFormat` parser. A plan that sets it
     /// needs the `legacy_time_parser` codec feature.
     pub legacy_time_parser: bool,
+    /// `spark.sql.files.supportSecondOffsetFormat = false` (`krishiv.io.text.secondOffsets`, off
+    /// under the 3.5 profile): the default `timestampFormat` of `to_json`, `to_csv` and `to_xml`
+    /// drops the seconds of a zone offset. A plan that leaves it off and calls one of them needs
+    /// the `second_offsets` codec feature (a reader without it drops the seconds).
+    pub no_second_offsets: bool,
     /// `spark.sql.binaryOutputStyle` when it is not `HEX_DISCRETE` (what an unset config
     /// prints): `to_csv` and `to_xml` print binary fields in that style. A plan that sets it
     /// needs the `binary_output_style` codec feature.
@@ -836,6 +844,12 @@ pub struct JoinFilterPlan {
     pub key: usize,
     /// What the build collects.
     pub options: KeyFilterOptions,
+    /// A build column (an index into the build input) the filter is
+    /// collected from instead of a key: a bound from a comparison conjunct
+    /// of the residual (`probe_col < build_col`, design P3-0.3.1 D2), whose
+    /// [`KeyFilterOptions::side`] keeps one end. `key` is then unused (0).
+    /// Codec feature `join_filter_bound`.
+    pub column: Option<usize>,
 }
 
 /// One output column of a [`PhysNode::Project`].
@@ -1176,6 +1190,7 @@ plan_data!(struct ExprEnv {
     legacy_java_charsets,
     legacy_coding_error_action,
     legacy_time_parser,
+    no_second_offsets,
     binary_output_style,
     spark_version
 });
@@ -1300,7 +1315,7 @@ plan_data!(
 plan_data!(struct RangeNode { start, end, step, num_slices, output });
 plan_data!(struct ScanFilter { layout, predicate, exact });
 plan_data!(struct ScanRuntimeFilter { id, column, key_type });
-plan_data!(struct JoinFilterPlan { id, key, options });
+plan_data!(struct JoinFilterPlan { id, key, options, column });
 plan_data!(enum ProjectItemPlan { Column { index, name }, Expr { name, expr }, NullOf { index, name } });
 plan_data!(
     enum SubqueryValueKind {

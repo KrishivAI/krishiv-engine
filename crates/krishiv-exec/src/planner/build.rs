@@ -151,7 +151,7 @@ impl Planned {
     }
 
     /// The Arrow type column `index` is stored in.
-    fn stored(&self, index: usize) -> Result<&arrow_schema::DataType> {
+    pub(crate) fn stored(&self, index: usize) -> Result<&arrow_schema::DataType> {
         self.schema
             .fields()
             .get(index)
@@ -1030,7 +1030,7 @@ impl<'a> Planner<'a> {
             );
             match &schema {
                 None => schema = Some(Arc::clone(&planned.schema)),
-                Some(s) if s.fields() != planned.schema.fields() => {
+                Some(s) if !crate::physical::same_columns(s, &planned.schema) => {
                     return Err(internal("union inputs of different physical types"));
                 }
                 Some(_) => {}
@@ -1838,6 +1838,26 @@ impl<'a> Planner<'a> {
             match node {
                 PhysNode::Scan(s) => Some(s),
                 PhysNode::Filter { input, .. } => scan_below(input),
+                // Column pruning puts a column-only projection between the
+                // top-N and its filter (ClickBench q25-q27: the sort key is
+                // not selected). It evaluates nothing, so it raises on no
+                // row the bound drops; the site below still checks that the
+                // key is the scan's own column. A computed item may raise.
+                PhysNode::Project {
+                    input,
+                    items,
+                    subqueries,
+                    ..
+                } if subqueries.is_empty()
+                    && items.iter().all(|i| {
+                        matches!(
+                            i,
+                            ProjectItemPlan::Column { .. } | ProjectItemPlan::NullOf { .. }
+                        )
+                    }) =>
+                {
+                    scan_below(input)
+                }
                 _ => None,
             }
         }

@@ -44,6 +44,7 @@ use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
 use crate::{EPOCH, FORMAT_VERSION, Limits};
+use krishiv_exec::aggregate::KllType;
 
 /// Decodes `krishiv.plan.v1` bytes under the default [`Limits`], with every
 /// feature this build implements.
@@ -339,6 +340,13 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         legacy_java_charsets: env.legacy_java_charsets.unwrap_or(false),
         legacy_coding_error_action: env.legacy_coding_error_action.unwrap_or(false),
         legacy_time_parser: env.legacy_time_parser.unwrap_or(false),
+        // Absent: a plan written before the field, whose calls dropped an offset's seconds (or a
+        // plan without the calls, where the flag changes nothing and false round-trips).
+        no_second_offsets: !env.second_offsets.unwrap_or_else(|| {
+            !crate::features::formats_offsets(
+                std::iter::once(&root).chain(shared.iter().map(|s| &s.plan)),
+            )
+        }),
         binary_output_style: env.binary_output_style.as_deref().map(std::sync::Arc::from),
         spark_version: env.spark_version.as_deref().map(std::sync::Arc::from),
     };
@@ -985,6 +993,7 @@ impl Decoder {
                         id: f.id,
                         key: 0,
                         options: f.options,
+                        bound_column: None,
                     })?
                     .options;
                     Ok(ExchangeFilterPlan {
@@ -1361,6 +1370,18 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         ThetaSketchAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Sketch)?,
         ThetaUnionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Union)?,
         ThetaIntersectionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Intersection)?,
+        TupleSketchAggDouble => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Sketch, false)?,
+        TupleSketchAggInteger => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Sketch, true)?,
+        TupleUnionAggDouble => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Union, false)?,
+        TupleUnionAggInteger => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Union, true)?,
+        TupleIntersectionAggDouble => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Intersection, false)?,
+        TupleIntersectionAggInteger => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Intersection, true)?,
+        KllSketchAggBigint => crate::decode_sketch::kll_sketch_function(a, KllType::Bigint, true)?,
+        KllSketchAggFloat => crate::decode_sketch::kll_sketch_function(a, KllType::Float, true)?,
+        KllSketchAggDouble => crate::decode_sketch::kll_sketch_function(a, KllType::Double, true)?,
+        KllMergeAggBigint => crate::decode_sketch::kll_sketch_function(a, KllType::Bigint, false)?,
+        KllMergeAggFloat => crate::decode_sketch::kll_sketch_function(a, KllType::Float, false)?,
+        KllMergeAggDouble => crate::decode_sketch::kll_sketch_function(a, KllType::Double, false)?,
         Listagg => if a.listagg_desc.len() != a.listagg_nulls_first.len() {
             return Err(corrupt("a listagg state of another shape than its orders"));
         } else {
@@ -1523,6 +1544,11 @@ fn partitioning(p: &pb::Partitioning) -> Result<Partitioning> {
 
 fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
     let o = required(&f.options, "filter options")?;
+    // A bound column is one side of a residual's comparison: a two-sided
+    // range over it would drop probe rows the residual keeps.
+    if f.bound_column.is_some() && o.side == pb::RangeSide::Both as i32 {
+        return Err(corrupt("a bound column on a two-sided range"));
+    }
     Ok(JoinFilterPlan {
         id: FilterId(f.id),
         key: usize_of(f.key)?,
@@ -1537,7 +1563,14 @@ fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
             bloom_max_fpp: o.bloom_max_fpp,
             bloom_bytes: o.bloom_bytes,
             bloom_spill_bytes: o.bloom_spill_bytes,
+            side: match pb::RangeSide::try_from(o.side) {
+                Ok(pb::RangeSide::Both) => krishiv_io::RangeSide::Both,
+                Ok(pb::RangeSide::Upper) => krishiv_io::RangeSide::Upper,
+                Ok(pb::RangeSide::Lower) => krishiv_io::RangeSide::Lower,
+                Err(_) => return Err(corrupt("an unknown range side")),
+            },
         },
+        column: f.bound_column.map(usize_of).transpose()?,
     })
 }
 
@@ -1641,6 +1674,15 @@ fn write_plan(m: &pb::WritePlan) -> Result<WritePlan> {
     })
 }
 
+/// The precision of a nanosecond timestamp kind: 7 to 9 (a lower one is the
+/// microsecond kind, so it never travels as these).
+fn nanos_precision(p: u32) -> Result<u8> {
+    match u8::try_from(p) {
+        Ok(p @ 7..=9) => Ok(p),
+        _ => Err(corrupt("an invalid nanosecond timestamp type")),
+    }
+}
+
 fn spark_type(t: &pb::DataType) -> Result<DataType> {
     use pb::data_type::Kind;
     let data_type = enum_map!(Kind, t.kind, "type", {
@@ -1660,6 +1702,12 @@ fn spark_type(t: &pb::DataType) -> Result<DataType> {
         TimestampNtz => DataType::TimestampNtz,
         Nested => nested(t)?,
         Time => DataType::time(t.precision).map_err(|_| corrupt("an invalid time type"))?,
+        TimestampNanos => DataType::TimestampNanos {
+            precision: nanos_precision(t.precision)?,
+        },
+        TimestampNtzNanos => DataType::TimestampNtzNanos {
+            precision: nanos_precision(t.precision)?,
+        },
         Geometry => DataType::geometry(Srid::from_i32(t.srid))
             .map_err(|_| corrupt("an invalid geometry type"))?,
         Geography => DataType::geography(Srid::from_i32(t.srid))
@@ -1673,7 +1721,9 @@ fn spark_type(t: &pb::DataType) -> Result<DataType> {
     })?;
     let (precision, scale, srid) = match data_type {
         DataType::Decimal(_) => (true, true, false),
-        DataType::Time { .. } => (true, false, false),
+        DataType::Time { .. }
+        | DataType::TimestampNanos { .. }
+        | DataType::TimestampNtzNanos { .. } => (true, false, false),
         DataType::Geometry { .. } | DataType::Geography { .. } => (false, false, true),
         _ => (false, false, false),
     };

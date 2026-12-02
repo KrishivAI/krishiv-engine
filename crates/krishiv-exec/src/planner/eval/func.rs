@@ -168,7 +168,7 @@ pub(super) fn same_shape(a: &ArrowType, b: &ArrowType) -> bool {
 }
 
 /// `array` with the nested field flags of `to` (see [`same_shape`]).
-pub(super) fn relabeled(array: &ArrayRef, to: &ArrowType) -> Result<ArrayRef> {
+pub(crate) fn relabeled(array: &ArrayRef, to: &ArrowType) -> Result<ArrayRef> {
     match to {
         ArrowType::List(f) if array.data_type() != to => {
             let list = array
@@ -299,6 +299,7 @@ pub(super) fn compile(
             replace_malformed: input.env.legacy_coding_error_action,
         })
         .with_legacy_time_parser(input.env.legacy_time_parser)
+        .with_second_offsets(input.env.second_offsets)
         .with_binary_style(input.env.binary_style)
         .with_user(Arc::clone(&input.env.user))
         .with_seed_salt(Arc::clone(&input.env.seed_salt));

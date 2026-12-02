@@ -87,8 +87,10 @@
 //! partition, every batch) and the copy (every row of the table, once):
 //! - while the input is folded, when its input keeps making new rows
 //!   (nearly all rows so far, or a quarter of the rows since a settled
-//!   fixed index last adapted): the table grows with its input, and a
-//!   late copy costs several times the fold per row it copies;
+//!   fixed index last adapted, or, at the first decision, a quarter of the
+//!   rows since [`FIRST_ADAPT_ROWS`]` / 2` bringing new distinct keys to the
+//!   input sample): the table grows with its input, and a late copy costs
+//!   several times the fold per row it copies;
 //! - otherwise when its input ends (`combine`, on each driver in
 //!   parallel): most rows find their group, so the fold would be paid on
 //!   every row for a copy of few groups.
@@ -97,6 +99,12 @@
 //! expanded rows into 204K groups; a driver's table ends at 1.8M rows from
 //! 66M input rows) is faster widening at the end; q39, q65, q67 and q75
 //! (a quarter to all input rows new) are faster widening early.
+//! The first decision reads the sample's distinct keys, not the rows the
+//! table made (a cleared index makes rows of keys it has seen): between
+//! 64K and 128K input rows q22's tables found no new key (all ~50K were
+//! seen), ClickBench q13 and q14's found 0.39 to 0.93 per row. Waiting
+//! for [`ADAPT_ROWS`] there widened them at about 600K rows each, so the
+//! copy was most of the table.
 //! A table that cannot reserve the copy stays narrow (the final phase asks
 //! again). One thread never widens (nothing merges in parallel).
 //!
@@ -120,10 +128,12 @@ use super::merge_index::{MergeIndex, Slot};
 use super::table::{AggCore, batch, own_bytes};
 use std::collections::HashMap;
 
-use super::theta_sketch::{largest_array_bytes, sketch_bytes, sketch_row_bytes};
+use super::theta_sketch::{
+    largest_array_bytes, largest_sketch_bytes, sketch_bytes, sketch_row_bytes,
+};
 use super::{AggregateOutput, unsupported};
 use crate::error::{Result, internal};
-use crate::hash::{HashSeed, PARTITIONS, ProbeCount, ProbeTotals, grown, spill_partition};
+use crate::hash::{HashSeed, ProbeCount, ProbeTotals, grown, partitions_at, spill_partition_at};
 use crate::rows::{EncodedKeys, FLAT_MAX_BYTES, Hll, RowLayout};
 
 mod direct;
@@ -329,6 +339,10 @@ struct Adapt {
     early: bool,
     /// The index was cleared since the last apply decided its mode.
     filled: bool,
+    /// The sample's distinct keys and `rows` once `rows` passed
+    /// [`FIRST_ADAPT_ROWS`]` / 2`: the first decision's early-widening rate
+    /// counts the new keys from there.
+    half: Option<(f64, usize)>,
     /// The last hash of the previous batch (a run may cross batches).
     last: Option<u64>,
     /// Sampled run starts, to tell keys that come back from new ones.
@@ -512,6 +526,7 @@ impl RowTable {
                 window: (0, 0),
                 early: false,
                 filled: false,
+                half: None,
                 last: None,
                 recur: Recur::new(),
                 fixed: 0,
@@ -1108,10 +1123,18 @@ impl RowTable {
             a.early = false;
         }
         if a.rows >= a.next && a.rows < ADAPT_ROWS {
-            // The first decision, at FIRST_ADAPT_ROWS, only chooses append:
-            // the early-widening rate keeps its ADAPT_ROWS window (an empty
-            // table counts nearly every early row as new; TPC-DS q22 widens
-            // best at the end).
+            // The first decision, at FIRST_ADAPT_ROWS: the rows the table
+            // made overstate new keys here (an empty table counts nearly
+            // every early row as new), so the early-widening rate is the
+            // sample's new distinct keys per row since the half sample
+            // (TPC-DS q22's: none, so it widens at the end, as it should).
+            // `half` serves this first decision only; the ADAPT_ROWS
+            // windows below use `window`.
+            if let Some((d, rows)) = a.half {
+                #[expect(clippy::cast_precision_loss, reason = "row counts in a ratio")]
+                let rate = (Self::distinct(a) - d) / (a.rows - rows).max(1) as f64;
+                a.early = !grew && rate >= EARLY_RATE;
+            }
             a.next = ADAPT_ROWS;
             a.recur.next_interval();
         } else if a.rows >= a.next {
@@ -1190,6 +1213,13 @@ impl RowTable {
         self.start_sketches(n);
         let start_recur = self.starts_recur(n);
         if let Some(a) = self.adapt.as_mut() {
+            // The half sample is taken before the batch that crosses
+            // FIRST_ADAPT_ROWS / 2 is added, so the first decision's window
+            // always holds at least one batch (a single batch that crosses
+            // both marks would otherwise give a rate of 0).
+            if a.half.is_none() && a.rows + n >= FIRST_ADAPT_ROWS / 2 {
+                a.half = Some((Self::distinct(a), a.rows));
+            }
             a.rows += n;
             // The direct path's keys are one per batch-local id, not per
             // row (and its append pushes every row): every row counts.
@@ -1410,32 +1440,43 @@ impl RowTable {
         rows.map(|i| self.refs.make(p, i)).collect()
     }
 
-    /// Row references per spill partition at `level` (by `g`) of the rows
-    /// at positions `from..` of the partition order (see [`ids`](Self::ids)).
-    pub(crate) fn ids_by_partition(&self, level: u32, from: usize) -> Vec<Vec<u32>> {
-        let mut out = vec![Vec::new(); PARTITIONS];
+    /// Row references per spill partition at `level` (by `g`; level 0
+    /// `level0_bits` wide) of the rows at positions `from..` of the
+    /// partition order (see [`ids`](Self::ids)).
+    pub(crate) fn ids_by_partition(
+        &self,
+        level: u32,
+        level0_bits: u32,
+        from: usize,
+    ) -> Vec<Vec<u32>> {
+        let mut out = vec![Vec::new(); partitions_at(level, level0_bits)];
         let mut start = 0;
         for (p, part) in self.parts.iter().enumerate() {
             let skip = from.saturating_sub(start);
             start += self.part_len(p);
             for (i, row) in part.rows.chunks_exact(self.stride).enumerate().skip(skip) {
                 let g = fin(word(row, 0), self.gseed);
-                out[spill_partition(g, level)].push(self.refs.make(p, i));
+                out[spill_partition_at(g, level, level0_bits)].push(self.refs.make(p, i));
             }
         }
         out
     }
 
     /// Row indices of a state batch per spill partition at `level`.
-    pub(crate) fn partitions_of(&self, b: &RecordBatch, level: u32) -> Result<Vec<Vec<u32>>> {
+    pub(crate) fn partitions_of(
+        &self,
+        b: &RecordBatch,
+        level: u32,
+        level0_bits: u32,
+    ) -> Result<Vec<Vec<u32>>> {
         let keys = b
             .columns()
             .get(..self.core.spec.group_by.len())
             .ok_or_else(|| internal("state batch without its keys".to_owned()))?;
         let keys = layout(&self.core)?.encode(keys)?;
-        let mut parts = vec![Vec::new(); PARTITIONS];
+        let mut parts = vec![Vec::new(); partitions_at(level, level0_bits)];
         for (i, &h) in (0u32..).zip(keys.hashes()) {
-            parts[spill_partition(fin(h, self.gseed), level)].push(i);
+            parts[spill_partition_at(fin(h, self.gseed), level, level0_bits)].push(i);
         }
         Ok(parts)
     }

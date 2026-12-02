@@ -4,9 +4,9 @@
 //! rows with it on and off, over negative, sparse, duplicate and NULL keys
 //! and probe keys outside the build's span, with `Int64` and `Int32` keys
 //! (the TPC-DS surrogate keys), sliced key arrays with NULLs and a probe
-//! filter fused into the join; it runs only where it applies, and a build
-//! past the payload cap (perf lever P3) decodes its columns per pair while
-//! a smaller one decodes them once (`direct_payload_rows`), `Utf8` and
+//! filter fused into the join; it runs only where it applies, a build of
+//! more than 4,096 rows only after a long enough probe (perf lever J2), and
+//! a build decodes its payload once (`direct_payload_rows`), `Utf8` and
 //! `Utf8View` payloads, with a residual filter and the build-preserving
 //! join types.
 
@@ -89,19 +89,20 @@ fn want(case: &Case, probe: &[Row], build: &[Row], run: Run) -> Vec<String> {
 /// Runs `case` (one `k1` key) as `run` says; also returns the probe's
 /// `direct_probe_rows` (absent, so 0, when the index did not run).
 async fn run_direct(case: &Case, probe: &[Row], build: &[Row], run_as: Run) -> (Vec<String>, u64) {
-    let (rows, direct, _, _) = run_counted(case, probe, build, run_as).await;
+    let (rows, direct, _, _, _) = run_counted(case, probe, build, run_as).await;
     (rows, direct)
 }
 
 /// [`run_direct`] with the build rows whose payload was decoded once
 /// (`direct_payload_rows`) and the rows the one-pass inner probe emitted
-/// (`direct_inner_rows`, perf lever C).
+/// (`direct_inner_rows`, perf lever C), and the probe rows output as their
+/// own batch (`probe_passthrough_rows`).
 async fn run_counted(
     case: &Case,
     probe: &[Row],
     build: &[Row],
     run_as: Run,
-) -> (Vec<String>, u64, u64, u64) {
+) -> (Vec<String>, u64, u64, u64, u64) {
     let root = root(64 * MIB);
     let (_manager, scope) = spill();
     let config = ExecConfig {
@@ -139,6 +140,7 @@ async fn run_counted(
         metric(&q, "HashJoinProbe", "direct_probe_rows"),
         metric(&q, "HashJoinProbe", "direct_payload_rows"),
         metric(&q, "HashJoinProbe", "direct_inner_rows"),
+        metric(&q, "HashJoinProbe", "probe_passthrough_rows"),
     )
 }
 
@@ -374,18 +376,18 @@ async fn a_fused_probe_selection_matches_the_oracle_with_the_direct_index() {
     }
 }
 
-/// A long payload string: 3,000 build rows of it hold more than the
-/// 256 KiB a direct build may hold for its payload to be decoded once.
+/// A long payload string: 3,000 build rows of it held more than J1's
+/// 256 KiB payload cap, and are well under J2's.
 const LONG: &str = "a payload string long enough that three thousand rows of it are \
-                    well past the decoded payload cap of a direct build index";
+                    past lever J1's decoded payload cap of a direct build index";
 
-/// A direct build too large to decode its payload once (perf lever P3)
-/// keeps the direct index and decodes its build columns per pair; a small
-/// one takes them from the payload decoded once (`direct_payload_rows`
-/// counts its rows). Both match the oracle, with `Utf8` and `Utf8View`
-/// payloads, a residual filter and the build-preserving join types.
+/// A direct build takes its build columns from the payload decoded once
+/// (perf lever P3, `direct_payload_rows` counts its rows), a 3,000-row
+/// build of long strings too since lever J2's 64 MiB cap. Both match the
+/// oracle, with `Utf8` and `Utf8View` payloads, a residual filter and the
+/// build-preserving join types.
 #[tokio::test]
-async fn the_payload_cap_keeps_the_direct_index_either_way() {
+async fn long_and_short_payloads_are_decoded_once() {
     let big: Vec<Row> = (0..3_000_i64)
         .map(|k| r(Some(k), Some(LONG), k % 7))
         .collect();
@@ -409,7 +411,7 @@ async fn the_payload_cap_keeps_the_direct_index_either_way() {
             c.row_layout = true;
             for build in [&big, &small] {
                 let what = format!("{join_type:?} filter {filter} view {view} {}", build.len());
-                let (got, direct, payload, inner) = run_counted(
+                let (got, direct, payload, inner, _) = run_counted(
                     &c,
                     &probe,
                     build,
@@ -422,11 +424,9 @@ async fn the_payload_cap_keeps_the_direct_index_either_way() {
                 .await;
                 assert_eq!(got, c.oracle(&probe, build), "{what}");
                 assert_eq!(direct, probe.len() as u64, "{what}");
-                let want = if build.len() == small.len() {
-                    small.len() as u64
-                } else {
-                    0
-                };
+                // Both under the 64 MiB cap (lever J2; the cap itself is
+                // `direct.rs` `a_payload_over_the_cap_is_not_decoded`).
+                let want = build.len() as u64;
                 assert_eq!(payload, want, "{what}: rows decoded once");
                 // Only the unique, decoded build of an inner join without a
                 // filter takes the one-pass probe, for each output row.
@@ -469,7 +469,7 @@ async fn the_one_pass_inner_probe_needs_unique_build_keys() {
                     view,
                 };
                 let what = format!("{run_as:?} dup {}", build.len() > unique.len());
-                let (got, direct, payload, inner) = run_counted(&c, &probe, build, run_as).await;
+                let (got, direct, payload, inner, _) = run_counted(&c, &probe, build, run_as).await;
                 assert_eq!(got, want(&c, &probe, build, run_as), "{what}");
                 assert!(direct > 0, "{what}: direct");
                 // An inner join keeps no NULL-key build row.
@@ -480,6 +480,64 @@ async fn the_one_pass_inner_probe_needs_unique_build_keys() {
                 assert!(rows > 0, "{what}: the probe matches");
                 assert_eq!(inner, expect, "{what}: one pass");
             }
+        }
+    }
+}
+
+/// An inner join whose probe batches (4 rows each) match one build row per
+/// row passes them through with no gather, on the one-pass direct probe and
+/// on the general one; a batch with a probe row of two matches or none, or
+/// under a fused selection, is gathered. Answers match the oracle either way.
+#[tokio::test]
+async fn whole_matched_probe_batches_pass_through() {
+    let unique: Vec<Row> = (-5..30_i64).map(|k| r(Some(k), Some("b"), k)).collect();
+    let mut dup = unique.clone();
+    dup.push(r(Some(7), Some("again"), 2));
+    // 12 rows, three batches; the third holds key 7.
+    let probe = keyed(&[0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 10, 11].map(Some));
+    let mut missing = probe.clone();
+    missing[1].k1 = Some(1_000);
+    let mut c = case(JoinType::Inner, 1, false, false);
+    c.row_layout = true;
+    for on in [true, false] {
+        for fused in [false, true] {
+            for (build, probe, expect) in [
+                (&unique, &probe, 12),
+                (&dup, &probe, 8),
+                (&unique, &missing, 8),
+            ] {
+                let run_as = Run {
+                    on,
+                    fused,
+                    ..Run::default()
+                };
+                let what = format!("{run_as:?} build {} probe {:?}", build.len(), probe[1].k1);
+                let (got, _, _, _, passed) = run_counted(&c, probe, build, run_as).await;
+                assert_eq!(got, want(&c, probe, build, run_as), "{what}");
+                let expect = if fused { 0 } else { expect };
+                assert_eq!(passed, expect, "{what}: passed through");
+            }
+        }
+    }
+    // The counter belongs to the inner pairs' output: a residual filter (its
+    // mask may drop pairs) and the semi and anti tails count nothing.
+    for (join_type, filter) in [
+        (JoinType::Inner, true),
+        (JoinType::LeftSemi, false),
+        (JoinType::LeftSemi, true),
+        (JoinType::LeftAnti, false),
+    ] {
+        let mut c = case(join_type, 1, false, filter);
+        c.row_layout = true;
+        for on in [true, false] {
+            let run_as = Run {
+                on,
+                ..Run::default()
+            };
+            let what = format!("{join_type:?} filter {filter} {run_as:?}");
+            let (got, _, _, _, passed) = run_counted(&c, &probe, &unique, run_as).await;
+            assert_eq!(got, want(&c, &probe, &unique, run_as), "{what}");
+            assert_eq!(passed, 0, "{what}: passed through");
         }
     }
 }
@@ -563,4 +621,114 @@ proptest! {
         let qualifies = join_type != JoinType::NullAwareAnti && build.iter().any(|r| r.k1.is_some());
         prop_assert_eq!(direct, if qualifies { probe.len() as u64 } else { 0 });
     }
+}
+
+/// A build past lever J1's 4,096 rows (lever J2) gets its index only once
+/// the probe drivers have probed four times its rows, and only when its key
+/// range fits: a short probe and a sparse build keep the hashed probe, a
+/// long probe switches part way, with the hashed path's rows.
+#[tokio::test]
+async fn a_large_build_waits_for_a_long_probe_and_a_dense_range() {
+    let dense: Vec<Row> = (0..5_000_i64)
+        .map(|k| r(Some(k), Some("b"), k % 11))
+        .collect();
+    let sparse: Vec<Row> = (0..5_000_i64)
+        .map(|k| r(Some(k * 5), Some("b"), k % 11))
+        .collect();
+    let probe = |n: i64| -> Vec<Row> {
+        (0..n)
+            .map(|i| r(Some((i * 7_919) % 5_200 - 100), Some("p"), i % 13))
+            .chain([r(None, Some("p"), 0)])
+            .collect()
+    };
+    let (short, long) = (probe(4_000), probe(24_000));
+    for join_type in [JoinType::Inner, JoinType::LeftSemi] {
+        let mut c = case(join_type, 1, false, false);
+        c.row_layout = true;
+        for (build, probe, indexed) in [
+            (&dense, &short, false),
+            (&dense, &long, true),
+            (&sparse, &long, false),
+        ] {
+            let what = format!("{join_type:?} build {} probe {}", build.len(), probe.len());
+            let on = Run {
+                on: true,
+                ..Run::default()
+            };
+            let (got, direct, payload, _, _) = run_counted(&c, probe, build, on).await;
+            let (want, none, _, _, _) = run_counted(&c, probe, build, Run::default()).await;
+            assert_eq!(got, want, "{what}");
+            assert_eq!(none, 0, "{what}: switched off");
+            if indexed {
+                assert!(direct > 0, "{what}: the index runs after the wait");
+                // The probe comes as four batches: the one that reaches
+                // four times the build rows is the first one indexed.
+                let batch = probe.len().div_ceil(4);
+                assert!(
+                    direct <= (probe.len() + batch - 4 * build.len()) as u64,
+                    "{what}: not before four times the build ({direct})"
+                );
+                // A semi join outputs no build column.
+                let decoded = if join_type == JoinType::Inner {
+                    build.len() as u64
+                } else {
+                    0
+                };
+                assert_eq!(payload, decoded, "{what}: decoded once");
+            } else {
+                assert_eq!(direct, 0, "{what}");
+                assert_eq!(payload, 0, "{what}");
+            }
+        }
+    }
+}
+
+/// A dense build past J1's cap sunk by several build drivers: the drivers'
+/// key ranges merge (`combine`) into one that fits, so the long probe still
+/// switches to the index, with the hashed path's rows.
+#[tokio::test]
+async fn a_large_build_of_several_drivers_merges_its_key_ranges() {
+    let schema = schema();
+    let build: Vec<Row> = (0..6_000_i64)
+        .map(|k| r(Some(k), Some("b"), k % 11))
+        .collect();
+    let probe: Vec<Row> = (0..40_000_i64)
+        .map(|i| r(Some((i * 7_919) % 6_100), Some("p"), i % 13))
+        .collect();
+    let mut c = case(JoinType::Inner, 1, false, false);
+    c.row_layout = true;
+    let mut out = Vec::new();
+    for on in [true, false] {
+        let root = root(64 * MIB);
+        let (_manager, scope) = spill();
+        let config = ExecConfig {
+            batch_size: 64,
+            join_row_layout: true,
+            join_direct_index: on,
+            ..ExecConfig::default()
+        };
+        let q = query(&root, 1, config);
+        let plan = Arc::new(HashJoinNode {
+            join: HashJoin::try_new(c.spec(Some(scope.clone()))).unwrap(),
+            build: scan(&schema, batches(&data(&build), 50)),
+            probe: scan(&schema, batches(&data(&probe), 500)),
+        });
+        let rows = run(&runner_for(4, 64 * MIB), plan, &q).await.unwrap();
+        assert_released(&root);
+        let drivers: u64 = q
+            .metrics()
+            .operators
+            .values()
+            .filter(|e| e.name == "HashJoinBuild")
+            .map(|e| e.metrics.drivers)
+            .sum();
+        assert!(
+            drivers >= 2,
+            "the build runs on several drivers ({drivers})"
+        );
+        let direct = metric(&q, "HashJoinProbe", "direct_probe_rows");
+        assert_eq!(direct > 0, on, "direct {on}: {direct}");
+        out.push(render(&rows));
+    }
+    assert_eq!(out[0], out[1]);
 }

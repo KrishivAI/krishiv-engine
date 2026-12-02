@@ -64,7 +64,8 @@
 //! reading any metadata, so a denied principal gets
 //! `KRISHIV_INSUFFICIENT_PERMISSIONS` whether the table exists or not (no
 //! existence oracle), then again under the catalog's own identifier.
-//! Catalog failures surface as `KRISHIV_CATALOG_FAILURE`, without the
+//! Catalog failures surface as `KRISHIV_CATALOG_FAILURE`, with Krishiv's own
+//! reason (a catalog's own failure keeps it, any other names its class) and never the
 //! provider's text. Catalog functions are not policy-checked yet (no
 //! catalog functions exist before P3).
 
@@ -460,9 +461,12 @@ pub struct ResolutionConf {
     /// padding, no padding rule on comparisons, no write-side length check). The declared type is still kept.
     pub char_varchar_as_string: bool,
     /// `spark.sql.timestampNanosTypes.enabled` (internal in Spark 4.3, off): Spark builds the
-    /// nanosecond timestamp types when on. Krishiv has none yet, so `current_timestamp(7..=9)` is
-    /// `KRISHIV_UNSUPPORTED_FEATURE` then instead of `FEATURE_NOT_ENABLED`.
+    /// nanosecond timestamp types when on (`TIMESTAMP_NTZ(7..=9)` / `TIMESTAMP_LTZ(7..=9)`, casts,
+    /// `current_timestamp(7..=9)`); off, they are `FEATURE_NOT_ENABLED`.
     pub timestamp_nanos_types: bool,
+    /// `spark.sql.prioritizeOrdinalResolutionInSort.enabled`: off, an `ORDER BY` ordinal counts the columns
+    /// the sort's other keys added to the select list (Spark's legacy order of the two rules).
+    pub prioritize_ordinal_in_sort: bool,
 }
 
 impl Default for ResolutionConf {
@@ -504,13 +508,14 @@ impl Default for ResolutionConf {
             decorrelate_inner_query: true,
             char_varchar_as_string: false,
             timestamp_nanos_types: false,
+            prioritize_ordinal_in_sort: true,
         }
     }
 }
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 35] = [
+    pub const KEYS: [&'static str; 36] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -531,7 +536,7 @@ impl ResolutionConf {
         "spark.sql.legacy.javaCharsets",
         "spark.sql.legacy.codingErrorAction",
         "spark.sql.legacy.negativeIndexInArrayInsert",
-        "spark.sql.timeType.enabled",
+        krishiv_common::config::TIME_TYPE_ENABLED,
         "spark.sql.legacy.interval.enabled",
         "spark.sql.legacy.nullInEmptyListBehavior",
         "spark.sql.function.concatBinaryAsString",
@@ -546,6 +551,7 @@ impl ResolutionConf {
         "spark.sql.optimizer.decorrelateInnerQuery.enabled",
         "spark.sql.legacy.charVarcharAsString",
         "spark.sql.timestampNanosTypes.enabled",
+        "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -620,6 +626,8 @@ impl ResolutionConf {
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             char_varchar_as_string: on(Self::KEYS[33]),
             timestamp_nanos_types: on(Self::KEYS[34]),
+            prioritize_ordinal_in_sort: conf(Self::KEYS[35])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
 
@@ -797,6 +805,7 @@ impl ContextFingerprint {
             c.decorrelate_inner_query,
             c.char_varchar_as_string,
             c.timestamp_nanos_types,
+            c.prioritize_ordinal_in_sort,
         ];
         num(
             &mut b,

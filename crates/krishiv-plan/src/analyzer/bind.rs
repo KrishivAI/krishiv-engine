@@ -91,6 +91,21 @@ pub(super) fn addr<T: ?Sized>(p: &T) -> usize {
     std::ptr::from_ref(p).cast::<u8>() as usize
 }
 
+/// Said after a refusal that comes from an ICU collation in a build without `collations-icu`
+/// (every Python wheel): Krishiv-only text, not Spark-observable.
+pub(super) const NO_ICU: &str =
+    " (this build has no ICU collations; the `krishiv` binary and the Docker image have them)";
+
+/// `feature`, with [`NO_ICU`] after it when `icu` (the refused leaf is an ICU collation) and the
+/// `collations-icu` feature is off.
+pub(super) fn icu_note(feature: &str, icu: bool) -> String {
+    if icu && !cfg!(feature = "collations-icu") {
+        format!("{feature}{NO_ICU}")
+    } else {
+        feature.to_owned()
+    }
+}
+
 pub(super) fn unsupported(feature: impl Into<String>, origin: Origin) -> AnalysisError {
     AnalysisError::new(
         KrishivUnsupportedFeature {
@@ -1152,13 +1167,16 @@ async fn load(
                 // catalog serves in a form Krishiv refuses (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`:
                 // read restrictions, server-side planning, a metadata table, §4.1) are Krishiv's
                 // own text, never the provider's, and tell the user what to do: they stay as they
-                // are. Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may carry the
-                // provider's text and is hidden.
+                // are, as does a catalog's own `KRISHIV_CATALOG_FAILURE` (it carries its reason) and a
+                // refused location. Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may
+                // carry the provider's text and is hidden; the failure names only its class.
                 if matches!(
                     e.error_class(),
                     krishiv_common::error::ErrorClass::KrishivCatalogDelegationUnavailable
                         | krishiv_common::error::ErrorClass::KrishivCatalogLimitExceeded
                         | krishiv_common::error::ErrorClass::KrishivCatalogTableUnsupported
+                        | krishiv_common::error::ErrorClass::KrishivCatalogFailure
+                        | krishiv_common::error::ErrorClass::KrishivCatalogLocationRefused
                 ) {
                     return AnalysisError::new(e, origin);
                 }
@@ -1166,6 +1184,10 @@ async fn load(
                     KrishivCatalogFailure {
                         catalog: quoted(std::slice::from_ref(&ident.catalog)),
                         relation_name: quoted(name),
+                        reason: format!(
+                            "the catalog's answer ({}) is not shown; the server log has the detail",
+                            e.error_class().name()
+                        ),
                     },
                     origin,
                 )

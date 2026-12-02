@@ -59,13 +59,49 @@ impl Resolver<'_> {
         let args: Vec<Arc<Expr>> = kids.iter().map(|k| Arc::clone(&k.expr)).collect();
         let mut b = match &e.node {
             ExprNode::Column(c) => self.column(c, e.origin, in_agg, cx)?,
-            ExprNode::Literal(
-                Literal::YearMonthInterval { .. } | Literal::DayTimeInterval { .. },
-            ) if self.ctx.conf.legacy_interval => {
-                return Err(unsupported(
-                    "interval literals under spark.sql.legacy.interval.enabled",
-                    e.origin,
-                ));
+            // Under `spark.sql.legacy.interval.enabled` an interval literal is a calendar interval
+            // (Spark's `Literal(CalendarInterval)`): months, whole days only when the leading field
+            // is `DAY`, and the rest as microseconds.
+            ExprNode::Literal(Literal::YearMonthInterval { months, .. })
+                if self.ctx.conf.legacy_interval =>
+            {
+                let lit = Literal::CalendarInterval {
+                    months: *months,
+                    days: 0,
+                    micros: 0,
+                };
+                let ty = literal_type(&lit);
+                Bound {
+                    expr: rebuilt(ExprNode::Literal(lit)),
+                    ..keep(ArgType {
+                        nullable: false,
+                        data_type: ty,
+                    })
+                }
+            }
+            ExprNode::Literal(Literal::DayTimeInterval { micros, start, .. })
+                if self.ctx.conf.legacy_interval =>
+            {
+                const DAY: i64 = 86_400_000_000;
+                let (days, micros) = if *start == krishiv_types::DayTimeField::Day {
+                    (micros / DAY, micros % DAY)
+                } else {
+                    (0, *micros)
+                };
+                let lit = Literal::CalendarInterval {
+                    months: 0,
+                    // At most about 1.07e8 days (the day-time interval range), far inside `i32`.
+                    days: i32::try_from(days).unwrap_or(i32::MAX),
+                    micros,
+                };
+                let ty = literal_type(&lit);
+                Bound {
+                    expr: rebuilt(ExprNode::Literal(lit)),
+                    ..keep(ArgType {
+                        nullable: false,
+                        data_type: ty,
+                    })
+                }
             }
             ExprNode::Literal(v) => keep(ArgType {
                 nullable: matches!(v, Literal::Null(_)),
@@ -89,9 +125,9 @@ impl Resolver<'_> {
             // the clock; they bind as the clock calls they stand for (the
             // query-start instant), `epoch` as a constant.
             ExprNode::TypedLiteral { kind, value }
-                if *kind != TypedLiteralKind::Time && is_special(value) =>
+                if *kind != TypedLiteralKind::Time
+                    && let Some(special) = special_value(value) =>
             {
-                let special = value.trim().to_ascii_lowercase();
                 if special == "epoch" {
                     let text = match special_kind(*kind, self.ctx.conf.timestamp_ntz) {
                         SpecialKind::Date => "1970-01-01",
@@ -108,9 +144,8 @@ impl Resolver<'_> {
                         ..keep(ty)
                     });
                 }
-                let call =
-                    special_clock(&special, special_kind(*kind, self.ctx.conf.timestamp_ntz))
-                        .with_origin(e.origin);
+                let call = special_clock(special, special_kind(*kind, self.ctx.conf.timestamp_ntz))
+                    .with_origin(e.origin);
                 return self.expr(&Arc::new(call), cx);
             }
             // `TIMESTAMP '11:00'`: that time today, in the session zone (Spark reads a time of day alone
@@ -311,7 +346,7 @@ impl Resolver<'_> {
                 if !session_qualified && let Some(which) = GroupingFn::from_name(lookup_name) {
                     return self.grouping_call(which, e, &kids[..n], cx);
                 }
-                // `to_char(datetime, fmt)` and `to_varchar` are `date_format` to
+                // `to_char(datetime, fmt)` and `to_varchar` (nanosecond timestamps too, 4.3) are `date_format` to
                 // Spark (`ToCharacterBuilder`), which names them so; a number or
                 // a binary keeps `to_char`.
                 if !session_qualified
@@ -321,7 +356,13 @@ impl Resolver<'_> {
                         || lookup_name.eq_ignore_ascii_case("to_varchar"))
                     && matches!(
                         kids[0].ty.data_type,
-                        Some(DataType::Date | DataType::Timestamp | DataType::TimestampNtz)
+                        Some(
+                            DataType::Date
+                                | DataType::Timestamp
+                                | DataType::TimestampNtz
+                                | DataType::TimestampNanos { .. }
+                                | DataType::TimestampNtzNanos { .. }
+                        )
                     )
                 {
                     // Spark builds `date_format` first, so its clauses are
@@ -999,6 +1040,12 @@ impl Resolver<'_> {
                     }
                     (&owned[..], 3)
                 } else if is_builtin_entry(&entry)
+                    && let Some((args, total)) = tuple_args(entry.id.name(), &kids, n, e.origin)
+                {
+                    // The Tuple sketch functions' omitted size and mode (see `tuple_defaults`).
+                    owned = args;
+                    (&owned[..], total)
+                } else if is_builtin_entry(&entry)
                     && let Some(default) = hll_default(entry.id.name(), n, e.origin)
                 {
                     // Spark's constructors write the omitted constants (see `hll_default`).
@@ -1459,6 +1506,17 @@ impl Resolver<'_> {
                 if is_builtin_entry(&entry) && entry.id.name() == "mask" {
                     self.check_mask_replacements(lookup_name, &kids[..n], &call_kids[..n])?;
                 }
+                let nanos_clock = (is_builtin_entry(&entry)
+                    && matches!(
+                        ty.data_type,
+                        Some(DataType::TimestampNanos { .. } | DataType::TimestampNtzNanos { .. })
+                    ))
+                .then(|| match entry.id.name() {
+                    "current_timestamp" | "now" => Some("current_timestamp"),
+                    "localtimestamp" => Some("localtimestamp"),
+                    _ => None,
+                })
+                .flatten();
                 let data_type = ty.data_type.clone().unwrap_or(DataType::Null);
                 call_kids.extend(kids.get(n).cloned());
                 // `typeof(x)` is Spark's `RuntimeReplaceable`; its type
@@ -1573,6 +1631,14 @@ impl Resolver<'_> {
                     expr,
                     ..keep(ty)
                 };
+                // Spark 4.3's `CurrentTimestampNanos` / `LocalTimestampNanos` carry the
+                // precision outside their children, so `now(9)` is named
+                // `current_timestamp()` and `localtimestamp(9)` `localtimestamp()`.
+                if let Some(name) = nanos_clock {
+                    bound.shown = Some(Arc::new(
+                        Expr::function(name, Vec::new()).with_origin(e.origin),
+                    ));
+                }
                 // `schema_of_csv(lit)` resolves during analysis (Spark's
                 // `SchemaOfCsv` evaluates its foldable child): the DDL
                 // literal, shown as the call.
@@ -1618,7 +1684,12 @@ impl Resolver<'_> {
                     ));
                 }
                 let child = &kids[0].ty;
-                if let Err(bad) = coerce::can_cast(child.data_type.as_ref(), to, mode) {
+                if let Err(bad) = coerce::can_cast(
+                    child.data_type.as_ref(),
+                    to,
+                    mode,
+                    self.ctx.profile >= crate::analyzer::SparkProfile::V4_3,
+                ) {
                     return Err(bad_cast(
                         bad,
                         e.origin,
@@ -1626,7 +1697,6 @@ impl Resolver<'_> {
                         to,
                         mode,
                         self.ctx.conf.session_zone,
-                        self.ctx.profile >= crate::analyzer::SparkProfile::V4_3,
                     ));
                 }
                 let nullable = child.nullable

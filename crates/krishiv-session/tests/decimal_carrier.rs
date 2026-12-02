@@ -4,6 +4,8 @@
 //! `Decimal128`, and queries that mix the two carriers give Spark's answers.
 #![cfg(test)]
 
+mod literal_path;
+use literal_path::sql_path;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -96,7 +98,10 @@ fn a_nested_decimal_is_read_on_decimal128() {
     register(&s, "t", Arc::new(list));
     let df = block_on(s.sql("SELECT d, d[0] AS first FROM t")).unwrap();
     let batches = block_on(df.collect()).unwrap();
-    assert_eq!(batches[0].column(0).data_type(), &DataType::List(item));
+    // A registered list's element takes the analyzer's field name, `element`, as in Spark's Arrow
+    // output (R1-D-13); the decimal is back on `Decimal128`.
+    let element = Arc::new(item.as_ref().clone().with_name("element"));
+    assert_eq!(batches[0].column(0).data_type(), &DataType::List(element));
     assert_eq!(
         batches[0].column(1).data_type(),
         &DataType::Decimal128(10, 2)
@@ -201,16 +206,16 @@ fn file_formats_round_trip_both_carriers() {
     for format in ["parquet", "csv"] {
         for (name, ty) in [("narrow", "DECIMAL(10,2)"), ("wide", "DECIMAL(20,2)")] {
             let path = dir.path().join(format!("{format}_{name}"));
-            let path = path.to_str().unwrap();
+            let path = sql_path(&path);
             let rows =
                 format!("SELECT CAST(1.50 AS {ty}) AS d UNION ALL SELECT CAST(-2.75 AS {ty})");
             let df = block_on(s.sql(&rows)).unwrap();
-            block_on(df.write().format(format).save(path))
+            block_on(df.write().format(format).save(&path))
                 .unwrap_or_else(|e| panic!("write {format} {ty}: {e}"));
             if format == "csv" {
                 // The reader's own tests read CSV on both carriers.
                 let mut text = String::new();
-                for file in std::fs::read_dir(path).unwrap() {
+                for file in std::fs::read_dir(&path).unwrap() {
                     let file = file.unwrap();
                     if file.file_name() != "_krishiv_log" {
                         text += &std::fs::read_to_string(file.path()).unwrap();

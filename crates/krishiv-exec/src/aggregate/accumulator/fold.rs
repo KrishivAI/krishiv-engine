@@ -61,6 +61,8 @@ impl Accumulator {
                     | Kind::Bitmap(_)
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
+                    | Kind::KllSketch(_)
+                    | Kind::TupleSketch(_)
             ))
             && !is_unit(w)
         {
@@ -106,6 +108,8 @@ impl Accumulator {
                     | Kind::Bitmap(_)
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
+                    | Kind::KllSketch(_)
+                    | Kind::TupleSketch(_)
                     | Kind::MinMax {
                         values: Values::Bytes(_),
                         ..
@@ -175,8 +179,33 @@ impl Accumulator {
                 }
             }
             (Kind::SumInt { sum, seen }, _) if dense => {
-                let v = ints(args[0])?;
-                if dense::sum_i64(groups, &v, first, sum, seen) && ansi {
+                let a = args[0];
+                // Narrow integers are read at their own width, no widened copy.
+                let overflow = match a.data_type() {
+                    DataType::Int8 => dense::sum_ints(
+                        groups,
+                        a.as_primitive::<Int8Type>().values(),
+                        first,
+                        sum,
+                        seen,
+                    ),
+                    DataType::Int16 => dense::sum_ints(
+                        groups,
+                        a.as_primitive::<Int16Type>().values(),
+                        first,
+                        sum,
+                        seen,
+                    ),
+                    DataType::Int32 => dense::sum_ints(
+                        groups,
+                        a.as_primitive::<Int32Type>().values(),
+                        first,
+                        sum,
+                        seen,
+                    ),
+                    _ => dense::sum_ints(groups, &ints(a)?[..], first, sum, seen),
+                };
+                if overflow && ansi {
                     return Err(long_overflow());
                 }
             }
@@ -925,6 +954,34 @@ impl Accumulator {
                 let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
                     return Err(internal(
                         "a Theta sketch state of another type than binary".to_owned(),
+                    ));
+                };
+                h.merge(groups, states)?;
+            }
+            (Kind::TupleSketch(h), false) => h.update(groups, args, valid)?,
+            (Kind::TupleSketch(h), true) => {
+                let [states] = args else {
+                    return Err(internal(
+                        "a Tuple sketch state of another column than its bytes".to_owned(),
+                    ));
+                };
+                let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
+                    return Err(internal(
+                        "a Tuple sketch state of another type than binary".to_owned(),
+                    ));
+                };
+                h.merge(groups, states)?;
+            }
+            (Kind::KllSketch(h), false) => h.update(groups, args[0], valid)?,
+            (Kind::KllSketch(h), true) => {
+                let [states] = args else {
+                    return Err(internal(
+                        "a KLL sketch state of another column than its bytes".to_owned(),
+                    ));
+                };
+                let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
+                    return Err(internal(
+                        "a KLL sketch state of another type than binary".to_owned(),
                     ));
                 };
                 h.merge(groups, states)?;

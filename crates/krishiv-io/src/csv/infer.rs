@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use futures::{StreamExt, TryStreamExt};
 use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
 use krishiv_kernels::text::{java_parse_double, java_parse_long};
+use krishiv_memory::Reservation;
 
 use super::decode::skip_line;
 use super::options::CsvOptions;
@@ -33,6 +34,8 @@ enum T {
     Double,
     Date,
     Timestamp,
+    /// `TIME(6)`.
+    Time,
     Boolean,
     Str,
 }
@@ -121,6 +124,7 @@ impl Infer<'_> {
             T::Decimal(_) => self.decimal(f),
             T::Double => self.double(f),
             T::Date => self.date_time(f),
+            T::Time => self.time(f),
             T::Timestamp => self.timestamp(f),
             T::Boolean => Self::boolean(f),
             T::Str => T::Str,
@@ -159,6 +163,21 @@ impl Infer<'_> {
             || f == self.o.pos_inf
         {
             T::Double
+        } else if self.o.prefer_date {
+            self.time(f)
+        } else {
+            // Spark 4.3.0 `tryParseDouble`: without `preferDate` inference
+            // goes straight to the timestamp, never trying a DATE (Spark's
+            // lenient timestamp parser takes a date-only text). `preferDate`
+            // is off under the LEGACY parser policy (`CSVOptions`).
+            self.timestamp(f)
+        }
+    }
+
+    /// Spark 4.3.0's `tryParseTime`: a `TIME` while the gate is on, else a date.
+    fn time(&self, f: &str) -> T {
+        if self.o.time_type && matches!(self.dt.parse_time(f), Ok(Some(_))) {
+            T::Time
         } else {
             self.date_time(f)
         }
@@ -172,8 +191,10 @@ impl Infer<'_> {
         }
     }
 
+    /// Spark's `tryParseTimestamp`: `timestampParser.parseOptional`, the
+    /// pattern alone (no fallback, which LEGACY turns on for reads).
     fn timestamp(&self, f: &str) -> T {
-        if matches!(self.dt.parse_timestamp(f), Ok(Some(_))) {
+        if matches!(self.dt.parse_timestamp_exact(f), Ok(Some(_))) {
             T::Timestamp
         } else {
             Self::boolean(f)
@@ -231,6 +252,7 @@ fn arrow_type(t: T) -> DataType {
         T::Double => DataType::Float64,
         T::Date => DataType::Date32,
         T::Timestamp => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+        T::Time => DataType::Time64(TimeUnit::Nanosecond),
         T::Boolean => DataType::Boolean,
         T::Null | T::Str => DataType::Utf8View,
     }
@@ -246,6 +268,7 @@ pub(crate) fn ddl_type(t: &DataType) -> FormatResult<String> {
         DataType::Float64 => "DOUBLE".to_owned(),
         DataType::Date32 => "DATE".to_owned(),
         DataType::Timestamp(_, _) => "TIMESTAMP".to_owned(),
+        DataType::Time64(_) => "TIME(6)".to_owned(),
         DataType::Boolean => "BOOLEAN".to_owned(),
         DataType::Utf8View => "STRING".to_owned(),
         // `arrow_type` above only yields the types matched here.
@@ -281,7 +304,7 @@ pub fn ddl_of_string(csv: &str, options: &FormatOptions) -> FormatResult<String>
         )));
     }
     let opts = CsvOptions::new(options, false)?;
-    let dt = Datetimes::new(options, Purpose::Parse)?;
+    let dt = Datetimes::csv(options, Purpose::Parse)?;
     let date = DateTimePattern::new(
         options.str("dateFormat").unwrap_or("yyyy-MM-dd"),
         Purpose::Parse,
@@ -342,7 +365,8 @@ async fn for_each_line(
                     .into_iter()
                     .next()
                     .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-                r.push(&need, &bytes)?;
+                r.push(&need, &bytes)
+                    .map_err(|e| e.at(&file.display_path()))?;
             }
         }
     }
@@ -350,7 +374,7 @@ async fn for_each_line(
 
 /// The lines of `range` of `file`; a compressed file is read whole.
 fn line_reader(file: &FileRef, range: ByteRange, o: &CsvOptions) -> LineReader {
-    let codec = crate::text::codec::Codec::of_path(file.path.as_ref());
+    let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
     let range = if codec.is_some() {
         ByteRange::whole(file.size)
     } else {
@@ -438,7 +462,7 @@ impl Part {
 
     fn push(&mut self, range: &Range<u64>, bytes: &Bytes) -> FormatResult<()> {
         match &mut self.reading {
-            Some((_, r)) => r.push(range, bytes),
+            Some((file, r)) => r.push(range, bytes).map_err(|e| e.at(&file.display_path())),
             None => Err(FormatError::Other(internal("bytes for no split"))),
         }
     }
@@ -492,10 +516,16 @@ async fn infer_part(io: &IoContext, sh: &Arc<Shared>, mut part: Part) -> FormatR
     }
 }
 
-/// The text of `file`, read whole (`multiLine`).
-async fn whole_text(io: &IoContext, file: &FileRef, o: &CsvOptions) -> FormatResult<String> {
-    let mut r = WholeReader::new(file.size, ByteRange::whole(file.size))
-        .compressed(crate::text::codec::Codec::of_path(file.path.as_ref()));
+/// The text of `file`, read whole (`multiLine`), with the reservation of its
+/// bytes from the query's pool, to be held as long as the text is.
+async fn whole_text(
+    io: &IoContext,
+    file: &FileRef,
+    o: &CsvOptions,
+) -> FormatResult<(String, Option<Reservation>)> {
+    let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
+    let mut r = WholeReader::new(file.size, ByteRange::whole(file.size)).compressed(codec);
+    let mut held = io.reservation();
     loop {
         if let Some(need) = r.need() {
             let got = io.get_ranges(file, std::slice::from_ref(&need)).await?;
@@ -503,12 +533,16 @@ async fn whole_text(io: &IoContext, file: &FileRef, o: &CsvOptions) -> FormatRes
                 .into_iter()
                 .next()
                 .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-            r.push(&need, &bytes)?;
+            r.push(&need, &bytes)
+                .map_err(|e| e.at(&file.display_path()))?;
+            io.resize_reservation(&mut held, r.buffered_bytes()).await?;
             continue;
         }
         let bytes = r.take().unwrap_or_default();
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        return Ok(o.charset.decode(bytes).into_owned());
+        let text = o.charset.decode(bytes).into_owned();
+        io.resize_reservation(&mut held, text.capacity()).await?;
+        return Ok((text, held));
     }
 }
 
@@ -600,11 +634,11 @@ pub(crate) fn infer<'a>(
     o: &'a FormatOptions,
 ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
     Box::pin(async move {
-        for f in files {
-            crate::text::check_plain(f.path.as_ref())?;
-        }
         let opts = CsvOptions::new(o, false)?;
-        let dt = Datetimes::new(o, Purpose::Parse)?;
+        for f in files {
+            crate::text::check_plain(f.path.as_ref(), opts.suffixes)?;
+        }
+        let dt = Datetimes::csv(o, Purpose::Parse)?;
         let date =
             DateTimePattern::new(o.str("dateFormat").unwrap_or("yyyy-MM-dd"), Purpose::Parse)?;
         let inf = Infer {
@@ -629,7 +663,7 @@ pub(crate) fn infer<'a>(
         if opts.multi_line {
             let record_tok = Tokenizer::new(opts.syntax.clone());
             for file in files {
-                let text = whole_text(io, file, &opts)
+                let (text, _held) = whole_text(io, file, &opts)
                     .await
                     .map_err(|e| e.at(&file.display_path()))?;
                 let (mut pos, mut first_of_file) = (0, true);
@@ -658,7 +692,8 @@ pub(crate) fn infer<'a>(
                 .map(|f| SplitFile {
                     size: f.size,
                     // A compressed file is one split, sampled once.
-                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref()).is_none(),
+                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref(), opts.suffixes)
+                        .is_none(),
                 })
                 .collect();
             let parts = plan(&split_config(o)?, &listing);
@@ -696,7 +731,7 @@ pub(crate) fn infer<'a>(
             if infer_types {
                 let sh = Arc::new(Shared {
                     opts: opts.clone(),
-                    dt: Datetimes::new(o, Purpose::Parse)?,
+                    dt: Datetimes::csv(o, Purpose::Parse)?,
                     date: date.clone(),
                     tok: line_tok,
                     first_line,

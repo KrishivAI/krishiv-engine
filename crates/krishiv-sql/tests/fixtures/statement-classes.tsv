@@ -56,6 +56,7 @@ DropVariable	SESSION	DROP TEMPORARY VARIABLE v
 CreateFunction	SESSION	CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT RETURN a + 1
 CreateFunction	DDL	CREATE FUNCTION f(a INT) RETURNS INT RETURN a + 1
 DropFunction	SESSION	DROP TEMPORARY FUNCTION f
+CreatePersistedFunction	DDL	CREATE FUNCTION f AS 'python' USING PYTHON 'f'
 DropFunction	DDL	DROP FUNCTION f
 CreatePermanentView	DDL	CREATE VIEW db.v AS SELECT * FROM t
 CreatePermanentView::temporary	SESSION	CREATE TEMPORARY VIEW v USING parquet OPTIONS (path '/data/x')
@@ -120,6 +121,7 @@ Refresh::Table	ADMIN	REFRESH TABLE t
 Refresh::Function	ADMIN	REFRESH FUNCTION f
 Refresh::Path	ADMIN	REFRESH '/data/x'
 Analyze	WRITE	ANALYZE TABLE t COMPUTE STATISTICS
+AnalyzeTables	WRITE	ANALYZE TABLES IN db COMPUTE STATISTICS
 Repair	DDL	MSCK REPAIR TABLE t
 AddResource	ADMIN	ADD JAR '/tmp/a.jar'
 Call	ADMIN	CALL cat.system.expire_snapshots(table => 'db.t', retain_last => 1)

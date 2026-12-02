@@ -46,7 +46,7 @@ mod sort;
 mod spilled_scan;
 pub(crate) mod table_write;
 mod tail;
-mod union;
+pub(crate) mod union;
 
 pub use expand::{Expand, NullOf};
 pub use expr::{FnPredicate, Predicate, ScalarExpr};
@@ -80,7 +80,7 @@ pub use scan_decide::{
     SourceConjunct, SourceFilter,
 };
 pub use sort::{DEFAULT_MAX_MERGE_FAN_IN, Sort, SortKey, SortMetrics, TopN};
-pub(crate) use sort::{KeyEncoder, blocking, data_bytes, owned_rows};
+pub(crate) use sort::{KeyEncoder, TopBound, counted, data_bytes, owned_rows};
 pub use spilled_scan::SpilledScan;
 pub(crate) use tail::Tail;
 pub use union::UnionAlign;

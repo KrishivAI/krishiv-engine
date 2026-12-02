@@ -106,9 +106,9 @@ fn limited(bytes: usize) -> MemoryConfig {
 
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Counters {
-    rows_dropped: u64,
-    units_pruned: u64,
-    splits_skipped: u64,
+    pub(super) rows_dropped: u64,
+    pub(super) units_pruned: u64,
+    pub(super) splits_skipped: u64,
 }
 
 /// All 22 TPC-H queries return Spark's answers in every mode.
@@ -283,7 +283,7 @@ const JOINS: [&str; 14] = [
     "SELECT b.v, s.v FROM big b JOIN small s ON b.k32 = s.k32 AND b.s = s.s",
 ];
 
-fn sorted(batches: &[RecordBatch]) -> Vec<String> {
+pub(super) fn sorted(batches: &[RecordBatch]) -> Vec<String> {
     let mut r = rows(batches);
     r.sort_unstable();
     r
@@ -978,8 +978,9 @@ fn a_scan_waits_only_for_a_filter_from_another_table() {
 /// `ORDER BY ... LIMIT` queries whose rows have one right answer: `v` breaks
 /// every tie. The first key is what a top-N bounds: NULLs on either side,
 /// NaN and signed zeros, decimals, strings, an `OFFSET`, a filter, and more
-/// rows than the table has.
-const TOP_N: [&str; 12] = [
+/// rows than the table has; and a first key that is not selected, which puts
+/// a column-only projection between the top-N and the scan (ClickBench q27).
+const TOP_N: [&str; 14] = [
     "SELECT k32, v FROM big ORDER BY k32, v LIMIT 5",
     "SELECT k32, v FROM big ORDER BY k32 NULLS LAST, v LIMIT 5",
     "SELECT k32, v FROM big ORDER BY k32 DESC, v LIMIT 5",
@@ -992,6 +993,8 @@ const TOP_N: [&str; 12] = [
     "SELECT k64, v FROM big ORDER BY k64, v LIMIT 5 OFFSET 3",
     "SELECT k64, v FROM big WHERE v > 10 ORDER BY k64 DESC, v LIMIT 5",
     "SELECT k32, v FROM big ORDER BY k32, v LIMIT 5000",
+    "SELECT v FROM big ORDER BY k32 DESC, v LIMIT 5",
+    "SELECT s FROM big WHERE v > 10 ORDER BY k64, s, v LIMIT 7",
 ];
 
 proptest! {
@@ -1103,6 +1106,13 @@ fn a_top_n_bound_prunes_and_stays_away_from_what_it_could_change() {
     let plan = t
         .plan_sql("SELECT k32, v FROM big ORDER BY k32 NULLS LAST LIMIT 3")
         .unwrap();
+    let (_, c) = run(&plan);
+    assert!(c.units_pruned + c.rows_dropped > 0, "{c:?}\n{plan}");
+    // The key not selected: a column-only projection sits below the top-N.
+    let plan = t
+        .plan_sql("SELECT v FROM big ORDER BY k32 NULLS LAST LIMIT 3")
+        .unwrap();
+    assert!(plan.to_string().contains("bound #"), "{plan}");
     let (_, c) = run(&plan);
     assert!(c.units_pruned + c.rows_dropped > 0, "{c:?}\n{plan}");
     for q in [

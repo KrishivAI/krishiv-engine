@@ -2,7 +2,7 @@
 description: "Krishiv: a Spark-compatible query engine, embedded."
 ---
 
-**Version:** 0.2.1
+**Version:** 0.3.0
 
 # Module `krishiv`
 
@@ -16,9 +16,6 @@ process. Results are Arrow record batches ([`arrow`]). Errors are
 `error_class().name()` with Spark's class name.
 
 # Cargo features
-
-**Reserved features (no effect yet):** `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`,
-`python`, `celeborn` and `mimalloc`. They are wired in 0.3.x.
 
 `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `wasm-udf`,
 `celeborn` and `mimalloc` are reserved names: they enable no code in this crate

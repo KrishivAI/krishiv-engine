@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import statistics
+import sys
 import time
 from typing import Any
 
@@ -131,3 +132,63 @@ def test_startup_to_first_row_is_measured() -> None:
     print(f"start_local to first row: {summary}, load {os.getloadavg()}")
     if os.environ.get("KRISHIV_ENFORCE_START_LOCAL") == "1":
         assert median < 1.0
+
+
+def test_dataframe_window_functions_run_through_start_local() -> None:
+    """QA2-2 / QA2-18: ``row_number().over(Window...)`` was refused as ``Expression.WINDOW(11)``."""
+    from pyspark.sql import Window
+    from pyspark.sql import functions as PF
+
+    with krishiv.start_local() as server:
+        spark = _remote(server.url)
+        df = spark.createDataFrame([("a", 3), ("a", 5), ("b", 1), ("b", 9), ("b", 4)], "k string, v int")
+        w = Window.partitionBy("k").orderBy(PF.desc("v"))
+        top = df.withColumn("rk", PF.row_number().over(w)).filter("rk <= 1").orderBy("k").collect()
+        assert [(r.k, r.v) for r in top] == [("a", 5), ("b", 9)]
+        running = (
+            df.withColumn(
+                "s", PF.sum("v").over(Window.partitionBy("k").orderBy("v").rowsBetween(Window.unboundedPreceding, 0))
+            )
+            .orderBy("k", "v")
+            .collect()
+        )
+        assert [r.s for r in running] == [3, 8, 1, 5, 14]
+        spark.stop()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="UDF workers are Linux only")
+def test_python_udfs_run_through_start_local() -> None:
+    """QA2-4: ``F.udf`` and ``F.pandas_udf`` ran into 'no UDF worker pool' before."""
+    from pyspark.sql import functions as PF
+
+    with krishiv.start_local({"krishiv.python.worker.memoryLimit": "8g"}) as server:
+        spark = _remote(server.url)
+        df = spark.range(4).withColumnRenamed("id", "x")
+        doubled = df.select(PF.udf(lambda x: (x or 0) * 2, "long")("x")).collect()
+        assert [r[0] for r in doubled] == [0, 2, 4, 6]
+        tripled = df.select(PF.pandas_udf(lambda x: x * 3, "long")("x")).collect()
+        assert [r[0] for r in tripled] == [0, 3, 6, 9]
+        spark.stop()
+
+
+def test_guide_example_with_a_failing_query_exits_promptly(tmp_path: Any) -> None:
+    """The guide's example (client stopped in `finally`) ends after a failed statement (CDX-2)."""
+    import subprocess
+
+    script = (
+        "import krishiv\n"
+        "from pyspark.sql import SparkSession\n"
+        "with krishiv.start_local() as server:\n"
+        "    spark = SparkSession.builder.remote(server.url).create()\n"
+        "    try:\n"
+        "        spark.range(3).show()\n"
+        "        spark.sql(\"select cast('x' as double)\").collect()\n"
+        "    finally:\n"
+        "        spark.stop()\n"
+    )
+    path = tmp_path / "guide_example.py"
+    path.write_text(script)
+    done = subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 1
+    assert "CAST_INVALID_INPUT" in done.stderr
+    assert "| id|" in done.stdout
