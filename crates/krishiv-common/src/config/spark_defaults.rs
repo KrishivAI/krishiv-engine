@@ -42,6 +42,10 @@ pub enum SparkDefault {
     CoreFallback(&'static str, Option<&'static str>, CoreType),
 }
 
+/// The longest fallback chain `RuntimeConf::get_as_spark` follows (the table's chains are a few entries long;
+/// the bound only stops a cycle a later release could add).
+pub const MAX_FALLBACK_HOPS: usize = 8;
+
 /// The value type of an entry that falls back to a core key: how the core key's text is converted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreType {
@@ -189,7 +193,10 @@ mod tests {
                 {
                     at = next;
                     hops += 1;
-                    assert!(hops < 8, "{line}: {key}: the fallback chain does not end");
+                    assert!(
+                        hops < MAX_FALLBACK_HOPS,
+                        "{line}: {key}: the fallback chain does not end"
+                    );
                 }
             }
         }

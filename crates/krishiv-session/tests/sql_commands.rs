@@ -1161,18 +1161,144 @@ fn a_core_fallback_answers_the_converted_value_or_fails_as_spark() {
             "{key}"
         );
     }
-    block_on(s.sql("SET spark.buffer.size=64k")).unwrap();
-    let bad = s
-        .conf()
-        .get_as_spark("spark.sql.execution.pandas.udf.buffer.size");
-    let e = bad.into_error().expect("64k is not an int");
-    let shown = e.to_string();
-    assert!(
-        shown.contains("INVALID_CONF_VALUE.TYPE_MISMATCH"),
-        "{shown}"
-    );
-    assert!(
-        shown.contains("spark.buffer.size") && shown.contains("'int'"),
-        "{shown}"
-    );
+    // Spark 4.3.0 (review of 0039881ae): the value converts to the entry's unit first, truncating.
+    let converted = [
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "1500ms",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "1000ms",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "500ms",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "0ms",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "2500000us",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "2000ms",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "9223372036854775807",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "9223372036854775807ms",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "2min",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "120000ms",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "5",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "5b",
+        ),
+        (
+            "spark.buffer.size",
+            "0",
+            "spark.sql.execution.python.udf.buffer.size",
+            "0",
+        ),
+    ];
+    for (core, set, key, want) in converted {
+        block_on(s.sql(&format!("SET {core}={set}"))).unwrap();
+        assert_eq!(
+            s.conf().get_as_spark(key),
+            SparkConfValue::Value(want.to_owned()),
+            "{core}={set}"
+        );
+    }
+    // Refusals: the whole message, as Spark words it.
+    let refused = [
+        (
+            "spark.buffer.size",
+            "64k",
+            "spark.sql.execution.pandas.udf.buffer.size",
+            "TYPE_MISMATCH",
+            "'int'",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "99999999999999999999",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "TYPE_MISMATCH",
+            "'time in SECONDS'",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "abc",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "TYPE_MISMATCH",
+            "'time in SECONDS'",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "1x",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "TYPE_MISMATCH",
+            "'bytes in BYTE'",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "9223372036854775807k",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "TYPE_MISMATCH",
+            "'bytes in BYTE'",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "-1",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "REQUIREMENT",
+            "The value '-1000ms' in the config \"spark.python.worker.idleTimeoutSeconds\" is invalid. The idle timeout should be 0 or positive.",
+        ),
+        (
+            "spark.python.worker.tracebackDumpIntervalSeconds",
+            "-3",
+            "spark.sql.execution.pyspark.udf.tracebackDumpIntervalSeconds",
+            "REQUIREMENT",
+            "'-3000ms'",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "-2k",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "REQUIREMENT",
+            "'-2048b'",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "0",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "REQUIREMENT",
+            "The threshold should be positive.",
+        ),
+        (
+            "spark.buffer.size",
+            "-5",
+            "spark.sql.execution.python.udf.buffer.size",
+            "REQUIREMENT",
+            "The buffer size must not be negative",
+        ),
+    ];
+    for (core, set, key, class, text) in refused {
+        block_on(s.sql(&format!("SET {core}={set}"))).unwrap();
+        let e = s
+            .conf()
+            .get_as_spark(key)
+            .into_error()
+            .unwrap_or_else(|| panic!("{core}={set} is refused"));
+        let shown = e.to_string();
+        assert!(
+            shown.contains(&format!("INVALID_CONF_VALUE.{class}")),
+            "{core}={set}: {shown}"
+        );
+        assert!(shown.contains(text), "{core}={set}: {shown}");
+    }
 }

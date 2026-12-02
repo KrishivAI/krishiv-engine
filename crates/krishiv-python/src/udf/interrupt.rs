@@ -209,9 +209,13 @@ fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
     static CURRENT_FRAMES: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     static THREAD_START: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let frames = || -> PyResult<bool> {
+        // Only a `threading` already imported: importing it here would run import machinery on the
+        // interrupter path. Without it no `Thread.start` can be running.
         let thread_start = THREAD_START
             .get_or_try_init(py, || {
-                py.import(intern!(py, "threading"))?
+                py.import(intern!(py, "sys"))?
+                    .getattr(intern!(py, "modules"))?
+                    .get_item(intern!(py, "threading"))?
                     .getattr(intern!(py, "Thread"))?
                     .getattr(intern!(py, "start"))?
                     .getattr(intern!(py, "__code__"))

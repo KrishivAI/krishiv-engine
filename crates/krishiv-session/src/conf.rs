@@ -527,8 +527,11 @@ pub enum SparkConfValue {
         conf_name: String,
         /// The value, as set.
         conf_value: String,
-        /// The type Spark names: `int`, `boolean`, `time` or `bytes`.
+        /// The type Spark names: `int`, `boolean`, `time in SECONDS` or `bytes in BYTE`.
         conf_type: &'static str,
+        /// Set when the value converts but the core entry's check refuses it
+        /// (`INVALID_CONF_VALUE.REQUIREMENT`): the message, and `conf_value` is the converted text.
+        requirement: Option<&'static str>,
     },
 }
 
@@ -540,7 +543,21 @@ impl SparkConfValue {
             Self::Invalid {
                 conf_name,
                 conf_value,
+                conf_type: _,
+                requirement: Some(conf_requirement),
+            } => Some(
+                InvalidConfValueRequirement {
+                    conf_value,
+                    conf_name,
+                    conf_requirement: conf_requirement.to_owned(),
+                }
+                .into(),
+            ),
+            Self::Invalid {
+                conf_name,
+                conf_value,
                 conf_type,
+                requirement: None,
             } => Some(
                 InvalidConfValueTypeMismatch {
                     conf_value,
@@ -554,39 +571,80 @@ impl SparkConfValue {
     }
 }
 
+/// Why a core key's text is refused: it does not convert (the type name Spark reports), or it converts and the
+/// entry's check refuses it (the converted text and Spark's message).
+enum CoreError {
+    Type(&'static str),
+    Requirement(String, &'static str),
+}
+
+/// The check of a core entry (`checkValue`): `(core key, smallest accepted value, message)`.
+const CORE_CHECKS: &[(&str, i128, &str)] = &[
+    (
+        "spark.python.worker.idleTimeoutSeconds",
+        0,
+        "The idle timeout should be 0 or positive.",
+    ),
+    (
+        "spark.python.worker.tracebackDumpIntervalSeconds",
+        0,
+        "The interval should be 0 or positive.",
+    ),
+    (
+        "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+        1,
+        "The threshold should be positive.",
+    ),
+    (
+        "spark.buffer.size",
+        0,
+        "The buffer size must not be negative",
+    ),
+];
+
 /// The text of a core key's value read through the converter of the entry that falls back to it
-/// (`ConfigEntry.stringConverter` of the entry's `valueConverter`), or the type name Spark reports when the
-/// text does not convert.
-fn convert_core(raw: &str, ty: CoreType) -> Result<String, &'static str> {
-    match ty {
-        CoreType::Text => Ok(raw.to_owned()),
-        CoreType::Bool => match raw.trim().to_ascii_lowercase().as_str() {
-            "true" => Ok("true".to_owned()),
-            "false" => Ok("false".to_owned()),
-            _ => Err("boolean"),
-        },
-        CoreType::Int => raw
-            .trim()
-            .parse::<i32>()
-            .map(|n| n.to_string())
-            .map_err(|_| "int"),
-        CoreType::TimeSeconds => {
-            // `JavaUtils.timeStringAs`: a number and an optional unit; a bare number is seconds.
-            let (n, unit) = split_unit(raw).ok_or("time")?;
-            let ms: i128 = match unit.as_str() {
-                "us" => return Ok(format!("{}ms", n / 1000)),
-                "ms" => n,
-                "" | "s" => n.checked_mul(1000).ok_or("time")?,
-                "m" | "min" => n.checked_mul(60_000).ok_or("time")?,
-                "h" => n.checked_mul(3_600_000).ok_or("time")?,
-                "d" => n.checked_mul(86_400_000).ok_or("time")?,
-                _ => return Err("time"),
+/// (`ConfigEntry.stringConverter` of the entry's `valueConverter`, then its check), or why Spark refuses it.
+fn convert_core(core: &str, raw: &str, ty: CoreType) -> Result<String, CoreError> {
+    let (number, text) = match ty {
+        CoreType::Text => return Ok(raw.to_owned()),
+        CoreType::Bool => {
+            return match raw.trim().to_ascii_lowercase().as_str() {
+                "true" => Ok("true".to_owned()),
+                "false" => Ok("false".to_owned()),
+                _ => Err(CoreError::Type("boolean")),
             };
-            Ok(format!("{ms}ms"))
+        }
+        CoreType::Int => {
+            let n = raw
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| CoreError::Type("int"))?;
+            (i128::from(n), n.to_string())
+        }
+        CoreType::TimeSeconds => {
+            // `JavaUtils.timeStringAs(str, SECONDS)`, truncating, then printed in milliseconds
+            // (`TimeUnit.convert` saturates at the 64-bit limits).
+            let mismatch = || CoreError::Type("time in SECONDS");
+            let (n, unit) = split_unit(raw).ok_or_else(mismatch)?;
+            let seconds = match unit.as_str() {
+                "us" => n / 1_000_000,
+                "ms" => n / 1000,
+                "" | "s" => n,
+                "m" | "min" => n.saturating_mul(60),
+                "h" => n.saturating_mul(3600),
+                "d" => n.saturating_mul(86_400),
+                _ => return Err(mismatch()),
+            };
+            let seconds = seconds.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+            let ms = seconds
+                .saturating_mul(1000)
+                .clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+            (ms, format!("{ms}ms"))
         }
         CoreType::Bytes => {
             // `JavaUtils.byteStringAs`: a bare number is bytes; `k`, `m`, `g`, `t`, `p` take an optional `b`.
-            let (n, unit) = split_unit(raw).ok_or("bytes")?;
+            let mismatch = || CoreError::Type("bytes in BYTE");
+            let (n, unit) = split_unit(raw).ok_or_else(mismatch)?;
             let shift: u32 = match unit.as_str() {
                 "" | "b" => 0,
                 "k" | "kb" => 10,
@@ -594,23 +652,35 @@ fn convert_core(raw: &str, ty: CoreType) -> Result<String, &'static str> {
                 "g" | "gb" => 30,
                 "t" | "tb" => 40,
                 "p" | "pb" => 50,
-                _ => return Err("bytes"),
+                _ => return Err(mismatch()),
             };
-            let bytes = n.checked_mul(1_i128 << shift).ok_or("bytes")?;
-            if bytes > i128::from(i64::MAX) {
-                return Err("bytes");
+            let bytes = n.checked_mul(1_i128 << shift).ok_or_else(mismatch)?;
+            if bytes > i128::from(i64::MAX) || bytes < i128::from(i64::MIN) {
+                return Err(mismatch());
             }
-            Ok(format!("{bytes}b"))
+            (bytes, format!("{bytes}b"))
         }
+    };
+    match CORE_CHECKS.iter().find(|(k, ..)| *k == core) {
+        Some((_, least, message)) if number < *least => Err(CoreError::Requirement(text, message)),
+        _ => Ok(text),
     }
 }
 
-/// `<digits><unit>` of a Spark time or size string (the unit lower-cased, possibly empty).
+/// `<number><unit>` of a Spark time or size string (the unit lower-cased, possibly empty; the number may be
+/// negative and must fit 64 bits).
 fn split_unit(raw: &str) -> Option<(i128, String)> {
     let t = raw.trim().to_ascii_lowercase();
-    let at = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
-    let n = t[..at].parse::<i128>().ok()?;
-    Some((n, t[at..].to_owned()))
+    let digits = t.strip_prefix('-').unwrap_or(&t);
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    if end == 0 {
+        return None;
+    }
+    let sign = t.len() - digits.len();
+    let n = t[..sign + end].parse::<i64>().ok()?;
+    Some((i128::from(n), t[sign + end..].to_owned()))
 }
 
 /// The runtime configuration of a session (Spark's `spark.conf`). Changes
@@ -667,7 +737,7 @@ impl RuntimeConf {
         let mut at = key;
         // A fallback chain is a few entries long (the table's test checks each ends); the bound only stops a
         // cycle a later release could add.
-        for hop in 0..8 {
+        for hop in 0..krishiv_common::config::MAX_FALLBACK_HOPS {
             if let Some(v) = self.get(at) {
                 return SparkConfValue::Value(v);
             }
@@ -684,13 +754,22 @@ impl RuntimeConf {
                 SparkDefault::Fallback(next) => at = next,
                 SparkDefault::CoreFallback(core, unset, ty) => {
                     return match self.get(core) {
-                        Some(raw) => match convert_core(&raw, ty) {
+                        Some(raw) => match convert_core(core, &raw, ty) {
                             Ok(v) => SparkConfValue::Value(v),
-                            Err(conf_type) => SparkConfValue::Invalid {
+                            Err(CoreError::Type(conf_type)) => SparkConfValue::Invalid {
                                 conf_name: core.to_owned(),
                                 conf_value: raw,
                                 conf_type,
+                                requirement: None,
                             },
+                            Err(CoreError::Requirement(converted, message)) => {
+                                SparkConfValue::Invalid {
+                                    conf_name: core.to_owned(),
+                                    conf_value: converted,
+                                    conf_type: "",
+                                    requirement: Some(message),
+                                }
+                            }
                         },
                         None => unset.map_or(SparkConfValue::NoValue, |v| {
                             SparkConfValue::Value(v.to_owned())

@@ -35,7 +35,6 @@ Output is deterministic.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -117,20 +116,28 @@ def rust_str(s: str) -> str:
     return '"' + esc.replace("\r", "\\r") + '"'
 
 
-def core_type(value: str, answer: str) -> str:
-    """The converter of an entry that falls back to a core key, from what Spark answers for it unset (its
-    `stringConverter`: `true`/`false`, `<n>ms`, `<n>b`, a bare integer; no value: text)."""
-    if answer == "none":
-        return "Text"
-    if value in ("true", "false"):
-        return "Bool"
-    if re.fullmatch(r"\d+ms", value):
-        return "TimeSeconds"
-    if re.fullmatch(r"\d+b", value):
-        return "Bytes"
-    if re.fullmatch(r"\d+", value):
-        return "Int"
-    raise SystemExit(f"unknown converter for a core fallback answering {value!r}")
+# The value type of each core key an entry falls back to, read from Spark 4.2/4.3 `config/package.scala` and
+# `SparkConf` (the unit comes with the entry: `timeConf(SECONDS)`, `bytesConf(BYTE)`). A core key not listed
+# stops the generator: its converter must be read from Spark, never guessed from the text of its default.
+CORE_TYPES = {
+    "spark.buffer.size": "Int",
+    "spark.memory.offHeap.enabled": "Bool",
+    "spark.python.daemon.killWorkerOnFlushFailure": "Bool",
+    "spark.python.worker.faulthandler.enabled": "Bool",
+    "spark.python.worker.idleTimeoutSeconds": "TimeSeconds",
+    "spark.python.worker.killOnIdleTimeout": "Bool",
+    "spark.python.worker.tracebackDumpIntervalSeconds": "TimeSeconds",
+    "spark.redaction.string.regex": "Text",
+    "spark.shuffle.spill.maxSizeInBytesForSpillThreshold": "Bytes",
+}
+
+
+def core_type(target: str) -> str:
+    """The converter of an entry that falls back to the core key `target`."""
+    try:
+        return CORE_TYPES[target]
+    except KeyError:
+        raise SystemExit(f"core key {target!r} has no converter in CORE_TYPES: read its entry in Spark") from None
 
 
 def entry(key: str, kind: str, value: str, static: bool) -> str:
@@ -141,7 +148,7 @@ def entry(key: str, kind: str, value: str, static: bool) -> str:
         # `core-value:<target>` / `core-none:<target>`: a fallback to an entry that is not a SQL one.
         answer, target = kind.removeprefix("core-").split(":", 1)
         unset = f"Some({rust_str(value)})" if answer == "value" else "None"
-        d = f"SparkDefault::CoreFallback({rust_str(target)}, {unset}, CoreType::{core_type(value, answer)})"
+        d = f"SparkDefault::CoreFallback({rust_str(target)}, {unset}, CoreType::{core_type(target)})"
     elif kind == "none" or key in HOST_DEFAULTS:
         d = "SparkDefault::NoValue"
     else:

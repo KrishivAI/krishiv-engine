@@ -120,7 +120,8 @@ START_SCRIPT = textwrap.dedent(
         signal.setitimer(signal.ITIMER_REAL, 0.05 + random.random() * 0.1)
 
     signal.signal(signal.SIGALRM, alarm)
-    for _ in range(100):
+    for round_number in range(100):
+        print(f"round {round_number}", file=sys.stderr, flush=True)
         entered.clear()
         threading.Thread(target=cancel_once_in_the_udf, daemon=True).start()
         try:

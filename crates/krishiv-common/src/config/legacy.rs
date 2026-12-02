@@ -54,6 +54,13 @@ pub(super) const HANDLED_IN_CODE: &[&str] = &[
     "spark.sql.legacy.setopsPrecedence.enabled",
 ];
 
+/// The [`HANDLED_IN_CODE`] keys that are boolean entries in Spark: a `SET` to another text is refused.
+pub(super) const BOOLEAN_HANDLED: &[&str] = &[
+    "spark.sql.legacy.execution.pythonUDF.pandas.conversion.enabled",
+    "spark.sql.legacy.execution.pythonUDTF.pandas.conversion.enabled",
+    "spark.sql.legacy.setCommandRejectsSparkCoreConfs",
+];
+
 /// Spark `spark.sql.legacy.*` names that are alternatives of a non-legacy key (`withAlternative`): setting one
 /// reads the same entry, so it is looked up as that key. Only alternatives of keys Krishiv registers belong here;
 /// the others are in [`SPARK_LEGACY_SETTINGS`] and refused unless at their default.

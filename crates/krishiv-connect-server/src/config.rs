@@ -288,6 +288,34 @@ pub(crate) async fn config(
                 let value = match value {
                     SparkConfValue::Value(v) if !is_redacted(key, Some(&v)) => Some(v),
                     SparkConfValue::NoValue if !is_redacted(key, None) => None,
+                    SparkConfValue::Invalid {
+                        conf_name,
+                        conf_value,
+                        conf_type,
+                        requirement,
+                    } => {
+                        // The error repeats the value: hide a credential-like one as `set` does.
+                        let hide = is_redacted(key, Some(&conf_value))
+                            || is_redacted(&conf_name, Some(&conf_value));
+                        let conf_value = if hide {
+                            REDACTED.to_owned()
+                        } else {
+                            conf_value
+                        };
+                        return Err(SparkConfValue::Invalid {
+                            conf_name,
+                            conf_value,
+                            conf_type,
+                            requirement,
+                        }
+                        .into_error()
+                        .unwrap_or_else(|| {
+                            SqlConfNotFound {
+                                sql_conf: format!("\"{key}\""),
+                            }
+                            .into()
+                        }));
+                    }
                     other => {
                         return Err(other.into_error().unwrap_or_else(|| {
                             SqlConfNotFound {
@@ -326,13 +354,22 @@ pub(crate) async fn config(
         Some(OpType::GetOption(g)) => {
             for key in &g.keys {
                 // Spark's `getOption` is `Option(get(key))`: an unset key Spark registers answers its default.
-                let value = capabilities_key(key).or_else(|| {
-                    match conf.get_as_spark(key) {
-                        SparkConfValue::Value(v) => Some(v),
+                let value = match capabilities_key(key) {
+                    Some(v) => Some(v),
+                    None => match conf.get_as_spark(key) {
+                        SparkConfValue::Value(v) if !is_redacted(key, Some(&v)) => Some(v),
+                        invalid @ SparkConfValue::Invalid { .. } => {
+                            // Spark's `get` fails on a value that does not convert.
+                            return Err(invalid.into_error().unwrap_or_else(|| {
+                                SqlConfNotFound {
+                                    sql_conf: format!("\"{key}\""),
+                                }
+                                .into()
+                            }));
+                        }
                         _ => None,
-                    }
-                    .filter(|v| !is_redacted(key, Some(v)))
-                });
+                    },
+                };
                 out.pairs.push(pair(key, value));
                 out.warnings.extend(warning(key));
             }
