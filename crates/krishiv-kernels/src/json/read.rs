@@ -837,7 +837,7 @@ fn legacy_date_fallback(text: &str) -> Option<i32> {
 /// One JSON string into `out`.
 fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), Fault> {
     let text = raw
-        .unescape(ctx.opts.allow_backslash_escaping_any)
+        .unescape_value(ctx.opts.allow_backslash_escaping_any)
         .ok_or(Poison)?;
     match out {
         Scalar::Str(b) => {

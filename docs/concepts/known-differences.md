@@ -71,13 +71,21 @@ of it inflates to more than 128 MiB that Krishiv would have to hold at once: for
 read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
 limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
 
-## UTF-16 and UTF-32 CSV and JSON files need `multiLine`
+## UTF-16 and other character sets in CSV and JSON
 
-CSV and JSON reads take `encoding` UTF-16, UTF-16LE, UTF-16BE and UTF-32 with `multiLine` set: the file is read whole
-and decoded as Spark decodes it. Without `multiLine`, Spark refuses such a JSON read, and reads a CSV file by
-splitting its bytes on `\n`, which returns damaged rows; Krishiv refuses both, the JSON read with Spark's message and
-the CSV read with `KRISHIV_UNSUPPORTED_FEATURE`. A JSON read with UTF-16LE or UTF-16BE and a `lineSep` (which Spark
-reads line by line) is refused too. Writing CSV or JSON in these charsets is not supported yet.
+Krishiv reads and writes CSV and JSON as UTF-8, ISO-8859-1 or US-ASCII, and with `multiLine` reads UTF-16, UTF-16LE,
+UTF-16BE and UTF-32 files as Spark does. The `encoding` (`charset`) option takes Spark's names: from the 4.0 profile
+those seven, in any case, with `INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`).
+Without `multiLine` a UTF-16 or UTF-32 read fails: for JSON with Spark's message, and for CSV with
+`KRISHIV_UNSUPPORTED_FEATURE`, where Spark returns damaged rows. A JSON read in UTF-16LE or UTF-16BE with a `lineSep`,
+which Spark reads line by line, fails too, as do writes in these charsets. Under the 3.5 profile, or with
+`spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
+charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
+
+## A JSON field name with a lone surrogate under the 3.5 profile
+
+A `\ud800` escape without its pair reads as `?` in a JSON string value, as in Spark. In a field name it leaves the
+record malformed under every profile, as in Spark 4; Spark 3.5.9 reads such a name as `?`.
 
 ## A malformed value of a Spark config key fails at `SET`
 
@@ -345,12 +353,6 @@ client in three places:
 
 An Arrow producer other than a `pyarrow.Table` (a Polars result, categorical columns included) is accepted and its
 columns are matched to an explicit schema by position; PySpark does not read such objects as Arrow data.
-
-In a session zone with daylight saving time, the Connect client raises for a naive time in a `pyarrow.Table` that
-the clock skips or repeats, and for a pandas time it skips (a pandas cell nested in a struct, array or map also for a
-repeated one). Krishiv converts them: a skipped time of an Arrow table or of pandas becomes the end of the gap, a
-repeated time of an Arrow table is the earlier instant, and a repeated pandas time is the later one, which is Spark's
-answer for a pandas datetime column.
 
 ## `describe`, `summary`, `freqItems` and sampling in Python
 

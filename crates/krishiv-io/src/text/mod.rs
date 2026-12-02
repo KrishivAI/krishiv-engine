@@ -247,18 +247,13 @@ pub(crate) enum Charset {
     Utf32,
 }
 
-/// The charsets Spark's CSV and JSON readers accept (`CharsetProvider`'s
-/// valid set), as its `INVALID_PARAMETER_VALUE.CHARSET` lists them.
-const SPARK_CHARSETS: &str = "iso-8859-1, us-ascii, utf-16, utf-16be, utf-16le, utf-32, utf-8";
-
 impl Charset {
     /// The charset named by the option (Java names and aliases,
-    /// case-insensitive). `owner` names the options class in Spark's error
-    /// (`CSVOptions`, `JSONOptionsInRead`).
+    /// case-insensitive).
     ///
     /// # Errors
-    /// `INVALID_PARAMETER_VALUE.CHARSET` for any other charset.
-    pub(crate) fn parse(name: Option<&str>, owner: &str) -> crate::error::Result<Self> {
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for any other charset.
+    pub(crate) fn parse(name: Option<&str>) -> crate::error::Result<Self> {
         let Some(name) = name else {
             return Ok(Self::Utf8);
         };
@@ -268,17 +263,14 @@ impl Charset {
             "ISO-8859-1" | "ISO8859-1" | "LATIN1" | "ISO-LATIN-1" | "L1" | "8859-1" | "CP819"
             | "IBM819" => Ok(Self::Latin1),
             "US-ASCII" | "ASCII" | "ASCII7" | "646" | "ISO646-US" => Ok(Self::Ascii),
-            "UTF-16" => Ok(Self::Utf16),
+            "UTF-16" | "UTF16" => Ok(Self::Utf16),
             "UTF-16LE" => Ok(Self::Utf16Le),
             "UTF-16BE" => Ok(Self::Utf16Be),
-            "UTF-32" => Ok(Self::Utf32),
-            _ => Err(krishiv_common::error::InvalidParameterValueCharset {
-                parameter: "`charset`".to_owned(),
-                function_name: format!("`{owner}`"),
-                charsets: SPARK_CHARSETS.to_owned(),
-                charset: name.to_owned(),
-            }
-            .into()),
+            "UTF-32" | "UTF32" => Ok(Self::Utf32),
+            _ => Err(unsupported(format!(
+                "the file encoding {name} (UTF-8, ISO-8859-1, US-ASCII, UTF-16, UTF-16LE, UTF-16BE \
+                 and UTF-32 are supported)"
+            ))),
         }
     }
 
@@ -347,47 +339,95 @@ impl Charset {
         }
     }
 
-    /// `bytes` as text; malformed input becomes U+FFFD.
+    /// `bytes` as text; malformed input becomes U+FFFD. A text that has to be
+    /// built is built at its length ([`Self::decoded_len`]), so it never holds
+    /// more than that.
     pub(crate) fn decode<'a>(self, bytes: &'a [u8]) -> Cow<'a, str> {
+        if let Some(chars) = self.wide_chars(bytes) {
+            let mut text = String::with_capacity(chars.clone().map(char::len_utf8).sum());
+            text.extend(chars);
+            return Cow::Owned(text);
+        }
+        if let Ok(s) = std::str::from_utf8(bytes)
+            && (matches!(self, Self::Utf8) || s.is_ascii())
+        {
+            return Cow::Borrowed(s);
+        }
+        let mut text = String::with_capacity(self.decoded_len(bytes));
+        let replacement = char::REPLACEMENT_CHARACTER;
         match self {
-            Self::Utf8 => String::from_utf8_lossy(bytes),
-            Self::Latin1 => match std::str::from_utf8(bytes) {
-                Ok(s) if s.is_ascii() => Cow::Borrowed(s),
-                _ => Cow::Owned(bytes.iter().map(|&b| char::from(b)).collect()),
-            },
-            Self::Ascii => match std::str::from_utf8(bytes) {
-                Ok(s) if s.is_ascii() => Cow::Borrowed(s),
-                _ => Cow::Owned(
-                    bytes
-                        .iter()
-                        .map(|&b| {
-                            if b.is_ascii() {
-                                char::from(b)
-                            } else {
-                                '\u{fffd}'
-                            }
-                        })
-                        .collect(),
-                ),
-            },
-            Self::Utf16 => match bytes {
-                [0xFF, 0xFE, rest @ ..] => Cow::Owned(utf16(rest, false)),
-                [0xFE, 0xFF, rest @ ..] => Cow::Owned(utf16(rest, true)),
-                _ => Cow::Owned(utf16(bytes, true)),
-            },
-            Self::Utf16Le => Cow::Owned(drop_bom(utf16(bytes, false))),
-            Self::Utf16Be => Cow::Owned(drop_bom(utf16(bytes, true))),
-            Self::Utf32 => match bytes {
-                [0xFF, 0xFE, 0, 0, rest @ ..] => Cow::Owned(utf32(rest, false)),
-                [0, 0, 0xFE, 0xFF, rest @ ..] => Cow::Owned(utf32(rest, true)),
-                _ => Cow::Owned(utf32(bytes, true)),
-            },
+            Self::Utf8 => {
+                for chunk in bytes.utf8_chunks() {
+                    text.push_str(chunk.valid());
+                    if !chunk.invalid().is_empty() {
+                        text.push(replacement);
+                    }
+                }
+            }
+            Self::Latin1 => text.extend(bytes.iter().map(|&b| char::from(b))),
+            Self::Ascii => text.extend(bytes.iter().map(|&b| {
+                if b.is_ascii() {
+                    char::from(b)
+                } else {
+                    replacement
+                }
+            })),
+            // Decoded by `wide_chars` above.
+            Self::Utf16 | Self::Utf16Le | Self::Utf16Be | Self::Utf32 => {}
+        }
+        Cow::Owned(text)
+    }
+
+    /// The length of [`Self::decode`]'s text for `bytes`: more than the
+    /// bytes' for ISO-8859-1's high bytes and for malformed input.
+    pub(crate) fn decoded_len(self, bytes: &[u8]) -> usize {
+        let replacement = char::REPLACEMENT_CHARACTER.len_utf8();
+        let high = || bytes.iter().filter(|b| !b.is_ascii()).count();
+        let extra = |per_byte: usize| bytes.len().saturating_add(high().saturating_mul(per_byte));
+        match self {
+            Self::Utf8 => bytes
+                .utf8_chunks()
+                .map(|c| {
+                    let bad = if c.invalid().is_empty() {
+                        0
+                    } else {
+                        replacement
+                    };
+                    c.valid().len().saturating_add(bad)
+                })
+                .sum(),
+            Self::Latin1 => extra(1),
+            Self::Ascii => extra(replacement.saturating_sub(1)),
+            Self::Utf16 | Self::Utf16Le | Self::Utf16Be | Self::Utf32 => self
+                .wide_chars(bytes)
+                .map_or(0, |chars| chars.map(char::len_utf8).sum()),
         }
     }
 
-    /// `text` in this charset; characters it cannot hold become `?`, as
-    /// Java's encoders write them. UTF-16 and UTF-32 are written without a
-    /// byte order mark, big endian unless named otherwise.
+    /// The characters of `bytes` in a UTF-16 or UTF-32 charset, without the
+    /// byte order mark; `None` for the other charsets.
+    fn wide_chars(self, bytes: &[u8]) -> Option<impl Iterator<Item = char> + Clone + '_> {
+        let (wide, big_endian, rest) = match (self, bytes) {
+            (Self::Utf8 | Self::Latin1 | Self::Ascii, _) => return None,
+            (Self::Utf16 | Self::Utf16Le, [0xFF, 0xFE, rest @ ..]) => (false, false, rest),
+            (Self::Utf16 | Self::Utf16Be, [0xFE, 0xFF, rest @ ..]) => (false, true, rest),
+            (Self::Utf16Le, _) => (false, false, bytes),
+            (Self::Utf16 | Self::Utf16Be, _) => (false, true, bytes),
+            (Self::Utf32, [0xFF, 0xFE, 0, 0, rest @ ..]) => (true, false, rest),
+            (Self::Utf32, [0, 0, 0xFE, 0xFF, rest @ ..]) => (true, true, rest),
+            (Self::Utf32, _) => (true, true, bytes),
+        };
+        let (two, four) = if wide {
+            (&[][..], rest)
+        } else {
+            (rest, &[][..])
+        };
+        Some(utf16_chars(two, big_endian).chain(utf32_chars(four, big_endian)))
+    }
+
+    /// `text` in this charset as Java's `getBytes` gives it: characters it
+    /// cannot hold become `?`; `UTF-16` starts with a byte order mark, big
+    /// endian.
     pub(crate) fn encode(self, text: &str, out: &mut Vec<u8>) {
         match self {
             Self::Utf8 => out.extend_from_slice(text.as_bytes()),
@@ -396,63 +436,122 @@ impl Charset {
                 text.chars()
                     .map(|c| u8::try_from(c).ok().filter(u8::is_ascii).unwrap_or(b'?')),
             ),
-            Self::Utf16 | Self::Utf16Be => {
+            Self::Utf16 => {
+                out.extend([0xFE, 0xFF]);
                 out.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
             }
+            Self::Utf16Be => out.extend(text.encode_utf16().flat_map(u16::to_be_bytes)),
             Self::Utf16Le => out.extend(text.encode_utf16().flat_map(u16::to_le_bytes)),
             Self::Utf32 => out.extend(text.chars().flat_map(|c| u32::from(c).to_be_bytes())),
         }
     }
 }
 
-/// UTF-16 code units in one byte order as text: unpaired surrogates and an
-/// odd last byte become U+FFFD, as Java's decoder replaces them.
-fn utf16(bytes: &[u8], big_endian: bool) -> String {
+/// UTF-16 code units in one byte order: unpaired surrogates and an odd last
+/// byte become U+FFFD, as Java's decoder replaces them.
+fn utf16_chars(bytes: &[u8], big_endian: bool) -> impl Iterator<Item = char> + Clone + '_ {
     let (pairs, rest) = bytes.as_chunks::<2>();
-    let odd = !rest.is_empty();
-    let units = pairs.iter().map(|&pair| {
+    let units = pairs.iter().map(move |&pair| {
         if big_endian {
             u16::from_be_bytes(pair)
         } else {
             u16::from_le_bytes(pair)
         }
     });
-    let mut s: String = char::decode_utf16(units)
-        .map(|c| c.unwrap_or('\u{fffd}'))
-        .collect();
-    if odd {
-        s.push('\u{fffd}');
-    }
-    s
+    char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .chain((!rest.is_empty()).then_some(char::REPLACEMENT_CHARACTER))
 }
 
-/// UTF-32 code points in one byte order as text: values that are not
-/// Unicode scalar values and a partial last unit become U+FFFD.
-fn utf32(bytes: &[u8], big_endian: bool) -> String {
+/// UTF-32 code points in one byte order: values that are not Unicode scalar
+/// values and a partial last unit become U+FFFD.
+fn utf32_chars(bytes: &[u8], big_endian: bool) -> impl Iterator<Item = char> + Clone + '_ {
     let (units, rest) = bytes.as_chunks::<4>();
-    let partial = !rest.is_empty();
-    let mut s: String = units
+    units
         .iter()
-        .map(|&unit| {
+        .map(move |&unit| {
             let v = if big_endian {
                 u32::from_be_bytes(unit)
             } else {
                 u32::from_le_bytes(unit)
             };
-            char::from_u32(v).unwrap_or('\u{fffd}')
+            char::from_u32(v).unwrap_or(char::REPLACEMENT_CHARACTER)
         })
-        .collect();
-    if partial {
-        s.push('\u{fffd}');
-    }
-    s
+        .chain((!rest.is_empty()).then_some(char::REPLACEMENT_CHARACTER))
 }
 
-/// `text` without a leading U+FEFF.
-fn drop_bom(text: String) -> String {
-    match text.strip_prefix('\u{feff}') {
-        Some(rest) => rest.to_owned(),
-        None => text,
+/// Spark's `ParseMode.fromString` over a source's `mode` option: the three names in any case, and
+/// PERMISSIVE, with a warning, for any other text (not trimmed).
+pub(crate) fn parse_mode(format: &str, value: Option<&str>) -> krishiv_kernels::csv::ParseMode {
+    use krishiv_kernels::csv::ParseMode;
+    match value {
+        Some(m) if m.eq_ignore_ascii_case("DROPMALFORMED") => ParseMode::DropMalformed,
+        Some(m) if m.eq_ignore_ascii_case("FAILFAST") => ParseMode::FailFast,
+        Some(m) if !m.eq_ignore_ascii_case("PERMISSIVE") => {
+            tracing::warn!(
+                format,
+                "unknown parse mode {m:?}: reading in PERMISSIVE mode"
+            );
+            ParseMode::Permissive
+        }
+        _ => ParseMode::Permissive,
+    }
+}
+
+/// The charset names Spark 4 takes for CSV and JSON files (any case), as its error lists them.
+const SPARK_CHARSETS: [&str; 7] = [
+    "iso-8859-1",
+    "us-ascii",
+    "utf-16",
+    "utf-16be",
+    "utf-16le",
+    "utf-32",
+    "utf-8",
+];
+
+/// The `encoding` (`charset`) of a CSV or JSON read or write by `class` (Spark's options class, named
+/// in the error). Spark 4 takes only [`SPARK_CHARSETS`]; with Java's names on
+/// ([`java_charsets_spec`]) any alias Krishiv has a decoder for is taken.
+///
+/// # Errors
+/// `INVALID_PARAMETER_VALUE.CHARSET` for another name; `KRISHIV_UNSUPPORTED_FEATURE` for a charset
+/// without a decoder (with Java's names on).
+pub(crate) fn file_charset(
+    o: &crate::options::FormatOptions,
+    class: &str,
+) -> crate::error::Result<Charset> {
+    let name = o.str("encoding").or_else(|| o.str("charset"));
+    let java = [JAVA_CHARSETS_CONF, LEGACY_JAVA_CHARSETS_CONF]
+        .iter()
+        .any(|c| o.bool(c) == Some(true));
+    if let Some(n) = name
+        && !java
+        && !SPARK_CHARSETS.iter().any(|s| s.eq_ignore_ascii_case(n))
+    {
+        return Err(krishiv_common::error::InvalidParameterValueCharset {
+            parameter: "`charset`".to_owned(),
+            function_name: format!("`{class}`"),
+            charsets: SPARK_CHARSETS.join(", "),
+            charset: n.to_owned(),
+        }
+        .into());
+    }
+    Charset::parse(name)
+}
+
+pub(crate) const JAVA_CHARSETS_CONF: &str = "krishiv.io.text.javaCharsets";
+pub(crate) const LEGACY_JAVA_CHARSETS_CONF: &str = "spark.sql.legacy.javaCharsets";
+
+/// One of the session's two switches for Java charset names in CSV and JSON files
+/// ([`JAVA_CHARSETS_CONF`], [`LEGACY_JAVA_CHARSETS_CONF`]), as a conf option.
+pub(crate) fn java_charsets_spec(conf: &'static str) -> crate::options::OptionSpec {
+    crate::options::OptionSpec {
+        name: conf,
+        kind: crate::options::OptionKind::Bool,
+        default: crate::options::OptionDefault::Bool(false),
+        conf_fallback: Some(conf),
+        metadata_key: false,
+        doc: "The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does.",
     }
 }
 

@@ -40,8 +40,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
     options! {
         flag("wholetext", false, "Each file is a single row holding its whole content.");
         string("lineSep", "The line separator (read: \\r, \\r\\n, \\n; write: \\n).");
-        string("encoding", "The charset: UTF-8, ISO-8859-1 or US-ASCII.");
-        string("charset", "Alias of `encoding`.");
+        string("encoding", "The charset that encodes `lineSep` (UTF-8, ISO-8859-1 or US-ASCII). Files are read and written as UTF-8, as in Spark.");
         string("compression", "Write codec: none, uncompressed, bzip2, deflate, gzip, lz4 or snappy.");
         string("codec", "Alias of `compression`.");
         crate::text::compression_suffixes_spec();
@@ -57,7 +56,6 @@ pub(super) static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchem
 #[derive(Debug, Clone)]
 pub(crate) struct TextOptions {
     pub wholetext: bool,
-    pub charset: Charset,
     pub line_sep: LineSep,
 }
 
@@ -71,19 +69,13 @@ impl TextOptions {
         if writing {
             write_codec(o)?;
         }
-        let charset = Charset::parse(
-            o.str("encoding").or_else(|| o.str("charset")),
-            "TextOptions",
-        )?;
-        if !charset.ascii_compatible() {
-            return Err(crate::error::unsupported(
-                "text files in UTF-16 or UTF-32 (read them with the CSV reader and multiLine)",
-            ));
-        }
-        let line_sep = LineSep::parse(o.str("lineSep"), charset, "text")?;
+        // As Spark's `TextOptions`: `encoding` is looked up only to encode a `lineSep`.
+        let line_sep = match o.str("lineSep") {
+            None => LineSep::Default,
+            Some(sep) => LineSep::parse(Some(sep), Charset::parse(o.str("encoding"))?, "text")?,
+        };
         Ok(Self {
             wholetext: o.bool("wholetext").unwrap_or(false),
-            charset,
             line_sep,
         })
     }

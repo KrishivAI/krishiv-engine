@@ -13,7 +13,7 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Reason, Top, parse_line, parse_next};
+use super::decode::{JVal, Reason, Top, no_record, parse_line, parse_next};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;
@@ -432,13 +432,10 @@ async fn for_each_line(
                 } else {
                     &line[..]
                 };
-                if line
-                    .iter()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                {
+                let text = ctx.o.charset.decode(line).into_owned();
+                if no_record(&text, syntax) {
                     continue;
                 }
-                let text = ctx.o.charset.decode(line).into_owned();
                 if !f(&parse_line(&text, syntax))? {
                     return Ok(());
                 }
@@ -486,8 +483,14 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)
             continue;
         }
         let bytes = r.take().unwrap_or_default();
-        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        let text = ctx.o.charset.decode(bytes).into_owned();
+        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        // The bytes and the text made of them are both held while decoding.
+        let decoded = ctx.o.charset.decoded_len(body);
+        ctx.io
+            .resize_reservation(&mut held, bytes.capacity().saturating_add(decoded))
+            .await?;
+        let text = ctx.o.charset.decode(body).into_owned();
+        drop(bytes);
         ctx.io
             .resize_reservation(&mut held, text.capacity())
             .await?;

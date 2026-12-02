@@ -539,8 +539,12 @@ async fn whole_text(
             continue;
         }
         let bytes = r.take().unwrap_or_default();
-        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        let text = o.charset.decode(bytes).into_owned();
+        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        // The bytes and the text made of them are both held while decoding.
+        let both = bytes.capacity().saturating_add(o.charset.decoded_len(body));
+        io.resize_reservation(&mut held, both).await?;
+        let text = o.charset.decode(body).into_owned();
+        drop(bytes);
         io.resize_reservation(&mut held, text.capacity()).await?;
         return Ok((text, held));
     }
@@ -666,6 +670,7 @@ pub(crate) fn infer<'a>(
                 let (text, _held) = whole_text(io, file, &opts)
                     .await
                     .map_err(|e| e.at(&file.display_path()))?;
+                let record_tok = record_tok.for_text(&text);
                 let (mut pos, mut first_of_file) = (0, true);
                 while let Some((_, tokens, next)) =
                     record_tok.next_record(&text, pos, opts.syntax.comment)

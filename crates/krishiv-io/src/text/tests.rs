@@ -103,7 +103,7 @@ fn custom_line_separators_and_a_last_line_without_one() {
 
 #[test]
 fn charsets_decode_and_encode_like_java() {
-    let parse = |name| Charset::parse(name, "CSVOptions");
+    let parse = Charset::parse;
     assert_eq!(parse(None).expect("utf8"), Charset::Utf8);
     assert_eq!(parse(Some("latin1")).expect("l1"), Charset::Latin1);
     assert_eq!(parse(Some("us_ascii")).expect("ascii"), Charset::Ascii);
@@ -146,7 +146,7 @@ fn utf16_and_utf32_decode_like_java() {
     );
     let mut out = Vec::new();
     for (cs, want) in [
-        (Charset::Utf16, &b"\x00\n"[..]),
+        (Charset::Utf16, &b"\xfe\xff\x00\n"[..]),
         (Charset::Utf16Be, b"\x00\n"),
         (Charset::Utf16Le, b"\n\x00"),
         (Charset::Utf32, b"\x00\x00\x00\n"),
@@ -224,5 +224,32 @@ fn a_separator_straddling_a_split_start_loses_no_line() {
         got.extend(lines_of(text, ByteRange::new(cut, 18), sep()));
         got.sort_by_key(|l| l.1);
         assert_eq!(got, whole, "cut {cut}");
+    }
+}
+
+#[test]
+fn the_decoded_length_is_the_decoded_texts() {
+    let bytes = b"a\xff\xfeb\xc3\xa9\xe2\x82\xf0\x9d\x84\x9e\x80";
+    for charset in [
+        Charset::Utf8,
+        Charset::Latin1,
+        Charset::Ascii,
+        Charset::Utf16,
+        Charset::Utf16Le,
+        Charset::Utf16Be,
+        Charset::Utf32,
+    ] {
+        for end in 0..=bytes.len() {
+            let part = &bytes[..end];
+            let text = charset.decode(part);
+            assert_eq!(charset.decoded_len(part), text.len(), "{charset:?} {end}");
+            // Built at its length: no growth past what is reserved for it.
+            if let std::borrow::Cow::Owned(owned) = &text {
+                assert_eq!(owned.capacity(), owned.len(), "{charset:?} {end}");
+            }
+            if matches!(charset, Charset::Utf8) {
+                assert_eq!(text, String::from_utf8_lossy(part), "{end}");
+            }
+        }
     }
 }
