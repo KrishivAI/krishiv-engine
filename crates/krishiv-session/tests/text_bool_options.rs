@@ -24,7 +24,8 @@ fn lit(s: &str) -> String {
 /// when set to `true` (not implemented there; Spark formats the output with
 /// them). JSON has none left: `to_json` writes `pretty` and
 /// `writeNonAsciiCharacterAsCodePoint`. `false` and a value that is not a boolean still go as in Spark.
-fn unsupported(format: &str, option: &str, entry: &str, _value: &str) -> bool {
+fn unsupported(format: &str, option: &str, entry: &str, value: &str) -> bool {
+    let on = value.eq_ignore_ascii_case("true");
     match format {
         "xml" => {
             on && entry != "schema_of_xml"
