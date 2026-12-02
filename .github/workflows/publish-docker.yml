@@ -72,6 +72,9 @@ jobs:
             KRISHIV_GIT_SHA=${{ github.sha }}
             KRISHIV_PGO_CHECK=strict
           sbom: true
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
           provenance: mode=max
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Keep the digest
@@ -129,6 +132,9 @@ jobs:
           platforms: linux/arm64
           build-args: KRISHIV_GIT_SHA=${{ github.sha }}
           sbom: true
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
           provenance: mode=max
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Keep the digest
