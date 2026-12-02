@@ -1163,6 +1163,22 @@ fn single_window(
     ))
 }
 
+/// The last name part of every column the expressions of `p` (not its
+/// input) mention.
+fn column_names(p: &LogicalPlan) -> Vec<String> {
+    fn visit(e: &Arc<Expr>, out: &mut Vec<String>) {
+        if let ExprNode::Column(c) = &e.node
+            && let Some(last) = c.name.last()
+        {
+            out.push(last.clone());
+        }
+        e.for_each_child(&mut |c| visit(c, out));
+    }
+    let mut out = Vec::new();
+    p.for_each_expr(&mut |e| visit(e, &mut out));
+    out
+}
+
 /// The input of `p` with the session window: see the module documentation.
 fn session_input(
     p: &Arc<LogicalPlan>,
@@ -1262,7 +1278,23 @@ fn session_input(
             origin,
         ));
     }
-    let (start, end_col, prev, id) = ("__sw_start", "__sw_end", "__sw_prev", "__sw_id");
+    // Names no column of the query already uses (a user column may be called
+    // `__sw_start`): each gets `_` until the aggregate reads none of that name.
+    let used = column_names(p);
+    let fresh_name = |base: &str| {
+        let mut name = base.to_owned();
+        while used.iter().any(|u| u.eq_ignore_ascii_case(&name)) {
+            name.push('_');
+        }
+        name
+    };
+    let (start, end_col, prev, id) = (
+        fresh_name("__sw_start"),
+        fresh_name("__sw_end"),
+        fresh_name("__sw_prev"),
+        fresh_name("__sw_id"),
+    );
+    let (start, end_col, prev, id) = (start.as_str(), end_col.as_str(), prev.as_str(), id.as_str());
     let ordered = vec![SortOrder {
         expr: col(start, origin),
         direction: SortDirection::Ascending,

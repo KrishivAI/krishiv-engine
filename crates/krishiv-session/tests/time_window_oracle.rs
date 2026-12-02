@@ -93,6 +93,22 @@ fn rows_with_one_timestamp_are_one_session() -> R {
 }
 
 #[test]
+fn a_user_column_named_like_the_sessions_helpers_is_not_ambiguous() -> R {
+    // CR-2. Spark: one session [00:00, 00:07) with max 7 and min 2.
+    let s = utc()?;
+    let got = rows(
+        &s,
+        "SELECT CAST(session_window.start AS STRING), CAST(session_window.end AS STRING), \
+                CAST(max(__sw_start) AS STRING), CAST(min(__sw_end) AS STRING) \
+         FROM VALUES (timestamp'2024-01-01 00:00:00', 2, 5), (timestamp'2024-01-01 00:02:00', 7, 9) \
+              AS t(ts, __sw_start, __sw_end) \
+         GROUP BY session_window(ts, '5 minutes')",
+    )?;
+    assert_eq!(got, ["2024-01-01 00:00:00\t2024-01-01 00:07:00\t7\t5"]);
+    Ok(())
+}
+
+#[test]
 fn window_time_inside_an_aggregate_of_a_grouped_window() -> R {
     // Spark: 2024-01-01 00:04:59.999999.
     let s = utc()?;
