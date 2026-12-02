@@ -1179,6 +1179,30 @@ fn column_names(p: &LogicalPlan) -> Vec<String> {
     out
 }
 
+/// Every column name the plan below an aggregate spells out: the names of a
+/// derived table (`t(a, b)`), the aliases and the columns its expressions read.
+/// A catalog table's own columns are not known before binding.
+fn input_names(p: &Arc<LogicalPlan>) -> Vec<String> {
+    fn visit(e: &Arc<Expr>, out: &mut Vec<String>) {
+        match &e.node {
+            ExprNode::Column(c) => out.extend(c.name.last().cloned()),
+            ExprNode::Alias { name, .. } => out.push(name.clone()),
+            _ => {}
+        }
+        e.for_each_child(&mut |c| visit(c, out));
+    }
+    fn walk(p: &Arc<LogicalPlan>, out: &mut Vec<String>) {
+        if let PlanNode::SubqueryAlias { columns, .. } = &p.node {
+            out.extend(columns.iter().cloned());
+        }
+        p.for_each_expr(&mut |e| visit(e, out));
+        p.for_each_child(&mut |c| walk(c, out));
+    }
+    let mut out = Vec::new();
+    walk(p, &mut out);
+    out
+}
+
 /// The input of `p` with the session window: see the module documentation.
 fn session_input(
     p: &Arc<LogicalPlan>,
@@ -1280,7 +1304,8 @@ fn session_input(
     }
     // Names no column of the query already uses (a user column may be called
     // `__sw_start`): each gets `_` until the aggregate reads none of that name.
-    let used = column_names(p);
+    let mut used = column_names(p);
+    used.extend(input_names(input));
     let fresh_name = |base: &str| {
         let mut name = base.to_owned();
         while used.iter().any(|u| u.eq_ignore_ascii_case(&name)) {

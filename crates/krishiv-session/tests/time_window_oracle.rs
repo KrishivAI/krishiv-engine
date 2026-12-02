@@ -109,6 +109,35 @@ fn a_user_column_named_like_the_sessions_helpers_is_not_ambiguous() -> R {
 }
 
 #[test]
+fn helper_names_are_free_when_the_aggregate_does_not_read_the_clashing_column() -> R {
+    // CR-2, review of 069071f4a. Spark: one session [00:00, 00:07), count 2, for each.
+    let s = utc()?;
+    for (cols, agg) in [
+        ("ts, __sw_start, __sw_end", "count(*)"),
+        ("ts, __sw_id, __sw_prev", "count(*)"),
+        ("ts, __sw_start, __sw_start_", "max(__sw_start)"),
+    ] {
+        let got = rows(
+            &s,
+            &format!(
+                "SELECT CAST(session_window.start AS STRING), CAST(session_window.end AS STRING), \
+                        CAST({agg} AS STRING) \
+                 FROM VALUES (timestamp'2024-01-01 00:00:00', 2, 5), \
+                             (timestamp'2024-01-01 00:02:00', 7, 9) AS t({cols}) \
+                 GROUP BY session_window(ts, '5 minutes')"
+            ),
+        )?;
+        let count = if agg == "count(*)" { "2" } else { "7" };
+        assert_eq!(
+            got,
+            [format!("2024-01-01 00:00:00\t2024-01-01 00:07:00\t{count}")],
+            "{cols}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn window_time_inside_an_aggregate_of_a_grouped_window() -> R {
     // Spark: 2024-01-01 00:04:59.999999.
     let s = utc()?;

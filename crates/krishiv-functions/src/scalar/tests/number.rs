@@ -289,7 +289,8 @@ fn format_number_pattern_mode() {
 
 #[test]
 fn format_number_pattern_mode_many_rows() {
-    // The pattern column is read once per batch, not once per row (65536 rows).
+    // The pattern column is read once per batch, not once per row (65536 rows). Correctness
+    // only: the test passes without the CR-17 fix too, it has no bound on time.
     let n = 65_536;
     let x = doubles(&vec![Some(66.421); n]);
     let (f, fmt) = with_format("format_number", &x, Some("###.###"));

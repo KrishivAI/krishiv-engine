@@ -11,8 +11,40 @@ use crate::error::{CodecError, Result};
 /// it (CR-4). Only the entry count of each table is read; a malformed
 /// encoding is left to `parse`.
 pub(crate) fn check_counts(bytes: &[u8], limits: &Limits) -> Result<()> {
-    // `PhysicalPlan`'s field numbers: `nodes` 3, `explain` 6, `exprs` 10.
+    // `PhysicalPlan`'s field numbers: `nodes` 3, `explain` 6, `shared` 13
+    // (a `SharedPlan`, whose `explain` is field 3), `exprs` 10.
     let (mut nodes, mut explain, mut exprs) = (0_usize, 0_usize, 0_usize);
+    scan(bytes, &mut |field, body| {
+        match field {
+            3 => nodes += 1,
+            6 => explain += 1,
+            10 => exprs += 1,
+            13 => scan(body, &mut |f, _| {
+                if f == 3 {
+                    explain += 1;
+                }
+                Ok(())
+            })?,
+            _ => {}
+        }
+        for (what, n, max) in [
+            ("nodes", nodes, limits.max_nodes),
+            ("explain nodes", explain, limits.max_nodes),
+            ("expressions", exprs, limits.max_exprs),
+        ] {
+            if n > max {
+                return Err(CodecError::Limit(format!("{n} {what} (at most {max})")));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Calls `on_len(field, body)` for each length-delimited field of a message.
+/// A truncated field ends the scan (prost refuses it and builds nothing after
+/// it); the format has no groups, which prost would skip and then read on
+/// past, so one is refused.
+fn scan(bytes: &[u8], on_len: &mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()> {
     let mut at = 0_usize;
     let varint = |at: &mut usize| -> Option<u64> {
         let mut v = 0_u64;
@@ -42,23 +74,17 @@ pub(crate) fn check_counts(bytes: &[u8], limits: &Limits) -> Result<()> {
                 let Some(len) = varint(&mut at).and_then(|l| usize::try_from(l).ok()) else {
                     return Ok(());
                 };
-                match tag >> 3 {
-                    3 => nodes += 1,
-                    6 => explain += 1,
-                    10 => exprs += 1,
-                    _ => {}
-                }
-                at = at.saturating_add(len);
+                let end = at.saturating_add(len);
+                let Some(body) = bytes.get(at..end) else {
+                    return Ok(());
+                };
+                on_len(tag >> 3, body)?;
+                at = end;
             }
-            _ => return Ok(()),
-        }
-        for (what, n, max) in [
-            ("nodes", nodes, limits.max_nodes),
-            ("explain nodes", explain, limits.max_nodes),
-            ("expressions", exprs, limits.max_exprs),
-        ] {
-            if n > max {
-                return Err(CodecError::Limit(format!("{n} {what} (at most {max})")));
+            wire => {
+                return Err(CodecError::Corrupt(format!(
+                    "wire type {wire} is not used by the plan format"
+                )));
             }
         }
     }

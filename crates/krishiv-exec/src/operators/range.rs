@@ -88,17 +88,11 @@ impl crate::operator::Source for Range {
         };
         // Spark keeps every requested slice, the empty ones too: the rows
         // sit in partitions `i * n / slices` apart, which `spark_partition_id()`
-        // and `monotonically_increasing_id()` show (CR-9). Up to `KEPT_SLICES`
-        // so is here; past it the empty slices beyond the row count only cost
-        // the morsel cursor (a seeded one allocates a permutation of them).
-        const KEPT_SLICES: u32 = 1 << 16;
+        // and `monotonically_increasing_id()` show. The empty slices only cost
+        // the cursor's counter (the cursor is built unseeded).
         let rows =
             krishiv_plan::analyzer::table_functions::range_count(self.start, self.end, self.step);
-        let partitions = if wanted <= KEPT_SLICES {
-            wanted
-        } else {
-            u32::try_from(rows.clamp(1, i128::from(wanted))).unwrap_or(wanted)
-        };
+        let partitions = wanted;
         Ok(Arc::new(RangeGlobal {
             start: self.start,
             end: self.end,
@@ -343,28 +337,30 @@ mod tests {
         assert!(source.max_parallelism(&g) >= 1);
     }
 
-    /// More slices than rows are clamped to the row count, so a huge
-    /// `numSlices` costs nothing and still returns every row once.
+    /// Every requested slice is kept, the empty ones too (Spark's partition
+    /// numbering shows them), past any bound: the rows still come once.
     #[test]
-    fn range_clamps_slices_to_the_row_count() {
+    fn range_keeps_every_requested_slice() {
         let (_root, ctx) = ctx_with(ExecConfig {
             seed: Some(7),
             ..ExecConfig::default()
         });
-        let source = Range::new(0, 5, 1, Some(i32::MAX.cast_unsigned()));
+        for slices in [1_000_u32, 70_000] {
+            let source = Range::new(0, 5, 1, Some(slices));
+            let g = source
+                .global_state(&ctx)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            assert_eq!(source.max_parallelism(&g), slices as usize);
+            let mut got = values(&drain(&source, &ctx));
+            got.sort_unstable();
+            assert_eq!(got, vec![0, 1, 2, 3, 4]);
+        }
+        // An empty range keeps its slices as well.
+        let source = Range::new(5, 5, 1, Some(100));
         let g = source
             .global_state(&ctx)
             .unwrap_or_else(|e| unreachable!("{e}"));
-        assert_eq!(source.max_parallelism(&g), 5);
-        let mut got = values(&drain(&source, &ctx));
-        got.sort_unstable();
-        assert_eq!(got, vec![0, 1, 2, 3, 4]);
-        // An empty range keeps one (empty) slice.
-        let source = Range::new(5, 5, 1, Some(1_000_000));
-        let g = source
-            .global_state(&ctx)
-            .unwrap_or_else(|e| unreachable!("{e}"));
-        assert_eq!(source.max_parallelism(&g), 1);
+        assert_eq!(source.max_parallelism(&g), 100);
         assert!(drain(&source, &ctx).is_empty());
     }
 

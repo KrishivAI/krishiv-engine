@@ -209,7 +209,16 @@ impl DescriptorSet {
         if !before.is_file() {
             return Err(CannotParseProtobufDescriptor {}.into());
         }
-        let file = std::fs::File::open(local).map_err(|e| fail(&e))?;
+        // Non-blocking, so a path swapped to a FIFO after the check does not block the open either; the
+        // device and inode comparison below refuses it.
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
+        }
+        let file = open.open(local).map_err(|e| fail(&e))?;
         let opened = file.metadata().map_err(|e| fail(&e))?;
         // Unix: the same device and inode. Windows' file identity (volume serial and file index) is not in
         // stable std: there the handle's creation time (100 ns ticks), last write time and size must be
