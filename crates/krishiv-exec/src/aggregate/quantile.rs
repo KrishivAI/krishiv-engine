@@ -372,6 +372,11 @@ pub(crate) struct GkAcc {
     sampled: Vec<Vec<Stat>>,
     heads: Vec<Vec<f64>>,
     counts: Vec<i64>,
+    /// Window snapshots: the percentiles a running frame computed at a row,
+    /// kept instead of a copy of the summary. `Some(r)` for a snapshot
+    /// group `g`, whose `evaluate` returns `r`; grown only by
+    /// [`freeze`](Self::freeze), so a hash aggregate never holds it.
+    frozen: Vec<Option<Option<Vec<f64>>>>,
 }
 
 impl GkAcc {
@@ -418,6 +423,37 @@ impl GkAcc {
                 .saturating_add(self.heads.capacity())
                 .saturating_mul(SLOT)
             + self.counts.capacity().saturating_mul(8)
+            + self.frozen.capacity().saturating_mul(32)
+            + self
+                .frozen
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|v| v.capacity().saturating_mul(8))
+                .sum::<usize>()
+    }
+
+    /// Freezes the percentiles of group `from` as group `to`'s answer (a
+    /// window snapshot). As Spark's `PercentileDigest.getPercentiles`
+    /// does, the evaluation compresses `from` **in place** first, so the
+    /// rows folded after it meet the compressed summary: a running frame
+    /// evaluated at every row compresses at every row.
+    pub(crate) fn freeze(
+        &mut self,
+        from: usize,
+        to: usize,
+        percentages: &[f64],
+        relative_error: f64,
+    ) {
+        let (sampled, count, _) = self.compressed(from, relative_error);
+        let answer = query(&sampled, count, percentages, relative_error);
+        self.sampled[from] = sampled;
+        self.counts[from] = count;
+        self.heads[from].clear();
+        if self.frozen.len() <= to {
+            self.frozen.resize(to + 1, None);
+        }
+        self.frozen[to] = Some(answer);
     }
 
     /// Inserts `x` into group `g` (Spark's `insert`).
@@ -475,6 +511,9 @@ impl GkAcc {
         percentages: &[f64],
         relative_error: f64,
     ) -> Option<Vec<f64>> {
+        if let Some(Some(answer)) = self.frozen.get(g) {
+            return answer.clone();
+        }
         let (sampled, count, _) = self.compressed(g, relative_error);
         query(&sampled, count, percentages, relative_error)
     }
