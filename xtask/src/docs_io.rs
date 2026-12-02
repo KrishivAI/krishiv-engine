@@ -166,4 +166,37 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn run_reports_missing_pages_then_writes_and_checks_them() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let registry = FormatRegistry::with_defaults();
+        let names = registry.names();
+        // No pages, no index: every format is a problem.
+        let err = run(root.path(), true).unwrap_err();
+        assert!(
+            err.contains("is missing") && err.contains("does not link"),
+            "{err}"
+        );
+        // Pages with an empty block and a full index; `--check` calls them stale, a write fixes them.
+        let mut index = String::new();
+        for name in &names {
+            index.push_str(&format!("[{name}]({name}.md)\n"));
+            std::fs::write(
+                dir.join(format!("{name}.md")),
+                format!("x\n{BEGIN}\n{END}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(dir.join("index.md"), index).unwrap();
+        assert!(run(root.path(), true).unwrap_err().contains("stale"));
+        run(root.path(), false).unwrap();
+        run(root.path(), true).unwrap();
+        // A page without the block is named.
+        let first = &names[0];
+        std::fs::write(dir.join(format!("{first}.md")), "no block").unwrap();
+        assert!(run(root.path(), true).unwrap_err().contains("block"));
+    }
 }
