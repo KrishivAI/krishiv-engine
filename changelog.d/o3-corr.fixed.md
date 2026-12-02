@@ -1,0 +1,1 @@
+`corr` over a constant column is NULL as in Spark 4.3 (older profiles still divide by zero), `make_date` and `make_timestamp` report an out-of-range field with Spark 4.3's error sub-class, and an S3 read with no credentials fails within seconds naming the missing settings.

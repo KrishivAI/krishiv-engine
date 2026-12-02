@@ -663,7 +663,7 @@ fn make_date_valid_and_invalid() {
     assert_eq!(make(999_999, 3, 18, true), Ok(Some(date("+999999-03-18"))));
     assert_eq!(make(9999, 12, 31, true), Ok(Some(date("9999-12-31"))));
     // Spark's messages, the `java.time` texts, with ANSI on...
-    let field = ErrorClass::DatetimeFieldOutOfBoundsWithSuggestion;
+    let field = ErrorClass::DatetimeFieldOutOfBoundsWithoutSuggestion;
     let msg = |r: Result<Option<i32>, (ErrorClass, String)>| {
         let (class, text) = r.unwrap_err();
         assert_eq!(class, field);
@@ -691,7 +691,7 @@ fn make_date_valid_and_invalid() {
             .contains("Invalid value for Year (valid values -999999999 - 999999999): 1000000000")
     );
     assert!(msg(make(i32::MIN, 1, 1, true)).contains("Year (valid values -999999999"));
-    assert!(msg(make(2000, 1, 33, true)).contains("If necessary set \"spark.sql.ansi.enabled\""));
+    assert!(!msg(make(2000, 1, 33, true)).contains("If necessary set"));
     // ...and NULL with it off.
     for (y, m, d) in [
         (2000, 13, 1),

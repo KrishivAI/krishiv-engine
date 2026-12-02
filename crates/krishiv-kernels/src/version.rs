@@ -10,6 +10,7 @@
 //! | `ARITHMETIC_OVERFLOW` text of `int`/`bigint` `+ - *`, unary `-`, `abs` | `integer overflow` / `long overflow` (`byte`/`short` for unary) | as 4.0 | `overflow` | as 4.2 |
 //! | `%`, `pmod`, `try_mod` by zero | `DIVIDE_BY_ZERO` | `REMAINDER_BY_ZERO` | `REMAINDER_BY_ZERO` | as 4.2 |
 //! | `upper`/`lower` of the 56 code points that gained a case mapping in Unicode 17 | unchanged | unchanged | mapped | mapped |
+//! | `make_date`, `make_timestamp*` with a field out of range (ANSI) | `DATETIME_FIELD_OUT_OF_BOUNDS` (reported as 4.1's) | `.WITH_SUGGESTION` | `.WITH_SUGGESTION` | `.WITHOUT_SUGGESTION` |
 
 /// A supported Spark release line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
@@ -21,8 +22,7 @@ pub enum SparkVersion {
     V4_1,
     /// Spark 4.2.x.
     V4_2,
-    /// Spark 4.3.x (the default). No kernel behaves differently from 4.2 yet; the line exists so
-    /// a difference can be keyed by it.
+    /// Spark 4.3.x (the default).
     #[default]
     V4_3,
 }

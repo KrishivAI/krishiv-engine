@@ -46,14 +46,15 @@
 //! sample statistic, no variance for `skewness` and `kurtosis`) the value is
 //! NULL, or NaN under `spark.sql.legacy.statisticalAggregate`. `corr` of
 //! several rows of which one column is constant is not governed by that
-//! flag: it is `DIVIDE_BY_ZERO` under ANSI and NULL without.
+//! flag: it is NULL since Spark 4.3, and before that `DIVIDE_BY_ZERO` under
+//! ANSI and NULL without ([`MomentRules`]).
 
 use arrow_array::{ArrayRef, Float64Array};
 use arrow_schema::{DataType, Field};
 
 use krishiv_common::error::{DivideByZero, KrishivError};
 
-use super::{ANSI_CONF, AggregateFunction};
+use super::{ANSI_CONF, AggregateFunction, MomentRules};
 use crate::error::{Result, internal};
 
 /// The widest buffer (`corr`'s).
@@ -299,9 +300,8 @@ fn merge(family: Family, a: &mut Row, b: &Row) {
 
 /// The value of `f` over buffer `s`: NULL for no rows; where Spark divides
 /// by zero, NULL, or NaN with `legacy` (`spark.sql.legacy.statisticalAggregate`).
-/// `corr` of several rows over a constant column is the exception: a
-/// division by zero whatever `legacy` says, `DIVIDE_BY_ZERO` with `ansi` and
-/// NULL without. Spark's `evaluateExpression`.
+/// `corr` of several rows over a constant column is the exception: whatever `legacy` says it is NULL
+/// since Spark 4.3, before that a division by zero, `DIVIDE_BY_ZERO` with `ansi` and NULL without. Spark's `evaluateExpression`.
 ///
 /// `regr_avgx`/`regr_avgy` are planned as a plain average now (Spark's
 /// `RuntimeReplaceableAggregate`), so the two arms below run only for a plan
@@ -312,7 +312,7 @@ fn merge(family: Family, a: &mut Row, b: &Row) {
 /// and `y` (the second) in `yAvg`/`yMk`, as `update` folds them; the
 /// regression aggregates read them as `regr_*(y, x)` documents them (so
 /// `regr_avgx` is the `yAvg` slot, the mean of the second argument).
-fn finish(f: &AggregateFunction, s: &Row, legacy: bool, ansi: bool) -> Result<Option<f64>> {
+fn finish(f: &AggregateFunction, s: &Row, rules: MomentRules, ansi: bool) -> Result<Option<f64>> {
     use AggregateFunction as F;
     // `regr_count` counts the pairs (never NULL, even with none).
     if f == &F::RegrCount {
@@ -322,7 +322,7 @@ fn finish(f: &AggregateFunction, s: &Row, legacy: bool, ansi: bool) -> Result<Op
     if n == 0.0 {
         return Ok(None);
     }
-    let divide_by_zero = legacy.then_some(f64::NAN);
+    let divide_by_zero = rules.legacy.then_some(f64::NAN);
     Ok(match f {
         F::StddevPop => Some((m2 / n).sqrt()),
         F::StddevSamp | F::VarSamp | F::CovarSamp | F::Corr if n == 1.0 => divide_by_zero,
@@ -336,6 +336,9 @@ fn finish(f: &AggregateFunction, s: &Row, legacy: bool, ansi: bool) -> Result<Op
         // `xMk`, `yMk` in the last two.
         F::CovarPop => Some(s[3] / n),
         F::CovarSamp => Some(s[3] / (n - 1.0)),
+        // 4.3 tests each sum, so a constant column beside NaN is NULL too; a product that only
+        // underflows to zero still divides.
+        F::Corr if rules.constant_corr_null && (s[4] == 0.0 || s[5] == 0.0) => None,
         F::Corr if s[4] * s[5] == 0.0 => {
             if ansi {
                 return Err(KrishivError::from(DivideByZero {
@@ -377,9 +380,8 @@ fn finish(f: &AggregateFunction, s: &Row, legacy: bool, ansi: bool) -> Result<Op
 pub(super) struct Moments {
     function: AggregateFunction,
     family: Family,
-    /// NaN instead of NULL where Spark divides by zero.
-    legacy: bool,
-    /// `corr` over a constant column is `DIVIDE_BY_ZERO`, not NULL.
+    rules: MomentRules,
+    /// A division by zero of `corr` is `DIVIDE_BY_ZERO`, not NULL.
     ansi: bool,
     cols: Vec<Vec<f64>>,
 }
@@ -392,14 +394,14 @@ impl Moments {
         Ok(Self {
             function,
             family,
-            legacy: false,
+            rules: MomentRules::default(),
             ansi,
             cols: vec![Vec::new(); family.width()],
         })
     }
 
-    pub(super) fn legacy(&mut self, on: bool) {
-        self.legacy = on;
+    pub(super) fn set_rules(&mut self, rules: MomentRules) {
+        self.rules = rules;
     }
 
     /// The number of state columns.
@@ -522,7 +524,7 @@ impl Moments {
     pub(super) fn evaluate(&self, ids: &[u32]) -> Result<ArrayRef> {
         let v = ids
             .iter()
-            .map(|&g| finish(&self.function, &self.load(g)?, self.legacy, self.ansi))
+            .map(|&g| finish(&self.function, &self.load(g)?, self.rules, self.ansi))
             .collect::<Result<Float64Array>>()?;
         Ok(std::sync::Arc::new(v))
     }

@@ -17,7 +17,7 @@ use krishiv_common::error::ErrorClass;
 use krishiv_types::batch::Weights;
 
 use super::arity;
-use crate::aggregate::{Accumulator, AggInput, AggregateExpr, AggregateFunction};
+use crate::aggregate::{Accumulator, AggInput, AggregateExpr, AggregateFunction, MomentRules};
 
 use AggregateFunction::{
     Corr, CovarPop, CovarSamp, Kurtosis, Skewness, StddevPop, StddevSamp, VarPop, VarSamp,
@@ -59,7 +59,10 @@ fn acc(f: &AggregateFunction, legacy: bool, groups: usize) -> Accumulator {
 fn acc_ansi(f: &AggregateFunction, legacy: bool, ansi: bool, groups: usize) -> Accumulator {
     let mut a = Accumulator::new(&expr(f), ansi)
         .unwrap()
-        .legacy_statistical(legacy);
+        .moment_rules(MomentRules {
+            legacy,
+            ..MomentRules::default()
+        });
     a.resize(groups);
     a
 }
@@ -176,6 +179,56 @@ fn constant_values_have_no_variance() {
                 assert_eq!(strict, Some(0.0), "{f:?}");
                 assert_eq!(legacy, Some(0.0), "{f:?}");
             }
+        }
+    }
+}
+
+/// Spark 4.3: `corr` with a sum of squares that is exactly zero is NULL, with and without ANSI and
+/// the legacy flag (runs of 4.3.0). One pair keeps the legacy rule; two non-zero sums whose product
+/// underflows still divide.
+#[test]
+fn corr_of_a_constant_column_is_null_in_spark_4_3() {
+    let eval = |xs: &[Option<f64>], ys: &[Option<f64>], legacy, ansi| {
+        let rules = MomentRules {
+            legacy,
+            constant_corr_null: true,
+        };
+        let mut a = Accumulator::new(&expr(&Corr), ansi)
+            .unwrap()
+            .moment_rules(rules);
+        a.resize(1);
+        let groups = vec![0; xs.len()];
+        a.update(&groups, &columns(&Corr, xs, ys), &Weights::Const(1))
+            .unwrap();
+        a.evaluate(&[0]).map(|v| {
+            let v = v.as_primitive::<Float64Type>().clone();
+            v.is_valid(0).then(|| v.value(0))
+        })
+    };
+    let (constant, varying) = (some(&[3.0; 3]), some(&[1.0, 2.0, 4.0]));
+    for (legacy, ansi) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (xs, ys) in [
+            (&constant, &varying),
+            (&varying, &constant),
+            (&constant, &constant),
+            (&constant, &some(&[1.0, f64::NAN, 2.0])),
+            (&constant, &some(&[f64::INFINITY, 1.0, 2.0])),
+            (&some(&[1e-200, 2e-200, 2e-200]), &varying),
+        ] {
+            assert_eq!(eval(xs, ys, legacy, ansi).unwrap(), None, "{xs:?} {ys:?}");
+        }
+        assert_eq!(eval(&varying, &varying, legacy, ansi).unwrap(), Some(1.0));
+        let one = eval(&some(&[1.0]), &some(&[3.0]), legacy, ansi).unwrap();
+        assert_eq!(one.is_some_and(f64::is_nan), legacy);
+        let tiny = some(&[1e-100, 2e-100, 4e-100]);
+        let underflow = eval(&tiny, &tiny, legacy, ansi);
+        if ansi {
+            assert_eq!(
+                underflow.unwrap_err().error_class(),
+                ErrorClass::DivideByZero
+            );
+        } else {
+            assert_eq!(underflow.unwrap(), None);
         }
     }
 }

@@ -65,7 +65,10 @@ fn moment_window_aggregates_match_spark() {
             .get("conf")
             .map_or_else(String::new, ToString::to_string);
         if !sessions.iter().any(|(c, _)| *c == conf) {
-            let s = Session::new().unwrap();
+            let s = Session::builder()
+                .profile(krishiv_plan::analyzer::SparkProfile::V4_2)
+                .build()
+                .unwrap();
             if let Some(map) = case.get("conf").and_then(Value::as_object) {
                 for (k, v) in map {
                     s.conf().set(k, v.as_str().unwrap()).unwrap();
