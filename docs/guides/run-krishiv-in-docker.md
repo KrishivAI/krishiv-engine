@@ -115,7 +115,12 @@ Mount a volume only for data you want to keep or read:
 server with authentication allows no local path otherwise. `KRISHIV_ALLOWED_ROOTS` names a comma-separated list of
 existing directories to allow instead of `/data`. The server runs as uid `10001`, so a bind-mounted directory it writes to must be writable
 by that uid (`chown 10001:10001 data`), and the key and token files must be readable by it. Spill files go to `~/.cache/krishiv/spill`, under the home directory `/var/lib/krishiv`, inside the container; set
-`krishiv.spill.dir` to a mounted local volume if the container's own disk is small.
+`krishiv.spill.dir` to a mounted local volume if the container's own disk is small. With `--read-only`, mount a
+writable volume or `--tmpfs` for the home directory, or set `krishiv.spill.dir`; when the default directory cannot be
+written, Krishiv falls back to `/var/tmp` and then the temporary directory (`$TMPDIR`, else `/tmp`), which a `--tmpfs /tmp`
+makes writable but is memory, so give it room or point `krishiv.spill.dir` at a disk. A directory you set must be
+owned by the server's user and not writable by group or others: a `mkdir` under umask 002 makes one that is refused;
+run `chmod go-w <dir>`.
 
 When you configure authentication yourself, the same limit is the setting `krishiv.io.local.allowedRoots`. See
 [Securing a single-node server](single-node-server-security.md#path-confinement).

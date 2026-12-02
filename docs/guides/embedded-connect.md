@@ -30,7 +30,7 @@ The host name is `localhost` on purpose: `pyspark-client` sends a token over a p
 
 Stop the client before the server. If an error leaves the `with` block while the client is still open, the server stops, and then PySpark's exit hook calls the stopped server and retries with backoff, so the process hangs for a long time after the traceback. Keep `spark.stop()` in a `finally` as above.
 
-`server.stop()` closes the listener and waits for the server's thread, so the port is free when it returns. Leaving the `with` block does the same, and so does the end of the interpreter if you forget. Stopping a stopped server does nothing.
+`server.stop()` closes the listener and waits for the server's thread, so the port is free when it returns. Leaving the `with` block does the same, and so does the end of the interpreter if you forget. Stopping a stopped server does nothing. A `pyspark-client` still connected when the server stops is closed first, so a script that never calls `spark.stop()` still ends (the client's exit cleanup would otherwise retry against the stopped server for minutes). Calling `spark.stop()` yourself is still the tidy way.
 
 ## What it is, and what it is not
 

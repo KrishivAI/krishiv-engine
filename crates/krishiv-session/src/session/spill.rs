@@ -38,15 +38,27 @@ impl QuerySpill {
                         "the spill disk is full ({source}); set `krishiv.spill.dir` to a directory with free space"
                     )
                 } else {
-                    format!(
-                        "{source}; set `krishiv.spill.dir` to a writable local directory"
-                    )
+                    spill_dir_advice(source, path)
                 },
             }
             .into(),
             other => KrishivError::from(other),
         };
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(failure);
+    }
+}
+
+/// What to do about a spill directory that cannot be used. A directory other users can write to
+/// is refused on purpose (they could read or replace spilled query data); the fix is its mode.
+fn spill_dir_advice(source: &std::io::Error, path: &std::path::Path) -> String {
+    if source.to_string().contains("writable by group or others") {
+        format!(
+            "{source}; run `chmod go-w {}` (a directory made under umask 002 is group-writable), \
+             or set `krishiv.spill.dir` to another local directory",
+            path.display()
+        )
+    } else {
+        format!("{source}; set `krishiv.spill.dir` to a writable local directory")
     }
 }
 
@@ -217,6 +229,20 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_group_writable_spill_directory_is_told_its_chmod() {
+        let group = std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "directory is writable by group or others",
+        );
+        let msg = super::spill_dir_advice(&group, std::path::Path::new("/data/spill"));
+        assert!(msg.contains("chmod go-w /data/spill"), "{msg}");
+        let other = std::io::Error::other("Read-only file system (os error 30)");
+        let msg = super::spill_dir_advice(&other, std::path::Path::new("/x"));
+        assert!(msg.contains("writable local directory"), "{msg}");
+        assert!(!msg.contains("chmod"), "{msg}");
+    }
+
     use super::*;
 
     /// A failure an earlier run of the statement recorded is cleared once the directory opens

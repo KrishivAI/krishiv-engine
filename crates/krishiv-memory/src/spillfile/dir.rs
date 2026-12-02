@@ -553,10 +553,41 @@ fn create_private_dir(path: &Path, recursive: bool) -> io::Result<()> {
 /// this order: the user's cache directory
 /// (`$XDG_CACHE_HOME`, else `~/.cache`) `/krishiv/spill`, then
 /// `/var/tmp/krishiv-spill-<uid>` (disk-backed by convention), then
-/// `krishiv-spill-<uid>` under the temporary directory. An explicitly
+/// `krishiv-spill-<uid>` under the temporary directory. A candidate that
+/// cannot be written (a read-only container with only `/tmp` writable, a
+/// user without a home) is skipped; if only a RAM file system is writable it
+/// is used rather than a directory that cannot work. An explicitly
 /// configured directory is used as given.
 fn default_dir() -> PathBuf {
-    choose_default(&default_candidates(), |p| unsuitable_fs(p).is_some())
+    choose_default(
+        &default_candidates(),
+        |p| unsuitable_fs(p).is_some(),
+        can_create_in,
+    )
+}
+
+/// Whether `path` exists as a directory this process can write to, or is missing and its nearest
+/// existing ancestor is such a directory (so `open` can create it). A read-only file system,
+/// a missing permission and a file in the way all say no.
+pub(super) fn can_create_in(path: &Path) -> bool {
+    let Some(existing) = path.ancestors().find(|p| p.exists()) else {
+        return false;
+    };
+    if !existing.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        rustix::fs::access(
+            existing,
+            rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+        )
+        .is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        fs::metadata(existing).is_ok_and(|m| !m.permissions().readonly())
+    }
 }
 
 /// The default-directory candidates, in order of preference.
@@ -600,11 +631,17 @@ pub(crate) fn candidates_for(
     out
 }
 
-/// The first candidate that is not on a RAM file system, else the first.
-pub(crate) fn choose_default(candidates: &[PathBuf], on_ram: impl Fn(&Path) -> bool) -> PathBuf {
+/// The first writable candidate that is not on a RAM file system, else the first writable one,
+/// else the first candidate (so the error names the preferred directory).
+pub(crate) fn choose_default(
+    candidates: &[PathBuf],
+    on_ram: impl Fn(&Path) -> bool,
+    writable: impl Fn(&Path) -> bool,
+) -> PathBuf {
     candidates
         .iter()
-        .find(|c| !on_ram(c))
+        .find(|c| writable(c) && !on_ram(c))
+        .or_else(|| candidates.iter().find(|c| writable(c)))
         .or_else(|| candidates.first())
         .cloned()
         .unwrap_or_else(std::env::temp_dir)

@@ -192,3 +192,25 @@ def test_guide_example_with_a_failing_query_exits_promptly(tmp_path: Any) -> Non
     assert done.returncode == 1
     assert "CAST_INVALID_INPUT" in done.stderr
     assert "| id|" in done.stdout
+
+
+def test_a_script_without_spark_stop_ends_after_the_with_block() -> None:
+    """QA2-5: the client's exit cleanup must not retry against the stopped server."""
+    import subprocess
+    import textwrap
+
+    script = textwrap.dedent(
+        """
+        import krishiv
+        from pyspark.sql import SparkSession
+
+        with krishiv.start_local() as srv:
+            s = SparkSession.builder.remote(srv.url).create()
+            print(s.range(3).count())
+        """
+    )
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, timeout=90, check=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["3"]
+    assert time.monotonic() - started < 60

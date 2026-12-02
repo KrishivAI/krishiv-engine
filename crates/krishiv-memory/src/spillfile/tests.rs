@@ -985,11 +985,41 @@ fn the_default_spill_dir_avoids_ram_file_systems() {
     ];
     // The first disk-backed candidate wins.
     let on_ram = |p: &Path| p.starts_with("/home/u") || p.starts_with("/tmp");
-    assert_eq!(dir::choose_default(&candidates, on_ram), c("/var/tmp/s"));
-    assert_eq!(dir::choose_default(&candidates, |_| false), candidates[0]);
+    let any = |_: &Path| true;
+    assert_eq!(
+        dir::choose_default(&candidates, on_ram, any),
+        c("/var/tmp/s")
+    );
+    assert_eq!(
+        dir::choose_default(&candidates, |_| false, any),
+        candidates[0]
+    );
     // All on RAM: still a usable directory (the first preference).
-    assert_eq!(dir::choose_default(&candidates, |_| true), candidates[0]);
-    assert_eq!(dir::choose_default(&[], |_| true), std::env::temp_dir());
+    assert_eq!(
+        dir::choose_default(&candidates, |_| true, any),
+        candidates[0]
+    );
+    // QA3-1: a read-only container, only /tmp writable (and on tmpfs): /tmp, not the home cache.
+    let only_tmp = |p: &Path| p.starts_with("/tmp");
+    assert_eq!(
+        dir::choose_default(&candidates, on_ram, only_tmp),
+        c("/tmp/s")
+    );
+    // A writable disk candidate still beats a writable RAM one.
+    let tmp_and_var = |p: &Path| !p.starts_with("/home");
+    assert_eq!(
+        dir::choose_default(&candidates, on_ram, tmp_and_var),
+        c("/var/tmp/s")
+    );
+    // Nothing writable: the first, so the error names the preferred directory.
+    assert_eq!(
+        dir::choose_default(&candidates, |_| false, |_| false),
+        candidates[0]
+    );
+    assert_eq!(
+        dir::choose_default(&[], |_| true, |_| true),
+        std::env::temp_dir()
+    );
 }
 
 #[test]
@@ -1823,4 +1853,18 @@ fn a_ram_file_system_is_named_and_a_disk_one_is_not() {
     {
         assert_eq!(dir::unsuitable_fs(here), None);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_candidate_is_creatable_when_its_nearest_existing_ancestor_is_writable() {
+    let dir = TestDir::new();
+    fs::create_dir_all(&dir.0).unwrap();
+    assert!(dir::can_create_in(&dir.0.join("a/b/c")));
+    assert!(dir::can_create_in(&dir.0));
+    // A file in the way, and a missing root with nothing existing below it.
+    let file = dir.0.join("f");
+    fs::write(&file, b"x").unwrap();
+    assert!(!dir::can_create_in(&file.join("x")));
+    assert!(!dir::can_create_in(Path::new("")));
 }

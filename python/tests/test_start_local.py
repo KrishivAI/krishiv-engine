@@ -128,3 +128,30 @@ def test_str_and_repr_do_not_show_the_token() -> None:
     with krishiv.start_local() as server:
         assert server.token not in str(server)
         assert server.token not in repr(server)
+
+
+def test_stop_closes_the_pyspark_clients_of_this_server_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """QA2-5: a client left open would retry its exit cleanup against the stopped server."""
+    import sys
+    import types
+
+    class Builder:
+        def __init__(self, token: str) -> None:
+            self.token = token
+
+    class Client:
+        def __init__(self, token: str) -> None:
+            self._builder = Builder(token)
+            self.is_closed = False
+
+        def close(self) -> None:
+            self.is_closed = True
+
+    core = types.ModuleType("pyspark.sql.connect.client.core")
+    core.SparkConnectClient = Client  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pyspark.sql.connect.client.core", core)
+    with krishiv.start_local() as server:
+        mine, other = Client(server.token), Client("another-servers-token")
+    assert mine.is_closed
+    assert not other.is_closed
+    assert not server.running

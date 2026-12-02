@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import gc
+import sys
 from typing import TYPE_CHECKING
 
 from krishiv import _native
@@ -64,11 +66,35 @@ class LocalConnect:
         """Whether the server is still serving."""
         return self._native.is_running()
 
+    def _close_clients(self) -> None:
+        """Close the ``pyspark-client`` connections made to this server (QA2-5).
+
+        The client registers an exit hook that sends a cleanup command to its server; with the
+        server already stopped (the end of a ``with`` block, then a script that never called
+        ``spark.stop()``) that command retries for minutes and the interpreter seems to hang. A
+        closed client skips it. The clients are the ones carrying this server's token.
+        """
+        core = sys.modules.get("pyspark.sql.connect.client.core")
+        client_type = getattr(core, "SparkConnectClient", None)
+        if client_type is None:
+            return
+        token = self.token
+        for obj in gc.get_objects():
+            if not isinstance(obj, client_type):
+                continue
+            with contextlib.suppress(Exception):
+                if obj._builder.token == token and not obj.is_closed:
+                    obj.close()
+
     def stop(self) -> None:
         """Stop the server and wait for its thread: the port is free when this returns.
 
-        Stopping a stopped server does nothing.
+        A ``pyspark-client`` still connected is closed first, so a script that never calls
+        ``spark.stop()`` still ends. Stopping a stopped server does nothing.
         """
+        if self.running:
+            with contextlib.suppress(Exception):
+                self._close_clients()
         try:
             self._native.stop()
         finally:
