@@ -803,3 +803,34 @@ the questions share the launcher's 60 minutes. Krishiv's ratio to DuckDB and Pol
 finished, and `here / published` is each solution's first-run sum on this box over its published sum for the same
 machine label (the newest published batch): factors that are about equal across solutions mean the box ranks them as
 the published machine does. The report does not compare answers; `dbbench_report --check` does.
+
+## ClickBench under a small memory cap, quick form (`clickbench_quick`)
+ClickBench's small machines are c6a.large (2 vCPUs, 4 GiB) and t3a.small (2 vCPUs, 2 GiB). The run that predicts the
+board is the board's own script in a guest of that shape; this is the form for iterating on one box. It takes any
+installed ClickBench entry directory (ours or the board's `duckdb-parquet`, `polars`, `datafusion`) and starts every
+try of every query as a new `./query` process (SQL on stdin, the entry's seconds on the last stderr line) in its own
+scope:
+
+```bash
+uv run python -m krishiv_bench.clickbench_quick --entry <entry dir> --out <dir>        # 4g then 2g, CPUs 0-1, 3 tries
+uv run python -m krishiv_bench.clickbench_quick --entry <entry dir> --caps 4g --only 19,29,33-35 --scratch <spill dir>
+```
+
+* **Scope**: `systemd-run --user --scope -p MemoryMax=<cap> -p MemorySwapMax=0 -- taskset -c <cpus> <entry>/query`.
+  No engine memory setting is passed: the entry's defaults decide. `--timeout` is off by default, as on the board.
+* **Per try**: `finished`, `killed`, `timeout` or `failed` (the `memcap` rules; exit 0 without a time is `failed`),
+  the entry's seconds, process wall time, CPU seconds of the process tree, the scope's highest resident set and
+  `memory.peak`, the peak size of `--scratch` (name the engine's spill directory; nothing is sampled without it) and
+  a digest of the printed result. A query whose finished tries print different text, within a cap or between caps, is
+  `differs`: a wrong answer, or for an entry that prints rows an unordered `LIMIT`. Answers are not compared between
+  engines.
+* **Cold** is `fadvise eviction` of `--data` (default `<entry>/hits.parquet`) before each first try, not the board's
+  `drop_caches`; hot is the smaller of the later tries.
+* **Not the board's machine**: the cap is a cgroup on a larger host, so an engine that sizes itself from physical
+  memory sees the host's, and the data file's page cache is charged to the scope and reclaimed under pressure.
+  Numbers from this form are never quoted as ClickBench results.
+* **Startup probe** (`--probe N`, default 10): `SELECT 1` through the same script without a cap; process wall time,
+  the entry's own seconds and the difference, which every timed try on the board pays outside the query's clock.
+* **Output**: `<out>/clickbench-quick-<ts>.json` (rewritten after every query; `board_result` holds the board's
+  `[try1, try2, try3]` arrays with `null` per cap), a `.md` next to it and each try's stdout and stderr under
+  `<out>/clickbench-quick-<ts>/<cap>/qNN/tryN/`.
