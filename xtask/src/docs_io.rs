@@ -26,7 +26,10 @@ fn cell(text: &str) -> String {
 
 fn kind_text(kind: OptionKind) -> String {
     match kind {
-        OptionKind::Bool | OptionKind::ToBoolean | OptionKind::GetBool => "boolean".to_owned(),
+        OptionKind::Bool
+        | OptionKind::ToBoolean
+        | OptionKind::GetBool
+        | OptionKind::SourceBoolean => "boolean".to_owned(),
         OptionKind::Int { min, max } => {
             if max >= i64::from(i32::MAX) {
                 format!("integer ≥ {min}")

@@ -21,16 +21,13 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 
 | Option | Type | Default | Session setting used when the option is not given | Meaning |
 |---|---|---|---|---|
-| `binaryAsString` | boolean | `false` | `spark.sql.parquet.binaryAsString` | Read BINARY columns without a STRING annotation as strings. |
 | `bloomFilter` | boolean | `true` | `krishiv.io.parquet.bloomFilter.enabled` | Read: skip the row groups whose stored Bloom filter shows that a pushed equality or IN literal is absent. |
 | `compression` | string | unset | — | Write codec: none, uncompressed, snappy, gzip, lz4, lz4_raw, zstd, brotli (before parquet.compression). |
 | `datetimeRebaseMode` | `EXCEPTION`, `CORRECTED`, `LEGACY` | `CORRECTED` | `spark.sql.parquet.datetimeRebaseModeInRead` | Calendar of DATE and TIMESTAMP values (only CORRECTED rebases nothing). |
 | `datetimeRebaseModeInWrite` | `EXCEPTION`, `CORRECTED`, `LEGACY` | `CORRECTED` | `spark.sql.parquet.datetimeRebaseModeInWrite` | Write: calendar of DATE and TIMESTAMP values (only CORRECTED writes ancient values). |
 | `dictionaryFilter` | boolean | `true` | `krishiv.io.parquet.dictionaryFilter.enabled` | Read: skip the row groups whose column chunk is all dictionary encoded and whose dictionary holds no literal of a pushed equality or IN. |
-| `int96AsTimestamp` | boolean | `true` | `spark.sql.parquet.int96AsTimestamp` | Read INT96 columns as timestamps. |
 | `int96RebaseMode` | `EXCEPTION`, `CORRECTED`, `LEGACY` | `CORRECTED` | `spark.sql.parquet.int96RebaseModeInRead` | Calendar of INT96 timestamps (only CORRECTED rebases nothing). |
 | `lateMaterialization` | `auto`, `on`, `off` | `auto` | `krishiv.io.lateMaterialization` | Read: evaluate the pushed filter before decoding the other columns (`auto` decides per row group). |
-| `nanosAsLong` | boolean | `false` | `spark.sql.legacy.parquet.nanosAsLong` | Read: INT64 TIMESTAMP(NANOS) columns as bigints of their nanoseconds, unless the file's Spark schema gives them a nanosecond timestamp type. |
 | `nanosTypesKnown` | boolean | `true` | — | Read: whether the session's Spark release has the nanosecond timestamp types (4.3 on). Off (set by the engine for an earlier profile): the types are never inferred and a footer Spark schema naming one is not used, as that release reads such a file. |
 | `outputTimestampType` | `INT96`, `TIMESTAMP_MICROS`, `TIMESTAMP_MILLIS` | `TIMESTAMP_MICROS` | `spark.sql.parquet.outputTimestampType` | Write: physical type of timestamps (INT96 cannot be written). |
 | `pageIndex` | boolean | `true` | `krishiv.io.parquet.pageIndex.enabled` | Read: skip the pages of a column chunk that the pushed filter and the file's page index rule out. |
@@ -39,6 +36,9 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `parquet.enable.dictionary` | boolean | `true` | — | Write: dictionary-encode columns. |
 | `parquet.page.size` | integer ≥ 1 | `1048576` | — | Write: encoded bytes of a data page. |
 | `parquet.writer.version` | `v1`, `v2`, `PARQUET_1_0`, `PARQUET_2_0` | `v1` | — | Write: data page version (v1 or v2). |
+| `spark.sql.legacy.parquet.nanosAsLong` | boolean | `false` | `spark.sql.legacy.parquet.nanosAsLong` | Read: INT64 TIMESTAMP(NANOS) columns as bigints of their nanoseconds, unless the file's Spark schema gives them a nanosecond timestamp type. |
+| `spark.sql.parquet.binaryAsString` | boolean | `false` | `spark.sql.parquet.binaryAsString` | Read BINARY columns without a STRING annotation as strings. |
+| `spark.sql.parquet.int96AsTimestamp` | boolean | `true` | `spark.sql.parquet.int96AsTimestamp` | Read INT96 columns as timestamps. |
 | `timestampNanosTypes` | boolean | `false` | `spark.sql.timestampNanosTypes.enabled` | Read: infer INT64 TIMESTAMP(NANOS) columns as Spark 4.3's nanosecond timestamp types (off: such a file's schema is refused, as Spark refuses it). |
 
 <!-- docs-io:options:end -->
