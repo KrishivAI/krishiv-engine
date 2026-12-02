@@ -842,9 +842,14 @@ fn is_hidden(name: &str) -> bool {
 }
 
 /// Whether the relative path is a hidden file of the old output a static overwrite removes: some
-/// component is hidden, and it is not the commit log's own (`_krishiv_log/`).
+/// component is hidden, and it is not the commit log's own (`_krishiv_log/`). Parquet summary
+/// files (`_metadata`, `_common_metadata`) go too: reads keep them, but Spark's overwrite deletes
+/// the whole directory, and a summary of the old output would describe the wrong schema.
 fn is_old_hidden(rel: &str) -> bool {
-    !rel.is_empty() && rel.split('/').next() != Some(LOG_DIR) && rel.split('/').any(is_hidden)
+    let swept = |name: &str| {
+        is_hidden(name) || name.starts_with("_common_metadata") || name.starts_with("_metadata")
+    };
+    !rel.is_empty() && rel.split('/').next() != Some(LOG_DIR) && rel.split('/').any(swept)
 }
 
 /// The `name=value` directories of the relative file path `rel`.
