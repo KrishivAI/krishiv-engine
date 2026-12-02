@@ -1295,7 +1295,6 @@ fn multi_line_records_span_lines() {
 
 #[test]
 fn encodings_and_line_separators() {
-    use ErrorClass::KrishivUnsupportedFeature as Unsupported;
     // Latin-1 and ASCII decode; invalid bytes become U+FFFD like Spark.
     let latin = [b'{', b'"', b'a', b'"', b':', b'"', 0xE9, b'"', b'}', b'\n'];
     let schema = ddl("a string");
@@ -1310,9 +1309,6 @@ fn encodings_and_line_separators() {
     let o = options(&serde_json::json!({"encoding": "EBCDIC"}));
     let e = read(b"{}\n", &o, &ScanRequest::all(Arc::clone(&schema))).expect_err("charset");
     assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
-    let o = options(&serde_json::json!({"encoding": "UTF-16"}));
-    let e = read(b"{}\n", &o, &ScanRequest::all(Arc::clone(&schema))).expect_err("charset");
-    assert_eq!(e.error_class(), Unsupported);
     let o = options(&serde_json::json!({"lineSep": ";"}));
     let got = read(b"{\"a\":1};{\"a\":2};", &o, &ScanRequest::all(ddl("a int"))).expect("read");
     assert_eq!(

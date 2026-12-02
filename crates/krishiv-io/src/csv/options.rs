@@ -135,7 +135,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         conf("timeZone", OptionKind::String, OptionDefault::Str("UTC"), "spark.sql.session.timeZone", "The time zone of timestamps without an offset.");
         conf(crate::text::PARSER_POLICY_CONF, OptionKind::String, OptionDefault::Str("EXCEPTION"), crate::text::PARSER_POLICY_CONF, "The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback, and inference never gives a DATE.");
         conf("binaryOutputStyle", OptionKind::String, OptionDefault::Str("HEX_DISCRETE"), "spark.sql.binaryOutputStyle", "Write: how a BINARY value prints (UTF-8, BASIC, BASE64, HEX or HEX_DISCRETE).");
-        string("encoding", "The charset: UTF-8, ISO-8859-1 or US-ASCII.");
+        string("encoding", "The charset: UTF-8, ISO-8859-1, US-ASCII, or (with multiLine) UTF-16, UTF-16LE, UTF-16BE, UTF-32.");
         string("charset", "Alias of `encoding`.");
         flag("inferSchema", Some(false), "Infer column types from the data.");
         string("samplingRatio", "The fraction of lines inference reads (default 1.0).");
@@ -306,6 +306,7 @@ impl CsvOptions {
         }
         let line_sep = LineSep::parse(o.str("lineSep"), charset, "csv")?;
         let multi_line = o.bool("multiLine").unwrap_or(false);
+        charset.check_scan("csv", multi_line, writing, o.str("lineSep").is_some())?;
         let quote = one_char(o, "quote")?.unwrap_or(Some('"'));
         let escape = one_char(o, "escape")?.unwrap_or(Some('\\'));
         let escape_escape = match one_char(o, "charToEscapeQuoteEscaping")? {
