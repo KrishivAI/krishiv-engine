@@ -23,11 +23,14 @@ on:
   pull_request:
     paths:
       - .github/workflows/binaries.yml
+      - pgo/**
+      - xtask/src/pgo.rs
       - crates/krishiv-alloc/**
       - crates/krishiv-common/src/cpu.rs
       - crates/krishiv-cli/src/main.rs
       - .github/scripts/release-smoke.sh
       - .github/scripts/console-smoke.sh
+      - .github/scripts/pgo-check-mode.sh
 
 concurrency:
   group: binaries-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -88,8 +91,15 @@ jobs:
         include:
           - artifact: krishiv-linux-x86_64
             rustflags: -C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries
+            pgo: true
+          # The compat row uses the same profile (trained under baseline, x86-64-v3 and
+          # native kernel targets). LLVM keys counts by each function's CFG hash after its
+          # pre-inliner, whose choices follow the target's cost model, so more functions
+          # may lose counts at the baseline level than those whose source differs; they
+          # build as without a profile (-pgso=false). Speed only, never semantics.
           - artifact: krishiv-compat-linux-x86_64
             rustflags: -C llvm-args=-x86-branches-within-32B-boundaries
+            pgo: true
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -98,25 +108,59 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # pgo-check-mode.sh compares the PR's merge commit with its base.
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: ${{ matrix.artifact }}
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/setup-uv
+      # The checked-in PGO profile (pgo/, `cargo xtask pgo train`), decompressed in its
+      # own step so xtask is not built with the matrix RUSTFLAGS. It prints the flags:
+      # -Cprofile-use=<path> and -C llvm-args=-pgso=false (xtask/src/pgo.rs USE_LLVM_ARGS).
+      - name: PGO profile
+        if: matrix.pgo
+        # Assigned first so `-e` fails the step when `pgo use` fails (a command
+        # substitution inside echo's argument would not), then checked for both flags.
+        run: |
+          flags=$(cargo xtask pgo use)
+          case "$flags" in
+            *-Cprofile-use=*-pgso=false*) ;;
+            *) echo "cargo xtask pgo use printed: $flags" >&2; exit 1 ;;
+          esac
+          echo "PGO_FLAGS=$flags" >> "$GITHUB_ENV"
       - name: Build
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
           ARTIFACT: ${{ matrix.artifact }}
+          PGO: ${{ matrix.pgo }}
         run: |
-          cargo build --profile dist --locked -p krishiv-cli --features "$RELEASE_FEATURES"
+          if [ "$PGO" = true ]; then
+            RUSTFLAGS="$RUSTFLAGS ${PGO_FLAGS:?the PGO profile step did not set PGO_FLAGS}"
+          fi
+          export RUSTFLAGS
+          # --target as in training: it is part of every crate id the profile is keyed by.
+          cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out
-          cp target/dist/krishiv "out/$ARTIFACT"
+          cp target/x86_64-unknown-linux-gnu/dist/krishiv "out/$ARTIFACT"
           ls -l "out/$ARTIFACT"
           # The crates linked into this binary, with their license texts (shipped beside it).
           python3 -I .github/scripts/third_party_notices.py --package krishiv-cli --cargo-args "--features $RELEASE_FEATURES" \
             --target "$(rustc -vV | sed -n 's/^host: //p')" --title "the krishiv CLI binary $ARTIFACT" \
             --out "out/$ARTIFACT.THIRD-PARTY-NOTICES.txt"
+      # A build whose crate ids (version, features, --target) differ from the training
+      # build's gets no profile data and no warning (xtask/src/pgo.rs). That fails a release
+      # run and a PR that changes the profile; other PRs warn and go on to the smoke tests
+      # (.github/scripts/pgo-check-mode.sh).
+      - name: PGO crate ids
+        if: matrix.pgo
+        run: |
+          mode=$(.github/scripts/pgo-check-mode.sh)
+          if ! cargo xtask pgo check-ids target/x86_64-unknown-linux-gnu/dist/deps; then
+            [ "$mode" = strict ] && exit 1
+            echo "::warning::the PGO profile's crate ids are not this build's (a stale profile costs speed only; release builds fail on it)"
+          fi
       - name: Smoke test
         env:
           ARTIFACT: ${{ matrix.artifact }}
