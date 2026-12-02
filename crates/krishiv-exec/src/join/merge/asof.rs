@@ -114,7 +114,7 @@ pub struct AsOfMergeSpec {
     /// (`findBestForwardNearest`) ranks the passing right rows by `R - L` over local date-times
     /// and keeps a row while the next passing one is strictly nearer, so from its first passing
     /// row a left row moves on while the next passing row's local time is strictly smaller
-    /// ([`Merge::as_of_walk`]). `None`: the first passing row.
+    /// (`Merge::as_of_walk`). `None`: the first passing row.
     pub local_zone: Option<String>,
 }
 
