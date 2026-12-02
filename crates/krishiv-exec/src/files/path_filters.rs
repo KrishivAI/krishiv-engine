@@ -232,7 +232,8 @@ fn check_glob_pattern(glob: &str) -> std::result::Result<(), GlobError> {
 }
 
 /// The regex Hadoop 3.4's `GlobPattern.set` builds from a glob that passed its own checks: `*` is
-/// `.*`, `?` is `.`, `[!` is `[^`, a `^` in a set is escaped, `{a,b}` is `(?:a|b)`, and `.$()|+`
+/// `.*`, `?` is `.`, `[!` is `[^`, a `^` outside a set is escaped (in a set it is left alone, so `[^`
+/// negates the class as `[!` does), `{a,b}` is `(?:a|b)`, and `.$()|+`
 /// are escaped.
 fn hadoop_regex(glob: &[char]) -> Vec<char> {
     let mut out = Vec::with_capacity(glob.len() + 8);
@@ -274,7 +275,7 @@ fn hadoop_regex(glob: &[char]) -> Vec<char> {
                 continue;
             }
             '[' => set_open = true,
-            '^' if set_open => out.push('\\'),
+            '^' if !set_open => out.push('\\'),
             '!' => {
                 out.push(if set_open && i > 0 && glob[i - 1] == '[' {
                     '^'
@@ -358,8 +359,8 @@ fn check_ranges(glob: &[char]) -> std::result::Result<(), GlobError> {
 mod tests {
     use super::*;
 
-    /// Spark 4.3.0 runs (`~/krishiv-data/tmp/opus1-glob/t.scala`, `t2.scala`): the patterns Hadoop
-    /// refuses, with its messages.
+    /// Spark 4.3.0 runs (`tests/scripts/path_glob_filter_probe.scala`): the patterns Hadoop refuses,
+    /// with its messages.
     #[test]
     fn hadoop_refuses_these_patterns() {
         let illegal = |s: &str| match check_glob_pattern(s) {
@@ -373,7 +374,7 @@ mod tests {
         assert_eq!(illegal("a\\"), "Missing escaped character at pos 2: `a\\`");
         assert_eq!(illegal("o\\ld*"), "invalid escape sequence: `\\l`");
         assert_eq!(check_glob_pattern("\\d*"), Err(GlobError::RegexEscape('d')));
-        // Spark 4.3.0 (`tests/scripts/path_glob_filter_probe.scala`): class ranges and unclosed classes.
+        // Class ranges and unclosed classes.
         assert_eq!(illegal("[z-a]*"), "invalid character class range: `z-a`");
         assert_eq!(illegal("[!z-a]*"), "invalid character class range: `z-a`");
         assert_eq!(illegal("x[9-0]"), "invalid character class range: `9-0`");
@@ -382,6 +383,12 @@ mod tests {
         assert_eq!(illegal("[]*"), "missing closing ]: `[].*`");
         assert_eq!(illegal("[!]*"), "missing closing ]: `[^].*`");
         assert_eq!(illegal("[]"), "missing closing ]: `[]`");
+        assert_eq!(illegal("[^]*"), "missing closing ]: `[^].*`");
+        assert_eq!(illegal("[a-.]*"), "invalid character class range: `a-\\.`");
+        assert_eq!(
+            illegal("[)-(]*"),
+            "invalid character class range: `\\)-\\(`"
+        );
         for ok in [
             "a}b*",
             "^o*",
@@ -392,6 +399,11 @@ mod tests {
             "[]-a]*",
             "[?-a]*",
             "[x\\-a]*",
+            "[^-A]*",
+            "[^a]*",
+            "[a^]*",
+            "[^^]*",
+            "[!^]*",
             "[]]*",
             "q\\[1\\]*",
             "{}ab*",
