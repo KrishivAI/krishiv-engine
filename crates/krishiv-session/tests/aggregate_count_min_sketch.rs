@@ -225,6 +225,11 @@ fn a_merge_of_many_drivers_under_a_tight_limit_gives_the_one_driver_sketch() -> 
         )
     };
     let (_, whole) = run(&Session::builder().build()?, &query(1))?;
+    // Spark 4.2.0 gives this digest for one and for eight partitions alike.
+    assert_eq!(
+        whole,
+        vec!["71bd72ee2b317590720bbb51070c782e54fe30b5b1e4349ac2dad9e143a06048".to_owned()]
+    );
     let tight = Session::builder()
         .config("krishiv.memory.limit", "24m")
         .build()?;
