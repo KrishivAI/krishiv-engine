@@ -278,6 +278,56 @@ fn order_by_ordinals_follow_their_config() {
     .unwrap();
 }
 
+/// With `spark.sql.prioritizeOrdinalResolutionInSort.enabled` off, an `ORDER BY` ordinal also counts the
+/// columns the sort's other keys added to the select list; on, only the select list.
+#[test]
+fn order_by_ordinal_counts_missing_columns_when_legacy() {
+    let sorted = || {
+        LogicalPlan::table(["t"]).project(vec![c("a")]).sort(vec![
+            crate::SortOrder::asc(int(2)),
+            crate::SortOrder::asc(c("b")),
+        ])
+    };
+    assert_eq!(class(&run(sorted(), &ctx())), "ORDER_BY_POS_OUT_OF_RANGE");
+    let legacy = context(
+        catalog(),
+        ResolutionConf {
+            prioritize_ordinal_in_sort: false,
+            ..ResolutionConf::default()
+        },
+    );
+    let a = run(sorted(), &legacy).unwrap();
+    assert_eq!(
+        a.output.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["a"]
+    );
+    // Both keys read the one column the second key added, `b`.
+    let mut keys = Vec::new();
+    let _ = visit_distinct(Node::Plan(a.plan.root()), |node| {
+        if let Node::Plan(p) = node
+            && let PlanNode::Sort { order, .. } = &p.node
+        {
+            for o in order {
+                if let ExprNode::Resolved(ResolvedExpr::Column(col)) = &o.expr.node {
+                    keys.push((col.name.clone(), col.id));
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    assert!(
+        matches!(&keys[..], [(first, x), (second, y)]
+            if first == "b" && second == "b" && x == y && *x != a.output[0].id),
+        "{keys:?}"
+    );
+    // Nothing was added: still out of range.
+    let none = LogicalPlan::table(["t"]).project(vec![c("a")]).sort(vec![
+        crate::SortOrder::asc(c("a")),
+        crate::SortOrder::asc(int(2)),
+    ]);
+    assert_eq!(class(&run(none, &legacy)), "ORDER_BY_POS_OUT_OF_RANGE");
+}
+
 /// `GROUP BY` attribute precedence and `HAVING`/`ORDER BY` over the
 /// aggregate: an input column wins over select-list aliases of that name,
 /// and later clauses resolve to the grouping column rather than either
@@ -658,6 +708,61 @@ fn order_by_second_duplicate_key_is_unresolved() {
         .map(|(k, v)| (*k, v.clone()))
         .collect();
     assert_eq!(params.get("objectName").map(String::as_str), Some("`x`"));
+}
+
+/// A grouping expression inside an aggregate call of the `HAVING` stays as
+/// written (it reads the input rows): `GROUP BY a + 1 HAVING sum(a + 1) >
+/// (a + 1) * 2` is not `sum(<the grouping output>)` (golden outer-join#2).
+#[test]
+fn having_aggregate_over_a_grouping_expression_reads_the_input() {
+    let ctx = ctx();
+    let plan = LogicalPlan::table(["t"])
+        .aggregate(
+            vec![add(c("a"), int(1))],
+            vec![f("sum", vec![add(c("a"), int(1))])],
+        )
+        .filter(gt(f("sum", vec![add(c("a"), int(1))]), add(c("a"), int(1))));
+    let a = run(plan, &ctx).unwrap();
+    // Every `sum` reads the scan's `a`, never the grouping output.
+    let mut scan_a = None;
+    let mut sum_reads = Vec::new();
+    let _ = visit_distinct(Node::Plan(a.plan.root()), |node| {
+        if let Node::Plan(p) = node
+            && let PlanNode::Scan(scan) = &p.node
+        {
+            scan_a = scan.output.iter().find(|c| c.name == "a").map(|c| c.id);
+        }
+        if let Node::Plan(p) = node
+            && let PlanNode::Aggregate { aggregates, .. } = &p.node
+        {
+            for e in aggregates {
+                let _ = visit_distinct(Node::Expr(e), |n| {
+                    if let Node::Expr(x) = n
+                        && let ExprNode::Resolved(ResolvedExpr::Function(call)) = &x.node
+                        && call.kind == crate::FunctionKind::Aggregate
+                    {
+                        for arg in &call.args {
+                            let _ = visit_distinct(Node::Expr(arg), |c| {
+                                if let Node::Expr(c) = c
+                                    && let ExprNode::Resolved(ResolvedExpr::Column(col)) = &c.node
+                                {
+                                    sum_reads.push(col.id);
+                                }
+                                ControlFlow::Continue(())
+                            });
+                        }
+                    }
+                    ControlFlow::Continue(())
+                });
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    let scan_a = scan_a.expect("the resolved scan of `t` has the column `a`");
+    assert!(
+        !sum_reads.is_empty() && sum_reads.iter().all(|id| *id == scan_a),
+        "{scan_a:?} {sum_reads:?}"
+    );
 }
 
 /// `ORDER BY` through a `HAVING` filter also resolves a grouping

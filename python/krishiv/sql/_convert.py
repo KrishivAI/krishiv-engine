@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from typing import Any
 
+from krishiv._udf._localtime import _local_naive, _naive_to_utc  # noqa: F401  (shared with the UDF worker package)
 from krishiv.sql.row import Row, _create_row
 from krishiv.sql.types import (
     ArrayType,
@@ -77,6 +78,48 @@ _HOLDS_INTERVAL = re.compile(r"\binterval\b(?!:)")
 def holds_interval(simple_type: str) -> bool:
     """Whether a ``simpleString`` type is or holds an interval of any family (a field may be named ``interval``)."""
     return _HOLDS_INTERVAL.search(simple_type) is not None
+
+
+def _plain_type(t: Any, pa: Any) -> Any:
+    """``t`` with ``string_view`` as ``string`` and ``binary_view`` as ``binary``, at any depth. List views and
+    dictionary values are not walked: the engine hands out neither."""
+
+    def plain(f: Any) -> Any:
+        return f.with_type(_plain_type(f.type, pa))
+
+    if t == pa.string_view():
+        return pa.string()
+    if t == pa.binary_view():
+        return pa.binary()
+    if pa.types.is_struct(t):
+        return pa.struct([plain(f) for f in t])
+    if pa.types.is_map(t):
+        return pa.map_(plain(t.key_field), plain(t.item_field), keys_sorted=t.keys_sorted)
+    if pa.types.is_list(t):
+        return pa.list_(plain(t.value_field))
+    if pa.types.is_large_list(t):
+        return pa.large_list(plain(t.value_field))
+    if pa.types.is_fixed_size_list(t):
+        return pa.list_(plain(t.value_field), t.list_size)
+    return t
+
+
+def without_views(table: Any) -> Any:
+    """``table`` with no Arrow view types: Spark hands out ``string`` and ``binary``, while the engine may
+    hold either as a view."""
+    pa = require_pyarrow("toArrow")
+    schema = pa.schema([f.with_type(_plain_type(f.type, pa)) for f in table.schema], metadata=table.schema.metadata)
+    if schema.equals(table.schema):
+        return table
+    columns = []
+    for column, field in zip(table.columns, schema, strict=True):
+        try:
+            columns.append(column.cast(field.type))
+        except pa.ArrowNotImplementedError:
+            # pyarrow before 18 has no cast from the view types (no CI job runs such a pyarrow).
+            chunks = [pa.array(c.to_pylist(), field.type) for c in column.chunks]
+            columns.append(pa.chunked_array(chunks, type=field.type))
+    return pa.table(columns, schema=schema)
 
 
 def rows_of(table: Any) -> list[Row]:
@@ -170,7 +213,7 @@ def _value(value: Any, arrow_type: Any) -> Any:
 
     if pa.types.is_timestamp(arrow_type) and arrow_type.tz is not None:
         # An instant: PySpark returns it as a naive datetime in the client's local time zone.
-        return value.astimezone().replace(tzinfo=None)
+        return _local_naive(value)
     from krishiv.sql.variant import VariantVal, is_variant_struct
 
     if is_variant_struct(arrow_type):

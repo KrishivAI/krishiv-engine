@@ -429,12 +429,36 @@ fn a_filtered_dimension_read_through_a_shift_is_still_refused() {
     );
 }
 
-/// A dimension whose key a projection renames is read under the input's id: a not-NULL filter
-/// on another of its columns still refuses (it drops rows with a key).
+/// D2 through a `Shift`: q38 with `c_birth_year IS NOT NULL` in every channel, a column these
+/// statistics count no nulls in, so the filter drops no row. The catalog and web channels read the
+/// filtered `customer` through `Shift`s of one shared body, and the store and catalog distincts
+/// still move below their customer joins, as in the unfiltered q38.
+#[test]
+fn a_no_null_filter_read_through_a_shift_reads_the_dimension_whole() {
+    let sql = q38().replace(
+        "d_month_seq BETWEEN 1200 AND 1200 + 11",
+        "d_month_seq BETWEEN 1200 AND 1200 + 11 AND c_birth_year IS NOT NULL",
+    );
+    let r = run_over(&sql, catalog_of(Q38_TABLES), &Q38Stats, q38_db);
+    let text = r.on.root().to_string();
+    assert!(text.contains("Shift"), "{text}");
+    assert!(
+        !r.notes
+            .iter()
+            .any(|n| n.contains("the other side is filtered or joined")),
+        "{:?}\n{text}",
+        r.notes
+    );
+    assert_eq!(r.partials(), 2, "{:?}\n{text}", r.notes);
+}
+
+/// A dimension whose key a projection renames is read under the input's id: a filter on another
+/// of its columns that drops rows still refuses. (A not-NULL filter would not: these statistics
+/// count no nulls in `name`, so it drops no row and the dimension is read whole, D2.)
 #[test]
 fn a_renamed_key_over_a_filter_on_another_column_is_still_refused() {
     let sql = "SELECT DISTINCT name, d FROM f JOIN \
-               (SELECT c AS k, name FROM cust WHERE name IS NOT NULL) t ON f.c = t.k";
+               (SELECT c AS k, name FROM cust WHERE name <> 'n7') t ON f.c = t.k";
     let r = run(sql);
     assert_eq!(r.partials(), 0, "{sql}: {:?}\n{}", r.notes, r.on.root());
     assert!(

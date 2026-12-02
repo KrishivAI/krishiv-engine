@@ -14,8 +14,9 @@ views at ``setup()`` (no pre-loading, for parity with the other adapters), then 
   for correctness checks. The generic suite runner times this call, so use ``abba`` for Krishiv timings.
 
 Build the runner first (the shipped build level, see bench/README.md):
-``RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries' cargo build --profile dist
--p krishiv-bench-runner`` (path override: ``--runner PATH`` on the CLI, which wins over ``$KRISHIV_BENCH_RUNNER``).
+``cargo xtask pgo runner`` (``RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries'``
+plus the checked-in PGO profile, ``cargo build --profile dist -p krishiv-bench-runner``; path override:
+``--runner PATH`` on the CLI, which wins over ``$KRISHIV_BENCH_RUNNER``).
 Extra session settings go through ``conf`` (``--conf key=value`` on the runner).
 """
 
@@ -129,8 +130,10 @@ class KrishivEngine(Engine):
         return {"allocator": "mimalloc", "runner": f"krishiv-bench-runner ({build['build_profile']})", **build}
 
     def _runner_build(self) -> dict[str, str]:
-        """The runner's own ``--build-info`` (``profile=dist target-cpu=x86-64-v3 branch-align=32B``), so a result says
-        what it measured. ``branch_align`` is present only when the runner reports it.
+        """The runner's own ``--build-info`` (``profile=dist target-cpu=x86-64-v3 branch-align=32B pgo=use
+        kernel-target=x86_64v4``), so a result says what it measured. ``branch_align``, ``pgo`` and ``kernel_target``
+        (the kernel copies the run uses: the CPU's best, lowered by ``KRISHIV_KERNEL_TARGET``) are present only when
+        the runner reports them.
 
         ``unknown`` when the binary cannot say (missing, too old, or run on a CPU below its build level).
         """
@@ -138,7 +141,11 @@ class KrishivEngine(Engine):
             self._build = {"build_profile": "unknown", "target_cpu": "unknown"}
             try:
                 out = subprocess.run(
-                    [str(self.binary), "--build-info"], capture_output=True, text=True, timeout=30, check=True
+                    [*self.launcher, str(self.binary), "--build-info"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=True,
                 ).stdout
                 fields = dict(kv.split("=", 1) for kv in out.split() if "=" in kv)
                 self._build = {
@@ -147,6 +154,10 @@ class KrishivEngine(Engine):
                 }
                 if "branch-align" in fields:
                     self._build["branch_align"] = fields["branch-align"]
+                if "pgo" in fields:
+                    self._build["pgo"] = fields["pgo"]
+                if "kernel-target" in fields:
+                    self._build["kernel_target"] = fields["kernel-target"]
             except (OSError, subprocess.SubprocessError):
                 pass
         return self._build
@@ -161,9 +172,7 @@ class KrishivEngine(Engine):
         assert self._dataset is not None, "setup() not called"
         if not self.binary.exists():
             raise FileNotFoundError(
-                f"{self.binary} missing: "
-                "RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries' "
-                "cargo build --profile dist -p krishiv-bench-runner"
+                f"{self.binary} missing: cargo xtask pgo runner (the profiled dist build of krishiv-bench-runner)"
             )
         cmd = [
             *self.launcher,
