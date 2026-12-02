@@ -889,3 +889,107 @@ fn show_create_table_names_the_string_collation_under_spark_4_3() {
         "CREATE TABLE spark_catalog.default.t (\n  s STRING COLLATE UTF8_BINARY,\n  i INT)\nUSING parquet\n"
     );
 }
+
+/// Spark 3.5.7, 4.0.0 and 4.1.0 runs (2026-12-02, `krishiv-internal`
+/// `research/spark/old-profile-introspection/out-<version>.txt`): `SHOW TABLE EXTENDED`, `DESCRIBE EXTENDED` and
+/// `SHOW CREATE TABLE` answer under the older profiles too (dbt-spark issues `SHOW TABLE EXTENDED` on every run).
+/// `Created By` names the profile's release; no release before 4.2 prints `COLLATE UTF8_BINARY`; 3.5 has no view
+/// schema mode, joins `View Query Output Columns` unquoted and prints a temporary view's `Created By` as `Spark `.
+#[test]
+fn introspection_text_follows_the_older_profiles() {
+    use krishiv_plan::analyzer::SparkProfile;
+    for (profile, release) in [
+        (SparkProfile::V3_5, "Spark 3.5.7"),
+        (SparkProfile::V4_0, "Spark 4.0.0"),
+        (SparkProfile::V4_1, "Spark 4.1.0"),
+    ] {
+        let v3 = profile == SparkProfile::V3_5;
+        let dir = tempfile::tempdir().unwrap();
+        let s = Session::builder()
+            .profile(profile)
+            .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+            .build()
+            .unwrap();
+        run(&s, "CREATE TABLE t (a INT, b STRING) USING parquet");
+        run(
+            &s,
+            "CREATE TABLE p (a INT COMMENT 'col a', b STRING, k STRING) USING parquet PARTITIONED BY (k) \
+             COMMENT 'tbl c' TBLPROPERTIES ('x'='1')",
+        );
+        run(
+            &s,
+            "CREATE TABLE cv (a CHAR(3), b VARCHAR(5)) USING parquet",
+        );
+        run(&s, "CREATE VIEW v COMMENT 'view c' AS SELECT a, b FROM t");
+        run(&s, "CREATE TEMPORARY VIEW tv AS SELECT a FROM t");
+
+        assert_eq!(
+            rows(&s, "SHOW CREATE TABLE p")[0][0],
+            "CREATE TABLE spark_catalog.default.p (\n  a INT COMMENT 'col a',\n  b STRING,\n  k STRING)\n\
+             USING parquet\nPARTITIONED BY (k)\nCOMMENT 'tbl c'\nTBLPROPERTIES (\n  'x' = '1')\n",
+            "{profile:?}"
+        );
+        assert_eq!(
+            rows(&s, "SHOW CREATE TABLE cv")[0][0],
+            "CREATE TABLE spark_catalog.default.cv (\n  a CHAR(3),\n  b VARCHAR(5))\nUSING parquet\n",
+            "{profile:?}"
+        );
+        let schema = if v3 { "" } else { "WITH SCHEMA COMPENSATION\n" };
+        assert_eq!(
+            rows(&s, "SHOW CREATE TABLE v")[0][0],
+            format!(
+                "CREATE VIEW default.v (\n  a,\n  b)\nCOMMENT 'view c'\n{schema}AS SELECT a, b FROM t\n"
+            ),
+            "{profile:?}"
+        );
+
+        let ext = rows(&s, "DESCRIBE EXTENDED v");
+        let value = |key: &str| ext.iter().find(|r| r[0] == key).map(|r| r[1].clone());
+        assert_eq!(value("Created By").as_deref(), Some(release), "{profile:?}");
+        assert_eq!(
+            value("View Schema Mode").as_deref(),
+            (!v3).then_some("COMPENSATION"),
+            "{profile:?}"
+        );
+        assert_eq!(
+            value("View Query Output Columns").as_deref(),
+            Some(if v3 { "[a, b]" } else { "[`a`, `b`]" }),
+            "{profile:?}"
+        );
+
+        let shown = rows(&s, "SHOW TABLE EXTENDED LIKE '*'");
+        let info = |name: &str| {
+            shown
+                .iter()
+                .find(|r| r[1] == name)
+                .map(|r| r[3].clone())
+                .unwrap_or_else(|| panic!("no {name}: {shown:?}"))
+        };
+        assert!(
+            info("t").contains(&format!("\nCreated By: {release}\n")),
+            "{profile:?}: {}",
+            info("t")
+        );
+        let tv = info("tv");
+        let temp_by = if v3 { "Spark " } else { release };
+        let mode = if v3 {
+            ""
+        } else {
+            "View Schema Mode: BINDING\n"
+        };
+        let columns = if v3 { "[a]" } else { "[`a`]" };
+        assert!(
+            tv.contains(&format!(
+                "Created By: {temp_by}\nType: VIEW\nView Text: SELECT a FROM t\n{mode}\
+                 View Catalog and Namespace: spark_catalog.default\nView Query Output Columns: {columns}\n"
+            )),
+            "{profile:?}: {tv}"
+        );
+        if v3 {
+            assert_eq!(
+                class(&s, "DESCRIBE EXTENDED t AS JSON"),
+                "KRISHIV_UNSUPPORTED_FEATURE"
+            );
+        }
+    }
+}
