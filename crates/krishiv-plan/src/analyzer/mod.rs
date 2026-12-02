@@ -1247,21 +1247,29 @@ async fn analyze_with(
     };
     // `window(..)` and `session_window(..)` calls of a plan that is not SQL text (SQL text is rewritten as
     // Bind lowers it).
+    // A key named by an alias or `ALL` over an input whose columns are not listed is taken for the select
+    // item; the loaded tables then say whether the input has a column of that name, and the plan is
+    // rewritten again without the guess if it does.
+    let names = time_window::Names::of(&ctx.conf);
+    let (root, guards) = time_window::rewrite_guarded(Arc::clone(plan.root()), names.optimistic())?;
+    let original = plan;
     let windowed;
-    let plan = {
-        let root =
-            time_window::rewrite(Arc::clone(plan.root()), time_window::Names::of(&ctx.conf))?;
-        if Arc::ptr_eq(&root, plan.root()) {
-            plan
-        } else {
-            windowed =
-                Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?;
-            &windowed
-        }
+    let mut plan = if Arc::ptr_eq(&root, plan.root()) {
+        plan
+    } else {
+        windowed = Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?;
+        &windowed
     };
     // The statement's text under a `WITH`, lowered above, has source 0.
     let first_source = u32::from(statement_text(input.root()).is_some());
-    let bindings = bind::bind(plan, ctx, first_source).await?;
+    let mut bindings = bind::bind(plan, ctx, first_source).await?;
+    let careful;
+    if time_window::shadowed(&guards, &bindings.tables, ctx.conf.case_sensitive) {
+        let root = time_window::rewrite(Arc::clone(original.root()), names)?;
+        careful = Plan::try_new(root).map_err(|e| AnalysisError::new(e, original.root().origin))?;
+        plan = &careful;
+        bindings = bind::bind(plan, ctx, first_source).await?;
+    }
     let metadata = started.elapsed();
     let resolving = std::time::Instant::now();
     let context = fingerprint(ctx, bindings.epochs.clone());

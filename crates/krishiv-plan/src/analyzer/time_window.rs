@@ -1307,6 +1307,21 @@ fn known_names(p: &Arc<LogicalPlan>) -> Option<Vec<String>> {
     }
 }
 
+/// Whether the tables Bind loaded give an input of `guards` a column the rewrite took it not to have.
+pub(super) fn shadowed(
+    guards: &[Guard],
+    tables: &std::collections::HashMap<Vec<String>, super::bind::BoundTable>,
+    case_sensitive: bool,
+) -> bool {
+    guards.iter().any(|g| {
+        bound_names(&g.input, tables).is_some_and(|ns| {
+            g.names
+                .iter()
+                .any(|n| ns.iter().any(|c| same_name(c, n, case_sensitive)))
+        })
+    })
+}
+
 /// The column names of `p` as the tables Bind loaded give them, for [`Guard::names`]: `None` for what lists
 /// none (a CTE reference, a read of files, a generator, a join of such). A projection with a `*` keeps
 /// its input's names too.
