@@ -79,6 +79,14 @@ RUN apt-get update \
     && useradd --system --uid 10001 --gid krishiv --home-dir /var/lib/krishiv --create-home --shell /usr/sbin/nologin krishiv \
     && install -d -o 10001 -g 10001 /data /var/lib/krishiv/tls
 VOLUME /data
+# OCI image labels. The publish workflow adds org.opencontainers.image.version, revision and created.
+LABEL org.opencontainers.image.title="krishiv" \
+      org.opencontainers.image.description="Krishiv: a Spark-compatible batch and streaming engine in Rust, without the JVM" \
+      org.opencontainers.image.url="https://krishiv.ai" \
+      org.opencontainers.image.documentation="https://krishiv.ai/docs" \
+      org.opencontainers.image.source="https://github.com/KrishivAI/krishiv-engine" \
+      org.opencontainers.image.vendor="Krishiv" \
+      org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /out/krishiv /usr/local/bin/krishiv
 # Krishiv's license and notice, and the third-party crates linked into the binary with their license texts.
 COPY --from=build /out/doc/ /usr/share/doc/krishiv/

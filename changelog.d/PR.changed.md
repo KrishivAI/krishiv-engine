@@ -1,0 +1,1 @@
+Release packaging: the PyPI page describes 0.3 (Connect and Flight SQL server, Delta, Iceberg reads), and the Docker image carries OCI labels (title, source, licenses; version and revision at publish).

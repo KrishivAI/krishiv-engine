@@ -31,16 +31,19 @@ df.groupBy("region").agg(F.sum("amount").alias("revenue")).orderBy("region").sho
 table = df.toArrow()  # a pyarrow.Table; also pa.table(df), polars.DataFrame(df), duckdb.from_arrow(df)
 ```
 
-## What works in 0.2
+## What works in 0.3
 
 - Batch Spark SQL and DataFrames, in process, over Arrow. `krishiv.sql` mirrors `pyspark.sql`
   (import paths and signatures); errors in `krishiv.errors` carry Spark's error classes.
-- Reading and writing Parquet files; `EXPLAIN` and `EXPLAIN ANALYZE` with per-operator rows, time and memory.
+- Parquet, CSV, JSON and Delta Lake tables you can read and write, and Iceberg tables you can read; `EXPLAIN` and
+  `EXPLAIN ANALYZE` with per-operator rows, time and memory.
 - Spark's function library, with Spark's results (hashing, casts, null handling and error behaviour follow Spark).
+- A Spark Connect and Arrow Flight SQL server (`krishiv server`) with sandboxed Python UDFs, so PySpark clients and
+  ADBC or JDBC drivers can connect to it.
 - `krishiv.testing`: `assertDataFrameEqual` and a pytest fixture, to run your PySpark tests without a JVM.
 
-Streaming, incremental views, Spark Connect and distributed execution are still being built. This is an alpha:
-there is no stable API yet.
+Streaming, incremental views and distributed execution are still being built. This is an alpha: there is no stable
+API yet. The full list is in the [changelog](https://github.com/KrishivAI/krishiv-engine/blob/main/CHANGELOG.md).
 
 ## Speed
 
