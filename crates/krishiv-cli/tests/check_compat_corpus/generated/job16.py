@@ -2,8 +2,8 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.xpath_float("a"), F.col("b"))
+df = df.select(F.xpath_int("a"), F.col("b"))
 df = spark.sql("SELECT cosh(a) FROM t16")
-df = df.select(F.xpath_short("a"), F.col("b"))
-df = spark.sql("SELECT stack(a) FROM t16")
-df = df.select(F.try_aes_decrypt("a"), F.col("b"))
+df = df.select(F.xpath_string("a"), F.col("b"))
+df = spark.sql("SELECT st_srid(a) FROM t16")
+df = df.select(F.try_add("a"), F.col("b"))
