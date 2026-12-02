@@ -168,3 +168,238 @@ async fn a_corrupt_entry_is_not_taken_for_a_prune() {
     append(&l2, None, 0, CHECKPOINT_EVERY + 1).await;
     assert!(!l2.pruned_since(Some(CHECKPOINT_EVERY - 1)).await.unwrap());
 }
+
+/// Commits up to version `2 * CHECKPOINT_EVERY + 2` on top of a writer's base 10, so the slot
+/// after the base (11) was pruned before that writer commits.
+async fn stale_base_log(l: &CommitLog<'_>) -> Option<u64> {
+    let base = append(l, None, 0, 11).await;
+    let last = append(l, base, 11, 2 * CHECKPOINT_EVERY - 8).await;
+    assert_eq!(last, Some(2 * CHECKPOINT_EVERY + 2));
+    let (entries, checkpoints) = l.listing().await.unwrap();
+    assert_eq!(entries.first().copied(), Some(CHECKPOINT_EVERY));
+    assert_eq!(checkpoints.len(), 2);
+    base
+}
+
+/// A writer whose base is older than the pruned range must not commit into its empty slot: no
+/// reader replays it (review of #1132, finding 1). An append lands after the newest version.
+#[tokio::test]
+async fn an_append_on_a_pruned_base_commits_on_the_newest_version() {
+    let s = setup();
+    let l = log(&s);
+    let base = stale_base_log(&l).await;
+    let newest = 2 * CHECKPOINT_EVERY + 2;
+    let v = l
+        .commit(base, &entry("late", CommitMode::Append, &["late0001"], &[]))
+        .await
+        .unwrap();
+    assert_eq!(v, newest + 1);
+    let snap = l.snapshot().await.unwrap();
+    assert!(snap.files.contains_key("late0001"));
+    assert_eq!(snap.version, Some(newest + 1));
+    // The entry written into the pruned slot was taken back.
+    let (entries, _) = l.listing().await.unwrap();
+    assert!(!entries.contains(&11), "{entries:?}");
+}
+
+/// An overwrite on a pruned base lost a race, as on any base older than the newest version.
+#[tokio::test]
+async fn an_overwrite_on_a_pruned_base_conflicts() {
+    let s = setup();
+    let l = log(&s);
+    let base = stale_base_log(&l).await;
+    let e = l
+        .commit(
+            base,
+            &entry("late", CommitMode::Overwrite, &["late0001"], &["f0000"]),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivConcurrentCommit);
+    let snap = l.snapshot().await.unwrap();
+    assert!(!snap.files.contains_key("late0001"));
+    assert!(snap.files.contains_key("f0000"));
+    let (entries, _) = l.listing().await.unwrap();
+    assert!(!entries.contains(&11), "{entries:?}");
+}
+
+/// The same through a keyed commit: it looks for its key, then commits on the newest version.
+#[tokio::test]
+async fn a_keyed_commit_on_a_pruned_base_commits_on_the_newest_version() {
+    let s = setup();
+    let l = log(&s);
+    let base = stale_base_log(&l).await;
+    let mut e = entry("late", CommitMode::Append, &["late0001"], &[]);
+    e.idempotency_key = Some("k-late".to_owned());
+    let newest = 2 * CHECKPOINT_EVERY + 2;
+    assert_eq!(
+        l.commit_keyed(base, &e).await.unwrap(),
+        Keyed::Committed(newest + 1)
+    );
+    assert_eq!(l.key_version("k-late").await.unwrap(), Some(newest + 1));
+    // A retry of the statement finds it.
+    assert_eq!(
+        l.commit_keyed(base, &e).await.unwrap(),
+        Keyed::Committed(newest + 1)
+    );
+}
+
+/// A version 0 that was pruned is not created again: the log is not empty.
+#[tokio::test]
+async fn initialize_on_a_pruned_log_does_not_take_version_0() {
+    let s = setup();
+    let l = log(&s);
+    stale_base_log(&l).await;
+    let created = l
+        .initialize(&entry("init", CommitMode::Append, &["init"], &[]))
+        .await
+        .unwrap();
+    assert!(!created);
+    let (entries, _) = l.listing().await.unwrap();
+    assert!(!entries.contains(&0), "{entries:?}");
+    assert!(!l.snapshot().await.unwrap().files.contains_key("init"));
+}
+
+/// A checkpoint for a version that was pruned meanwhile (a writer that stalled before writing
+/// it) is not written: replaying to it finds nothing (review of #1132, finding 2).
+#[tokio::test]
+async fn no_checkpoint_is_written_for_a_pruned_version() {
+    let s = setup();
+    let l = log(&s);
+    append(&l, None, 0, 2 * CHECKPOINT_EVERY + 3).await;
+    let e = l.write_checkpoint(40).await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivCommitLogCorrupt);
+    let (_, checkpoints) = l.listing().await.unwrap();
+    assert_eq!(
+        checkpoints,
+        vec![CHECKPOINT_EVERY - 1, 2 * CHECKPOINT_EVERY - 1]
+    );
+    assert!(l.snapshot_at(40).await.is_err());
+}
+
+/// A reader that finds the entries after its checkpoint gone while that checkpoint is still
+/// there (a prune still deleting, or one that stopped part way) lists again: the prune is known
+/// from the newer checkpoint it needed (review of #1132, finding 3).
+#[tokio::test]
+async fn a_read_during_a_prune_that_kept_the_listed_checkpoint_lists_again() {
+    let s = setup();
+    let l = log(&s);
+    let base = append(&l, None, 0, CHECKPOINT_EVERY + 7).await;
+    let stale = l.versions().await.unwrap();
+    assert_eq!(stale.1, Some(CHECKPOINT_EVERY - 1));
+    append(&l, base, CHECKPOINT_EVERY + 7, CHECKPOINT_EVERY).await;
+    // A prune from the newest checkpoint deleted the first entries after the listed one, and not
+    // yet that checkpoint.
+    for v in CHECKPOINT_EVERY..CHECKPOINT_EVERY + 7 {
+        s.inner
+            .delete(&Path::from(format!("t/_krishiv_log/{v:020}.json")))
+            .await
+            .unwrap();
+    }
+    assert!(l.pruned_since(stale.1).await.unwrap());
+    let snap = l.snapshot_listed(stale).await.unwrap().unwrap();
+    assert_eq!(
+        snap.files.len(),
+        usize::try_from(2 * CHECKPOINT_EVERY + 7).unwrap()
+    );
+}
+
+/// A prune that stops part way (a delete fails) leaves the log readable, and the next prune
+/// deletes the rest.
+#[tokio::test(start_paused = true)]
+async fn a_prune_that_stopped_part_way_is_finished_by_the_next() {
+    use crate::io::FaultStore;
+    let inner = Arc::new(InMemory::new());
+    let fault = FaultStore::new(Arc::clone(&inner) as Arc<dyn ObjectStore>);
+    let sched = IoScheduler::new(IoConfig {
+        max_retries: 0,
+        ..IoConfig::default()
+    });
+    let store = StoreId::new("memory://prune");
+    sched.register_store(store.clone(), Arc::clone(&fault) as Arc<dyn ObjectStore>);
+    let io = sched.context();
+    let l = CommitLog::new(&io, store, Path::from("t"), "memory://prune/t".to_owned());
+    let base = append(&l, None, 0, 2 * CHECKPOINT_EVERY - 1).await;
+    fault.fail_next_deletes(1);
+    // Version 2 * CHECKPOINT_EVERY - 1 checkpoints and prunes; one delete fails.
+    let base = append(&l, base, 2 * CHECKPOINT_EVERY - 1, 1).await;
+    let (entries, checkpoints) = l.listing().await.unwrap();
+    assert_eq!(
+        checkpoints,
+        vec![CHECKPOINT_EVERY - 1, 2 * CHECKPOINT_EVERY - 1]
+    );
+    assert!(
+        entries.first().is_some_and(|v| *v < CHECKPOINT_EVERY),
+        "{entries:?}"
+    );
+    let snap = l.snapshot().await.unwrap();
+    assert_eq!(
+        snap.files.len(),
+        usize::try_from(2 * CHECKPOINT_EVERY).unwrap()
+    );
+    // A pinned version before the kept checkpoint reads as pruned from that checkpoint on, not
+    // from a stray entry.
+    let e = l.snapshot_at(40).await.unwrap_err();
+    assert!(
+        e.to_string().contains(&format!(
+            "was pruned: the log keeps versions from {}",
+            CHECKPOINT_EVERY - 1
+        )),
+        "{e}"
+    );
+    // The next checkpoint's prune deletes what the stopped one left.
+    append(&l, base, 2 * CHECKPOINT_EVERY, CHECKPOINT_EVERY).await;
+    let (entries, checkpoints) = l.listing().await.unwrap();
+    assert_eq!(
+        checkpoints,
+        vec![2 * CHECKPOINT_EVERY - 1, 3 * CHECKPOINT_EVERY - 1]
+    );
+    assert_eq!(entries.first().copied(), Some(2 * CHECKPOINT_EVERY));
+    assert_eq!(
+        l.snapshot().await.unwrap().files.len(),
+        usize::try_from(3 * CHECKPOINT_EVERY).unwrap()
+    );
+}
+
+/// The first prune of a log grown before pruning existed deletes at most `MAX_PRUNED_OBJECTS`,
+/// oldest first; the next checkpoint's prune continues.
+#[tokio::test]
+async fn a_prune_deletes_at_most_the_cap_and_the_next_continues() {
+    let s = setup();
+    let l = log(&s);
+    let old = 24 * CHECKPOINT_EVERY - 1;
+    // A log written without checkpoints or pruning: entries 0..old.
+    for v in 0..old {
+        let e = entry(
+            &format!("w{v}"),
+            CommitMode::Append,
+            &[&format!("f{v:04}")],
+            &[],
+        );
+        s.inner
+            .put(
+                &Path::from(format!("t/_krishiv_log/{v:020}.json")),
+                encode_entry(&e).into(),
+            )
+            .await
+            .unwrap();
+    }
+    // Version `old` checkpoints (nothing older to keep); the next checkpoint prunes up to it.
+    append(&l, Some(old - 1), old, CHECKPOINT_EVERY + 1).await;
+    let (entries, _) = l.listing().await.unwrap();
+    let cap = u64::try_from(MAX_PRUNED_OBJECTS).unwrap();
+    assert_eq!(entries.first().copied(), Some(cap));
+    append(
+        &l,
+        Some(old + CHECKPOINT_EVERY),
+        old + CHECKPOINT_EVERY + 1,
+        CHECKPOINT_EVERY,
+    )
+    .await;
+    let (entries, _) = l.listing().await.unwrap();
+    assert_eq!(entries.first().copied(), Some(old + CHECKPOINT_EVERY + 1));
+    assert_eq!(
+        l.snapshot().await.unwrap().files.len(),
+        usize::try_from(old + 2 * CHECKPOINT_EVERY + 1).unwrap()
+    );
+}
