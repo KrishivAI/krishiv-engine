@@ -288,34 +288,6 @@ pub(crate) async fn config(
                 let value = match value {
                     SparkConfValue::Value(v) if !is_redacted(key, Some(&v)) => Some(v),
                     SparkConfValue::NoValue if !is_redacted(key, None) => None,
-                    SparkConfValue::Invalid {
-                        conf_name,
-                        conf_value,
-                        conf_type,
-                        requirement,
-                    } => {
-                        // The error repeats the value: hide a credential-like one as `set` does.
-                        let hide = is_redacted(key, Some(&conf_value))
-                            || is_redacted(&conf_name, Some(&conf_value));
-                        let conf_value = if hide {
-                            REDACTED.to_owned()
-                        } else {
-                            conf_value
-                        };
-                        return Err(SparkConfValue::Invalid {
-                            conf_name,
-                            conf_value,
-                            conf_type,
-                            requirement,
-                        }
-                        .into_error()
-                        .unwrap_or_else(|| {
-                            SqlConfNotFound {
-                                sql_conf: format!("\"{key}\""),
-                            }
-                            .into()
-                        }));
-                    }
                     other => {
                         return Err(other.into_error().unwrap_or_else(|| {
                             SqlConfNotFound {

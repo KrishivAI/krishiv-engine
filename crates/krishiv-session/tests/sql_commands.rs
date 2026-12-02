@@ -1221,35 +1221,35 @@ fn a_core_fallback_answers_the_converted_value_or_fails_as_spark() {
             "64k",
             "spark.sql.execution.pandas.udf.buffer.size",
             "TYPE_MISMATCH",
-            "'int'",
+            "The value '64k' in the config \"spark.buffer.size\" is invalid. It should be a/an 'int' value.",
         ),
         (
             "spark.python.worker.idleTimeoutSeconds",
             "99999999999999999999",
             "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
             "TYPE_MISMATCH",
-            "'time in SECONDS'",
+            "The value '99999999999999999999' in the config \"spark.python.worker.idleTimeoutSeconds\" is invalid. It should be a/an 'time in SECONDS' value.",
         ),
         (
             "spark.python.worker.idleTimeoutSeconds",
             "abc",
             "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
             "TYPE_MISMATCH",
-            "'time in SECONDS'",
+            "The value 'abc' in the config \"spark.python.worker.idleTimeoutSeconds\" is invalid. It should be a/an 'time in SECONDS' value.",
         ),
         (
             "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
             "1x",
             "spark.sql.windowExec.buffer.spill.size.threshold",
             "TYPE_MISMATCH",
-            "'bytes in BYTE'",
+            "The value '1x' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. It should be a/an 'bytes in BYTE' value.",
         ),
         (
             "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
             "9223372036854775807k",
             "spark.sql.windowExec.buffer.spill.size.threshold",
             "TYPE_MISMATCH",
-            "'bytes in BYTE'",
+            "The value '9223372036854775807k' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. It should be a/an 'bytes in BYTE' value.",
         ),
         (
             "spark.python.worker.idleTimeoutSeconds",
@@ -1263,28 +1263,35 @@ fn a_core_fallback_answers_the_converted_value_or_fails_as_spark() {
             "-3",
             "spark.sql.execution.pyspark.udf.tracebackDumpIntervalSeconds",
             "REQUIREMENT",
-            "'-3000ms'",
+            "The value '-3000ms' in the config \"spark.python.worker.tracebackDumpIntervalSeconds\" is invalid. The interval should be 0 or positive.",
         ),
         (
             "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
             "-2k",
             "spark.sql.windowExec.buffer.spill.size.threshold",
             "REQUIREMENT",
-            "'-2048b'",
+            "The value '-2048b' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. The threshold should be positive.",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "-1",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "REQUIREMENT",
+            "The value '-1b' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. The threshold should be positive.",
         ),
         (
             "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
             "0",
             "spark.sql.windowExec.buffer.spill.size.threshold",
             "REQUIREMENT",
-            "The threshold should be positive.",
+            "The value '0b' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. The threshold should be positive.",
         ),
         (
             "spark.buffer.size",
             "-5",
             "spark.sql.execution.python.udf.buffer.size",
             "REQUIREMENT",
-            "The buffer size must not be negative",
+            "The value '-5' in the config \"spark.buffer.size\" is invalid. The buffer size must not be negative",
         ),
     ];
     for (core, set, key, class, text) in refused {
@@ -1301,4 +1308,24 @@ fn a_core_fallback_answers_the_converted_value_or_fails_as_spark() {
         );
         assert!(shown.contains(text), "{core}={set}: {shown}");
     }
+}
+
+/// The error of a core fallback that does not convert repeats the value, so it hides a credential-like one.
+#[test]
+fn a_core_type_mismatch_hides_a_secret_value() {
+    let s = session();
+    block_on(s.sql("SET spark.sql.legacy.setCommandRejectsSparkCoreConfs=false")).unwrap();
+    block_on(s.sql("SET spark.buffer.size=postgres://u:canary-pw-3c9@db.local/x")).unwrap();
+    let e = s
+        .conf()
+        .get_as_spark("spark.sql.execution.pandas.udf.buffer.size")
+        .into_error()
+        .expect("not an int");
+    let shown = e.to_string();
+    assert!(!shown.contains("canary-pw-3c9"), "{shown}");
+    assert!(
+        shown.contains("INVALID_CONF_VALUE.TYPE_MISMATCH"),
+        "{shown}"
+    );
+    assert!(shown.contains("*********(redacted)"), "{shown}");
 }

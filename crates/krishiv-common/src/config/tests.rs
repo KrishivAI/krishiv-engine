@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::error::ErrorClass;
 
+mod handled_booleans;
 mod readiness;
 
 #[test]
@@ -1991,18 +1992,5 @@ fn the_connect_spark_profile_parses_and_defaults_to_auto() {
     }
     for bad in ["3.4", "4", "4.4", "latest", ""] {
         assert!(c.set("krishiv.connect.sparkProfile", bad).is_err(), "{bad}");
-    }
-}
-
-#[test]
-fn a_handled_boolean_legacy_flag_refuses_other_text() {
-    let mut c = Config::default();
-    for key in legacy::BOOLEAN_HANDLED {
-        assert!(c.set(key, " False ").is_ok(), "{key}");
-        let e = c.set(key, "maybe").expect_err(key).to_string();
-        assert!(
-            e.contains("TYPE_MISMATCH") && e.contains("'boolean'"),
-            "{key}: {e}"
-        );
     }
 }

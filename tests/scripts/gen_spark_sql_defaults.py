@@ -119,6 +119,7 @@ def rust_str(s: str) -> str:
 # The value type of each core key an entry falls back to, read from Spark 4.2/4.3 `config/package.scala` and
 # `SparkConf` (the unit comes with the entry: `timeConf(SECONDS)`, `bytesConf(BYTE)`). A core key not listed
 # stops the generator: its converter must be read from Spark, never guessed from the text of its default.
+# A core key with a `checkValue` also needs its entry in CORE_CHECKS (crates/krishiv-session/src/conf.rs).
 CORE_TYPES = {
     "spark.buffer.size": "Int",
     "spark.memory.offHeap.enabled": "Bool",
@@ -137,7 +138,10 @@ def core_type(target: str) -> str:
     try:
         return CORE_TYPES[target]
     except KeyError:
-        raise SystemExit(f"core key {target!r} has no converter in CORE_TYPES: read its entry in Spark") from None
+        raise SystemExit(
+            f"core key {target!r} has no converter in CORE_TYPES: read its entry in Spark "
+            "(and add its checkValue to CORE_CHECKS in crates/krishiv-session/src/conf.rs)"
+        ) from None
 
 
 def entry(key: str, kind: str, value: str, static: bool) -> str:

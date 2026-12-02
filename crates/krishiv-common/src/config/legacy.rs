@@ -54,7 +54,8 @@ pub(super) const HANDLED_IN_CODE: &[&str] = &[
     "spark.sql.legacy.setopsPrecedence.enabled",
 ];
 
-/// The [`HANDLED_IN_CODE`] keys that are boolean entries in Spark: a `SET` to another text is refused.
+/// The [`HANDLED_IN_CODE`] keys checked as booleans (boolean entries in Spark): a `SET` to another text is
+/// refused. The other handled keys take any text for now.
 pub(super) const BOOLEAN_HANDLED: &[&str] = &[
     "spark.sql.legacy.execution.pythonUDF.pandas.conversion.enabled",
     "spark.sql.legacy.execution.pythonUDTF.pandas.conversion.enabled",

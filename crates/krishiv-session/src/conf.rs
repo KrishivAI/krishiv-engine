@@ -560,7 +560,12 @@ impl SparkConfValue {
                 requirement: None,
             } => Some(
                 InvalidConfValueTypeMismatch {
-                    conf_value,
+                    // The error repeats the value: hide a credential-like one as `set` does.
+                    conf_value: if is_redacted_setting(&conf_name, Some(&conf_value)) {
+                        REDACTED.to_owned()
+                    } else {
+                        conf_value
+                    },
                     conf_name,
                     conf_type: conf_type.to_owned(),
                 }
