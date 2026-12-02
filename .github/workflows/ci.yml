@@ -530,6 +530,10 @@ jobs:
     if: always() && needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - name: Every shard passed
         env:
           RESULTS: ${{ needs.test-shard.result }} ${{ needs.test-extra.result }}
