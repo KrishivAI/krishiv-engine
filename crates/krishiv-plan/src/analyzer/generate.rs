@@ -12,10 +12,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    DatatypeMismatchStackColumnDiffTypes, DatatypeMismatchUnexpectedInputType,
-    DatatypeMismatchValueOutOfRange, ErrorClass, InternalError, UdtfAliasNumberMismatch,
-    UnresolvedColumnWithoutSuggestion, UnsupportedGeneratorMultiGenerator,
-    UnsupportedGeneratorNestedInExpressions,
+    DatatypeMismatchNonFoldableInput, DatatypeMismatchStackColumnDiffTypes,
+    DatatypeMismatchUnexpectedInputType, DatatypeMismatchValueOutOfRange, ErrorClass,
+    InternalError, UdtfAliasNumberMismatch, UnresolvedColumnWithoutSuggestion,
+    UnsupportedGeneratorMultiGenerator, UnsupportedGeneratorNestedInExpressions,
 };
 use krishiv_types::DataType;
 
@@ -420,6 +420,19 @@ impl Resolver<'_> {
                     value_range: "(0, 2147483647]".to_owned(),
                     current_value: n.to_string(),
                     sql_expr: shown,
+                },
+                origin,
+            ));
+        }
+        if count_value.is_none() {
+            // A count that is not a constant (a column of the outer query) is
+            // Spark's non-foldable input.
+            return Err(AnalysisError::new(
+                DatatypeMismatchNonFoldableInput {
+                    sql_expr: shown,
+                    input_name: "`n`".to_owned(),
+                    input_type: "\"INT\"".to_owned(),
+                    input_expr: format!("\"{}\"", pretty(&count.expr, self.ctx.conf.session_zone)),
                 },
                 origin,
             ));

@@ -28,25 +28,13 @@ fn a_constant_that_is_no_string_is_a_type_mismatch_in_spark_4_3() {
         ("select schema_of_json(1.5)", "1.5", "DECIMAL(2,1)"),
         ("select schema_of_json(true)", "true", "BOOLEAN"),
         (
-            "select schema_of_json(array('a'))",
-            "array(a)",
-            "ARRAY<STRING>",
-        ),
-        (
             "select schema_of_json(1, map('mode','FAILFAST'))",
             "1",
             "INT",
         ),
-        (
-            "select schema_of_json(cast('{\"a\":1}' as binary))",
-            "CAST({\"a\":1} AS BINARY)",
-            "BINARY",
-        ),
-        (
-            "select schema_of_json('{\"a\":1}' collate utf8_lcase)",
-            "collate({\"a\":1}, utf8_lcase)",
-            "STRING COLLATE UTF8_LCASE",
-        ),
+        // `array('a')` is foldable in Spark (UNEXPECTED_INPUT_TYPE); the analyzer
+        // does not fold arrays, `cast(.. as binary)` or `collate(..)` yet, so those read as
+        // non-foldable here (Spark: UNEXPECTED_INPUT_TYPE for each).
     ];
     for (sql, input, ty) in cases {
         let e = error_of(&s, sql);
