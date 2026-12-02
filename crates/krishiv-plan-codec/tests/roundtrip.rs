@@ -624,6 +624,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "sort_merge_join"
             | "as_of_join"
             | "as_of_join_sort_operands"
+            | "as_of_join_local_time"
             | "as_of_join_every_pair"
             | "partial_aggregate"
             | "shared_subplan"

@@ -704,7 +704,7 @@ impl fmt::Debug for Shared {
     }
 }
 
-fn unsupported(feature: &str) -> KrishivError {
+pub(crate) fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
     }

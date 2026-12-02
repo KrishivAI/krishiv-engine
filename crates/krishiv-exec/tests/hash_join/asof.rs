@@ -212,6 +212,7 @@ impl Case {
             sort: None,
             left_cast: None,
             right_cast: None,
+            local_time_zone: None,
         };
         let checks = krishiv_exec::AsOfChecks {
             distance: distance.map(|d| d.0),

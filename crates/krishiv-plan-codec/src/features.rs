@@ -124,6 +124,7 @@ registry! {
     (aggregate_filter, AggregateFilter, POST_MIGRATION_READER_VERSION, Semantic, "An aggregate's `FILTER (WHERE ...)` mask column."),
     (any_value_by_aggregates, AnyValueByAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `any_value`, `max_by` and `min_by` aggregates."),
     (as_of_join, AsOfJoin, POST_MIGRATION_READER_VERSION, Semantic, "A sort-merge join's as-of match (`SortMergeJoinPlan.as_of`, Spark 4.3's `ASOF JOIN`): each left row with the nearest right row of its keys by the as-of columns; without it the join would return every matching pair."),
+    (as_of_join_local_time, AsOfJoinLocalTime, POST_MIGRATION_READER_VERSION, Semantic, "An as-of join whose distance subtracts local date-times in a session zone whose local time can run backwards (`AsOfMergeSpec::local_time_zone`): the merge raises on a match a row beyond a DST fallback could undercut. A reader without it would return the nearest instant where Spark returns another row."),
     (as_of_join_sort_operands, AsOfJoinSortOperands, POST_MIGRATION_READER_VERSION, Semantic, "An as-of join whose inputs sort by other columns than the as-of columns (`AsOfMergeSpec::sort`): Spark sorts by the operands before the comparison's coercion. A reader without it would sort by the coerced values and could pick another row."),
     (binary_output_style, BinaryOutputStyle, POST_MIGRATION_READER_VERSION, Semantic, "The `binary_output_style` expression environment setting (`spark.sql.binaryOutputStyle`): `to_csv` and `to_xml` print binary fields as UTF-8 text, signed bytes, base64 or hex instead of `[45 61]`."),
     (bitmap_aggregates, BitmapAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The bitmap aggregates (`bitmap_construct_agg`, `bitmap_or_agg`, `bitmap_and_agg`): a 4,096-byte bitmap per group."),
@@ -234,6 +235,8 @@ pub enum Construct<'a> {
     /// The sort columns of an as-of join whose inputs sort by other columns than the as-of
     /// columns.
     AsOfSort(&'a krishiv_exec::AsOfSortColumns),
+    /// The session zone of an as-of join whose matches are checked against its DST fallbacks.
+    AsOfLocalTime,
     /// An exchange's partitioning.
     Partitioning(&'a Partitioning),
     /// A window function.
@@ -589,6 +592,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::Exchange(_) => None,
         },
         Construct::AsOfSort(_) => Some(Feature::AsOfJoinSortOperands),
+        Construct::AsOfLocalTime => Some(Feature::AsOfJoinLocalTime),
         Construct::Item(item) => match item {
             ProjectItemPlan::Column { .. } | ProjectItemPlan::Expr { .. } => None,
             ProjectItemPlan::NullOf { .. } => Some(Feature::Expand),
@@ -864,6 +868,12 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             f(Construct::Join(j.join_type));
             if let Some(s) = j.as_of.as_ref().and_then(|a| a.sort.as_ref()) {
                 f(Construct::AsOfSort(s));
+            }
+            if j.as_of
+                .as_ref()
+                .is_some_and(|a| a.local_time_zone.is_some())
+            {
+                f(Construct::AsOfLocalTime);
             }
         }
         PhysNode::NestedLoopJoin(j) => f(Construct::Join(j.join_type)),

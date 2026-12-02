@@ -1124,6 +1124,10 @@ message AsOfMerge {
   // Out of sort order: the right value's ANSI cast, raised on a right row whose try-mode value
   // failed when the scan reaches it with a left row open.
   optional Residual right_cast = 9;
+  // feature: as_of_join_local_time
+  // The session time zone, when the distance subtracts local date-times in it and its local time
+  // can run backwards: the merge raises on a match a row beyond a DST fallback could undercut.
+  optional string local_time_zone = 10;
 }
 
 // feature: as_of_join_sort_operands

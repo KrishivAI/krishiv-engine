@@ -50,10 +50,16 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use arrow_array::cast::AsArray;
+use arrow_array::types::{
+    TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+    TimestampSecondType,
+};
 use arrow_array::{Array, RecordBatch};
 use arrow_row::Rows;
-use arrow_schema::{DataType, Schema, SchemaRef};
+use arrow_schema::{DataType, Schema, SchemaRef, TimeUnit};
 use krishiv_common::error::KrishivError;
+use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 use krishiv_types::batch::Batch;
 
 use super::{Chunk, Keyed, Merge, PAIR_BATCH, Phase, gather};
@@ -101,6 +107,13 @@ pub struct AsOfMergeSpec {
     /// The same for the right sort operand: evaluated on a right row the scan reaches while a
     /// left row is undecided.
     pub right_cast: Option<crate::physical::Residual>,
+    /// The session time zone, when Spark's distance subtracts local date-times in it
+    /// (`TIMESTAMP` values, forward or [`AsOfMergeSpec::distance_on_every_pair`]) and its local
+    /// time can run backwards (a DST fallback). Spark then takes the row of the smallest local
+    /// distance, which across a fallback can be another row than the nearest instant: the merge
+    /// raises `KRISHIV_UNSUPPORTED_FEATURE` on a match a row beyond a fallback could undercut
+    /// (`ZoneRef::local_time_turns_back_near`), and gives Spark's row everywhere else.
+    pub local_time_zone: Option<String>,
 }
 
 /// The checks an as-of merge evaluates, compiled ([`AsOfMergeSpec::distance`],
@@ -165,6 +178,8 @@ pub(crate) struct AsOfMerge {
     left_cast: Option<AsOfDistance>,
     /// [`AsOfMergeSpec::right_cast`].
     right_cast: Option<AsOfDistance>,
+    /// [`AsOfMergeSpec::local_time_zone`], resolved; its matches are checked.
+    local_time_zone: Option<ZoneRef>,
 }
 
 /// Whether sort rows of `a` and `b` compare as one type: equal but for nested field names and
@@ -224,6 +239,23 @@ impl AsOfMerge {
                 "an as-of join out of its sort order other than a SQL backward one".to_owned(),
             ));
         }
+        // Spark's SQL scan evaluates no distance backward, so its order there is the values'.
+        let counts_distance =
+            spec.direction == AsOfMergeDirection::Forward || spec.distance_on_every_pair;
+        let local_time_zone = match &spec.local_time_zone {
+            Some(zone) if counts_distance => Some(resolve_zone(zone)?),
+            _ => None,
+        };
+        if local_time_zone.is_some()
+            && !matches!(
+                right.fields().get(spec.right_column).map(|f| f.data_type()),
+                Some(DataType::Timestamp(_, Some(_)))
+            )
+        {
+            return Err(internal(
+                "an as-of join checked for local times on other values than TIMESTAMP".to_owned(),
+            ));
+        }
         let sort_columns = spec
             .sort
             .map_or((spec.left_column, spec.right_column), |s| (s.left, s.right));
@@ -241,15 +273,43 @@ impl AsOfMerge {
             right: KeyEncoder::new(right, &[SortKey::asc(spec.right_column)])?,
             backward: spec.direction == AsOfMergeDirection::Backward,
             allow_exact: spec.allow_exact,
-            // Spark's SQL scan evaluates no distance backward.
-            distance: (spec.direction == AsOfMergeDirection::Forward
-                || spec.distance_on_every_pair)
-                .then_some(distance)
-                .flatten(),
+            distance: counts_distance.then_some(distance).flatten(),
             every_pair: spec.distance_on_every_pair,
             left_cast,
             right_cast,
+            local_time_zone,
         })
+    }
+
+    /// Whether Spark could take another right row than `pick` for its left row: a row beyond a
+    /// DST fallback whose local date-time is as near ([`AsOfMergeSpec::local_time_zone`]).
+    fn turns_back(&self, pick: &Pick) -> bool {
+        let Some(zone) = &self.local_time_zone else {
+            return false;
+        };
+        let column = pick.batch.data().column(self.right_column);
+        let micros = match column.data_type() {
+            DataType::Timestamp(unit, _) => {
+                let value = |a: &dyn Array| match unit {
+                    TimeUnit::Second => a
+                        .as_primitive_opt::<TimestampSecondType>()
+                        .map(|a| a.value(pick.row).saturating_mul(1_000_000)),
+                    TimeUnit::Millisecond => a
+                        .as_primitive_opt::<TimestampMillisecondType>()
+                        .map(|a| a.value(pick.row).saturating_mul(1_000)),
+                    TimeUnit::Microsecond => a
+                        .as_primitive_opt::<TimestampMicrosecondType>()
+                        .map(|a| a.value(pick.row)),
+                    TimeUnit::Nanosecond => a
+                        .as_primitive_opt::<TimestampNanosecondType>()
+                        .map(|a| a.value(pick.row).div_euclid(1_000)),
+                };
+                value(column.as_ref())
+            }
+            _ => None,
+        };
+        // A value it cannot read is checked as unsafe (`new` refuses other types).
+        micros.is_none_or(|m| zone.local_time_turns_back_near(m, !self.backward))
     }
 
     /// Whether right value `r` may match left value `l`.
@@ -298,6 +358,11 @@ pub(crate) struct AsOfCursor {
     /// yielded: a slice is decided only at its end, so its steps make no output that would end the
     /// driver's turn ([`SCAN_STEP_COMPARISONS`]).
     work: usize,
+    /// The last right row checked for a DST fallback ([`AsOfMerge::turns_back`]), as (chunk
+    /// serial, row).
+    zone_checked: Option<(u64, usize)>,
+    /// A match Spark could have made elsewhere was emitted: the step raises.
+    turned_back: bool,
 }
 
 /// A left row matched at a right row, waiting for the next right row with a value.
@@ -485,6 +550,7 @@ impl Merge {
         self.as_of_cursor.chunk_values = Some((c.serial, values));
         let visited = visited?;
         self.as_of_checks(&a)?;
+        self.as_of_turned_back()?;
         self.counters
             .as_of_right_rows
             .fetch_add(visited, Ordering::Relaxed);
@@ -952,6 +1018,20 @@ impl Merge {
         self.as_of_checks(&a)
     }
 
+    /// Raises when a match was emitted that Spark could have made at another row across a DST
+    /// fallback ([`AsOfMergeSpec::local_time_zone`]).
+    fn as_of_turned_back(&self) -> Result<()> {
+        if self.as_of_cursor.turned_back {
+            return Err(crate::join::unsupported(
+                "an as-of join on TIMESTAMP values whose match lies within a daylight saving \
+                 fallback of the session time zone, where Spark measures the distance in local \
+                 time (the same join away from a fallback, a fixed offset such as UTC, or \
+                 TIMESTAMP_NTZ values, run)",
+            ));
+        }
+        Ok(())
+    }
+
     /// Evaluates Spark's distance on the pairs gathered for it; only what it raises matters.
     fn as_of_checks(&mut self, a: &AsOfMerge) -> Result<()> {
         let checks = std::mem::take(&mut self.as_of_cursor.checks);
@@ -1105,7 +1185,7 @@ impl Merge {
             self.end_chunks();
         }
         self.phase = Phase::NextSlice;
-        Ok(())
+        self.as_of_turned_back()
     }
 
     /// Left row `i` of the current batch with `pick`, or unmatched (a left join pads it).
@@ -1113,6 +1193,14 @@ impl Merge {
         let Some(l) = self.left.current.clone() else {
             return;
         };
+        if let (Some(p), Some(a)) = (&pick, &self.as_of)
+            && !self.as_of_cursor.turned_back
+            && self.as_of_cursor.zone_checked != Some((p.serial, p.row))
+        {
+            // A run of left rows matched at one right row checks it once.
+            self.as_of_cursor.zone_checked = Some((p.serial, p.row));
+            self.as_of_cursor.turned_back = a.turns_back(p);
+        }
         if pick.is_some()
             && self.shared.filter.is_none()
             && let Some(a) = &self.as_of

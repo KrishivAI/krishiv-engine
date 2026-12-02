@@ -1492,3 +1492,56 @@ fn values_of_two_collations_are_refused() {
         );
     }
 }
+
+/// A forward as-of join on `TIMESTAMP` values in a zone with daylight saving runs where no row
+/// beyond a fallback could be nearer in local time, and raises on a match that one could
+/// undercut: Spark subtracts local date-times, so across the 2024-11-03 fallback it takes
+/// `01:10 PST` (40 minutes earlier on the clock) over `01:55 PDT`, the nearer instant.
+/// Spark 4.3.0 rows (`~/krishiv-data/tmp/opus1-asofd/d.sql`, `out.txt`): `t.k = 1` gives
+/// `pst`, `t.k = 2` `a`, `t.k = 3` `c`; backward gives no row.
+#[test]
+fn a_forward_timestamp_join_runs_in_a_dst_zone_away_from_a_fallback() {
+    let s = session();
+    for sql in [
+        "SET spark.sql.session.timeZone=America/Los_Angeles",
+        "CREATE OR REPLACE TEMPORARY VIEW dt AS SELECT * FROM VALUES \
+         (1, TIMESTAMP'2024-11-03 01:50:00-07:00'), (2, TIMESTAMP'2024-07-01 10:00:00'), \
+         (3, TIMESTAMP'2024-12-01 10:00:00') AS dt(k, a)",
+        "CREATE OR REPLACE TEMPORARY VIEW dq AS SELECT * FROM VALUES \
+         (1, TIMESTAMP'2024-11-03 01:55:00-07:00', 'pdt'), \
+         (1, TIMESTAMP'2024-11-03 01:10:00-08:00', 'pst'), \
+         (2, TIMESTAMP'2024-07-01 10:30:00', 'a'), (2, TIMESTAMP'2024-07-01 11:00:00', 'b'), \
+         (3, TIMESTAMP'2024-12-01 10:30:00', 'c'), (3, TIMESTAMP'2024-12-01 11:00:00', 'd') \
+         AS dq(k, b, n)",
+    ] {
+        rows(&s, sql);
+    }
+    let q = |cond: &str, on: &str| {
+        format!(
+            "SELECT dt.k, CAST(dt.a AS STRING), CAST(dq.b AS STRING), dq.n FROM dt ASOF JOIN dq \
+             MATCH_CONDITION ({cond}) ON {on}"
+        )
+    };
+    let away = [
+        "2|2024-07-01 10:00:00|2024-07-01 10:30:00|a",
+        "3|2024-12-01 10:00:00|2024-12-01 10:30:00|c",
+    ];
+    assert_eq!(
+        rows(&s, &q("dt.a <= dq.b", "dt.k = dq.k AND dt.k > 1")),
+        away
+    );
+    assert_eq!(
+        rows(&s, &q("dt.a < dq.b", "dt.k = dq.k AND dt.k > 1")),
+        away
+    );
+    // Spark takes `pst` for `k = 1`; the merge would take `pdt`, so it raises.
+    for on in ["dt.k = dq.k", "true"] {
+        assert_eq!(
+            error(&s, &q("dt.a <= dq.b", on)),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{on}"
+        );
+    }
+    // Backward compares the values as Spark's scan does: no row here, no check.
+    assert!(rows(&s, &q("dt.a >= dq.b", "dt.k = dq.k")).is_empty());
+}

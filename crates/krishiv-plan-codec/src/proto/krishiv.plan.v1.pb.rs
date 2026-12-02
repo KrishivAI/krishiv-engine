@@ -1249,6 +1249,11 @@ pub struct AsOfMerge {
     /// failed when the scan reaches it with a left row open.
     #[prost(message, optional, tag = "9")]
     pub right_cast: ::core::option::Option<Residual>,
+    /// feature: as_of_join_local_time
+    /// The session time zone, when the distance subtracts local date-times in it and its local time
+    /// can run backwards: the merge raises on a match a row beyond a DST fallback could undercut.
+    #[prost(string, optional, tag = "10")]
+    pub local_time_zone: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// feature: as_of_join_sort_operands
 /// The columns an as-of join's inputs sort by: Spark sorts by the operands before the comparison's

@@ -223,21 +223,27 @@ impl Planner<'_> {
         }
         // A `TIMESTAMP` distance subtracts local date-times in the session zone (Spark's
         // `subtractTimestamps`), so across a DST fallback a later right row can be nearer: Spark's
-        // forward scan and `min_by` take it, the merge takes the first by value. Refuse those
-        // forms where the session zone's local time can run backwards.
-        if (as_of.distance_on_every_pair || direction == AsOfMergeDirection::Forward)
+        // forward scan and `min_by` take it, the merge takes the first by value. Where the session
+        // zone's local time can run backwards the merge checks each match and raises on one a row
+        // beyond a fallback could undercut (`AsOfMergeSpec::local_time_zone`).
+        let local_time_zone = if (as_of.distance_on_every_pair
+            || direction == AsOfMergeDirection::Forward)
             && matches!(
                 probe.schema.field(left_column).data_type(),
                 arrow_schema::DataType::Timestamp(_, Some(_))
-            )
-            && !self.env.zone_rules()?.local_time_is_monotonic()
-        {
-            return Err(unsupported(if as_of.distance_on_every_pair {
-                "a Connect as-of join on TIMESTAMP values in a session time zone whose UTC offset ever decreases (a fixed offset such as UTC, or TIMESTAMP_NTZ values, run)"
-            } else {
-                "a forward as-of join on TIMESTAMP values in a session time zone whose UTC offset ever decreases (a backward join, a fixed offset such as UTC, or TIMESTAMP_NTZ values, run)"
-            }));
-        }
+            ) {
+            match (self.env.zone_rules()?, &self.env.zone_name) {
+                (rules, _) if rules.local_time_is_monotonic() => None,
+                (_, Some(name)) => Some(name.to_string()),
+                (_, None) => {
+                    return Err(internal(
+                        "a session time zone whose local time runs back without a name".to_owned(),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
         // Only a distance that can raise is evaluated: its value is never used.
         let distance = as_of
             .distance
@@ -303,6 +309,7 @@ impl Planner<'_> {
                 sort,
                 left_cast,
                 right_cast,
+                local_time_zone,
             }),
         };
         // Validates the join and gives its schema.
