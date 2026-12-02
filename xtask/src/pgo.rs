@@ -435,6 +435,18 @@ pub fn cpu_model(cpuinfo: &str) -> Option<&str> {
         .map(|(_, m)| m.trim())
 }
 
+/// Refuses a path with white space: `RUSTFLAGS` is split on white space, so the
+/// path would reach rustc as several arguments.
+fn flag_path(path: &Path) -> Result<&Path, String> {
+    if path.to_string_lossy().chars().any(char::is_whitespace) {
+        return Err(format!(
+            "{} holds white space, which RUSTFLAGS splits: use a workspace path without it",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
 fn sha256_of(exec: &mut dyn Exec, path: &Path) -> Result<String, String> {
     let out = exec.capture(Command::new("sha256sum").arg(path), "sha256sum")?;
     sha256_hex(&out)
@@ -494,6 +506,8 @@ fn run_runner(exec: &mut dyn Exec, root: &Path, target: &Path) -> Result<(), Str
             .arg("--target-dir")
             .arg(target)
             .env("RUSTFLAGS", runner_rustflags(&profdata))
+            // Cargo reads this one first, so an inherited value would drop the profile.
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .current_dir(root),
         "profiled build of krishiv-bench-runner",
     )?;
@@ -563,6 +577,7 @@ fn run_use(exec: &mut dyn Exec, root: &Path) -> Result<PathBuf, String> {
     let dir = root.join("target/pgo");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let out = dir.join("krishiv-x86_64.profdata");
+    flag_path(&out)?;
     exec.status(
         Command::new("zstd")
             .args(["-q", "-d", "-f"])
@@ -586,6 +601,18 @@ fn run_use(exec: &mut dyn Exec, root: &Path) -> Result<PathBuf, String> {
     std::path::absolute(&out).map_err(|e| format!("cannot resolve {}: {e}", out.display()))
 }
 
+fn git_head(exec: &mut dyn Exec, root: &Path) -> Result<String, String> {
+    Ok(exec
+        .capture(
+            Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(root),
+            "git rev-parse",
+        )?
+        .trim()
+        .to_owned())
+}
+
 fn run_train(exec: &mut dyn Exec, root: &Path, sf: u32) -> Result<(), String> {
     // Before anything is built or written: training rewrites the tracked
     // profile, so a later status would always be dirty.
@@ -597,6 +624,7 @@ fn run_train(exec: &mut dyn Exec, root: &Path, sf: u32) -> Result<(), String> {
             "git status",
         )?,
     );
+    let head = git_head(exec, root)?;
     let rustc_vv = exec.capture(Command::new("rustc").arg("-vV"), "rustc -vV")?;
     let host = host_triple(&rustc_vv).ok_or("rustc -vV printed no host line")?;
     if host != TARGET {
@@ -623,7 +651,9 @@ fn run_train(exec: &mut dyn Exec, root: &Path, sf: u32) -> Result<(), String> {
             .args(profiled_build_args())
             .arg("--target-dir")
             .arg(work.join("build"))
-            .env("RUSTFLAGS", instrumented_rustflags(&raw))
+            .env("RUSTFLAGS", instrumented_rustflags(flag_path(&raw)?))
+            // Cargo reads this one first, so an inherited value would drop the instrumentation.
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .current_dir(root),
         "instrumented build of krishiv-bench-runner",
     )?;
@@ -661,6 +691,19 @@ fn run_train(exec: &mut dyn Exec, root: &Path, sf: u32) -> Result<(), String> {
             .args(&dirs),
         "llvm-profdata merge",
     )?;
+    // Everything that can fail runs before the tracked profile is replaced, so
+    // a failed run leaves the previous profile and provenance as a pair.
+    let sha256 = sha256_of(exec, &merged)?;
+    let now = git_head(exec, root)?;
+    if now != head {
+        return Err(format!(
+            "HEAD moved from {head} to {now} during training: train again on one commit"
+        ));
+    }
+    let toolchain = exec
+        .capture(Command::new("rustc").arg("-V"), "rustc -V")?
+        .trim()
+        .to_owned();
     exec.status(
         Command::new("zstd")
             .args(["-q", "-19", "-f"])
@@ -669,22 +712,13 @@ fn run_train(exec: &mut dyn Exec, root: &Path, sf: u32) -> Result<(), String> {
             .arg(root.join(PROFILE)),
         "zstd -19 (install zstd)",
     )?;
-    let head = exec.capture(
-        Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(root),
-        "git rev-parse",
-    )?;
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let prov = Provenance {
-        commit: format!("{}{}", head.trim(), if dirty { "+dirty" } else { "" }),
-        toolchain: exec
-            .capture(Command::new("rustc").arg("-V"), "rustc -V")?
-            .trim()
-            .to_owned(),
+        commit: format!("{head}{}", if dirty { "+dirty" } else { "" }),
+        toolchain,
         host_cpu: cpu_model(&cpuinfo).unwrap_or("unknown").to_owned(),
         command: format!("cargo xtask pgo train --sf {sf}"),
-        sha256: sha256_of(exec, &merged)?,
+        sha256,
         crate_ids: ids,
     };
     std::fs::write(root.join(PROVENANCE), prov.to_toml())
@@ -871,7 +905,9 @@ mod tests {
         assert!(USE_LLVM_ARGS.ends_with("-pgso=false"));
         for row in ["krishiv-linux-x86_64", "krishiv-compat-linux-x86_64"] {
             assert!(
-                matrix_row(&binaries, row).contains("pgo: true"),
+                matrix_row(&binaries, row)
+                    .lines()
+                    .any(|l| l.trim() == "pgo: true"),
                 "binaries.yml: {row} is not profiled"
             );
         }
@@ -885,7 +921,13 @@ mod tests {
         assert!(uses[0].contains(USE_LLVM_ARGS), "{:?}", uses[0]);
         assert!(docker.contains("--target \"$TRIPLE\""));
         assert!(docker.contains(&format!("TRIPLE={TARGET}")));
-        assert!(docker.contains("_15krishiv_kernels"));
+        // Every recorded crate is compared, and the digest is checked as `pgo use` does.
+        assert!(docker.contains("for rec in $(grep -oE '\"Cs[0-9A-Za-z]+_[0-9]+krishiv_[a-z_]+\"' pgo/krishiv-x86_64.provenance.toml"));
+        assert!(docker.contains("lib\"$name\"-*.rlib"));
+        assert!(
+            docker
+                .contains("grep -qF \"sha256 = \\\"$sha\\\"\" pgo/krishiv-x86_64.provenance.toml")
+        );
         // The build and the image's third-party notices both read the ARG.
         assert!(docker.contains("--features \"$KRISHIV_FEATURES\""));
         let features = docker
@@ -1093,6 +1135,20 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_path_with_white_space_is_refused() {
+        assert!(flag_path(Path::new("/work/pgo/raw")).is_ok());
+        let e = flag_path(Path::new("/work/PGO lane/raw")).unwrap_err();
+        assert!(e.contains("white space"), "{e}");
+        let (dir, _) = train_root();
+        let root = dir.path().join("a ws");
+        std::fs::create_dir_all(root.join("pgo")).unwrap();
+        let mut fake = Fake::new(&dir.path().join("sysroot"));
+        let e = run_with(&mut fake, &root, &["train"]).unwrap_err();
+        assert!(e.contains("white space"), "{e}");
+        assert_eq!(fake.calls("cargo"), 0);
+    }
+
+    #[test]
     fn train_on_a_dirty_tree_records_dirty() {
         let (dir, root) = train_root();
         let mut fake = Fake::new(&dir.path().join("sysroot"));
@@ -1269,12 +1325,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let deps = dir.path();
         write_rlibs(deps, "Old");
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(deps.join("libkrishiv_exec-2.rlib"))
+            .unwrap()
+            .set_modified(base)
+            .unwrap();
         std::fs::write(deps.join("libarrow-3.rlib"), sym("X")).unwrap();
         std::fs::write(deps.join("krishiv_cli-4.d"), "").unwrap();
         let newer = std::fs::File::create(deps.join("libkrishiv_exec-9.rlib")).unwrap();
         std::io::Write::write_all(&mut &newer, b"_RNvCsNew_12krishiv_exec3foo").unwrap();
         newer
-            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .set_modified(base + std::time::Duration::from_secs(60))
             .unwrap();
         assert_eq!(
             crate_ids(deps).unwrap(),

@@ -139,6 +139,27 @@ fn job<'a>(workflow: &'a str, name: &str) -> &'a str {
     &rest[..end]
 }
 
+/// The entries of the first `build-args: |` block of a job: the lines indented
+/// deeper than its key, trimmed; empty when the job has none.
+fn build_args_list(job: &str) -> Vec<&str> {
+    let mut lines = job.lines();
+    let Some(key) = lines.find(|l| l.trim() == "build-args: |") else {
+        return Vec::new();
+    };
+    let indent = key.len() - key.trim_start().len();
+    lines
+        .take_while(|l| l.len() - l.trim_start().len() > indent && !l.trim().is_empty())
+        .map(str::trim)
+        .collect()
+}
+
+#[test]
+fn build_args_list_reads_only_its_block() {
+    let job = "      - uses: x\n        with:\n          build-args: |\n            A=1\n            B=2\n          push: true\n      - run: |\n          C=3\n";
+    assert_eq!(build_args_list(job), ["A=1", "B=2"]);
+    assert!(build_args_list("      - run: |\n          A=1\n").is_empty());
+}
+
 #[test]
 fn ci_policy_wiring() {
     let ci = read(".github/workflows/ci.yml");
@@ -1009,8 +1030,7 @@ fn release_publishing_is_manual_and_gated() {
         assert!(
             // One line, or one entry of a `build-args: |` list (build-amd64 adds KRISHIV_PGO_CHECK).
             body.contains("build-args: KRISHIV_GIT_SHA=${{ github.sha }}\n")
-                || (body.contains("build-args: |\n")
-                    && body.contains("\n            KRISHIV_GIT_SHA=${{ github.sha }}\n")),
+                || build_args_list(body).contains(&"KRISHIV_GIT_SHA=${{ github.sha }}"),
             "publish-docker.yml: {build} passes KRISHIV_GIT_SHA"
         );
         assert!(

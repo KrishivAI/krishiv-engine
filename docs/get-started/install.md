@@ -43,7 +43,7 @@ run `.venv/bin/python`.
 The Linux x86-64 wheel needs a CPU with AVX2 (x86-64-v3). On an older CPU `import krishiv` raises an `ImportError` that
 names the missing features. Install `krishiv-compat` instead: it is the same package built for every x86-64 CPU, and it
 imports as `krishiv`. It exists for glibc Linux x86-64 only. The wheels are not built with profile-guided optimization
-yet; the x86-64 `krishiv` CLI binaries and the amd64 Docker image are (a profile trained on TPC-H, TPC-DS and ClickBench).
+yet; the Linux x86-64 `krishiv` CLI binaries and the amd64 Docker image are (a profile trained on TPC-H, TPC-DS and ClickBench).
 
 Install one of the two, never both. They install the same folder, and pip does not refuse the second one: the package
 installed last replaces the files it shares with the first, and `pip uninstall` of either removes the files of both
