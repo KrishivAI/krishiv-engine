@@ -7,11 +7,11 @@ use krishiv_common::error::ErrorClass;
 
 use crate::arrow::{
     SPARK_METADATA_KEY, SPARK_TYPE_METADATA_KEY, canonical_arrow_type, client_arrow_type,
-    normalize_ingest_type,
+    edge_arrow_type, normalize_ingest_type,
 };
 use crate::{
     ArrayType, DataType, DecimalStorage, DecimalType, MapType, Metadata, Srid, StructField,
-    StructType, parse_data_type,
+    StructType, TypeGrammar, UdtType, parse_data_type, parse_data_type_in,
 };
 
 fn dec(p: u32, s: u32) -> DataType {
@@ -156,21 +156,167 @@ fn spatial_fields_need_their_tag() {
     );
 }
 
+/// A user's type string under `spark.sql.timestampType = TIMESTAMP_NTZ` (Spark
+/// `DataTypeAstBuilder.visitPrimitiveDataType`): a bare `TIMESTAMP`, at any depth, and 4.3's
+/// `TIMESTAMP(6)` (`06` too) are `TIMESTAMP_NTZ`; `TIMESTAMP_LTZ` and the multi-word forms keep
+/// their type; the canonical parse keeps `timestamp` LTZ.
+#[test]
+fn a_bare_timestamp_follows_the_session_timestamp_type() {
+    let ntz = |s: &str, g| crate::parse_data_type_with(s, g, true);
+    assert_eq!(
+        ntz("timestamp", TypeGrammar::V4_2),
+        Ok(DataType::TimestampNtz)
+    );
+    assert_eq!(
+        ntz("TIMESTAMP(6)", TypeGrammar::V4_3),
+        Ok(DataType::TimestampNtz)
+    );
+    assert_eq!(
+        ntz("timestamp(06)", TypeGrammar::V4_3),
+        Ok(DataType::TimestampNtz)
+    );
+    assert_eq!(
+        ntz("timestamp_ltz", TypeGrammar::V4_3),
+        Ok(DataType::Timestamp)
+    );
+    assert_eq!(
+        ntz("timestamp with local time zone", TypeGrammar::V4_3),
+        Ok(DataType::Timestamp)
+    );
+    assert_eq!(
+        ntz("array<timestamp>", TypeGrammar::V4_3),
+        parse_data_type("array<timestamp_ntz>")
+    );
+    assert_eq!(
+        ntz("struct<a: map<string, timestamp>>", TypeGrammar::V4_3),
+        parse_data_type("struct<a: map<string, timestamp_ntz>>")
+    );
+    assert!(ntz("timestamp(6)", TypeGrammar::V4_2).is_err());
+    assert_eq!(
+        crate::parse_data_type_with("timestamp", TypeGrammar::V4_3, false),
+        Ok(DataType::Timestamp)
+    );
+    assert_eq!(parse_data_type("timestamp"), Ok(DataType::Timestamp));
+}
+
+/// The type grammar of a release (R3 review findings 7, 14, 15): 4.2 caps `TIME` at 6 and has no
+/// timestamp precision; 4.3 takes `TIME(0..=9)` and `TIMESTAMP_NTZ(6)`, refuses 7..=9, and words
+/// the range as `[0, 9]`.
+#[test]
+fn the_nanos_grammar_builds_the_nanosecond_timestamps() {
+    let nanos = |s: &str| parse_data_type_in(s, TypeGrammar::V4_3.with_nanos(true));
+    assert_eq!(nanos("timestamp_ntz(9)"), DataType::timestamp_ntz(9));
+    assert_eq!(nanos("timestamp_ltz(7)"), DataType::timestamp_ltz(7));
+    assert_eq!(nanos("timestamp(8)"), DataType::timestamp_ltz(8));
+    assert_eq!(nanos("timestamp_ntz(6)"), Ok(DataType::TimestampNtz));
+    assert!(nanos("timestamp_ntz(10)").is_err());
+    assert!(parse_data_type_in("timestamp_ntz(9)", TypeGrammar::V4_3).is_err());
+    assert_eq!(TypeGrammar::V4_2.with_nanos(true), TypeGrammar::V4_2);
+}
+
+#[test]
+fn the_type_grammar_follows_the_release() {
+    let class = |r: crate::error::Result<DataType>| r.err().map(|e| e.error_class());
+    let v42 = |s: &str| parse_data_type_in(s, TypeGrammar::V4_2);
+    let v43 = |s: &str| parse_data_type_in(s, TypeGrammar::V4_3);
+    assert_eq!(v43("time(9)"), Ok(DataType::Time { precision: 9 }));
+    assert_eq!(
+        class(v42("time(7)")),
+        Some(ErrorClass::UnsupportedTimePrecision)
+    );
+    assert!(
+        v42("time(7)")
+            .unwrap_err()
+            .to_string()
+            .contains("range [0, 6]")
+    );
+    assert!(
+        v43("time(10)")
+            .unwrap_err()
+            .to_string()
+            .contains("range [0, 9]")
+    );
+    assert_eq!(v43("timestamp_ntz(6)"), Ok(DataType::TimestampNtz));
+    assert_eq!(v43("timestamp_ltz(06)"), Ok(DataType::Timestamp));
+    assert_eq!(
+        class(v43("timestamp_ntz(9)")),
+        Some(ErrorClass::KrishivUnsupportedFeature)
+    );
+    assert_eq!(
+        class(v43("timestamp_ntz(3)")),
+        Some(ErrorClass::InvalidTimestampPrecision)
+    );
+    assert_eq!(
+        class(v42("timestamp_ntz(6)")),
+        Some(ErrorClass::UnsupportedDatatype)
+    );
+    // Schema JSON: 6 is the microsecond type, 7..=9 refused, anything else malformed.
+    let field = |t: &str| {
+        format!(
+            r#"{{"type":"struct","fields":[{{"name":"a","type":"{t}","nullable":true,"metadata":{{}}}}]}}"#
+        )
+    };
+    let ntz = DataType::from_json(&field("timestamp_ntz(6)")).unwrap();
+    assert_eq!(ntz.simple_string(), "struct<a:timestamp_ntz>");
+    assert_eq!(
+        DataType::from_json(&field("timestamp_ltz(9)"))
+            .unwrap()
+            .simple_string(),
+        "struct<a:timestamp_ltz(9)>"
+    );
+    assert_eq!(
+        class(DataType::from_json(&field("timestamp_ntz(2)"))),
+        Some(ErrorClass::InvalidTimestampPrecision)
+    );
+    assert_eq!(
+        class(DataType::from_json(&field("timestamp_ntz(x)"))),
+        Some(ErrorClass::InvalidJsonDataType)
+    );
+    // Spark 4.2.0's `nameToType` has no `timestamp_ntz(p)` / `timestamp_ltz(p)`: under 4.2 every
+    // such name is `INVALID_JSON_DATA_TYPE` naming it, but `(6)`, which Krishiv still reads.
+    for name in [
+        "timestamp_ntz(9)",
+        "timestamp_ltz(7)",
+        "timestamp_ntz(3)",
+        "timestamp_ltz(0)",
+    ] {
+        let e = DataType::from_json_in(&field(name), TypeGrammar::V4_2).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::InvalidJsonDataType, "{name}");
+        assert_eq!(
+            e.message_parameters(),
+            [("invalidType", name.to_owned())],
+            "{name}"
+        );
+    }
+    let ntz = DataType::from_json_in(&field("timestamp_ntz(6)"), TypeGrammar::V4_2).unwrap();
+    assert_eq!(ntz.simple_string(), "struct<a:timestamp_ntz>");
+    assert!(DataType::from_json_in(&field("timestamp_ntz(9)"), TypeGrammar::V4_3).is_ok());
+    // A `time(9)` read under 4.2 is refused with 4.2's text.
+    let t9 = DataType::from_json_in(&field("time(9)"), TypeGrammar::V4_2).unwrap_err();
+    assert!(t9.to_string().contains("range [0, 6]"));
+    assert!(DataType::from_json_in(&field("time(9)"), TypeGrammar::V4_3).is_ok());
+    // A `time(10)` parse error is worded as the selected release words it.
+    let t10 = DataType::from_json_in(&field("time(10)"), TypeGrammar::V4_2).unwrap_err();
+    assert!(t10.to_string().contains("range [0, 6]"), "{t10}");
+    let t10 = DataType::from_json_in(&field("time(10)"), TypeGrammar::V4_3).unwrap_err();
+    assert!(t10.to_string().contains("range [0, 9]"), "{t10}");
+}
+
 #[test]
 fn time_precision_bounds_follow_spark() {
-    for p in 0..=6 {
+    for p in 0..=9 {
         let t = DataType::time(p);
         assert_eq!(
             t.as_ref().map(DataType::simple_string),
             Ok(format!("time({p})"))
         );
     }
-    let e = DataType::time(7).err();
+    let e = DataType::time(10).err();
     assert_eq!(
         e.map(|e| e.to_string()).as_deref(),
         Some(
-            "[UNSUPPORTED_TIME_PRECISION] The seconds precision 7 of the TIME data type is out \
-             of the supported range [0, 6]. SQLSTATE: 0A001"
+            "[UNSUPPORTED_TIME_PRECISION] The seconds precision 10 of the TIME data type is out \
+             of the supported range [0, 9]. SQLSTATE: 0A001"
         )
     );
     assert!(DataType::time(u32::MAX).is_err());
@@ -286,8 +432,10 @@ fn time_and_spatial_types_round_trip_through_json() {
     .into();
     assert_eq!(DataType::from_json(&nested.json()).as_ref(), Ok(&nested));
     let class = |s: &str| DataType::from_json(s).map_err(|e| e.error_class());
+    // `time(7)` is Spark 4.3's (the default grammar); Spark 4.2 refuses it.
+    assert_eq!(class("\"time(7)\""), Ok(DataType::Time { precision: 7 }));
     assert_eq!(
-        class("\"time(7)\""),
+        DataType::from_json_in("\"time(7)\"", TypeGrammar::V4_2).map_err(|e| e.error_class()),
         Err(ErrorClass::UnsupportedTimePrecision)
     );
     assert_eq!(
@@ -374,11 +522,11 @@ fn timestamps_distinguish_ltz_and_ntz() {
     }
     assert_eq!(normalize_ingest_type(&none), none);
     assert_eq!(normalize_ingest_type(&ArrowType::Utf8), ArrowType::Utf8);
-    for unit in [
-        TimeUnit::Second,
-        TimeUnit::Millisecond,
-        TimeUnit::Nanosecond,
-    ] {
+    assert_eq!(
+        DataType::from_arrow(&ArrowType::Timestamp(TimeUnit::Nanosecond, None)),
+        Ok(DataType::TimestampNtzNanos { precision: 9 })
+    );
+    for unit in [TimeUnit::Second, TimeUnit::Millisecond] {
         let e = DataType::from_arrow(&ArrowType::Timestamp(unit, None));
         assert_eq!(
             e.map_err(|e| e.error_class()),
@@ -406,7 +554,6 @@ fn arrow_storage_alternatives() {
         ArrowType::UInt32,
         ArrowType::Float16,
         ArrowType::Decimal256(10, 2),
-        ArrowType::FixedSizeList(Arc::new(Field::new("item", ArrowType::Int32, true)), 2),
     ] {
         let e = DataType::from_arrow(&a).map_err(|e| e.error_class());
         assert_eq!(e, Err(ErrorClass::KrishivUnsupportedFeature), "{a}");
@@ -582,10 +729,15 @@ fn parser_error_classes() {
         class("array<char(3)>"),
         Err(ErrorClass::KrishivUnsupportedFeature)
     );
-    let e = parse_data_type("timestamp(3)").err();
+    // Spark 4.2 has no timestamp precision; 4.3 (the default grammar) takes only 6 and 7..=9.
+    let e = parse_data_type_in("timestamp(3)", TypeGrammar::V4_2).err();
     assert_eq!(
         e.map(|e| e.to_string()).as_deref(),
         Some("[UNSUPPORTED_DATATYPE] Unsupported data type \"TIMESTAMP(3)\". SQLSTATE: 0A000")
+    );
+    assert_eq!(
+        parse_data_type("timestamp(3)").map_err(|e| e.error_class()),
+        Err(ErrorClass::InvalidTimestampPrecision)
     );
 }
 
@@ -932,10 +1084,11 @@ fn decimal_carriers_map_through_nested_types() {
         client_arrow_type(&large),
         ArrowType::LargeList(item(ArrowType::Decimal128(3, 0)))
     );
+    // A fixed-size list of decimals is no vector carrier (design P3-T075): it enters a query as a plain list.
     let fixed = ArrowType::FixedSizeList(item(ArrowType::Decimal128(3, 0)), 2);
     assert_eq!(
         canonical_arrow_type(&fixed),
-        ArrowType::FixedSizeList(item(ArrowType::Decimal64(3, 0)), 2)
+        ArrowType::List(item(ArrowType::Decimal64(3, 0)))
     );
     assert_eq!(client_arrow_type(&ArrowType::Int32), ArrowType::Int32);
 }
@@ -1074,4 +1227,388 @@ fn calendar_intervals_ride_a_marked_struct_and_month_day_nano_only_at_the_edges(
             .collect::<Vec<_>>(),
         [Some(CalendarValue::new(1, 2, -3)), None]
     );
+}
+
+/// The INDETERMINATE collation (`string collate null`) of a mixed expression's type reads back
+/// through `from_canonical_json` at any depth, as a struct field's `__COLLATIONS` entry too;
+/// Spark's `fromJson` (`from_json`) still refuses it.
+#[test]
+fn canonical_json_reads_the_indeterminate_collation_back() {
+    use crate::Collation;
+    let null = DataType::collated_string(Collation::INDETERMINATE);
+    let lcase = DataType::collated_string(Collation::UTF8_LCASE);
+    let types: Vec<DataType> = vec![
+        MapType::new(null.clone(), null.clone(), true).into(),
+        ArrayType::new(null.clone(), false).into(),
+        StructType::new(vec![
+            StructField::new("a", null.clone(), true),
+            StructField::new("b", ArrayType::new(null.clone(), true).into(), false),
+            StructField::new("c", lcase.clone(), true),
+        ])
+        .into(),
+        MapType::new(lcase, DataType::String, false).into(),
+    ];
+    for t in types {
+        let json = t.json();
+        let back = DataType::from_canonical_json(&json);
+        assert_eq!(back.as_ref(), Ok(&t), "{json}");
+        assert_eq!(back.map(|b| b.json()).as_deref(), Ok(json.as_str()));
+    }
+    assert_eq!(
+        DataType::from_canonical_json("\"string collate null\""),
+        Ok(null)
+    );
+    let indeterminate: DataType = MapType::new(
+        DataType::collated_string(Collation::INDETERMINATE),
+        DataType::String,
+        true,
+    )
+    .into();
+    assert!(DataType::from_json(&indeterminate.json()).is_err());
+    assert!(DataType::from_canonical_json("\"string collate nope\"").is_err());
+}
+
+/// A fixed-length list is a stored carrier of `array<T>` (design P3-T075): the length is not part of the Spark type,
+/// `containsNull` follows the child field, and the canonical Arrow type stays `List`.
+#[test]
+fn a_fixed_size_list_is_an_array_stored_with_a_length() {
+    let fixed = |n, nullable| {
+        ArrowType::FixedSizeList(
+            Arc::new(Field::new("item", ArrowType::Float32, nullable)),
+            n,
+        )
+    };
+    let float_array =
+        |contains_null| DataType::from(ArrayType::new(DataType::Float, contains_null));
+    assert_eq!(
+        DataType::from_arrow(&fixed(4, false)),
+        Ok(float_array(false))
+    );
+    assert_eq!(
+        DataType::from_arrow(&fixed(768, true)),
+        Ok(float_array(true))
+    );
+    // Two lengths are one Spark type, and the canonical carrier is still a `List`.
+    assert_eq!(
+        DataType::from_arrow(&fixed(3, true)),
+        DataType::from_arrow(&fixed(4, true))
+    );
+    assert!(matches!(float_array(true).to_arrow(), ArrowType::List(_)));
+    assert!(float_array(true).is_valid_storage(&fixed(4, true)));
+    // The element type still decides: a vector of strings is not storage for `array<float>`.
+    let strings = ArrowType::FixedSizeList(Arc::new(Field::new("item", ArrowType::Utf8, true)), 4);
+    assert!(!float_array(true).is_valid_storage(&strings));
+    // Nested fixed-size lists count toward the nesting limit like lists.
+    let mut deep = fixed(2, true);
+    for _ in 0..=DataType::MAX_NESTING_DEPTH {
+        deep = ArrowType::FixedSizeList(Arc::new(Field::new("item", deep, true)), 2);
+    }
+    assert_eq!(
+        DataType::from_arrow(&deep).unwrap_err().error_class(),
+        ErrorClass::FailedToParseTooComplex
+    );
+}
+
+/// Design P3-T075 §3: only a top-level `FixedSizeList` of floats, `1..=65,536` long, enters a query as a vector
+/// carrier; any other becomes a plain list, and every client edge reads a plain list.
+#[test]
+fn only_a_top_level_float_vector_stays_a_carrier_and_edges_read_lists() {
+    let fixed =
+        |t: ArrowType, n| ArrowType::FixedSizeList(Arc::new(Field::new("item", t, true)), n);
+    let list = |t: ArrowType| ArrowType::List(Arc::new(Field::new("item", t, true)));
+    for keep in [
+        fixed(ArrowType::Float32, 1),
+        fixed(ArrowType::Float64, 768),
+        fixed(ArrowType::Float32, 65_536),
+    ] {
+        assert_eq!(canonical_arrow_type(&keep), keep);
+    }
+    for (becomes, from) in [
+        (list(ArrowType::Int32), fixed(ArrowType::Int32, 4)),
+        (list(ArrowType::Float32), fixed(ArrowType::Float32, 0)),
+        (list(ArrowType::Float32), fixed(ArrowType::Float32, 65_537)),
+        (list(ArrowType::Float32), fixed(ArrowType::Float32, -1)),
+        (
+            list(list(ArrowType::Float32)),
+            fixed(fixed(ArrowType::Float32, 2), 2),
+        ),
+    ] {
+        assert_eq!(canonical_arrow_type(&from), becomes, "{from}");
+    }
+    // Nested in a list: a plain list of plain lists.
+    assert_eq!(
+        canonical_arrow_type(&list(fixed(ArrowType::Float32, 4))),
+        list(list(ArrowType::Float32))
+    );
+    // The edge reads Spark's list whatever the carrier.
+    assert_eq!(
+        edge_arrow_type(&fixed(ArrowType::Float32, 4)),
+        list(ArrowType::Float32)
+    );
+}
+
+fn udt(py: &str, storage: DataType) -> DataType {
+    DataType::Udt(Arc::new(UdtType::jvm(storage, py.to_owned(), None)))
+}
+
+/// P3-T079: a UDT is equal to another by its class, computes as its storage type, and is not its storage type.
+#[test]
+fn a_udt_is_equal_by_class_and_stored_as_its_sql_type() {
+    let storage = DataType::Array(Arc::new(ArrayType::new(DataType::Double, false)));
+    let a = udt("pyspark.ml.linalg.VectorUDT", storage.clone());
+    assert_eq!(a, udt("pyspark.ml.linalg.VectorUDT", storage.clone()));
+    assert_ne!(a, udt("pyspark.ml.linalg.MatrixUDT", storage.clone()));
+    assert_ne!(a, storage);
+    assert_eq!(a.to_arrow(), storage.to_arrow());
+    let set: std::collections::HashSet<DataType> =
+        [a, udt("pyspark.ml.linalg.VectorUDT", storage)].into();
+    assert_eq!(set.len(), 1);
+}
+
+/// Spark 4.2.0, real run (a PySpark UDT over `array<double>`): `simpleString`/`DESCRIBE` show the type name,
+/// `catalogString` and `sql` the storage type.
+#[test]
+fn a_udt_renders_as_spark_does() {
+    let storage = DataType::Array(Arc::new(ArrayType::new(DataType::Double, false)));
+    let u = DataType::Udt(Arc::new(UdtType::jvm(
+        storage,
+        "org.apache.spark.sql.test.ExamplePointUDT".to_owned(),
+        Some("pyspark.sql.tests.ExamplePointUDT".to_owned()),
+    )));
+    assert_eq!(u.simple_string(), "examplepoint");
+    assert_eq!(u.catalog_string(), "array<double>");
+    assert_eq!(u.sql(), "ARRAY<DOUBLE>");
+}
+
+/// Spark 4.2.0's JSON of a UDT (`tests/spark-golden/udt`): `type`, `class`, `pyClass`, `sqlType`, and it parses back.
+#[test]
+fn a_udt_json_round_trips_in_sparks_key_order() {
+    let storage = DataType::Array(Arc::new(ArrayType::new(DataType::Double, false)));
+    let u = DataType::Udt(Arc::new(UdtType::jvm(
+        storage,
+        "org.apache.spark.sql.test.ExamplePointUDT".to_owned(),
+        Some("pyspark.testing.objects.ExamplePointUDT".to_owned()),
+    )));
+    let json = u.json();
+    assert_eq!(
+        json,
+        r#"{"type":"udt","class":"org.apache.spark.sql.test.ExamplePointUDT","pyClass":"pyspark.testing.objects.ExamplePointUDT","sqlType":{"type":"array","elementType":"double","containsNull":false}}"#
+    );
+    assert_eq!(DataType::from_json(&json).unwrap(), u);
+    assert!(DataType::from_json(r#"{"type":"udt","class":"x"}"#).is_err());
+    assert!(DataType::from_json(r#"{"type":"udt","sqlType":"integer","extra":1}"#).is_err());
+}
+
+/// Spark 4.2.0 (`tests/spark-golden/udt/spark-4.2.0-probe.txt`): a JVM UDT with no Python class writes
+/// `"pyClass":null` and parses back; a Python-only UDT is `PythonUserDefinedType` (`pyClass`, `serializedClass`),
+/// named `pythonuserdefined`; `fromJson` refuses a JVM UDT with no `pyClass` key and a Python one with no
+/// `serializedClass`, so Krishiv writes neither.
+#[test]
+fn a_jvm_only_and_a_python_only_udt_use_sparks_exact_json_forms() {
+    let storage = DataType::Array(Arc::new(ArrayType::new(DataType::Double, false)));
+    let sql = r#"{"type":"array","elementType":"double","containsNull":false}"#;
+    let jvm = format!(
+        r#"{{"type":"udt","class":"org.apache.spark.sql.test.ExamplePointUDT","pyClass":null,"sqlType":{sql}}}"#
+    );
+    let parsed = DataType::from_json(&jvm).unwrap();
+    assert_eq!(
+        parsed,
+        DataType::Udt(Arc::new(UdtType::jvm(
+            storage.clone(),
+            "org.apache.spark.sql.test.ExamplePointUDT".to_owned(),
+            None
+        )))
+    );
+    assert_eq!(parsed.json(), jvm);
+    assert_eq!(parsed.simple_string(), "examplepoint");
+
+    let py = format!(
+        r#"{{"type":"udt","pyClass":"__main__.PyOnlyUDT","serializedClass":"gAWV","sqlType":{sql}}}"#
+    );
+    let parsed = DataType::from_json(&py).unwrap();
+    assert_eq!(
+        parsed,
+        DataType::Udt(Arc::new(UdtType::python(
+            storage,
+            "__main__.PyOnlyUDT".to_owned(),
+            "gAWV".to_owned()
+        )))
+    );
+    assert_eq!(parsed.json(), py);
+    assert_eq!(parsed.simple_string(), "pythonuserdefined");
+    assert_eq!(parsed.catalog_string(), "array<double>");
+}
+
+/// Spark 4.2.0's `fromJson` refuses every shape but its two (`spark-4.2.0-probe.txt`); so does Krishiv's reader.
+#[test]
+fn a_udt_json_with_any_other_key_set_does_not_parse() {
+    for json in [
+        r#"{"type":"udt","sqlType":"integer"}"#,
+        r#"{"type":"udt","class":"c","serializedClass":"s","sqlType":"integer"}"#,
+        r#"{"type":"udt","class":"c","sqlType":"integer"}"#,
+        r#"{"type":"udt","pyClass":"p","sqlType":"integer"}"#,
+        r#"{"type":"udt","class":null,"pyClass":null,"sqlType":"integer"}"#,
+        r#"{"type":"udt","class":"c","pyClass":"p","serializedClass":"s","sqlType":"integer"}"#,
+        r#"{"type":"udt","pyClass":null,"serializedClass":"s","sqlType":"integer"}"#,
+        r#"{"type":"udt","pyClass":"p","serializedClass":null,"sqlType":"integer"}"#,
+    ] {
+        assert!(DataType::from_json(json).is_err(), "{json}");
+    }
+    for json in [
+        r#"{"type":"udt","class":"c","pyClass":"p","sqlType":"integer"}"#,
+        r#"{"type":"udt","class":"c","pyClass":null,"sqlType":"integer"}"#,
+        r#"{"type":"udt","pyClass":"p","serializedClass":"s","sqlType":"integer"}"#,
+    ] {
+        assert_eq!(DataType::from_json(json).unwrap().json(), json);
+    }
+}
+
+/// Two JVM UDTs of one class are equal whatever Python class they carry (Spark compares the JVM class).
+#[test]
+fn a_jvm_udt_is_equal_by_its_jvm_class_alone() {
+    let a = DataType::Udt(Arc::new(UdtType::jvm(
+        DataType::Integer,
+        "c.PointUDT".to_owned(),
+        Some("p.One".to_owned()),
+    )));
+    let b = DataType::Udt(Arc::new(UdtType::jvm(
+        DataType::Integer,
+        "c.PointUDT".to_owned(),
+        None,
+    )));
+    assert_eq!(a, b);
+}
+
+/// A UDT inside a struct that needs a tag for another reason keeps its class: the tag is the whole type's JSON.
+#[test]
+fn a_udt_inside_a_tagged_struct_reads_back_as_the_udt() {
+    let storage = DataType::Array(Arc::new(ArrayType::new(DataType::Double, false)));
+    let u = udt("pkg.PointUDT", storage.clone());
+    let outer = DataType::Struct(StructType::new(vec![
+        StructField::new("s", DataType::String, true),
+        StructField::new("p", u, true),
+    ]));
+    let arrow = ArrowType::Struct(
+        vec![
+            Field::new("s", ArrowType::Binary, true),
+            Field::new("p", storage.to_arrow(), true),
+        ]
+        .into(),
+    );
+    let field = outer.to_arrow_field_with_storage("c", arrow, true).unwrap();
+    assert_eq!(DataType::from_arrow_field(&field).unwrap(), outer);
+}
+
+/// Spark 4.2.0 (`tests/spark-golden/udt/spark-4.2.0-collated-probe.txt`): a collation under a UDT is written inline
+/// in the UDT's `sqlType`, also when the UDT is a struct field (whose own metadata stays empty), and reads back.
+#[test]
+fn a_collation_under_a_udt_in_a_struct_field_survives_the_json() {
+    let lcase = DataType::CollatedString(crate::Collation::parse("UTF8_LCASE").unwrap());
+    let array = DataType::Array(Arc::new(ArrayType::new(lcase.clone(), false)));
+    for storage in [lcase, array] {
+        let outer = DataType::Struct(StructType::new(vec![StructField::new(
+            "p",
+            udt("pkg.TextUDT", storage),
+            true,
+        )]));
+        let json = outer.json();
+        assert!(!json.contains("__COLLATIONS"), "{json}");
+        assert!(json.contains("collate UTF8_LCASE"), "{json}");
+        assert_eq!(DataType::from_json(&json).unwrap(), outer, "{json}");
+    }
+}
+
+/// A UDT at any depth is its storage type to the engine.
+#[test]
+fn without_udts_replaces_a_udt_at_any_depth_by_its_storage_type() {
+    let storage = DataType::Array(Arc::new(ArrayType::new(DataType::Double, false)));
+    let nested = DataType::Struct(StructType::new(vec![StructField::new(
+        "p",
+        DataType::Array(Arc::new(ArrayType::new(
+            udt("pkg.PointUDT", storage.clone()),
+            true,
+        ))),
+        true,
+    )]));
+    let expected = DataType::Struct(StructType::new(vec![StructField::new(
+        "p",
+        DataType::Array(Arc::new(ArrayType::new(storage, true))),
+        true,
+    )]));
+    assert_eq!(nested.without_udts(), expected);
+}
+
+/// A collated string inside a UDT's storage counts.
+#[test]
+fn a_udt_over_a_collated_string_contains_a_collation() {
+    let lcase = DataType::CollatedString(crate::Collation::parse("UTF8_LCASE").unwrap());
+    assert!(udt("pkg.TextUDT", lcase).contains_collation());
+    assert!(!udt("pkg.TextUDT", DataType::String).contains_collation());
+}
+
+/// A UDT field is stored as its SQL type and reads back as the UDT through the field tag.
+#[test]
+fn a_udt_field_reads_back_as_the_udt() {
+    let storage = DataType::Array(Arc::new(ArrayType::new(DataType::Double, false)));
+    let u = DataType::Udt(Arc::new(UdtType::jvm(
+        storage.clone(),
+        "pkg.PointUDT".to_owned(),
+        None,
+    )));
+    let field = u.to_arrow_field("p", true);
+    assert_eq!(field.data_type(), &storage.to_arrow());
+    assert_eq!(DataType::from_arrow_field(&field).unwrap(), u);
+    // Without the tag the column is just its storage type.
+    let bare = Field::new("p", storage.to_arrow(), true);
+    assert_eq!(DataType::from_arrow_field(&bare).unwrap(), storage);
+    // A UDT nested in an array keeps its class too.
+    let nested = DataType::Array(Arc::new(ArrayType::new(u, true)));
+    assert_eq!(
+        DataType::from_arrow_field(&nested.to_arrow_field("a", true)).unwrap(),
+        nested
+    );
+}
+
+/// A JVM UDT and a Python-only one with the same class name and storage are different types (Spark's
+/// `PythonUserDefinedType` is its own class), and a hash set keeps both.
+#[test]
+fn a_jvm_and_a_python_only_udt_of_one_class_name_are_not_equal() {
+    let jvm = udt("pkg.PointUDT", DataType::Integer);
+    let python = DataType::Udt(Arc::new(UdtType::python(
+        DataType::Integer,
+        "pkg.PointUDT".to_owned(),
+        "gAWV".to_owned(),
+    )));
+    assert_ne!(jvm, python);
+    let set: std::collections::HashSet<DataType> = [jvm, python].into_iter().collect();
+    assert_eq!(set.len(), 2);
+}
+
+/// The field tag of a UDT over an INDETERMINATE collation reads back (`string collate null`).
+#[test]
+fn a_udt_over_an_indeterminate_collation_reads_back_from_its_arrow_field() {
+    let t = udt(
+        "pkg.TextUDT",
+        DataType::CollatedString(crate::Collation::INDETERMINATE),
+    );
+    let field = t.to_arrow_field("p", true);
+    assert_eq!(DataType::from_arrow_field(&field).unwrap(), t);
+}
+
+#[test]
+fn nanosecond_timestamps_follow_the_precision() {
+    assert_eq!(DataType::timestamp_ntz(6).unwrap(), DataType::TimestampNtz);
+    assert_eq!(DataType::timestamp_ltz(0).unwrap(), DataType::Timestamp);
+    let ntz = DataType::timestamp_ntz(8).unwrap();
+    assert_eq!(ntz, DataType::TimestampNtzNanos { precision: 8 });
+    assert_ne!(ntz, DataType::timestamp_ntz(9).unwrap());
+    assert_eq!(
+        ntz.to_arrow(),
+        ArrowType::Timestamp(TimeUnit::Nanosecond, None)
+    );
+    assert!(ntz.is_valid_storage(&ntz.to_arrow()));
+    let ltz = DataType::timestamp_ltz(9).unwrap();
+    assert!(ltz.is_valid_storage(&ltz.to_arrow()));
+    assert!(!ltz.is_valid_storage(&ntz.to_arrow()));
+    assert!(DataType::timestamp_ltz(10).is_err());
 }

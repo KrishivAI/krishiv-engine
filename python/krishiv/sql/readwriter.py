@@ -9,52 +9,182 @@ string through unchanged.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
-from krishiv.errors import PySparkValueError, not_expected_type
+from krishiv.errors import (
+    AnalysisException,
+    PySparkTypeError,
+    PySparkValueError,
+    not_expected_type,
+    unsupported_feature,
+)
 from krishiv.sql.column import Column
 from krishiv.sql.dataframe import DataFrame
+from krishiv.sql.types import StructType
 
 if TYPE_CHECKING:
     from krishiv.sql.session import SparkSession
 
 
+def _refuse_jdbc(source: str) -> None:
+    """``format('jdbc')`` fails where it is named, not later as a wrong-typed ``path``."""
+    if isinstance(source, str) and source.lower() == "jdbc":
+        raise unsupported_feature("the jdbc data source (there is no JDBC data source)")
+
+
+def _schema_type_error(schema: object) -> PySparkTypeError:
+    """`NOT_EXPECTED_TYPE` for a reader schema that is neither a :class:`StructType` nor a DDL string."""
+    return PySparkTypeError(
+        errorClass="NOT_EXPECTED_TYPE",
+        messageParameters={
+            "arg_name": "schema",
+            "expected_type": "str or struct type",
+            "arg_type": type(schema).__name__,
+        },
+    )
+
+
 class DataFrameReader:
+    """Reads files and tables into DataFrames.
+
+    ``spark.read.format(...).option(...).load(path)``, or the ``csv``, ``json`` and ``parquet`` shorthands.
+    """
+
     def __init__(self, session: SparkSession) -> None:
         self._session = session
         self._format = "parquet"
         self._options: list[tuple[str, str]] = []
+        # The user's schema as (JSON of a StructType, DDL string): one of them, or neither.
+        self._schema: tuple[str | None, str | None] = (None, None)
 
     def format(self, source: str) -> DataFrameReader:
+        """Sets the data source format (``parquet``, ``csv``, ``json`` ...)."""
+        _refuse_jdbc(source)
         self._format = source
         return self
 
+    def schema(self, schema: StructType | str) -> DataFrameReader:
+        """The input schema: a :class:`StructType` or a DDL string (``"a INT,
+        b STRING"``). The files are read as its columns, never inferred; as in
+        Spark, partition columns found under the path come last (one the schema
+        names takes its type) and every column reads as nullable."""
+        if isinstance(schema, StructType):
+            self._schema = (schema.json(), None)
+        elif isinstance(schema, str):
+            self._schema = (None, schema)
+        else:
+            raise _schema_type_error(schema)
+        return self
+
     def option(self, key: str, value: object) -> DataFrameReader:
+        """Adds one reader option."""
         self._options.append((key, _option_text(value)))
         return self
 
     def options(self, **options: object) -> DataFrameReader:
+        """Adds several reader options."""
         for key, value in options.items():
             self.option(key, value)
         return self
 
     def load(self, path: str | list[str] | None = None, format: str | None = None, **options: object) -> DataFrame:
+        """Reads ``path`` in the configured format."""
         if format is not None:
             self.format(format)
+        schema = options.pop("schema", None)
+        if isinstance(schema, (StructType, str)):
+            self.schema(schema)
+        elif schema is not None:
+            raise _schema_type_error(schema)
         self.options(**options)
+        from krishiv.sql import datasource
+        from krishiv.sql.datasource import CaseInsensitiveDict
+
+        entry = datasource.registered(self._session, self._format) if isinstance(self._format, str) else None
+        if entry is not None:
+            opts = CaseInsensitiveDict(self._options)
+            if path is not None:
+                if isinstance(path, list) and len(path) != 1:
+                    raise not_expected_type("path", "str", path)
+                opts["path"] = path if isinstance(path, str) else path[0]
+            user_schema: StructType | str | None = self._schema[0] or self._schema[1]
+            if self._schema[0] is not None:
+                user_schema = StructType.fromJson(json.loads(self._schema[0]))
+            return datasource.load(self._session, entry, opts, user_schema)
         if path is None:
             raise not_expected_type("path", "str or list of str", path)
         paths = [path] if isinstance(path, str) else list(path)
-        return DataFrame(self._session._native.read(self._format, paths, self._options), self._session)
+        schema_json, schema_ddl = self._schema
+        native = self._session._native.read(self._format, paths, self._options, schema_json, schema_ddl)
+        native.schema()  # as Spark resolves the relation at the read: a missing path raises here (PY-080)
+        return DataFrame(native, self._session)
 
-    def parquet(self, *paths: str) -> DataFrame:
-        return self.load(list(paths), format="parquet")
+    def parquet(self, *paths: str, **options: object) -> DataFrame:
+        """Reads Parquet file(s) at ``paths``. As PySpark's: only the options below are read from
+        ``options``, and one given as ``None`` is not set."""
+        names = (
+            "mergeSchema",
+            "pathGlobFilter",
+            "recursiveFileLookup",
+            "modifiedBefore",
+            "modifiedAfter",
+            "datetimeRebaseMode",
+            "int96RebaseMode",
+        )
+        given = {k: options[k] for k in names if options.get(k) is not None}
+        return self.load(list(paths), format="parquet", **given)
 
     def csv(self, path: str | list[str], **options: object) -> DataFrame:
+        """Reads CSV file(s) at ``path``."""
         return self.load(path, format="csv", **options)
 
     def json(self, path: str | list[str], **options: object) -> DataFrame:
+        """Reads JSON-lines file(s) at ``path``."""
         return self.load(path, format="json", **options)
+
+    def text(
+        self,
+        paths: str | list[str],
+        wholetext: bool = False,
+        lineSep: str | None = None,
+        pathGlobFilter: str | None = None,
+        recursiveFileLookup: bool | None = None,
+        modifiedBefore: str | None = None,
+        modifiedAfter: str | None = None,
+    ) -> DataFrame:
+        """Reads text files into a DataFrame with one string column ``value`` per line (the whole
+        file per row with ``wholetext``)."""
+        options: dict[str, object] = {
+            "wholetext": wholetext,
+            "lineSep": lineSep,
+            "pathGlobFilter": pathGlobFilter,
+            "recursiveFileLookup": recursiveFileLookup,
+            "modifiedBefore": modifiedBefore,
+            "modifiedAfter": modifiedAfter,
+        }
+        # As PySpark's shortcuts: an option given as ``None`` is not set; ``wholetext=False`` is forwarded so it
+        # resets an earlier ``True`` on a reused reader.
+        given = {k: v for k, v in options.items() if v is not None}
+        return self.load(paths, format="text", **given)
+
+    def table(self, tableName: str) -> DataFrame:
+        """The table or view ``tableName`` as a DataFrame (as ``spark.table``)."""
+        if not isinstance(tableName, str):
+            raise not_expected_type("tableName", "str", tableName)
+        return self._session.table(tableName)
+
+    def orc(self, path: str | list[str], **options: object) -> DataFrame:
+        """Not supported: the engine reads no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+        return self.load(path, format="orc", **options)
+
+    def xml(self, path: str | list[str], **options: object) -> DataFrame:
+        """Not supported: the engine reads no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+        raise unsupported_feature("reading the xml format")
+
+    def jdbc(self, *args: object, **kwargs: object) -> DataFrame:
+        """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+        raise unsupported_feature("reading from JDBC")
 
 
 class DataFrameWriter:
@@ -79,8 +209,10 @@ class DataFrameWriter:
         self._partition_by: list[str] = []
         self._bucket_by: tuple[int, list[str]] | None = None
         self._sort_by: list[str] | None = None
+        self._cluster_by: list[str] = []
 
     def format(self, source: str) -> DataFrameWriter:
+        _refuse_jdbc(source)
         self._format = source
         self._format_set = True
         return self
@@ -139,6 +271,33 @@ class DataFrameWriter:
         self._bucket_by = (numBuckets, names)
         return self
 
+    def _assert_not_bucketed(self, operation: str) -> None:
+        """Spark's refusal of a bucketed save, or of ``sortBy`` without ``bucketBy``."""
+        if self._bucket_by is None and self._sort_by is None:
+            return
+        if self._bucket_by is None:
+            raise AnalysisException(errorClass="SORT_BY_WITHOUT_BUCKETING", messageParameters={}, sqlState="42601")
+        code = "_LEGACY_ERROR_TEMP_1312" if self._sort_by is None else "_LEGACY_ERROR_TEMP_1313"
+        raise AnalysisException(errorClass=code, messageParameters={"operation": operation})
+
+    def clusterBy(self, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter:
+        """Clusters the output by ``col`` (and ``cols``); each call replaces the columns of the one
+        before. The engine has no clustered tables: ``save`` and ``saveAsTable`` then fail with
+        ``KRISHIV_UNSUPPORTED_FEATURE``."""
+        if isinstance(col, list | tuple):
+            if cols:
+                raise PySparkValueError(
+                    errorClass="CANNOT_SET_TOGETHER", messageParameters={"arg_list": "col and cols"}
+                )
+            names = list(col)
+        else:
+            names = [col, *cols]
+        for n in names:
+            if not isinstance(n, str):
+                raise not_expected_type("col", "str", n)
+        self._cluster_by = names
+        return self
+
     def sortBy(self, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter:
         """Sorts each bucket by ``col`` (and ``cols``); needs ``bucketBy``."""
         if isinstance(col, list | tuple):
@@ -191,6 +350,7 @@ class DataFrameWriter:
         if partitionBy is not None:
             self.partitionBy(partitionBy)
         self.options(**{k: v for k, v in options.items() if v is not None})
+        self._refuse_cluster_by()
         self._df._df.write_table(
             insert_into,
             name,
@@ -218,8 +378,26 @@ class DataFrameWriter:
             self.partitionBy(partitionBy)
         # As PySpark's shortcuts do, skip options given as ``None``.
         self.options(**{k: v for k, v in options.items() if v is not None})
+        from krishiv.sql import datasource
+        from krishiv.sql.datasource import CaseInsensitiveDict
+
+        self._refuse_cluster_by()
+        entry = datasource.registered(self._df._session, self._format) if self._format_set else None
+        if entry is not None:
+            opts = CaseInsensitiveDict(self._options)
+            if path is not None:
+                opts["path"] = path
+            # Spark's `saveInternal` asserts "not bucketed" first.
+            self._assert_not_bucketed("save")
+            if self._partition_by:
+                raise unsupported_feature(
+                    "DataFrameWriter.partitionBy on a Python data source (its writer receives every row)"
+                )
+            datasource.save(self._df._session, entry, self._df, self._mode, opts)
+            return
         if path is None:
             raise not_expected_type("path", "str", path)
+        self._refuse_cluster_by()
         self._df._df.write(
             self._format,
             self._mode,
@@ -229,6 +407,28 @@ class DataFrameWriter:
             self._bucket_by,
             self._sort_by,
         )
+
+    def _refuse_cluster_by(self) -> None:
+        if self._cluster_by:
+            raise unsupported_feature("DataFrameWriter.clusterBy (clustered tables)")
+
+    def orc(
+        self,
+        path: str,
+        mode: str | None = None,
+        partitionBy: str | list[str] | tuple[str, ...] | None = None,
+        compression: str | None = None,
+    ) -> None:
+        """Not supported: the engine writes no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+        self.save(path, format="orc", mode=mode, partitionBy=partitionBy, compression=compression)
+
+    def xml(self, path: str, **options: object) -> None:
+        """Not supported: the engine writes no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+        raise unsupported_feature("writing the xml format")
+
+    def jdbc(self, *args: object, **kwargs: object) -> None:
+        """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+        raise unsupported_feature("writing to JDBC")
 
     def parquet(
         self,

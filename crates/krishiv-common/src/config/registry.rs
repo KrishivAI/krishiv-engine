@@ -2,32 +2,131 @@
 //! The config entries. Add new entries here and to [`REGISTRY`].
 
 use super::registry_join::{
+    EXEC_COALESCE_INPUT, EXEC_DATAFLOW_SCHEDULING, EXEC_JOIN_DIRECT_INDEX,
     EXEC_JOIN_FUSE_PROBE_SELECT, EXEC_JOIN_IDLE_SPILL_AFTER, EXEC_JOIN_ROW_LAYOUT,
+    EXEC_JOIN_SMJ_BUFFER_BYTES, EXEC_JOIN_STRATEGY, SQL_ASOF_JOIN_ENABLED,
+    SQL_SORT_MERGE_ASOF_JOIN_ENABLED,
 };
 use std::borrow::Cow;
 use std::time::Duration;
 
 use super::{
     ConfigEntry, ConfigValue, Scope, SettableBy, ValueType,
+    agg_output_filter::EXEC_AGG_OUTPUT_FILTER, agg_top_n_bound::EXEC_AGG_TOP_N_BOUND,
     build_projection::EXEC_JOIN_BUILD_PROJECTION, direct_keys::EXEC_AGG_DIRECT_KEYS,
-    join_cost::JOIN_COST, partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE, join_cost::JOIN_COST,
+    partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    scan_instance::EXEC_SCAN_INSTANCE_PROJECTION,
 };
 
 mod python;
-pub use python::{ARROW_MAX_RECORDS_PER_BATCH, PYTHON_UDF_ARROW_ENABLED, PYTHON_UDF_THREADS};
+pub use python::{
+    ARROW_MAX_RECORDS_PER_BATCH, ARROW_PYSPARK_VALIDATE_SCHEMA, PYTHON_UDF_ARROW_ENABLED,
+    PYTHON_UDF_THREADS, PYTHON_UDTF_ARROW_ENABLED, PYTHON_WORKER_ALLOW_FORK,
+    PYTHON_WORKER_EXECUTABLES, PYTHON_WORKER_IDLE_TIMEOUT, PYTHON_WORKER_MAX_PER_SESSION,
+    PYTHON_WORKER_MAX_PER_TENANT, PYTHON_WORKER_MAX_TOTAL, PYTHON_WORKER_MEMORY_LIMIT,
+    PYTHON_WORKER_TENANT_MEMORY_LIMIT, UDF_SANDBOX,
+};
+mod access;
+mod advisor;
+mod connect_client;
+mod lakehouse;
 mod optimizer;
 mod result_cache;
-pub use optimizer::{SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW};
+mod runtime_filter;
+mod runtime_filter_bloom;
+mod server;
+mod sql_session;
+mod ui_embed;
+pub use access::{
+    ACCESS_EXTERNAL_ENDPOINT, ACCESS_EXTERNAL_SECURABLES, ACCESS_EXTERNAL_TIMEOUT,
+    ACCESS_EXTERNAL_TOKEN, ACCESS_PROVIDER, IO_EGRESS_ALLOWED_CIDRS, IO_EGRESS_PRIVATE_ADDRESSES,
+    IO_EGRESS_PROXY,
+};
+pub use advisor::{
+    ADVISOR_ENABLED, ADVISOR_MAX_HINTS, ADVISOR_MEMORY_WAIT_FACTOR, ADVISOR_MEMORY_WAIT_MIN_TIME,
+    ADVISOR_MISSING_STATS_MIN_Q_ERROR, ADVISOR_MISSING_STATS_MIN_ROWS,
+    ADVISOR_RUNTIME_FILTER_MIN_DROP_PERCENT, ADVISOR_RUNTIME_FILTER_MIN_PROBE_ROWS,
+    ADVISOR_SKEW_FACTOR, ADVISOR_SKEW_MIN_ROWS, ADVISOR_SKEW_MIN_TIME, ADVISOR_SPILL_MIN_BYTES,
+    ADVISOR_SPILL_MIN_PERCENT,
+};
+pub use connect_client::{
+    ARROW_PYSPARK_SELF_DESTRUCT_ENABLED, ARROW_USE_LARGE_VAR_TYPES,
+    LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES, LOCAL_RELATION_CACHE_THRESHOLD,
+    LOCAL_RELATION_CHUNK_SIZE_BYTES, LOCAL_RELATION_CHUNK_SIZE_ROWS, LOCAL_RELATION_SIZE_LIMIT,
+    PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY, PANDAS_INFER_DICT_AS_MAP, PANDAS_STRUCT_HANDLING_MODE,
+    PYSPARK_INFER_NESTED_DICT_AS_STRUCT, PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
+    PYSPARK_LEGACY_INFER_MAP_FROM_FIRST, REPL_EAGER_EVAL_ENABLED, REPL_EAGER_EVAL_MAX_NUM_ROWS,
+    REPL_EAGER_EVAL_TRUNCATE, SQL_TIMESTAMP_TYPE,
+};
+pub use lakehouse::{
+    CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
+    CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE, CATALOG_MAX_COLUMNS, CATALOG_MAX_METADATA_BYTES,
+    CATALOG_REQUEST_TIMEOUT, CATALOG_VENDED_DEFAULT_TTL, CATALOG_VENDED_MAX_ENTRIES,
+    DELTA_LOG_THREADS, DELTA_MAX_COMMIT_ATTEMPTS, DELTA_SNAPSHOT_CACHE_MAX_BYTES,
+    ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_MANIFEST_CACHE_BYTES, ICEBERG_WRITE_MAX_OPEN_FILES,
+    ICEBERG_WRITE_STATISTICS_ENABLED, WRITE_COMMIT_RETRY_TIMEOUT, WRITE_IDEMPOTENCY_KEY,
+};
+pub use optimizer::{
+    DERIVED_KEYS_ABOVE, DISCOVER_KEYS, DISCOVER_KEYS_TIMEOUT, EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
+    GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
+    PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER,
+    SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+};
 pub use result_cache::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
+pub use runtime_filter::{
+    RUNTIME_FILTER_ADAPTIVE_MAX_PASS_PERCENT, RUNTIME_FILTER_ADAPTIVE_MIN_ROWS,
+    RUNTIME_FILTER_BLOOM_ENABLED, RUNTIME_FILTER_BLOOM_MAX_BYTES, RUNTIME_FILTER_BLOOM_MAX_ITEMS,
+    RUNTIME_FILTER_BLOOM_MIN_APPLICATION_ROWS, RUNTIME_FILTER_ENABLED,
+    RUNTIME_FILTER_EXACT_SET_MAX_VALUES, RUNTIME_FILTER_IN_LIST_MAX_VALUES,
+};
+pub use runtime_filter_bloom::{
+    RUNTIME_FILTER_BLOOM_AT_SCALE, RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_EQUATED_SITES,
+    RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
+};
+// Every public item of `server` is a config entry (Connect, Flight SQL, server).
+pub use server::*;
+pub use sql_session::{
+    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_PARQUET_INFER_EMPTY_FILES,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
+    MAP_KEY_DEDUP_POLICY, SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH,
+    SQL_PATH_ENABLED, STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED,
+};
+pub use ui_embed::{
+    UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
+};
 
 const MIB: u64 = 1024 * 1024;
 
 /// Every registered entry. Order is irrelevant; docs sort by key.
 pub static REGISTRY: &[&ConfigEntry] = &[
     &ANSI_ENABLED,
+    &SQL_TIMESTAMP_TYPE,
+    &PANDAS_STRUCT_HANDLING_MODE,
+    &REPL_EAGER_EVAL_ENABLED,
+    &REPL_EAGER_EVAL_MAX_NUM_ROWS,
+    &REPL_EAGER_EVAL_TRUNCATE,
+    &LOCAL_RELATION_CACHE_THRESHOLD,
+    &LOCAL_RELATION_SIZE_LIMIT,
+    &LOCAL_RELATION_CHUNK_SIZE_ROWS,
+    &LOCAL_RELATION_CHUNK_SIZE_BYTES,
+    &LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
+    &PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY,
+    &PANDAS_INFER_DICT_AS_MAP,
+    &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
+    &PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
+    &PYSPARK_LEGACY_INFER_MAP_FROM_FIRST,
+    &ARROW_USE_LARGE_VAR_TYPES,
+    &ARROW_PYSPARK_SELF_DESTRUCT_ENABLED,
     &SESSION_TIME_ZONE,
+    &IO_TEXT_TIME_NANOS,
+    &IO_TEXT_INFER_TIME,
+    &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_TEXT_SECOND_OFFSETS,
     &SQL_PATH_ENABLED,
     &SCHEMA_LEVEL_COLLATIONS_ENABLED,
+    &TIME_TRAVEL_AT_SYNTAX_ENABLED,
     &SQL_DEFAULT_PATH,
     &STORE_ASSIGNMENT_POLICY,
     &CTE_PRECEDENCE_POLICY,
@@ -37,16 +136,25 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EXEC_BATCH_SIZE,
     &EXEC_AGG_ROW_LAYOUT,
     &EXEC_AGG_DIRECT_KEYS,
+    &EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
+    &EXEC_AGG_OUTPUT_FILTER,
+    &EXEC_AGG_TOP_N_BOUND,
     &EXEC_DEBUG_PLAN_ROUND_TRIP,
     &EXEC_JOIN_ROW_LAYOUT,
+    &EXEC_JOIN_DIRECT_INDEX,
     &EXEC_JOIN_BUILD_SIDE,
     &EXEC_JOIN_BUILD_PROJECTION,
+    &EXEC_SCAN_INSTANCE_PROJECTION,
     &EXEC_JOIN_RADIX_BITS,
     &EXEC_JOIN_STRATEGY,
     &EXEC_JOIN_SMJ_BUFFER_BYTES,
     &EXEC_JOIN_SHARED_BROADCAST_BYTES,
     &EXEC_JOIN_FUSE_PROBE_SELECT,
+    &EXEC_COALESCE_INPUT,
+    &EXEC_DATAFLOW_SCHEDULING,
     &EXEC_JOIN_IDLE_SPILL_AFTER,
+    &SQL_ASOF_JOIN_ENABLED,
+    &SQL_SORT_MERGE_ASOF_JOIN_ENABLED,
     &EXEC_SEED,
     &EXEC_SORT_HASH_BUCKETS,
     &SHUFFLE_PARTITIONS_HINT,
@@ -57,27 +165,77 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &MEMORY_ABORT_RELEASE_TIMEOUT,
     &MEMORY_SPILL_SCRATCH_RESERVE,
     &MEMORY_RESIDENT_GUARD,
+    &MEMORY_RELEASE_AT_QUERY_END,
     &SESSION_MEMORY_LIMIT,
     &SYSTEM_QUERIES_CAPACITY,
+    &HISTORY_PATH,
+    &COMPUTE_ID,
+    &EVENTS_FILE_PATH,
+    &EVENTS_FILE_MAX_BYTES,
+    &EVENTS_FILE_MAX_FILES,
+    &EVENTS_TEXT_MAX_BYTES,
+    &EVENTS_QUEUE_CAPACITY,
+    &ADVISOR_ENABLED,
+    &ADVISOR_SPILL_MIN_PERCENT,
+    &ADVISOR_SPILL_MIN_BYTES,
+    &ADVISOR_MEMORY_WAIT_FACTOR,
+    &ADVISOR_MEMORY_WAIT_MIN_TIME,
+    &ADVISOR_SKEW_FACTOR,
+    &ADVISOR_SKEW_MIN_TIME,
+    &ADVISOR_SKEW_MIN_ROWS,
+    &ADVISOR_MISSING_STATS_MIN_Q_ERROR,
+    &ADVISOR_MISSING_STATS_MIN_ROWS,
+    &ADVISOR_RUNTIME_FILTER_MIN_PROBE_ROWS,
+    &ADVISOR_RUNTIME_FILTER_MIN_DROP_PERCENT,
+    &ADVISOR_MAX_HINTS,
+    &HISTORY_LITERALS,
+    &HISTORY_MAX_BYTES,
     &UI_ENABLED,
+    &UI_ALLOWED_HOSTS,
+    &UI_ALLOWED_ORIGINS,
+    &UI_EMBED_HIDE_ATTRIBUTION,
+    &UI_EMBED_LINK_TTL,
     &SYSTEM_QUERY_TEXT_MAX_BYTES,
     &SYSTEM_QUERY_TEXT_LITERALS,
     &QUERY_MAX_EXECUTION_TIME,
     &QUERY_MAX_QUEUED_TIME,
     &CACHE_MAX_BYTES,
+    &CACHE_DEFAULT_STORAGE_LEVEL,
+    &CHECKPOINT_DIR,
     &DETERMINISTIC_ORDER,
     &RESULT_CACHE_ENABLED,
     &RESULT_CACHE_TTL,
     &RESULT_CACHE_MAX_BYTES,
     &SUBQUERY_AS_WINDOW,
+    &LATE_PAYLOAD_JOIN,
+    &PAYLOAD_ABOVE_AGGREGATE,
+    &DISCOVER_KEYS,
+    &DISCOVER_KEYS_TIMEOUT,
+    &GROUP_KEY_CODE,
+    &GROUP_KEY_CODE_MULTI_DIMENSION,
+    &DERIVED_KEYS_ABOVE,
+    &EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     &SHARE_REPEATED_SUBTREES,
+    &SHARE_FILTERED_SCANS,
+    &ROLLUP_FROM_PARENT,
+    &SHARE_LITERAL_INSTANCES,
+    &SEMI_ANTI_JOIN_ORDER,
+    &PRESERVED_SIDE_SEMI_JOIN,
+    &JOIN_PRUNE_FIRST,
     &SPILL_DIR,
+    &WORKLOAD_RESOURCE_GROUPS_FILE,
+    &CONNECT_PYTHON_FUNCTIONS_CATALOG,
     &SPILL_MAX_BYTES,
     &SPILL_COMPRESSION,
     &SPILL_ZSTD_LEVEL,
     &SPILL_DROP_BEHIND_BYTES,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    &RUNTIME_FILTER_BLOOM_AT_SCALE,
+    &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
+    &RUNTIME_FILTER_EQUATED_SITES,
+    &RUNTIME_FILTER_RESIDUAL_BOUNDS,
+    &RUNTIME_FILTER_SMALL_TABLE_WAIT,
     &IO_STRICT_OPTIONS,
     &FILES_MAX_PARTITION_BYTES,
     &FILES_OPEN_COST_IN_BYTES,
@@ -89,6 +247,22 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &LEAF_NODE_DEFAULT_PARALLELISM,
     &IO_MAX_CONCURRENT_REQUESTS,
     &IO_BLOCKING_THREADS,
+    &DELTA_LOG_THREADS,
+    &DELTA_MAX_COMMIT_ATTEMPTS,
+    &DELTA_SNAPSHOT_CACHE_MAX_BYTES,
+    &WRITE_COMMIT_RETRY_TIMEOUT,
+    &WRITE_IDEMPOTENCY_KEY,
+    &CATALOG_MAX_METADATA_BYTES,
+    &ICEBERG_MANIFEST_CACHE_BYTES,
+    &ICEBERG_WRITE_MAX_OPEN_FILES,
+    &ICEBERG_COMMIT_MAX_INTERVENING,
+    &ICEBERG_WRITE_STATISTICS_ENABLED,
+    &CATALOG_MAX_COLUMNS,
+    &CATALOG_REQUEST_TIMEOUT,
+    &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
+    &CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
+    &CATALOG_VENDED_DEFAULT_TTL,
+    &CATALOG_VENDED_MAX_ENTRIES,
     &IO_COALESCE_BYTES,
     &IO_COALESCE_WASTE_BYTES,
     &IO_COALESCE_WASTE_DIVISOR,
@@ -102,6 +276,16 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_METADATA_CACHE_BYTES,
     &IO_CACHE_ENABLED,
     &IO_CACHE_PATH,
+    &IO_LOCAL_ALLOWED_ROOTS,
+    &ACCESS_PROVIDER,
+    &ACCESS_EXTERNAL_ENDPOINT,
+    &ACCESS_EXTERNAL_TIMEOUT,
+    &ACCESS_EXTERNAL_TOKEN,
+    &ACCESS_EXTERNAL_SECURABLES,
+    &IO_OBJECT_STORE_ALLOWED_PREFIXES,
+    &IO_EGRESS_PRIVATE_ADDRESSES,
+    &IO_EGRESS_ALLOWED_CIDRS,
+    &IO_EGRESS_PROXY,
     &IO_CACHE_DISK_BYTES,
     &IO_CACHE_BLOCK_BYTES,
     &IO_CACHE_MEMORY_BYTES,
@@ -119,6 +303,8 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &RUNTIME_FILTER_ADAPTIVE_MAX_PASS_PERCENT,
     &RUNTIME_FILTER_ADAPTIVE_MIN_ROWS,
     &WINDOW_GROUP_LIMIT_THRESHOLD,
+    &UNION_OUTPUT_PARTITIONING,
+    &CONNECT_MAX_PLAN_DEPTH,
     &LATE_FETCH_MAX_ROWS,
     &CTE_RECURSION_LEVEL_LIMIT,
     &CTE_RECURSION_ROW_LIMIT,
@@ -136,123 +322,78 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &AGENT_GATE_BYTES,
     &SHARE_CTE_INSTANCES,
     &EAGER_AGGREGATION,
+    &PRE_AGGREGATE_EXPAND,
     &ARROW_MAX_RECORDS_PER_BATCH,
+    &ARROW_PYSPARK_VALIDATE_SCHEMA,
     &PYTHON_UDF_ARROW_ENABLED,
+    &PYTHON_UDTF_ARROW_ENABLED,
     &PYTHON_UDF_THREADS,
+    &UDF_SANDBOX,
+    &PYTHON_WORKER_EXECUTABLES,
+    &PYTHON_WORKER_IDLE_TIMEOUT,
+    &PYTHON_WORKER_MAX_PER_SESSION,
+    &PYTHON_WORKER_MAX_TOTAL,
+    &PYTHON_WORKER_MAX_PER_TENANT,
+    &PYTHON_WORKER_MEMORY_LIMIT,
+    &PYTHON_WORKER_TENANT_MEMORY_LIMIT,
+    &PYTHON_WORKER_ALLOW_FORK,
     &JOIN_ENUMERATOR,
     &JOIN_DP_LIMIT,
     &NDV_SAMPLING_ENABLED,
     &NDV_SAMPLING_ROWS,
     &NDV_SAMPLING_TIMEOUT,
     &JOIN_COST,
+    &CONNECT_PORT,
+    &CONNECT_ADDRESS,
+    &CONNECT_MAX_INBOUND_MESSAGE_SIZE,
+    &CONNECT_KEEPALIVE_ENABLED,
+    &CONNECT_KEEPALIVE_TIME,
+    &CONNECT_KEEPALIVE_TIMEOUT,
+    &CONNECT_SESSION_IDLE_TIMEOUT,
+    &CONNECT_SESSION_MAINTENANCE_INTERVAL,
+    &CONNECT_SESSION_TOMBSTONES,
+    &CONNECT_SPARK_PROFILE,
+    &CONNECT_MAX_SESSIONS,
+    &CONNECT_MAX_SESSIONS_PER_PRINCIPAL,
+    &CONNECT_MAX_OPERATIONS_PER_SESSION,
+    &CONNECT_EXECUTE_AHEAD_BYTES,
+    &CONNECT_EXECUTE_RETRY_BUFFER_SIZE,
+    &CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION,
+    &CONNECT_EXECUTE_SENDER_MAX_STREAM_SIZE,
+    &CONNECT_EXECUTE_DETACHED_TIMEOUT,
+    &CONNECT_EXECUTE_MAINTENANCE_INTERVAL,
+    &CONNECT_EXECUTE_ABANDONED_TOMBSTONES,
+    &CONNECT_MAX_RESPONSE_BYTES,
+    &CONNECT_ARTIFACTS_MAX_BYTES,
+    &CONNECT_ARTIFACTS_MAX_ARTIFACT_BYTES,
+    &CONNECT_ARTIFACTS_MAX_TOTAL_BYTES,
+    &CONNECT_MAX_CONNECTIONS,
+    &CONNECT_HANDSHAKE_TIMEOUT,
+    &CONNECT_HTTP2_MAX_CONCURRENT_STREAMS,
+    &CONNECT_HTTP2_MAX_HEADER_LIST_BYTES,
+    &CONNECT_HTTP2_MAX_PENDING_ACCEPT_RESETS,
+    &SERVER_SHUTDOWN_TIMEOUT,
+    &SERVER_SQL_SUBSTITUTE_ENVIRONMENT,
+    &SERVER_READINESS_INTERVAL,
+    &SERVER_READINESS_TIMEOUT,
+    &SERVER_READINESS_FAILURE_THRESHOLD,
+    &SERVER_READINESS_REQUIRED,
+    &SERVER_ALLOW_CORE_DUMPS,
+    &SERVER_METRICS_PUBLIC,
+    &SERVER_ALLOWED_HOSTS,
+    &FLIGHT_SQL_ENABLED,
+    &FLIGHT_SQL_HANDLE_TTL,
+    &FLIGHT_SQL_MAX_HANDLES_PER_SESSION,
+    &FLIGHT_SQL_MAX_HANDLES_PER_PRINCIPAL,
+    &FLIGHT_SQL_MAX_BATCH_ROWS,
+    &FLIGHT_SQL_MAX_SCHEMA_TABLES,
+    &FLIGHT_SQL_METADATA_TIMEOUT,
+    &FLIGHT_SQL_PROVISIONAL_TTL,
+    &FLIGHT_SQL_FETCH_IDLE_TIMEOUT,
+    &FLIGHT_SQL_MAX_STATEMENT_BYTES,
+    &FLIGHT_SQL_MAX_COMMAND_RESULT_BYTES,
+    &FLIGHT_SQL_MAX_HANDLE_BYTES_PER_PRINCIPAL,
 ];
-
-/// ANSI SQL mode (Spark 4 default: on).
-pub static ANSI_ENABLED: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.ansi.enabled",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(true)),
-    doc: "When true, follow ANSI SQL semantics: invalid casts and arithmetic overflow raise \
-          errors instead of returning NULL.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.ansi.enabled"),
-};
-
-/// Session time zone.
-pub static SESSION_TIME_ZONE: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.session.timeZone",
-    value_type: ValueType::TimeZone,
-    default: None,
-    doc: "Session time zone: a region ID such as `America/Los_Angeles` or a zone offset. \
-          When unset, the local system time zone is used, as in Spark.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.session.timeZone"),
-};
-
-/// Whether `SET PATH` is allowed.
-pub static SQL_PATH_ENABLED: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.path.enabled",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(false)),
-    doc: "Whether `SET PATH` (the SQL standard routine and relation search path) is enabled.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.path.enabled"),
-};
-
-/// Whether schema-level default collations (`CREATE|ALTER SCHEMA .. DEFAULT COLLATION`) are allowed.
-pub static SCHEMA_LEVEL_COLLATIONS_ENABLED: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.collation.schemaLevel.enabled",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(false)),
-    doc: "Whether a schema may have a default collation (`CREATE SCHEMA .. DEFAULT COLLATION`, \
-          `ALTER SCHEMA .. DEFAULT COLLATION`). Off, as in Spark 4.2, the clause is \
-          `UNSUPPORTED_FEATURE.SCHEMA_LEVEL_COLLATIONS`. On, the schema stores it and `DESCRIBE \
-          SCHEMA` shows it; tables, views and functions are not created in such a schema yet \
-          (Spark gives their strings the schema's collation; Krishiv does not apply it).",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.2.0",
-    spark_alias: Some("spark.sql.collation.schemaLevel.enabled"),
-};
-
-/// What `DEFAULT_PATH` expands to.
-pub static SQL_DEFAULT_PATH: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.defaultPath",
-    value_type: ValueType::String,
-    default: Some(ConfigValue::String(Cow::Borrowed(""))),
-    doc: "What `DEFAULT_PATH` expands to: a comma-separated `SET PATH` element list without `PATH`. \
-          Empty means `system.builtin, system.session, current_schema`.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.defaultPath"),
-};
-
-/// Table-insertion type coercion policy.
-pub static STORE_ASSIGNMENT_POLICY: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.storeAssignmentPolicy",
-    value_type: ValueType::Enum(&["ANSI", "LEGACY", "STRICT"]),
-    default: Some(ConfigValue::String(Cow::Borrowed("ANSI"))),
-    doc: "Type coercion rules when inserting a value into a column of a different type.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.storeAssignmentPolicy"),
-};
-
-/// How nested `WITH` definitions with the same name resolve.
-pub static CTE_PRECEDENCE_POLICY: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.legacy.ctePrecedencePolicy",
-    value_type: ValueType::Enum(&["EXCEPTION", "LEGACY", "CORRECTED"]),
-    default: Some(ConfigValue::String(Cow::Borrowed("CORRECTED"))),
-    doc: "How nested WITH definitions with the same name resolve: EXCEPTION fails on a \
-          nested definition shadowing an outer one, LEGACY inlines outer definitions first, \
-          CORRECTED lets inner definitions shadow outer ones.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.legacy.ctePrecedencePolicy"),
-};
-
-/// Map key deduplication policy.
-pub static MAP_KEY_DEDUP_POLICY: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.mapKeyDedupPolicy",
-    value_type: ValueType::Enum(&["EXCEPTION", "LAST_WIN"]),
-    default: Some(ConfigValue::String(Cow::Borrowed("EXCEPTION"))),
-    doc: "How duplicate map keys are handled by the map functions (`map`, `map_concat`, \
-          `map_from_arrays`, `map_from_entries`, `str_to_map`): `EXCEPTION` fails the query, \
-          `LAST_WIN` keeps the value inserted last.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.mapKeyDedupPolicy"),
-};
 
 /// The largest estimated join build broadcast without a hint (P2-T174
 /// unit 4).
@@ -370,35 +511,6 @@ pub static EXEC_JOIN_RADIX_BITS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
-/// Forces the sort-merge join on equi-joins without a strategy hint (P2-T056).
-pub static EXEC_JOIN_STRATEGY: ConfigEntry = ConfigEntry {
-    key: "krishiv.exec.join.strategy",
-    value_type: ValueType::Enum(&["auto", "sortMerge"]),
-    default: Some(ConfigValue::String(Cow::Borrowed("auto"))),
-    doc: "Internal: `auto` runs equi-joins as hash joins unless a `MERGE` hint asks otherwise; \
-          `sortMerge` runs every equi-join without a strategy hint as a sort-merge join, except \
-          `NOT IN` and keys that cannot be ordered. Results are the same either way.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// The bytes one key's rows may hold in a sort-merge join (P2-T056).
-pub static EXEC_JOIN_SMJ_BUFFER_BYTES: ConfigEntry = ConfigEntry {
-    key: "krishiv.exec.join.smj.bufferBytes",
-    value_type: ValueType::Size,
-    default: Some(ConfigValue::Size(0)),
-    doc: "Bytes of one join key's right-side rows a sort-merge join keeps in memory before it \
-          moves them to a spill file; 0 takes a share of the memory pool. Spark bounds these \
-          rows by count (`spark.sql.sortMergeJoinExec.buffer.in.memory.threshold` and \
-          `spark.sql.sortMergeJoinExec.buffer.spill.threshold`), which have no effect here.",
-    scope: Scope::Session,
-    settable_by: SettableBy::Admin,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
 /// The most one query's shared broadcast tables may hold on a worker
 /// (P2-T177 unit 3, row 30c (b)).
 pub static EXEC_JOIN_SHARED_BROADCAST_BYTES: ConfigEntry = ConfigEntry {
@@ -464,7 +576,15 @@ pub static MEMORY_LIMIT: ConfigEntry = ConfigEntry {
     doc: "Memory available to query execution in this process: the limit of the root memory \
           pool. Operators reserve memory before allocating and spill when the limit is reached. \
           When unset: 80% of the effective memory limit (the tightest cgroup limit, else \
-          physical memory), or 2 GiB where that cannot be determined.",
+          physical memory), lowered so the pool plus what the process may hold beyond it (an \
+          eighth of the pool and 64 MiB) leaves at least 384 MiB, but never under half of it \
+          (so 512 MiB in a 1 GiB container, about 1.39 GiB in 2 GiB, 80% from about 4.4 GiB), \
+          or 2 GiB where that cannot be determined. A value above that effective limit is not \
+          honoured (the kernel would kill the process before the engine spills): the default is \
+          used instead, with a warning. A value at or just under the effective limit is honoured \
+          but leaves no room for the memory the process uses \
+          outside the pool (allocator overhead, memory used without a reservation), so the \
+          kernel can still kill the process: leave headroom, as the default does.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -515,6 +635,24 @@ pub static MEMORY_SPILL_SCRATCH_RESERVE: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// `krishiv.memory.releaseAtQueryEnd`.
+pub static MEMORY_RELEASE_AT_QUERY_END: ConfigEntry = ConfigEntry {
+    key: "krishiv.memory.releaseAtQueryEnd",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether the executor returns freed memory to the operating system once no query has \
+          run for 1 s: each of its threads releases what its allocator kept from the queries \
+          that ran, so an idle process does not keep the peak of its last query. It needs a \
+          release hook from the program that owns the allocator (the `krishiv` CLI, the Python \
+          module and the bench runner, built with mimalloc, install one); without one the \
+          setting has no effect. While queries run, nothing is released for it. Read when the \
+          session starts its executor.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Whether a limited memory pool spills allocator overhead (the resident-set guard).
 pub static MEMORY_RESIDENT_GUARD: ConfigEntry = ConfigEntry {
     key: "krishiv.memory.residentGuard",
@@ -524,9 +662,12 @@ pub static MEMORY_RESIDENT_GUARD: ConfigEntry = ConfigEntry {
           (allocator overhead, memory used without a reservation) within an allowance of 1/8 of \
           the limit plus 64 MiB, by lowering the memory ordinary reservations may take so \
           operators spill. It needs a resident-set probe from the program that owns the \
-          allocator: the `krishiv` CLI and the bench runner install one when started with a \
-          limit below 4 GiB; elsewhere the setting has no effect. Spill I/O and arbitration \
-          rounds whose spills are exhausted are exempt from it.",
+          allocator: on Linux, the `krishiv` CLI and the Python module (builds with mimalloc, \
+          as shipped) install one at every limit, the bench runner when started with a limit \
+          below 4 GiB; on macOS and Windows, and elsewhere, the setting has no effect. In the \
+          Python module the resident set includes the Python program's own memory (its \
+          DataFrames, NumPy and Arrow data), so that memory lowers what queries may reserve. \
+          Spill I/O and arbitration rounds whose spills are exhausted are exempt from it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -563,6 +704,126 @@ pub static SYSTEM_QUERIES_CAPACITY: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+};
+
+/// Where finished queries' profiles are kept (P3-T051).
+pub static HISTORY_PATH: ConfigEntry = ConfigEntry {
+    key: "krishiv.history.path",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A directory where the engine keeps one compact profile for every finished query, as \
+          Parquet files, so `system.queries` history survives a restart and a stored profile can \
+          be opened later. A profile has the plan, the operators' counters and the query's \
+          identity, and no result data; literals are masked unless `krishiv.history.literals` \
+          is `keep`. Every query that reached execution is stored, as the engine metrics count \
+          them: a statement refused in parsing, analysis or an access check is not. Writing happens after the result stream \
+          ends and never fails the query; a failed write is counted in \
+          `krishiv_history_write_failures`. When unset, nothing is stored.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// The compute a usage record is billed to (P3 E7).
+pub static COMPUTE_ID: ConfigEntry = ConfigEntry {
+    key: "krishiv.compute.id",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The compute (cluster or warehouse) this engine runtime bills to. Every usage record in the query events carries it as `compute_id`. Unset, it is the host name.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Where the JSON-lines event sink writes (P3 E9).
+pub static EVENTS_FILE_PATH: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.file.path",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A path prefix for the JSON-lines event file: one event per line, schema `krishiv.event.v1`, rotated at `krishiv.events.file.maxBytes`. When unset, no file is written.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Rotation size of the event file (P3 E9).
+pub static EVENTS_FILE_MAX_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.file.maxBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(256 << 20)),
+    doc: "Bytes after which the event file moves on to a new segment.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Segments of the event file kept (P3 E9).
+pub static EVENTS_FILE_MAX_FILES: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.file.maxFiles",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(8)),
+    doc: "Event file segments kept; older ones are removed at rotation.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Statement text bound in query events (P3 E9).
+pub static EVENTS_TEXT_MAX_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.textMaxBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(4096)),
+    doc: "Most bytes of statement text a `submitted` event carries, cut at a character boundary. The text is always literal-masked first.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Per-sink queue bound of the query event bus (P3 E9).
+pub static EVENTS_QUEUE_CAPACITY: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.queueCapacity",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(10_000)),
+    doc: "Events one event sink may hold waiting for its delivery thread. A full queue drops events (counted in the gauge `krishiv_events_dropped`) and never slows a query.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Whether the persisted history keeps literals (P3-T051).
+pub static HISTORY_LITERALS: ConfigEntry = ConfigEntry {
+    key: "krishiv.history.literals",
+    value_type: ValueType::Enum(&["keep", "mask"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("mask"))),
+    doc: "`mask` (the default) replaces every string and number literal with `?` in the \
+          statement text and in the plan lines of the profiles stored under \
+          `krishiv.history.path`, so a stored profile carries no data values. `keep` stores \
+          them as `EXPLAIN ANALYZE` prints them. Credentials in a statement are redacted either \
+          way.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Most bytes the profile history keeps (P3-T051).
+pub static HISTORY_MAX_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.history.maxBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(256 << 20)),
+    doc: "Most bytes the profile history under `krishiv.history.path` keeps. When a new file \
+          takes the store past this, the oldest files go first, so the newest queries stay.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
 };
 
 /// Whether `krishiv server` serves the web UI backend (design T133).
@@ -664,21 +925,72 @@ pub static CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Storage level of `cache()`, `persist()` and `CACHE TABLE`.
+pub static CACHE_DEFAULT_STORAGE_LEVEL: ConfigEntry = ConfigEntry {
+    key: "krishiv.cache.defaultStorageLevel",
+    value_type: ValueType::Enum(&[
+        "NONE",
+        "DISK_ONLY",
+        "DISK_ONLY_2",
+        "DISK_ONLY_3",
+        "MEMORY_ONLY",
+        "MEMORY_ONLY_2",
+        "MEMORY_ONLY_SER",
+        "MEMORY_ONLY_SER_2",
+        "MEMORY_AND_DISK",
+        "MEMORY_AND_DISK_2",
+        "MEMORY_AND_DISK_SER",
+        "MEMORY_AND_DISK_SER_2",
+        "OFF_HEAP",
+    ]),
+    default: Some(ConfigValue::String(Cow::Borrowed("MEMORY_AND_DISK"))),
+    doc: "The storage level `DataFrame.cache()`, `catalog.cacheTable` and `CACHE TABLE` use \
+          (`persist()` with no level too). Replication (`_2`, `_3`) is accepted and reported as \
+          asked; one copy is kept.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.2.0",
+    spark_alias: Some("spark.sql.defaultCacheStorageLevel"),
+};
+
+/// Directory of reliable checkpoints.
+pub static CHECKPOINT_DIR: ConfigEntry = ConfigEntry {
+    key: "krishiv.checkpoint.dir",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The directory `DataFrame.checkpoint()` writes its snapshot under (Spark's \
+          `setCheckpointDir`). Unset: `checkpoint()` fails with `_LEGACY_ERROR_TEMP_3016`, \
+          `localCheckpoint()` needs no directory. Unlike Spark, the files are deleted when the \
+          checkpointed DataFrame and every frame derived from it are gone.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.2.0",
+    spark_alias: Some("spark.checkpoint.dir"),
+};
+
 /// Reproducible results: one driver per pipeline.
 pub static DETERMINISTIC_ORDER: ConfigEntry = ConfigEntry {
     key: "krishiv.deterministicOrder",
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(false)),
-    doc: "Make a query's result reproducible: every pipeline runs on one driver, so partial \
-          states (a decimal `sum` or `avg`, whose overflow can depend on the order of the \
-          merges) are merged in the order the input arrives and a query without `ORDER BY` \
-          returns its rows in the same order on every run, byte for byte, for the engine's \
-          own scans. The key hashes take a fixed seed, so an operator that spills splits \
-          its rows the same way on every run. Costs the parallelism of the query: meant for \
-          reproducing a result, comparing two builds, and tests. Memory pressure from other queries in the process \
-          can still change when an operator spills, and so the order of what it returns. The \
+    doc: "Make a query's result reproducible, aiming at the same bytes at any thread count (a \
+          float sum under a window, a sort-merge join or a very large grouping can still differ, \
+          because those size their buckets by the thread count). A scan \
+          pipeline whose source can be split deterministically runs one driver per logical \
+          partition (up to 16), morsels are dealt to them by ordinal, and their partial states \
+          are combined in partition order, so partial states (a decimal `sum` or `avg`, whose \
+          overflow can depend on the order of the merges) merge the same way and a query \
+          without `ORDER BY` returns its rows in the same order on every run, byte for byte, \
+          for the engine's own scans. Any other pipeline (a sink that is not lane-safe, a \
+          source that reports no positions, a pushed `LIMIT`, an operator with work after its \
+          input, a memory limit under 4 GiB) runs on one driver. The key hashes take a fixed \
+          seed, so an operator that spills splits its rows the same way on every run. Costs \
+          parallelism where it falls back to one driver: meant for reproducing a result, \
+          comparing two builds, and tests. Memory pressure from other queries in the process \
+          can still change when an operator spills, or whether a hash join build copies its \
+          rows into blocks as they arrive, and so the order of what it returns. The \
           branches of a `UNION ALL` under an operator that must see all of them (a hash join \
-          probing a union) take turns, one after another, so they lose their overlap too. Off by \
+          probing a union) take turns in branch order, so they lose their overlap too. Off by \
           default.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
@@ -1086,6 +1398,49 @@ pub static IO_CACHE_PATH: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// `krishiv.io.local.allowedRoots`.
+pub static IO_LOCAL_ALLOWED_ROOTS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.local.allowedRoots",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Server mode (authentication configured): a comma-separated list of absolute paths of \
+          existing local directories (a path holding a comma cannot be listed) that reads and \
+          writes by path may use, for every role, admin included. A path is \
+          compared after `.`, `..` and symbolic links are resolved, and a glob or directory \
+          read below a root fails at a link out of every root. Unset or empty: no local path is \
+          allowed in server mode. Embedded use is not confined by path; set there, the key only \
+          makes listings refuse links out of the roots.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.2.0",
+    spark_alias: None,
+};
+
+/// `krishiv.io.objectStore.allowedPrefixes`.
+pub static IO_OBJECT_STORE_ALLOWED_PREFIXES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.objectStore.allowedPrefixes",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Server mode (authentication configured) only: a comma-separated list of object-store \
+          prefixes (`s3://bucket/prefix`, `gs://bucket`, \
+          `abfss://container@account.dfs.core.windows.net/prefix`; an Azure prefix names its \
+          account host) that reads and writes by path may use, for every role, admin included. \
+          A prefix matches whole key segments (`s3://b/data` does not match \
+          `s3://b/data2`) and holds no glob character; `s3` and `s3a` name the same store; a \
+          path holding `%`, `?` or `#` is never allowed, so `?` globs are refused. It is the one \
+          opt-in for the server's own (ambient) credentials and for `http(s)://` locations, which \
+          are refused unless listed. Any `fs.*` store option but an inline access key, secret, \
+          token or SAS (so endpoints, regions, accounts, key files, the GCS key JSON and tuning \
+          keys alike), per read, on a table or set in a session, needs admin; a \
+          table's options stored by an admin are not asked about again when others read or \
+          insert. Unset or empty: no object-store path \
+          is allowed. Embedded use and a server without authentication do not read it.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.2.0",
+    spark_alias: None,
+};
+
 /// `krishiv.io.cache.diskBytes`.
 pub static IO_CACHE_DISK_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.io.cache.diskBytes",
@@ -1175,126 +1530,6 @@ pub static IO_CREDENTIALS_REFRESH_SKEW: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
-/// `krishiv.runtimeFilter.enabled`.
-pub static RUNTIME_FILTER_ENABLED: ConfigEntry = ConfigEntry {
-    key: "krishiv.runtimeFilter.enabled",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(true)),
-    doc: "Plan runtime filters: the build side of an inner or left semi hash join \
-          publishes the min/max, a small value set or a Bloom filter of its keys to the scans \
-          feeding the probe side, which skip splits, row groups and rows no build key can match. \
-          Results are the same either way.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// `krishiv.sql.optimizer.runtime.bloomFilter.enabled`.
-pub static RUNTIME_FILTER_BLOOM_ENABLED: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.optimizer.runtime.bloomFilter.enabled",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(true)),
-    doc: "Allow Bloom filters among the runtime filters a join build publishes (min/max and value \
-          sets are not affected). Krishiv's cost model decides when one is built; Spark's creation \
-          and application size thresholds are not used.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.optimizer.runtime.bloomFilter.enabled"),
-};
-
-/// `krishiv.runtimeFilter.inList.maxValues`.
-pub static RUNTIME_FILTER_IN_LIST_MAX_VALUES: ConfigEntry = ConfigEntry {
-    key: "krishiv.runtimeFilter.inList.maxValues",
-    value_type: ValueType::Int,
-    default: Some(ConfigValue::Int(50)),
-    doc: "Most distinct build keys a runtime filter keeps as a value set; with more, a Bloom \
-          filter (when planned) or only the min/max range is published.",
-    scope: Scope::Session,
-    settable_by: SettableBy::Admin,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// `krishiv.runtimeFilter.exactSet.maxValues`.
-pub static RUNTIME_FILTER_EXACT_SET_MAX_VALUES: ConfigEntry = ConfigEntry {
-    key: "krishiv.runtimeFilter.exactSet.maxValues",
-    value_type: ValueType::Int,
-    default: Some(ConfigValue::Int(4096)),
-    doc: "Most distinct build keys a runtime filter tests rows against exactly (a small set or \
-          a hash set); with more, a Bloom filter (when planned) or only the min/max range is \
-          used on rows.",
-    scope: Scope::Session,
-    settable_by: SettableBy::Admin,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// `krishiv.runtimeFilter.bloom.maxItems`.
-pub static RUNTIME_FILTER_BLOOM_MAX_ITEMS: ConfigEntry = ConfigEntry {
-    key: "krishiv.runtimeFilter.bloom.maxItems",
-    value_type: ValueType::Int,
-    default: Some(ConfigValue::Int(4_000_000)),
-    doc: "Most build keys a runtime Bloom filter is built for: a build estimated larger plans \
-          none, and one that turns out larger publishes none.",
-    scope: Scope::Session,
-    settable_by: SettableBy::Admin,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// `krishiv.runtimeFilter.bloom.maxBytes`.
-pub static RUNTIME_FILTER_BLOOM_MAX_BYTES: ConfigEntry = ConfigEntry {
-    key: "krishiv.runtimeFilter.bloom.maxBytes",
-    value_type: ValueType::Size,
-    default: Some(ConfigValue::Size(8 * MIB)),
-    doc: "Largest runtime Bloom filter. A filter capped below its 1% false-positive size is still \
-          built unless its expected false-positive rate exceeds 5%.",
-    scope: Scope::Session,
-    settable_by: SettableBy::Admin,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// `krishiv.runtimeFilter.bloom.minApplicationRows`.
-pub static RUNTIME_FILTER_BLOOM_MIN_APPLICATION_ROWS: ConfigEntry = ConfigEntry {
-    key: "krishiv.runtimeFilter.bloom.minApplicationRows",
-    value_type: ValueType::Int,
-    default: Some(ConfigValue::Int(1_000_000)),
-    doc: "A runtime Bloom filter is planned only for a scan estimated at this many rows or more \
-          (and at least four times the build).",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// `krishiv.runtimeFilter.adaptive.maxPassPercent`.
-pub static RUNTIME_FILTER_ADAPTIVE_MAX_PASS_PERCENT: ConfigEntry = ConfigEntry {
-    key: "krishiv.runtimeFilter.adaptive.maxPassPercent",
-    value_type: ValueType::Int,
-    default: Some(ConfigValue::Int(90)),
-    doc: "A scan driver stops evaluating a runtime filter on rows once it passes more than this \
-          percentage of a measurement window (pruning splits and row groups with it continues).",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// `krishiv.runtimeFilter.adaptive.minRows`.
-pub static RUNTIME_FILTER_ADAPTIVE_MIN_ROWS: ConfigEntry = ConfigEntry {
-    key: "krishiv.runtimeFilter.adaptive.minRows",
-    value_type: ValueType::Int,
-    default: Some(ConfigValue::Int(65_536)),
-    doc: "Rows per window over which a scan driver measures a runtime filter's pass rate.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
 /// `spark.sql.optimizer.windowGroupLimitThreshold`.
 pub static WINDOW_GROUP_LIMIT_THRESHOLD: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.optimizer.windowGroupLimitThreshold",
@@ -1307,6 +1542,40 @@ pub static WINDOW_GROUP_LIMIT_THRESHOLD: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.optimizer.windowGroupLimitThreshold"),
+};
+
+/// `spark.sql.unionOutputPartitioning`.
+pub static UNION_OUTPUT_PARTITIONING: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.unionOutputPartitioning",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "A UNION ALL whose inputs are each one partition (Spark's SinglePartition: a range of \
+          one slice with rows or a global aggregate, through projections, filters, samples, \
+          generators and LIMITs) is one partition, its inputs read in turn, as Spark's UnionExec \
+          reports its output partitioning: partition-indexed functions above it \
+          (spark_partition_id, rand with a seed, monotonically_increasing_id) see index 0 and one \
+          stream. Not applied when the inputs run together (a hash-join probe above the union). \
+          Off: the union's partitions follow one another, one per input partition.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.1.0",
+    spark_alias: Some("spark.sql.unionOutputPartitioning"),
+};
+
+/// `krishiv.connect.maxPlanDepth`.
+pub static CONNECT_MAX_PLAN_DEPTH: ConfigEntry = ConfigEntry {
+    key: "krishiv.connect.maxPlanDepth",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(1024)),
+    doc: "Deepest message nesting a Spark Connect plan may have: a plan nested deeper is rejected \
+          while it is decoded, before anything recurses into it (Spark's default for \
+          `spark.connect.grpc.marshallerRecursionLimit` is also 1024). A relation or expression \
+          costs two levels, so the default allows about 500 chained operators. Values above 4096 are \
+          lowered to 4096, the most the decode stack is sized for.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
 };
 
 /// `krishiv.exec.lateFetch.maxRows`.
@@ -1593,6 +1862,23 @@ pub static NDV_SAMPLING_TIMEOUT: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
+    spark_alias: None,
+};
+
+/// Grouping sets aggregate their input before the expansion
+/// (`krishiv.optimizer.preAggregateExpand`).
+pub static PRE_AGGREGATE_EXPAND: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.preAggregateExpand",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Where an aggregate reads an expansion (GROUP BY ROLLUP, CUBE and GROUPING SETS, and the \
+          rewrite of several DISTINCT calls), aggregate the input rows into their finest groups before \
+          each row is repeated once per projection, and merge those groups' states per projection. \
+          Only calls whose result cannot depend on row order are moved; it runs with \
+          krishiv.optimizer.eagerAggregation. Results are the same either way.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.0",
     spark_alias: None,
 };
 

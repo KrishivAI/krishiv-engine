@@ -41,6 +41,61 @@ fn an_unknown_binary_output_style_is_corrupt() {
 }
 
 #[test]
+fn spark_version_lines_match_the_kernels() {
+    // Every kernel line but 4.2 (what an absent field means) decodes; 4.2 is never sent.
+    for v in krishiv_kernels::SparkVersion::ALL {
+        let mut m = message("spark_version");
+        m.env.as_mut().unwrap().spark_version = Some(v.line().to_owned());
+        if v == krishiv_kernels::SparkVersion::V4_2 {
+            corrupt(&m, "an unknown Spark version");
+        } else {
+            let plan = decode(&m.encode_to_vec()).unwrap();
+            assert_eq!(plan.env().spark_version.as_deref(), Some(v.line()));
+        }
+    }
+}
+
+#[test]
+fn an_unknown_spark_version_is_corrupt() {
+    for line in ["4.2", "3.5", "4.3.0", ""] {
+        let mut m = message("spark_version");
+        m.env.as_mut().unwrap().spark_version = Some(line.to_owned());
+        corrupt(&m, "an unknown Spark version");
+    }
+    let bytes = message("spark_version").encode_to_vec();
+    let plan = decode(&bytes).unwrap();
+    assert_eq!(plan.env().spark_version.as_deref(), Some("4.3"));
+    // A reader without the feature would run the plan as Spark 4.2: it refuses it.
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["spark_version".to_owned()]
+        }
+    );
+}
+
+#[test]
+fn an_encoder_refuses_a_spark_version_its_reader_calls_corrupt() {
+    let (_, plan) = cases()
+        .into_iter()
+        .find(|(n, _)| n == "spark_version")
+        .unwrap();
+    for line in ["4.2", "3.5", "4.3.0", ""] {
+        let mut env = plan.env().clone();
+        env.spark_version = Some(std::sync::Arc::from(line));
+        let bad = plan_of_env(krishiv_exec::physical::PhysNode::OneRow, env);
+        assert_eq!(
+            encode(&bad).unwrap_err(),
+            CodecError::Unsupported(format!(
+                "the Spark version {line:?} in the expression environment"
+            )),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
 fn the_header_lists_exactly_the_features_in_use() {
     let m = message("window_ranking");
     assert_eq!(m.features, ["window"]);
@@ -63,6 +118,10 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(
         message("window_offset_values").features,
         ["window", "window_frame_offsets", "window_offset_functions"]
+    );
+    assert_eq!(
+        message("window_counter_diff").features,
+        ["window", "window_counter_diff"]
     );
     assert_eq!(
         message("window_range_values").features,
@@ -89,6 +148,7 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert!(plan_features(&zero).is_empty());
     assert_eq!(message("aggregate_filter").features, ["aggregate_filter"]);
     assert_eq!(message("fused_probe").features, ["fused_probe"]);
+    assert_eq!(message("join_filter_bound").features, ["join_filter_bound"]);
     assert_eq!(message("session_zone_name").features, ["session_zone_name"]);
     assert_eq!(
         message("legacy_charset_switches").features,
@@ -102,6 +162,10 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("binary_output_style").features,
         ["binary_output_style"]
     );
+    assert_eq!(message("spark_version").features, ["spark_version"]);
+    assert_eq!(message("second_offsets").features, ["second_offsets"]);
+    // Dropping the seconds is what a reader without the feature does, so it lists none.
+    assert!(message("no_second_offsets").features.is_empty());
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
@@ -111,6 +175,16 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(
         message("options_map_literal").features,
         ["options_map_literals"]
+    );
+    // The literal's own type is nested, so a reader needs both.
+    assert_eq!(
+        message("nested_literals").features,
+        ["nested_literals", "nested_types"]
+    );
+    // The declared schema is one struct type, so a reader needs both.
+    assert_eq!(
+        message("file_source_schema").features,
+        ["file_source_schema", "nested_types"]
     );
     assert_eq!(
         message("aggregate_any_value").features,
@@ -454,6 +528,73 @@ fn constructs_map_to_one_feature_or_the_baseline() {
         )),
         Some(Feature::PercentileAggregates)
     );
+    for f in [
+        krishiv_exec::aggregate::AggregateFunction::BitmapConstructAgg,
+        krishiv_exec::aggregate::AggregateFunction::BitmapOrAgg,
+        krishiv_exec::aggregate::AggregateFunction::BitmapAndAgg,
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::BitmapAggregates)
+        );
+    }
+    for f in [
+        krishiv_exec::aggregate::AggregateFunction::HllSketchAgg { lg_k: 12 },
+        krishiv_exec::aggregate::AggregateFunction::HllUnionAgg {
+            allow_different: false,
+        },
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::HllSketchAggregates)
+        );
+    }
+    for f in [
+        krishiv_exec::aggregate::AggregateFunction::KllSketchAgg {
+            ty: krishiv_exec::aggregate::KllType::Bigint,
+            k: 200,
+        },
+        krishiv_exec::aggregate::AggregateFunction::KllMergeAgg {
+            ty: krishiv_exec::aggregate::KllType::Double,
+            k: None,
+        },
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::KllSketchAggregates)
+        );
+    }
+    for f in [
+        krishiv_exec::aggregate::AggregateFunction::TupleSketchAgg {
+            integer: false,
+            lg_nom: 12,
+            mode: krishiv_exec::aggregate::TupleMode::Sum,
+        },
+        krishiv_exec::aggregate::AggregateFunction::TupleUnionAgg {
+            integer: true,
+            lg_nom: 12,
+            mode: krishiv_exec::aggregate::TupleMode::Min,
+        },
+        krishiv_exec::aggregate::AggregateFunction::TupleIntersectionAgg {
+            integer: false,
+            mode: krishiv_exec::aggregate::TupleMode::Max,
+        },
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::TupleSketchAggregates)
+        );
+    }
+    for f in [
+        krishiv_exec::aggregate::AggregateFunction::ThetaSketchAgg { lg_nom: 12 },
+        krishiv_exec::aggregate::AggregateFunction::ThetaUnionAgg { lg_nom: 12 },
+        krishiv_exec::aggregate::AggregateFunction::ThetaIntersectionAgg,
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::ThetaSketchAggregates)
+        );
+    }
     assert_eq!(
         feature_of(Construct::AggregateFunction(
             &krishiv_exec::aggregate::AggregateFunction::CovarPop
@@ -510,6 +651,16 @@ fn constructs_map_to_one_feature_or_the_baseline() {
         )),
         Some(Feature::WindowOffsetFunctions)
     );
+    assert_eq!(
+        feature_of(Construct::Window(
+            &krishiv_exec::window::WindowFunction::CounterDiff {
+                counter: 0,
+                start_time: None,
+                data_type: arrow_schema::DataType::Int64,
+            }
+        )),
+        Some(Feature::WindowCounterDiff)
+    );
     for bound in [
         FrameBound::RangeInt(3),
         FrameBound::RangeFloat(1.0_f64.to_bits()),
@@ -548,6 +699,7 @@ fn constructs_map_to_one_feature_or_the_baseline() {
     assert_eq!(Feature::Window.kind(), FeatureKind::Semantic);
     assert_eq!(Feature::WindowFrameOffsets.kind(), FeatureKind::Semantic);
     assert_eq!(Feature::WindowOffsetFunctions.kind(), FeatureKind::Semantic);
+    assert_eq!(Feature::WindowCounterDiff.kind(), FeatureKind::Semantic);
     // A plain write plan is the `write_plan` feature; a layout (partition
     // columns) is the `partitioned_writes` feature.
     use krishiv_exec::physical::WritePlan;
@@ -563,6 +715,7 @@ fn constructs_map_to_one_feature_or_the_baseline() {
     let write = WritePlan {
         partition_by: vec![0],
         column_types: std::collections::BTreeMap::new(),
+        bucket: None,
         ..base
     };
     let node = node_of(write);
@@ -615,6 +768,22 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         }
     );
     assert_eq!(ReaderFeatures::default(), ReaderFeatures::all());
+    // A reader without `second_offsets` would drop an offset's seconds.
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "second_offsets")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["second_offsets".to_owned()]
+        }
+    );
     // A reader without `partial_aggregate` refuses states computed below a
     // join.
     let bytes = encode(
@@ -647,6 +816,23 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         err,
         CodecError::UnsupportedFeatures {
             missing: vec!["fused_probe".to_owned()]
+        }
+    );
+    // A reader without `join_filter_bound` refuses a join that collects a
+    // bound from a build column (it would collect the key's values).
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "join_filter_bound")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["join_filter_bound".to_owned()]
         }
     );
     // A reader without `shared_subplan` refuses a plan with shared plans.
@@ -785,6 +971,71 @@ fn a_reader_without_write_column_types_refuses_the_plan_naming_it() {
     assert_eq!(Feature::WriteColumnTypes.kind(), FeatureKind::Semantic);
 }
 
+/// A sort-merge join with an as-of match is `as_of_join`, not `sort_merge_join`: a reader that
+/// knows only the plain join would return every matching pair, so it must refuse the plan.
+#[test]
+fn a_reader_without_as_of_join_refuses_an_as_of_merge() {
+    let (_, plan) = cases()
+        .into_iter()
+        .find(|(n, _)| n == "as_of_join")
+        .unwrap();
+    assert!(plan_features(&plan).contains(&Feature::AsOfJoin));
+    let bytes = encode(&plan).unwrap();
+    let reader = ReaderFeatures::only([Feature::SortMergeJoin]);
+    assert!(!reader.contains(Feature::AsOfJoin));
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &reader).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoin.kind(), FeatureKind::Semantic);
+}
+
+/// The features an as-of join's distance expression uses are named in the header: a distance
+/// pinned to an ANSI mode (a SQL function body's) needs `captured_eval_mode` beside
+/// `as_of_join`, a reader without it refuses the plan, and it round-trips (review of #990).
+#[test]
+fn an_as_of_distance_names_the_features_its_expression_uses() {
+    let PhysNode::Project { items, .. } = inventory::captured_eval_mode() else {
+        panic!("captured_eval_mode is a projection")
+    };
+    let krishiv_exec::physical::ProjectItemPlan::Expr { expr: pinned, .. } = &items[0] else {
+        panic!("its item is an expression")
+    };
+    let (_, base) = cases()
+        .into_iter()
+        .find(|(n, _)| n == "as_of_join")
+        .unwrap();
+    let mut root = base.root().clone();
+    let PhysNode::SortMergeJoin(j) = &mut root else {
+        panic!("as_of_join is a sort-merge join")
+    };
+    let as_of = j.as_of.as_mut().unwrap();
+    let mut distance = as_of.distance.clone().unwrap();
+    distance.conjuncts = vec![std::sync::Arc::clone(pinned)];
+    as_of.distance = Some(distance);
+    let plan = plan_of(root);
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoin), "{used:?}");
+    assert!(used.contains(&Feature::CapturedEvalMode), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let mut known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::CapturedEvalMode)
+        .collect();
+    known.push(Feature::SortMergeJoin);
+    let reader = ReaderFeatures::only(known);
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &reader).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["captured_eval_mode".to_owned()]
+        }
+    );
+}
+
 /// The header lists each feature of a write, and the Spark types it names
 /// even when its input holds none of them.
 #[test]
@@ -865,6 +1116,12 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
     );
     // Likewise the moment and the `any_value`/`max_by`/`min_by` plans.
     for (case, feature) in [
+        ("aggregate_histogram_numeric", "histogram_numeric"),
+        ("aggregate_bitmaps", "bitmap_aggregates"),
+        ("aggregate_hll_sketches", "hll_sketch_aggregates"),
+        ("aggregate_theta_sketches", "theta_sketch_aggregates"),
+        ("aggregate_kll_sketches", "kll_sketch_aggregates"),
+        ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
         ("aggregate_moments", "moment_aggregates"),
         ("aggregate_any_value", "any_value_by_aggregates"),
         ("aggregate_max_min_by", "any_value_by_aggregates"),
@@ -1142,6 +1399,30 @@ fn nested_types_need_their_feature() {
 }
 
 #[test]
+fn a_user_defined_type_needs_its_feature() {
+    use krishiv_types::{DataType, UdtType};
+    // The storage type (an array) is a construct of its own: the UDT's `nested_types` comes with it.
+    let plan = message("udt_scan");
+    assert!(
+        plan.features.contains(&"udt_type".to_owned()),
+        "{:?}",
+        plan.features
+    );
+    assert!(
+        plan.features.contains(&"nested_types".to_owned()),
+        "{:?}",
+        plan.features
+    );
+    let udt = DataType::Udt(std::sync::Arc::new(UdtType::jvm(
+        DataType::Integer,
+        "pkg.PointUDT".to_owned(),
+        None,
+    )));
+    assert_eq!(feature_of(Construct::Type(&udt)), Some(Feature::UdtType));
+    assert_eq!(Feature::UdtType.kind(), FeatureKind::Semantic);
+}
+
+#[test]
 fn the_variant_type_needs_its_feature() {
     use krishiv_types::DataType;
     assert_eq!(message("variant_scan").features, ["variant_type"]);
@@ -1228,6 +1509,165 @@ fn a_variant_result_column_is_not_a_nested_type() {
     assert!(
         features.contains(&"variant_type".to_owned()),
         "{features:?}"
+    );
+}
+
+#[test]
+fn nanosecond_time_needs_its_feature() {
+    use krishiv_types::DataType;
+    // TIME(7..9) needs `time_precision_nanos`; a reader from before it (which knows `time_type`, p <= 6)
+    // refuses the plan by feature, not as a corrupt type.
+    let m = message("time_nanos");
+    assert!(
+        m.features.contains(&"time_precision_nanos".to_owned()),
+        "{:?}",
+        m.features
+    );
+    for p in 0..=6 {
+        assert_eq!(
+            feature_of(Construct::Type(&DataType::Time { precision: p })),
+            Some(Feature::TimeType)
+        );
+    }
+    for p in 7..=9 {
+        assert_eq!(
+            feature_of(Construct::Type(&DataType::Time { precision: p })),
+            Some(Feature::TimePrecisionNanos)
+        );
+    }
+    assert_eq!(Feature::TimePrecisionNanos.kind(), FeatureKind::Semantic);
+    assert_eq!(Feature::TimePrecisionNanos.legacy_level(), 6);
+    use krishiv_types::arrow::SPARK_TYPE_METADATA_KEY;
+    let tagged = |tag: &str| {
+        arrow_schema::Field::new(
+            "t",
+            arrow_schema::DataType::Time64(arrow_schema::TimeUnit::Nanosecond),
+            true,
+        )
+        .with_metadata(std::collections::HashMap::from([(
+            SPARK_TYPE_METADATA_KEY.to_owned(),
+            tag.to_owned(),
+        )]))
+    };
+    for tag in ["time(9)", "array<time(7)>", "struct<a:int,b:time(8)>"] {
+        assert_eq!(
+            feature_of(Construct::ArrowFieldTime(&tagged(tag))),
+            Some(Feature::TimePrecisionNanos),
+            "{tag}"
+        );
+    }
+    for tag in ["time(6)", "time(0)", "string", "not a type"] {
+        assert_eq!(
+            feature_of(Construct::ArrowFieldTime(&tagged(tag))),
+            None,
+            "{tag}"
+        );
+    }
+    // A user-defined type's field is tagged with the JSON form, which names its SQL type.
+    let udt_over = |precision| {
+        DataType::Udt(std::sync::Arc::new(krishiv_types::UdtType::jvm(
+            DataType::Time { precision },
+            "pkg.ClockUDT".to_owned(),
+            None,
+        )))
+    };
+    for (t, expected) in [
+        (udt_over(9), Some(Feature::TimePrecisionNanos)),
+        (
+            DataType::Array(krishiv_types::ArrayType::new(udt_over(7), true).into()),
+            Some(Feature::TimePrecisionNanos),
+        ),
+        (udt_over(6), None),
+    ] {
+        // An array of a UDT tags its element field, which the walk visits on its own.
+        let field = match t.to_arrow_field("t", true).data_type() {
+            arrow_schema::DataType::List(element) => element.as_ref().clone(),
+            _ => t.to_arrow_field("t", true),
+        };
+        assert!(
+            field
+                .metadata()
+                .get(SPARK_TYPE_METADATA_KEY)
+                .is_some_and(|tag| tag.starts_with('{')),
+            "{field:?}"
+        );
+        assert_eq!(
+            feature_of(Construct::ArrowFieldTime(&field)),
+            expected,
+            "{t:?}"
+        );
+    }
+    let bytes = m.encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::TimePrecisionNanos),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["time_precision_nanos".to_owned()]
+        }
+    );
+}
+
+#[test]
+fn nanosecond_timestamps_need_their_feature() {
+    use krishiv_types::DataType;
+    // TIMESTAMP_LTZ(7..9) / TIMESTAMP_NTZ(7..9) need `timestamp_nanos_types`; an older reader
+    // refuses the plan by feature, not as a corrupt type.
+    let m = message("timestamp_nanos");
+    assert!(
+        m.features.contains(&"timestamp_nanos_types".to_owned()),
+        "{:?}",
+        m.features
+    );
+    for p in 7..=9 {
+        for t in [
+            DataType::TimestampNanos { precision: p },
+            DataType::TimestampNtzNanos { precision: p },
+        ] {
+            assert_eq!(
+                feature_of(Construct::Type(&t)),
+                Some(Feature::TimestampNanosTypes),
+                "{t:?}"
+            );
+        }
+    }
+    for t in [DataType::Timestamp, DataType::TimestampNtz] {
+        assert_eq!(feature_of(Construct::Type(&t)), None, "{t:?}");
+    }
+    for tz in [None, Some("UTC".into())] {
+        assert_eq!(
+            feature_of(Construct::ArrowType(&arrow_schema::DataType::Timestamp(
+                arrow_schema::TimeUnit::Nanosecond,
+                tz.clone(),
+            ))),
+            Some(Feature::TimestampNanosTypes)
+        );
+        assert_eq!(
+            feature_of(Construct::ArrowType(&arrow_schema::DataType::Timestamp(
+                arrow_schema::TimeUnit::Microsecond,
+                tz,
+            ))),
+            None
+        );
+    }
+    assert_eq!(Feature::TimestampNanosTypes.kind(), FeatureKind::Semantic);
+    assert_eq!(Feature::TimestampNanosTypes.legacy_level(), 6);
+    let bytes = m.encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::TimestampNanosTypes),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["timestamp_nanos_types".to_owned()]
+        }
     );
 }
 
@@ -1485,10 +1925,36 @@ fn type_parameters_are_checked_on_decode() {
             t.precision = precision;
             t.scale = scale;
         });
-        m.features = vec!["geo_types".to_owned(), "time_type".to_owned()];
+        // TIME(7..9) lists `time_precision_nanos`, which implies `time_type`.
+        let time_feature = if precision > 6 {
+            "time_precision_nanos"
+        } else {
+            "time_type"
+        };
+        m.features = vec!["geo_types".to_owned(), time_feature.to_owned()];
         m
     };
-    corrupt(&time(7, 0), "an invalid time type");
+    // TIME takes a precision up to 9 (Spark 4.3); 7 decodes, with its feature listed.
+    let decoded = decode(&time(7, 0).encode_to_vec()).unwrap();
+    let mut stack = vec![decoded.root()];
+    let mut scanned = None;
+    while let Some(n) = stack.pop() {
+        if let PhysNode::Scan(s) = n {
+            scanned = Some(s.scan.output[0].data_type.clone());
+        }
+        stack.extend(n.children());
+    }
+    assert_eq!(
+        scanned,
+        Some(krishiv_types::DataType::Time { precision: 7 })
+    );
+    let mut hidden = time(7, 0);
+    hidden.features = vec!["geo_types".to_owned(), "time_type".to_owned()];
+    corrupt(
+        &hidden,
+        "the feature header does not match the plan's constructs",
+    );
+    corrupt(&time(10, 0), "an invalid time type");
     corrupt(&time(3, 1), "a type parameter on a type that has none");
     let srid_on_int = edit(&|t: &mut pb::DataType| {
         t.kind = Kind::Integer as i32;
@@ -1884,15 +2350,182 @@ fn collated_strings_need_their_feature_wherever_they_appear() {
         &m,
         "the feature header does not match the plan's constructs",
     );
-    // The indeterminate collation of a mixed expression is the analyzer's,
-    // never a plan's.
+    // The INDETERMINATE collation has a feature of its own.
     let indeterminate = DataType::CollatedString(Collation::INDETERMINATE);
-    let mut plan = inventory::file_scan();
-    plan.scan.output[0].data_type = indeterminate;
-    assert!(matches!(
-        encode(&plan_of(PhysNode::Scan(plan))),
-        Err(CodecError::Unsupported(_))
-    ));
+    assert_eq!(
+        feature_of(Construct::Type(&indeterminate)),
+        Some(Feature::IndeterminateCollation)
+    );
+}
+
+/// The INDETERMINATE collation of a mixed expression's type (`string collate
+/// null`, Spark's result type of `elt` or `rpad` over strings of conflicting
+/// collations) travels by its name `null`, alone or inside a nested type, under
+/// `indeterminate_collation`: a reader without it refuses the plan naming it.
+#[test]
+fn the_indeterminate_collation_needs_its_feature() {
+    use krishiv_exec::physical::ProjectItemPlan;
+    use krishiv_plan::Literal;
+    use krishiv_types::{Collation, DataType, MapType, StructField, StructType};
+    let null = DataType::CollatedString(Collation::INDETERMINATE);
+    assert_eq!(
+        message("collated_indeterminate_scan").features,
+        ["indeterminate_collation"]
+    );
+    assert_eq!(
+        Feature::IndeterminateCollation.kind(),
+        FeatureKind::Semantic
+    );
+    assert_eq!(Feature::IndeterminateCollation.legacy_level(), 6);
+    // Nested: a map of them (`str_to_map`) and a struct field's `__COLLATIONS`.
+    let nested: Vec<DataType> = vec![
+        MapType::new(null.clone(), null.clone(), true).into(),
+        StructType::new(vec![StructField::new("s", null, true)]).into(),
+    ];
+    let mut plans = vec![(
+        "collated_indeterminate_scan".to_owned(),
+        cases()
+            .into_iter()
+            .find(|(n, _)| n == "collated_indeterminate_scan")
+            .unwrap()
+            .1,
+    )];
+    for t in nested {
+        let plan = plan_of(PhysNode::Project {
+            input: Box::new(PhysNode::Scan(inventory::file_scan())),
+            layout: Vec::new(),
+            items: vec![ProjectItemPlan::Expr {
+                name: "m".to_owned(),
+                expr: inventory::lit(Literal::Null(Some(t.clone()))),
+            }],
+            nullable: None,
+            subqueries: Vec::new(),
+        });
+        assert_eq!(
+            to_message(&plan).unwrap().features,
+            ["indeterminate_collation", "nested_types"],
+            "{t}"
+        );
+        plans.push((t.to_string(), plan));
+    }
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::IndeterminateCollation),
+    );
+    for (name, plan) in plans {
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), plan, "{name}");
+        assert_eq!(encode(&decode(&bytes).unwrap()).unwrap(), bytes, "{name}");
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["indeterminate_collation".to_owned()]
+            },
+            "{name}"
+        );
+    }
+    // A header that hides it is corrupt.
+    let mut m = message("collated_indeterminate_scan");
+    m.features.clear();
+    m.min_reader_version = 2;
+    corrupt(
+        &m,
+        "the feature header does not match the plan's constructs",
+    );
+}
+
+/// An Arrow field tagged with the INDETERMINATE collation (an exchange schema or an aggregate's element
+/// field) names `indeterminate_collation`, alone or inside a nested type: the tag is not parseable DDL.
+#[test]
+fn an_indeterminate_arrow_field_tag_needs_its_feature() {
+    use arrow_schema::{DataType as Arrow, Field};
+    use krishiv_types::arrow::SPARK_TYPE_METADATA_KEY;
+    use krishiv_types::{Collation, DataType};
+    for tag in ["string collate null", "array<string collate null>"] {
+        let field = Field::new("s", Arrow::Utf8View, true).with_metadata(
+            std::collections::HashMap::from([(SPARK_TYPE_METADATA_KEY.to_owned(), tag.to_owned())]),
+        );
+        assert_eq!(
+            feature_of(Construct::ArrowField(&field)),
+            Some(Feature::IndeterminateCollation),
+            "{tag}"
+        );
+    }
+    // A user-defined type over a struct is tagged with the JSON form, where the INDETERMINATE
+    // collation is `spark.null` in the struct field's `__COLLATIONS`, not `collate null`.
+    let udt = DataType::Udt(std::sync::Arc::new(krishiv_types::UdtType::jvm(
+        DataType::Struct(krishiv_types::StructType::new(vec![
+            krishiv_types::StructField::new(
+                "s",
+                DataType::CollatedString(Collation::INDETERMINATE),
+                true,
+            ),
+        ])),
+        "pkg.PairUDT".to_owned(),
+        None,
+    )));
+    let tag = udt.json();
+    assert!(
+        tag.contains("spark.null") && !tag.contains("collate null"),
+        "{tag}"
+    );
+    let field = Field::new("u", Arrow::Utf8View, true).with_metadata(
+        std::collections::HashMap::from([(SPARK_TYPE_METADATA_KEY.to_owned(), tag)]),
+    );
+    assert_eq!(
+        feature_of(Construct::ArrowField(&field)),
+        Some(Feature::IndeterminateCollation)
+    );
+}
+
+/// `max` and `min` of a collated string (`MaxByKeyFirst`, `MinByKeyFirst`)
+/// have their own aggregate functions on the wire, under `collated_min_max`.
+#[test]
+fn collated_min_max_needs_its_feature() {
+    use krishiv_exec::aggregate::AggregateFunction;
+    assert_eq!(
+        message("collated_min_max").features,
+        ["collated_min_max", "nested_types"]
+    );
+    for f in [
+        AggregateFunction::MaxByKeyFirst,
+        AggregateFunction::MinByKeyFirst,
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::CollatedMinMax)
+        );
+    }
+    assert_eq!(Feature::CollatedMinMax.kind(), FeatureKind::Semantic);
+    assert_eq!(Feature::CollatedMinMax.legacy_level(), 6);
+    let (_, plan) = cases()
+        .into_iter()
+        .find(|(n, _)| n == "collated_min_max")
+        .unwrap();
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::CollatedMinMax),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["collated_min_max".to_owned()]
+        }
+    );
+    // Like `max_by`, they take no `ignore_nulls`.
+    let mut m = message("collated_min_max");
+    let last = m.nodes.len() - 1;
+    let Some(pb::node::Kind::Aggregate(a)) = m.nodes[last].kind.as_mut() else {
+        panic!("not an aggregate")
+    };
+    a.aggregates[0].ignore_nulls = true;
+    corrupt(&m, "`ignore_nulls` on a function without it");
 }
 
 #[test]
@@ -1921,12 +2554,16 @@ fn a_decoded_collation_is_checked() {
         "SYSTEM.BUILTIN.UTF8_LCASE",
         "UNICODE_CS",
         "UTF8_BINARY",
-        "null",
         "",
         "NOPE",
     ] {
         corrupt(&named(name), "an invalid collation");
     }
+    // `null` is the INDETERMINATE collation, which needs its own feature.
+    corrupt(
+        &named("null"),
+        "the feature header does not match the plan's constructs",
+    );
     let on_string = edit(&|t: &mut pb::DataType| t.kind = Kind::String as i32);
     corrupt(
         &on_string,
@@ -1954,4 +2591,638 @@ fn a_python_udf_needs_its_feature() {
             missing: vec!["python_udf".to_owned()]
         }
     );
+}
+
+/// A plan observing metrics lists `observe`; a reader without it refuses
+/// the plan naming the feature.
+#[test]
+fn an_observation_needs_its_feature() {
+    assert_eq!(message("observe").features, ["observe"]);
+    assert_eq!(Feature::Observe.kind(), FeatureKind::Semantic);
+    let bytes = message("observe").encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::Observe),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["observe".to_owned()]
+        }
+    );
+}
+
+/// A vector carrier (design P3-T075) needs its own feature, and a reader without it refuses the plan naming it.
+#[test]
+fn a_vector_carrier_needs_its_feature() {
+    use std::sync::Arc;
+    let vector = arrow_schema::DataType::FixedSizeList(
+        Arc::new(arrow_schema::Field::new(
+            "item",
+            arrow_schema::DataType::Float32,
+            true,
+        )),
+        768,
+    );
+    assert_eq!(
+        feature_of(Construct::ArrowType(&vector)),
+        Some(Feature::FixedSizeListCarrier)
+    );
+    assert_eq!(
+        message("vector_carrier_aggregate").features,
+        ["fixed_size_list_carrier"]
+    );
+    let (_, plan) = cases()
+        .into_iter()
+        .find(|(n, _)| n == "vector_carrier_aggregate")
+        .unwrap();
+    let bytes = encode(&plan).unwrap();
+    let reader = ReaderFeatures::only([Feature::NestedTypes]);
+    let err = decode_with(&bytes, &Limits::default(), &reader).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["fixed_size_list_carrier".to_owned()]
+        }
+    );
+}
+
+/// The Python UDF relation nodes, the Python UDTF generator and every eval
+/// type past the scalar ones list `python_udf_relations` (semantic: no plan
+/// without them computes the same rows); a reader without it refuses each
+/// plan naming it, and a scalar-only plan does not list it.
+#[test]
+fn the_python_udf_relation_kinds_need_their_feature() {
+    assert_eq!(Feature::PythonUdfRelations.kind(), FeatureKind::Semantic);
+    // The declared `ARRAY<STRING>` result is a nested type.
+    for name in ["python_map", "python_group_map", "python_cogroup_map"] {
+        assert_eq!(
+            message(name).features,
+            ["nested_types", "python_udf_relations"],
+            "{name}"
+        );
+    }
+    assert_eq!(
+        message("python_udtf_generate").features,
+        ["generate", "python_udf", "python_udf_relations"]
+    );
+    for name in ["python_aggregate", "python_eval_types"] {
+        assert_eq!(
+            message(name).features,
+            ["python_udf", "python_udf_relations"],
+            "{name}"
+        );
+    }
+    assert_eq!(message("python_udf").features, ["python_udf"]);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::PythonUdfRelations),
+    );
+    for name in [
+        "python_map",
+        "python_group_map",
+        "python_cogroup_map",
+        "python_aggregate",
+        "python_udtf_generate",
+        "python_eval_types",
+    ] {
+        let bytes = message(name).encode_to_vec();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["python_udf_relations".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
+/// A Python window aggregate lists `python_udf_windows` (semantic: an older
+/// reader would run the node as a grouped aggregate, one row per partition),
+/// and a reader without it refuses the plan; the grouped form does not list
+/// it.
+#[test]
+fn a_python_window_aggregate_needs_its_feature() {
+    assert_eq!(Feature::PythonUdfWindows.kind(), FeatureKind::Semantic);
+    assert_eq!(
+        message("python_window").features,
+        ["python_udf", "python_udf_relations", "python_udf_windows"]
+    );
+    assert!(
+        !message("python_aggregate")
+            .features
+            .contains(&"python_udf_windows".to_owned())
+    );
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::PythonUdfWindows),
+    );
+    let bytes = message("python_window").encode_to_vec();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["python_udf_windows".to_owned()]
+        }
+    );
+}
+
+/// A `TABLESAMPLE` plan lists `sample` (a semantic feature: no plan without
+/// the node keeps the same rows), and a reader without it refuses the plan
+/// naming the feature.
+#[test]
+fn a_sample_needs_its_feature() {
+    assert_eq!(message("sample").features, ["sample"]);
+    assert_eq!(Feature::Sample.kind(), FeatureKind::Semantic);
+    let bytes = message("sample").encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::Sample),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["sample".to_owned()]
+        }
+    );
+}
+
+/// A `Dataset.tail` plan lists `tail` (a semantic feature: no other node keeps
+/// the last rows), and a reader without it refuses the plan naming it.
+#[test]
+fn a_tail_needs_its_feature() {
+    assert_eq!(message("tail").features, ["tail"]);
+    assert_eq!(Feature::Tail.kind(), FeatureKind::Semantic);
+    let bytes = message("tail").encode_to_vec();
+    let older = ReaderFeatures::only(Feature::ALL.iter().copied().filter(|f| *f != Feature::Tail));
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["tail".to_owned()]
+        }
+    );
+}
+
+// ---- nested literals (nested_literals) ------------------------------------
+
+#[test]
+fn nested_literals_need_their_feature_and_their_type_feature() {
+    let m = message("nested_literals");
+    assert_eq!(m.features, ["nested_literals", "nested_types"]);
+    assert_eq!(Feature::NestedLiterals.kind(), FeatureKind::Semantic);
+    let bytes = m.encode_to_vec();
+    // A reader that has the nested types but not the literals refuses the
+    // plan naming the literals; the reverse names the types.
+    let without_literals = ReaderFeatures::only([Feature::NestedTypes]);
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &without_literals).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["nested_literals".to_owned()]
+        }
+    );
+    let without_types = ReaderFeatures::only([Feature::NestedLiterals]);
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &without_types).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["nested_types".to_owned()]
+        }
+    );
+    let both = ReaderFeatures::only([Feature::NestedLiterals, Feature::NestedTypes]);
+    let plan = decode_with(&bytes, &Limits::default(), &both).unwrap();
+    assert_eq!(encode(&plan).unwrap(), bytes);
+}
+
+#[test]
+fn a_nested_literal_is_classified_as_an_expression_and_by_its_type() {
+    use krishiv_plan::{Expr, Literal};
+    use krishiv_types::{ArrayType, DataType};
+    let l = Literal::array(ArrayType::new(DataType::Integer, true), Vec::new()).unwrap();
+    assert_eq!(
+        feature_of(Construct::Expr(&Expr::from(l))),
+        Some(Feature::NestedLiterals)
+    );
+    assert_eq!(
+        feature_of(Construct::NestedLiteralType),
+        Some(Feature::NestedTypes)
+    );
+}
+
+/// Every literal of the plan's expression table, mutably.
+fn literals_mut(m: &mut pb::PhysicalPlan) -> Vec<&mut pb::Literal> {
+    m.exprs
+        .iter_mut()
+        .filter_map(|e| match &mut e.kind {
+            Some(pb::expr::Kind::Literal(l)) => Some(l),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_nested_literal_that_does_not_fit_its_type_is_corrupt() {
+    use pb::literal::Kind;
+    let int_type = pb::DataType {
+        kind: pb::data_type::Kind::Integer as i32,
+        ..pb::DataType::default()
+    };
+    // The array type replaced by a scalar one.
+    let mut m = message("nested_literals");
+    for l in literals_mut(&mut m) {
+        if let Some(Kind::Array(a)) = &mut l.kind {
+            a.data_type = Some(int_type.clone());
+        }
+    }
+    corrupt(&m, "an array literal whose type is not an array");
+    // An element of another type.
+    let mut m = message("nested_literals");
+    for l in literals_mut(&mut m) {
+        if let Some(Kind::Array(a)) = &mut l.kind {
+            for e in &mut a.elements {
+                e.kind = Some(Kind::String("x".to_owned()));
+            }
+        }
+    }
+    corrupt(&m, "an array literal that does not fit its type");
+    // A struct with a missing value.
+    let mut m = message("nested_literals");
+    for l in literals_mut(&mut m) {
+        if let Some(Kind::Struct(s)) = &mut l.kind {
+            s.fields.pop();
+        }
+    }
+    corrupt(&m, "a struct literal that does not fit its type");
+    // No type at all.
+    let mut m = message("nested_literals");
+    for l in literals_mut(&mut m) {
+        if let Some(Kind::KeyValueMap(v)) = &mut l.kind {
+            v.data_type = None;
+        }
+    }
+    let err = decode(&m.encode_to_vec()).unwrap_err();
+    assert!(matches!(err, CodecError::Corrupt(_)), "{err:?}");
+}
+
+// ---- declared file schema (file_source_schema) -----------------------------
+
+#[test]
+fn a_declared_file_schema_needs_its_feature_and_the_type_feature() {
+    let m = message("file_source_schema");
+    assert_eq!(Feature::FileSourceSchema.kind(), FeatureKind::Semantic);
+    let bytes = m.encode_to_vec();
+    let without_schema = ReaderFeatures::only([Feature::NestedTypes]);
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &without_schema).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["file_source_schema".to_owned()]
+        }
+    );
+    let without_types = ReaderFeatures::only([Feature::FileSourceSchema]);
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &without_types).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["nested_types".to_owned()]
+        }
+    );
+    let both = ReaderFeatures::only([Feature::FileSourceSchema, Feature::NestedTypes]);
+    let plan = decode_with(&bytes, &Limits::default(), &both).unwrap();
+    assert_eq!(encode(&plan).unwrap(), bytes);
+    assert_eq!(
+        feature_of(Construct::FileSourceSchema),
+        Some(Feature::FileSourceSchema)
+    );
+}
+
+/// A read that infers writes no schema field and lists no feature for it.
+#[test]
+fn a_read_without_a_declared_schema_has_no_field_and_no_feature() {
+    let m = message("interval_array_aggregate");
+    assert!(!m.features.iter().any(|f| f == "file_source_schema"));
+    let sources: Vec<_> = m
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            Some(pb::node::Kind::Scan(s)) => s.source.as_ref(),
+            _ => None,
+        })
+        .collect();
+    assert!(!sources.is_empty());
+    for s in sources {
+        if let Some(pb::read_source::Kind::Files(f)) = &s.kind {
+            assert!(f.schema.is_none());
+        }
+    }
+}
+
+#[test]
+fn a_declared_file_schema_that_is_not_a_struct_is_corrupt() {
+    let mut m = message("file_source_schema");
+    let mut seen = false;
+    for node in &mut m.nodes {
+        if let Some(pb::node::Kind::Scan(s)) = &mut node.kind
+            && let Some(pb::ReadSource {
+                kind: Some(pb::read_source::Kind::Files(f)),
+            }) = &mut s.source
+        {
+            f.schema = Some(pb::DataType {
+                kind: pb::data_type::Kind::Integer as i32,
+                ..pb::DataType::default()
+            });
+            seen = true;
+        }
+    }
+    assert!(seen);
+    corrupt(&m, "a declared file schema that is not a struct");
+}
+
+// ---- local relation scans (local_relation_source) --------------------------
+
+fn local_source_mut(m: &mut pb::PhysicalPlan, f: impl Fn(&mut pb::LocalSource)) -> bool {
+    let mut seen = false;
+    for node in &mut m.nodes {
+        if let Some(pb::node::Kind::Scan(s)) = &mut node.kind
+            && let Some(pb::ReadSource {
+                kind: Some(pb::read_source::Kind::Local(l)),
+            }) = &mut s.source
+        {
+            f(l);
+            seen = true;
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_local_relation_scan_needs_its_feature() {
+    let m = message("local_relation_source");
+    assert_eq!(Feature::LocalRelationSource.kind(), FeatureKind::Semantic);
+    assert_eq!(m.features, ["local_relation_source"]);
+    let bytes = m.encode_to_vec();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["local_relation_source".to_owned()]
+        }
+    );
+    let reader = ReaderFeatures::only([Feature::LocalRelationSource]);
+    let plan = decode_with(&bytes, &Limits::default(), &reader).unwrap();
+    assert_eq!(encode(&plan).unwrap(), bytes);
+    assert_eq!(
+        feature_of(Construct::LocalRelationSource),
+        Some(Feature::LocalRelationSource)
+    );
+}
+
+/// The plan carries the hash and counts, never rows, and decodes without a lease.
+#[test]
+fn a_decoded_local_relation_holds_the_hash_and_counts_and_no_lease() {
+    let bytes = message("local_relation_source").encode_to_vec();
+    let plan = decode(&bytes).unwrap();
+    let mut found = false;
+    let mut stack = vec![plan.root()];
+    while let Some(n) = stack.pop() {
+        if let PhysNode::Scan(s) = n
+            && let krishiv_plan::ReadSource::Local(l) = &s.scan.source
+        {
+            assert_eq!(l.relation().hash.as_bytes(), &[0x5a; 32]);
+            assert_eq!((l.batches(), l.rows(), l.bytes()), (2, 1_000, 4_096));
+            assert!(l.lease().is_none());
+            assert_eq!(l.schema().fields().len(), 2);
+            found = true;
+        }
+        stack.extend(n.children());
+    }
+    assert!(found);
+}
+
+#[test]
+fn a_local_relation_hash_of_the_wrong_length_is_corrupt() {
+    let mut m = message("local_relation_source");
+    assert!(local_source_mut(&mut m, |l| l.hash.truncate(5)));
+    corrupt(&m, "a local relation hash that is not 32 bytes");
+}
+
+#[test]
+fn a_local_relation_with_a_nested_column_lists_the_type_feature_too() {
+    use arrow_schema::{DataType as A, Field, Schema};
+    let mut scan = inventory::file_scan();
+    scan.scan.source = krishiv_plan::ReadSource::Local(krishiv_plan::LocalRelation::from_decoded(
+        std::sync::Arc::new(Schema::new(vec![Field::new(
+            "xs",
+            A::List(std::sync::Arc::new(Field::new("item", A::Int32, true))),
+            true,
+        )])),
+        [1; 32],
+        1,
+        1,
+        1,
+    ));
+    let m = to_message(&plan_of(PhysNode::Scan(scan))).unwrap();
+    assert_eq!(m.features, ["local_relation_source", "nested_types"]);
+    let only_local = ReaderFeatures::only([Feature::LocalRelationSource]);
+    assert_eq!(
+        decode_with(&m.encode_to_vec(), &Limits::default(), &only_local).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["nested_types".to_owned()]
+        }
+    );
+}
+
+#[test]
+fn a_reader_without_table_write_refuses_a_table_write_naming_it() {
+    for name in [
+        "table_write",
+        "table_write_by_filter",
+        "table_write_row_level",
+    ] {
+        let plan = cases().into_iter().find(|(n, _)| n == name).unwrap().1;
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), plan, "{name}");
+        let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+        let CodecError::UnsupportedFeatures { missing } = err else {
+            panic!("{name}: {err:?}");
+        };
+        assert!(
+            missing.contains(&"table_write".to_owned()),
+            "{name}: {missing:?}"
+        );
+    }
+}
+
+#[test]
+fn a_table_write_to_a_declared_schema_source_lists_the_schema_features() {
+    use krishiv_types::{DataType, StructField, StructType};
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let schema = StructType::new([StructField::new("a", DataType::Integer, true)]);
+    table.source = krishiv_plan::ReadSource::files(
+        "csv".to_owned(),
+        vec![krishiv_common::secret::OptionValue::from_user(
+            "path",
+            "file:/tmp/t",
+        )],
+        Default::default(),
+    )
+    .with_schema(schema);
+    let bytes = encode(&plan_of(root)).unwrap();
+    // The written source carries the schema, so a reader without the feature must refuse
+    // the plan, not infer the columns again.
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert!(
+        missing.contains(&"file_source_schema".to_owned()),
+        "{missing:?}"
+    );
+    assert!(decode(&bytes).is_ok());
+}
+
+#[test]
+fn a_table_write_never_carries_an_inline_secret() {
+    use krishiv_exec::physical::TableWriteRequest;
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { request, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let TableWriteRequest::Write(w) = request else {
+        panic!("not a write");
+    };
+    w.options
+        .insert("fs.s3a.secret.key".to_owned(), "abc".to_owned());
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert!(matches!(err, CodecError::Unsupported(_)), "{err:?}");
+    assert!(!err.to_string().contains("abc"), "{err}");
+}
+
+/// A Python table function lists `python_udtf` (semantic: no other node runs a UDTF) beside the relation
+/// kinds' eval types, and a reader without it refuses the plan naming it.
+#[test]
+fn a_python_udtf_needs_its_feature() {
+    assert_eq!(Feature::PythonUdtf.kind(), FeatureKind::Semantic);
+    let features = message("python_udtf").features;
+    assert!(features.contains(&"python_udtf".to_owned()), "{features:?}");
+    assert!(
+        features.contains(&"python_udf_relations".to_owned()),
+        "{features:?}"
+    );
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::PythonUdtf),
+    );
+    let bytes = message("python_udtf").encode_to_vec();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["python_udtf".to_owned()]
+        }
+    );
+}
+
+/// A `PythonUdtfNode` whose `TABLE` argument is not one struct of named input columns at an argument's place
+/// is corrupt (review R1-8).
+#[test]
+fn a_python_udtf_table_of_uneven_shape_is_corrupt() {
+    fn udtf(m: &mut pb::PhysicalPlan) -> &mut pb::PythonUdtfNode {
+        m.nodes
+            .iter_mut()
+            .find_map(|n| match &mut n.kind {
+                Some(pb::node::Kind::PythonUdtf(u)) => Some(u),
+                _ => None,
+            })
+            .unwrap()
+    }
+    let edits: [fn(&mut pb::PythonUdtfNode); 3] = [
+        |u| {
+            u.table.as_mut().unwrap().names.pop();
+        },
+        |u| u.table.as_mut().unwrap().position = 2,
+        |u| u.table.as_mut().unwrap().partition_child_indexes = vec![2],
+    ];
+    for edit in edits {
+        let mut m = message("python_udtf");
+        edit(udtf(&mut m));
+        corrupt(&m, "a Python UDTF TABLE argument of uneven shape");
+    }
+}
+
+/// The decoder reads a UDT object as one depth level, so a UDT whose storage nests as deep as the cap does not
+/// encode (it would not decode: "invalid user-defined type").
+#[test]
+fn a_udt_whose_storage_is_too_deep_for_the_decoder_does_not_encode() {
+    use krishiv_types::{ArrayType, DataType, UdtType};
+    let udt_over = |arrays: usize| {
+        let mut storage = DataType::Integer;
+        for _ in 0..arrays {
+            storage = ArrayType::new(storage, true).into();
+        }
+        DataType::Udt(std::sync::Arc::new(UdtType::jvm(
+            storage,
+            "pkg.PointUDT".to_owned(),
+            None,
+        )))
+    };
+    let plan_with = |t: DataType| {
+        plan_of(PhysNode::Project {
+            input: Box::new(PhysNode::OneRow),
+            layout: Vec::new(),
+            items: vec![krishiv_exec::physical::ProjectItemPlan::Expr {
+                name: "x".to_owned(),
+                expr: inventory::lit(krishiv_plan::Literal::Null(Some(t))),
+            }],
+            nullable: None,
+            subqueries: Vec::new(),
+        })
+    };
+    let deepest = DataType::MAX_NESTING_DEPTH - 1;
+    assert!(encode(&plan_with(udt_over(deepest))).is_ok());
+    assert!(matches!(
+        encode(&plan_with(udt_over(deepest + 1))),
+        Err(CodecError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn second_offsets_absent_from_older_bytes_keeps_their_meaning() {
+    // This build writes the setting only where it matters: true for a `to_json` call under the
+    // Spark 4 default, false under the 3.5 profile, nothing for a plan without the calls.
+    let m = message("second_offsets");
+    assert_eq!(m.env.as_ref().unwrap().second_offsets, Some(true));
+    assert_eq!(
+        message("no_second_offsets").env.unwrap().second_offsets,
+        Some(false)
+    );
+    assert_eq!(message("scan").env.unwrap().second_offsets, None);
+    // Bytes written before the field: the call dropped an offset's seconds, and still does.
+    let mut older = m;
+    older.env.as_mut().unwrap().second_offsets = None;
+    older.features.clear();
+    older.min_reader_version = message("scan").min_reader_version;
+    let plan = decode(&older.encode_to_vec()).unwrap();
+    assert!(plan.env().no_second_offsets);
+    // A plan without the calls decodes to the current default, so it round-trips.
+    let plan = decode(&message("scan").encode_to_vec()).unwrap();
+    assert!(!plan.env().no_second_offsets);
 }

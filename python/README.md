@@ -29,8 +29,7 @@ DataFrame also implements the Arrow PyCapsule interface (`__arrow_c_stream__`), 
 and releasing the stream cancels it.
 
 `krishiv.sql` mirrors `pyspark.sql` (signatures and import paths); errors are in `krishiv.errors`, shaped like
-`pyspark.errors`. pyarrow is optional: install `krishiv[pyarrow]`; `toArrow`, `collect`, `show` and `toPandas` need it (`count` and
-the PyCapsule interface do not). `toPandas` also needs pandas (`pip install krishiv[pandas]`). SQL expression strings
+`pyspark.errors`. pyarrow is a required dependency since 0.2.1 (`krishiv[pyarrow]` still works as an alias); `toArrow`, `collect`, `show` and `toPandas` use it. `toPandas` also needs pandas (`pip install krishiv[pandas]`). SQL expression strings
 are supported (`F.expr`, `selectExpr`, `filter`/`where` with a string).
 
 ## Run your PySpark tests locally
@@ -97,6 +96,10 @@ and spills as bars, and the pipelines on a timeline. In a notebook it renders it
 `krishiv.ui(profile_json_or_dict)` views a document saved earlier. `df.explain(analyze=True)` prints the
 text form; the viewer reads the JSON of `df.explainString(analyze=True, json=True)`.
 
+`tests/notebooks/profile_view.ipynb` shows both in a notebook, and `tests/test_notebooks.py` runs it with nbval
+(`uv pip install "nbval==0.11.0" "ipykernel==7.4.0"`; skipped when either is not installed): each cell's output
+must equal the one stored in the notebook, so after a change to the viewer run the notebook again and save it.
+
 ## Free-threaded build (cp314t)
 
 abi3 does not support free-threaded CPython, so that wheel is a separate,
@@ -106,7 +109,7 @@ non-abi3 build (disable the default `abi3-py311` crate feature but keep `mimallo
 cd python
 uv venv --python 3.14t .venv-314t && uv pip install --python .venv-314t/bin/python maturin pytest
 . .venv-314t/bin/activate
-maturin develop --no-default-features --features mimalloc   # or: maturin build ...
+maturin develop --no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest   # or: maturin build ...
 # (mimalloc is a default feature; keep it when turning the defaults off)
 ```
 

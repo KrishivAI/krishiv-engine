@@ -124,6 +124,37 @@ fn limit_over_a_column_is_unfoldable() {
     );
 }
 
+/// `Dataset.tail(n)` binds its count as `LIMIT` does and names the operator
+/// `tail` in the limit-like errors; the resolved node stays a `Tail`.
+#[test]
+fn tail_binds_its_count_like_a_limit() {
+    let ctx = ctx();
+    let a = run(LogicalPlan::table(["t"]).tail(add(int(1), int(2))), &ctx).unwrap();
+    assert!(
+        matches!(a.plan.root().node, PlanNode::Tail { .. })
+            && a.plan.root().to_string().lines().next() == Some("Tail 3"),
+        "{}",
+        a.plan.root()
+    );
+    let e = run(LogicalPlan::table(["t"]).tail(int(-1)), &ctx).unwrap_err();
+    assert_eq!(
+        e.error.error_class().name(),
+        "INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE"
+    );
+    let params: std::collections::BTreeMap<_, _> = e
+        .error
+        .message_parameters()
+        .iter()
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
+    assert_eq!(params.get("name").map(String::as_str), Some("tail"));
+    let e = run(LogicalPlan::table(["t"]).tail(c("a")), &ctx).unwrap_err();
+    assert_eq!(
+        e.error.error_class().name(),
+        "INVALID_LIMIT_LIKE_EXPRESSION.IS_UNFOLDABLE"
+    );
+}
+
 /// `LIMIT` resolves against the select list: an alias the projection
 /// defines is visible (then fails folding when it names a column), and
 /// duplicates in the projection stay ambiguous rather than resolving
@@ -245,6 +276,56 @@ fn order_by_ordinals_follow_their_config() {
         &off,
     )
     .unwrap();
+}
+
+/// With `spark.sql.prioritizeOrdinalResolutionInSort.enabled` off, an `ORDER BY` ordinal also counts the
+/// columns the sort's other keys added to the select list; on, only the select list.
+#[test]
+fn order_by_ordinal_counts_missing_columns_when_legacy() {
+    let sorted = || {
+        LogicalPlan::table(["t"]).project(vec![c("a")]).sort(vec![
+            crate::SortOrder::asc(int(2)),
+            crate::SortOrder::asc(c("b")),
+        ])
+    };
+    assert_eq!(class(&run(sorted(), &ctx())), "ORDER_BY_POS_OUT_OF_RANGE");
+    let legacy = context(
+        catalog(),
+        ResolutionConf {
+            prioritize_ordinal_in_sort: false,
+            ..ResolutionConf::default()
+        },
+    );
+    let a = run(sorted(), &legacy).unwrap();
+    assert_eq!(
+        a.output.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["a"]
+    );
+    // Both keys read the one column the second key added, `b`.
+    let mut keys = Vec::new();
+    let _ = visit_distinct(Node::Plan(a.plan.root()), |node| {
+        if let Node::Plan(p) = node
+            && let PlanNode::Sort { order, .. } = &p.node
+        {
+            for o in order {
+                if let ExprNode::Resolved(ResolvedExpr::Column(col)) = &o.expr.node {
+                    keys.push((col.name.clone(), col.id));
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    assert!(
+        matches!(&keys[..], [(first, x), (second, y)]
+            if first == "b" && second == "b" && x == y && *x != a.output[0].id),
+        "{keys:?}"
+    );
+    // Nothing was added: still out of range.
+    let none = LogicalPlan::table(["t"]).project(vec![c("a")]).sort(vec![
+        crate::SortOrder::asc(c("a")),
+        crate::SortOrder::asc(int(2)),
+    ]);
+    assert_eq!(class(&run(none, &legacy)), "ORDER_BY_POS_OUT_OF_RANGE");
 }
 
 /// `GROUP BY` attribute precedence and `HAVING`/`ORDER BY` over the
@@ -629,6 +710,61 @@ fn order_by_second_duplicate_key_is_unresolved() {
     assert_eq!(params.get("objectName").map(String::as_str), Some("`x`"));
 }
 
+/// A grouping expression inside an aggregate call of the `HAVING` stays as
+/// written (it reads the input rows): `GROUP BY a + 1 HAVING sum(a + 1) >
+/// (a + 1) * 2` is not `sum(<the grouping output>)` (golden outer-join#2).
+#[test]
+fn having_aggregate_over_a_grouping_expression_reads_the_input() {
+    let ctx = ctx();
+    let plan = LogicalPlan::table(["t"])
+        .aggregate(
+            vec![add(c("a"), int(1))],
+            vec![f("sum", vec![add(c("a"), int(1))])],
+        )
+        .filter(gt(f("sum", vec![add(c("a"), int(1))]), add(c("a"), int(1))));
+    let a = run(plan, &ctx).unwrap();
+    // Every `sum` reads the scan's `a`, never the grouping output.
+    let mut scan_a = None;
+    let mut sum_reads = Vec::new();
+    let _ = visit_distinct(Node::Plan(a.plan.root()), |node| {
+        if let Node::Plan(p) = node
+            && let PlanNode::Scan(scan) = &p.node
+        {
+            scan_a = scan.output.iter().find(|c| c.name == "a").map(|c| c.id);
+        }
+        if let Node::Plan(p) = node
+            && let PlanNode::Aggregate { aggregates, .. } = &p.node
+        {
+            for e in aggregates {
+                let _ = visit_distinct(Node::Expr(e), |n| {
+                    if let Node::Expr(x) = n
+                        && let ExprNode::Resolved(ResolvedExpr::Function(call)) = &x.node
+                        && call.kind == crate::FunctionKind::Aggregate
+                    {
+                        for arg in &call.args {
+                            let _ = visit_distinct(Node::Expr(arg), |c| {
+                                if let Node::Expr(c) = c
+                                    && let ExprNode::Resolved(ResolvedExpr::Column(col)) = &c.node
+                                {
+                                    sum_reads.push(col.id);
+                                }
+                                ControlFlow::Continue(())
+                            });
+                        }
+                    }
+                    ControlFlow::Continue(())
+                });
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    let scan_a = scan_a.expect("the resolved scan of `t` has the column `a`");
+    assert!(
+        !sum_reads.is_empty() && sum_reads.iter().all(|id| *id == scan_a),
+        "{scan_a:?} {sum_reads:?}"
+    );
+}
+
 /// `ORDER BY` through a `HAVING` filter also resolves a grouping
 /// expression written out in full: with no growth the sort retries
 /// against the aggregate below the filter, where the expression is the
@@ -897,12 +1033,15 @@ fn time_literals_and_casts_with_the_type_enabled() {
     let analyzed = run(one_row().project(vec![literal.clone()]), &ctx_on).unwrap();
     assert_eq!(analyzed.output[0].data_type, DataType::time(6).unwrap());
     assert_eq!(analyzed.output[0].name, "TIME '13:02:03'");
-    // Off (the default), the literal is refused.
-    let r = run(one_row().project(vec![literal]), &ctx());
-    assert_eq!(
-        summary(&r),
-        serde_json::json!(["UNSUPPORTED_TIME_TYPE", {}])
-    );
+    // Off (the default), Spark 4.2.0 still evaluates the literal and refuses a time function over it
+    // (SQL-26, `tests/time_gate_off.rs` in krishiv-session).
+    let off = run(one_row().project(vec![literal]), &ctx()).unwrap();
+    assert_eq!(off.output[0].data_type, DataType::time(6).unwrap());
+    assert_eq!(off.output[0].name, "TIME '13:02:03'");
+    // The analyzed plan analyzes to itself with the gate off.
+    let again = block_on(DefaultAnalyzer.analyze(&off.plan, &ctx())).unwrap();
+    assert_eq!(again.output[0].data_type, off.output[0].data_type);
+    assert_eq!(again.plan, off.plan);
     // Casts: string to time, time to time and to bigint resolve; a double
     // does not.
     let cast = |from: Expr, to: DataType| run(one_row().project(vec![from.cast(to)]), &ctx_on);
@@ -913,6 +1052,74 @@ fn time_literals_and_casts_with_the_type_enabled() {
     assert!(cast(time(), DataType::Long).is_ok());
     assert!(cast(time(), DataType::Double).is_err());
     assert!(cast(Expr::from(Literal::Double(1.0)), DataType::time(6).unwrap()).is_err());
+}
+
+/// Under Spark 4.3 a `TIME '..'` literal of 7 to 9 digits binds to the casts `time_literal` builds
+/// (a string read as `TIME(9)`, cut to `TIME(7|8)`); with `spark.sql.timeType.enabled` off the
+/// analyzed plan analyzes to itself, as the `TIME(6)` one does.
+#[test]
+fn nanosecond_time_literals_analyze_to_themselves_with_the_gate_off() {
+    let ctx = AnalysisContext {
+        profile: crate::analyzer::SparkProfile::V4_3,
+        ..ctx()
+    };
+    for (value, precision) in [
+        ("12:00:00.123456789", 9),
+        ("12:00:00.1234567", 7),
+        ("12:00:00.12345678", 8),
+        ("12:00:00.123", 6),
+    ] {
+        let literal = Expr::new(ExprNode::TypedLiteral {
+            kind: crate::TypedLiteralKind::Time,
+            value: value.to_owned(),
+        });
+        let plan = LogicalPlan::new(PlanNode::OneRowRelation).project(vec![literal]);
+        let once = run(plan, &ctx).unwrap_or_else(|e| panic!("{value}: {e:?}"));
+        assert_eq!(
+            once.output[0].data_type,
+            DataType::time(precision).unwrap(),
+            "{value}"
+        );
+        let again = block_on(DefaultAnalyzer.analyze(&once.plan, &ctx))
+            .unwrap_or_else(|e| panic!("{value} again: {e:?}"));
+        assert_eq!(again.plan, once.plan, "{value}");
+    }
+    // A cast the user wrote stays gated, whatever its precision.
+    let user =
+        Expr::from(Literal::String("12:00:00.1234567".to_owned())).cast(DataType::time(7).unwrap());
+    let r = run(
+        LogicalPlan::new(PlanNode::OneRowRelation).project(vec![user]),
+        &ctx,
+    );
+    assert_eq!(
+        summary(&r),
+        serde_json::json!(["UNSUPPORTED_TIME_TYPE", {}])
+    );
+}
+
+/// A plan from a front end that reads the 4.3 grammar (Connect) may cast to `TIME(7..9)`: under
+/// the 4.2 profile the cast's target is refused by its precision, as Spark 4.2 refuses the type.
+#[test]
+fn a_cast_to_a_nanosecond_time_is_refused_under_spark_4_2() {
+    let ctx = AnalysisContext {
+        profile: crate::analyzer::SparkProfile::V4_2,
+        ..context(
+            catalog(),
+            ResolutionConf {
+                time_type: true,
+                ..ResolutionConf::default()
+            },
+        )
+    };
+    let cast = Expr::from(Literal::String("12:00:00".to_owned())).cast(DataType::time(7).unwrap());
+    let r = run(
+        LogicalPlan::new(PlanNode::OneRowRelation).project(vec![cast]),
+        &ctx,
+    );
+    assert_eq!(
+        summary(&r),
+        serde_json::json!(["UNSUPPORTED_TIME_PRECISION", {"precision": "7"}])
+    );
 }
 
 /// Spark's strength reduction for an integral expression compared with a

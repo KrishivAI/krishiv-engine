@@ -132,6 +132,12 @@ fn java_uuid(text: &str) -> Option<Arc<str>> {
 pub struct QueryOptions {
     pub(crate) operation_id: Option<String>,
     pub(crate) deadline: Option<std::time::Duration>,
+    pub(crate) request_tags: Vec<Arc<str>>,
+    pub(crate) inbound_trace: Option<(Option<String>, Option<String>)>,
+    pub(crate) inbound_credential:
+        Option<(crate::auth::Method, Option<crate::auth::InboundCredential>)>,
+    pub(crate) query_start_micros: Option<i64>,
+    pub(crate) drain_exempt: bool,
 }
 
 impl QueryOptions {
@@ -159,6 +165,63 @@ impl QueryOptions {
     /// statement can tighten the session's limit, never loosen it.
     pub fn deadline(mut self, limit: std::time::Duration) -> Self {
         self.deadline = Some(limit);
+        self
+    }
+
+    /// Gives the statement's delegated catalogs the authentication of the request that started
+    /// it (P3-T067 §3.3): its method and user token, if any. Per request, unlike
+    /// [`crate::Session::set_inbound_credential`], which records the session's latest: of two
+    /// concurrent requests of one session, each query uses its own request's token.
+    pub fn inbound_credential(
+        mut self,
+        method: crate::auth::Method,
+        credential: Option<crate::auth::InboundCredential>,
+    ) -> Self {
+        self.inbound_credential = Some((method, credential));
+        self
+    }
+
+    /// Fixes the start instant of each query the statement plans, in microseconds since the
+    /// epoch: `current_timestamp()`, `now()`, `current_date()` and `localtimestamp()` read it
+    /// instead of the planning clock. A caller that runs the same statement again with the same
+    /// instant (an Arrow Flight SQL ticket fetched twice, P3-T101) gets the same clock values.
+    pub fn query_start(mut self, micros: i64) -> Self {
+        self.query_start_micros = Some(micros);
+        self
+    }
+
+    /// Marks the statement as work the server accepted before a drain began (an Arrow Flight SQL
+    /// ticket fetched while the server drains, design P3-T066 §5.1): its queries are not refused
+    /// by the drain, though they still go through resource-group admission. A caller sets it only
+    /// for a ticket it issued while the server was not draining; the Flight layer refuses every
+    /// new statement while draining, so each live ticket qualifies.
+    pub fn admitted_before_drain(mut self) -> Self {
+        self.drain_exempt = true;
+        self
+    }
+
+    /// Gives the statement's queries the trace context of the request that started them: the
+    /// W3C `traceparent` and `baggage` header values, either absent. Per request, unlike
+    /// [`crate::Session::set_inbound_trace`], which sets the session's: concurrent requests of one
+    /// session each keep their own. The headers are untrusted and never fail anything: a missing
+    /// or malformed `traceparent` means no trace for these queries (the session's own trace, if
+    /// any, is not used either). A valid `traceparent` brings its `baggage` (at most 32 well-formed entries within 4 KiB), read back with [`crate::Session::baggage`] on the statement's handle.
+    pub fn inbound_trace(mut self, traceparent: Option<&str>, baggage: Option<&str>) -> Self {
+        self.inbound_trace = Some((traceparent.map(str::to_owned), baggage.map(str::to_owned)));
+        self
+    }
+
+    /// Tags the statement's queries with the request tags `tags` (Spark Connect's
+    /// `ExecutePlanRequest.tags`: opaque strings, already validated by the caller). They last for
+    /// these queries only; each shows in `system.queries.tags` as the pair `(tag, "")` beside the
+    /// session's tags, is what a resource group's `clientTags` selector sees, and
+    /// [`crate::Session::interrupt_tag`] cancels by exact match.
+    pub fn tags<I, T>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+        T: AsRef<str>,
+    {
+        self.request_tags = tags.into_iter().map(|t| Arc::from(t.as_ref())).collect();
         self
     }
 }
@@ -249,6 +312,8 @@ pub(crate) struct QueryHistory {
     /// Most rows of all principals together
     /// (`krishiv.system.queries.capacity`).
     capacity: usize,
+    /// Where every row transition goes as a query event (P3 E9); inactive without a sink.
+    events: Arc<crate::events::EventBus>,
 }
 
 /// The rows, oldest first, and how many each principal holds (kept beside
@@ -288,6 +353,26 @@ impl QueryHistory {
             rows: Mutex::new(Rows::default()),
             counter: AtomicU64::new(0),
             capacity: capacity.max(1),
+            events: Arc::default(),
+        }
+    }
+
+    /// This history, emitting the events of its rows' transitions to `events`.
+    pub(crate) fn with_events(mut self, events: Arc<crate::events::EventBus>) -> Self {
+        self.events = events;
+        self
+    }
+
+    /// The bus this history emits to.
+    pub(crate) fn events(&self) -> &Arc<crate::events::EventBus> {
+        &self.events
+    }
+
+    /// Emits the `Submitted` event of `row`, a row that is about to be added.
+    fn emit_submitted(&self, row: &mut QueryRow) {
+        if self.events.is_active() {
+            let event = self.events.make(row, crate::events::Transition::Submitted);
+            self.events.emit(event);
         }
     }
 
@@ -303,7 +388,10 @@ impl QueryHistory {
         let rand = h.finish();
         let ms = u64::try_from(ms).unwrap_or(0) & 0xFFFF_FFFF_FFFF;
         // 12 bits after the version, then the variant and 62 more bits.
-        let rand_a = (rand >> 52) & 0xFFF;
+        // The counter leads `rand_a` so ids minted in one millisecond sort in mint order (within a window of 4,096 mints: the
+        // 12 bits wrap); the
+        // random tail keeps them unique.
+        let rand_a = n & 0xFFF;
         let rand_b = (rand ^ n.rotate_left(32)) & 0x3FFF_FFFF_FFFF_FFFF;
         format!(
             "{:08x}-{:04x}-7{:03x}-{:04x}-{:012x}",
@@ -320,9 +408,10 @@ impl QueryHistory {
     /// rows, then, at the runtime's capacity, the oldest finished row of the
     /// principal holding the most finished rows. Running rows are never
     /// evicted.
-    pub(crate) fn push(&self, row: QueryRow) {
+    pub(crate) fn push(&self, mut row: QueryRow) {
         let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         rows.trim(&row.principal, 1, self.capacity);
+        self.emit_submitted(&mut row);
         let principal = row.principal.clone();
         rows.add(row);
         // The incoming row's own bytes may have passed the bound: finished rows go, running ones stay.
@@ -334,7 +423,7 @@ impl QueryHistory {
     /// same session under that id is live (Spark Connect runs one execution
     /// per operation id, so an action run twice at once is refused). The
     /// check and the insertion happen under one lock.
-    pub(crate) fn push_given(&self, row: QueryRow) -> Result<(), KrishivError> {
+    pub(crate) fn push_given(&self, mut row: QueryRow) -> Result<(), KrishivError> {
         let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         if rows
             .rows
@@ -344,6 +433,7 @@ impl QueryHistory {
             return Err(InvalidHandleOperationAlreadyExists { handle: row.id }.into());
         }
         rows.trim(&row.principal, 1, self.capacity);
+        self.emit_submitted(&mut row);
         let principal = row.principal.clone();
         rows.add(row);
         rows.trim(&principal, 0, self.capacity);
@@ -363,7 +453,17 @@ impl QueryHistory {
         {
             let was_running = row.ended_ms.is_none();
             let before = row.heap_bytes();
+            let mark = self
+                .events
+                .is_active()
+                .then(|| crate::events::RowMark::of(row));
             f(row);
+            if let Some(mark) = mark {
+                for t in mark.since(crate::events::RowMark::of(row)) {
+                    let event = self.events.make(row, t);
+                    self.events.emit(event);
+                }
+            }
             *bytes = (*bytes + row.heap_bytes()).saturating_sub(before);
             let just_finished = was_running && row.ended_ms.is_some();
             if just_finished {
@@ -399,48 +499,57 @@ impl QueryHistory {
             row.wall_ns = Some(done.wall_ns);
             row.peak_memory_bytes = Some(done.peak_memory_bytes);
             row.error_class = done.error_class.map(str::to_owned);
-            row.operators = Arc::from(done.operators.as_slice());
+            row.operators = done
+                .operators
+                .iter()
+                .map(|o| OperatorRow {
+                    session_id: session.to_owned(),
+                    ..o.clone()
+                })
+                .collect();
+            row.hints = done.hints.as_deref().map(Arc::from);
             if let Some(t) = done.totals {
                 row.workload_class = Some(t.workload_class);
                 row.cpu_ns = Some(t.cpu_ns);
                 row.rows_produced = t.rows_produced;
-                row.bytes_read = Some(t.bytes_read);
-                row.rows_read = Some(t.rows_read);
+                row.bytes_read = t.bytes_read;
+                row.rows_read = t.rows_read;
                 row.rows_written = Some(t.rows_written);
                 row.bytes_written = Some(t.bytes_written);
-                row.files_read = Some(t.files_read);
+                row.files_read = t.files_read;
                 row.files_written = Some(t.files_written);
-                row.spill_bytes = Some(t.spill_bytes);
-                row.spill_files = Some(t.spill_files);
-                row.pipelines = Some(t.pipelines);
+                row.spill_bytes = t.spill_bytes;
+                row.spill_files = t.spill_files;
+                row.pipelines = t.pipelines;
                 row.workers = Some(t.workers);
             }
         });
     }
 
-    /// The rows `principal` may see, oldest first: its own, or every row
-    /// when `principal` is `None`.
-    pub(crate) fn snapshot(&self, principal: Option<&str>) -> Vec<QueryRow> {
+    /// The rows of the principal with ownership key `owner`
+    /// ([`crate::sessions::owner_key`]), oldest first, or every row when `None`.
+    pub(crate) fn snapshot(&self, owner: Option<&str>) -> Vec<QueryRow> {
         self.rows
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .rows
             .iter()
-            .filter(|r| principal.is_none_or(|p| r.principal == p))
+            .filter(|r| owner.is_none_or(|o| r.owner == o))
             .cloned()
             .collect()
     }
 
-    /// The operators of the remembered queries `principal` may see, oldest
-    /// query first (copied after the lock is released).
-    pub(crate) fn operators(&self, principal: Option<&str>) -> Vec<OperatorRow> {
+    /// The operators of the remembered queries of the principal with
+    /// ownership key `owner`, or of every query when `None`, oldest query
+    /// first (copied after the lock is released).
+    pub(crate) fn operators(&self, owner: Option<&str>) -> Vec<OperatorRow> {
         let shared: Vec<Arc<[OperatorRow]>> = self
             .rows
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .rows
             .iter()
-            .filter(|r| principal.is_none_or(|p| r.principal == p))
+            .filter(|r| owner.is_none_or(|o| r.owner == o))
             .map(|r| Arc::clone(&r.operators))
             .collect();
         shared.iter().flat_map(|o| o.iter().cloned()).collect()

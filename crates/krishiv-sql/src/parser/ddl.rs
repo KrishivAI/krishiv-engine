@@ -11,18 +11,22 @@
 //! `DESCRIBE` classes, `_LEGACY_ERROR_TEMP_0035`, ...) are raised here or
 //! in validation with Spark's class and SQLSTATE.
 
+use super::metric_view::ViewHead;
 use super::{Close, Fail, PR, Parser};
 use crate::ast::{
     AddResource, AlterColumnAction, AlterNamespace, AlterNamespaceAction, AlterTable,
-    AlterTableAction, AlterView, AlterViewAction, Analyze, AnalyzeColumns, Cache, CacheKind,
-    ChangeColumnAction, CreatePermanentView, DdlName, Delete, Describe, DescribeKind, DescribeMode,
-    DropPermanentView, FunctionScope, Ident, Insert, InsertClause, ListResource, Merge,
-    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, PartitionSpec,
-    PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, Refresh, RefreshKind,
-    Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause,
-    SetExprKind, Show, ShowKind, ShowPattern, Span, Statement, Truncate, Update, UpdateAssignment,
+    AlterTableAction, AlterView, AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache,
+    CacheKind, Call, ChangeColumnAction, ColumnName, CreatePermanentView, DdlName, Delete,
+    Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView, FunctionScope, Ident,
+    Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause,
+    MergeInsert, MergeMatched, MergeSource, NamespaceKind, PartitionSpec, PartitionSpecPart,
+    PartitionWithLocation, PermanentViewColumn, Query, Refresh, RefreshKind, Relation, RelationExt,
+    Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause, SetExprKind, Show,
+    ShowKind, ShowPattern, Span, SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
 };
-use krishiv_common::error::{LegacyErrorTemp0035, LegacyErrorTemp0064, MergeWithoutWhen};
+use krishiv_common::error::{
+    LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
+};
 
 use crate::error::{self, ParseError};
 use crate::lexer::{Sym, TokenKind};
@@ -42,6 +46,8 @@ impl<'s> Parser<'s> {
             self.describe_command()
         } else if self.kw_at(0, "INSERT") {
             self.insert_command()
+        } else if self.kw_at(0, "LOAD") {
+            self.load_data_command()
         } else if self.kw_at(0, "DELETE") {
             self.delete_command()
         } else if self.kw_at(0, "UPDATE") {
@@ -54,6 +60,8 @@ impl<'s> Parser<'s> {
             self.cache_command()
         } else if self.kw_at(0, "REFRESH") {
             self.refresh_command()
+        } else if self.kw_at(0, "CALL") {
+            self.call_command()
         } else if self.kw_at(0, "ANALYZE") {
             self.analyze_command()
         } else if self.kw_at(0, "MSCK") || self.kw_at(0, "REPAIR") {
@@ -135,7 +143,10 @@ impl<'s> Parser<'s> {
         // Spark's `tableAlias` takes any identifier but the clause keyword
         // that follows (`UPDATE t c1 = 2` names `t` `c1`, then wants
         // `SET`).
-        if self.is_ident_at(0, true) && !self.kw_at(0, terminator) {
+        if self.is_ident_at(0, true)
+            && !self.kw_at(0, terminator)
+            && !(self.kw_at(0, "WITH") && self.sym_at(1, Sym::LParen))
+        {
             return self.any_ident().map(Some);
         }
         Ok(None)
@@ -196,8 +207,56 @@ impl<'s> Parser<'s> {
                     span,
                 }));
             }
+            if p.eat_kw("COLUMN") {
+                // `COMMENT ON COLUMN table.column IS ...` (Spark 4.3): the last part is the column.
+                let written = p.ddl_name()?;
+                let name_span = written.span();
+                let DdlName::Parts(mut parts) = written else {
+                    return p.fail();
+                };
+                if parts.parts.len() < 2 {
+                    return Self::fatal(error::comment_on_column_incorrect_identifier(name_span));
+                }
+                let Some(column) = parts.parts.pop() else {
+                    return p.fail();
+                };
+                if let Some(last) = parts.parts.last() {
+                    parts.span.end = last.span.end;
+                }
+                p.expect_kw("IS")?;
+                // `IS NULL` removes the comment; `IS ''` sets the empty one.
+                let comment = p.comment_value()?;
+                let span = p.span_from(start);
+                p.command_end()?;
+                return Ok(Statement::AlterTable(Box::new(AlterTable {
+                    table: DdlName::Parts(parts),
+                    action: AlterTableAction::CommentOnColumns {
+                        columns: vec![(ColumnName::Ident(column), comment)],
+                        list_form: false,
+                    },
+                    span,
+                })));
+            }
             p.expect_kw("TABLE")?;
             let table = p.ddl_name()?;
+            if p.eat_kw("COLUMN") {
+                // `COMMENT ON TABLE t COLUMN (c1 IS 'x', c2 IS NULL, ...)` (Spark 4.3).
+                let columns = p.paren_list(|p| {
+                    let column = p.column_name()?;
+                    p.expect_kw("IS")?;
+                    Ok((column, p.comment_value()?))
+                })?;
+                let span = p.span_from(start);
+                p.command_end()?;
+                return Ok(Statement::AlterTable(Box::new(AlterTable {
+                    table,
+                    action: AlterTableAction::CommentOnColumns {
+                        columns,
+                        list_form: true,
+                    },
+                    span,
+                })));
+            }
             p.expect_kw("IS")?;
             let comment = p.comment_value()?;
             let span = p.span_from(start);
@@ -537,17 +596,24 @@ impl<'s> Parser<'s> {
     /// The action of an `ALTER VIEW`, after the view name.
     fn alter_view_action(&mut self) -> PR<AlterViewAction> {
         let start = self.start();
-        if self.eat_kw("AS") {
+        // `WITH SCHEMA` followed by a binding mode; otherwise `WITH` starts a query's CTEs, one of
+        // which may be named `SCHEMA` (Spark 4.2.1 run, 2026-11-21).
+        if self.kw_at(0, "WITH")
+            && self.kw_at(1, "SCHEMA")
+            && self.any_kw_at(2, &["BINDING", "EVOLUTION", "COMPENSATION", "TYPE"])
+        {
+            let binding = self.schema_binding()?;
+            return Ok(AlterViewAction::SetSchemaBinding(binding));
+        }
+        // `ALTER VIEW identifierReference AS? query` (Spark's `alterViewQuery`): without `AS`, a
+        // `WITH` starts the query's CTEs, and `TABLE t` is a query too.
+        if self.eat_kw("AS") || self.query_starts() || self.kw_at(0, "TABLE") {
             let query = Box::new(self.query()?);
             return Ok(AlterViewAction::SetQuery {
                 query,
                 schema_binding: None,
                 span: self.span_from(start),
             });
-        }
-        if self.kw_at(0, "WITH") && self.kw_at(1, "SCHEMA") {
-            let binding = self.schema_binding()?;
-            return Ok(AlterViewAction::SetSchemaBinding(binding));
         }
         if self.eat_kw("SET") {
             self.expect_kw("TBLPROPERTIES")?;
@@ -678,6 +744,7 @@ impl<'s> Parser<'s> {
                 comment: None,
                 tblproperties: Vec::new(),
                 schema_binding: None,
+                security: None,
                 partitioned_on: false,
                 duplicate_clause: None,
                 query: None,
@@ -693,15 +760,60 @@ impl<'s> Parser<'s> {
                 if p.eat_kw("OPTIONS") {
                     view.options = p.property_list(true)?;
                 }
+            } else if temporary {
+                p.view_tail(&mut view)?;
             } else {
-                p.view_clauses(&mut view)?;
-                p.expect_kw("AS")?;
-                view.query = Some(Box::new(p.query()?));
+                // `createView` or `createMetricView`: ANTLR reads on until one
+                // alternative is left, so the reading that gets further decides (a
+                // tie keeps the view's error).
+                let head_end = p.pos;
+                let save = p.checkpoint();
+                match p.view_tail(&mut view) {
+                    Err(Fail::Syntax) => {}
+                    other => {
+                        p.commit(save);
+                        other?;
+                        return p.finish_full_view(view, start);
+                    }
+                }
+                let view_far = p.far;
+                p.restore(save);
+                let save = p.checkpoint();
+                let head = ViewHead {
+                    start,
+                    or_replace: view.or_replace,
+                    if_not_exists: view.if_not_exists,
+                    name: view.name.clone(),
+                    columns: view.columns.clone(),
+                };
+                match p.metric_view_tail(head) {
+                    Err(Fail::Syntax) if p.far <= view_far => {
+                        p.restore(save);
+                        p.pos = head_end;
+                        p.view_tail(&mut view)?;
+                    }
+                    other => {
+                        p.commit(save);
+                        return other;
+                    }
+                }
             }
-            view.span = p.span_from(start);
-            p.command_end()?;
-            Ok(Statement::CreatePermanentView(Box::new(view)))
+            p.finish_full_view(view, start)
         })
+    }
+
+    /// `createView`'s clauses and `AS query`.
+    fn view_tail(&mut self, view: &mut CreatePermanentView) -> PR<()> {
+        self.view_clauses(view)?;
+        self.expect_kw("AS")?;
+        view.query = Some(Box::new(self.query()?));
+        Ok(())
+    }
+
+    fn finish_full_view(&mut self, mut view: CreatePermanentView, start: usize) -> PR<Statement> {
+        view.span = self.span_from(start);
+        self.command_end()?;
+        Ok(Statement::CreatePermanentView(Box::new(view)))
     }
 
     /// Whether the column list here (if any) starts with a typed column:
@@ -724,9 +836,11 @@ impl<'s> Parser<'s> {
     }
 
     /// `createView`'s clauses, in any order: `COMMENT`, `WITH SCHEMA`,
-    /// `DEFAULT COLLATION`, `PARTITIONED ON (...)`, `TBLPROPERTIES`. A
-    /// clause written twice is recorded for validation (Spark checks after
-    /// parsing).
+    /// `DEFAULT COLLATION`, `PARTITIONED ON (...)`, `TBLPROPERTIES`, and on a
+    /// permanent view Krishiv's `SQL SECURITY INVOKER | DEFINER` (P3-T062
+    /// §2.4; no Spark statement has `SQL` here, so nothing Spark parses
+    /// changes). A clause written twice is recorded for validation (Spark
+    /// checks after parsing).
     fn view_clauses(&mut self, view: &mut CreatePermanentView) -> PR<()> {
         // In Spark's check order, with how often each was written.
         let mut seen = [
@@ -735,6 +849,7 @@ impl<'s> Parser<'s> {
             ("WITH SCHEMA", 0),
             ("PARTITIONED ON", 0),
             ("TBLPROPERTIES", 0),
+            ("SQL SECURITY", 0),
         ];
         loop {
             let clause = if self.eat_kw("COMMENT") {
@@ -744,7 +859,13 @@ impl<'s> Parser<'s> {
                 self.pos += 2;
                 view.collation = Some(self.table_name()?);
                 1
-            } else if self.kw_at(0, "WITH") && self.kw_at(1, "SCHEMA") {
+            } else if self.kw_at(0, "WITH") {
+                // ANTLR takes `schemaBinding` on `WITH` alone: anything but `SCHEMA` after it
+                // fails there.
+                if !self.kw_at(1, "SCHEMA") {
+                    self.bump();
+                    return self.fail();
+                }
                 view.schema_binding = Some(self.schema_binding()?);
                 2
             } else if self.kw_at(0, "PARTITIONED") && self.kw_at(1, "ON") {
@@ -755,6 +876,15 @@ impl<'s> Parser<'s> {
             } else if self.eat_kw("TBLPROPERTIES") {
                 view.tblproperties = self.property_list(false)?;
                 4
+            } else if !view.temporary && self.kw_at(0, "SQL") && self.kw_at(1, "SECURITY") {
+                self.pos += 2;
+                view.security = Some(if self.eat_kw("INVOKER") {
+                    SqlSecurity::Invoker
+                } else {
+                    self.expect_kw("DEFINER")?;
+                    SqlSecurity::Definer
+                });
+                5
             } else {
                 break;
             };
@@ -842,15 +972,28 @@ impl<'s> Parser<'s> {
         })
     }
 
+    /// `[AS JSON]` closing a `SHOW TABLES`, `SHOW TABLE EXTENDED` or `SHOW PARTITIONS`.
+    fn show_as_json(&mut self) -> bool {
+        // Spark 4.3 grammar only: under 4.2 `AS` is a syntax error at the end of the statement.
+        if self.opts.spark_4_3_grammar && self.kw_at(0, "AS") && self.kw_at(1, "JSON") {
+            self.pos += 2;
+            true
+        } else {
+            false
+        }
+    }
+
     /// What a `SHOW` shows, after the `SHOW` keyword.
     fn show_kind(&mut self) -> PR<ShowKind> {
         let start = self.start();
         if self.eat_kw("TABLES") {
             let namespace = self.show_namespace()?;
             let pattern = self.show_pattern_opt()?;
+            let as_json = self.show_as_json();
             return Ok(ShowKind::Tables {
                 namespace,
                 pattern,
+                as_json,
                 span: self.span_from(start),
             });
         }
@@ -865,10 +1008,12 @@ impl<'s> Parser<'s> {
             } else {
                 None
             };
+            let as_json = self.show_as_json();
             return Ok(ShowKind::TableExtended {
                 namespace,
                 pattern,
                 partition,
+                as_json,
                 span: self.span_from(start),
             });
         }
@@ -903,9 +1048,11 @@ impl<'s> Parser<'s> {
                 self.expect_kw("NAMESPACES")?;
                 NamespaceKind::Namespace
             };
+            let namespace = self.show_namespace()?;
             let pattern = self.show_pattern_opt()?;
             return Ok(ShowKind::Namespaces {
                 kind,
+                namespace,
                 pattern,
                 span: self.span_from(start),
             });
@@ -954,9 +1101,11 @@ impl<'s> Parser<'s> {
             } else {
                 None
             };
+            let as_json = self.show_as_json();
             return Ok(ShowKind::Partitions {
                 name,
                 partition,
+                as_json,
                 span: self.span_from(start),
             });
         }
@@ -1278,6 +1427,21 @@ impl<'s> Parser<'s> {
         })
     }
 
+    /// `CALL name([args])`.
+    fn call_command(&mut self) -> PR<Statement> {
+        self.nested(|p| {
+            let start = p.start();
+            p.expect_kw("CALL")?;
+            let name = p.ddl_name()?;
+            p.expect_sym(Sym::LParen)?;
+            let args = p.function_args(false)?;
+            p.expect_sym(Sym::RParen)?;
+            let span = p.span_from(start);
+            p.command_end()?;
+            Ok(Statement::Call(Call { name, args, span }))
+        })
+    }
+
     /// `REFRESH ...`.
     fn refresh_command(&mut self) -> PR<Statement> {
         self.nested(|p| {
@@ -1378,6 +1542,9 @@ impl<'s> Parser<'s> {
         self.nested(|p| {
             let start = p.start();
             p.expect_kw("ANALYZE")?;
+            if p.eat_kw("TABLES") {
+                return p.analyze_tables(start);
+            }
             p.expect_kw("TABLE")?;
             let table = p.ddl_name()?;
             let partition = if p.kw_at(0, "PARTITION") {
@@ -1386,16 +1553,17 @@ impl<'s> Parser<'s> {
                 None
             };
             p.expect_kw("COMPUTE")?;
-            let follows = matches!(p.kind(0), None | Some(TokenKind::Sym(Sym::Semi)))
-                || p.any_kw_at(0, &["NOSCAN", "FOR"]);
-            p.expect_kw_or_missing("STATISTICS", "'STATISTICS'", follows)?;
+            p.analyze_statistics()?;
             let mut noscan = false;
+            let mut unexpected = None;
             let mut columns = AnalyzeColumns::All;
-            if p.eat_kw("NOSCAN") {
-                noscan = true;
-            } else if p.eat_kw("FOR") {
-                if p.kw_at(0, "ALL") && p.kw_at(1, "COLUMNS") {
-                    p.pos += 2;
+            // `FOR` starts a column list only before `ALL` or `COLUMNS`; alone it is the word in
+            // `NOSCAN`'s place, as in Spark's grammar.
+            if p.kw_at(0, "FOR") && p.any_kw_at(1, &["ALL", "COLUMNS"]) {
+                p.bump();
+                if p.eat_kw("ALL") {
+                    let follows = p.kind(0).is_none();
+                    p.expect_kw_or_missing("COLUMNS", "'COLUMNS'", follows)?;
                     columns = AnalyzeColumns::ForAll;
                 } else {
                     p.expect_kw("COLUMNS")?;
@@ -1405,6 +1573,8 @@ impl<'s> Parser<'s> {
                     }
                     columns = AnalyzeColumns::ForColumns(names);
                 }
+            } else {
+                (noscan, unexpected) = p.analyze_option()?;
             }
             let span = p.span_from(start);
             p.command_end()?;
@@ -1412,9 +1582,55 @@ impl<'s> Parser<'s> {
                 table,
                 partition,
                 noscan,
+                unexpected,
                 columns,
                 span,
             }))
+        })
+    }
+
+    /// The rest of `ANALYZE TABLES`, after those two words.
+    fn analyze_tables(&mut self, start: usize) -> PR<Statement> {
+        let namespace = if self.eat_kw("FROM") || self.eat_kw("IN") {
+            Some(self.ddl_name()?)
+        } else {
+            None
+        };
+        // ANTLR drops one word in the way of `COMPUTE`, or inserts it before `STATISTICS`.
+        if !self.kw_at(0, "COMPUTE") && self.kw_at(1, "COMPUTE") {
+            self.extra = Some(self.pos);
+        }
+        let follows = self.kw_at(0, "STATISTICS");
+        self.expect_kw_or_missing("COMPUTE", "'COMPUTE'", follows)?;
+        self.analyze_statistics()?;
+        let (noscan, unexpected) = self.analyze_option()?;
+        let span = self.span_from(start);
+        self.command_end()?;
+        Ok(Statement::AnalyzeTables(AnalyzeTables {
+            namespace,
+            noscan,
+            unexpected,
+            span,
+        }))
+    }
+
+    /// The `STATISTICS` of `COMPUTE STATISTICS`.
+    fn analyze_statistics(&mut self) -> PR<()> {
+        let follows = matches!(self.kind(0), None | Some(TokenKind::Sym(Sym::Semi)))
+            || self.any_kw_at(0, &["NOSCAN", "FOR"]);
+        self.expect_kw_or_missing("STATISTICS", "'STATISTICS'", follows)
+    }
+
+    /// The identifier that may follow `COMPUTE STATISTICS`: whether it is `NOSCAN`, else the word.
+    fn analyze_option(&mut self) -> PR<(bool, Option<Ident>)> {
+        if !self.is_ident_at(0, true) {
+            return Ok((false, None));
+        }
+        let word = self.any_ident()?;
+        Ok(if word.value.eq_ignore_ascii_case("noscan") {
+            (true, None)
+        } else {
+            (false, Some(word))
         })
     }
 

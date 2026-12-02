@@ -2,12 +2,16 @@
 //! Schema inference (Spark's `CSVInferSchema`), with `samplingRatio`
 //! reproducing Spark's row sampling.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use bytes::Bytes;
 use futures::future::BoxFuture;
+use futures::{StreamExt, TryStreamExt};
 use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
 use krishiv_kernels::text::{java_parse_double, java_parse_long};
+use krishiv_memory::Reservation;
 
 use super::decode::skip_line;
 use super::options::CsvOptions;
@@ -30,6 +34,8 @@ enum T {
     Double,
     Date,
     Timestamp,
+    /// `TIME(6)`.
+    Time,
     Boolean,
     Str,
 }
@@ -104,7 +110,7 @@ struct Infer<'a> {
     o: &'a CsvOptions,
     dt: &'a Datetimes,
     /// The strict date pattern (`dateFormat`, else `yyyy-MM-dd`).
-    date: DateTimePattern,
+    date: &'a DateTimePattern,
 }
 
 impl Infer<'_> {
@@ -118,6 +124,7 @@ impl Infer<'_> {
             T::Decimal(_) => self.decimal(f),
             T::Double => self.double(f),
             T::Date => self.date_time(f),
+            T::Time => self.time(f),
             T::Timestamp => self.timestamp(f),
             T::Boolean => Self::boolean(f),
             T::Str => T::Str,
@@ -156,6 +163,21 @@ impl Infer<'_> {
             || f == self.o.pos_inf
         {
             T::Double
+        } else if self.o.prefer_date {
+            self.time(f)
+        } else {
+            // Spark 4.3.0 `tryParseDouble`: without `preferDate` inference
+            // goes straight to the timestamp, never trying a DATE (Spark's
+            // lenient timestamp parser takes a date-only text). `preferDate`
+            // is off under the LEGACY parser policy (`CSVOptions`).
+            self.timestamp(f)
+        }
+    }
+
+    /// Spark 4.3.0's `tryParseTime`: a `TIME` while the gate is on, else a date.
+    fn time(&self, f: &str) -> T {
+        if self.o.time_type && matches!(self.dt.parse_time(f), Ok(Some(_))) {
+            T::Time
         } else {
             self.date_time(f)
         }
@@ -169,8 +191,10 @@ impl Infer<'_> {
         }
     }
 
+    /// Spark's `tryParseTimestamp`: `timestampParser.parseOptional`, the
+    /// pattern alone (no fallback, which LEGACY turns on for reads).
     fn timestamp(&self, f: &str) -> T {
-        if matches!(self.dt.parse_timestamp(f), Ok(Some(_))) {
+        if matches!(self.dt.parse_timestamp_exact(f), Ok(Some(_))) {
             T::Timestamp
         } else {
             Self::boolean(f)
@@ -228,6 +252,7 @@ fn arrow_type(t: T) -> DataType {
         T::Double => DataType::Float64,
         T::Date => DataType::Date32,
         T::Timestamp => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+        T::Time => DataType::Time64(TimeUnit::Nanosecond),
         T::Boolean => DataType::Boolean,
         T::Null | T::Str => DataType::Utf8View,
     }
@@ -243,6 +268,7 @@ pub(crate) fn ddl_type(t: &DataType) -> FormatResult<String> {
         DataType::Float64 => "DOUBLE".to_owned(),
         DataType::Date32 => "DATE".to_owned(),
         DataType::Timestamp(_, _) => "TIMESTAMP".to_owned(),
+        DataType::Time64(_) => "TIME(6)".to_owned(),
         DataType::Boolean => "BOOLEAN".to_owned(),
         DataType::Utf8View => "STRING".to_owned(),
         // `arrow_type` above only yields the types matched here.
@@ -278,7 +304,7 @@ pub fn ddl_of_string(csv: &str, options: &FormatOptions) -> FormatResult<String>
         )));
     }
     let opts = CsvOptions::new(options, false)?;
-    let dt = Datetimes::new(options, Purpose::Parse)?;
+    let dt = Datetimes::csv(options, Purpose::Parse)?;
     let date = DateTimePattern::new(
         options.str("dateFormat").unwrap_or("yyyy-MM-dd"),
         Purpose::Parse,
@@ -286,7 +312,7 @@ pub fn ddl_of_string(csv: &str, options: &FormatOptions) -> FormatResult<String>
     let inf = Infer {
         o: &opts,
         dt: &dt,
-        date,
+        date: &date,
     };
     let mut syntax = opts.syntax.clone();
     // The lines are not split already (as for file lines): the whole
@@ -324,15 +350,9 @@ async fn for_each_line(
     o: &CsvOptions,
     mut f: impl FnMut(&[u8], u64) -> FormatResult<bool>,
 ) -> FormatResult<()> {
-    let codec = crate::text::codec::Codec::of_path(file.path.as_ref());
-    let range = if codec.is_some() {
-        ByteRange::whole(file.size)
-    } else {
-        range
-    };
-    let mut r = LineReader::new(file.size, range, true, o.line_sep.clone()).compressed(codec);
+    let mut r = line_reader(file, range, o);
     loop {
-        match r.next_line()? {
+        match r.next_line().map_err(|e| e.at(&file.display_path()))? {
             ReadChunk::End => return Ok(()),
             ReadChunk::Line(line, at) => {
                 if !f(&line, at)? {
@@ -345,16 +365,167 @@ async fn for_each_line(
                     .into_iter()
                     .next()
                     .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-                r.push(&need, &bytes)?;
+                r.push(&need, &bytes)
+                    .map_err(|e| e.at(&file.display_path()))?;
             }
         }
     }
 }
 
-/// The text of `file`, read whole (`multiLine`).
-async fn whole_text(io: &IoContext, file: &FileRef, o: &CsvOptions) -> FormatResult<String> {
-    let mut r = WholeReader::new(file.size, ByteRange::whole(file.size))
-        .compressed(crate::text::codec::Codec::of_path(file.path.as_ref()));
+/// The lines of `range` of `file`; a compressed file is read whole.
+fn line_reader(file: &FileRef, range: ByteRange, o: &CsvOptions) -> LineReader {
+    let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
+    let range = if codec.is_some() {
+        ByteRange::whole(file.size)
+    } else {
+        range
+    };
+    LineReader::new(file.size, range, true, o.line_sep.clone())
+        .compressed(codec)
+        .lenient(o.ignore_corrupt_files)
+}
+
+/// What every partition's type inference reads, owned so that a partition
+/// can run on the I/O runtime's blocking threads.
+struct Shared {
+    opts: CsvOptions,
+    dt: Datetimes,
+    date: DateTimePattern,
+    /// Tokenizes one line (a line is a whole record without `multiLine`).
+    tok: Tokenizer,
+    /// The first line, dropped wherever it repeats when `header` is on.
+    first_line: String,
+}
+
+impl Shared {
+    fn infer(&self) -> Infer<'_> {
+        Infer {
+            o: &self.opts,
+            dt: &self.dt,
+            date: &self.date,
+        }
+    }
+}
+
+/// The type inference of one partition: its splits' lines in order, sampled
+/// as Spark samples the partition.
+struct Part {
+    /// The splits not started yet, in order.
+    splits: std::collections::VecDeque<(FileRef, ByteRange)>,
+    /// The split being read and its file.
+    reading: Option<(FileRef, LineReader)>,
+    sampler: Option<Sampler>,
+    types: Vec<T>,
+}
+
+impl Part {
+    /// Infers lines until the reader needs bytes (the file and range, which
+    /// [`Self::push`] hands over) or the partition is done (`None`).
+    fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+        let inf = sh.infer();
+        let mut tokens = Vec::new();
+        loop {
+            let Some((file, r)) = &mut self.reading else {
+                let Some((file, range)) = self.splits.pop_front() else {
+                    return Ok(None);
+                };
+                let r = line_reader(&file, range, &sh.opts);
+                self.reading = Some((file, r));
+                continue;
+            };
+            match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+                ReadChunk::End => self.reading = None,
+                ReadChunk::NeedData(need) => return Ok(Some((file.clone(), need))),
+                ReadChunk::Line(bytes, at) => {
+                    if let Some(sm) = &mut self.sampler
+                        && !sm.take()
+                    {
+                        continue;
+                    }
+                    let bytes = if at == 0 {
+                        bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)
+                    } else {
+                        &bytes[..]
+                    };
+                    let line = sh.opts.charset.decode(bytes);
+                    if (sh.opts.header && *line == *sh.first_line) || skip_line(&sh.opts, &line) {
+                        continue;
+                    }
+                    tokens.clear();
+                    if sh.tok.record(&line, 0, &mut tokens).is_ok() {
+                        inf.row(&mut self.types, &tokens);
+                    }
+                }
+            }
+        }
+    }
+
+    fn push(&mut self, range: &Range<u64>, bytes: &Bytes) -> FormatResult<()> {
+        match &mut self.reading {
+            Some((file, r)) => r.push(range, bytes).map_err(|e| e.at(&file.display_path())),
+            None => Err(FormatError::Other(internal("bytes for no split"))),
+        }
+    }
+
+    /// Bytes the split's reader holds (a chunk, or what one compressed chunk
+    /// inflated to).
+    fn buffered(&self) -> usize {
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
+    }
+}
+
+/// The types of one partition. The lines are inferred on the blocking pool
+/// of the caller's runtime (statements run on the compute runtime, whose pool
+/// is sized to the cores), one hop per chunk read, so partitions infer in
+/// parallel; never on the I/O runtime, whose bounded blocking threads serve
+/// every query's local reads. Without a runtime it runs on the caller's task.
+/// The bytes the reader holds are reserved from the query's pool, waiting
+/// for memory, so partitions in flight stay within the limit. A dropped
+/// future leaves at most the chunk being inferred to finish.
+async fn infer_part(io: &IoContext, sh: &Arc<Shared>, mut part: Part) -> FormatResult<Vec<T>> {
+    let rt = tokio::runtime::Handle::try_current().ok();
+    let mut held = io.reservation();
+    loop {
+        let need = match &rt {
+            Some(rt) => {
+                let sh = Arc::clone(sh);
+                let (back, need) = rt
+                    .spawn_blocking(move || {
+                        let need = part.run(&sh);
+                        (part, need)
+                    })
+                    .await
+                    .map_err(|e| {
+                        FormatError::Other(internal(format!("CSV inference failed: {e}")))
+                    })?;
+                part = back;
+                need?
+            }
+            None => part.run(sh)?,
+        };
+        let Some((file, need)) = need else {
+            return Ok(part.types);
+        };
+        let got = io.get_ranges(&file, std::slice::from_ref(&need)).await?;
+        let bytes = got
+            .into_iter()
+            .next()
+            .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
+        part.push(&need, &bytes)?;
+        io.resize_reservation(&mut held, part.buffered()).await?;
+    }
+}
+
+/// The text of `file`, read whole (`multiLine`), with the reservation of its
+/// bytes from the query's pool, to be held as long as the text is.
+async fn whole_text(
+    io: &IoContext,
+    file: &FileRef,
+    o: &CsvOptions,
+) -> FormatResult<(String, Option<Reservation>)> {
+    let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
+    let mut r = WholeReader::new(file.size, ByteRange::whole(file.size)).compressed(codec);
+    let mut held = io.reservation();
     loop {
         if let Some(need) = r.need() {
             let got = io.get_ranges(file, std::slice::from_ref(&need)).await?;
@@ -362,12 +533,16 @@ async fn whole_text(io: &IoContext, file: &FileRef, o: &CsvOptions) -> FormatRes
                 .into_iter()
                 .next()
                 .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-            r.push(&need, &bytes)?;
+            r.push(&need, &bytes)
+                .map_err(|e| e.at(&file.display_path()))?;
+            io.resize_reservation(&mut held, r.buffered_bytes()).await?;
             continue;
         }
         let bytes = r.take().unwrap_or_default();
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        return Ok(o.charset.decode(bytes).into_owned());
+        let text = o.charset.decode(bytes).into_owned();
+        io.resize_reservation(&mut held, text.capacity()).await?;
+        return Ok((text, held));
     }
 }
 
@@ -459,17 +634,17 @@ pub(crate) fn infer<'a>(
     o: &'a FormatOptions,
 ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
     Box::pin(async move {
-        for f in files {
-            crate::text::check_plain(f.path.as_ref())?;
-        }
         let opts = CsvOptions::new(o, false)?;
-        let dt = Datetimes::new(o, Purpose::Parse)?;
+        for f in files {
+            crate::text::check_plain(f.path.as_ref(), opts.suffixes)?;
+        }
+        let dt = Datetimes::csv(o, Purpose::Parse)?;
         let date =
             DateTimePattern::new(o.str("dateFormat").unwrap_or("yyyy-MM-dd"), Purpose::Parse)?;
         let inf = Infer {
             o: &opts,
             dt: &dt,
-            date,
+            date: &date,
         };
         let infer_types = o.bool("inferSchema").unwrap_or(false);
         let ratio = sampling_ratio(o)?;
@@ -488,7 +663,9 @@ pub(crate) fn infer<'a>(
         if opts.multi_line {
             let record_tok = Tokenizer::new(opts.syntax.clone());
             for file in files {
-                let text = whole_text(io, file, &opts).await?;
+                let (text, _held) = whole_text(io, file, &opts)
+                    .await
+                    .map_err(|e| e.at(&file.display_path()))?;
                 let (mut pos, mut first_of_file) = (0, true);
                 while let Some((_, tokens, next)) =
                     record_tok.next_record(&text, pos, opts.syntax.comment)
@@ -515,7 +692,8 @@ pub(crate) fn infer<'a>(
                 .map(|f| SplitFile {
                     size: f.size,
                     // A compressed file is one split, sampled once.
-                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref()).is_none(),
+                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref(), opts.suffixes)
+                        .is_none(),
                 })
                 .collect();
             let parts = plan(&split_config(o)?, &listing);
@@ -551,35 +729,40 @@ pub(crate) fn infer<'a>(
             names = column_names(&opts, &tokens);
             types = vec![T::Null; names.len()];
             if infer_types {
-                let mut merged = vec![T::Null; names.len()];
+                let sh = Arc::new(Shared {
+                    opts: opts.clone(),
+                    dt: Datetimes::csv(o, Purpose::Parse)?,
+                    date: date.clone(),
+                    tok: line_tok,
+                    first_line,
+                });
+                let width = names.len();
+                let mut jobs = Vec::with_capacity(parts.len());
                 for p in &parts {
-                    let mut sampler = (ratio <= 0.99).then(|| Sampler::new(ratio, p.index));
-                    let mut part = vec![T::Null; names.len()];
-                    for s in &p.splits {
-                        let file = &files[s.file];
-                        for_each_line(io, file, s.range, &opts, |bytes, at| {
-                            if let Some(sm) = &mut sampler
-                                && !sm.take()
-                            {
-                                return Ok(true);
-                            }
-                            let bytes = if at == 0 {
-                                bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
-                            } else {
-                                bytes
-                            };
-                            let line = opts.charset.decode(bytes).into_owned();
-                            if (opts.header && line == first_line) || skip_line(&opts, &line) {
-                                return Ok(true);
-                            }
-                            if let Some(t) = tokenize(&line) {
-                                inf.row(&mut part, &t);
-                            }
-                            Ok(true)
-                        })
-                        .await?;
-                    }
-                    for (m, t) in merged.iter_mut().zip(&part) {
+                    jobs.push(Part {
+                        splits: p
+                            .splits
+                            .iter()
+                            .map(|s| (files[s.file].clone(), s.range))
+                            .collect(),
+                        reading: None,
+                        sampler: (ratio <= 0.99).then(|| Sampler::new(ratio, p.index)),
+                        types: vec![T::Null; width],
+                    });
+                }
+                let lanes = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+                // In partition order, merged in that order (as before).
+                let typed: Vec<Vec<T>> = futures::stream::iter(jobs)
+                    .map(|part| {
+                        let sh = Arc::clone(&sh);
+                        async move { infer_part(io, &sh, part).await }
+                    })
+                    .buffered(lanes)
+                    .try_collect()
+                    .await?;
+                let mut merged = vec![T::Null; width];
+                for part in &typed {
+                    for (m, t) in merged.iter_mut().zip(part) {
                         *m = compatible(*m, *t);
                     }
                 }

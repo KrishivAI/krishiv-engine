@@ -6,8 +6,14 @@
 //! A NULL vector, element or degree is NULL, and a NULL vector is NULL
 //! before its degree is checked. The degree must be `1.0`, `2.0` or
 //! `float('inf')` (`INVALID_VECTOR_NORM_DEGREE` otherwise), and vectors of
-//! two dimensions do not combine (`VECTOR_DIMENSION_MISMATCH`). The sums run
-//! in `f32`, element by element, as Spark's do.
+//! two dimensions do not combine (`VECTOR_DIMENSION_MISMATCH`). The sums are
+//! `krishiv_kernels::vector`'s: blocks of 8 in `f32`, in Spark's order.
+//!
+//! Spark 4.2 and 4.3 differ here (the infinity norm's NaN, the norm's
+//! normalizability, `double` accumulation); `bind` reads the version from
+//! `BindOptions::kernel`, which the executor builds from the session's
+//! profile (a plan carries it as `ExprEnv::spark_version`, codec feature
+//! `spark_version`).
 
 use std::sync::Arc;
 
@@ -36,7 +42,9 @@ fn is_vector(t: &DataType) -> bool {
 }
 
 /// Binds the vector function `name` to `args`.
-pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyResult {
+pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyResult {
+    // Spark 4.3.0's infinity norm propagates a NaN element; 4.2.0's skips it.
+    let nan = opts.kernel.spark_version() >= krishiv_kernels::SparkVersion::V4_3;
     let listed = listed(NAMES, name)?;
     let types: Vec<DataType> = args.iter().map(BindArg::data_type).collect();
     let norm = matches!(listed, "vector_norm" | "vector_normalize");
@@ -56,7 +64,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
             let (v, d) = norm_inputs(x, with_degree)?;
             let mut out = Float32Builder::with_capacity(x.rows());
             for row in 0..x.rows() {
-                out.append_option(row_norm(&v, &d, row, "vector_norm")?);
+                out.append_option(row_norm(&v, &d, row, "vector_norm", nan)?);
             }
             Ok(Arc::new(out.finish()) as ArrayRef)
         }),
@@ -68,7 +76,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
                 let mut out = ListBuilder::with_capacity(Float32Builder::new(), x.rows())
                     .with_field(Arc::clone(&item));
                 for row in 0..x.rows() {
-                    match row_normalized(&v, &d, row)? {
+                    match row_normalized(&v, &d, row, nan)? {
                         Some(values) => {
                             out.values().append_slice(&values);
                             out.append(true);
@@ -86,11 +94,14 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
                 _ => Pair::L2,
             };
             Binding::new(DataType::Float32, move |x: &Inputs<'_>| {
-                let (a, b) = (x.column(0)?, x.column(1)?);
+                // A literal operand (the query vector of a top-k search) is read at its one row, not
+                // broadcast to `rows` copies of itself.
+                let ((a, a_lit), (b, b_lit)) = (x.operand(0)?, x.operand(1)?);
                 let (a, b) = (a.as_list::<i32>(), b.as_list::<i32>());
                 let mut out = Float32Builder::with_capacity(x.rows());
                 for row in 0..x.rows() {
-                    out.append_option(pair(kind, listed, a, b, row)?);
+                    let rows = (if a_lit { 0 } else { row }, if b_lit { 0 } else { row });
+                    out.append_option(pair(kind, listed, a, b, rows, nan)?);
                 }
                 Ok(Arc::new(out.finish()) as ArrayRef)
             })
@@ -113,22 +124,20 @@ fn norm_inputs(
     Ok((v, d))
 }
 
-/// The elements of `list` row `row`, or `None` for a NULL vector or one with
-/// a NULL element.
-fn elements(list: &arrow_array::ListArray, row: usize) -> Option<Vec<f32>> {
+/// Row `row` of `list` as floats, with whether any element is NULL (the
+/// values under a NULL element are not read); `None` for a NULL vector. The
+/// values are a slice of the list's child, not a copy.
+fn row_values(list: &arrow_array::ListArray, row: usize) -> Option<(ArrayRef, bool)> {
     if list.is_null(row) {
         return None;
     }
     let values = list.value(row);
-    let values = values.as_primitive::<Float32Type>();
-    if values.null_count() > 0 {
-        return None;
-    }
-    Some(values.values().to_vec())
+    let has_null = values.null_count() > 0;
+    Some((values, has_null))
 }
 
 #[derive(Clone, Copy)]
-enum Degree {
+pub(crate) enum Degree {
     One,
     Two,
     Infinity,
@@ -170,58 +179,112 @@ fn degree_of(name: &str, d: f32) -> Result<Degree, KrishivError> {
     Ok(degree)
 }
 
-fn norm_of(v: &[f32], degree: Degree) -> f32 {
+/// Spark 4.3's double sum: blocks of 8 (each block added left to right, then added to the accumulator), then
+/// the tail one element at a time. Double addition is not associative, so the order is observable.
+fn block_sum_f64(v: &[f32], term: impl Fn(f32) -> f64) -> f64 {
+    let (blocks, tail) = v.as_chunks::<8>();
+    let mut acc = 0.0_f64;
+    for b in blocks {
+        let t = b.map(&term);
+        acc += t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7];
+    }
+    for &x in tail {
+        acc += term(x);
+    }
+    acc
+}
+
+/// The norm in double precision. Spark 4.3 (`nan_propagates`) accumulates the L1 and L2 norms in `double` and
+/// divides by the double norm; 4.2 and earlier accumulate in `float` (the kernels), so their norm widens exactly.
+pub(crate) fn norm_of(v: &[f32], degree: Degree, nan_propagates: bool) -> f64 {
     match degree {
-        Degree::One => v.iter().fold(0.0_f32, |s, x| s + x.abs()),
-        Degree::Two => v.iter().fold(0.0_f32, |s, x| s + x * x).sqrt(),
-        Degree::Infinity => v.iter().fold(0.0_f32, |m, x| {
-            if x.abs() > m || x.is_nan() {
-                x.abs()
-            } else {
-                m
-            }
-        }),
+        Degree::One if nan_propagates => block_sum_f64(v, |x| f64::from(x).abs()),
+        Degree::Two if nan_propagates => block_sum_f64(v, |x| f64::from(x) * f64::from(x)).sqrt(),
+        Degree::One => f64::from(krishiv_kernels::vector::l1_norm(v)),
+        Degree::Two => f64::from(krishiv_kernels::vector::l2_norm(v)),
+        Degree::Infinity if nan_propagates => f64::from(krishiv_kernels::vector::inf_norm_nan(v)),
+        Degree::Infinity => f64::from(krishiv_kernels::vector::inf_norm(v)),
     }
 }
 
-/// The norm of row `row`: NULL for a NULL vector, element or degree.
+/// The norm of row `row`: NULL for a NULL vector, element or degree. The
+/// degree is checked before a NULL element is looked for (Spark's order).
 fn row_norm(
     v: &ArrayRef,
     d: &Float32Array,
     row: usize,
     name: &str,
+    nan: bool,
 ) -> Result<Option<f32>, KrishivError> {
-    let Some(values) = elements(v.as_list::<i32>(), row) else {
+    let Some((values, has_null)) = row_values(v.as_list::<i32>(), row) else {
         return Ok(None);
     };
     if d.is_null(row) {
         return Ok(None);
     }
     let degree = degree_of(name, d.value(row))?;
-    Ok(Some(norm_of(&values, degree)))
+    if has_null {
+        return Ok(None);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the result column is FLOAT"
+    )]
+    Ok(Some(
+        norm_of(values.as_primitive::<Float32Type>().values(), degree, nan) as f32,
+    ))
 }
 
-/// The row's vector divided by its norm: NULL for a zero norm.
+/// The row's vector divided by its norm: NULL for a norm below `Float.MIN_NORMAL` (4.2 and earlier) or
+/// zero (4.3, `nan`).
 fn row_normalized(
     v: &ArrayRef,
     d: &Float32Array,
     row: usize,
+    nan: bool,
 ) -> Result<Option<Vec<f32>>, KrishivError> {
-    let Some(values) = elements(v.as_list::<i32>(), row) else {
+    let Some((values, has_null)) = row_values(v.as_list::<i32>(), row) else {
         return Ok(None);
     };
     if d.is_null(row) {
         return Ok(None);
     }
     let degree = degree_of("vector_normalize", d.value(row))?;
-    if values.is_empty() {
-        return Ok(Some(values));
-    }
-    let norm = norm_of(&values, degree);
-    if norm == 0.0 {
+    if has_null {
         return Ok(None);
     }
-    Ok(Some(values.iter().map(|x| x / norm).collect()))
+    let values = values.as_primitive::<Float32Type>().values();
+    if values.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let norm = norm_of(values, degree, nan);
+    // Spark 4.3 rejects only a zero norm (a subnormal one divides) and divides in double; 4.2 and earlier
+    // reject below `Float.MIN_NORMAL` (`VectorFunctionImplUtils`) and divide in float.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a 4.2 norm is a widened float"
+    )]
+    let normalizable = if nan {
+        norm != 0.0
+    } else {
+        krishiv_kernels::vector::is_normalizable(norm as f32)
+    };
+    if !normalizable {
+        return Ok(None);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the result elements are FLOAT"
+    )]
+    Ok(Some(if nan {
+        values
+            .iter()
+            .map(|&x| (f64::from(x) / norm) as f32)
+            .collect()
+    } else {
+        let norm = norm as f32;
+        values.iter().map(|x| x / norm).collect()
+    }))
 }
 
 #[derive(Clone, Copy)]
@@ -231,14 +294,19 @@ enum Pair {
     L2,
 }
 
+/// One row of a two-vector function. Spark's order: a NULL vector is NULL,
+/// then the dimensions are compared (a mismatch raises even when an element
+/// is NULL), then an empty vector answers, then a NULL element is NULL.
 fn pair(
     kind: Pair,
     name: &str,
     a: &arrow_array::ListArray,
     b: &arrow_array::ListArray,
-    row: usize,
+    (a_row, b_row): (usize, usize),
+    double: bool,
 ) -> Result<Option<f32>, KrishivError> {
-    let (Some(x), Some(y)) = (elements(a, row), elements(b, row)) else {
+    let (Some((x, x_null)), Some((y, y_null))) = (row_values(a, a_row), row_values(b, b_row))
+    else {
         return Ok(None);
     };
     if x.len() != y.len() {
@@ -249,25 +317,61 @@ fn pair(
         }
         .into());
     }
-    let dot = x.iter().zip(&y).fold(0.0_f32, |s, (p, q)| s + p * q);
+    if x.is_empty() {
+        return Ok(match kind {
+            Pair::Cosine => None,
+            Pair::Inner | Pair::L2 => Some(0.0),
+        });
+    }
+    if x_null || y_null {
+        return Ok(None);
+    }
+    let (x, y) = (
+        x.as_primitive::<Float32Type>().values(),
+        y.as_primitive::<Float32Type>().values(),
+    );
+    if double {
+        return Ok(pair_f64(kind, x, y));
+    }
     Ok(match kind {
-        Pair::Inner => Some(dot),
-        Pair::L2 => Some(
-            x.iter()
-                .zip(&y)
-                .fold(0.0_f32, |s, (p, q)| s + (p - q) * (p - q))
-                .sqrt(),
-        ),
-        Pair::Cosine => {
-            // `dot / sqrt(|x|^2 * |y|^2)`, the order Spark's float result
-            // follows (not the product of the two roots).
-            let sq = |v: &[f32]| v.iter().fold(0.0_f32, |s, p| s + p * p);
-            let (nx, ny) = (sq(&x), sq(&y));
-            if nx == 0.0 || ny == 0.0 {
-                None
-            } else {
-                Some(dot / (nx * ny).sqrt())
-            }
-        }
+        Pair::Inner => Some(krishiv_kernels::vector::inner_product(x, y)),
+        Pair::L2 => Some(krishiv_kernels::vector::l2_distance(x, y)),
+        Pair::Cosine => krishiv_kernels::vector::cosine_similarity(x, y),
     })
+}
+
+/// Spark 4.3's pair functions: every sum is in `double` (blocks of 8, as `block_sum_f64`) and the result is
+/// cast to float. Cosine similarity is NULL for a zero norm product, where 4.2 compares with `Float.MIN_NORMAL`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the result column is FLOAT, as Spark casts the double"
+)]
+fn pair_f64(kind: Pair, x: &[f32], y: &[f32]) -> Option<f32> {
+    let sum = |term: &dyn Fn(f64, f64) -> f64| {
+        let (xb, xt) = x.as_chunks::<8>();
+        let (yb, yt) = y.as_chunks::<8>();
+        let mut acc = 0.0_f64;
+        for (a, b) in xb.iter().zip(yb) {
+            let t: [f64; 8] = std::array::from_fn(|i| term(f64::from(a[i]), f64::from(b[i])));
+            acc += t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7];
+        }
+        for (&a, &b) in xt.iter().zip(yt) {
+            acc += term(f64::from(a), f64::from(b));
+        }
+        acc
+    };
+    match kind {
+        Pair::Inner => Some(sum(&|a, b| a * b) as f32),
+        Pair::L2 => Some(sum(&|a, b| (a - b) * (a - b)).sqrt() as f32),
+        Pair::Cosine => {
+            let dot = sum(&|a, b| a * b);
+            let norm_a = sum(&|a, _| a * a);
+            let norm_b = sum(&|_, b| b * b);
+            let norm_product = (norm_a * norm_b).sqrt();
+            if norm_product == 0.0 {
+                return None;
+            }
+            Some((dot / norm_product) as f32)
+        }
+    }
 }

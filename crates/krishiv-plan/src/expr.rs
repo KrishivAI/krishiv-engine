@@ -345,6 +345,25 @@ pub enum SubqueryKind {
     Exists,
     /// `(values) IN (subquery)`.
     In(Vec<Arc<Expr>>),
+    /// A `TABLE(...)` argument of a table-function call (Spark's
+    /// `FunctionTableSubqueryArgumentExpression`), with its partitioning
+    /// over the subquery's columns. Unresolved plans only: the analyzer
+    /// turns a Python table function's call into a
+    /// [`PlanNode::PythonTableFunction`](crate::PlanNode) whose
+    /// [`TableArg`](crate::TableArg) holds it, and refuses it anywhere else.
+    Table(TableArgSpec),
+}
+
+/// The partitioning a `TABLE(...)` argument is written with
+/// ([`SubqueryKind::Table`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TableArgSpec {
+    /// `PARTITION BY` expressions.
+    pub partition_by: Vec<Arc<Expr>>,
+    /// `ORDER BY` within a partition.
+    pub order_by: Vec<SortOrder>,
+    /// `WITH SINGLE PARTITION`.
+    pub single_partition: bool,
 }
 
 /// A sort key.
@@ -740,6 +759,16 @@ impl Expr {
         })
     }
 
+    /// `self AS (a, b, ..)`: several output names, valid only over a generator
+    /// (`MULTI_ALIAS_WITHOUT_GENERATOR` otherwise).
+    #[must_use]
+    pub fn multi_alias(self, names: Vec<String>) -> Self {
+        Self::new(ExprNode::MultiAlias {
+            expr: Arc::new(self),
+            names,
+        })
+    }
+
     /// `CAST(self AS to)` in the default mode.
     #[must_use]
     pub fn cast(self, to: DataType) -> Self {
@@ -814,6 +843,10 @@ impl Expr {
             ExprNode::UpdateFields { .. } => self.update_fields_children(f),
             ExprNode::Subquery { kind, .. } => match kind {
                 SubqueryKind::In(values) => values.iter().for_each(f),
+                SubqueryKind::Table(t) => {
+                    t.partition_by.iter().for_each(&mut *f);
+                    t.order_by.iter().for_each(|o| f(&o.expr));
+                }
                 SubqueryKind::Scalar | SubqueryKind::Exists => {}
             },
             ExprNode::Window(w) => {
@@ -881,6 +914,10 @@ impl Expr {
             ExprNode::UpdateFields { .. } => update_fields_children_mut(&mut self.node, f),
             ExprNode::Subquery { kind, .. } => match kind {
                 SubqueryKind::In(values) => values.iter_mut().for_each(f),
+                SubqueryKind::Table(t) => {
+                    t.partition_by.iter_mut().for_each(&mut *f);
+                    t.order_by.iter_mut().for_each(|o| f(&mut o.expr));
+                }
                 SubqueryKind::Scalar | SubqueryKind::Exists => {}
             },
             ExprNode::Window(w) => {
@@ -944,7 +981,7 @@ impl Expr {
         self: Arc<Self>,
         f: &mut impl FnMut(Arc<Self>) -> Result<Arc<Self>, E>,
     ) -> Result<Arc<Self>, E> {
-        self.up(f, &mut Memo::new())
+        self.up(f, &mut Memo::default())
     }
 
     fn up<E>(
@@ -969,7 +1006,7 @@ impl Expr {
         self: Arc<Self>,
         f: &mut impl FnMut(Arc<Self>) -> Result<Arc<Self>, E>,
     ) -> Result<Arc<Self>, E> {
-        self.down(f, &mut Memo::new())
+        self.down(f, &mut Memo::default())
     }
 
     fn down<E>(
@@ -981,6 +1018,38 @@ impl Expr {
             return Ok(Arc::clone(out));
         }
         let out = f(Arc::clone(&self))?.map_children(|c| c.down(f, done))?;
+        done.insert(Arc::as_ptr(&self), (self, Arc::clone(&out)));
+        Ok(out)
+    }
+}
+
+impl Expr {
+    /// As [`Self::transform_down`], where `f` also says whether to visit the
+    /// children of the node it returns (`false` keeps them as they are).
+    ///
+    /// # Errors
+    /// The first error `f` returns.
+    pub fn transform_down_pruned<E>(
+        self: Arc<Self>,
+        f: &mut impl FnMut(Arc<Self>) -> Result<(Arc<Self>, bool), E>,
+    ) -> Result<Arc<Self>, E> {
+        self.down_pruned(f, &mut Memo::default())
+    }
+
+    fn down_pruned<E>(
+        self: Arc<Self>,
+        f: &mut impl FnMut(Arc<Self>) -> Result<(Arc<Self>, bool), E>,
+        done: &mut Memo<Self>,
+    ) -> Result<Arc<Self>, E> {
+        if let Some((_, out)) = done.get(&Arc::as_ptr(&self)) {
+            return Ok(Arc::clone(out));
+        }
+        let (mid, descend) = f(Arc::clone(&self))?;
+        let out = if descend {
+            mid.map_children(|c| c.down_pruned(f, done))?
+        } else {
+            mid
+        };
         done.insert(Arc::as_ptr(&self), (self, Arc::clone(&out)));
         Ok(out)
     }

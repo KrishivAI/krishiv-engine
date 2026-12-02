@@ -31,6 +31,11 @@ impl PyColumn {
         Self::wrap(self.inner.clone().alias(name))
     }
 
+    /// `self AS (a, b, ..)` over a generator.
+    fn alias_all(&self, names: Vec<String>) -> Self {
+        Self::wrap(self.inner.clone().alias_all(names))
+    }
+
     /// `CAST(self AS to)`, `to` a Spark type string (`int`, `decimal(10,2)`).
     fn cast(&self, py: Python<'_>, to: &str) -> PyResult<Self> {
         let data_type = to.parse::<DataType>().map_err(|e| to_py(py, &e))?;
@@ -213,6 +218,16 @@ pub(crate) fn map_literal(pairs: Vec<(String, String)>) -> PyColumn {
 #[pyfunction(name = "call_function")]
 pub(crate) fn call(name: &str, args: Vec<PyColumn>) -> PyColumn {
     PyColumn::wrap(call_function(name, args.into_iter().map(|c| c.inner)))
+}
+
+/// The lambda `params -> body` of a higher-order function (`transform`, `filter`, ...): the body
+/// refers to a parameter through `col(name)`.
+#[pyfunction(name = "lambda_function")]
+pub(crate) fn lambda_function(params: Vec<String>, body: &PyColumn) -> PyColumn {
+    PyColumn::wrap(krishiv_session::functions::lambda(
+        params,
+        body.inner.clone(),
+    ))
 }
 
 /// `count(*)`.

@@ -20,6 +20,7 @@
 //! (the full cast matrix is a later task).
 
 pub(crate) mod datetime;
+mod nanos;
 pub(crate) mod text;
 pub(crate) mod time;
 pub(crate) mod timestamp;
@@ -40,10 +41,10 @@ use arrow_schema::{DataType, TimeUnit};
 
 pub use datetime::{Clocked, FixedOffset, TimeZoneRules};
 pub use time::{
-    TimeTruncUnit, format_time, make_time, parse_time, time_diff, time_from_units, time_to_units,
-    time_trunc, to_time,
+    TimeTruncUnit, format_time, make_time, parse_time, parse_time_nanos, time_diff,
+    time_fraction_digits, time_from_units, time_to_units, time_trunc, to_time,
 };
-pub use timestamp::{TimestampText, timestamp_has_zone, timestamp_text};
+pub use timestamp::{TimestampText, special_value, timestamp_has_zone, timestamp_text};
 
 use crate::decimal::DecimalNative;
 use crate::error::{KernelError, with_capacity};
@@ -420,12 +421,13 @@ fn to_decimal(v: Num, p: u8, s: i8) -> Result<Option<i128>, text::BigDec> {
                 Some(half_up(x, pow10(from.saturating_sub(scale))))
             }
         }
-        Num::Float(..) => {
-            let Some(d) = v.big_dec() else {
-                // NaN / infinity: NULL in every mode.
+        // `Decimal(d)` takes `Double.toString`'s digits; read them without the text.
+        Num::Float(f, _) => {
+            let Some(d) = text::java_shortest(f) else {
+                // NaN / infinity: NULL in every mode (`java_shortest` is `None` for nothing else).
                 return Ok(None);
             };
-            d.to_scale(scale).and_then(i256::to_i128)
+            d.to_scale(scale)
         }
     };
     let bound = pow10(p);
@@ -499,6 +501,128 @@ fn to_float(v: Num, f32_target: bool) -> f64 {
     }
 }
 
+/// A decimal cast that widens (no smaller scale, no fewer integer digits:
+/// `s2 >= s1` and `p2 - s2 >= p1 - s1`) keeps every in-type value and
+/// cannot fail: the same scale is the input retyped, a larger one a
+/// multiply (TPC-DS q28's `decimal(7,2)` columns against integer bounds).
+/// Every result is still checked against `10^p2`, because a file can hold
+/// a value outside its own declared precision. `None` for any other cast
+/// and for any value out of the target's range, which the general path
+/// then reports (ANSI error, legacy NULL) as before.
+fn widen_decimal(input: &dyn Array, to: &DataType) -> Option<Result<ArrayRef, KernelError>> {
+    let (p1, s1) = match input.data_type() {
+        DataType::Decimal64(p, s) | DataType::Decimal128(p, s) => (*p, *s),
+        _ => return None,
+    };
+    let (p2, s2) = match to {
+        DataType::Decimal64(p, s) | DataType::Decimal128(p, s) => (*p, *s),
+        _ => return None,
+    };
+    // Precision and scale are below 100, so the differences cannot wrap;
+    // `wrapping_sub` because the crate denies `arithmetic_side_effects`.
+    let widens = s1 >= 0
+        && s2 >= s1
+        && i16::from(p2).wrapping_sub(i16::from(s2)) >= i16::from(p1).wrapping_sub(i16::from(s1));
+    if !widens {
+        return None;
+    }
+    let k = s2.abs_diff(s1);
+    let m = pow10(k);
+    // `|unscaled| < 10^p2`; p2 <= 38, so the bound fits u128.
+    let bound = pow10(p2).unsigned_abs();
+    let typed = |r: Result<ArrayRef, arrow_schema::ArrowError>| {
+        r.map_err(|e| KernelError::internal(e.to_string()))
+    };
+    // `with_precision_and_scale` checks the type, not the values.
+    match (input.data_type(), to) {
+        (DataType::Decimal64(..), DataType::Decimal64(..)) => {
+            let a = input.as_primitive::<Decimal64Type>();
+            let bound = u64::try_from(bound).ok()?;
+            let out = if k == 0 {
+                // A scan of the raw slots, NULL ones included: a NULL slot
+                // out of range only sends the batch to the general path.
+                if !a.values().iter().all(|v| v.unsigned_abs() < bound) {
+                    return None;
+                }
+                a.clone()
+            } else {
+                let m = i64::try_from(m).ok()?;
+                a.try_unary::<_, Decimal64Type, ()>(|v| {
+                    v.checked_mul(m)
+                        .filter(|u| u.unsigned_abs() < bound)
+                        .ok_or(())
+                })
+                .ok()?
+            };
+            Some(typed(
+                out.with_precision_and_scale(p2, s2)
+                    .map(|o| Arc::new(o) as ArrayRef),
+            ))
+        }
+        (DataType::Decimal64(..), DataType::Decimal128(..)) => {
+            let out = input
+                .as_primitive::<Decimal64Type>()
+                .try_unary::<_, Decimal128Type, ()>(|v| {
+                    i128::from(v)
+                        .checked_mul(m)
+                        .filter(|u| u.unsigned_abs() < bound)
+                        .ok_or(())
+                })
+                .ok()?;
+            Some(typed(
+                out.with_precision_and_scale(p2, s2)
+                    .map(|o| Arc::new(o) as ArrayRef),
+            ))
+        }
+        (DataType::Decimal128(..), DataType::Decimal128(..)) => {
+            let a = input.as_primitive::<Decimal128Type>();
+            let out = if k == 0 {
+                if !a.values().iter().all(|v| v.unsigned_abs() < bound) {
+                    return None;
+                }
+                a.clone()
+            } else {
+                a.try_unary::<_, Decimal128Type, ()>(|v| {
+                    v.checked_mul(m)
+                        .filter(|u| u.unsigned_abs() < bound)
+                        .ok_or(())
+                })
+                .ok()?
+            };
+            Some(typed(
+                out.with_precision_and_scale(p2, s2)
+                    .map(|o| Arc::new(o) as ArrayRef),
+            ))
+        }
+        // A wide carrier into a narrow one: the general path narrows it.
+        _ => None,
+    }
+}
+
+/// An integral cast to a strictly wider integral type (TINYINT, SMALLINT or
+/// INT to a wider one) keeps every value: it cannot overflow or give a NULL
+/// in any mode, so it is one widening over the values buffer, with the NULL
+/// buffer shared (Spark compiles it to a plain Java widening conversion,
+/// `Cast.castToIntCode` at v4.2.0). `None` for any other cast. Without it the
+/// cast took the per-row path, ~20 ns a row: most of ClickBench q30's and
+/// q02's time is one `CAST(smallint AS INT)`.
+fn widen_integral(input: &dyn Array, to: &DataType) -> Option<ArrayRef> {
+    macro_rules! widen {
+        ($f:ty, $t:ty, $n:ty) => {
+            Arc::new(input.as_primitive::<$f>().unary::<_, $t>(<$n>::from)) as ArrayRef
+        };
+    }
+    Some(match (input.data_type(), to) {
+        (DataType::Int8, DataType::Int16) => widen!(Int8Type, Int16Type, i16),
+        (DataType::Int8, DataType::Int32) => widen!(Int8Type, Int32Type, i32),
+        (DataType::Int8, DataType::Int64) => widen!(Int8Type, Int64Type, i64),
+        (DataType::Int16, DataType::Int32) => widen!(Int16Type, Int32Type, i32),
+        (DataType::Int16, DataType::Int64) => widen!(Int16Type, Int64Type, i64),
+        (DataType::Int32, DataType::Int64) => widen!(Int32Type, Int64Type, i64),
+        _ => return None,
+    })
+}
+
 /// `CAST(input AS to)` with Spark semantics.
 ///
 /// # Errors
@@ -528,6 +652,15 @@ pub fn cast(
     let from = input.data_type();
     if from == to {
         return Ok(arrow_array::make_array(input.to_data()));
+    }
+    if let Some(out) = nanos::cast_nanos(input, to, opts) {
+        return out;
+    }
+    if let Some(out) = widen_decimal(input, to) {
+        return out;
+    }
+    if let Some(out) = widen_integral(input, to) {
+        return Ok(out);
     }
     // `Decimal64` is a carrier of `decimal(p <= 18, s)` (design P2-T160):
     // the cast is the `Decimal128` one, with the operand widened and the
@@ -817,7 +950,8 @@ pub fn cast(
         (DataType::Date32, t) if is_numeric(t) && mode != CastMode::Ansi => {
             Ok(arrow_array::new_null_array(t, input.len()))
         }
-        (DataType::Date32 | DataType::Timestamp(TimeUnit::Microsecond, _), _) => {
+        (DataType::Date32 | DataType::Timestamp(TimeUnit::Microsecond, _), _)
+        | (DataType::Time64(TimeUnit::Nanosecond), DataType::Timestamp(..)) => {
             temporal(input, to, opts).ok_or_else(unsupported)?
         }
         _ => Err(unsupported()),
@@ -1024,11 +1158,12 @@ fn from_string<O: OffsetSizeTrait>(
             decimal_out(out, p, sc)
         }
         DataType::Time64(TimeUnit::Nanosecond) => {
-            let out =
-                map_rows::<Time64NanosecondType>(s, |i| match time::parse_time(s.value(i)) {
+            let out = map_rows::<Time64NanosecondType>(s, |i| {
+                match time::parse_time_nanos(s.value(i)) {
                     Some(n) => Ok(Some(n)),
                     None => fail(mode, None, || invalid(i)),
-                })?;
+                }
+            })?;
             Ok(Arc::new(out))
         }
         DataType::Boolean => {
@@ -1142,7 +1277,8 @@ fn integral_bytes<T: ArrowPrimitiveType, const N: usize>(
     Ok(Arc::new(out.finish()))
 }
 
-/// `DATE` ↔ `TIMESTAMP` ↔ `TIMESTAMP_NTZ`; `None` for other targets.
+/// `DATE` ↔ `TIMESTAMP` ↔ `TIMESTAMP_NTZ`, and `TIME` ↔ either timestamp; `None` for other
+/// targets.
 fn temporal(
     input: &dyn Array,
     to: &DataType,
@@ -1199,6 +1335,57 @@ fn temporal(
                 out.map(Some).ok_or_else(|| overflow(i))
             })
             .map(ts_out(to_zone))
+        }
+        // Spark 4.3 (`Cast.castToTimestamp[NTZ]`): a time of day on today's
+        // date in the session zone (`CURRENT_DATE`, from the query start),
+        // its digits past the microsecond dropped (`makeTimestamp[NTZ]`); a
+        // `TIMESTAMP` is that local date-time's instant in the session zone.
+        (
+            DataType::Time64(TimeUnit::Nanosecond),
+            DataType::Timestamp(TimeUnit::Microsecond, zone),
+        ) => {
+            let Some(start) = tz.query_start_micros() else {
+                return Some(Err(KernelError::unsupported(
+                    "a cast of a TIME to a timestamp without the query clock",
+                )));
+            };
+            let today = match crate::datetime::current_date(start, tz) {
+                Ok(d) => i64::from(d),
+                Err(e) => return Some(Err(e)),
+            };
+            let t = input.as_primitive::<Time64NanosecondType>();
+            map_rows::<TimestampMicrosecondType>(input, |i| {
+                let local = today
+                    .checked_mul(MICROS_PER_DAY)
+                    .and_then(|d| d.checked_add(t.value(i).div_euclid(1_000)));
+                let micros = if zone.is_some() {
+                    local.and_then(|l| local_to_utc(l, tz))
+                } else {
+                    local
+                };
+                micros.map(Some).ok_or_else(|| overflow(i))
+            })
+            .map(ts_out(zone))
+        }
+        // Spark 4.3 (`Cast.castToTime`): the time of day, of the wall clock for
+        // a `TIMESTAMP_NTZ` and in the session zone for a `TIMESTAMP`
+        // (`timestampNTZToNanosOfDay`, `timestampToNanosOfDay`). The caller
+        // cuts it to the target's precision.
+        // The local time is computed past the microsecond range, as Spark's `LocalDateTime`
+        // does, so an instant within one zone offset of either end has a time of day too.
+        (
+            DataType::Timestamp(TimeUnit::Microsecond, from_zone),
+            DataType::Time64(TimeUnit::Nanosecond),
+        ) => {
+            let t = input.as_primitive::<TimestampMicrosecondType>();
+            let zone = from_zone.is_some().then_some(tz);
+            map_rows::<Time64NanosecondType>(input, |i| {
+                datetime::local_micros_of_day(t.value(i), zone)
+                    .checked_mul(1_000)
+                    .map(Some)
+                    .ok_or_else(|| overflow(i))
+            })
+            .map(|a| Arc::new(a) as ArrayRef)
         }
         _ => return None,
     })

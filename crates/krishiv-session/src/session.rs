@@ -37,8 +37,8 @@ use krishiv_memory::{MemoryPool, RelationStore, SpillConfig, SpillManager, Spill
 use krishiv_plan::analyzer::QueryContext as PlanQueryContext;
 use krishiv_plan::analyzer::{
     AccessPolicy, AllowAll, AnalysisContext, AnalysisError, AnalyzedPlan, Analyzer as _,
-    BuiltinTableFunctions, DefaultAnalyzer, FunctionRegistry, Principal, Privilege, ResolutionConf,
-    Securable, SparkProfile, authorize,
+    DefaultAnalyzer, FunctionRegistry, Principal, Privilege, ResolutionConf, Securable,
+    SparkProfile, authorize,
 };
 use krishiv_plan::{LogicalPlan, Plan, PlanId, PlanNode, ReadSource, SourceId};
 use krishiv_sql::ast::Statement;
@@ -64,20 +64,15 @@ use crate::variables::SessionVariables;
 
 mod context;
 mod lifecycle;
+mod procedure_inputs;
+mod traits;
+#[cfg(feature = "unstable-ir")]
+pub use lifecycle::{SqlOutcome, SqlQuery};
 #[cfg(test)]
 mod run_task;
 
 /// The store id of the local file system.
 pub(crate) const LOCAL_STORE: &str = "file";
-
-/// Now, as microseconds since the epoch.
-fn query_start_micros() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_micros()).ok())
-        .unwrap_or_default()
-}
 
 /// A stream of result batches; dropping it cancels the query.
 pub type RecordBatchStream = BoxStream<'static, Result<RecordBatch, KrishivError>>;
@@ -115,21 +110,29 @@ pub struct Session {
     pub(crate) operation: Option<Arc<crate::history::Operation>>,
     /// The statement's own time limit ([`crate::QueryOptions::deadline`]).
     pub(crate) deadline: Option<std::time::Duration>,
-}
-
-impl fmt::Debug for Session {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Session")
-            .field("profile", &self.state.profile)
-            .field("principal", &self.state.principal.name)
-            .finish_non_exhaustive()
-    }
+    /// The statement's fixed query start ([`crate::QueryOptions::query_start`]); `None`: each
+    /// plan reads the clock.
+    pub(crate) query_start: Option<i64>,
+    /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
+    pub(crate) drain_exempt: bool,
+    /// The statement's request tags ([`crate::QueryOptions::tags`]).
+    pub(crate) request_tags: Arc<[Arc<str>]>,
+    /// The trace of the request that started the statement ([`crate::QueryOptions::inbound_trace`]):
+    /// `Some(None)` is a request without a valid one (no trace), `None` means the session's.
+    pub(crate) inbound_trace: Option<Option<Arc<crate::trace_context::RemoteParent>>>,
+    /// The baggage that came with it (empty without a valid `traceparent`).
+    pub(crate) inbound_baggage: Arc<[(String, String)]>,
+    /// The authentication of the request that started the statement, for delegated catalogs.
+    pub(crate) request_inbound: Option<crate::catalog_registry::Inbound>,
 }
 
 pub(crate) struct SessionState {
     pub(crate) conf: Arc<ConfStore>,
     pub(crate) catalog: Arc<SessionCatalog>,
     pub(crate) cache: Arc<RelationCache>,
+    /// Analyses the session's queries and keeps the last root's resolution, so a client that grows a plan
+    /// step by step does not pay for the whole prefix again (design P3-T013a).
+    pub(crate) analyzer: krishiv_plan::analyzer::CachingAnalyzer,
     pub(crate) variables: Arc<SessionVariables>,
     pub(crate) profile: SparkProfile,
     /// Fixed for the session's life: caches and fingerprints never mix
@@ -138,18 +141,23 @@ pub(crate) struct SessionState {
     /// Decides when each query may start (E5); the default admits at once.
     pub(crate) admission: Arc<dyn AdmissionController>,
     pub(crate) policy: Arc<dyn AccessPolicy>,
+    /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
+    /// (P3-T062); `None`: those statements are refused.
+    pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
     pub(crate) functions: Arc<dyn FunctionRegistry>,
     /// The registry the builder supplied, if any (child sessions use it too).
     base_functions: Option<Arc<dyn FunctionRegistry>>,
     /// The session's registered UDFs, shared with the registry above and
     /// the workers running its plans.
-    udfs: Arc<UdfLibrary>,
+    pub(crate) udfs: Arc<UdfLibrary>,
     /// The session's Python UDFs (P2-T059), shared with the registry above:
     /// plans name them by name and version only.
     pub(crate) python_udfs: Arc<crate::python_udfs::PythonUdfLibrary>,
     /// The runtime that evaluates them in this process (set by the Python
     /// facade); without one a plan calling a Python UDF fails to run.
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
+    /// Where persisted Python UDFs are kept (a Connect server's catalog); none for a session alone.
+    pub(crate) persisted_functions: Mutex<Option<Arc<dyn crate::python_udfs::PersistedFunctions>>>,
     /// The SQL-bodied functions the session defines.
     pub(crate) sql_functions: SqlFunctions,
     /// The process-wide part of the engine this session runs on.
@@ -157,13 +165,15 @@ pub(crate) struct SessionState {
     /// The session's number on its runtime.
     pub(crate) number: u64,
     /// Set by [`Session::close`]: the session takes no new statement.
-    closed: AtomicBool,
+    pub(crate) closed: AtomicBool,
+    /// What `system.sessions` shows that changes per call.
+    pub(crate) activity: crate::sessions::Activity,
     /// The session's memory pool: the runtime's root, or a pool of its own
     /// under the root (`krishiv.session.memoryLimit`).
     pub(crate) memory: Arc<dyn MemoryPool>,
     /// Whether a store creates objects only if absent (the commit log's
     /// probe), by store id; per session, never process-wide.
-    commit_log_probes: Mutex<HashMap<String, bool>>,
+    pub(crate) commit_log_probes: Mutex<HashMap<String, bool>>,
     pub(crate) io: Arc<IoScheduler>,
     /// The session's content-addressed relations: every memory table's
     /// batches as Arrow IPC, so workers resolve a batch range through it
@@ -182,12 +192,10 @@ pub(crate) struct SessionState {
     /// while expanding a view point into the view's text, not the outer
     /// statement's (`SourceId(0)` stays the outer statement's).
     sql_sources: AtomicU32,
-}
-
-impl Drop for SessionState {
-    fn drop(&mut self) {
-        self.runtime.forget_session(self.number);
-    }
+    /// Where this session counts its denials (a server's sessions, `Session::count_denials`).
+    pub(crate) denials: std::sync::OnceLock<(Arc<crate::auth::DeniedCounts>, crate::auth::Surface)>,
+    /// How the latest RPC authenticated and its user token, for delegated catalogs (P3-T067).
+    pub(crate) inbound: Mutex<Option<crate::catalog_registry::Inbound>>,
 }
 
 /// Builds a [`Session`].
@@ -208,10 +216,12 @@ pub struct SessionBuilder {
     profile: SparkProfile,
     principal: Option<Principal>,
     policy: Option<Arc<dyn AccessPolicy>>,
+    grants: Option<Arc<crate::grants::GrantsPolicy>>,
     executor: Option<Arc<dyn Executor>>,
     functions: Option<Arc<dyn FunctionRegistry>>,
     runtime: Option<Arc<EngineRuntime>>,
     admission: Option<Arc<dyn AdmissionController>>,
+    source: Option<String>,
 }
 
 impl fmt::Debug for SessionBuilder {
@@ -236,7 +246,7 @@ impl SessionBuilder {
         self
     }
 
-    /// The Spark version whose behaviour queries follow (default 4.2).
+    /// The Spark version whose behaviour queries follow (default 4.3).
     ///
     /// ```
     /// use krishiv_plan::analyzer::SparkProfile;
@@ -259,6 +269,21 @@ impl SessionBuilder {
     /// ```
     pub fn principal(mut self, principal: Principal) -> Self {
         self.principal = Some(principal);
+        self
+    }
+
+    /// Who the session says its client is, shown as `system.sessions.client_type` and matched by
+    /// the `source` selector of a resource group (design P3-T003 §3; Python sets
+    /// `krishiv-python`). Client-asserted: a routing hint, never an identity. A front end that
+    /// reports its own client type later does not replace it. `new_session` does not inherit it
+    /// (a Connect manager's sessions take each client's own type).
+    ///
+    /// ```
+    /// let s = krishiv_session::Session::builder().source("etl-job").build()?;
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
         self
     }
 
@@ -294,6 +319,16 @@ impl SessionBuilder {
     /// ```
     pub fn access_policy(mut self, policy: Arc<dyn AccessPolicy>) -> Self {
         self.policy = Some(policy);
+        self
+    }
+
+    /// The grants provider (P3-T062) the session's `GRANT`, `REVOKE`, `SHOW GRANTS` and role
+    /// statements act on, and whose ownership records its `CREATE` and `DROP` keep. It decides
+    /// access only as the session's [access policy](Self::access_policy): pass it there too
+    /// (wrapped in a `PathPrefixPolicy` in server mode). A builder with grants but no access
+    /// policy is refused, so grants are never managed without being enforced (`tests/grants.rs`).
+    pub fn grants(mut self, grants: Arc<crate::grants::GrantsPolicy>) -> Self {
+        self.grants = Some(grants);
         self
     }
 
@@ -375,14 +410,27 @@ impl SessionBuilder {
                 (runtime, config)
             }
         };
+        if self.grants.is_some() && self.policy.is_none() {
+            return Err(krishiv_common::error::KrishivInvalidConfigValue {
+                value: "grants".to_owned(),
+                key: "\"krishiv.access.provider\"".to_owned(),
+                reason: "a session with grants needs them as its access policy too".to_owned(),
+            }
+            .into());
+        }
         let parts = SessionParts {
             profile: self.profile,
             principal: Arc::new(self.principal.unwrap_or_else(Principal::local_user)),
             policy: self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            grants: self.grants,
             functions: self.functions,
             admission: self.admission,
         };
-        Ok(Session::on_runtime(runtime, config, parts))
+        let session = Session::on_runtime(runtime, config, parts);
+        if let Some(source) = self.source.as_deref() {
+            session.state.activity.set_client(Some(source), None, None);
+        }
+        Ok(session)
     }
 }
 
@@ -392,6 +440,7 @@ struct SessionParts {
     profile: SparkProfile,
     principal: Arc<Principal>,
     policy: Arc<dyn AccessPolicy>,
+    grants: Option<Arc<crate::grants::GrantsPolicy>>,
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
 }
@@ -418,10 +467,12 @@ impl Session {
             profile: SparkProfile::default(),
             principal: None,
             policy: None,
+            grants: None,
             executor: None,
             functions: None,
             runtime: None,
             admission: None,
+            source: None,
         }
     }
 
@@ -477,51 +528,7 @@ impl Session {
     /// Spark's parse and analysis errors; `KRISHIV_UNSUPPORTED_FEATURE`
     /// for statements other than queries and commands.
     pub async fn sql(&self, query: &str) -> Result<DataFrame, KrishivError> {
-        self.check_open()?;
-        let (session, text) = (self.clone(), query.to_owned());
-        let row: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
-        let marker = Arc::clone(&row);
-        let result = self
-            .on_executor(async move {
-                let seq = session.state.statements.fetch_add(1, Ordering::Relaxed);
-                use tracing::Instrument as _;
-                let trace = crate::telemetry::QueryTrace::of(seq, &text);
-                let span = trace.prepare_span(&crate::telemetry::Who::of(&session.state));
-                session
-                    .sql_here_marked(&text, marker)
-                    .instrument(span)
-                    .await
-                    .map(|df| df.with_trace(trace))
-            })
-            .await;
-        // A statement refused before it ran (parse, analysis, access) is a
-        // row of `system.queries` too, with the text as the session may show it.
-        // ...unless a query already ran inside `sql` (an `EXPLAIN ANALYZE`
-        // that failed while it ran): that one has its row.
-        if let Err(error) = &result
-            && row.lock().unwrap_or_else(PoisonError::into_inner).is_none()
-        {
-            self.state.queries.record_refused(
-                crate::system::TextPolicy::from_config(&self.state.conf.snapshot()),
-                Some(krishiv_sql::redact_sql(query).as_str()),
-                None,
-                error,
-                self.operation_id(),
-            );
-        }
-        result
-    }
-
-    /// `query` with its `${name}` references replaced, unless `spark.sql.variable.substitute` is false.
-    pub(crate) fn substituted<'q>(&self, query: &'q str) -> std::borrow::Cow<'q, str> {
-        let config = self.state.conf.snapshot();
-        if crate::conf::get(&config, "spark.sql.variable.substitute")
-            .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
-        {
-            crate::variable_substitution::substitute(query, &|k| crate::conf::get(&config, k))
-        } else {
-            std::borrow::Cow::Borrowed(query)
-        }
+        self.sql_kind(query).await.map(|(df, _)| df)
     }
 
     /// Runs `query` on the calling task as `sql` would, for text the session built from a
@@ -533,64 +540,14 @@ impl Session {
         spans: Vec<krishiv_sql::ast::Span>,
     ) -> Result<DataFrame, KrishivError> {
         // Boxed: one more nested future level overflows the compiler's query depth in the binaries.
-        Box::pin(self.sql_here_inner(query, Arc::default(), spans)).await
+        Box::pin(self.sql_here_inner(query, Arc::default(), spans, None, false))
+            .await
+            .and_then(Ran::into_frame)
+            .map(|(df, _)| df)
     }
 
-    /// Runs `query` on the calling task as `sql` would, with `row` as the statement's slot for
-    /// the id of the `system.queries` row a query of it began.
-    pub(crate) async fn sql_here_marked(
-        &self,
-        query: &str,
-        row: Arc<std::sync::Mutex<Option<String>>>,
-    ) -> Result<DataFrame, KrishivError> {
-        // Boxed: one more nested future level overflows the compiler's query depth in the binaries.
-        Box::pin(self.sql_here_inner(query, row, Vec::new())).await
-    }
-
-    async fn sql_here_inner(
-        &self,
-        query: &str,
-        row: Arc<std::sync::Mutex<Option<String>>>,
-        spans: Vec<krishiv_sql::ast::Span>,
-    ) -> Result<DataFrame, KrishivError> {
-        let mut env = self.query_env();
-        env.row = row;
-        let written = query;
-        let query = self.substituted(query);
-        let query: &str = &query;
-        // `IDENTIFIER(expr)` names are evaluated first: parsing, access checks and the run see them.
-        let resolved = self.identifier_clauses_into(query, &mut env).await?;
-        let named_by_clause = matches!(resolved, std::borrow::Cow::Owned(_));
-        if !spans.is_empty() && !named_by_clause && query == written {
-            env.identifier_spans = spans.into();
-        }
-        let query: &str = &resolved;
-        let redacted = krishiv_sql::redact_sql(query);
-        let statement = krishiv_sql::parse_statement(query, &env.parser)
-            .map_err(|e| sql_context(e.error, &redacted, e.span.start, e.span.end))?;
-        // Spark refuses a database on a temporary function named by an `IDENTIFIER(...)`
-        // clause when it drops it; the parser sees only the evaluated name.
-        if named_by_clause
-            && let Statement::DropFunction(f) = &statement
-            && f.temporary
-        {
-            krishiv_sql::check_temporary_function_name(&f.name, f.span)
-                .map_err(|e| sql_context(e.error, &redacted, e.span.start, e.span.end))?;
-        }
-        // Before any side effect: what the statement writes, creates or
-        // drops (its reads are checked by analysis, first thing).
-        let class = krishiv_sql::classify(&statement);
-        self.authorize_statement(&statement, class, &env).await?;
-        env.statement_class = Some(class.name());
-        let df = self.run_statement(statement, env, query, &redacted).await?;
-        // Whatever frame the statement returns (a command's result too) shows the statement's
-        // text and class when it runs.
-        df.with_statement(&redacted, class.name());
-        Ok(df)
-    }
-
-    /// Runs the parsed, authorized `statement`.
-    pub(crate) async fn run_statement(
+    /// [`Self::run_statement`] without the ownership bookkeeping (`grants/exec.rs`).
+    pub(crate) async fn run_statement_here(
         &self,
         statement: Statement,
         env: QueryEnv,
@@ -603,12 +560,18 @@ impl Session {
         )?;
         match statement {
             Statement::Query(q) => {
-                let plan = self.lower_identified(&q, &env, redacted)?;
+                let plan = self.lower_identified(&q, &env, redacted).map_err(|e| {
+                    crate::execute_immediate::unbound_markers(
+                        e,
+                        query,
+                        env.parser.double_quoted_identifiers,
+                    )
+                })?;
                 let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
                 df.analyzed_in_with_text(env, Some(redacted)).await?;
                 Ok(df)
             }
-            Statement::Explain(e) => self.explain_statement(&e, env, redacted).await,
+            Statement::Explain(e) => self.explain_statement(&e, env, query, redacted).await,
             Statement::Set(s) => self.exec_set(&s, redacted).await,
             Statement::Reset(r) => self.exec_reset(&r).await,
             Statement::CreateView(v) => {
@@ -620,6 +583,7 @@ impl Session {
                 Box::pin(self.exec_cache(&c, query, &env.identifier_spans)).await
             }
             Statement::Refresh(r) => self.exec_refresh(&r).await,
+            Statement::Call(c) => Box::pin(self.exec_call(&c, query)).await,
             Statement::DeclareVariable(v) => self.exec_declare(&v, query, redacted).await,
             Statement::SetVariable(v) => self.exec_set_variable(&v, query, redacted).await,
             Statement::DropVariable(v) => self.exec_drop_variable(&v, redacted).await,
@@ -630,9 +594,18 @@ impl Session {
                 self.exec_create_function(&f, redacted, &env.identifier_spans)
                     .await
             }
+            Statement::CreatePersistedFunction(f) => self.exec_create_persisted_function(&f).await,
             Statement::DropFunction(f) => self.exec_drop_function(&f).await,
             Statement::CreateTable(t) => {
-                Box::pin(self.exec_create_table(&t, query, &env.identifier_spans)).await
+                Box::pin(self.exec_create_table(&t, query, &env.identifier_spans))
+                    .await
+                    .map_err(|e| {
+                        crate::execute_immediate::unbound_markers(
+                            e,
+                            query,
+                            env.parser.double_quoted_identifiers,
+                        )
+                    })
             }
             Statement::CreateTableLike(t) => Box::pin(self.exec_create_table_like(&t, query)).await,
             Statement::DropTable(d) => self.exec_drop_table(&d).await,
@@ -649,15 +622,29 @@ impl Session {
                 let ids = (&*env.identifier_spans, &*env.identifier_written);
                 self.exec_create_permanent_view(&v, query, ids).await
             }
+            Statement::CreateMetricView(v) => {
+                if let Some(e) =
+                    ran::metric_view_gate_error(&v, self.state.profile, query, redacted)
+                {
+                    return Err(e);
+                }
+                self.exec_create_metric_view(&v, query).await
+            }
             Statement::DropPermanentView(d) => self.exec_drop_permanent_view(&d).await,
             Statement::AlterView(a) => {
                 let ids = (&*env.identifier_spans, &*env.identifier_written);
                 self.exec_alter_view(&a, query, ids).await
             }
             Statement::AlterTable(a) => Box::pin(self.exec_alter_table(&a, query)).await,
-            Statement::Insert(i) => {
-                Box::pin(self.exec_insert(&i, query, &env.identifier_spans)).await
-            }
+            Statement::Insert(i) => Box::pin(self.exec_insert(&i, query, &env.identifier_spans))
+                .await
+                .map_err(|e| {
+                    crate::execute_immediate::unbound_markers(
+                        e,
+                        query,
+                        env.parser.double_quoted_identifiers,
+                    )
+                }),
             Statement::Truncate(t) => self.exec_truncate(&t).await,
             Statement::Script(c) => {
                 let off =
@@ -672,6 +659,14 @@ impl Session {
                 Box::pin(self.exec_script(&c, query, redacted)).await
             }
             Statement::Analyze(a) => Box::pin(self.exec_analyze(&a, query)).await,
+            Statement::AnalyzeTables(a) => Box::pin(self.exec_analyze_tables(&a)).await,
+            Statement::CreatePipelineDataset(c) => Self::exec_create_pipeline_dataset(&c),
+            Statement::CreateFlow(f) => self.exec_create_flow(&f),
+            Statement::LoadData(l) => self.exec_load_data(&l),
+            Statement::InsertDirectory(d) => {
+                Box::pin(self.exec_insert_directory(&d, &env.identifier_spans)).await
+            }
+            Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -679,6 +674,9 @@ impl Session {
                     targets: &[],
                     values: &[],
                     condition: d.where_clause.as_ref(),
+                    options: &d.options,
+                    more: &[],
+                    sources: &[],
                 };
                 self.exec_row_level_change(&d.table, d.alias.as_ref(), "DELETE", &changes, query)
                     .await
@@ -690,6 +688,9 @@ impl Session {
                     targets: &targets,
                     values: &values,
                     condition: u.where_clause.as_ref(),
+                    options: &u.options,
+                    more: &[],
+                    sources: &[],
                 };
                 self.exec_row_level_change(
                     &u.table,
@@ -700,15 +701,7 @@ impl Session {
                 )
                 .await
             }
-            Statement::Merge(m) => {
-                let changes = crate::table_commands::RowChanges {
-                    targets: &[],
-                    values: &[],
-                    condition: None,
-                };
-                self.exec_row_level_change(&m.target, None, "MERGE INTO TABLE", &changes, query)
-                    .await
-            }
+            Statement::Merge(m) => self.exec_merge(&m, query).await,
             _ => Err(unsupported_statement("statements other than queries")),
         }
     }
@@ -786,7 +779,7 @@ impl Session {
         // first action's error.
         match krishiv_sql::parse_multipart_identifier(
             name,
-            &parser_options(&self.state.conf.snapshot()),
+            &parser_options(&self.state.conf.effective(), self.state.profile),
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
@@ -820,11 +813,6 @@ impl Session {
         )
         .map_err(|e| e.error)?;
         Ok(Column::new((*lowered).clone()))
-    }
-
-    /// This session's parser options, from its configuration.
-    pub(crate) fn parser_options(&self) -> ParserOptions {
-        parser_options(&self.state.conf.snapshot())
     }
 
     /// Reads files (Spark's `spark.read`).
@@ -881,9 +869,9 @@ impl Session {
                 table: Arc::new(table),
             },
         );
-        // Replacing a table drops what was cached from the old one, as
-        // replacing a temporary view does in Spark.
-        self.state.cache.invalidate_table(name);
+        // Replacing a table drops what was cached from the old one, and the
+        // registrations over it, as replacing a temporary view does in Spark.
+        self.state.cache.forget_table(name);
         Ok(())
     }
 
@@ -979,7 +967,7 @@ impl Session {
             return false;
         }
         let dropped = self.state.catalog.drop_table(name);
-        self.state.cache.invalidate_table(name);
+        self.state.cache.forget_table(name);
         dropped
     }
 
@@ -994,6 +982,8 @@ impl Session {
     /// ```
     pub fn clear_cache(&self) {
         self.state.cache.clear();
+        // The key counts' answers (design P2b A5 (d)) are counted again.
+        self.state.io.key_facts().clear();
     }
 
     /// Drops the cached relations reading the table `name` (Spark's
@@ -1005,7 +995,7 @@ impl Session {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     pub fn uncache_table(&self, name: &str) {
-        self.state.cache.invalidate_table(name);
+        self.state.cache.forget_table(name);
     }
 
     /// Drops the cached relations reading the table `name` (Spark's
@@ -1019,6 +1009,10 @@ impl Session {
     /// ```
     pub fn refresh_table(&self, name: &str) {
         self.state.cache.invalidate_table(name);
+        // The key facts are keyed by file version, not by table: every one
+        // is counted again (a file rewritten in place within the store's
+        // modification-time resolution keeps its version).
+        self.state.io.key_facts().clear();
     }
 
     /// Drops the cached relations reading files by path (Spark's
@@ -1062,7 +1056,7 @@ impl Session {
     #[cfg(feature = "unstable-ir")]
     #[must_use]
     pub fn from_plan(&self, plan: &Plan) -> DataFrame {
-        DataFrame::new(self.clone(), Arc::clone(plan.root()))
+        Self::plan_frame(self.clone(), Arc::clone(plan.root()))
     }
 
     /// As [`Self::from_plan`], with per-statement options, as
@@ -1093,10 +1087,68 @@ impl Session {
         plan: &Plan,
         options: crate::QueryOptions,
     ) -> Result<DataFrame, KrishivError> {
-        Ok(DataFrame::new(
+        Ok(Self::plan_frame(
             self.with_options(options)?,
             Arc::clone(plan.root()),
         ))
+    }
+
+    /// As [`Self::from_plan_with`], with each read of a table named in `frames` replaced by that
+    /// frame's plan (the read node's origin, so a client's plan id still names it): a DataFrame
+    /// the host holds under an id (Spark Connect's `CachedRemoteRelation`, the result of a
+    /// checkpoint). The new frame owns what the frames own, so a checkpoint's rows live as long
+    /// as it does even when the host lets go of the frame. A frame that is a lazy checkpoint takes
+    /// its rows here. A read inside a subquery expression is not replaced.
+    ///
+    /// # Errors
+    /// The errors of [`Self::from_plan_with`], and of taking a lazy checkpoint's rows.
+    #[cfg(feature = "unstable-ir")]
+    pub async fn from_plan_over(
+        &self,
+        plan: &Plan,
+        options: crate::QueryOptions,
+        frames: &[(Vec<String>, DataFrame)],
+    ) -> Result<DataFrame, KrishivError> {
+        let session = self.with_options(options)?;
+        if frames.is_empty() {
+            return Ok(Self::plan_frame(session, Arc::clone(plan.root())));
+        }
+        // The statement comes from the client's plan, before the cached frames' own plans
+        // (which may hold `spark.sql` relations of their own) are spliced in.
+        let statement = session.plan_statement(plan.root());
+        let frames = frames.to_vec();
+        let root = Arc::clone(plan.root());
+        let (root, keep) = self
+            .on_executor(async move {
+                let mut keep: Vec<Arc<dyn std::any::Any + Send + Sync>> = Vec::new();
+                let mut plans = Vec::with_capacity(frames.len());
+                for (name, frame) in &frames {
+                    plans.push((name.clone(), frame.plan_with_checkpoints().await?));
+                    for k in &frame.keep {
+                        if !keep.iter().any(|have| Arc::ptr_eq(have, k)) {
+                            keep.push(Arc::clone(k));
+                        }
+                    }
+                }
+                let root = root.transform_down(&mut |node| {
+                    let PlanNode::Read(ReadSource::Table { name, .. }) = &node.node else {
+                        return Ok::<_, std::convert::Infallible>(node);
+                    };
+                    Ok(match plans.iter().find(|(n, _)| n == name) {
+                        Some((_, plan)) => {
+                            Arc::new(LogicalPlan::clone(plan).with_origin(node.origin))
+                        }
+                        None => node,
+                    })
+                });
+                Ok((root.unwrap_or_else(|e| match e {}), keep))
+            })
+            .await?;
+        let df = DataFrame::over_plan(session, root, keep);
+        Ok(match statement {
+            Some(env) => df.with_first_statement(env),
+            None => df,
+        })
     }
 
     /// Runs `work` on the session's executor, so that it finds the
@@ -1106,17 +1158,40 @@ impl Session {
         &self,
         work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
     ) -> Result<T, KrishivError> {
+        // Boxed: the work is held once, not in both futures (`clippy::large_futures` at the callers).
+        self.on_executor_reasoned(Box::pin(work)).await.0
+    }
+
+    /// [`Self::on_executor`], also returning the reason the action was ended
+    /// with before any query of it was reserved, if it was (for the row of a
+    /// statement that ended before its query existed).
+    pub(crate) async fn on_executor_reasoned<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+    ) -> (Result<T, KrishivError>, Option<crate::CancelReason>) {
         let (tx, rx) = tokio::sync::oneshot::channel();
+        // Registered from here on: `cancel` and `interrupt_all` reach the
+        // action during analysis and planning too (`action.rs`).
+        let action = self.state.runtime.actions.begin_tagged(
+            self.state.number,
+            self.operation_id().map(crate::QueryId::as_str),
+            self.tagging(),
+        );
+        let reason = action.reason();
+        let work = ran::in_running_command(work);
         let task = self.state.runtime.executor.spawn(
             WorkloadClass::Interactive,
             Box::pin(async move {
                 // The caller may be gone; its result is then not needed.
-                let _ = tx.send(work.await);
+                let _ = tx.send(action.run(work).await);
             }),
         );
         let _abort = AbortOnDrop(task);
-        rx.await
-            .map_err(|_| internal("a session task ended without a result".to_owned()))?
+        let result = match rx.await {
+            Ok(result) => result,
+            Err(_) => Err(internal("a session task ended without a result".to_owned())),
+        };
+        (result, reason.ended_with())
     }
 
     /// A fresh DataFrame plan id.
@@ -1167,29 +1242,66 @@ impl Session {
         // at listing from the read's option values (P2-T084).
         let stores = self.scoped_stores(&config);
         // One I/O context for the query's reads, scans and writes: its
-        // counters are the query's own bytes (`system.queries`).
-        let io = self.scoped_io();
-        let files = Arc::new(FileReads::new(
-            io.clone(),
-            Arc::clone(&self.state.runtime.formats),
-            Arc::new(ObjectPaths::new(
-                StoreId::new(LOCAL_STORE),
-                self.state.cwd.clone(),
-                Arc::clone(&self.state.io),
-                Arc::clone(&stores),
-            )),
-            Arc::clone(&config),
+        // counters are the query's own bytes (`system.queries`); its metadata reads charge the
+        // session's pool while planning, the query's once it runs (`start_query`).
+        let io = self.scoped_io().with_memory(Arc::clone(&self.state.memory));
+        let paths: Arc<dyn krishiv_exec::files::PathLocator> = Arc::new(ObjectPaths::new(
+            StoreId::new(LOCAL_STORE),
+            self.state.cwd.clone(),
+            Arc::clone(&self.state.io),
+            Arc::clone(&stores),
         ));
+        let files = Arc::new(
+            FileReads::new(
+                io.clone(),
+                Arc::clone(&self.state.runtime.formats),
+                Arc::clone(&paths),
+                Arc::clone(&config),
+            )
+            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
+        );
+        let declared_paths = Arc::clone(&paths);
+        let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
+            io: io.clone(),
+            paths,
+            runtime: self.state.runtime.executor.io_handle().clone(),
+            config: Arc::clone(&config),
+            cache: Arc::clone(&self.state.runtime.delta),
+            credential: self.state.principal.id(),
+        }));
         let scans = FileScans {
             io: io.clone(),
             config: Arc::clone(&config),
-            slots: u64::try_from(self.state.runtime.executor.parallelism().max(1)).unwrap_or(1),
+            // File partitions are cut for this many slots. Under `krishiv.deterministicOrder` it
+            // is a constant, never the machine's thread count: a morsel never spans a partition,
+            // so the partitions decide which rows a lane reads (T094 G1).
+            slots: if config
+                .get(&krishiv_common::config::DETERMINISTIC_ORDER)
+                .and_then(krishiv_common::config::ConfigValue::as_bool)
+                .unwrap_or(false)
+            {
+                16
+            } else {
+                u64::try_from(self.state.runtime.executor.parallelism().max(1)).unwrap_or(1)
+            },
             runtime: self.state.runtime.executor.io_handle().clone(),
+            relations: Arc::clone(&self.state.relations),
+            memory: Arc::clone(&self.state.memory),
         };
+        let declared =
+            self.declared_catalogs()
+                .for_query(crate::catalog_registry::ScanInputs::new(
+                    io.clone(),
+                    declared_paths,
+                    Arc::clone(&config),
+                    scans.slots,
+                    self.declared_stores(&config),
+                ));
         let catalog = Arc::new(QueryCatalog::new(
             Arc::clone(&self.state.catalog),
             Arc::clone(&self.state.cache),
             Arc::clone(&files),
+            Arc::clone(&delta),
             scans,
             &config
                 .get(&krishiv_common::config::SQL_DEFAULT_PATH)
@@ -1201,6 +1313,19 @@ impl Session {
                 io: Arc::clone(&self.state.io),
                 relations: Arc::clone(&self.state.cache),
                 metrics: Arc::clone(&self.state.runtime.metrics),
+                sessions: self.state.runtime.session_view(),
+                groups: self.state.runtime.resource_groups.clone(),
+                advice: Arc::new(crate::partition_advice::AdviceCell::new(
+                    self.state.runtime.profile_history.clone(),
+                    Arc::clone(&self.state.runtime.executor),
+                )),
+                catalogs: declared,
+                information: Some(crate::information_schema::Source {
+                    store: Arc::clone(&self.state.catalog.store),
+                    principal: Arc::clone(&self.state.principal),
+                    policy: Arc::clone(&self.state.policy),
+                    grants: self.state.grants.clone(),
+                }),
                 monitor: Arc::new(crate::system::Monitor::new(
                     Arc::clone(&self.state.principal),
                     Arc::clone(&self.state.policy),
@@ -1211,7 +1336,7 @@ impl Session {
             let values = conf_values(&config, &ResolutionConf::KEYS);
             ResolutionConf::from_conf(|k| values.get(k).map(String::as_str))
         };
-        let parser = parser_options(&config);
+        let parser = parser_options(&config, self.state.profile);
         // The cache cap is the query's own configuration snapshot.
         let cache_cap = RelationCache::cap_of(&config);
         // One snapshot of the variables per query, like the configuration
@@ -1242,10 +1367,11 @@ impl Session {
                 }),
             )
             .with_path(catalog.sql_path_snapshot())
-            .in_system(catalog.in_system()),
+            .outside_session(!catalog.in_session_catalog()),
         );
         let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
         let functions_version = functions.version();
+        let udtfs = self.table_functions();
         let analysis = AnalysisContext {
             profile: self.state.profile,
             conf: resolution,
@@ -1253,17 +1379,26 @@ impl Session {
             policy: Arc::clone(&self.state.policy),
             catalogs: Arc::new(QueryCatalogs(Arc::clone(&catalog))),
             functions,
-            table_functions: Arc::new(BuiltinTableFunctions::new()),
+            table_functions: Arc::clone(&udtfs) as _,
             sql: Some(Arc::new(Frontend { options: parser })),
-            files: Some(files),
+            files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
             variables: Arc::clone(&variables),
+            // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
+            // `Metadata`; every other analysis may run the plan.
+            mode: krishiv_plan::analyzer::AnalysisMode::Execute,
+            // Filled per analysis by `Session::authorize_definer` callers; none by default.
+            definer_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
+            // Set per analysis to the permanent views it inlined (review r5 Z1, Z2).
+            stored_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
+            // Set per analysis to the temporary views it inlined.
+            temp_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
         };
-        // The epoch the query's catalog reads at: entries it loads are at
-        // least as new.
+        // The epoch the query's catalog reads at: entries it loads are at least as new.
         let catalog_epoch = krishiv_plan::analyzer::Catalog::epoch(&*catalog);
         QueryEnv {
             io,
             config,
+            history_hold: None,
             parser,
             analysis,
             catalog,
@@ -1277,26 +1412,45 @@ impl Session {
             row: Arc::default(),
             identifier_spans: Arc::default(),
             identifier_written: Arc::default(),
+            observers: Arc::default(),
+            withhold_profile: Arc::default(),
             cache_generation,
             cache_cap,
             sql_functions,
             functions_version,
+            sample_salt: {
+                use std::hash::BuildHasher as _;
+                std::collections::hash_map::RandomState::new().hash_one(0_u8)
+            },
+            quiet: QuietDenials::default(),
+            udtfs,
+            spill_failure: Arc::default(),
+            planning: Arc::default(),
         }
     }
 
     /// Analyzes `plan` (`text` is the redacted query the plan came
     /// from, if it came from SQL text: analysis errors carry its span
-    /// as their query context).
+    /// as their query context). Also returns what the temporary view entries the analysis
+    /// inlined kept (`TempTable::View::keeps`), the query's and its function bodies': the handles
+    /// of the definitions the query runs, whatever replaced them since.
     pub(crate) async fn analyze_in(
         &self,
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
         text: Option<&RedactedSql>,
-    ) -> Result<AnalyzedPlan, KrishivError> {
+    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
+        // A store setting this session redirected (endpoint, region, account) could send the
+        // server's credentials to another host:
+        // asked once per analysis, before any table or file is read (P3-T067b).
+        let r = self
+            .check_store_options(&*env.analysis.policy, &env.config, std::iter::empty())
+            .await;
+        crate::access::audit_read(self, env, r)?;
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
-        let expansion = crate::catalog::expand_views(
+        let mut expansion = crate::catalog::expand_views(
             &self.state.catalog,
             plan,
             env.analysis.conf.case_sensitive,
@@ -1311,33 +1465,118 @@ impl Session {
                     .unwrap_or_else(|| self.state.catalog.current_namespace()),
                 path: env.catalog.sql_path_snapshot(),
                 binding_enabled: crate::view_schema::binding_enabled(&env.config),
-                in_system: env.catalog.in_system(),
-                qualify: Some(&|e, namespace, path| {
+                outside_session: !env.catalog.in_session_catalog(),
+                cte_precedence: env.analysis.conf.cte_precedence,
+                qualify: Some(&|e, namespace, path, rule| {
                     env.sql_functions
-                        .qualify_calls(e, namespace, path, self.state.profile, true)
+                        .qualify_calls(e, namespace, path, self.state.profile, rule)
                 }),
+                qualify_table: Some(&|name, namespace, path, rule| {
+                    env.sql_functions.qualify_table_call(
+                        name,
+                        namespace,
+                        path,
+                        self.state.profile,
+                        rule,
+                    )
+                }),
+                stored_body: false,
             }),
         )?;
+        let mut inlined = std::mem::take(&mut expansion.views);
+        // What a definer view being created pins (review r10 M10).
+        env.sql_functions.note_views(&expansion.reached);
+        let mut keeps = std::mem::take(&mut expansion.keeps);
         // A permanent view is inlined before binding, so the analyzer never asks the
         // policy about it: ask here, before any read and before the text of a stored view
         // can fail, so a principal who may not read it learns nothing from it.
         let mut views = self.authorize_reads(&expansion.reads, env).await?;
         if let Some(e) = expansion.deferred {
-            return Err(e);
+            // Inside a definer view's text it is the definer's failure (review B2).
+            if expansion.deferred_in_definer {
+                return Err(self.definer_failure(env, e));
+            }
+            let e = self.view_text_failure(&views, env, e).await;
+            return crate::access::audit_read(self, env, Err(e));
         }
+        // `SQL SECURITY DEFINER` views (P3-T062 §2.4): the reader may read the view (asked above);
+        // its text is read with its definer's rights, and the reader's analysis skips what it reads.
+        let definers = std::mem::take(&mut expansion.definers);
+        // Trusted by node identity (review B1): the inlined queries themselves, never a number.
+        let texts = krishiv_plan::analyzer::views::DefinerTexts::new(
+            definers.iter().filter_map(|d| d.query.clone()).collect(),
+        );
+        for d in &definers {
+            match Box::pin(self.authorize_definer(d, &texts, env)).await {
+                Ok(owner_reads) => {
+                    if let Some(v) = inlined.get_mut(d.view) {
+                        v.owner_reads = owner_reads;
+                    }
+                }
+                Err(e) => return Err(self.definer_failure(env, e)),
+            }
+        }
+        // What only their texts call was asked of their definers (review r5 M7).
+        env.sql_functions
+            .settle_definer_calls(&expansion.plan, &texts, self.state.profile);
+        // The profile shows the definers' plans only to a principal that may see them (M2).
+        if !definers.is_empty() && !self.may_see_definer_reads(&inlined).await {
+            env.withhold_profile
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        // Every permanent view's text, kept by identity: nothing of the reading session resolves in
+        // it (review r5 Z1, Z2).
+        let stored_texts = krishiv_plan::analyzer::views::DefinerTexts::new(
+            expansion
+                .stored_reads
+                .iter()
+                .map(|r| Arc::clone(&r.query))
+                .collect(),
+        );
+        // Every temporary view's text: the metric-view rule stops there, as at a permanent view's.
+        let temp_texts =
+            krishiv_plan::analyzer::views::DefinerTexts::new(expansion.temp_texts.clone());
+        let trusting_views =
+            definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts);
+        let views_analysis = trusting_views.as_ref().unwrap_or(&env.analysis);
         // (Boxed: `analyze_in` runs on the deepest stacks, where the size of its
         // future counts.)
         let (synced, renames) =
-            Box::pin(self.check_stored_views(&expansion.stored_reads, env)).await?;
-        let plan = Plan::try_new(crate::view_schema::apply_renames(&expansion.plan, &renames))?;
+            match Box::pin(self.check_stored_views(&expansion.stored_reads, env, views_analysis))
+                .await
+            {
+                Ok(checked) => checked,
+                // A definer view's binding, or one inside a definer's text, is the definer's (review r2 R1).
+                Err((e, true)) => return Err(self.definer_failure(env, e)),
+                Err((e, false)) => {
+                    let e = self.view_text_failure(&views, env, e).await;
+                    return crate::access::audit_read(self, env, Err(e));
+                }
+            };
+        // A rename rebuilds the nodes above it: the trusted queries follow their rebuilt nodes.
+        let (renamed, mut kept) = crate::view_schema::apply_renames_keeping(
+            &expansion.plan,
+            &renames,
+            &[&texts, &stored_texts, &temp_texts],
+        );
+        let temp_texts = kept.pop().unwrap_or_default();
+        let stored_texts = kept.pop().unwrap_or_default();
+        let texts = kept.pop().unwrap_or_default();
+        let trusting = definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts);
+        let analysis = trusting.as_ref().unwrap_or(&env.analysis);
+        let plan = Plan::try_new(renamed)?;
         // The bodies of the functions the plan calls read views the same way:
         // the policy is asked about them before the analysis' own result (or
         // a failure inside a view's text) is shown. One boxed future for both
         // steps: `analyze_in` runs on the deepest stacks, where the size of
         // its own future counts.
-        let (analyzed, body_views) = Box::pin(async {
-            let analyzed = DefaultAnalyzer.analyze(&plan, &env.analysis).await;
-            (analyzed, self.authorize_body_reads(env).await)
+        let (analyzed, body_views, calls) = Box::pin(async {
+            let analyzed = self.state.analyzer.analyze(&plan, analysis).await;
+            (
+                analyzed,
+                self.authorize_body_reads(env).await,
+                self.authorize_function_calls(env).await,
+            )
         })
         .await;
         let analyzed = analyzed.map_err(|e| {
@@ -1350,13 +1589,33 @@ impl Session {
             attach_analysis(e, own.as_ref().or(text))
         });
         views.extend(body_views?);
+        // The stored functions it calls, before the analysis' own result (P3-T062 §2.4).
+        crate::access::audit_read(self, env, calls)?;
+        let analyzed = match analyzed {
+            Ok(analyzed) => Ok(analyzed),
+            Err(e) => Err(self.view_text_failure(&views, env, e).await),
+        };
         // Analysis checks every read: its denials are the reads' denials.
-        let mut analyzed = crate::access::audit(self, StatementClass::Read, analyzed)?;
+        let mut analyzed = crate::access::audit_read(self, env, analyzed)?;
         // Spark's `ViewSyncSchemaToMetaStore`: once the query analyzed, evolved views store their new schema. A
         // concurrent change of the view wins (its entry is no longer the one the read found).
-        for (found, changed) in synced {
-            crate::store::CatalogStore::replace_table(&*self.state.catalog.store, &found, changed);
+        // A difference from Spark (ADR 0008: explicit): a metadata analysis (Connect `AnalyzePlan`, for every
+        // role, admins too) never stores it. Spark syncs in the analysis of every Dataset, `.schema` included;
+        // here an `AnalyzePlan` must not write the catalog (a viewer has `Browse` only and no side effects).
+        // It returns the evolved schema all the same, and the next ordinary query stores it.
+        if env.analysis.mode == krishiv_plan::analyzer::AnalysisMode::Execute {
+            for (found, changed) in synced {
+                crate::store::CatalogStore::replace_table(
+                    &*self.state.catalog.store,
+                    &found,
+                    changed,
+                );
+            }
         }
+        // The view side table: where each view the query and its functions' bodies inlined landed.
+        inlined.extend(env.sql_functions.body_views());
+        keeps.extend(env.sql_functions.body_keeps());
+        analyzed.views = krishiv_plan::analyzer::views::locate_views(analyzed.plan.root(), inlined);
         for view in views {
             let securable = krishiv_plan::analyzer::Securable::View(view);
             if !analyzed.securables.iter().any(|s| s.securable == securable) {
@@ -1364,162 +1623,12 @@ impl Session {
                     .securables
                     .push(krishiv_plan::analyzer::SecurableUse {
                         securable,
-                        privilege: krishiv_plan::analyzer::Privilege::Select,
+                        privilege: env.analysis.mode.read_privilege(),
                         columns: std::collections::BTreeSet::new(),
                     });
             }
         }
-        Ok(analyzed)
-    }
-
-    /// The views the bodies of the functions a query called read, once the
-    /// policy allows them; a failure inside a view's text after that.
-    ///
-    /// Boxed: `analyze_in` runs on the deepest stacks (a script's nested
-    /// statements), where the size of its future counts.
-    fn authorize_body_reads<'a>(
-        &'a self,
-        env: &'a QueryEnv,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<krishiv_plan::analyzer::TableIdent>, KrishivError>>
-    {
-        Box::pin(async move {
-            let (reads, deferred) = env.sql_functions.body_reads();
-            let views = if reads.is_empty() {
-                Vec::new()
-            } else {
-                Box::pin(self.authorize_reads(&reads, env)).await?
-            };
-            match deferred {
-                Some(e) => Err(e),
-                None => Ok(views),
-            }
-        })
-    }
-
-    /// The schema binding of each stored view `reads` inlined (`view_schema`): its query analyzed alone, inner
-    /// views first. Returns the evolved entries to store once the whole query analyzed, and the renames of reads.
-    ///
-    /// # Errors
-    /// What [`crate::view_schema::check_read`] raises.
-    async fn check_stored_views(
-        &self,
-        reads: &[crate::view_schema::StoredRead],
-        env: &QueryEnv,
-    ) -> Result<crate::view_schema::StoredViewChecks, KrishivError> {
-        let compensation = crate::view_schema::compensation(&env.config);
-        let mut synced = Vec::new();
-        let mut renames = Vec::new();
-        for read in reads {
-            // A view whose query does not analyze alone is left to the outer query.
-            let Ok(plan) = Plan::try_new(crate::view_schema::apply_renames(&read.query, &renames))
-            else {
-                continue;
-            };
-            let Ok(analyzed) = DefaultAnalyzer.analyze(&plan, &env.analysis).await else {
-                continue;
-            };
-            let case_sensitive = env.analysis.conf.case_sensitive;
-            let check =
-                crate::view_schema::check_read(read, &analyzed, case_sensitive, compensation)?;
-            if let Some(changed) = check.changed {
-                synced.push((Arc::clone(&read.entry), changed));
-            }
-            renames.extend(check.rename);
-        }
-        Ok((synced, renames))
-    }
-
-    /// The physical plan of `analyzed`, once the files it scans are
-    /// listed and their footers read.
-    pub(crate) async fn physical(
-        &self,
-        analyzed: &AnalyzedPlan,
-        env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
-        let (optimized, physical, _) = self.physical_with(analyzed, env, false).await?;
-        Ok((optimized, physical))
-    }
-
-    /// As [`Self::physical`] for a plan that is only inspected (EXPLAIN,
-    /// estimates): a recursive CTE is not run and reads as an empty table.
-    pub(crate) async fn physical_inspected(
-        &self,
-        analyzed: &AnalyzedPlan,
-        env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
-        let (optimized, physical, _) = self.physical_with(analyzed, env, false).await?;
-        Ok((optimized, physical))
-    }
-
-    /// As [`Self::physical_inspected`] (the plan is only shown, never run);
-    /// with `trace`, also every optimizer rule application that changed the
-    /// plan (`EXPLAIN VERBOSE`).
-    pub(crate) async fn physical_traced(
-        &self,
-        analyzed: &AnalyzedPlan,
-        env: &QueryEnv,
-        trace: bool,
-    ) -> Result<(Plan, PhysicalPlan, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
-        self.physical_with(analyzed, env, trace).await
-    }
-
-    async fn physical_with(
-        &self,
-        analyzed: &AnalyzedPlan,
-        env: &QueryEnv,
-        trace: bool,
-    ) -> Result<(Plan, PhysicalPlan, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
-        let start = query_start_micros();
-        // A recursive CTE runs as an operator of the physical plan; the
-        // session only tells each loop how many rows its readers need.
-        let limited;
-        let analyzed = if crate::recursion::has_loop(analyzed.plan.root()) {
-            limited = crate::recursion::push_limits(analyzed)?;
-            &limited
-        } else {
-            analyzed
-        };
-        env.catalog.open_files(analyzed.plan.root()).await?;
-        let tables =
-            Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>;
-        let stats = ProviderStatistics(Arc::clone(&tables));
-        let (optimized, steps) = if trace {
-            krishiv_optimizer::optimize_traced_with_udfs(
-                &analyzed.plan,
-                &stats,
-                &self.state.udfs,
-                &env.config,
-            )?
-        } else {
-            (
-                krishiv_optimizer::optimize_with_udfs(
-                    &analyzed.plan,
-                    &stats,
-                    &self.state.udfs,
-                    &env.config,
-                )?,
-                Vec::new(),
-            )
-        };
-        let cx = PlanningContext::new(tables, Arc::clone(&env.config))
-            .with_query_start(start)
-            .with_user(self.state.principal.name.as_str())
-            .with_udfs(Arc::clone(&self.state.udfs));
-        let physical = self.state.planner.plan(&optimized, &cx)?;
-        // The admission request's estimate, only for a controller that reads it.
-        if self.state.admission.uses_estimate() {
-            env.catalog.set_estimate(crate::explain::estimate_of(
-                &optimized,
-                &physical,
-                &env.catalog,
-            ));
-        }
-        // Spark logs what analysis and planning ignore (hints) as
-        // warnings; `DataFrame::warnings` returns them too.
-        for w in analyzed.warnings.iter().chain(physical.warnings()) {
-            tracing::warn!(target: "krishiv::session::warnings", "{w}");
-        }
-        Ok((optimized, physical, steps))
+        Ok((analyzed, keeps))
     }
 
     /// Runs `physical`; the stream's batches are its result rows.
@@ -1548,9 +1657,12 @@ impl Session {
         &self,
         physical: &PhysicalPlan,
         env: &QueryEnv,
-    ) -> Result<(RecordBatchStream, Arc<QueryContext>), KrishivError> {
-        self.run_on_query(physical, self.worker(env), env, true)
-            .await
+    ) -> Result<(RecordBatchStream, Arc<QueryContext>, String), KrishivError> {
+        // The row id too: the profile reads the query's `planning_ns` from its row (MODES-2).
+        let (stream, query, log_id) = self
+            .run_on_query_logged(physical, self.worker(env), env, true, None)
+            .await?;
+        Ok((crate::run_site::resolve_sites(stream, env), query, log_id))
     }
 
     /// The session's relation store (tests): every registered memory
@@ -1574,82 +1686,79 @@ impl Session {
         Ok((crate::run_site::resolve_sites(stream, env), query))
     }
 
-    /// Asks the admission controller for a permit for the query whose
-    /// `system.queries` row is `log_id`. A controller that answers at once
-    /// leaves the row `running`; one that waits shows it `queued`. A refusal
-    /// closes the row as failed with the controller's error class, and a
-    /// caller that drops the query while it is queued closes it `cancelled`.
-    async fn admit(
-        &self,
-        log_id: &str,
-        env: &QueryEnv,
-        exempt: bool,
-    ) -> Result<crate::admission::Permit, KrishivError> {
-        // A query that reads only `system.*` is never queued behind the load it inspects.
-        if exempt {
-            return Ok(self.exempt_permit(log_id));
+    /// The tags a query started now carries: the session's, then the statement's request tags as
+    /// `(tag, "")` pairs (a key appears once; design P3-T064 §4.3).
+    pub(crate) fn effective_tags(&self) -> Vec<(String, String)> {
+        let mut tags = self.state.queries.tags_now();
+        crate::action::merge_request_tags(&mut tags, &self.request_tags);
+        tags
+    }
+
+    /// [`Self::tagging`] with the tags row `log_id` was recorded with, so a `set_tag` while the
+    /// query waited for admission does not change what cancel by tag sees.
+    pub(crate) fn tagging_of_row(&self, log_id: &str) -> crate::action::Tagging {
+        let mut tagging = self.tagging();
+        if let Some(tags) = self.state.queries.row_tags(log_id) {
+            tagging.tags = tags.into();
         }
-        let request = QueryRequest {
-            principal: Arc::clone(&self.state.principal),
-            tags: self.state.queries.tags_now(),
-            class: WorkloadClass::Interactive,
-            estimate: env.catalog.estimate(),
-        };
-        let controller = Arc::clone(&self.state.admission);
-        let mut admit = std::pin::pin!(controller.admit(&request));
-        let mut queued = QueuedRow {
-            state: Arc::clone(&self.state),
-            id: log_id,
-            open: true,
-        };
-        let admitted = match std::future::poll_fn(|cx| Poll::Ready(admit.as_mut().poll(cx))).await {
-            Poll::Ready(done) => done,
-            Poll::Pending => {
-                self.state.queries.set_state(log_id, "queued");
-                let done = admit.await;
-                if done.is_ok() {
-                    self.state.queries.set_state(log_id, "running");
-                }
-                done
-            }
-        };
-        queued.open = false;
-        match admitted {
-            Ok(permit) => {
-                self.state.queries.mark_started(log_id);
-                Ok(permit)
-            }
-            Err(error) => {
-                self.state.queries.record_failed_row(log_id, &error);
-                Err(error)
-            }
+        tagging
+    }
+
+    /// The trace a statement started now belongs to: its request's
+    /// ([`crate::QueryOptions::inbound_trace`]) when it has one, else the session's.
+    pub(crate) fn trace_now(&self) -> Option<crate::trace_context::RemoteParent> {
+        match &self.inbound_trace {
+            Some(t) => t.as_deref().cloned(),
+            None => self.state.queries.trace(),
         }
     }
 
-    /// Begins the `system.queries` row of a query and waits for its admission permit. A caller
-    /// that is about to change something (a write replacing files) takes the permit first and
-    /// passes it on, so a refused or cancelled query has changed nothing.
-    pub(crate) async fn admit_query(
-        &self,
-        env: &QueryEnv,
-        exempt: bool,
-    ) -> Result<Admitted, KrishivError> {
-        // The policy of the query's own configuration snapshot, passed to its row (no shared slot).
-        let log_id = self.state.queries.begin_as(
-            crate::system::TextPolicy::from_config(&env.config),
-            env.text.as_deref(),
-            env.statement_class,
-            self.operation_id(),
-        )?;
-        *env.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());
-        let permit = self.admit(&log_id, env, exempt).await?;
-        Ok(Admitted::new(Arc::clone(&self.state), log_id, permit))
+    /// Stamps the history row `id` with what this statement adds to it: its request tags and, when
+    /// it has its own trace, the trace id.
+    pub(crate) fn stamp_row(&self, id: &str) {
+        self.state.queries.add_request_tags(id, &self.request_tags);
+        if self.inbound_trace.is_some() {
+            self.state
+                .queries
+                .set_row_trace(id, self.trace_now().map(|t| t.trace_id));
+        }
+    }
+
+    /// The principal and tags of a statement started now, for cancel by tag.
+    pub(crate) fn tagging(&self) -> crate::action::Tagging {
+        crate::action::Tagging {
+            owner: Arc::from(crate::sessions::owner_key(&self.state.principal).as_str()),
+            tags: self.effective_tags().into(),
+            request_tags: Arc::clone(&self.request_tags),
+        }
     }
 
     /// As [`Self::run_on_query`], also returning the id of the `system.queries` row this execution
     /// began, so the caller keeps it for itself: the statement's slot in `env` is shared by every
     /// execution of the same analyzed frame.
+    ///
+    /// Every run completes the frame's observations: a delivered stream as it ends, a run that
+    /// fails before it has one (closed session, refused admission, failed submit) with its
+    /// error, and a run dropped during the setup with the reason it was dropped for (the action's
+    /// cancellation, a panic, else the caller giving up: `OPERATION_CANCELED`).
     async fn run_on_query_logged(
+        &self,
+        physical: &PhysicalPlan,
+        worker: WorkerContext,
+        env: &QueryEnv,
+        detailed: bool,
+        admitted: Option<Admitted>,
+    ) -> Result<(RecordBatchStream, Arc<QueryContext>, String), KrishivError> {
+        let pending = crate::dataframe::PendingObservations::new(&env.observers);
+        let started = self
+            .start_query(physical, worker, env, detailed, admitted)
+            .await;
+        pending.settle(started.as_ref().err());
+        started
+    }
+
+    /// [`Self::run_on_query_logged`] up to the delivered stream.
+    async fn start_query(
         &self,
         physical: &PhysicalPlan,
         worker: WorkerContext,
@@ -1664,22 +1773,35 @@ impl Session {
         let (log_id, permit) = match admitted {
             Some(admitted) => admitted.into_parts(),
             None => self
-                .admit_query(env, env.catalog.reads_only_system(physical))
+                .admit_query(
+                    env,
+                    env.catalog.reads_only_system(physical),
+                    krishiv_sql::StatementClass::Read,
+                )
                 .await?
                 .into_parts(),
         };
-        let id = QueryId(self.state.runtime.reserve(
+        // The plan is made: what the statement spent planning, the queue excluded (MODES-2).
+        self.state
+            .queries
+            .set_planning_ns(&log_id, env.planning.take());
+        self.state.activity.query_started();
+        let id = QueryId(self.state.runtime.reserve_tagged(
             self.state.number,
             self.state.queries.session_id(),
             &log_id,
+            self.tagging_of_row(&log_id),
         ));
-        let pool = self
-            .state
-            .memory
-            .child(&crate::system::pool_name(&log_id), permit.memory_budget());
+        let pool = self.state.memory.child_with_priority(
+            &crate::system::pool_name(&log_id),
+            permit.memory_budget(),
+            permit
+                .priority()
+                .unwrap_or(krishiv_memory::DEFAULT_PRIORITY),
+        );
         let query = QueryContext::new(
             id,
-            WorkloadClass::Interactive,
+            permit.class().unwrap_or(WorkloadClass::Interactive),
             ExecConfig {
                 detailed_metrics: detailed,
                 ..ExecConfig::from_config(&env.config)
@@ -1694,15 +1816,31 @@ impl Session {
             self.state.runtime.metrics.query_begin(query.class());
         }
         let row_id = log_id.clone();
+        // A definer's plan the principal may not see stays out of its profile (review M2).
+        let withheld = env
+            .withhold_profile
+            .load(std::sync::atomic::Ordering::Acquire);
         let mut pending = PendingFold(
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
                 start: QueryStart::capture(&self.state, &env.io),
+                _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
                 log_id,
                 _permit: permit,
                 _operation: self.operation.clone(),
+                history: if withheld {
+                    None
+                } else {
+                    env.history_job(self, &row_id, physical, detailed)
+                },
+                advisor: if withheld {
+                    None
+                } else {
+                    crate::query_fold::AdvisorJob::of(physical, &env.config)
+                },
+                withhold_operators: withheld,
             }),
             None,
         );
@@ -1718,11 +1856,13 @@ impl Session {
                 // goes on when the caller gives up, so the admission permit must outlive it
                 // (see `PendingFold`). The task hands the stream over, or cancels it if the
                 // caller is gone.
-                let submit =
-                    self.state
-                        .runtime
-                        .runner
-                        .submit(physical.clone(), worker, Arc::clone(&query));
+                // The decided scans read first (`after_reads`), on this async task, against the query's cancel.
+                let (plan, reading) = (physical.clone(), Arc::clone(&query));
+                let submit = self.state.runtime.runner.submit(
+                    plan.clone(),
+                    worker.clone(),
+                    Arc::clone(&reading),
+                );
                 let (stream_tx, stream_rx) = tokio::sync::oneshot::channel();
                 let (done_tx, done_rx) = tokio::sync::oneshot::channel::<bool>();
                 pending.1 = Some(done_rx);
@@ -1732,7 +1872,7 @@ impl Session {
                         WorkloadClass::Interactive,
                         Box::pin(
                             async move {
-                                let result = submit.await;
+                                let result = worker.after_reads(&plan, reading, submit).await;
                                 let started = result.is_ok();
                                 if let Err(Ok(stream)) = stream_tx.send(result) {
                                     abandoned.cancel();
@@ -1752,21 +1892,26 @@ impl Session {
         };
         match submitted {
             Err(error) => {
+                let error = Self::name_spill_failure(error, &env.spill_failure);
                 if let Some(fold) = pending.0.take() {
                     fold.finish(Some(&error));
                 }
+                // No stream completes the observations: the failure does, in the caller.
                 Err(error)
             }
             Ok(stream) => {
-                let stream = MetricStream {
-                    inner: stream,
-                    fold: pending.0.take(),
-                };
-                Ok((
+                let failure = Arc::clone(&env.spill_failure);
+                let inner = Box::pin(
+                    stream.map(move |r| r.map_err(|e| Self::name_spill_failure(e, &failure))),
+                );
+                let fold = pending.0.take();
+                let stream = MetricStream { inner, fold };
+                let stream = crate::dataframe::deliver(
                     Box::pin(stream.map(|b| b.and_then(into_record_batch))),
-                    query,
-                    row_id,
-                ))
+                    Arc::clone(&query),
+                    &env.observers,
+                );
+                Ok((stream, query, row_id))
             }
         }
     }
@@ -1789,37 +1934,6 @@ impl Session {
     }
 }
 
-impl Session {
-    /// What a query's plans are instantiated with in this process: the
-    /// query's tables, its UDFs, and its spill scope under the session's
-    /// spill directory (created at instantiation). Writes build their sink
-    /// from the plan with the query's I/O context, formats and configuration;
-    /// batch splits resolve through the session's relation store.
-    fn worker(&self, env: &QueryEnv) -> WorkerContext {
-        let worker = WorkerContext::new(
-            Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
-        )
-        .with_udfs(Arc::clone(&self.state.udfs))
-        .with_relations(Arc::clone(&self.state.relations))
-        .with_spill_scopes(Arc::new(QuerySpill {
-            state: Arc::clone(&self.state),
-        }))
-        .with_io(env.io.clone())
-        .with_formats(Arc::clone(&self.state.runtime.formats))
-        .with_config(Arc::clone(&env.config));
-        self.with_python_runtime(worker)
-    }
-}
-
-/// Aborts a task when dropped.
-struct AbortOnDrop(krishiv_exec::TaskHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -1829,7 +1943,24 @@ pub(crate) use env::*;
 mod spill;
 pub(crate) use spill::*;
 
-mod writes;
+pub(crate) mod writes;
+pub(crate) use writes::partition_overwrite_is_dynamic;
 use writes::*;
 
 mod ops;
+use ops::AbortOnDrop;
+
+mod planning;
+
+#[cfg(feature = "unstable-ir")]
+mod plan_frames;
+
+// `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
+mod definer;
+
+mod ran;
+mod search_path;
+pub(crate) use ran::{
+    Ran, as_evaluation, as_listed_script_statement, as_script_statement, command_statement,
+    evaluation_failed,
+};

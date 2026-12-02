@@ -47,6 +47,27 @@ pub(crate) struct StoreColumn {
     /// `__CHAR_VARCHAR_TYPE_STRING` field metadata). The column's type is `string`: the length lives here only,
     /// and the analyzer reads it for the write check and the padding rule (design P2-T001b).
     pub(crate) char_varchar: Option<String>,
+    /// A metric view's column (P3 4.2-MV): whether it is a dimension or a measure and its
+    /// expression as written (Spark's `metric_view.type` / `metric_view.expr` field metadata).
+    pub(crate) metric: Option<MetricColumn>,
+}
+
+/// [`StoreColumn::metric`]: what a metric view's column is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetricColumn {
+    /// A dimension or a measure.
+    pub(crate) kind: MetricColumnKind,
+    /// The YAML `expr`, as written.
+    pub(crate) expr: String,
+}
+
+/// A metric view's column kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MetricColumnKind {
+    /// Computed per source row; the view's grouping keys.
+    Dimension,
+    /// An aggregate, read through `measure(..)`.
+    Measure,
 }
 
 impl StoreColumn {
@@ -91,6 +112,7 @@ impl StoreColumn {
             default,
             comment,
             char_varchar,
+            metric: None,
         })
     }
 
@@ -103,6 +125,7 @@ impl StoreColumn {
             default: None,
             comment: None,
             char_varchar: None,
+            metric: None,
         }
     }
 }
@@ -131,6 +154,87 @@ pub(crate) struct ViewDef {
     /// `WITH SCHEMA ...` as stored; `None` for a view created while `spark.sql.legacy.viewSchemaBindingMode` was
     /// off (Spark then stores no mode, and the view reads as `BINDING` once the feature is on).
     pub(crate) schema_mode: Option<ViewSchemaMode>,
+    /// `SQL SECURITY DEFINER` (P3-T062 §2.4): the principal whose rights read the view's query (its
+    /// creator, or whoever last replaced the query); `None` for `INVOKER`, the default, read with
+    /// the rights of whoever reads the view.
+    pub(crate) definer: Option<String>,
+    /// `spark.sql.legacy.ctePrecedencePolicy` when the view was created or its query last
+    /// replaced (Spark captures the session's SQL configs with a view, `view.sqlConfig.*`, and
+    /// resolves its text under them): the view's own `WITH`s resolve under it, never the reader's
+    /// (review r4 Y1). `None` (a view stored without it) reads as `CORRECTED`, Spark's default.
+    pub(crate) cte_precedence: Option<krishiv_plan::analyzer::CtePrecedencePolicy>,
+    /// Whether `spark.sql.timestampType` was `TIMESTAMP_NTZ` when the view was created or its
+    /// query last replaced: its text parses under it, so a bare `TIMESTAMP` in it keeps the type
+    /// it had then whatever the reader's setting (Spark's `view.sqlConfig.*`; a view created
+    /// with the setting at its default reads `TIMESTAMP_LTZ`, as a Spark 4.2.0 run shows).
+    /// `None` (a view stored without it) reads as `TIMESTAMP_LTZ`.
+    pub(crate) timestamp_ntz: Option<bool>,
+    /// For a `SQL SECURITY DEFINER` view (`Some`, `None` for `INVOKER`): its functions, bound
+    /// when its query was created or last replaced (review r8 item 1, ADR 0048 A1). Every name
+    /// its text calls bare (scalar or table) that no built-in answers was resolved then, through
+    /// [`Self::path`] and [`Self::namespace`], and a read calls it by the name stored here, never
+    /// resolving it again: a function created later earlier on the path does not change the view,
+    /// a dropped one fails it. An invoker view's calls resolve at each read, as Spark's do.
+    pub(crate) functions: Option<BoundFunctions>,
+    /// The store's version of the view's text (review r10 M10, ADR 0048 A1): set by the store, from
+    /// its epoch under its lock, when the view is created or replaced and when an entry carrying 0
+    /// (`ALTER VIEW .. AS`) replaces it; any other change keeps it. A definer view whose text reaches
+    /// this view pins it ([`BoundFunctions::views`]).
+    pub(crate) revision: u64,
+    /// The principal who wrote this version of the text (created, replaced or altered it); kept
+    /// with [`Self::revision`].
+    pub(crate) author: String,
+    /// A SQL view, or a metric view whose [`Self::sql`] is its YAML body (P3 4.2-MV).
+    pub(crate) kind: ViewKind,
+}
+
+impl ViewDef {
+    /// Whether this is a metric view (Spark's table type `METRIC_VIEW`), whose [`Self::sql`] is YAML.
+    pub(crate) const fn is_metric(&self) -> bool {
+        matches!(self.kind, ViewKind::Metric(_))
+    }
+}
+
+/// [`ViewDef::kind`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ViewKind {
+    /// `CREATE VIEW .. AS query`.
+    Sql,
+    /// `CREATE VIEW .. WITH METRICS LANGUAGE YAML AS $$..$$` (Spark's table type `METRIC_VIEW`). Only
+    /// `sql`, `written`, `namespace`, `path`, `revision` and `author` of the [`ViewDef`] apply; the
+    /// YAML is read again at each read, as Spark does, under the parse options captured here.
+    Metric(MetricViewDef),
+}
+
+/// [`ViewKind::Metric`]: what a metric view keeps beside its YAML text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetricViewDef {
+    /// The parse options when the view was created (Spark's captured `view.sqlConfig.*` apply only
+    /// while its YAML and expressions are parsed, design note `P3-metric-views.md` §4).
+    pub(crate) parser: krishiv_sql::ParserOptions,
+    /// `spark.sql.ansi.enabled` when the view was created: the operators and casts its YAML
+    /// expressions write (`+`, `/`, `CAST`, which Spark's parser builds with the mode it parses
+    /// under) evaluate in it at every read; functions resolved at a read (`sum`) and the casts the
+    /// analyzer inserts follow the reader's mode (design note `P3-metric-views.md`, golden results 1).
+    pub(crate) ansi: bool,
+}
+
+/// [`ViewDef::functions`]: what a definer view bound when it was created or last altered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BoundFunctions {
+    /// Each bare call's name as written in the view's text, with the catalog and schema of the
+    /// stored function it resolved to (review r8 item 1).
+    pub(crate) names: BTreeMap<String, Vec<String>>,
+    /// Every stored function the view reached then (namespace, name as stored): those its text
+    /// calls, bare or qualified, those its invoker views call and those their bodies call, with
+    /// the [`StoredFunction::revision`] it had (review r9 item 1, ADR 0048 A1). A read may call a
+    /// stored function only at that revision, or one its definer owns and last defined.
+    pub(crate) versions: BTreeMap<(String, String), u64>,
+    /// Every stored view the view's text reached then (namespace, name as stored): those it reads,
+    /// those they read and those the bodies it calls read, with the [`ViewDef::revision`] it had
+    /// (review r10 M10). A read may inline a stored view in its trusted text only at that
+    /// revision, or one its definer owns and last defined.
+    pub(crate) views: BTreeMap<(String, String), u64>,
 }
 
 /// How a permanent view follows the schema of its query (Spark's `ViewSchemaMode`).
@@ -197,9 +301,18 @@ pub(crate) struct CatalogTable {
     /// [`CatalogStore::replace_table`]. `ANALYZE` reads it with the table and publishes its statistics only if it
     /// has not moved, so statistics of rows a concurrent write replaced are never stored.
     pub(crate) data_version: u64,
+    /// The entry's version for `CatalogWrite::alter_table`: taken from the store's epoch, under its lock, when
+    /// the entry is created or replaced, so no two entries (or states of one) share it. A caller that read one
+    /// stamp and finds another has been overtaken by a change, a drop and create, or an `ANALYZE`.
+    pub(crate) stamp: u64,
 }
 
 impl CatalogTable {
+    /// The table's version for `CatalogWrite::alter_table` (see [`stamp`](Self::stamp)).
+    pub(crate) fn version(&self) -> krishiv_plan::TableVersion {
+        krishiv_plan::TableVersion(i64::try_from(self.stamp).unwrap_or(i64::MAX))
+    }
+
     /// Records that the table's data changed: its column statistics no longer describe it (`updateTableStats`).
     pub(crate) fn data_changed(&mut self) {
         self.column_stats.clear();
@@ -299,6 +412,13 @@ pub(crate) struct NamespaceMeta {
 pub(crate) struct StoredFunction {
     pub(crate) namespace: String,
     pub(crate) entry: Entry,
+    /// This definition's identity: the store's function version that defined it, set by
+    /// [`StoredFunctions::with`], so every `CREATE [OR REPLACE] FUNCTION` gives a new one. A
+    /// definer view pins it ([`BoundFunctions::versions`], review r9 item 1).
+    pub(crate) revision: u64,
+    /// The principal whose statement defined this version (review r9 item 1: a definer view
+    /// follows only its definer's own replacements).
+    pub(crate) author: String,
 }
 
 /// The stored functions at one version: replaced, never edited, so a query
@@ -308,6 +428,17 @@ pub(crate) struct StoredFunctions {
     version: u64,
     /// By namespace and lower-case name.
     entries: BTreeMap<(String, String), StoredFunction>,
+}
+
+impl StoredFunctions {
+    /// The names of the functions stored in `namespace`, sorted.
+    pub(crate) fn in_namespace(&self, namespace: &str) -> Vec<String> {
+        self.entries
+            .keys()
+            .filter(|(ns, _)| ns == namespace)
+            .map(|(_, n)| n.clone())
+            .collect()
+    }
 }
 
 impl std::fmt::Debug for StoredFunctions {
@@ -337,13 +468,14 @@ impl StoredFunctions {
     }
 
     /// This map with `function` defined (replacing any of its name).
-    pub(crate) fn with(&self, function: StoredFunction) -> Self {
+    pub(crate) fn with(&self, mut function: StoredFunction) -> Self {
         let mut next = self.clone();
+        next.version += 1;
+        function.revision = next.version;
         next.entries.insert(
             (function.namespace.clone(), function.entry.def.name.clone()),
             function,
         );
-        next.version += 1;
         next
     }
 }
@@ -357,6 +489,8 @@ pub(crate) enum DropNamespaceError {
     Missing,
     /// It holds tables and the drop was a `RESTRICT`.
     NotEmpty,
+    /// Its tables are not the ones the caller checked (`drop_namespace_matching`): nothing was dropped.
+    Changed,
 }
 
 /// What `CREATE TABLE` does when the table exists.
@@ -387,6 +521,19 @@ pub(crate) trait CatalogStore: Send + Sync {
         &self,
         namespace: &str,
         cascade: bool,
+    ) -> Result<Vec<Arc<CatalogTable>>, DropNamespaceError> {
+        self.drop_namespace_matching(namespace, cascade, None)
+    }
+    /// [`drop_namespace`](Self::drop_namespace) that, given the tables the caller checked before deleting
+    /// anything, drops only if the namespace still holds exactly those entries.
+    ///
+    /// # Errors
+    /// As `drop_namespace`, and [`DropNamespaceError::Changed`] when its tables are not `expected`.
+    fn drop_namespace_matching(
+        &self,
+        namespace: &str,
+        cascade: bool,
+        expected: Option<&[Arc<CatalogTable>]>,
     ) -> Result<Vec<Arc<CatalogTable>>, DropNamespaceError>;
     /// Every namespace with its metadata, by name.
     fn namespaces(&self) -> Vec<(String, NamespaceMeta)>;
@@ -399,11 +546,34 @@ pub(crate) trait CatalogStore: Send + Sync {
     /// # Errors
     /// `TABLE_OR_VIEW_ALREADY_EXISTS` for `ErrorIfExists`.
     fn create_table(&self, table: CatalogTable, mode: CreateMode) -> Result<bool, KrishivError>;
-    /// Replaces the entry `expected` was read as with `table`; `false` when that entry was dropped or replaced
-    /// since, so a concurrent `DROP` or `ALTER` is never undone by a stale copy.
-    fn replace_table(&self, expected: &Arc<CatalogTable>, table: CatalogTable) -> bool;
+    /// Replaces the entry `expected` was read as with `table` and returns the entry it stored (with its new
+    /// stamp), taken under the same lock; `None` when that entry was dropped or replaced since, so a concurrent
+    /// `DROP` or `ALTER` is never undone by a stale copy.
+    fn replace_table_entry(
+        &self,
+        expected: &Arc<CatalogTable>,
+        table: CatalogTable,
+    ) -> Option<Arc<CatalogTable>>;
+    /// [`replace_table_entry`](Self::replace_table_entry) as a yes or no.
+    fn replace_table(&self, expected: &Arc<CatalogTable>, table: CatalogTable) -> bool {
+        self.replace_table_entry(expected, table).is_some()
+    }
     /// Removes the table, returning it.
     fn drop_table(&self, namespace: &str, name: &str) -> Option<Arc<CatalogTable>>;
+    /// Removes the entry `expected` was read as, returning it; `None` when that entry was dropped or replaced
+    /// since, so a delete checked against one entry never removes (or deletes the files of) another.
+    fn drop_table_entry(&self, expected: &Arc<CatalogTable>) -> Option<Arc<CatalogTable>>;
+    /// Renames the entry `expected` was read as to `renamed` (same namespace, another name), under one lock: the
+    /// old name is gone and the new one is there, or nothing changed. The table keeps its incarnation and gets a
+    /// new stamp. `Ok(None)` when that entry was dropped or replaced since.
+    ///
+    /// # Errors
+    /// `TABLE_OR_VIEW_ALREADY_EXISTS` when the new name is taken, `SCHEMA_NOT_FOUND` when its namespace is gone.
+    fn rename_table_entry(
+        &self,
+        expected: &Arc<CatalogTable>,
+        renamed: CatalogTable,
+    ) -> Result<Option<Arc<CatalogTable>>, KrishivError>;
     /// The stored functions as of now.
     fn functions(&self) -> Arc<StoredFunctions>;
     /// Defines `function`, replacing one of its name. `expected` is the
@@ -557,10 +727,11 @@ impl CatalogStore for InMemoryCatalogStore {
         true
     }
 
-    fn drop_namespace(
+    fn drop_namespace_matching(
         &self,
         namespace: &str,
         cascade: bool,
+        expected: Option<&[Arc<CatalogTable>]>,
     ) -> Result<Vec<Arc<CatalogTable>>, DropNamespaceError> {
         if namespace == DEFAULT_NAMESPACE {
             return Err(DropNamespaceError::Default);
@@ -579,6 +750,18 @@ impl CatalogStore for InMemoryCatalogStore {
         if (!held.is_empty() || has_functions) && !cascade {
             return Err(DropNamespaceError::NotEmpty);
         }
+        if let Some(expected) = expected {
+            let same = held.len() == expected.len()
+                && expected.iter().all(|e| {
+                    state
+                        .tables
+                        .get(&(e.namespace.clone(), e.name.clone()))
+                        .is_some_and(|t| Arc::ptr_eq(t, e))
+                });
+            if !same {
+                return Err(DropNamespaceError::Changed);
+            }
+        }
         if has_functions {
             let mut next = StoredFunctions::clone(&state.functions);
             next.entries.retain(|(ns, _), _| ns != namespace);
@@ -591,6 +774,12 @@ impl CatalogStore for InMemoryCatalogStore {
             .collect();
         state.namespaces.remove(namespace);
         self.epoch.fetch_add(1, Ordering::AcqRel);
+        // What the caches hold over a dropped table is stale, for every caller of this drop.
+        let dropped: Vec<Arc<CatalogTable>> = dropped;
+        for t in &dropped {
+            self.hub
+                .invalidate_table(&format!("{}.{}", t.namespace, t.name));
+        }
         Ok(dropped)
     }
 
@@ -604,6 +793,10 @@ impl CatalogStore for InMemoryCatalogStore {
     fn create_table(&self, table: CatalogTable, mode: CreateMode) -> Result<bool, KrishivError> {
         let key = (table.namespace.clone(), table.name.clone());
         let mut state = self.lock();
+        // Checked under the lock the insert takes, so a namespace dropped meanwhile cannot be left holding a table.
+        if !state.namespaces.contains_key(&table.namespace) {
+            return Err(crate::catalog::schema_not_found(&table.namespace));
+        }
         match (state.tables.contains_key(&key), mode) {
             (true, CreateMode::ErrorIfExists) => {
                 return Err(TableOrViewAlreadyExists {
@@ -621,6 +814,10 @@ impl CatalogStore for InMemoryCatalogStore {
         // The epoch moves under the state lock on every create, so each created entry gets its own value.
         let mut table = table;
         table.incarnation = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        table.stamp = table.incarnation;
+        if let Some(view) = &mut table.view {
+            view.revision = table.incarnation;
+        }
         state.tables.insert(key, Arc::new(table));
         // What the result cache holds for this table is stale (it also covers the results
         // computed between a table's data being written and its partitions being registered).
@@ -628,22 +825,38 @@ impl CatalogStore for InMemoryCatalogStore {
         Ok(true)
     }
 
-    fn replace_table(&self, expected: &Arc<CatalogTable>, table: CatalogTable) -> bool {
+    fn replace_table_entry(
+        &self,
+        expected: &Arc<CatalogTable>,
+        table: CatalogTable,
+    ) -> Option<Arc<CatalogTable>> {
         let key = (table.namespace.clone(), table.name.clone());
         let mut state = self.lock();
         match state.tables.get(&key) {
             Some(current) if Arc::ptr_eq(current, expected) => {}
-            _ => return false,
+            _ => return None,
         }
         let changed = format!("{}.{}", key.0, key.1);
         // The same table, changed: it keeps its incarnation.
         let mut table = table;
         table.incarnation = expected.incarnation;
         table.data_version = table.data_version.max(expected.data_version);
-        state.tables.insert(key, Arc::new(table));
-        self.epoch.fetch_add(1, Ordering::AcqRel);
+        table.stamp = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        // A new text (`ALTER VIEW .. AS` stores 0) is a new version; any other change keeps the
+        // version and author the entry had (review r10 M10).
+        if let Some(view) = &mut table.view {
+            match &expected.view {
+                Some(old) if view.revision != 0 => {
+                    view.revision = old.revision;
+                    view.author.clone_from(&old.author);
+                }
+                _ => view.revision = table.stamp,
+            }
+        }
+        let entry = Arc::new(table);
+        state.tables.insert(key, Arc::clone(&entry));
         self.hub.invalidate_table(&changed);
-        true
+        Some(entry)
     }
 
     fn drop_table(&self, namespace: &str, name: &str) -> Option<Arc<CatalogTable>> {
@@ -656,6 +869,62 @@ impl CatalogStore for InMemoryCatalogStore {
             self.hub.invalidate_table(&format!("{namespace}.{name}"));
         }
         removed
+    }
+
+    fn drop_table_entry(&self, expected: &Arc<CatalogTable>) -> Option<Arc<CatalogTable>> {
+        let key = (expected.namespace.clone(), expected.name.clone());
+        let mut state = self.lock();
+        if !state
+            .tables
+            .get(&key)
+            .is_some_and(|t| Arc::ptr_eq(t, expected))
+        {
+            return None;
+        }
+        let removed = state.tables.remove(&key);
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.hub.invalidate_table(&format!("{}.{}", key.0, key.1));
+        removed
+    }
+
+    fn rename_table_entry(
+        &self,
+        expected: &Arc<CatalogTable>,
+        renamed: CatalogTable,
+    ) -> Result<Option<Arc<CatalogTable>>, KrishivError> {
+        let old = (expected.namespace.clone(), expected.name.clone());
+        let new = (renamed.namespace.clone(), renamed.name.clone());
+        let mut state = self.lock();
+        if !state
+            .tables
+            .get(&old)
+            .is_some_and(|t| Arc::ptr_eq(t, expected))
+        {
+            return Ok(None);
+        }
+        if !state.namespaces.contains_key(&new.0) {
+            return Err(crate::catalog::schema_not_found(&new.0));
+        }
+        if state.tables.contains_key(&new) {
+            return Err(TableOrViewAlreadyExists {
+                relation_name: format!("`spark_catalog`.`{}`.`{}`", new.0, new.1),
+            }
+            .into());
+        }
+        let mut renamed = renamed;
+        renamed.incarnation = expected.incarnation;
+        renamed.data_version = renamed.data_version.max(expected.data_version);
+        renamed.stamp = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        if let (Some(view), Some(old)) = (&mut renamed.view, &expected.view) {
+            view.revision = old.revision;
+            view.author.clone_from(&old.author);
+        }
+        let entry = Arc::new(renamed);
+        state.tables.remove(&old);
+        state.tables.insert(new.clone(), Arc::clone(&entry));
+        self.hub.invalidate_table(&format!("{}.{}", old.0, old.1));
+        self.hub.invalidate_table(&format!("{}.{}", new.0, new.1));
+        Ok(Some(entry))
     }
 
     fn functions(&self) -> Arc<StoredFunctions> {
@@ -696,7 +965,14 @@ impl CatalogStore for InMemoryCatalogStore {
 /// existing location).
 #[derive(Debug, Default)]
 pub(crate) struct Warehouse {
-    own: Mutex<Option<PathBuf>>,
+    own: Mutex<Option<OwnDir>>,
+}
+
+/// The runtime's own warehouse directory: its name, chosen once, and whether it was made.
+#[derive(Debug)]
+struct OwnDir {
+    dir: PathBuf,
+    made: bool,
 }
 
 impl Warehouse {
@@ -706,29 +982,53 @@ impl Warehouse {
     /// # Errors
     /// The I/O error creating the directory.
     pub(crate) fn root(&self, configured: Option<&str>) -> std::io::Result<PathBuf> {
-        if let Some(dir) = configured.filter(|d| !d.is_empty()) {
-            let dir = dir.strip_prefix("file:").unwrap_or(dir);
-            return Ok(PathBuf::from(dir));
+        if let Some(dir) = configured_dir(configured) {
+            return Ok(dir);
         }
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(dir) = &*own {
-            return Ok(dir.clone());
+        let own = own.get_or_insert_with(OwnDir::named);
+        if !own.made {
+            std::fs::create_dir_all(&own.dir)?;
+            own.made = true;
         }
+        Ok(own.dir.clone())
+    }
+
+    /// The path [`Self::root`] gives for `configured`, without making the runtime's own directory
+    /// (its name is chosen now, so a later `root` gives the same path): what the analyze API lists.
+    pub(crate) fn path(&self, configured: Option<&str>) -> PathBuf {
+        if let Some(dir) = configured_dir(configured) {
+            return dir;
+        }
+        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+        own.get_or_insert_with(OwnDir::named).dir.clone()
+    }
+}
+
+/// `spark.sql.warehouse.dir` as a path, when set and not empty.
+fn configured_dir(configured: Option<&str>) -> Option<PathBuf> {
+    let dir = configured.filter(|d| !d.is_empty())?;
+    Some(krishiv_exec::files::native_path(dir))
+}
+
+impl OwnDir {
+    /// A new name under the temporary directory, not made yet.
+    fn named() -> Self {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("krishiv-warehouse-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        *own = Some(dir.clone());
-        Ok(dir)
+        Self {
+            dir: std::env::temp_dir()
+                .join(format!("krishiv-warehouse-{}-{stamp}", std::process::id())),
+            made: false,
+        }
     }
 }
 
 impl Drop for Warehouse {
     fn drop(&mut self) {
         let own = self.own.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if let Some(dir) = own.take() {
+        if let Some(OwnDir { dir, made: true }) = own.take() {
             // Best effort: a leftover directory is the temp directory's to clean.
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -764,6 +1064,7 @@ mod tests {
                 default: None,
                 comment: None,
                 char_varchar: None,
+                metric: None,
             }],
             options: BTreeMap::new(),
             properties: BTreeMap::new(),
@@ -775,7 +1076,157 @@ mod tests {
             column_stats: BTreeMap::new(),
             incarnation: 0,
             data_version: 0,
+            stamp: 0,
         }
+    }
+
+    #[test]
+    fn a_table_cannot_be_created_in_a_namespace_that_is_not_there() {
+        let s = InMemoryCatalogStore::default();
+        let e = s
+            .create_table(table("nope", "t"), CreateMode::ErrorIfExists)
+            .unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::SchemaNotFound
+        );
+        assert!(s.table("nope", "t").is_none());
+        // Dropped meanwhile: the namespace is checked where the insert happens.
+        s.create_namespace("db", NamespaceMeta::default());
+        s.drop_namespace("db", false).unwrap();
+        assert!(
+            s.create_table(table("db", "t"), CreateMode::ErrorIfExists)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_store_takes_a_table_in_a_collated_namespace_so_a_rename_can_always_restore_it() {
+        // `Session::rename_table` drops the source entry and creates the new one, and puts the source
+        // back if that fails: neither create may be refused by the store. The SQL create refuses a *new*
+        // table in a collated schema before it gets here.
+        let s = InMemoryCatalogStore::default();
+        s.create_namespace(
+            "ci",
+            NamespaceMeta {
+                collation: Some("UTF8_LCASE".into()),
+                ..NamespaceMeta::default()
+            },
+        );
+        assert!(
+            s.create_table(table("ci", "t"), CreateMode::ErrorIfExists)
+                .unwrap()
+        );
+        assert!(s.table("ci", "t").is_some());
+    }
+
+    #[test]
+    fn a_removal_checked_against_one_entry_never_removes_another() {
+        let s = InMemoryCatalogStore::default();
+        s.create_table(table("default", "t"), CreateMode::ErrorIfExists)
+            .unwrap();
+        let read = s.table("default", "t").unwrap();
+        s.drop_table("default", "t");
+        s.create_table(table("default", "t"), CreateMode::ErrorIfExists)
+            .unwrap();
+        // `read` is the dropped incarnation: the new table stays.
+        assert!(s.drop_table_entry(&read).is_none());
+        assert!(s.table("default", "t").is_some());
+        let current = s.table("default", "t").unwrap();
+        let epoch = s.epoch();
+        assert!(s.drop_table_entry(&current).is_some());
+        assert!(s.table("default", "t").is_none());
+        assert!(s.epoch() > epoch);
+        assert!(s.drop_table_entry(&current).is_none());
+    }
+
+    #[test]
+    fn a_namespace_drop_bound_to_the_tables_checked_refuses_a_changed_set() {
+        let s = InMemoryCatalogStore::default();
+        s.create_namespace("db", NamespaceMeta::default());
+        s.create_table(table("db", "a"), CreateMode::ErrorIfExists)
+            .unwrap();
+        let checked = s.tables_in("db");
+        // A table appears (or is replaced) after the check: nothing is dropped.
+        s.create_table(table("db", "b"), CreateMode::ErrorIfExists)
+            .unwrap();
+        assert!(matches!(
+            s.drop_namespace_matching("db", true, Some(&checked)),
+            Err(DropNamespaceError::Changed)
+        ));
+        assert!(s.has_namespace("db") && s.table("db", "b").is_some());
+        let again = s.tables_in("db");
+        let replaced = s.table("db", "a").unwrap();
+        assert!(s.replace_table(&replaced, table("db", "a")));
+        assert!(matches!(
+            s.drop_namespace_matching("db", true, Some(&again)),
+            Err(DropNamespaceError::Changed)
+        ));
+        let fresh = s.tables_in("db");
+        let dropped = s.drop_namespace_matching("db", true, Some(&fresh)).unwrap();
+        assert_eq!(dropped.len(), 2);
+        assert!(!s.has_namespace("db"));
+    }
+
+    /// Review r10 M10: a view's text version moves on a create, a replace and a new text
+    /// (`ALTER VIEW .. AS` stores 0), never back, and any other change or a rename keeps it and
+    /// its author.
+    #[test]
+    fn a_views_revision_moves_only_with_a_new_text() {
+        let view = |author: &str| {
+            let mut t = table("default", "v");
+            t.view = Some(ViewDef {
+                sql: "SELECT 1".into(),
+                namespace: "default".into(),
+                path: Vec::new(),
+                query_columns: Vec::new(),
+                identifier_spans: Vec::new(),
+                written: "SELECT 1".into(),
+                schema_mode: None,
+                definer: None,
+                cte_precedence: None,
+                timestamp_ntz: None,
+                functions: None,
+                revision: 0,
+                author: author.into(),
+                kind: ViewKind::Sql,
+            });
+            t
+        };
+        let revision = |s: &InMemoryCatalogStore, name: &str| {
+            let t = s.table("default", name).unwrap();
+            let v = t.view.as_ref().unwrap();
+            (v.revision, v.author.clone())
+        };
+        let s = InMemoryCatalogStore::default();
+        s.create_table(view("ana"), CreateMode::ErrorIfExists)
+            .unwrap();
+        let (first, _) = revision(&s, "v");
+        assert!(first > 0);
+        // Another change (a property) keeps the version and author, whatever the copy says.
+        let current = s.table("default", "v").unwrap();
+        let mut changed = (*current).clone();
+        changed.properties.insert("k".into(), "v".into());
+        if let Some(v) = &mut changed.view {
+            v.revision = 1_000;
+            v.author = "bob".into();
+        }
+        assert!(s.replace_table(&current, changed));
+        assert_eq!(revision(&s, "v"), (first, "ana".to_owned()));
+        // A new text is a new version, by its author.
+        let current = s.table("default", "v").unwrap();
+        assert!(s.replace_table(&current, view("bob")));
+        let (second, author) = revision(&s, "v");
+        assert!(second > first && author == "bob");
+        // `CREATE OR REPLACE` is a new version too; a rename keeps it.
+        s.create_table(view("ana"), CreateMode::Replace).unwrap();
+        let (third, _) = revision(&s, "v");
+        assert!(third > second);
+        let current = s.table("default", "v").unwrap();
+        let mut renamed = (*current).clone();
+        renamed.name = "w".into();
+        s.rename_table_entry(&current, renamed).unwrap();
+        assert_eq!(revision(&s, "w"), (third, "ana".to_owned()));
     }
 
     #[test]
@@ -853,7 +1304,17 @@ mod tests {
         let own = w.root(None).unwrap();
         assert!(own.is_dir());
         assert_eq!(w.root(Some("")).unwrap(), own);
+        assert_eq!(w.path(None), own);
         drop(w);
         assert!(!own.exists());
+        // `path` names the directory `root` makes later, without making it.
+        let w = Warehouse::default();
+        assert_eq!(w.path(Some("/data/wh")), Path::new("/data/wh"));
+        let named = w.path(None);
+        assert!(!named.exists());
+        assert_eq!(w.root(None).unwrap(), named);
+        assert!(named.is_dir());
+        drop(w);
+        assert!(!named.exists());
     }
 }

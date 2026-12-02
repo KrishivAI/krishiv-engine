@@ -63,16 +63,23 @@ published on Docker Hub (verified 2026-10-16 via `docker manifest inspect`); the
 Interface (`base.Engine`): `setup(dataset)` registers Parquet tables as views (no pre-loading, for parity), `run(query)`
 returns all rows, `teardown()`; optional `begin_measure()/end_measure()` bracket each timed run for peak RSS / CPU / spill.
 - `duckdb` (in-process, `memory_limit` 12GB to match Spark's container cap): peak RSS = `/proc/self` VmHWM reset with `clear_refs` before each run
-  (whole harness process; its pre-run RSS is recorded as `baseline_rss_bytes`); spill = null.
+  (whole harness process; its pre-run RSS is recorded as `baseline_rss_bytes`, as every adapter does); spill = null.
 - `spark-connect`: same VmHWM/`clear_refs` method on the server JVM (`pgrep -x java` + `docker exec`, failures raise); CPU-s from `/proc/<pid>/stat`;
   spill = null (Spark spill is available via the REST API :14040 but not collected yet). Host data path is rewritten to `/data`.
+- `krishiv-connect`: starts `krishiv server --port 0 --connect-port 0` on loopback (binary: `--runner`, `$KRISHIV_BENCH_SERVER`, else `<target>/dist/krishiv`), reads the bound `sc://` address from its stdout and drives it with the pinned pyspark client like `spark-connect` (Arrow results, no path rewrite). Peak RSS, CPU-s and I/O are those of the server process tree, so against `krishiv` it shows the Connect round-trip cost (P3-PR-53a). Needs a `krishiv` build with the `server` feature. The server starts from the runner's settings (`krishiv.memory.limit=12g`, session time zone UTC) unless `--krishiv-conf` sets them.
+- `krishiv-flightsql`: the same server, driven over Arrow Flight SQL with `adbc-driver-flightsql` (not a bench dependency: install `adbc-driver-flightsql==1.13.0` in the environment that runs it; the server needs the `flight-sql` feature, `cargo build --profile dist -p krishiv-cli --features flight-sql`). One connection (one server session, the driver's cookie middleware on), each run timed around `execute` + `fetch_arrow_table`. A timeout cancels the statements in flight with `adbc_cancel` and keeps the session; if that fails, the next statement opens a new connection, and the old one is closed when its last statement returns.
+- The three session modes (`krishiv-python`, `krishiv-connect`, `krishiv-flightsql`) register each table as `CREATE TABLE IF NOT EXISTS t USING parquet LOCATION '...'`, so they plan the same scans (the server reads no temporary view over Spark Connect on main: see `adapters/session_modes.py`).
+- `krishiv-python`: the `krishiv` wheel in the harness's own process (install the wheel under test in the environment that runs it): `sql(..).toArrow()`, the runner's settings by default. Peak RSS, CPU-s and I/O are the harness process's (the peak includes the harness itself).
+- Mode comparison (embedded vs server): `run --timed-run` times every run with the engine's Arrow `timed_run` (for `krishiv` the runner's own seconds), then one untimed `run` gives the rows the answer checks read; a failure of that run keeps the timings and marks the answer check `error`. The result also records `setup_s` (the runner or server start and the table registration; `krishiv-python` imports the wheel before it) and each query's `warmup_times_s` (the first run of a fresh session when `--warmup 1`). `--krishiv-conf KEY=VALUE` (repeatable) reaches all four Krishiv modes. The session modes use every core the process may run on (no config key sets their compute threads), so `--duckdb-threads` other than that count is refused for them; use `taskset`. Without `--duckdb-threads`, `krishiv` (the runner) gets the same count, the cores this process may run on, not `os.cpu_count()`, so all four modes run alike under `taskset`. With `$KRISHIV_BENCH_QUERY_LOG` set to a directory, the session modes write the new rows of `system.queries` there after every query (`<engine>-<start ms>-<seq>.parquet`), and before each run an untimed marker statement `SELECT '<query> <warmup|run> <i> attempt <n>' AS krishiv_bench_mark` names the statement that follows, so the engine's `wall_ns` pairs with the harness's seconds per run. `run --suite clickbench` reads `$KRISHIV_DATA/clickbench` (no scale factor directory).
   Spark runs with Spark 4 defaults (ANSI mode on) and `spark.sql.shuffle.partitions=24`. The JVM retains its heap, so Spark peaks are cumulative/order-dependent.
   Probes run outside the timed region (a few ms; no sampler thread).
 - `krishiv`: drives `krishiv-bench-runner` (`dist`-profile build of `krishiv-session` like the shipped artifacts and DuckDB's optimized build, bench-only crate, not the public CLI) over a stdin/stdout
   line protocol until the Python facade can execute queries. Tables are Parquet views registered at `setup()`; `timed_run` reports
   runner-side seconds, `run` dumps the result to Parquet (outside the timed region) and returns the rows for correctness checks.
-  Build (always `dist` at the shipped x86-64-v3 level; the runner refuses to start on a CPU without it):
-  `RUSTFLAGS='-C target-cpu=x86-64-v3' cargo build --profile dist -p krishiv-bench-runner` (on arm64: `-C target-cpu=neoverse-n1`). The result's engine `config` records `build_profile` and `target_cpu` (from `krishiv-bench-runner --build-info`). Override the path with `$KRISHIV_BENCH_RUNNER`.
+  Build (always `dist` at the shipped x86-64-v3 level; the runner refuses to start on a CPU without it), with branch alignment on x86-64:
+  `cargo xtask pgo runner` on x86-64 Linux: `RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries'` plus the checked-in PGO profile of the shipped builds (`-Cprofile-use=... -C llvm-args=-pgso=false`, from `cargo xtask pgo use`), then `cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli -p krishiv-bench-runner --features krishiv-cli/<the release features>` (the profile applies only to that invocation's crate ids; it checks them with `cargo xtask pgo check-ids`) and a copy to `target/dist/`. The same command line without the profile flags gives the unprofiled build (an A/B of PGO itself); on arm64: `-C target-cpu=neoverse-n1`, no alignment flag, no profile.
+  The alignment flag keeps jumps off 32-byte boundaries: on Intel cores with the JCC erratum (the laptop) four plain builds of one commit spread 2.9% in user cycles on six scan-bound TPC-H queries from code placement alone, and two aligned builds agree to 0.01%; on Ice Lake and Zen 2 it was neutral (research `gap-ledger.md` §4 item 11). Shipped binaries do not use it yet.
+  The result's engine `config` records `build_profile`, `target_cpu`, `branch_align` and `pgo` (`use`, `generate` or `off`; from `krishiv-bench-runner --build-info`). Override the path with `$KRISHIV_BENCH_RUNNER`.
 - `polars` (lazy `scan_parquet` + `SQLContext`), `datafusion` (datafusion-python, fair spill pool), `spark-local` (Spark 4.2 `local[N]`, AQE on,
   `shuffle.partitions` = cores) and `sail` (pysail Spark Connect server on loopback, pinned pyspark client): used by `reproduce`, hosted by
   `worker.py` (one process session per engine). Versions are pinned in `pyproject.toml`/`uv.lock`; Java 21 must be on `PATH` for Spark.
@@ -204,6 +211,9 @@ matching frame from the leaf up and shared per 20 ms bin); DuckDB warm median pl
 build/probe by child rows). Output `$KRISHIV_DATA/results/<ts>_ledger_<suite>_sf<N>.json` and `.md`: the per-query and
 per-bucket tables with a "geomean if this bucket's positive gap were zero" column and the delta against the previous
 ledger of the same suite. `other` has no DuckDB counterpart, so its gap is an upper bound. Runs hold the bench lock.
+DuckDB runs its own text of a query where one exists (ClickBench q29, `queries/<suite>/duckdb/`), as `abba` does; a
+query whose two engines return different row counts is reported as failed and gets no ratio.
+Against a previous ledger from before this (DuckDB on Krishiv's text), deltas are shown only for queries with one text.
 
 ## Minimise a differing query (`krishiv-bench minimize`)
 ```bash
@@ -234,7 +244,7 @@ fails. `--time`: a paired ABBA (`ab`) of the `--good` build against the probed b
 the range of candidates. The `--bad` commit must reproduce the problem or the run stops. Holds the bench lock. Output
 `$KRISHIV_DATA/results/<ts>_bisect_<suite>_<query>.json`.
 Build settings come from the environment: export the same `RUSTFLAGS` as for the ABBA builds (for example
-`-C target-cpu=x86-64-v3`) before running, or the probed runners are compiled for a different target.
+`-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries`) before running, or the probed runners are compiled for a different target.
 
 ## Differential flamegraph (`flamediff`)
 
@@ -261,7 +271,7 @@ Reads `$KRISHIV_DATA/results/*_abba_*.json`; other kinds and unreadable files ar
 
 ## Krishiv vs DuckDB, interleaved ABBA (P2-T142)
 ```bash
-RUSTFLAGS='-C target-cpu=x86-64-v3' cargo build --profile dist -p krishiv-bench-runner
+RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries' cargo build --profile dist -p krishiv-bench-runner
 KRISHIV_BENCH_RUNNER=${CARGO_TARGET_DIR:-../target}/dist/krishiv-bench-runner \
   uv run krishiv-bench abba --sf 10 --dataset tpch-duckdb --reps 3 --threads 8 --memory-limit 12g
   uv run krishiv-bench abba --suite clickbench --threads 12   # 43 queries over $KRISHIV_DATA/clickbench/hits.parquet
@@ -352,10 +362,11 @@ profiles maps to a kind other than `other` (the report lists the ones that do no
 Compares two Krishiv builds (for example `main` against a PR branch), or two configs of one build, with the `abba` protocol.
 `--runner PATH` (on `run`, `abba`, `reproduce`) picks the runner binary and wins over `$KRISHIV_BENCH_RUNNER`.
 ```bash
-# build both runners at the shipped x86-64-v3 level (each in its own target dir), then compare; ratio = B / A, below 1 means B is faster
+# build both runners alike, at the shipped x86-64-v3 level with branch alignment (each in its own target dir), then compare;
+# ratio = B / A, below 1 means B is faster. `ab` warns when the two runners' --build-info differ.
 git worktree add ../main-build origin/main && git worktree add ../pr-build my-branch
-(cd ../main-build && RUSTFLAGS="-C target-cpu=x86-64-v3" CARGO_TARGET_DIR=$HOME/target/ab-main cargo build --profile dist -p krishiv-bench-runner)
-(cd ../pr-build   && RUSTFLAGS="-C target-cpu=x86-64-v3" CARGO_TARGET_DIR=$HOME/target/ab-pr cargo build --profile dist -p krishiv-bench-runner)
+(cd ../main-build && RUSTFLAGS="-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries" CARGO_TARGET_DIR=$HOME/target/ab-main cargo build --profile dist -p krishiv-bench-runner)
+(cd ../pr-build   && RUSTFLAGS="-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries" CARGO_TARGET_DIR=$HOME/target/ab-pr cargo build --profile dist -p krishiv-bench-runner)
 uv run krishiv-bench ab --suite tpch --sf 10 --dataset tpch-duckdb --reps 3 --queries q01,q03,q09 \
   --a-runner $HOME/target/ab-main/dist/krishiv-bench-runner --a-sha "$(git -C ../main-build rev-parse HEAD)" \
   --b-runner $HOME/target/ab-pr/dist/krishiv-bench-runner   --b-sha "$(git -C ../pr-build rev-parse HEAD)"
@@ -395,6 +406,22 @@ uv run krishiv-bench report --suite h2o-groupby --size 5gb
 * `run` defaults to 3 timed + 1 warm-up runs; the result JSON (`<ts>_<engine>_<dataset>_sf<GB>.json`) holds the checksums, reference checksums,
   timings and the dataset digest. `reproduce` and `ab` use the same checksum comparison before their interleaved timing (`abba` supports the TPC suites
   and ClickBench only).
+
+## As-of joins (`--suite asof`, P3 4.3-C)
+
+Spark 4.3's `ASOF JOIN ... MATCH_CONDITION (...)` against DuckDB's `ASOF JOIN` (its syntax: the comparison is in
+`ON`), over seeded `trades` and `quotes` of one trading day (`src/krishiv_bench/asof_data.py`).
+
+- Data: `uv run krishiv-datasets asof --sf N` writes `$KRISHIV_DATA/asof/sfN/{trades,quotes}.parquet`: `N` million
+  trades and `5 N` million quotes over 1,000 symbols, prices in integer cents (exact sums in every engine), every
+  quote on its own microsecond (an as-of join's pick among ties is unspecified, so the data has none on the right).
+  `MANIFEST.json` holds the content digests (`krishiv-datasets asof-verify DIR`); `session.conf` holds
+  `spark.sql.join.asofJoin.enabled=true`, which the Krishiv adapter applies. A directory is never regenerated.
+- Queries `queries/asof/q01..q04.sql` (DuckDB's text in `queries/asof/duckdb/`): q01 backward with the symbol key,
+  q02 forward and strict, q03 a left join where a tenth of the symbols have no quotes, q04 no equality key over a
+  tenth of each table (one group). Each returns one row of counts and sums, so the two engines' rows compare exactly.
+- Run: `uv run krishiv-bench abba --suite asof --sf 10 --reps 3` (laptop: under the bench lock; DuckDB at most
+  24 GB).
 
 ## Many-join suite (`dsb`, P2-T141)
 
@@ -595,9 +622,12 @@ timed run; `ab` and the `theirs` method of `reproduce` do not.
 **Memory guard (`krishiv-bench run`).** Before every run, warm-up included, the harness waits until `MemAvailable` in
 `/proc/meminfo` is at least `--min-mem-avail` of `MemTotal` (default 0.75; 0 turns it off; it gives up after 10
 minutes and fails the query). A sampler tracks the lowest `MemAvailable` during the run; if it dips below the
-threshold (a host balloon took the memory) the run is discarded, recorded under the query's `invalid_samples` with
-`"reason": "memory reclaimed"`, and retried up to `--mem-retries` times (default 2). If every attempt dips, the
-query fails. `report` lists the invalid runs in an "Invalid samples" section. The h2o suites, `ab`, `abba` and
+threshold by more than the engine's own resident-set growth during the run (peak minus baseline RSS, or the whole
+peak when the adapter has no baseline), a host balloon took the memory: the run is discarded, recorded under the
+query's `invalid_samples` with `"reason": "memory reclaimed"` and its `engine_growth_bytes`, and retried up to
+`--mem-retries` times (default 2). If every attempt dips, the query fails. Every adapter records a baseline: the
+process tree's summed RSS at the start of the run for Krishiv, Polars, DataFusion and Spark local mode, the process
+RSS for DuckDB, ClickHouse and Spark Connect, so memory an engine already held before the run is not credited. `report` lists the invalid runs in an "Invalid samples" section. The h2o suites, `ab`, `abba` and
 `reproduce` do not use the guard yet.
 
 `krishiv-bench report --suite tpch --ladder [result.json ...]` takes results at two or more scale factors (newest per
@@ -662,7 +692,7 @@ The report never prints "all agree" if any check was skipped: skipped checks are
   standard query set with the default substitution parameters; expected row counts come from DuckDB's `tpch_answers()`. DuckDB is MIT-licensed;
   the benchmark specifications and query templates are (c) Transaction Processing Performance Council, whose end-user licence permits their use for
   benchmarking. Results from this harness are *TPC-derived* and not audited TPC results; they must not be published as official TPC-H/TPC-DS numbers.
-  The harness pins `duckdb==2.0.0` (`pyproject.toml`). TPC-H `dbgen` text columns differ between DuckDB versions, and `tpch_answers()`
+  The harness pins `duckdb==2.0.1` (`pyproject.toml`). TPC-H `dbgen` text columns differ between DuckDB versions, and `tpch_answers()`
   matches the `dbgen` of the same version, so `tpch-dbgen` reference datasets are versioned by generator (see below); answer checks
   run only when the dataset's generator version matches the running DuckDB.
 * **Nested TPC-H** (`queries/tpch-nested/`): the 22 queries are Apache DataFusion Comet's `benchmarks/nested/queries/q01..q22.sql`
@@ -684,12 +714,14 @@ The report never prints "all agree" if any check was skipped: skipped checks are
   and q29's `REGEXP_REPLACE` is written per dialect (`REGEX_Q29`) so every engine except ClickHouse (which runs its own upstream text, see below) computes Spark's answer: Spark-dialect engines (Krishiv, Spark, Sail) get
   `'$1'` and `'\\.'` (Spark reads `'\1'` as the string `1`), RE2 engines a pattern with Java's line-terminator semantics for `.` and `$` spelled out.
 
-The harness pins `duckdb==2.0.0` (`pyproject.toml`). TPC-H `dbgen` output differs between DuckDB versions (text columns in every
+The harness pins `duckdb==2.0.1` (`pyproject.toml`). TPC-H `dbgen` output differs between DuckDB versions (text columns in every
 table), and `tpch_answers()` matches only the `dbgen` output of the same version. Datasets are versioned by generator:
 
 - `tpch-dbgen/sf1` (and `sf10`): unversioned, generated by DuckDB 1.5.6. Answer checks apply only under 1.5.6.
 - `tpch-dbgen/sf1-dbgen-2.0.0`: generated by DuckDB 2.0.0 `dbgen` (`uv run krishiv-datasets tpch-dbgen`). All 22 answer checks
-  pass with the pinned version. Select it with `--dataset tpch-dbgen@2.0.0`.
+  passed under DuckDB 2.0.0. Under the 2.0.1 pin its answers are not checked (the run prints "answers not checked"):
+  generate `tpch-dbgen@2.0.1` with `uv run krishiv-datasets tpch-dbgen` for answer-checked TPC-H runs. Select a
+  dataset with `--dataset tpch-dbgen@<version>`.
 
 A dataset is never regenerated in place. A new generator version gets a new versioned directory, and the existing one stays.
 Results and Spark goldens stay tied to the dataset they were produced from (recorded in each result JSON and its manifest under
@@ -708,3 +740,44 @@ Results and Spark goldens stay tied to the dataset they were produced from (reco
   DuckDB counts characters; the byte mean must be larger for at least one key, and at most 4 times the character mean). ClickBench q04 (`avg` of an
   int64 column) stays a plain `mismatch` until the overflow can be checked against an independent expected value. Checked on TPC-H SF1 (all 22: 21 `ok`, q08 `mismatch-dialect`) and a 2M-row slice of
   `hits.parquet` (40 of 43 `ok`, q28/q29 `mismatch-dialect`, q04 `mismatch`); the full 100M-row file needs the benchmark server.
+
+## db-benchmark's own scripts
+
+`krishiv_bench.dbbench_solution` writes the `krishiv/` solution directory of a checkout of
+<https://github.com/duckdblabs/db-benchmark> (`groupby-krishiv.py`, `join-krishiv.py`, `setup-`, `upg-` and
+`ver-krishiv.sh`) and, with `--checkout`, names the solution in the benchmark's own files (`_launcher/launcher.R`,
+`_launcher/solution.R`, `run.sh`, `_control/solutions.csv`, `_report/report.R`, `_benchplot/benchplot-dict.R`, the
+regression workflow and the README), so the benchmark's own runner (`run.sh`) runs Krishiv through the Python session
+and writes `time.csv` / `logs.csv` rows the way every other solution does. An edit whose anchor text is missing is an
+error: the benchmark changed and the edit needs a look. The question SQL and the checksum columns are the ones of the
+`h2o-*` suites above (one text for both harnesses); the CSV is loaded once to Parquet in `$SPILL_DIR` (untimed), each
+question is run twice (the benchmark's `run` 1 and 2), the timed part ends with the answer held as an Arrow table, and
+`chk` is summed over that table in a separately timed step. At 1e9 rows (or with `KRISHIV_ON_DISK=true`) the answer
+is written to a Parquet file instead and the log says `on_disk` `TRUE`. `setup-krishiv.sh` installs the released
+package, or the wheel named by `KRISHIV_WHEEL`; `KRISHIV_MEMORY_LIMIT` sets `krishiv.memory.limit`.
+
+```bash
+uv run python -m krishiv_bench.dbbench_solution --checkout ~/db-benchmark
+uv run python -m krishiv_bench.dbbench_report --ours ~/db-benchmark/time.csv --check duckdb
+uv run python -m krishiv_bench.dbbench_report --ours time.csv --published upstream/time.csv --data G1_1e7_1e2_0_0
+```
+
+`--check` compares Krishiv's answers with another solution's (row and column counts and the `chk` sums, which the
+benchmark writes rounded to three decimals) and exits 1 on any difference or missing row. A `time.csv` grows with every
+launcher run: for each solution and data set only the rows of its newest run are read, so an answer from an earlier run
+never stands in for one the newest run did not give (`--batch` names one run instead). `dbbench_report --published` prints the second-run times next to the published solutions (`*` = spilled, `FAIL` = no row) and
+Krishiv's ratio to each.
+
+`bench/dbbench/dryrun.sh <work dir> <1e7|1e8|1e9> [groupby|join]...` is the whole dry run in a container
+(`bench/dbbench/Dockerfile`): it clones the benchmark at a pinned commit, registers the solution, installs duckdb and
+krishiv with the benchmark's own setup scripts, moves the published `time.csv` and `logs.csv` aside
+(`*.published.csv`) and then, one data set at a time, generates the CSVs with the
+benchmark's R generator, runs the benchmark's `run.sh` for both solutions and deletes the CSVs. It exits 1 if a
+generator or a solution failed; the answers are compared afterwards with `dbbench_report --check duckdb`. The header
+of the script lists its environment variables (`KRISHIV_WHEEL`, `KRISHIV_MEMORY_LIMIT`, container memory, a data-set
+filter). The R generator holds the whole table in memory, which at 1e9 rows is more than a 64 GB machine has. There,
+generate with `datasets/gen.sh h2o-groupby --size 1e9` (chunked; the same columns, not the same values), write each
+Parquet file as a CSV under the benchmark's file name (`G1_1e9_1e2_0_0.csv`; for join `J1_1e9_NA_0_0.csv` and the
+three right-hand tables `J1_1e9_1e3_0_0.csv`, `J1_1e9_1e6_0_0.csv`, `J1_1e9_1e9_0_0.csv`) and pass the directory as
+`DBB_DATA_DIR`: nothing is generated or deleted then. The container is not the benchmark's machine, so its times
+are ours, not the published ones.

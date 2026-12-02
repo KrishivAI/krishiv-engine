@@ -38,10 +38,11 @@ use crate::driver::{PipelineRun, spawn_driver};
 use crate::error::{Result, cancelled, internal};
 use crate::executor::{Executor, TaskHandle};
 use crate::metrics::OperatorEntry;
-use crate::morsel::{Barrier, Baton, Countdown};
-use crate::operator::GlobalState;
+use crate::morsel::{Barrier, Baton, CombineOrder, Countdown};
+use crate::numbering::{MemberShape, Numbering};
+use crate::operator::{GlobalState, Source};
 use crate::physical::{PhysicalPlan, WorkerContext, instantiate};
-use crate::pipeline::{ExecNode, Pipeline, PipelineBuilder};
+use crate::pipeline::{ExecNode, Origin, Pipeline, PipelineBuilder};
 use crate::sync::{Mutex, lock};
 
 /// Plans in, running queries out (spec 13 §4). Embedded and single-node:
@@ -89,9 +90,18 @@ impl QueryRunner {
     ) -> Result<BoxStream<'static, Result<Batch>>> {
         let capacity = query.config().result_buffer_per_slot * self.executor.parallelism();
         let channel = Channel::new(capacity);
+        // Under `krishiv.deterministicOrder` every pipeline runs one driver
+        // (lanes aside, `start_members`), and a plan chosen from this value
+        // must not make its output order follow thread timing: one.
+        let parallelism = if query.config().deterministic_order {
+            1
+        } else {
+            self.executor.parallelism()
+        };
         let mut b = PipelineBuilder::new(Arc::new(ResultSink {
             channel: Arc::clone(&channel),
-        }));
+        }))
+        .with_parallelism(parallelism);
         plan.build_pipelines(&mut b)?;
         let (pipelines, names) = b.finish()?;
         let mut member: HashMap<OperatorId, Vec<u32>> = HashMap::new();
@@ -297,7 +307,8 @@ fn runs_with_or_after(
     false
 }
 
-/// Runs the pipelines in dependency waves. The coordinator owns every
+/// Runs the pipelines in dependency waves (or, under
+/// `krishiv.exec.dataflowScheduling`, [`run_dataflow`]). The coordinator owns every
 /// breaker's state: a finalized sink's global state is kept here and handed
 /// to the pipelines that read it, dropped (with the memory it holds) once
 /// the last of them has ended, and whatever is left is dropped when this
@@ -334,6 +345,9 @@ async fn run_pipelines(
         for input in inputs(p) {
             *readers.entry(input).or_default() += 1;
         }
+    }
+    if query.config().dataflow_scheduling {
+        return run_dataflow(executor, query, todo, &deps, &sinks, finalized, readers).await;
     }
     while done.iter().any(|d| !d) {
         let ready: Vec<Vec<usize>> = (0..todo.len())
@@ -400,6 +414,134 @@ async fn run_pipelines(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// A started group of the dataflow runner: its members, their runs, and
+/// whether it ended cleanly.
+type GroupRun = BoxFuture<'static, (Vec<usize>, Vec<Arc<PipelineRun>>, bool)>;
+
+/// [`run_pipelines`] without the wave barrier (`krishiv.exec.dataflowScheduling`):
+/// a group starts as soon as every member's dependencies have ended, not
+/// when the whole wave before it has, so a long pipeline no longer holds
+/// back the pipelines that do not read it. The bookkeeping (finalized
+/// states, their readers, metrics) happens per group as each one ends.
+/// After a failure or cancellation no group starts, and every running one
+/// is still awaited (its drivers aborted and drained), so the drivers have
+/// released everything when this returns, as in the wave runner.
+async fn run_dataflow(
+    executor: &Arc<dyn Executor>,
+    query: &Arc<QueryContext>,
+    mut todo: Vec<Option<Pipeline>>,
+    deps: &[Vec<usize>],
+    sinks: &[OperatorId],
+    mut finalized: HashMap<OperatorId, GlobalState>,
+    mut readers: HashMap<OperatorId, usize>,
+) -> Result<()> {
+    let group =
+        |i: usize| -> Vec<usize> { (0..sinks.len()).filter(|&j| sinks[j] == sinks[i]).collect() };
+    let mut started = vec![false; todo.len()];
+    let mut finished = vec![false; todo.len()];
+    let mut running: FuturesUnordered<GroupRun> = FuturesUnordered::new();
+    let mut stopped = false;
+    loop {
+        stopped |= query.is_cancelled();
+        if !stopped {
+            let ready: Vec<Vec<usize>> = (0..todo.len())
+                .filter(|&i| !started[i] && group(i)[0] == i)
+                .map(group)
+                .filter(|g| g.iter().all(|&m| deps[m].iter().all(|&d| finished[d])))
+                .collect();
+            for g in ready {
+                if let Err(e) = start_dataflow_group(
+                    executor,
+                    query,
+                    &mut todo,
+                    &mut started,
+                    &finalized,
+                    g,
+                    &running,
+                ) {
+                    query.fail(e);
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+        let Some((g, runs, ok)) = running.next().await else {
+            break;
+        };
+        // Before the stop, as the wave runner records a failed wave's: a
+        // failed or cancelled query's profile keeps these counters.
+        record_extra_metrics(query, &runs);
+        if !ok || query.is_cancelled() {
+            // Keep draining the running groups; their states are dropped on return.
+            stopped = true;
+            continue;
+        }
+        for &m in &g {
+            finished[m] = true;
+        }
+        for run in &runs {
+            finalized.insert(run.pipeline.sink.0, Arc::clone(&run.sink_global));
+        }
+        for run in runs {
+            for input in inputs(&run.pipeline) {
+                let left = readers.get_mut(&input).map(|n| {
+                    *n -= 1;
+                    *n
+                });
+                if left == Some(0) {
+                    finalized.remove(&input);
+                }
+            }
+        }
+    }
+    query.check_cancelled()?;
+    if finished.iter().any(|f| !f) {
+        // Unreachable: dependencies form a DAG (a shared plan is read by several pipelines).
+        return Err(internal("pipeline dependencies form a cycle".to_owned()));
+    }
+    Ok(())
+}
+
+/// Starts group `g` of [`run_dataflow`] and adds it to `running`.
+fn start_dataflow_group(
+    executor: &Arc<dyn Executor>,
+    query: &Arc<QueryContext>,
+    todo: &mut [Option<Pipeline>],
+    started: &mut [bool],
+    finalized: &HashMap<OperatorId, GlobalState>,
+    g: Vec<usize>,
+    running: &FuturesUnordered<GroupRun>,
+) -> Result<()> {
+    let members: Vec<Pipeline> = g
+        .iter()
+        .filter_map(|&i| {
+            started[i] = true;
+            todo[i].take()
+        })
+        .collect();
+    let start = start_group(executor, query, members, finalized)?;
+    let (e, q) = (Arc::clone(executor), Arc::clone(query));
+    if fan_in_is_sequential(&start) {
+        running.push(Box::pin(async move {
+            match run_group_sequential(&e, &q, start).await {
+                Ok(rs) => (g, rs, true),
+                Err(err) => {
+                    q.fail(err);
+                    (g, Vec::new(), false)
+                }
+            }
+        }));
+    } else {
+        let (rs, hs) = spawn_group(executor, query, start)?;
+        let mut handles = Drivers(hs.into_iter().collect());
+        running.push(Box::pin(async move {
+            await_drivers(&q, &mut handles).await;
+            (g, rs, true)
+        }));
     }
     Ok(())
 }
@@ -471,7 +613,15 @@ fn start_group(
         return Err(internal("a pipeline group without pipelines".to_owned()));
     };
     let (sink_id, sink) = &first.sink;
-    let sink_global = sink.global_state(&ctx((*sink_id, sink.name())))?;
+    // A sink sees the breaker its pipeline's source reads, as the source
+    // does (for a fan-in, the first member's): a sink that continues that
+    // breaker's state adopts it (`aggregate/distinct.rs` `KeyFeed`); every
+    // other sink ignores it.
+    let mut sink_ctx = ctx((*sink_id, sink.name()));
+    if let Some(input) = &first.input {
+        sink_ctx = sink_ctx.with_dependency(read(input)?);
+    }
+    let sink_global = sink.global_state(&sink_ctx)?;
     let sink = Arc::clone(sink);
     let mut started = Vec::with_capacity(members.len());
     // Scheduler-assigned globally unique partition ids: the drivers of
@@ -479,7 +629,7 @@ fn start_group(
     // never compute the same partition (stateful functions own one value
     // stream per partition). An index past `u32` is rejected rather than
     // wrapped to `u32::MAX`, which would collide.
-    let mut next_partition: u64 = 0;
+    let mut prepared = Vec::with_capacity(members.len());
     for pipeline in members {
         let (source_id, source) = &pipeline.source;
         let mut source_ctx = ctx((*source_id, source.name()));
@@ -495,10 +645,22 @@ fn start_group(
             .map(|i| i.as_ref().map(read).transpose())
             .collect::<Result<Vec<_>>>()?;
         let source_global = source.global_state(&source_ctx)?;
+        let lane_count = lane_count(query, &pipeline, source, &source_global);
+        prepared.push((pipeline, operator_deps, source_global, lane_count));
+    }
+    // A fan-in whose members do not all split keeps one driver per member (the baton
+    // needs it, and a flush barrier is shared: design §6.5), so no member runs in lanes.
+    let mixed = prepared.len() > 1 && prepared.iter().any(|p| p.3.is_none());
+    let mut next_partition: u64 = 0;
+    for (pipeline, operator_deps, source_global, lane_count) in prepared {
+        let (_, source) = &pipeline.source;
+        let lane_count = if mixed { None } else { lane_count };
         // One driver when the pipeline must keep order, and for every pipeline under
         // `krishiv.deterministicOrder`: no interleaving of drivers, no run-to-run
         // difference in the order of merges or output rows.
-        let drivers = if pipeline.preserve_order || query.config().deterministic_order {
+        let drivers = if let Some(n) = lane_count {
+            n
+        } else if pipeline.preserve_order || query.config().deterministic_order {
             1
         } else {
             executor
@@ -523,7 +685,56 @@ fn start_group(
             source_global,
             drivers,
             base_partition: base,
+            span: span as u64,
+            operator_bases: Vec::new(),
+            lanes: lane_count.map(|n| (base, n)),
         });
+    }
+    // Each operator numbers partitions from its origin (`Pipeline::origins`):
+    // its own member below a `UNION ALL`, the union's numbering above it
+    // (`numbering.rs`).
+    let shapes: Vec<MemberShape<'_>> = started
+        .iter()
+        .map(|m| MemberShape {
+            pipeline: usize::try_from(m.pipeline.index).unwrap_or(usize::MAX),
+            base: u64::from(m.base_partition),
+            span: m.span,
+            single_source: m.pipeline.source.1.single_partition(&m.source_global),
+            origins: &m.pipeline.origins,
+            keeps: m
+                .pipeline
+                .operators
+                .iter()
+                .map(|(_, op)| op.keeps_partitioning())
+                .collect(),
+            fans: &m.pipeline.fans,
+        })
+        .collect();
+    // A coalesced union's branches share index 0's streams above it, so they
+    // must run in turn (Spark's one task). A group whose members run together
+    // (a shared operator needs a flush, e.g. a hash-join probe above the
+    // union) keeps the plain numbering, which gives each member its own
+    // streams: deterministic, though not Spark's one stream (known gap,
+    // `numbering.rs`).
+    let sequential = started.len() < 2 || members_run_in_turn(&started);
+    let numbering = Numbering::new(
+        &shapes,
+        query.config().union_output_partitioning && sequential,
+    );
+    // The group's sink is above every fan-in of the first member.
+    let top = shapes.first().map_or(
+        Origin {
+            pipeline: 0,
+            level: 0,
+        },
+        |m| Origin {
+            pipeline: m.pipeline,
+            level: m.fans.len(),
+        },
+    );
+    let bases: Vec<Vec<u32>> = shapes.iter().map(|m| numbering.bases(m, top)).collect();
+    for (m, bases) in started.iter_mut().zip(bases) {
+        m.operator_bases = bases;
     }
     // The members whose rows have a source order (an ordered source, and
     // no operator that emits after a cross-driver flush, where a driver
@@ -567,7 +778,57 @@ struct MemberStart {
     drivers: usize,
     /// The first scheduler-assigned partition id of its drivers.
     base_partition: u32,
+    /// The partition ids it takes (see `start_group`).
+    span: u64,
+    /// Per operator: the first partition id it numbers partitions from.
+    operator_bases: Vec<u32>,
+    /// `(first partition id, lane count)` when its drivers are logical partitions.
+    lanes: Option<(u32, usize)>,
 }
+
+/// The logical partitions of a pipeline under `krishiv.deterministicOrder`
+/// (T094 G1), or `None` for the one-driver mode: the source offers a split, the
+/// sink merges in lane order without help, and no operator waits for
+/// another driver (a flush barrier). The count is a property of the source,
+/// never of the executor's thread count.
+fn lane_count(
+    query: &QueryContext,
+    pipeline: &Pipeline,
+    source: &Arc<dyn Source>,
+    global: &GlobalState,
+) -> Option<usize> {
+    if !query.config().deterministic_order || pipeline.preserve_order {
+        return None;
+    }
+    // Spill decisions follow the shared pool, which the lanes' timing moves (G2: a private
+    // per-query budget lifts this): under a small limit the one-driver mode keeps its guarantee.
+    if query
+        .pool()
+        .effective_limit()
+        .is_some_and(|l| l < LANES_MIN_MEMORY_LIMIT)
+    {
+        return None;
+    }
+    if !source.reports_positions()
+        || !pipeline.sink.1.lane_safe()
+        || pipeline
+            .operators
+            .iter()
+            .any(|(_, op)| op.needs_flush() || !op.lane_safe())
+    {
+        return None;
+    }
+    let n = source
+        .deterministic_split(global)?
+        .min(DETERMINISTIC_LOGICAL_PARTITIONS);
+    (n > 1).then_some(n)
+}
+
+/// Below this pool limit a deterministic pipeline keeps one driver (see `lane_count`).
+const LANES_MIN_MEMORY_LIMIT: usize = 4 << 30;
+
+/// The most logical partitions a deterministic pipeline runs.
+pub(crate) const DETERMINISTIC_LOGICAL_PARTITIONS: usize = 16;
 
 /// A pipeline group planned but not yet running: the state its members
 /// share and the members in pipeline order.
@@ -586,11 +847,15 @@ struct GroupStart {
 /// over a sorted child) sees nondeterministic rows. A flush barrier waits
 /// for every driver's arrival, so a group sharing one stays concurrent.
 fn fan_in_is_sequential(group: &GroupStart) -> bool {
-    group.members.len() > 1
-        && group
-            .members
-            .iter()
-            .all(|m| m.pipeline.operators.iter().all(|(_, op)| !op.needs_flush()))
+    group.members.len() > 1 && members_run_in_turn(&group.members)
+}
+
+/// Whether no operator of `members` needs a cross-driver flush (see
+/// [`fan_in_is_sequential`]).
+fn members_run_in_turn(members: &[MemberStart]) -> bool {
+    members
+        .iter()
+        .all(|m| m.pipeline.operators.iter().all(|(_, op)| !op.needs_flush()))
 }
 
 /// The barriers of `member`'s operators.
@@ -607,19 +872,24 @@ fn member_barriers(
         .ok_or_else(|| internal("an operator without a barrier".to_owned()))
 }
 
-/// One driver per index of `member`: the scheduler-assigned partition ids
+/// The scheduler-assigned partition ids of a member's drivers,
 /// `base..base + count`. Rejects an id past `u32` instead of wrapping it.
-fn drivers(run: &Arc<PipelineRun>, base: u32, count: usize) -> Result<Vec<TaskHandle>> {
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let offset = u32::try_from(i)
-            .map_err(|_| internal("too many drivers for u32 partition ids".to_owned()))?;
-        let partition = base
-            .checked_add(offset)
-            .ok_or_else(|| internal("too many drivers for u32 partition ids".to_owned()))?;
-        out.push(spawn_driver(Arc::clone(run), partition, base));
-    }
-    Ok(out)
+/// Checked before any driver is spawned: a driver spawned before an error
+/// would be detached (a dropped [`TaskHandle`]) and never awaited.
+fn partitions(base: u32, count: usize) -> Result<std::ops::Range<u32>> {
+    let too_many = || internal("too many drivers for u32 partition ids".to_owned());
+    let end = u32::try_from(count)
+        .ok()
+        .and_then(|n| base.checked_add(n))
+        .ok_or_else(too_many)?;
+    Ok(base..end)
+}
+
+/// One driver per partition id of `ids` (from [`partitions`]).
+fn drivers(run: &Arc<PipelineRun>, ids: std::ops::Range<u32>) -> Vec<TaskHandle> {
+    let base = ids.start;
+    ids.map(|partition| spawn_driver(Arc::clone(run), partition, base))
+        .collect()
 }
 
 /// Starts every member of `group` together, sharing the sink's state.
@@ -642,22 +912,31 @@ fn spawn_group(
         && members.len() > 1
         && members.iter().all(|m| m.drivers == 1))
     .then(|| Arc::new(Baton::new(members.len())));
-    let mut runs = Vec::with_capacity(members.len());
-    let mut handles = Vec::with_capacity(total);
-    for (member, m) in members.into_iter().enumerate() {
+    // Every check first, so an error spawns no driver (see [`partitions`]).
+    let mut planned = Vec::with_capacity(members.len());
+    for m in members {
         let member_barriers = member_barriers(&m, &barriers)?;
+        let ids = partitions(m.base_partition, m.drivers)?;
+        planned.push((m, member_barriers, ids));
+    }
+    let mut runs = Vec::with_capacity(planned.len());
+    let mut handles = Vec::with_capacity(total);
+    for (member, (m, member_barriers, ids)) in planned.into_iter().enumerate() {
         let run = Arc::new(PipelineRun {
             pipeline: m.pipeline,
             operator_deps: m.operator_deps,
+            operator_bases: m.operator_bases,
             barriers: member_barriers,
             source_global: m.source_global,
             sink_global: Arc::clone(&sink_global),
             countdown: Arc::clone(&countdown),
             turn: baton.as_ref().map(|b| (Arc::clone(b), member)),
+            lanes: m.lanes,
+            combine_order: m.lanes.map(|_| Arc::new(CombineOrder::new())),
             query: Arc::clone(query),
             executor: Arc::clone(executor),
         });
-        handles.extend(drivers(&run, m.base_partition, m.drivers)?);
+        handles.extend(drivers(&run, ids));
         runs.push(run);
     }
     Ok((runs, handles))
@@ -681,21 +960,23 @@ async fn run_group_sequential(
     let mut runs = Vec::with_capacity(members.len());
     for m in members {
         let member_barriers = member_barriers(&m, &barriers)?;
+        let ids = partitions(m.base_partition, m.drivers)?;
         let run = Arc::new(PipelineRun {
             pipeline: m.pipeline,
             operator_deps: m.operator_deps,
+            operator_bases: m.operator_bases,
             barriers: member_barriers,
             source_global: m.source_global,
             sink_global: Arc::clone(&sink_global),
             countdown: Arc::clone(&countdown),
             turn: None,
+            lanes: m.lanes,
+            combine_order: m.lanes.map(|_| Arc::new(CombineOrder::new())),
             query: Arc::clone(query),
             executor: Arc::clone(executor),
         });
         let mut handles = Drivers(FuturesUnordered::new());
-        handles
-            .0
-            .extend(drivers(&run, m.base_partition, m.drivers)?);
+        handles.0.extend(drivers(&run, ids));
         await_drivers(query, &mut handles).await;
         record_extra_metrics(query, std::slice::from_ref(&run));
         query.check_cancelled()?;

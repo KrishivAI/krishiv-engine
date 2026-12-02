@@ -27,7 +27,9 @@ fn driver_orders(root: crate::physical::PhysNode) -> Vec<bool> {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
+            spark_version: None,
         },
     );
     let worker = super::WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));
@@ -93,7 +95,9 @@ fn an_exchange_planned_with_other_columns_fails_to_instantiate() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                no_second_offsets: false,
                 binary_output_style: None,
+                spark_version: None,
             },
         )
     };

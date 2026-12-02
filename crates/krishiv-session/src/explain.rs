@@ -8,15 +8,16 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{ExplainNode, PhysicalPlan, ProviderStatistics, TableProviderResolver};
 use krishiv_optimizer::PlanStats;
 use krishiv_plan::{LogicalPlan, Plan};
 use krishiv_sql::ast::{Explain, SetKind, Statement, TimeZone};
 
 use crate::dataframe::{Analysis, DataFrame, ExplainMode};
-use crate::functions::lit;
-use crate::session::{Session, internal};
+use crate::session::Session;
+
+pub(crate) mod withheld;
 
 impl From<krishiv_sql::ast::ExplainMode> for ExplainMode {
     fn from(mode: krishiv_sql::ast::ExplainMode) -> Self {
@@ -52,8 +53,19 @@ impl Session {
         &self,
         e: &Explain,
         env: crate::session::QueryEnv,
+        text: &str,
         redacted: &krishiv_common::redact::RedactedSql,
     ) -> Result<DataFrame, KrishivError> {
+        // Krishiv's `EXPLAIN FORMAT JSON` (P3-T063 N2): the explained
+        // statement's analyze document. It is analyzed, never run; its
+        // reads are checked as a run checks them.
+        if e.mode == krishiv_sql::ast::ExplainMode::Json {
+            let json = self
+                .analyze_statement((*e.statement).clone(), text, redacted)
+                .await?
+                .to_json();
+            return self.one_row(&json).await;
+        }
         if !matches!(&*e.statement, Statement::Query(_)) {
             let text = command_plan(&e.statement)?;
             return self.one_row(&text).await;
@@ -68,12 +80,24 @@ impl Session {
             &env.identifier_spans,
         )
         .map_err(|e| e.error)?;
+        // The per-query store check (`check_store_options`: `MANAGE` on the cluster while the
+        // session changed a server-scoped store setting) is asked by every analysis: the explained
+        // query's (its trial, then a withheld fallback, which folds a refusal into the text) and
+        // the result frame's. Asked once here, after lowering (a query that does not lower gets
+        // its lowering error) and before either, so one statement gives one refusal report: one
+        // `denied`, one audit record, one count. The same refusal the result frame gave, so the
+        // caller sees the same error.
+        let r = self
+            .check_store_options(&*env.analysis.policy, &env.config, std::iter::empty())
+            .await;
+        crate::access::audit_read(self, &env, r)?;
         let explained = DataFrame::new(self.clone(), Arc::clone(plan.root()));
         let text = match e.mode {
             // Krishiv's extensions (ADR 0023): a query that fails to
             // analyze, plan or run is an error, not part of the text.
             krishiv_sql::ast::ExplainMode::Analyze => {
                 // The query runs here, so its row shows the EXPLAIN statement and its class.
+                // The profile asks what its definer views' queries read (`DataFrame::profiled`).
                 explained.analyzed_in_with_text(env, Some(redacted)).await?;
                 explained
                     .profiled(false)
@@ -82,8 +106,25 @@ impl Session {
                     .to_text(krishiv_exec::profile::TextOptions::default())
             }
             krishiv_sql::ast::ExplainMode::Verbose => explained.verbose().await?.to_text(),
-            mode => explained.explain_text(mode.into(), true).await?,
+            mode => {
+                explained
+                    .explain_for_metadata_text(mode.into(), true)
+                    .await?
+            }
         };
+        // Spark's planning failure is one row per line of its text (`ExplainCommand`), as the
+        // metric-view refusals give it (`failed`).
+        if let Some(rest) = text.strip_prefix(PLANNING_ERROR)
+            && rest.starts_with("\n[INTERNAL_ERROR]")
+        {
+            let rows = std::iter::once(PLANNING_ERROR)
+                .chain(rest.lines().skip(1))
+                .map(|l| vec![Some(l.to_owned())])
+                .collect();
+            return self
+                .string_frame(crate::analyze::command_schema::EXPLAIN, rows)
+                .await;
+        }
         self.one_row(&text).await
     }
 }
@@ -203,22 +244,11 @@ fn command_plan(statement: &Statement) -> Result<String, KrishivError> {
 /// A frame of one row, the string column `plan`.
 impl Session {
     async fn one_row(&self, text: &str) -> Result<DataFrame, KrishivError> {
-        let env = self.query_env();
-        let Statement::Query(q) =
-            krishiv_sql::parse_statement("SELECT 1", &env.parser).map_err(|e| e.error)?
-        else {
-            return Err(internal("SELECT 1 is not a query".to_owned()));
-        };
-        let plan = krishiv_sql::lower_with(
-            &q,
-            krishiv_plan::SourceId(0),
-            self.parser_options().case_sensitive,
+        self.string_frame(
+            crate::analyze::command_schema::EXPLAIN,
+            vec![vec![Some(text.to_owned())]],
         )
-        .map_err(|e| e.error)?;
-        let df = DataFrame::new(self.clone(), Arc::clone(plan.root()))
-            .select([lit(text.to_owned()).alias("plan")]);
-        df.analyzed_in(env).await?;
-        Ok(df)
+        .await
     }
 }
 
@@ -316,7 +346,7 @@ impl DataFrame {
         let analysis = self.analysis().await?;
         let (optimized, physical) = self
             .session
-            .physical_inspected(&analysis.analyzed, &analysis.env)
+            .physical_counted(&analysis.analyzed, &analysis.env)
             .await?;
         Ok(estimate_of(&optimized, &physical, &analysis.env.catalog))
     }
@@ -402,12 +432,30 @@ impl DataFrame {
             Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
             Err(e) => return Err(e),
         };
-        let (optimized, physical) = match self
+        // Before any section shows the analyzed plan: it holds the queries of its definer views
+        // (P3-T062 §2.4).
+        match self
+            .session
+            .authorize_shown_definer_reads(&analysis.analyzed)
+            .await
+        {
+            Ok(()) => {}
+            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) => return Err(e),
+        }
+        let (optimized, physical, scanned) = match self
             .session
             .physical_inspected(&analysis.analyzed, &analysis.env)
             .await
         {
-            Ok((optimized, physical)) => (optimized, physical.explain_all()),
+            Ok((optimized, physical)) => {
+                let scanned: Vec<String> =
+                    krishiv_exec::profile::profile_scans(&physical, &|_| None)
+                        .into_iter()
+                        .map(|s| s.table)
+                        .collect();
+                (optimized, physical.explain_all(), scanned)
+            }
             Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
             Err(e) => return Err(e),
         };
@@ -419,7 +467,7 @@ impl DataFrame {
         let stats = ProviderStatistics(
             Arc::clone(&planned.analysis.env.catalog) as Arc<dyn TableProviderResolver>
         );
-        let mut text = render(mode, &parsed, &planned, &stats);
+        let mut text = krishiv_exec::profile::dense_ids(&render(mode, &parsed, &planned, &stats));
         // Which estimates came from distinct-value samples and which stayed
         // the defaults (only when a table was sampled, so a query that
         // samples nothing prints Spark's text).
@@ -435,8 +483,120 @@ impl DataFrame {
         if let Some(note) = self.session.result_cache_note(&planned.analysis) {
             let _ = write!(text, "\n== Result Cache ==\n{note}\n");
         }
+        // Only with a history that has advice for a table the query reads (P3-T025); read here, after
+        // planning, so no query's planning pays for it.
+        if let Some(section) = self.session.partition_advice_section(&scanned).await {
+            let _ = write!(text, "\n{section}");
+        }
         Ok(text)
     }
+}
+
+impl DataFrame {
+    /// The text of `mode` for a caller that may hold only `Browse` on what the plan reads (Connect
+    /// `AnalyzePlan.explain`, SQL `EXPLAIN`; ADR 0046 §3b, design P3 PR-14d D1). A principal whose
+    /// ordinary (`Select`) analysis passes gets [`Self::explain_text`], unchanged. Otherwise the
+    /// plan is shown with the data withheld ([`Self::explain_withheld`]). The trial analysis logs
+    /// no audit record: its denial is an answer, not a refusal. `cost` keeps `Select`: its numbers
+    /// are the data.
+    pub(crate) async fn explain_for_metadata_text(
+        &self,
+        mode: ExplainMode,
+        lenient: bool,
+    ) -> Result<String, KrishivError> {
+        if mode == ExplainMode::Cost {
+            return self.explain_text(mode, lenient).await;
+        }
+        match self.trial_analysis().await {
+            // An access refusal (a denial, a policy error, a row filter or mask on `Select`):
+            // the withheld plan. Any other failure is the ordinary explain's to show.
+            Err(e)
+                if matches!(
+                    e.error_class(),
+                    ErrorClass::KrishivInsufficientPermissions
+                        | ErrorClass::KrishivUnsupportedFeature
+                ) =>
+            {
+                self.explain_withheld(mode, lenient).await
+            }
+            _ => self.explain_text(mode, lenient).await,
+        }
+    }
+
+    /// The plan of a metadata analysis (catalog tables need `Browse`), planned with no table
+    /// statistics, no planning hints and no distinct-value samples, and without the result-cache
+    /// note; a note line says so. A plan that reads a permanent view still needs `Select` on it:
+    /// the plan shows the inlined body, and a view's text is data (ADR 0046, update 2026-11-12).
+    /// A file listing or footer failure is shown without its
+    /// paths, which can carry partition values.
+    async fn explain_withheld(
+        &self,
+        mode: ExplainMode,
+        lenient: bool,
+    ) -> Result<String, KrishivError> {
+        let parsed = self.plan.to_string();
+        let analysis = match self.metadata_analysis().await {
+            Ok(a) => a,
+            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = self.session.authorize_bodies(&analysis).await {
+            return if lenient {
+                Ok(failed(mode, &parsed, None, &e))
+            } else {
+                Err(e)
+            };
+        }
+        // Its definer views' queries too (P3-T062 §2.4), before any section shows the plan.
+        if let Err(e) = self
+            .session
+            .authorize_shown_definer_reads(&analysis.analyzed)
+            .await
+        {
+            return if lenient {
+                Ok(failed(mode, &parsed, None, &e))
+            } else {
+                Err(e)
+            };
+        }
+        let (optimized, physical) = match self
+            .session
+            .physical_withheld(&analysis.analyzed, &analysis.env)
+            .await
+        {
+            Ok((optimized, physical)) => (optimized, physical.explain_all()),
+            Err(e) => {
+                let e = withheld_error(&e);
+                return if lenient {
+                    Ok(failed(mode, &parsed, Some(&analysis), &e))
+                } else {
+                    Err(e)
+                };
+            }
+        };
+        let stats = ProviderStatistics(withheld::resolver(
+            Arc::clone(&analysis.env.catalog) as Arc<dyn TableProviderResolver>
+        ));
+        let planned = Planned {
+            analysis,
+            optimized,
+            physical,
+        };
+        let mut text = render(mode, &parsed, &planned, &stats);
+        let _ = write!(text, "\n{WITHHELD_NOTE}\n");
+        Ok(text)
+    }
+}
+
+/// The last section of a withheld explain.
+pub(crate) const WITHHELD_NOTE: &str =
+    "== Note ==\nStatistics withheld: the plan is the one chosen with no table statistics.";
+
+/// A planning failure of a withheld explain, without its text: listing a table's files or reading
+/// their footers can fail with a path, and a path can carry partition values (`country=US`). Its
+/// class and SQLSTATE stay; every message parameter is redacted.
+fn withheld_error(e: &KrishivError) -> KrishivError {
+    e.redacted()
 }
 
 fn physical_section(physical: &ExplainNode) -> String {
@@ -547,6 +707,11 @@ fn failed(
     analysis: Option<&Arc<Analysis>>,
     error: &KrishivError,
 ) -> String {
+    // A metric-view read or `measure(..)` left in the plan: Spark's planner fails before any
+    // section prints, and `ExplainCommand` gives the failure's lines whatever the mode.
+    if krishiv_plan::analyzer::is_unplannable(error) {
+        return format!("{PLANNING_ERROR}\n{error}");
+    }
     match mode {
         ExplainMode::Extended => {
             let mut out = format!("== Parsed Logical Plan ==\n{parsed}\n");
@@ -568,6 +733,11 @@ fn failed(
             "{error}\n\n== Optimized Logical Plan ==\n{error}\n\n== Physical Plan ==\n{error}\n\n"
         ),
         ExplainMode::Codegen => format!("{error}\n"),
+        // An access refusal (its parameters already redacted where they are a definer's) is told
+        // as the other forms tell it, never as an empty line (review r7 n6).
+        _ if error.error_class() == ErrorClass::KrishivInsufficientPermissions => {
+            format!("{PLANNING_ERROR}\n{error}")
+        }
         _ => PLANNING_ERROR.to_owned(),
     }
 }

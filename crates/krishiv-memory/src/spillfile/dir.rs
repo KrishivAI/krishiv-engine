@@ -359,6 +359,14 @@ impl SpillScope {
         let _ = self.inner.writer_hook.set(WriterHook(hook));
     }
 
+    /// The drop-behind window of this scope's writers in bytes
+    /// (`krishiv.spill.dropBehindBytes`; 0 when disabled). A writer forces
+    /// writeback once per window and at finish, so files much smaller than
+    /// the window each pay that cost alone.
+    pub fn drop_behind_bytes(&self) -> u64 {
+        self.inner.manager().drop_behind
+    }
+
     /// Starts a spill file for batches of `schema`. `reservation` accounts
     /// the writer's scratch memory (see [`SpillWriter`]); when it comes from
     /// a [`ConsumerHandle`](crate::ConsumerHandle), the finished file is
@@ -647,6 +655,47 @@ fn check_root_is_private(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `root` is a spill directory [`SpillManager::open`] accepts, judged without creating,
+/// locking or removing anything: an existing directory (not a symbolic link) owned by this user,
+/// not writable by group or others, on a file system whose locks can be trusted. A missing `root`
+/// passes (it is created private at start). Meant for `krishiv doctor`, so that a configuration it
+/// passes is one the server accepts.
+///
+/// # Errors
+/// A one-line reason naming what the server would refuse.
+pub fn check_spill_root(root: &Path) -> Result<(), String> {
+    let meta = match fs::symlink_metadata(root) {
+        Ok(m) => m,
+        // Missing, or under a file: `open` would fail on creation, and doctor's own probe says why.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("is a symbolic link".to_owned());
+    }
+    if !meta.is_dir() {
+        return Err("is not a directory".to_owned());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let uid = rustix::process::geteuid().as_raw();
+        validate_owner_and_mode(&meta, uid).map_err(|e| e.to_string())?;
+    }
+    if let Some(fs_type) = network_fs(root) {
+        return Err(format!(
+            "locks do not work reliably on a {fs_type} file system"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 pub(crate) fn validate_owner_and_mode(meta: &fs::Metadata, uid: u32) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -682,6 +731,10 @@ fn network_fs(root: &Path) -> Option<String> {
 
 /// The type of the mount containing `path` in `/proc/self/mounts` text, if
 /// it is a network or FUSE file system.
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(dead_code, reason = "/proc/self/mounts is read on Linux only")
+)]
 pub(crate) fn network_fs_in(mounts: &str, path: &Path) -> Option<String> {
     let fs_type = mount_type_in(mounts, path)?;
     let network = [
@@ -695,6 +748,10 @@ pub(crate) fn network_fs_in(mounts: &str, path: &Path) -> Option<String> {
 
 /// The type of the mount containing `path` in `/proc/self/mounts` text (the
 /// longest matching mount point).
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(dead_code, reason = "/proc/self/mounts is read on Linux only")
+)]
 pub(crate) fn mount_type_in(mounts: &str, path: &Path) -> Option<String> {
     mounts
         .lines()

@@ -346,6 +346,30 @@ fn casts_take_a_type_or_a_ddl_string() {
     assert_eq!(text(&cast(Some(decimal), 0)), "CAST(a AS DECIMAL(10,2))");
 }
 
+/// A cast's type string reads a bare `TIMESTAMP` as `spark.sql.timestampType` names it (Spark
+/// Connect parses it with the session's `DataTypeAstBuilder`), at any depth; a typed cast and
+/// `TIMESTAMP_LTZ` keep their type.
+#[test]
+fn a_cast_type_string_follows_the_session_timestamp_type() {
+    let mut conf = TranslateConf::default();
+    conf.parser.timestamp_ntz = true;
+    let under = |ddl: &str, conf: &TranslateConf| {
+        translate_expression(&cast(Some(CastToType::TypeStr(ddl.into())), 0), conf)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(under("timestamp", &conf), "CAST(a AS TIMESTAMP_NTZ)");
+    assert_eq!(
+        under("array<timestamp>", &conf),
+        "CAST(a AS ARRAY<TIMESTAMP_NTZ>)"
+    );
+    assert_eq!(under("timestamp_ltz", &conf), "CAST(a AS TIMESTAMP)");
+    assert_eq!(
+        under("timestamp", &TranslateConf::default()),
+        "CAST(a AS TIMESTAMP)"
+    );
+}
+
 #[test]
 fn cast_eval_modes() {
     let to = || Some(CastToType::TypeStr("int".into()));
@@ -498,25 +522,6 @@ fn stars() {
 }
 
 #[test]
-fn sql_expression_strings_are_unsupported_for_now() {
-    let sql = expr(ExprType::ExpressionString(expression::ExpressionString {
-        expression: "a > 1".into(),
-    }));
-    let e = err(&sql);
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported
-    );
-    assert!(
-        e.message().contains("EXPRESSION_STRING(4)"),
-        "{}",
-        e.message()
-    );
-    // The expression text is not echoed into the error.
-    assert!(!e.message().contains("a > 1"));
-}
-
-#[test]
 fn unsupported_expression_kinds_are_named() {
     for (kind, name) in [
         (
@@ -524,8 +529,6 @@ fn unsupported_expression_kinds_are_named() {
             "unresolved_regex",
         ),
         (ExprType::SortOrder(Box::default()), "sort_order"),
-        (ExprType::Window(Box::default()), "window"),
-        (ExprType::LambdaFunction(Box::default()), "lambda_function"),
         (
             ExprType::UnresolvedExtractValue(Box::default()),
             "unresolved_extract_value",
@@ -670,4 +673,283 @@ fn on_small_stack(stack: usize, f: impl FnOnce() + Send + 'static) {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn an_expression_string_is_parsed_like_select_expr() {
+    let e = expr(ExprType::ExpressionString(expression::ExpressionString {
+        expression: "a + 1 AS b".to_owned(),
+    }));
+    assert_eq!(text(&e), text_of_sql("a + 1 AS b"));
+    // The parser's own error, with its class, and no echo of the text.
+    let bad = expr(ExprType::ExpressionString(expression::ExpressionString {
+        expression: "CANARY +".to_owned(),
+    }));
+    let e = err(&bad);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::from_name("PARSE_SYNTAX_ERROR").unwrap()
+    );
+}
+
+#[test]
+fn an_expression_string_is_parsed_with_the_conf_parser_options() {
+    // `"x"` is a string literal by default and an identifier under `doubleQuotedIdentifiers`:
+    // the options are the conf's.
+    let e = expr(ExprType::ExpressionString(expression::ExpressionString {
+        expression: "\"x\"".to_owned(),
+    }));
+    let default = translate_expression(&e, &TranslateConf::default()).unwrap();
+    let conf = TranslateConf {
+        parser: krishiv_sql::ParserOptions {
+            double_quoted_identifiers: true,
+            ..krishiv_sql::ParserOptions::default()
+        },
+        ..TranslateConf::default()
+    };
+    let quoted = translate_expression(&e, &conf).unwrap();
+    assert_ne!(default, quoted);
+    // The control: the default options give the same answer as the default conf.
+    let control = TranslateConf {
+        parser: krishiv_sql::ParserOptions::default(),
+        ..TranslateConf::default()
+    };
+    assert_eq!(translate_expression(&e, &control).unwrap(), default);
+}
+
+fn text_of_sql(sql: &str) -> String {
+    krishiv_sql::parse_and_lower_named_expression(
+        sql,
+        &krishiv_sql::ParserOptions::default(),
+        krishiv_plan::SourceId(u32::MAX),
+    )
+    .unwrap()
+    .to_string()
+}
+
+fn lambda_variable(name: &str) -> Expression {
+    expr(ExprType::UnresolvedNamedLambdaVariable(
+        expression::UnresolvedNamedLambdaVariable {
+            name_parts: vec![name.to_owned()],
+        },
+    ))
+}
+
+fn lambda(params: &[&str], body: Expression) -> Expression {
+    expr(ExprType::LambdaFunction(Box::new(
+        expression::LambdaFunction {
+            function: Some(Box::new(body)),
+            arguments: params
+                .iter()
+                .map(|p| expression::UnresolvedNamedLambdaVariable {
+                    name_parts: vec![(*p).to_owned()],
+                })
+                .collect(),
+        },
+    )))
+}
+
+#[test]
+fn a_lambda_is_a_lambda_over_its_variables() {
+    // F.transform(xs, lambda x, i: x + i)
+    let body = func("+", vec![lambda_variable("x"), lambda_variable("i")]);
+    let e = translate_expression(&lambda(&["x", "i"], body), &conf()).unwrap();
+    let ExprNode::Lambda { params, body } = &e.node else {
+        panic!("not a lambda: {e:?}")
+    };
+    assert_eq!(
+        params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["x", "i"]
+    );
+    assert_eq!(body.to_string(), "(x + i)");
+    // As the argument of the call, the way the client sends it.
+    let call = func(
+        "transform",
+        vec![attr("xs"), lambda(&["x"], lambda_variable("x"))],
+    );
+    assert_eq!(text(&call), "transform(xs, (x) -> x)");
+}
+
+#[test]
+fn a_lambda_variable_needs_a_name_and_a_parameter_a_plain_one() {
+    let nameless = expr(ExprType::UnresolvedNamedLambdaVariable(
+        expression::UnresolvedNamedLambdaVariable { name_parts: vec![] },
+    ));
+    assert_eq!(
+        err(&nameless).error_class(),
+        ErrorClass::ConnectInvalidPlanUnresolvedNamedLambdaVariableRequiresNamePart
+    );
+    let qualified = expr(ExprType::LambdaFunction(Box::new(
+        expression::LambdaFunction {
+            function: Some(Box::new(lambda_variable("x"))),
+            arguments: vec![expression::UnresolvedNamedLambdaVariable {
+                name_parts: vec!["a".into(), "b".into()],
+            }],
+        },
+    )));
+    assert_eq!(
+        err(&qualified).error_class(),
+        ErrorClass::KrishivUnsupportedFeature
+    );
+}
+
+#[test]
+fn a_lambda_takes_one_to_three_parameters_each_with_a_name() {
+    for count in [0_usize, 4] {
+        let params: Vec<String> = (0..count).map(|i| format!("x{i}")).collect();
+        let refs: Vec<&str> = params.iter().map(String::as_str).collect();
+        let e = err(&lambda(&refs, lambda_variable("x")));
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::ConnectInvalidPlanLambdaFunctionArgumentCountInvalid
+        );
+        assert!(e.message().contains(&format!("got {count} ones")), "{e}");
+    }
+    let nameless = expr(ExprType::LambdaFunction(Box::new(
+        expression::LambdaFunction {
+            function: Some(Box::new(lambda_variable("x"))),
+            arguments: vec![expression::UnresolvedNamedLambdaVariable { name_parts: vec![] }],
+        },
+    )));
+    assert_eq!(
+        err(&nameless).error_class(),
+        ErrorClass::ConnectInvalidPlanUnresolvedNamedLambdaVariableRequiresNamePart
+    );
+}
+
+#[test]
+fn a_window_expression_carries_partition_order_and_frame() {
+    use expression::window::{
+        WindowFrame,
+        window_frame::{FrameBoundary, FrameType, frame_boundary::Boundary},
+    };
+    let bound = |b| Some(Box::new(FrameBoundary { boundary: Some(b) }));
+    let w = expr(ExprType::Window(Box::new(expression::Window {
+        window_function: Some(Box::new(func("row_number", vec![]))),
+        partition_spec: vec![attr("k")],
+        order_spec: vec![expression::SortOrder {
+            child: Some(Box::new(attr("v"))),
+            direction: expression::sort_order::SortDirection::Ascending as i32,
+            null_ordering: expression::sort_order::NullOrdering::SortNullsFirst as i32,
+        }],
+        frame_spec: Some(Box::new(WindowFrame {
+            frame_type: FrameType::Row as i32,
+            lower: bound(Boundary::Unbounded(true)),
+            upper: bound(Boundary::CurrentRow(true)),
+        })),
+    })));
+    let e = translate_expression(&w, &conf()).unwrap();
+    let krishiv_plan::ExprNode::Window(win) = &e.node else {
+        panic!("a window expression")
+    };
+    let krishiv_plan::WindowSpecRef::Spec(spec) = &win.window else {
+        panic!("an inline window")
+    };
+    assert_eq!(spec.partition_by.len(), 1);
+    assert_eq!(spec.order_by.len(), 1);
+    let frame = spec.frame.as_ref().unwrap();
+    assert_eq!(frame.units, krishiv_plan::FrameUnits::Rows);
+    assert_eq!(frame.lower, krishiv_plan::FrameBound::UnboundedPreceding);
+    assert_eq!(frame.upper, krishiv_plan::FrameBound::CurrentRow);
+
+    // A frame with no lower bound is refused, and so is a missing window function.
+    let no_lower = expr(ExprType::Window(Box::new(expression::Window {
+        window_function: Some(Box::new(func("row_number", vec![]))),
+        frame_spec: Some(Box::new(WindowFrame {
+            frame_type: FrameType::Row as i32,
+            lower: None,
+            upper: bound(Boundary::CurrentRow(true)),
+        })),
+        ..Default::default()
+    })));
+    assert!(translate_expression(&no_lower, &conf()).is_err());
+    let no_function = expr(ExprType::Window(Box::default()));
+    assert!(translate_expression(&no_function, &conf()).is_err());
+}
+
+#[test]
+fn window_frames_take_value_bounds_range_units_and_refuse_an_undefined_type() {
+    use expression::window::{
+        WindowFrame,
+        window_frame::{FrameBoundary, FrameType, frame_boundary::Boundary},
+    };
+    let boundary = |b| Some(Box::new(FrameBoundary { boundary: Some(b) }));
+    let window = |frame_type: FrameType, lower, upper| {
+        expr(ExprType::Window(Box::new(expression::Window {
+            window_function: Some(Box::new(func("sum", vec![attr("v")]))),
+            frame_spec: Some(Box::new(WindowFrame {
+                frame_type: frame_type as i32,
+                lower,
+                upper,
+            })),
+            ..Default::default()
+        })))
+    };
+    let frame_of = |w: &Expression| {
+        let e = translate_expression(w, &conf()).unwrap();
+        let krishiv_plan::ExprNode::Window(win) = &e.node else {
+            panic!("a window expression")
+        };
+        let krishiv_plan::WindowSpecRef::Spec(spec) = &win.window else {
+            panic!("an inline window")
+        };
+        spec.frame.clone().unwrap()
+    };
+    // `rangeBetween(-1, 1)`: value bounds keep their expressions, the units are RANGE.
+    let w = window(
+        FrameType::Range,
+        boundary(Boundary::Value(Box::new(attr("lo")))),
+        boundary(Boundary::Value(Box::new(attr("hi")))),
+    );
+    let f = frame_of(&w);
+    assert_eq!(f.units, krishiv_plan::FrameUnits::Range);
+    assert!(matches!(f.lower, krishiv_plan::FrameBound::Offset(_)));
+    assert!(matches!(f.upper, krishiv_plan::FrameBound::Offset(_)));
+    // CURRENT ROW to UNBOUNDED FOLLOWING.
+    let w = window(
+        FrameType::Row,
+        boundary(Boundary::CurrentRow(true)),
+        boundary(Boundary::Unbounded(true)),
+    );
+    let f = frame_of(&w);
+    assert_eq!(f.lower, krishiv_plan::FrameBound::CurrentRow);
+    assert_eq!(f.upper, krishiv_plan::FrameBound::UnboundedFollowing);
+    // An undefined frame type, and a boundary with nothing set, are refused.
+    let w = window(
+        FrameType::Undefined,
+        boundary(Boundary::CurrentRow(true)),
+        boundary(Boundary::CurrentRow(true)),
+    );
+    assert!(translate_expression(&w, &conf()).is_err());
+    let w = window(
+        FrameType::Row,
+        Some(Box::new(FrameBoundary { boundary: None })),
+        boundary(Boundary::CurrentRow(true)),
+    );
+    assert!(translate_expression(&w, &conf()).is_err());
+}
+
+#[test]
+fn lag_and_lead_without_an_offset_or_default_get_spark_s_constructors() {
+    for name in ["lag", "lead"] {
+        assert_eq!(
+            text(&func(name, vec![attr("id")])),
+            format!("{name}(id, 1, NULL)")
+        );
+        assert_eq!(
+            text(&func(name, vec![attr("id"), lit(LiteralType::Integer(2))])),
+            format!("{name}(id, 2, NULL)")
+        );
+        assert_eq!(
+            text(&func(
+                name,
+                vec![
+                    attr("id"),
+                    lit(LiteralType::Integer(2)),
+                    lit(LiteralType::Integer(7))
+                ]
+            )),
+            format!("{name}(id, 2, 7)")
+        );
+    }
 }

@@ -10,7 +10,7 @@ use krishiv_common::error::KrishivError;
 
 use crate::collation::Collation;
 use crate::error::{self, Result};
-use crate::nested::{ArrayType, MapType, StructField, StructType};
+use crate::nested::{ArrayType, MapType, StructField, StructType, UdtType};
 
 /// A Spark SQL data type.
 ///
@@ -64,6 +64,18 @@ pub enum DataType {
     Timestamp,
     /// `TIMESTAMP_NTZ`: microseconds since the epoch, no time zone.
     TimestampNtz,
+    /// `TIMESTAMP_LTZ(p)`, `7 ≤ p ≤ 9` (Spark 4.3, behind
+    /// `spark.sql.timestampNanosTypes.enabled`): nanoseconds since the epoch, a UTC instant
+    /// shown in the session time zone. Lower precisions are [`Self::Timestamp`].
+    TimestampNanos {
+        /// Fractional digits of seconds, in `7..=9`.
+        precision: u8,
+    },
+    /// `TIMESTAMP_NTZ(p)`, `7 ≤ p ≤ 9`: as [`Self::TimestampNanos`] without a time zone.
+    TimestampNtzNanos {
+        /// Fractional digits of seconds, in `7..=9`.
+        precision: u8,
+    },
     /// `TIME(p)`: nanoseconds since midnight, `0 ≤ p ≤ 6` fractional
     /// digits of seconds. The precision is part of the type only: as in
     /// Spark, a value may carry more digits than `p`.
@@ -110,6 +122,9 @@ pub enum DataType {
     /// Variant v1 encoding (`crate::variant`), held unshredded in memory as
     /// a `(metadata, value)` byte pair. Not orderable and not hashable.
     Variant,
+    /// A user-defined type (Spark's `UserDefinedType`): stored as its underlying SQL type, which is what the
+    /// engine computes on; the type keeps the class names a client needs to rebuild the object.
+    Udt(Arc<UdtType>),
 }
 
 impl PartialEq for DataType {
@@ -120,7 +135,12 @@ impl PartialEq for DataType {
                 c.is_utf8_binary()
             }
             (Self::Decimal(a), Self::Decimal(b)) => a == b,
-            (Self::Time { precision: a }, Self::Time { precision: b }) => a == b,
+            (Self::Time { precision: a }, Self::Time { precision: b })
+            | (Self::TimestampNanos { precision: a }, Self::TimestampNanos { precision: b })
+            | (
+                Self::TimestampNtzNanos { precision: a },
+                Self::TimestampNtzNanos { precision: b },
+            ) => a == b,
             (Self::Geometry { srid: a }, Self::Geometry { srid: b })
             | (Self::Geography { srid: a }, Self::Geography { srid: b }) => a == b,
             (
@@ -134,6 +154,7 @@ impl PartialEq for DataType {
             (Self::Array(a), Self::Array(b)) => a == b,
             (Self::Map(a), Self::Map(b)) => a == b,
             (Self::Struct(a), Self::Struct(b)) => a == b,
+            (Self::Udt(a), Self::Udt(b)) => a == b,
             (a, b) => a.is_payload_free() && std::mem::discriminant(a) == std::mem::discriminant(b),
         }
     }
@@ -152,7 +173,9 @@ impl std::hash::Hash for DataType {
         match this {
             Self::CollatedString(c) => c.hash(state),
             Self::Decimal(d) => d.hash(state),
-            Self::Time { precision } => precision.hash(state),
+            Self::Time { precision }
+            | Self::TimestampNanos { precision }
+            | Self::TimestampNtzNanos { precision } => precision.hash(state),
             Self::Geometry { srid } | Self::Geography { srid } => srid.hash(state),
             Self::YearMonthInterval { start, end } => {
                 start.hash(state);
@@ -165,7 +188,78 @@ impl std::hash::Hash for DataType {
             Self::Array(a) => a.hash(state),
             Self::Map(m) => m.hash(state),
             Self::Struct(st) => st.hash(state),
+            Self::Udt(u) => u.hash(state),
             _ => {}
+        }
+    }
+}
+
+/// The type grammar of a Spark release line: what a type string or a type read from outside may
+/// say. Spark 4.3 added `TIME(7..=9)` and `TIMESTAMP[_NTZ|_LTZ](p)`; the default is 4.3 (the default
+/// profile).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TypeGrammar {
+    /// Spark 4.2 and older: `TIME(0..=6)`, no timestamp precision.
+    V4_2,
+    /// Spark 4.3: `TIME(0..=9)`, `TIMESTAMP[_NTZ|_LTZ](6)` is the microsecond type and 7..=9 the
+    /// nanosecond types, which the grammar refuses (`FEATURE_NOT_ENABLED` is the session's to raise).
+    #[default]
+    V4_3,
+    /// Spark 4.3 with `spark.sql.timestampNanosTypes.enabled`: `TIMESTAMP[_NTZ|_LTZ](7..=9)` builds
+    /// the nanosecond types.
+    V4_3Nanos,
+}
+
+impl TypeGrammar {
+    /// The grammar of a session whose profile is Spark 4.3 or later (`spark_4_3`) or older.
+    #[must_use]
+    pub const fn new(spark_4_3: bool) -> Self {
+        if spark_4_3 { Self::V4_3 } else { Self::V4_2 }
+    }
+
+    /// `self` with the nanosecond timestamp types on (`spark.sql.timestampNanosTypes.enabled`);
+    /// Spark 4.2 and older never have them.
+    #[must_use]
+    pub const fn with_nanos(self, enabled: bool) -> Self {
+        match self {
+            Self::V4_2 => Self::V4_2,
+            Self::V4_3 | Self::V4_3Nanos => {
+                if enabled {
+                    Self::V4_3Nanos
+                } else {
+                    Self::V4_3
+                }
+            }
+        }
+    }
+
+    /// Whether `TIMESTAMP[_NTZ|_LTZ](p)` is part of the grammar (Spark 4.3).
+    #[must_use]
+    pub const fn has_timestamp_precision(self) -> bool {
+        !matches!(self, Self::V4_2)
+    }
+
+    /// Whether `TIMESTAMP[_NTZ|_LTZ](7..=9)` builds the nanosecond types.
+    #[must_use]
+    pub const fn nanos_types(self) -> bool {
+        matches!(self, Self::V4_3Nanos)
+    }
+
+    /// The largest `TIME` precision the grammar takes.
+    #[must_use]
+    pub const fn max_time_precision(self) -> u8 {
+        match self {
+            Self::V4_2 => 6,
+            Self::V4_3 | Self::V4_3Nanos => DataType::TIME_MAX_PRECISION,
+        }
+    }
+
+    /// The release whose error texts this grammar's refusals use.
+    #[must_use]
+    pub const fn release(self) -> krishiv_common::error::SparkRelease {
+        match self {
+            Self::V4_2 => krishiv_common::error::SparkRelease::V4_2,
+            Self::V4_3 | Self::V4_3Nanos => krishiv_common::error::SparkRelease::V4_3,
         }
     }
 }
@@ -193,13 +287,16 @@ impl DataType {
             Self::CollatedString(_)
             | Self::Decimal(_)
             | Self::Time { .. }
+            | Self::TimestampNanos { .. }
+            | Self::TimestampNtzNanos { .. }
             | Self::Geometry { .. }
             | Self::Geography { .. }
             | Self::YearMonthInterval { .. }
             | Self::DayTimeInterval { .. }
             | Self::Array(_)
             | Self::Map(_)
-            | Self::Struct(_) => false,
+            | Self::Struct(_)
+            | Self::Udt(_) => false,
         }
     }
 }
@@ -321,7 +418,7 @@ impl DataType {
     pub const MAX_TO_STRING_FIELDS: usize = 25;
 
     /// Spark's `TimeType.MAX_PRECISION`.
-    pub const TIME_MAX_PRECISION: u8 = 6;
+    pub const TIME_MAX_PRECISION: u8 = 9;
     /// Spark's default precision of `TIME` (`TimeType.DEFAULT_PRECISION`).
     pub const TIME_DEFAULT_PRECISION: u8 = 6;
 
@@ -375,7 +472,45 @@ impl DataType {
                 .fields()
                 .iter()
                 .any(|f| f.data_type().contains_collation()),
+            Self::Udt(u) => u.sql_type().contains_collation(),
             _ => false,
+        }
+    }
+
+    /// The largest `TIME` precision in this type (nested types included); `None` without one.
+    #[must_use]
+    pub fn max_time_precision(&self) -> Option<u8> {
+        match self {
+            Self::Time { precision } => Some(*precision),
+            Self::Array(a) => a.element_type().max_time_precision(),
+            Self::Map(m) => m
+                .key_type()
+                .max_time_precision()
+                .max(m.value_type().max_time_precision()),
+            Self::Struct(s) => s
+                .fields()
+                .iter()
+                .filter_map(|f| f.data_type().max_time_precision())
+                .max(),
+            Self::Udt(u) => u.sql_type().max_time_precision(),
+            _ => None,
+        }
+    }
+
+    /// `self`, or `UNSUPPORTED_TIME_PRECISION` (worded as Spark 4.2 words it) when `grammar` is
+    /// [`TypeGrammar::V4_2`] and the type holds a `TIME(7..=9)`, which only Spark 4.3 has. For a
+    /// type read from outside (schema JSON, Spark Connect) under an older profile.
+    ///
+    /// # Errors
+    /// As above.
+    pub fn in_grammar(self, grammar: TypeGrammar) -> Result<Self> {
+        match self.max_time_precision() {
+            Some(p)
+                if grammar == TypeGrammar::V4_2 && p > TypeGrammar::V4_2.max_time_precision() =>
+            {
+                Err(error::time_precision(&p.to_string()))
+            }
+            _ => Ok(self),
         }
     }
 
@@ -475,6 +610,8 @@ impl DataType {
             Self::Struct(s) => Self::Struct(StructType::new(s.fields().iter().map(|f| {
                 StructField::new(f.name(), f.data_type().collation_key_type(), f.nullable())
             }))),
+            // A user-defined type is physically its storage type.
+            Self::Udt(u) => u.sql_type().collation_key_type(),
             other => other.clone(),
         }
     }
@@ -489,10 +626,40 @@ impl DataType {
     /// `TIME(precision)`.
     ///
     /// # Errors
-    /// `UNSUPPORTED_TIME_PRECISION` when `precision > 6`.
+    /// `UNSUPPORTED_TIME_PRECISION` when `precision > 9` (Spark 4.3's `TimeType.MAX_PRECISION`;
+    /// the front ends refuse 7..=9 under an older profile).
     pub fn time(precision: u32) -> Result<Self> {
         match u8::try_from(precision) {
             Ok(p) if p <= Self::TIME_MAX_PRECISION => Ok(Self::Time { precision: p }),
+            _ => Err(error::time_precision(&precision.to_string())
+                .in_release(krishiv_common::error::SparkRelease::V4_3)),
+        }
+    }
+
+    /// `TIMESTAMP_LTZ(precision)`: [`Self::Timestamp`] up to 6, [`Self::TimestampNanos`] for 7-9.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_TIME_PRECISION` when `precision > 9`.
+    pub fn timestamp_ltz(precision: u32) -> Result<Self> {
+        match precision {
+            0..=6 => Ok(Self::Timestamp),
+            7..=9 => Ok(Self::TimestampNanos {
+                precision: u8::try_from(precision).unwrap_or(Self::TIME_MAX_PRECISION),
+            }),
+            _ => Err(error::time_precision(&precision.to_string())),
+        }
+    }
+
+    /// `TIMESTAMP_NTZ(precision)`: [`Self::TimestampNtz`] up to 6, [`Self::TimestampNtzNanos`] for 7-9.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_TIME_PRECISION` when `precision > 9`.
+    pub fn timestamp_ntz(precision: u32) -> Result<Self> {
+        match precision {
+            0..=6 => Ok(Self::TimestampNtz),
+            7..=9 => Ok(Self::TimestampNtzNanos {
+                precision: u8::try_from(precision).unwrap_or(Self::TIME_MAX_PRECISION),
+            }),
             _ => Err(error::time_precision(&precision.to_string())),
         }
     }
@@ -544,6 +711,8 @@ impl DataType {
             Self::Decimal(_)
             | Self::CollatedString(_)
             | Self::Time { .. }
+            | Self::TimestampNanos { .. }
+            | Self::TimestampNtzNanos { .. }
             | Self::Geometry { .. }
             | Self::Geography { .. }
             | Self::YearMonthInterval { .. }
@@ -558,6 +727,8 @@ impl DataType {
             Self::Decimal(d) => format!("decimal({},{})", d.precision, d.scale),
             Self::CollatedString(c) => format!("string collate {c}"),
             Self::Time { precision } => format!("time({precision})"),
+            Self::TimestampNanos { precision } => format!("timestamp_ltz({precision})"),
+            Self::TimestampNtzNanos { precision } => format!("timestamp_ntz({precision})"),
             Self::Geometry { srid } => format!("geometry({srid})"),
             Self::Geography { srid } => format!("geography({srid})"),
             Self::YearMonthInterval { start, end } => interval_string(start.name(), end.name()),
@@ -637,6 +808,12 @@ impl DataType {
                 });
                 out.push_str(&c.to_string());
             }
+            // Spark 4.2.0 (checked on a real run): `simpleString` is the type name, `catalogString` and `sql` are the
+            // storage type's.
+            Self::Udt(u) => match how {
+                Render::Simple => out.push_str(&u.type_name()),
+                Render::Catalog | Render::Sql => u.sql_type().render_into(how, out),
+            },
             atomic if sql => out.push_str(&atomic.atomic_simple_string().to_ascii_uppercase()),
             atomic => out.push_str(&atomic.atomic_simple_string()),
         }
@@ -657,8 +834,8 @@ impl DataType {
             Self::Binary => "binary",
             Self::Decimal(_) => "decimal",
             Self::Date => "date",
-            Self::Timestamp => "timestamp",
-            Self::TimestampNtz => "timestamp_ntz",
+            Self::Timestamp | Self::TimestampNanos { .. } => "timestamp",
+            Self::TimestampNtz | Self::TimestampNtzNanos { .. } => "timestamp_ntz",
             Self::Time { .. } => "time",
             Self::Geometry { .. } => "geometry",
             Self::Geography { .. } => "geography",
@@ -669,6 +846,7 @@ impl DataType {
             Self::Map(_) => "map",
             Self::Struct(_) => "struct",
             Self::Variant => "variant",
+            Self::Udt(_) => "udt",
         }
     }
 }

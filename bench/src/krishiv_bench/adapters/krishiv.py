@@ -14,8 +14,9 @@ views at ``setup()`` (no pre-loading, for parity with the other adapters), then 
   for correctness checks. The generic suite runner times this call, so use ``abba`` for Krishiv timings.
 
 Build the runner first (the shipped build level, see bench/README.md):
-``RUSTFLAGS='-C target-cpu=x86-64-v3' cargo build --profile dist -p krishiv-bench-runner``
-(path override: ``--runner PATH`` on the CLI, which wins over ``$KRISHIV_BENCH_RUNNER``).
+``cargo xtask pgo runner`` (``RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries'``
+plus the checked-in PGO profile, ``cargo build --profile dist -p krishiv-bench-runner``; path override:
+``--runner PATH`` on the CLI, which wins over ``$KRISHIV_BENCH_RUNNER``).
 Extra session settings go through ``conf`` (``--conf key=value`` on the runner).
 """
 
@@ -32,6 +33,7 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
+from . import session_modes
 from .base import Dataset, Engine, Measure, Query
 from .proc_mem import TreeProc, tree_measure
 
@@ -73,14 +75,17 @@ class KrishivEngine(Engine):
         tables: dict[str, list[str]] | None = None,
         checksum_in_run: bool = False,
     ):
-        self.threads = threads or os.cpu_count() or 1
+        # The cores this process may run on (affinity, cgroup v2 quota), as the session modes use: under `taskset`,
+        # os.cpu_count() would give the runner more threads than cores and the mode comparison would not be alike.
+        self.threads = threads or session_modes.usable_cores()
         self.memory_limit = memory_limit
         # Time with ``RUN_CHECKED``: the runner also returns the result's checksum, taken after the seconds, so the
         # timed run itself is verified (see ``timed_run``). Off by default: it holds the result a little longer.
         self.checksum_in_run = checksum_in_run
         self._run_checksum: dict | None = None
         self.binary = runner_binary(binary)
-        self.conf = list(conf or [])
+        self._explicit_conf = list(conf or [])  # `--conf` as given; `setup` adds the dataset's defaults to a copy
+        self.conf = list(self._explicit_conf)  # the effective settings of the current (or last) dataset
         # Tables read from URLs (``--table NAME=URL``: s3://, https://, hf://); when given, the dataset
         # directory is not read (the runner is started without ``--data``).
         self.tables = {name: list(urls) for name, urls in (tables or {}).items()}
@@ -125,7 +130,10 @@ class KrishivEngine(Engine):
         return {"allocator": "mimalloc", "runner": f"krishiv-bench-runner ({build['build_profile']})", **build}
 
     def _runner_build(self) -> dict[str, str]:
-        """The runner's own ``--build-info`` (``profile=dist target-cpu=x86-64-v3``), so a result says what it measured.
+        """The runner's own ``--build-info`` (``profile=dist target-cpu=x86-64-v3 branch-align=32B pgo=use
+        kernel-target=x86_64v4``), so a result says what it measured. ``branch_align``, ``pgo`` and ``kernel_target``
+        (the kernel copies the run uses: the CPU's best, lowered by ``KRISHIV_KERNEL_TARGET``) are present only when
+        the runner reports them.
 
         ``unknown`` when the binary cannot say (missing, too old, or run on a CPU below its build level).
         """
@@ -133,13 +141,23 @@ class KrishivEngine(Engine):
             self._build = {"build_profile": "unknown", "target_cpu": "unknown"}
             try:
                 out = subprocess.run(
-                    [str(self.binary), "--build-info"], capture_output=True, text=True, timeout=30, check=True
+                    [*self.launcher, str(self.binary), "--build-info"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=True,
                 ).stdout
                 fields = dict(kv.split("=", 1) for kv in out.split() if "=" in kv)
                 self._build = {
                     "build_profile": fields.get("profile", "unknown"),
                     "target_cpu": fields.get("target-cpu", "unknown"),
                 }
+                if "branch-align" in fields:
+                    self._build["branch_align"] = fields["branch-align"]
+                if "pgo" in fields:
+                    self._build["pgo"] = fields["pgo"]
+                if "kernel-target" in fields:
+                    self._build["kernel_target"] = fields["kernel-target"]
             except (OSError, subprocess.SubprocessError):
                 pass
         return self._build
@@ -154,8 +172,7 @@ class KrishivEngine(Engine):
         assert self._dataset is not None, "setup() not called"
         if not self.binary.exists():
             raise FileNotFoundError(
-                f"{self.binary} missing: "
-                "RUSTFLAGS='-C target-cpu=x86-64-v3' cargo build --profile dist -p krishiv-bench-runner"
+                f"{self.binary} missing: cargo xtask pgo runner (the profiled dist build of krishiv-bench-runner)"
             )
         cmd = [
             *self.launcher,
@@ -261,6 +278,17 @@ class KrishivEngine(Engine):
     def setup(self, dataset: Dataset) -> None:
         self._tmp.mkdir(parents=True, exist_ok=True)  # `teardown()` removes it; setup may run again
         self._dataset = dataset
+        # Settings the dataset's queries need (the asof suite's `spark.sql.join.asofJoin.enabled`); an explicit
+        # `--conf` of the same key wins.
+        # Rebuilt per setup, so one dataset's defaults never carry over to the next.
+        self.conf = list(self._explicit_conf)
+        conf_file = Path(dataset.root) / "session.conf"
+        if conf_file.is_file():
+            given = {k for k, _ in self._explicit_conf}
+            for line in conf_file.read_text().splitlines():
+                k, sep, v = line.strip().partition("=")
+                if sep and k not in given:
+                    self.conf.append((k, v))
         self._start()
 
     def timed_run(self, query: Query) -> tuple[int, float]:

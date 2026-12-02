@@ -5,6 +5,7 @@
 //! |---|---|
 //! | footer / metadata cannot be decoded | `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` |
 //! | data cannot be decoded | `FAILED_READ_FILE.NO_HINT` |
+//! | a compressed chunk inflates past the reader's limit | `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` |
 //! | a `STRING` value is not valid UTF-8 | `INVALID_UTF8_STRING` |
 //! | the store failed (after retries, or with a non-retryable error) | `KRISHIV_OBJECT_STORE_REQUEST_FAILED` |
 //! | the file was deleted after listing | `FAILED_READ_FILE.FILE_NOT_EXIST` |
@@ -25,9 +26,9 @@ use std::fmt;
 
 use krishiv_common::error::{
     FailedReadFileCannotReadFileFooter, FailedReadFileFileNotExist, FailedReadFileNoHint,
-    FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String, KrishivError,
-    KrishivFileChangedDuringRead, KrishivObjectStoreRequestFailed, KrishivUnsupportedFeature,
-    OperationCanceled, TaskWriteFailed,
+    FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String,
+    KrishivCompressedChunkTooLarge, KrishivError, KrishivFileChangedDuringRead,
+    KrishivObjectStoreRequestFailed, KrishivUnsupportedFeature, OperationCanceled, TaskWriteFailed,
 };
 
 /// Result alias for this crate.
@@ -47,6 +48,15 @@ pub enum FormatError {
     CorruptFooter(String),
     /// Data cannot be decoded (truncated column chunk, bad checksum).
     Corrupt(String),
+    /// One chunk of a compressed file inflates past what the reader holds at
+    /// once: a resource limit, not [`Self::Corrupt`] (the file may be valid),
+    /// so `ignoreCorruptFiles` does not skip it.
+    ChunkTooLarge {
+        /// The codec's file suffix without the dot, e.g. `zst`.
+        codec: String,
+        /// The most bytes held.
+        limit: usize,
+    },
     /// A column's stored type cannot be read as the requested type.
     TypeMismatch {
         /// The column, e.g. `[a, b]`.
@@ -89,6 +99,12 @@ impl FormatError {
                 }
                 .into()
             }
+            Self::ChunkTooLarge { codec, limit } => KrishivCompressedChunkTooLarge {
+                codec,
+                path: path.to_owned(),
+                limit: limit.to_string(),
+            }
+            .into(),
             Self::InvalidUtf8(reason) => InvalidUtf8String {
                 str: format!("a STRING value in {path} ({reason})"),
             }
@@ -112,6 +128,17 @@ impl FormatError {
             Self::Other(e) => e,
         }
     }
+
+    /// This error classified for the file printed as `path`, so that a caller
+    /// labelling errors with another file of a read (schema inference over
+    /// several files) leaves it as it is.
+    #[must_use]
+    pub(crate) fn at(self, path: &str) -> Self {
+        match self {
+            Self::Other(_) => self,
+            e => Self::Other(e.into_error(path)),
+        }
+    }
 }
 
 impl fmt::Display for FormatError {
@@ -119,6 +146,9 @@ impl fmt::Display for FormatError {
         match self {
             Self::CorruptFooter(r) => write!(f, "cannot read footer: {r}"),
             Self::Corrupt(r) => write!(f, "corrupt data: {r}"),
+            Self::ChunkTooLarge { codec, limit } => {
+                write!(f, "a {codec} chunk inflates past {limit} bytes")
+            }
             Self::InvalidUtf8(r) => write!(f, "invalid UTF-8 in a string: {r}"),
             Self::WriteFailed(r) => write!(f, "cannot write: {r}"),
             Self::Failed(e) => write!(f, "cannot read: {e}"),
@@ -177,13 +207,16 @@ pub(crate) fn changed(path: &str, version: &str) -> KrishivError {
     .into()
 }
 
-/// `TASK_WRITE_FAILED` with the reason logged.
+/// `TASK_WRITE_FAILED` with the reason logged and carried as the cause (Spark's `Caused by:` line),
+/// so an operator finds the OS error (`Permission denied`, `No space left on device`) in the server log
+/// and the cause chain; a client sees the class, the SQLSTATE and the `error_id` (the cause's audience
+/// is `Operator`, so its text is redacted for clients).
 pub(crate) fn write_failed(path: &str, reason: &str) -> KrishivError {
     tracing::warn!(path, reason, "file write failed");
-    TaskWriteFailed {
+    KrishivError::from(TaskWriteFailed {
         path: path.to_owned(),
-    }
-    .into()
+    })
+    .with_cause(internal(reason))
 }
 
 /// `KRISHIV_UNSUPPORTED_FEATURE`.

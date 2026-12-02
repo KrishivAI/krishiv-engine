@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use arrow_schema::SchemaRef;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
 use krishiv_common::config::Config;
+use krishiv_common::error::{ErrorClass, FailedReadFileNoHint, KrishivError};
 use krishiv_io::split::SplitConfig;
 use krishiv_io::{
     FileFormat, FileRef, FileStatistics, FormatOptions, IoContext, MetadataNeeds, ScalarValue,
@@ -20,7 +21,7 @@ use krishiv_types::DecimalType;
 
 use super::table::TableProvider;
 use crate::error::Result;
-use crate::operators::{FileScan, ScanPushdown};
+use crate::operators::{FileScan, PathRoots, ScanPushdown};
 
 /// Pending footer reads of [`FileTable::open`], in multiples of the
 /// stores' request limit: enough to keep that many requests in flight
@@ -35,6 +36,9 @@ pub struct FileTable {
     scan: FileScan,
     statistics: Option<TableStats>,
     units: Option<u64>,
+    /// Per column, the mean unit's `max - min` over the table's own `max - min`
+    /// ([`TableProvider::unit_spread`]).
+    spread: HashMap<String, f64>,
     /// The I/O the table reads through (footers, samples).
     io: IoContext,
     /// The table's columns as the analyzer resolved them.
@@ -51,6 +55,13 @@ pub struct FileTable {
     /// What each [`sample_distinct`](Self::sample_distinct) call did, in
     /// order; shared by the clones of the table.
     outcomes: Arc<Mutex<Vec<super::ndv_sample::SampleOutcome>>>,
+    /// Column sets a key count proved unique (design P2b A5 (d)); shared by
+    /// the clones of the table.
+    keys: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Column sets the optimizer asked to have counted, not yet taken.
+    wanted: Arc<Mutex<Vec<Vec<String>>>>,
+    /// What each [`discover_unique`](Self::discover_unique) call did.
+    key_outcomes: Arc<Mutex<Vec<super::key_count::KeyOutcome>>>,
 }
 
 impl FileTable {
@@ -60,8 +71,14 @@ impl FileTable {
     /// (`spark.sql.files.maxPartitionBytes`, ...) over `worker_slots`
     /// drivers.
     ///
+    /// A file whose metadata read fails with an error the read's scan
+    /// settings skip (`ignoreCorruptFiles` for a footer that cannot be read,
+    /// `ignoreMissingFiles` for a file deleted after the listing; the read's
+    /// own option, else `spark.sql.files.*`, [`ScanOptions::for_read`]) is
+    /// left out of the table, as Spark's scan skips it.
+    ///
     /// # Errors
-    /// Errors reading a file's metadata.
+    /// Errors reading a file's metadata that the scan settings do not skip.
     pub async fn open(
         format: Arc<dyn FileFormat>,
         io: IoContext,
@@ -83,12 +100,28 @@ impl FileTable {
         // general enough), so it could not run on a multi-threaded
         // runtime's task.
         let width = io.config().max_concurrent_requests.max(1);
+        let scan_options = ScanOptions::for_read(config, &options);
         let mut stats: Option<FileStatistics> = None;
         let mut known = true;
         let mut units = Some(0_u64);
         let mut file_rows = Vec::with_capacity(files.len());
-        let read = |f| io.read_metadata(format.as_ref(), f, MetadataNeeds::default(), &options);
-        in_order(&files, width, read, |meta| {
+        let mut kept = Vec::with_capacity(files.len());
+        in_order(&files, width, |f| {
+            let read = io.read_metadata(format.as_ref(), f, MetadataNeeds::default(), &options);
+            let path = f.display_path();
+            async move {
+                match read.await {
+                    Ok(meta) => Ok(Some(meta)),
+                    Err(e) if scan_options.skips(&e) => {
+                        tracing::warn!(path, error = %e, "skipped a file whose metadata cannot be read");
+                        Ok(None)
+                    }
+                    Err(e) => Err(scan_failure(e)),
+                }
+            }
+        }, |meta| {
+            kept.push(meta.is_some());
+            let Some(meta) = meta else { return };
             let s = meta.statistics();
             known &= s.rows.exact().is_some();
             file_rows.push(s.rows.exact().copied());
@@ -101,10 +134,23 @@ impl FileTable {
             });
         })
         .await?;
+        let spread = stats
+            .as_ref()
+            .zip(units)
+            .map(|(s, u)| unit_spread(s, u, &table))
+            .unwrap_or_default();
         let statistics = known
             .then(|| stats.map(|s| table_stats(&s, &table)))
             .flatten();
-        let scan_options = ScanOptions::from_config(config);
+        let files = if kept.iter().all(|k| *k) {
+            files
+        } else {
+            files
+                .into_iter()
+                .zip(kept)
+                .filter_map(|(f, k)| k.then_some(f))
+                .collect()
+        };
         let scan = FileScan::new(
             format,
             io.clone(),
@@ -113,11 +159,17 @@ impl FileTable {
             options,
             scan_options,
             SplitConfig::from_config(config, worker_slots),
+        )
+        .with_case_sensitive(
+            config
+                .get_unregistered("spark.sql.caseSensitive")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
         );
         Ok(Self {
             scan,
             statistics,
             units,
+            spread,
             io,
             table,
             file_rows,
@@ -125,6 +177,9 @@ impl FileTable {
             scan_options,
             sampled: Arc::default(),
             outcomes: Arc::default(),
+            keys: Arc::default(),
+            wanted: Arc::default(),
+            key_outcomes: Arc::default(),
         })
     }
 }
@@ -151,6 +206,30 @@ impl TableProvider for FileTable {
     fn scan_units(&self) -> Option<u64> {
         self.units
     }
+
+    fn unit_spread(&self, column: &str) -> Option<f64> {
+        self.spread.get(column).copied()
+    }
+
+    fn unique_keys(&self) -> Vec<Vec<String>> {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn want_unique(&self, columns: &[String]) {
+        let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        if !wanted.iter().any(|w| w.as_slice() == columns) {
+            wanted.push(columns.to_vec());
+        }
+    }
+
+    /// Parquet files declare each row group's row count, so a scan that
+    /// reads no column still returns every row.
+    fn reads_rows_without_columns(&self) -> bool {
+        self.scan.format().name() == "parquet"
+    }
 }
 
 impl FileTable {
@@ -161,6 +240,14 @@ impl FileTable {
     pub fn with_partition_columns(mut self, columns: Vec<arrow_schema::FieldRef>) -> Self {
         self.partition_columns = columns.iter().map(|f| f.name().clone()).collect();
         self.scan = self.scan.with_partition_columns(columns);
+        self
+    }
+
+    /// The same table printing its files' `_metadata.file_path` under `roots` (see
+    /// [`FileScan::with_path_roots`]).
+    #[must_use]
+    pub fn with_path_roots(mut self, roots: PathRoots) -> Self {
+        self.scan = self.scan.with_path_roots(roots);
         self
     }
 
@@ -238,6 +325,42 @@ impl FileTable {
             .push(outcome);
     }
 
+    /// The column sets the optimizer asked to have counted since the last
+    /// call ([`TableProvider::want_unique`]), in the order asked.
+    #[must_use]
+    pub fn take_wanted(&self) -> Vec<Vec<String>> {
+        std::mem::take(&mut *self.wanted.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// What the table's key counts did (design P2b A5 (d)), in order.
+    #[must_use]
+    pub fn key_outcomes(&self) -> Vec<super::key_count::KeyOutcome> {
+        self.key_outcomes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keeps `outcome` for [`Self::key_outcomes`] and returns it.
+    pub(super) fn keep_outcome(
+        &self,
+        outcome: super::key_count::KeyOutcome,
+    ) -> super::key_count::KeyOutcome {
+        self.key_outcomes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(outcome.clone());
+        outcome
+    }
+
+    /// Keeps `columns` (sorted) as a proven key.
+    pub(super) fn keep_key(&self, columns: &[String]) {
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        if !keys.iter().any(|k| k.as_slice() == columns) {
+            keys.push(columns.to_vec());
+        }
+    }
+
     /// Keeps the distinct count `sample` gives `name` in a table of `rows`.
     pub(super) fn keep_sample(&self, name: &str, sample: &krishiv_io::DistinctSample, rows: u64) {
         let distinct = super::ndv_sample::estimate(sample, rows);
@@ -272,6 +395,20 @@ where
     Ok(())
 }
 
+/// A metadata read error as the scan reports it. Schema inference read the
+/// first file (every file under `mergeSchema`) before the table opens, so a
+/// footer that fails here is one Spark meets only in its scan, which wraps
+/// it as `FAILED_READ_FILE.NO_HINT` with the footer error as its cause.
+fn scan_failure(e: KrishivError) -> KrishivError {
+    if e.error_class() != ErrorClass::FailedReadFileCannotReadFileFooter {
+        return e;
+    }
+    let Some((_, path)) = e.message_parameters().iter().find(|(k, _)| *k == "path") else {
+        return e;
+    };
+    KrishivError::from(FailedReadFileNoHint { path: path.clone() }).with_cause(e)
+}
+
 /// The statistics of two files together.
 fn merge(mut acc: FileStatistics, s: &FileStatistics) -> FileStatistics {
     use krishiv_io::Precision;
@@ -286,11 +423,45 @@ fn merge(mut acc: FileStatistics, s: &FileStatistics) -> FileStatistics {
             return false;
         };
         c.null_count = add(&c.null_count, &o.null_count);
+        c.unit_width_sum = c.unit_width_sum.zip(o.unit_width_sum).map(|(a, b)| a + b);
         c.min = pick(&c.min, &o.min, Ordering::Less);
         c.max = pick(&c.max, &o.max, Ordering::Greater);
         true
     });
     acc
+}
+
+/// Per top-level integer or date column, the mean unit's `max - min` over the
+/// table's `max - min` (`units` units in all): near 0 for a column written in
+/// order, near 1 for one spread over every unit. Columns of one value are left out.
+fn unit_spread(s: &FileStatistics, units: u64, table: &SchemaRef) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    if units == 0 {
+        return out;
+    }
+    for c in &s.columns {
+        let [name] = c.path.0.as_slice() else {
+            continue;
+        };
+        // Only a column of the table, as `table_stats` reads them.
+        if !table.fields().iter().any(|f| f.name() == name) {
+            continue;
+        }
+        let range = c
+            .min
+            .exact()
+            .and_then(integral)
+            .zip(c.max.exact().and_then(integral))
+            .map(|(lo, hi)| hi.saturating_sub(lo));
+        if let (Some(sum), Some(range)) = (c.unit_width_sum, range)
+            && range > 0
+        {
+            #[expect(clippy::cast_precision_loss, reason = "a costing statistic")]
+            let (units, range) = (units as f64, range as f64);
+            out.insert(name.clone(), (sum / units / range).clamp(0.0, 1.0));
+        }
+    }
+    out
 }
 
 /// The smaller (`Less`) or larger of two exact bounds.
@@ -434,6 +605,47 @@ mod tests {
         config: &Config,
     ) -> impl Future<Output = Result<FileTable>> + Send + '_ {
         FileTable::open(format, io, table, files, options, config, 1)
+    }
+
+    /// A column's spread is its mean unit width over its range, summed over files by `merge`;
+    /// a column without unit widths, of one value or not integral has none.
+    #[test]
+    fn unit_spread_is_the_mean_unit_width_over_the_range() {
+        use krishiv_io::{ColumnPath, ColumnStatistics, Precision};
+        let file = |lo: i64, hi: i64, width: Option<f64>| {
+            let mut s = FileStatistics::with_rows(Precision::Exact(100));
+            let col = |name: &str, lo: ScalarValue, hi: ScalarValue| {
+                let mut c = ColumnStatistics::new(ColumnPath::new(name));
+                c.min = Precision::Exact(lo);
+                c.max = Precision::Exact(hi);
+                c.unit_width_sum = width;
+                c
+            };
+            s.columns = vec![
+                col("k", ScalarValue::Int64(lo), ScalarValue::Int64(hi)),
+                col("one", ScalarValue::Int64(7), ScalarValue::Int64(7)),
+                col("f", ScalarValue::Float64(0.0), ScalarValue::Float64(1.0)),
+            ];
+            s
+        };
+        // Two files of 5 units each, 0..=999 and 1000..=1999, each unit 20 wide.
+        let both = merge(file(0, 999, Some(100.0)), &file(1000, 1999, Some(100.0)));
+        let schema = |names: &[&str]| -> SchemaRef {
+            let fields: Vec<arrow_schema::Field> = names
+                .iter()
+                .map(|n| arrow_schema::Field::new(*n, arrow_schema::DataType::Int64, true))
+                .collect();
+            Arc::new(arrow_schema::Schema::new(fields))
+        };
+        let table = schema(&["k", "one", "f"]);
+        let spread = unit_spread(&both, 10, &table);
+        assert!((spread["k"] - 20.0 / 1999.0).abs() < 1e-12, "{spread:?}");
+        assert!(!spread.contains_key("one") && !spread.contains_key("f"));
+        assert!(unit_spread(&both, 0, &table).is_empty());
+        // A file column the table does not have has none.
+        assert!(unit_spread(&both, 10, &schema(&["one"])).is_empty());
+        let unknown = merge(file(0, 999, Some(100.0)), &file(1000, 1999, None));
+        assert!(unit_spread(&unknown, 10, &table).is_empty());
     }
 
     /// Counts live futures: one more while a [`Live`] exists.

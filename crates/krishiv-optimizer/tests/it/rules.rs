@@ -182,6 +182,27 @@ const CASES: &[(&str, &str)] = &[
         "push_union_widened_branch",
         "SELECT * FROM (SELECT a FROM t UNION ALL SELECT c FROM t) x WHERE a > 1",
     ),
+    // `DropEmptyUnionInputs` (Spark's `PropagateEmptyRelation` union case): the first input
+    // dropped, so a projection gives the rest the union's ids.
+    (
+        "drop_empty_union_first_input",
+        "SELECT * FROM (SELECT a, 's' AS k FROM t UNION ALL SELECT a, 'u' AS k FROM u) x WHERE k = 'u' AND a > 1",
+    ),
+    // The kept input's column is not nullable, the union's is: the projection keeps it nullable.
+    (
+        "drop_empty_union_keeps_nullability",
+        "SELECT * FROM (SELECT a, 1 AS n, 's' AS k FROM t UNION ALL SELECT a, CAST(NULL AS INT), 'u' AS k FROM u) x WHERE k = 's'",
+    ),
+    // Every input empty: the union stays (the empty relation is another rule's).
+    (
+        "drop_empty_union_all_empty",
+        "SELECT * FROM (SELECT a, 's' AS k FROM t UNION ALL SELECT a, 'u' AS k FROM u) x WHERE k = 'z'",
+    ),
+    // A distinct `UNION` of three inputs: the two left stay a union under the distinct.
+    (
+        "drop_empty_union_distinct",
+        "SELECT * FROM (SELECT a, 's' AS k FROM t UNION SELECT a, 'u' AS k FROM u UNION SELECT a, 's' AS k FROM u) x WHERE k = 's'",
+    ),
     (
         "push_constant_through_aggregate",
         "SELECT * FROM (SELECT a, 'g' AS k, count(*) AS n FROM t GROUP BY a) x WHERE k = 'h'",
@@ -354,6 +375,115 @@ const CASES: &[(&str, &str)] = &[
         "infer_string_key",
         "SELECT t.a FROM t JOIN u ON t.b = u.d WHERE u.d = 'x'",
     ),
+    (
+        // TPC-DS q78's shape: the preserved side's filter reaches the null
+        // side of a left outer join through an aliasing projection and a
+        // grouped aggregate's key (Spark's `Project` / `Aggregate`
+        // `validConstraints`), so `u` is filtered before its aggregate.
+        "infer_left_outer_through_aggregate_alias",
+        "SELECT g.y, h.m FROM (SELECT a AS y, count(*) AS n FROM t WHERE a = 5 GROUP BY a) g LEFT JOIN (SELECT a AS y2, count(*) AS m FROM u GROUP BY a) h ON g.y = h.y2",
+    ),
+    (
+        // A computed column is not the column its constraint reads: `u`
+        // gets only the key's `isnotnull`, never `a = 5`.
+        "infer_not_through_computed_column",
+        "SELECT g.k FROM (SELECT a + 1 AS k FROM t WHERE a = 5) g JOIN u ON g.k = u.a",
+    ),
+    (
+        // A rollup's key is NULL in its subtotal rows: `a = 5` does not hold
+        // of its output, so the null side gets nothing.
+        "infer_not_through_rollup",
+        "SELECT g.a FROM (SELECT a, count(*) AS n FROM t WHERE a = 5 GROUP BY ROLLUP(a)) g LEFT JOIN u ON g.a = u.a",
+    ),
+    (
+        // TPC-DS q78's second join: the preserved side's constraints hold of
+        // a left outer join's output (Spark's `Join.validConstraints`), so
+        // `a = 5` reaches the null side of the next left outer join too.
+        "infer_left_outer_chain",
+        "SELECT g.a, h1.d, h2.d FROM (SELECT a FROM t WHERE a = 5) g LEFT JOIN u h1 ON g.a = h1.a LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // One column passed on under two names: the filter on the first
+        // name holds of the second, which the join reads, so `u` gets
+        // `a = 5` in the first optimization (with only the first name
+        // spelled, pruning `c0` let a second one find it: not a fixed point).
+        "infer_through_second_alias",
+        "SELECT g.c1 FROM (SELECT a AS c0, a AS c1 FROM t) g JOIN u ON g.c1 = u.a WHERE g.c0 = 5",
+    ),
+    (
+        // The mirror: through a right outer join's preserved (right) side.
+        "infer_right_outer_chain",
+        "SELECT g.a, h1.d, h2.d FROM u h2 RIGHT JOIN (u h1 RIGHT JOIN (SELECT a FROM t WHERE a = 5) g ON h1.a = g.a) ON h2.a = g.a",
+    ),
+    (
+        // A left semi join's output is its left rows: `a = 5` reaches `h2`.
+        "infer_left_semi_chain",
+        "SELECT g.a, h2.d FROM (SELECT a FROM t WHERE a = 5) g LEFT SEMI JOIN u h1 ON g.a = h1.a LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A left anti join's too.
+        "infer_left_anti_chain",
+        "SELECT g.a, h2.d FROM (SELECT a FROM t WHERE a = 5) g LEFT ANTI JOIN u h1 ON g.a = h1.a LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // `EXISTS .. OR` is an existence join over `t`'s rows: `a = 5` passes it.
+        "infer_existence_chain",
+        "SELECT g.a, h2.d FROM (SELECT a FROM t WHERE a = 5 AND (EXISTS (SELECT 1 FROM u x WHERE x.a = t.a) OR t.b > 100)) g LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A correlated scalar subquery without an aggregate is a single join
+        // (every outer row, at most one match): `a = 5` passes it.
+        "infer_single_chain",
+        "SELECT g.a, g.m, h2.d FROM (SELECT a, (SELECT x.d FROM u x WHERE x.a = t.a) AS m FROM t WHERE a = 5) g LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A left outer join's null side passes nothing: `h1.a = 5` (moved into
+        // the right input by pushdown) does not reach `h2`, which gets only its
+        // key's `isnotnull`.
+        "infer_not_from_outer_condition",
+        "SELECT g.a, h1.d, h2.d FROM (SELECT a FROM t) g LEFT JOIN u h1 ON g.a = h1.a AND h1.a = 5 LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A left outer join's condition holds only of matched rows: `g.a = 5`
+        // on the preserved side of the ON clause (pushdown cannot move it) is
+        // not passed on, so `h2` gets only its key's `isnotnull` (filtering `h2`
+        // to `a = 5` would null the matches of rows with `g.a != 5`).
+        "infer_not_from_outer_condition_preserved_side",
+        "SELECT g.a, h1.d, h2.d FROM (SELECT a FROM t) g LEFT JOIN u h1 ON g.a = h1.a AND g.a = 5 LEFT JOIN u h2 ON g.a = h2.a",
+    ),
+    (
+        // A literal over a column a projection keeps, inferred below it: the
+        // inner join already puts `b = 'x'` on `t` (the bottom-up pass), so the
+        // outer `u` gets `d = 'x'` (a whole-plan check; the dropped-column
+        // arms are pinned by the `_alias_` and `_grouped_` cases below).
+        "infer_through_dropped_column",
+        "SELECT x.b FROM (SELECT t.b FROM t JOIN u y ON t.a = y.a WHERE t.b = y.d AND y.d = 'x') x JOIN u ON x.b = u.d",
+    ),
+    (
+        // The same under an aggregate grouped by `t.b` (a whole-plan check).
+        "infer_through_aggregate_dropped_column",
+        "SELECT x.b FROM (SELECT t.b, count(*) AS n FROM t JOIN u y ON t.a = y.a WHERE t.b = y.d AND y.d = 'x' GROUP BY t.b) x JOIN u ON x.b = u.d",
+    ),
+    (
+        // `= 5` reaches the kept `o_custkey` only through the dropped
+        // `o_orderkey` (one scan, so no join below infers it first): an
+        // aliasing projection passes its input's constraints beside the
+        // renamed ones, so `customer` gets `c_custkey = 5`. The renamed ones
+        // alone (none: each reads the dropped column) would give it nothing.
+        "infer_through_alias_dropped_column",
+        "SELECT x.o_custkey, x.k FROM (SELECT o_custkey, o_totalprice AS k FROM orders WHERE o_custkey = o_orderkey AND o_orderkey = 5) x JOIN customer ON x.o_custkey = c_custkey",
+    ),
+    (
+        // The same through an aggregate grouped by `o_custkey`.
+        "infer_through_grouped_dropped_column",
+        "SELECT x.o_custkey FROM (SELECT o_custkey, count(*) AS n FROM orders WHERE o_custkey = o_orderkey AND o_orderkey = 5 GROUP BY o_custkey) x JOIN customer ON x.o_custkey = c_custkey",
+    ),
+    (
+        // A full outer join null-extends both sides: `a = 5` does not hold of
+        // its output, so `h2` gets nothing from it.
+        "infer_not_through_full_outer",
+        "SELECT g.a, h2.d FROM (SELECT a FROM t WHERE a = 5) g FULL JOIN u h1 ON g.a = h1.a LEFT JOIN u h2 ON g.a = h2.a",
+    ),
     // Restricting an aggregate to the keys its join can match.
     (
         "restrict_scalar_avg",
@@ -395,6 +525,22 @@ const CASES: &[(&str, &str)] = &[
     (
         "restrict_below_semi",
         "SELECT t.a FROM t JOIN (SELECT a, count(*) AS n FROM u WHERE d IN (SELECT b FROM t WHERE c > 0) GROUP BY a) g ON t.a = g.a WHERE t.b = 'x'",
+    ),
+    (
+        // The NOT EXISTS twin of `restrict_below_semi`. Restriction does not
+        // fire here under `AllDistinct` (no restriction semi join in the
+        // plan), so this pins the plan and its fixed point only; the walk of
+        // `restrict::restricted` through anti joins is not reached.
+        "restrict_below_anti",
+        "SELECT t.a FROM t JOIN (SELECT a, count(*) AS n FROM u WHERE d IN (SELECT b FROM t WHERE c > 0) AND NOT EXISTS (SELECT * FROM t t2 WHERE t2.c = u.d) GROUP BY a) g ON t.a = g.a WHERE t.b = 'x'",
+    ),
+    (
+        // A FROM subquery's projection between a semi and an anti join: the
+        // plan was not a fixed point before the stacks were sorted after the
+        // final pruning (a `Project` still stands between the two joins in
+        // the result, so no merged stack is sorted here).
+        "semi_order_through_subquery",
+        "SELECT s.a FROM (SELECT a, b FROM t WHERE EXISTS (SELECT * FROM u WHERE u.a = t.a)) s WHERE NOT EXISTS (SELECT * FROM u WHERE u.d = s.b)",
     ),
     (
         "restrict_not_global",
@@ -666,7 +812,10 @@ fn rules() {
         let overflows = ["fold_arith", "fold_int_overflow", "fold_negative"];
         if !skip.iter().any(|s| sql.contains(s)) && !overflows.contains(name) {
             for seed in 1..=8 {
-                let db = data::small(seed);
+                // TPC-H tables too: the dropped-column cases need two
+                // same-typed columns of one scan, which `t` and `u` lack.
+                let mut db = data::small(seed);
+                db.tables.extend(data::tpch(seed, 40).tables);
                 let want = eval::rows(&db, plan.root());
                 assert_eq!(
                     eval::rows(&db, optimized.root()),
@@ -913,4 +1062,103 @@ fn windows_are_pruned() {
         assert_eq!(windows(optimized.root()), kept, "{name}");
         insta::assert_snapshot!(name, optimized.root().to_string(), sql);
     }
+}
+
+/// Column pruning leaves a file scan no column when nothing above reads one
+/// (`count(*)`, Spark's empty `requiredSchema`) when it is Parquet, CSV or
+/// JSON; a table scan and a text read keep one.
+#[test]
+fn a_file_scan_may_read_no_column() {
+    let ctx = support::ctx();
+    let plan = support::resolve("SELECT count(*) AS n FROM t", &ctx);
+    let scan_width = |p: &Plan| {
+        let mut node = Arc::clone(p.root());
+        loop {
+            if let PlanNode::Scan(s) = &node.node {
+                return s.output.len();
+            }
+            let mut next = None;
+            node.for_each_child(&mut |c| next = Some(Arc::clone(c)));
+            node = next.expect("a scan below");
+        }
+    };
+    assert_eq!(scan_width(&optimize(&plan).unwrap()), 1, "table scan");
+    let read_as = |format: &str| {
+        let root = Arc::clone(plan.root())
+            .transform_up(&mut |n: Arc<LogicalPlan>| {
+                Ok::<_, std::convert::Infallible>(match &n.node {
+                    PlanNode::Scan(s) => Arc::new(LogicalPlan {
+                        node: PlanNode::Scan(Scan {
+                            source: krishiv_plan::ReadSource::files(
+                                format,
+                                Vec::new(),
+                                std::collections::BTreeMap::new(),
+                            ),
+                            ..s.clone()
+                        }),
+                        origin: n.origin,
+                    }),
+                    _ => n,
+                })
+            })
+            .unwrap();
+        scan_width(&optimize(&Plan::try_new(root).unwrap()).unwrap())
+    };
+    for format in ["parquet", "csv", "CSV", "json"] {
+        assert_eq!(read_as(format), 0, "{format}");
+    }
+    // A text read keeps its column.
+    assert_eq!(read_as("text"), 1, "text");
+}
+
+/// A view over files (`CREATE TEMPORARY VIEW hits AS SELECT * FROM
+/// parquet.`...``, ClickBench's entry) puts a projection that renames each
+/// column above the scan. `count(*)` through it still reads no column: a
+/// rename of a bare column changes no value and raises nothing. A projection
+/// computing anything (here a cast that could raise) keeps its column.
+#[test]
+fn a_renaming_projection_lets_a_file_scan_read_no_column() {
+    let ctx = support::ctx();
+    let width = |sql: &str| {
+        let plan = support::resolve(sql, &ctx);
+        let root = Arc::clone(plan.root())
+            .transform_up(&mut |n: Arc<LogicalPlan>| {
+                Ok::<_, std::convert::Infallible>(match &n.node {
+                    PlanNode::Scan(s) => Arc::new(LogicalPlan {
+                        node: PlanNode::Scan(Scan {
+                            source: krishiv_plan::ReadSource::files(
+                                "parquet",
+                                Vec::new(),
+                                std::collections::BTreeMap::new(),
+                            ),
+                            ..s.clone()
+                        }),
+                        origin: n.origin,
+                    }),
+                    _ => n,
+                })
+            })
+            .unwrap();
+        let plan = Plan::try_new(root).unwrap();
+        let optimized = optimize(&plan).unwrap();
+        assert!(
+            optimize(&optimized).unwrap().structurally_eq(&optimized),
+            "{sql} is a fixed point"
+        );
+        let mut node = Arc::clone(optimized.root());
+        loop {
+            if let PlanNode::Scan(s) = &node.node {
+                return (s.output.len(), optimized.root().to_string());
+            }
+            let mut next = None;
+            node.for_each_child(&mut |c| next = Some(Arc::clone(c)));
+            node = next.expect("a scan below");
+        }
+    };
+    let (n, plan) = width("SELECT count(*) AS n FROM (SELECT a AS x, b AS y FROM t)");
+    assert_eq!(n, 0, "renames:\n{plan}");
+    let (n, plan) = width("SELECT count(*) AS n FROM (SELECT a AS x, b FROM t)");
+    assert_eq!(n, 0, "renames and a bare column:\n{plan}");
+    let (n, plan) = width("SELECT count(*) AS n FROM (SELECT a + 1 AS x FROM t)");
+    assert_eq!(n, 1, "a computed entry keeps its column:\n{plan}");
 }

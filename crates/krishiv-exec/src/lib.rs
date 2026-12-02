@@ -84,11 +84,14 @@ mod exchange_stats;
 mod executor;
 pub mod files;
 pub mod hash;
+pub mod idle;
+mod input_coalesce;
 mod join;
 mod loops;
 mod map_keys;
 mod metrics;
 mod morsel;
+mod numbering;
 mod operator;
 mod operators;
 mod output_spill;
@@ -97,6 +100,8 @@ mod pipeline;
 pub mod planner;
 pub mod profile;
 pub mod python_eval;
+pub mod python_relation;
+pub mod python_udtf;
 // Row layout (P2-T157): the join's key index (P2-T158) and the aggregate's
 // row tables (P2-T159); the key-page prototypes inside stay behind the
 // `row-table-prototype` feature.
@@ -119,17 +124,20 @@ pub use exchange_stats::{EXCHANGE_HLL_BITS, ExchangeStats, PartitionStats};
 pub use executor::{
     Executor, ExecutorConfig, TaskHandle, TokioClock, TokioExecutor, WorkloadClass,
 };
+pub use idle::{QueryRun, queries_running, query_run};
 pub use join::{
-    BroadcastKey, BroadcastTables, HashJoin, HashJoinNode, JoinRuntimeFilter, JoinSpec, JoinType,
-    NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec, SharedBuildJoinNode, SkewSplit,
-    SortMergeJoin, SortMergeJoinNode, merge_join_supported, skew_split_sides,
+    AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, BroadcastKey, BroadcastTables, HashJoin,
+    HashJoinNode, JoinRuntimeFilter, JoinSpec, JoinType, NestedLoopJoin, NestedLoopJoinNode,
+    NestedLoopSpec, SharedBuildJoinNode, SkewSplit, SortMergeJoin, SortMergeJoinNode,
+    merge_join_supported, skew_split_sides,
 };
 pub use metrics::prometheus;
 pub use metrics::registry::{
-    BUCKETS, CACHE_LABEL, CATALOGUE, CLASS_LABEL, CounterSample, ERROR_CLASS_LABEL, GIT_SHA_LABEL,
-    GaugeSample, HistogramBucket, HistogramSample, LABEL_ALLOWLIST, LabelDef,
-    MAX_ERROR_CLASS_VALUES, MetricDef, MetricDict, MetricKind, MetricSource, MetricsRegistry,
-    MetricsSnapshot, OP_LABEL, OTHER_ERROR_CLASS, QueryOutcome, STATUS_LABEL, STORE_KIND_LABEL,
+    AUTH_METHOD_LABEL, BUCKETS, CACHE_LABEL, CATALOGUE, CLASS_LABEL, CounterSample,
+    ERROR_CLASS_LABEL, FLIGHT_SQL_COMMAND_LABEL, GIT_SHA_LABEL, GaugeSample, HistogramBucket,
+    HistogramSample, LABEL_ALLOWLIST, LabelDef, MAX_ERROR_CLASS_VALUES, MetricDef, MetricDict,
+    MetricKind, MetricSource, MetricsRegistry, MetricsSnapshot, OP_LABEL, OTHER_ERROR_CLASS,
+    OUTCOME_LABEL, PRIVILEGE_LABEL, QueryOutcome, STATUS_LABEL, STORE_KIND_LABEL, SURFACE_LABEL,
     Status, VERSION_LABEL, cpu_secs, output_rows, scan_rows, spill_bytes, spill_files,
 };
 pub use metrics::{
@@ -141,12 +149,13 @@ pub use operator::{
     FlushOutput, GlobalState, LocalState, Operator, OperatorOutput, Sink, SinkStatus, Source,
 };
 pub use operators::{
-    DEFAULT_MAX_MERGE_FAN_IN, Expand, FetchSlot, FileScan, FileScanMetrics, FileScanSource,
-    FileSelections, FileWrite, FileWriteSink, Filter, FilterPushdown, FnPredicate, Generate,
-    LateFetch, Limit, METADATA_COLUMN, MemoryScan, NullOf, Predicate, Project, ProjectItem,
-    PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ReplicateRows, RowStageSettings,
-    RuntimeFilters, ScalarExpr, ScanPushdown, ScanPushdowns, Sort, SortKey, SortMetrics, TakeRows,
-    TopN, UnionAlign,
+    BoundScan, BoundScanId, DEFAULT_MAX_MERGE_FAN_IN, DecidedScan, ExecutionReads, Expand,
+    FetchSlot, FileScan, FileScanMetrics, FileScanSource, FileSelections, FileWrite, FileWriteSink,
+    Filter, FilterPushdown, FnPredicate, Generate, LateFetch, Limit, METADATA_COLUMN, MemoryScan,
+    NullOf, OfferedConjunct, PathRoots, Predicate, Project, ProjectItem, PushedFilter,
+    ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ReplicateRows, RowStageSettings, RuntimeFilters, Sample,
+    ScalarExpr, ScanDecision, ScanPushdown, ScanPushdowns, Sort, SortKey, SortMetrics,
+    SourceConjunct, SourceFilter, SourceRows, SpilledScan, TakeRows, TopN, UnionAlign,
 };
 pub use pipeline::{ExecNode, PipelineBuilder};
 pub use runner::{QueryRunner, Scheduler};

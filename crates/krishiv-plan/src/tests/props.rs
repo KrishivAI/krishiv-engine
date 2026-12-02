@@ -113,7 +113,7 @@ impl Gen<'_> {
             DayTimeField::Minute,
             DayTimeField::Second,
         ];
-        match self.pick(16) {
+        match self.pick(19) {
             0 => Literal::Null(self.flag().then(|| self.data_type())),
             1 => Literal::Boolean(v.is_multiple_of(2)),
             2 => Literal::Byte(i8::from_le_bytes([v])),
@@ -139,6 +139,38 @@ impl Gen<'_> {
                     end: start.max(ym[usize::from(self.pick(2))]),
                 }
             }
+            16 => {
+                let contains_null = self.flag();
+                Literal::array(
+                    krishiv_types::ArrayType::new(DataType::Integer, contains_null),
+                    vec![Literal::Integer(i32::from(v)); usize::from(v % 3)],
+                )
+                .unwrap()
+            }
+            17 => {
+                let value_null = self.flag();
+                Literal::key_value_map(
+                    krishiv_types::MapType::new(DataType::String, DataType::Integer, value_null),
+                    vec![(
+                        Literal::String("k".to_owned()),
+                        Literal::Integer(i32::from(v)),
+                    )],
+                )
+                .unwrap()
+            }
+            18 => {
+                let nullable = self.flag();
+                let name = self.name();
+                Literal::struct_value(
+                    krishiv_types::StructType::new([krishiv_types::StructField::new(
+                        name,
+                        DataType::Integer,
+                        nullable,
+                    )]),
+                    vec![Literal::Integer(i32::from(v))],
+                )
+                .unwrap()
+            }
             _ => {
                 let start = dt[usize::from(self.pick(4))];
                 Literal::DayTimeInterval {
@@ -147,6 +179,15 @@ impl Gen<'_> {
                     end: start.max(dt[usize::from(self.pick(4))]),
                 }
             }
+        }
+    }
+
+    fn metric_column(&mut self) -> crate::MetricColumn {
+        crate::MetricColumn {
+            name: self.name(),
+            expr: Arc::new(self.expr(1)),
+            data_type: self.data_type(),
+            nullable: self.flag(),
         }
     }
 
@@ -378,6 +419,13 @@ impl Gen<'_> {
                 format: self.name(),
                 paths: self.many(1, 2, Gen::option),
                 options,
+                schema: self.flag().then(|| {
+                    krishiv_types::StructType::new([krishiv_types::StructField::new(
+                        "c",
+                        DataType::Integer,
+                        self.flag(),
+                    )])
+                }),
             }
         }
     }
@@ -398,7 +446,7 @@ impl Gen<'_> {
 
     fn plan(&mut self, depth: u8) -> LogicalPlan {
         let origin = self.origin();
-        let kinds = if depth == 0 { 4 } else { 31 };
+        let kinds = if depth == 0 { 4 } else { 39 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => PlanNode::Read(self.source()),
@@ -491,6 +539,30 @@ impl Gen<'_> {
                     _ => JoinCondition::Using(self.many(1, 2, Gen::name)),
                 },
             },
+            36 => PlanNode::AsOfJoin {
+                left: self.input(d),
+                right: self.input(d),
+                kind: [JoinKind::Inner, JoinKind::LeftOuter][usize::from(self.pick(2))],
+                condition: match self.pick(3) {
+                    0 => JoinCondition::None,
+                    1 => JoinCondition::On(Arc::new(self.expr(2))),
+                    _ => JoinCondition::Using(self.many(1, 2, Gen::name)),
+                },
+                as_of: Arc::new(crate::AsOfMatch {
+                    left: Arc::new(self.expr(1)),
+                    right: Arc::new(self.expr(1)),
+                    direction: [
+                        crate::AsOfDirection::Backward,
+                        crate::AsOfDirection::Forward,
+                        crate::AsOfDirection::Nearest,
+                    ][usize::from(self.pick(3))],
+                    allow_exact: self.flag(),
+                    tolerance: self.flag().then(|| Arc::new(self.expr(1))),
+                    distance: self.flag().then(|| Arc::new(self.expr(1))),
+                    distance_on_every_pair: self.flag(),
+                    as_written: self.flag(),
+                }),
+            },
             8 => PlanNode::Sort {
                 input: self.input(d),
                 order: self.orders(2),
@@ -508,14 +580,54 @@ impl Gen<'_> {
             29 => PlanNode::PipeOperator {
                 input: self.input(d),
             },
+            38 => PlanNode::Zip {
+                left: self.input(d),
+                right: self.input(d),
+            },
+            34 => PlanNode::Tail {
+                input: self.input(d),
+                limit: Arc::new(self.expr(1)),
+            },
+            32 => PlanNode::CollectMetrics {
+                input: self.input(d),
+                name: self.name(),
+                metrics: self.exprs(),
+            },
+            35 => PlanNode::MetricViewRead {
+                input: self.input(d),
+                name: self.many(1, 3, Gen::name),
+                dimensions: self.many(0, 2, Gen::metric_column),
+                measures: self.many(0, 2, Gen::metric_column),
+                output: self.many(0, 2, Gen::bound),
+                ansi: self.flag().then(|| self.flag()),
+            },
             30 => PlanNode::Repartition {
                 input: self.input(d),
                 exprs: self.exprs(),
+            },
+            31 => PlanNode::Sample {
+                input: self.input(d),
+                bounds: crate::SampleBounds {
+                    lower: f64::from(self.pick(3)) / 10.0,
+                    upper: f64::from(self.pick(11)) / 10.0,
+                },
+                seed: self.flag().then(|| i64::from(self.pick(100))),
             },
             15 => PlanNode::Hint {
                 input: self.input(d),
                 name: self.name(),
                 params: self.exprs(),
+            },
+            37 => PlanNode::SecurityBarrier {
+                input: self.input(d),
+                policy: crate::PolicyRef::new(
+                    crate::analyzer::Securable::System(self.name()),
+                    krishiv_common::PrincipalKey::of(&crate::analyzer::Principal::new(
+                        self.name(),
+                        crate::analyzer::PrincipalKind::User,
+                    )),
+                    u64::from(self.pick(9)),
+                ),
             },
             16 => PlanNode::JoinHint {
                 input: self.input(d),
@@ -585,6 +697,17 @@ impl Gen<'_> {
                     alias: g.flag().then(|| g.name()),
                 }),
                 include_nulls: self.flag(),
+            },
+            33 => PlanNode::ColumnNames {
+                input: self.input(d),
+                op: match self.pick(3) {
+                    0 => crate::ColumnNamesOp::ToDf(self.many(0, 2, Gen::name)),
+                    1 => crate::ColumnNamesOp::Rename(self.many(0, 2, |g| (g.name(), g.name()))),
+                    _ => crate::ColumnNamesOp::Drop {
+                        names: self.many(0, 2, Gen::name),
+                        columns: self.many(0, 2, Gen::name),
+                    },
+                },
             },
             _ => PlanNode::WithCte {
                 input: self.input(d),
@@ -792,6 +915,30 @@ fn m_literal(v: &mut Literal, w: &mut Walk) -> bool {
             site!(w, *days += 1);
             site!(w, *micros += 1);
         }
+        Literal::Array { elements, .. } => {
+            site!(w, elements.push(Literal::Integer(1)));
+            for e in elements.iter_mut() {
+                if m_literal(e, w) {
+                    return true;
+                }
+            }
+        }
+        Literal::KeyValueMap { entries, .. } => {
+            site!(w, entries.push((Literal::Integer(1), Literal::Integer(2))));
+            for (k, v) in entries.iter_mut() {
+                if m_literal(k, w) || m_literal(v, w) {
+                    return true;
+                }
+            }
+        }
+        Literal::Struct { fields, .. } => {
+            site!(w, fields.push(Literal::Integer(1)));
+            for f in fields.iter_mut() {
+                if m_literal(f, w) {
+                    return true;
+                }
+            }
+        }
     }
     false
 }
@@ -908,11 +1055,14 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
         ExprNode::Subquery { kind, plan } => {
             let other = match kind {
                 SubqueryKind::Scalar => SubqueryKind::Exists,
-                SubqueryKind::Exists | SubqueryKind::In(_) => SubqueryKind::Scalar,
+                SubqueryKind::Exists | SubqueryKind::In(_) | SubqueryKind::Table(_) => {
+                    SubqueryKind::Scalar
+                }
             };
             site!(w, *kind = other);
             let values = match kind {
                 SubqueryKind::In(v) => m_exprs(v, w),
+                SubqueryKind::Table(t) => m_exprs(&mut t.partition_by, w),
                 SubqueryKind::Scalar | SubqueryKind::Exists => false,
             };
             values || m_plan(plan, w)
@@ -1052,11 +1202,19 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             format: "parquet".to_owned(),
             paths: name.iter().cloned().map(OptionValue::Plain).collect(),
             options: options.clone(),
+            schema: None,
         },
         ReadSource::Files { paths, options, .. } => ReadSource::Table {
             name: paths.iter().map(ToString::to_string).collect(),
             options: options.clone(),
         },
+        ReadSource::Local(l) => ReadSource::Local(crate::LocalRelation::from_decoded(
+            std::sync::Arc::clone(l.schema()),
+            [7; 32],
+            l.batches(),
+            l.rows() + 1,
+            l.bytes(),
+        )),
     };
     site!(w, *s = other);
     match s {
@@ -1065,7 +1223,21 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             format,
             paths,
             options,
-        } => m_string(format, w) || m_values(paths, w) || m_options(options, w),
+            schema,
+        } => {
+            let flipped = schema.as_ref().map_or_else(
+                || {
+                    Some(krishiv_types::StructType::new([
+                        krishiv_types::StructField::new("c", DataType::Integer, true),
+                    ]))
+                },
+                |_| None,
+            );
+            site!(w, *schema = flipped);
+            m_string(format, w) || m_values(paths, w) || m_options(options, w)
+        }
+        // Nothing inside to mutate: the hash and counts are the whole value.
+        ReadSource::Local(_) => false,
     }
 }
 
@@ -1102,6 +1274,61 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
         PlanNode::UnionLoopRef { id, .. } => {
             site!(w, *id += 1);
             false
+        }
+        PlanNode::MapPartitions {
+            input,
+            udf,
+            output,
+            barrier,
+        } => {
+            site!(w, udf.version += 1);
+            site!(w, *barrier = !*barrier);
+            m_plan(input, w) || output.iter_mut().any(|c| m_bound(c, w))
+        }
+        PlanNode::GroupMap {
+            input,
+            keys,
+            udf,
+            output,
+        } => {
+            site!(w, udf.version += 1);
+            m_plan(input, w) || m_exprs(keys, w) || output.iter_mut().any(|c| m_bound(c, w))
+        }
+        PlanNode::CoGroupMap {
+            left,
+            right,
+            left_keys,
+            right_keys,
+            udf,
+            output,
+        } => {
+            site!(w, udf.version += 1);
+            m_plan(left, w)
+                || m_plan(right, w)
+                || m_exprs(left_keys, w)
+                || m_exprs(right_keys, w)
+                || output.iter_mut().any(|c| m_bound(c, w))
+        }
+        PlanNode::PythonTableFunction {
+            args,
+            table_arg,
+            udf,
+            output,
+            lateral,
+            analyzed,
+        } => {
+            site!(w, udf.version += 1);
+            site!(w, *analyzed = Some(Arc::from(vec![7_u8])));
+            if lateral.as_mut().is_some_and(|l| m_plan(l, w)) {
+                return true;
+            }
+            site!(w, *table_arg = None);
+            m_exprs(args, w)
+                || output.iter_mut().any(|c| m_bound(c, w))
+                || table_arg.as_mut().is_some_and(|t| {
+                    site!(w, t.single_partition = !t.single_partition);
+                    m_plan(&mut t.input, w) || m_exprs(&mut t.partition_by, w)
+                })
         }
         PlanNode::UnionLoop {
             id,
@@ -1194,6 +1421,30 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
         PlanNode::Project { input, exprs } | PlanNode::Repartition { input, exprs } => {
             m_exprs(exprs, w) || m_plan(input, w)
         }
+        PlanNode::CollectMetrics {
+            input,
+            name,
+            metrics,
+        } => m_string(name, w) || m_exprs(metrics, w) || m_plan(input, w),
+        PlanNode::MetricViewRead {
+            input,
+            name,
+            dimensions,
+            measures,
+            output,
+            ansi,
+        } => {
+            site!(w, *ansi = Some(!ansi.unwrap_or(false)));
+            m_strings(name, w)
+                || dimensions.iter_mut().chain(measures.iter_mut()).any(|c| {
+                    m_string(&mut c.name, w) || m_expr(&mut c.expr, w) || {
+                        site!(w, c.nullable = !c.nullable);
+                        false
+                    }
+                })
+                || output.iter_mut().any(|c| m_bound(c, w))
+                || m_plan(input, w)
+        }
         PlanNode::WithColumns { input, columns } => m_columns(columns, w) || m_plan(input, w),
         PlanNode::Filter {
             input,
@@ -1201,7 +1452,18 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
         }
         | PlanNode::Limit { input, limit: e }
         | PlanNode::Offset { input, offset: e }
+        | PlanNode::Tail { input, limit: e }
         | PlanNode::ReplicateRows { input, count: e } => m_expr(e, w) || m_plan(input, w),
+        PlanNode::Sample {
+            input,
+            bounds,
+            seed,
+        } => {
+            site!(w, bounds.lower += 0.5);
+            site!(w, bounds.upper += 0.5);
+            site!(w, *seed = seed.map_or(Some(0), |s| s.checked_add(1)));
+            m_plan(input, w)
+        }
         PlanNode::Generate {
             input,
             outer,
@@ -1302,6 +1564,7 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             site!(w, columns.push("x".to_owned()));
             rows.iter_mut().any(|r| m_exprs(r, w)) || m_strings(columns, w)
         }
+        PlanNode::Zip { left, right } => m_plan(left, w) || m_plan(right, w),
         PlanNode::SetOp {
             left,
             right,
@@ -1338,6 +1601,48 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             };
             inside || m_plan(left, w) || m_plan(right, w)
         }
+        PlanNode::AsOfJoin {
+            left,
+            right,
+            kind,
+            condition,
+            as_of,
+        } => {
+            site!(w, flip(kind, JoinKind::Inner, JoinKind::LeftOuter));
+            let m = Arc::make_mut(as_of);
+            site!(w, m.allow_exact = !m.allow_exact);
+            site!(w, m.as_written = !m.as_written);
+            site!(
+                w,
+                flip(
+                    &mut m.direction,
+                    crate::AsOfDirection::Backward,
+                    crate::AsOfDirection::Forward
+                )
+            );
+            site!(w, m.distance_on_every_pair = !m.distance_on_every_pair);
+            let one = || Some(Arc::new(Expr::literal(crate::Literal::Integer(1))));
+            site!(
+                w,
+                m.tolerance = if m.tolerance.is_some() { None } else { one() }
+            );
+            site!(
+                w,
+                m.distance = if m.distance.is_some() { None } else { one() }
+            );
+            let inside = match condition {
+                JoinCondition::On(e) => m_expr(e, w),
+                JoinCondition::Using(cols) => m_strings(cols, w),
+                JoinCondition::None | JoinCondition::Natural => false,
+            };
+            inside
+                || m_expr(&mut m.left, w)
+                || m_expr(&mut m.right, w)
+                || m.tolerance.as_mut().is_some_and(|e| m_expr(e, w))
+                || m.distance.as_mut().is_some_and(|e| m_expr(e, w))
+                || m_plan(left, w)
+                || m_plan(right, w)
+        }
         PlanNode::Sort {
             input,
             order,
@@ -1367,6 +1672,11 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             name,
             params,
         } => m_string(name, w) || m_exprs(params, w) || m_plan(input, w),
+        PlanNode::SecurityBarrier { input, policy } => {
+            site!(w, policy.version += 1);
+            site!(w, policy.principal.name.push('x'));
+            m_plan(input, w)
+        }
         PlanNode::JoinHint { input, strategy } => {
             site!(
                 w,
@@ -1384,7 +1694,9 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             site!(w, inputs.push(Arc::new(LogicalPlan::table(["x"]))));
             inputs.iter_mut().any(|i| m_plan(i, w))
         }
-        PlanNode::PipeOperator { input } | PlanNode::Distinct { input } => m_plan(input, w),
+        PlanNode::PipeOperator { input }
+        | PlanNode::ColumnNames { input, .. }
+        | PlanNode::Distinct { input } => m_plan(input, w),
         PlanNode::WithCte { input, ctes } => {
             site!(
                 w,

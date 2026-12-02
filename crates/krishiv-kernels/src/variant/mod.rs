@@ -15,6 +15,7 @@
 
 mod build;
 mod cast;
+mod edit;
 mod schema;
 
 use std::sync::Arc;
@@ -34,6 +35,9 @@ use crate::cast::datetime::{format_date, format_timestamp, utc_to_local};
 
 pub use build::cast_to_variant;
 pub use cast::{cast_from_variant, cast_values};
+pub use edit::{
+    Edit, EditFailure, Edited, apply, edit_path, invalid_path, named_in, size_limit_in, strip_nulls,
+};
 pub use schema::Schema;
 
 fn internal(message: &str) -> KrishivError {
@@ -106,6 +110,13 @@ impl VariantColumn {
     #[must_use]
     pub fn is_null(&self, i: usize) -> bool {
         self.nulls.as_ref().is_some_and(|n| n.is_null(i)) || self.value.is_null(i)
+    }
+
+    /// The raw `(metadata, value)` bytes of row `i`, `None` for SQL `NULL`;
+    /// nothing is validated.
+    #[must_use]
+    pub fn raw(&self, i: usize) -> Option<(&[u8], &[u8])> {
+        (!self.is_null(i)).then(|| (self.metadata.value(i), self.value.value(i)))
     }
 
     /// The value at row `i`, `None` for SQL `NULL`.

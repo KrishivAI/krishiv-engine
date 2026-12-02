@@ -397,8 +397,9 @@ impl Lowerer {
                     JoinCondition::Using(cols.iter().map(|c| c.value.clone()).collect())
                 }
                 JoinConstraint::NearestBy(n) => {
-                    return Err(unsupported("NEAREST BY joins", n.span));
+                    return self.nearest_by_join(plan, right, kind, n, j.span);
                 }
+                JoinConstraint::AsOf(c) => return self.as_of_join(plan, right, kind, c, j.span),
             }
         };
         Ok(self.node(
@@ -409,6 +410,180 @@ impl Lowerer {
                 condition,
             },
             j.span,
+        ))
+    }
+
+    /// `left [INNER | LEFT OUTER] JOIN right (APPROX | EXACT) NEAREST [k] BY (DISTANCE | SIMILARITY) ranking`:
+    /// the `k` right rows nearest to each left row. Spark rewrites it to a `max_by`/`min_by` of
+    /// `k` rows over a cross join (`RewriteNearestByJoin`); here the same rows are the first `k`
+    /// of a `row_number()` over the left row's id, ordered by the ranking (largest first for
+    /// `SIMILARITY`, smallest first for `DISTANCE`, nulls last), over the cross join. A left
+    /// outer join keeps a left row with no right row as one row of NULLs (the join's padding).
+    /// The two internal columns are dropped again. `k` and the join type were checked by
+    /// `validate`.
+    fn nearest_by_join(
+        &mut self,
+        left: LogicalPlan,
+        right: LogicalPlan,
+        kind: IrJoin,
+        n: &crate::ast::NearestBy,
+        span: Span,
+    ) -> R<LogicalPlan> {
+        const QID: &str = krishiv_plan::NEAREST_BY_ID_COLUMN;
+        const RANK: &str = "__nearest_rank__";
+        // `validate` has checked the range; a count that still fails to read is refused, never read as 1.
+        let k: i64 = match n.num_results.as_deref() {
+            None => 1,
+            Some(k) => k
+                .parse()
+                .map_err(|_| unsupported("this NEAREST BY result count", span))?,
+        };
+        let star = |this: &Self, except: Vec<Vec<String>>| {
+            arc(this.ex(
+                ExprNode::Star(Star {
+                    qualifier: Vec::new(),
+                    except,
+                    replace: Vec::new(),
+                    position: None,
+                    regex: None,
+                    plan_id: None,
+                }),
+                span,
+            ))
+        };
+        let id = self
+            .call("monotonically_increasing_id", Vec::new(), span)
+            .alias(QID);
+        let left = self.node(
+            PlanNode::Project {
+                input: arc(left),
+                exprs: vec![star(self, Vec::new()), arc(id)],
+            },
+            span,
+        );
+        // Spark's `MaxMinByK` skips a NULL ranking, so a right row ranked NULL is never a match. An inner
+        // join drops those rows in a filter (a filter may hold a non-deterministic ranking, `rand() + x`).
+        // A left outer join drops them in its condition, so a left row left with none is still padded; a
+        // join condition refuses a non-deterministic ranking, so `LEFT OUTER ... NEAREST BY rand()` fails.
+        let ranking = arc(self.expr(&n.ranking)?);
+        let not_null = arc(self.call("isnotnull", vec![Arc::clone(&ranking)], span));
+        let outer = matches!(kind, IrJoin::LeftOuter);
+        let crossed = self.node(
+            PlanNode::Join {
+                left: arc(left),
+                right: arc(right),
+                kind,
+                condition: if outer {
+                    JoinCondition::On(Arc::clone(&not_null))
+                } else {
+                    JoinCondition::None
+                },
+            },
+            span,
+        );
+        let joined = if outer {
+            crossed
+        } else {
+            self.node(
+                PlanNode::Filter {
+                    input: arc(crossed),
+                    predicate: not_null,
+                },
+                span,
+            )
+        };
+        let order = match n.direction {
+            crate::ast::NearestDirection::Similarity => SortOrder::desc(ranking),
+            _ => SortOrder {
+                nulls: krishiv_plan::NullOrdering::NullsLast,
+                ..SortOrder::asc(ranking)
+            },
+        };
+        let qid = arc(self.column(vec![QID.to_owned()], span));
+        let row_number = self.call("row_number", Vec::new(), span);
+        let windowed = self.ex(
+            ExprNode::Window(WindowExpr {
+                function: arc(row_number),
+                window: WindowSpecRef::Spec(IrWindowSpec {
+                    partition_by: vec![qid],
+                    order_by: vec![order],
+                    frame: None,
+                }),
+            }),
+            span,
+        );
+        let ranked = self.node(
+            PlanNode::Project {
+                input: arc(joined),
+                exprs: vec![star(self, Vec::new()), arc(windowed.alias(RANK))],
+            },
+            span,
+        );
+        let limit = arc(self.ex(ExprNode::Literal(IrLiteral::Long(k)), span));
+        let rank = arc(self.column(vec![RANK.to_owned()], span));
+        let predicate = arc(self.call("<=", vec![rank, limit], span));
+        let kept = self.node(
+            PlanNode::Filter {
+                input: arc(ranked),
+                predicate,
+            },
+            span,
+        );
+        Ok(self.node(
+            PlanNode::Project {
+                input: arc(kept),
+                exprs: vec![star(
+                    self,
+                    vec![vec![QID.to_owned()], vec![RANK.to_owned()]],
+                )],
+            },
+            span,
+        ))
+    }
+
+    /// `kind ASOF JOIN right MATCH_CONDITION (l op r) [ON | USING]` onto `plan` (Spark 4.3's
+    /// `AsOfJoin.fromMatchCondition`): the operands as written, put per side by the analyzer.
+    fn as_of_join(
+        &mut self,
+        plan: LogicalPlan,
+        right: LogicalPlan,
+        kind: IrJoin,
+        c: &AsOfCriteria,
+        span: Span,
+    ) -> R<LogicalPlan> {
+        let mut m = &c.match_condition;
+        while let ExprKind::Nested(inner) = &m.kind {
+            m = inner;
+        }
+        let ExprKind::Binary(l, op, r) = &m.kind else {
+            return Err(unsupported("this ASOF JOIN match condition", c.span));
+        };
+        let op = match op {
+            BinaryOp::GtEq => ">=",
+            BinaryOp::Gt => ">",
+            BinaryOp::LtEq => "<=",
+            BinaryOp::Lt => "<",
+            _ => return Err(unsupported("this ASOF JOIN match condition", c.span)),
+        };
+        let (l, r) = (arc(self.expr(l)?), arc(self.expr(r)?));
+        let as_of = krishiv_plan::AsOfMatch::sql(l, op, r)
+            .ok_or_else(|| unsupported("this ASOF JOIN match condition", c.span))?;
+        let condition = match &c.filter {
+            None => JoinCondition::None,
+            Some(AsOfFilter::On(e)) => JoinCondition::On(arc(self.expr(e)?)),
+            Some(AsOfFilter::Using(cols)) => {
+                JoinCondition::Using(cols.iter().map(|c| c.value.clone()).collect())
+            }
+        };
+        Ok(self.node(
+            PlanNode::AsOfJoin {
+                left: arc(plan),
+                right: arc(right),
+                kind,
+                condition,
+                as_of: Arc::new(as_of),
+            },
+            span,
         ))
     }
 
@@ -506,13 +681,11 @@ impl Lowerer {
     }
 
     /// `TABLESAMPLE` over `plan`, as Spark's `AstBuilder.withSample` builds
-    /// it (its checks are in `validate/sample.rs`): `n ROWS` is `LIMIT n`;
-    /// `PERCENT` and `BUCKET x OUT OF y` are a Bernoulli sample of a
-    /// fraction, which keeps every row at a fraction of 1 or more and none
-    /// at 0 or less (Spark's `BernoulliCellSampler`). A fraction in between
-    /// keeps rows by a random draw per row seeded by Spark's partition
-    /// index, which Krishiv's partitions do not reproduce, so it stays
-    /// unsupported, as does `SYSTEM` (block) sampling.
+    /// it (its checks are in `validate/sample.rs`): `n ROWS` is `LIMIT n`
+    /// (a `REPEATABLE` seed is ignored); `x PERCENT` and `BUCKET x OUT OF y`
+    /// are a Bernoulli [`PlanNode::Sample`] of `[0, fraction)`, the lower
+    /// bound 0 even for a bucket, kept at a fraction of 0 or 1 as Spark keeps
+    /// it. `SYSTEM` (block) sampling stays unsupported.
     pub(super) fn sample(&mut self, plan: LogicalPlan, s: &TableSample) -> R<LogicalPlan> {
         if s.sample_type == Some(SampleType::System) {
             return Err(unsupported("TABLESAMPLE SYSTEM", s.span));
@@ -520,19 +693,16 @@ impl Lowerer {
         let Some(method) = &s.method else {
             return Err(unsupported("TABLESAMPLE", s.span));
         };
-        let limit = |l: &mut Self, plan: LogicalPlan, limit: Arc<IrExpr>| {
-            l.node(
-                PlanNode::Limit {
-                    input: arc(plan),
-                    limit,
-                },
-                s.span,
-            )
-        };
         let fraction = match &method.kind {
             SampleMethodKind::Rows(e) => {
-                let n = arc(self.expr(e)?);
-                return Ok(limit(self, plan, n));
+                let limit = arc(self.expr(e)?);
+                return Ok(self.node(
+                    PlanNode::Limit {
+                        input: arc(plan),
+                        limit,
+                    },
+                    s.span,
+                ));
             }
             SampleMethodKind::Percent { negative, value } => {
                 let sign = if *negative { -1.0 } else { 1.0 };
@@ -549,24 +719,41 @@ impl Lowerer {
             // Validation refuses these.
             _ => return Err(unsupported("TABLESAMPLE", s.span)),
         };
-        if fraction >= 1.0 {
-            Ok(plan)
-        } else if fraction <= 0.0 {
-            Ok(limit(
-                self,
-                plan,
-                arc(IrExpr::literal(IrLiteral::Integer(0))),
-            ))
-        } else {
-            Err(unsupported(
-                "TABLESAMPLE of a fraction between 0 and 1",
-                s.span,
-            ))
-        }
+        // Validation refuses a seed past `i64`.
+        let seed = match &s.seed {
+            None => None,
+            Some(text) => Some(
+                text.parse::<i64>()
+                    .map_err(|_| unsupported("this REPEATABLE seed", s.span))?,
+            ),
+        };
+        Ok(self.node(
+            PlanNode::Sample {
+                input: arc(plan),
+                bounds: krishiv_plan::SampleBounds {
+                    lower: 0.0,
+                    upper: fraction,
+                },
+                seed,
+            },
+            s.span,
+        ))
     }
 
     pub(super) fn factor(&mut self, tf: &TableFactor) -> R<LogicalPlan> {
         let plan = self.factor_relation(tf)?;
+        // Spark's `visitTableName` samples the aliased table (`'Sample` over
+        // `'SubqueryAlias`); an aliased query is sampled under its alias.
+        if matches!(tf.kind, TableFactorKind::Table { .. }) {
+            let plan = match &tf.alias {
+                None => plan,
+                Some(a) => self.with_alias(plan, a, tf.span),
+            };
+            return match &tf.sample {
+                Some(sample) => self.sample(plan, sample),
+                None => Ok(plan),
+            };
+        }
         let plan = match &tf.sample {
             Some(sample) => self.sample(plan, sample)?,
             None => plan,
@@ -585,10 +772,19 @@ impl Lowerer {
                 temporal,
                 options,
             } => {
-                if let Some(t) = temporal {
-                    return Err(unsupported("time travel", t.span));
-                }
                 let mut opts = BTreeMap::new();
+                if let Some(t) = temporal {
+                    // No table reads an older version yet. Spark raises the error where the
+                    // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
+                    // the clause rides on the read for the session to refuse then.
+                    opts.insert(
+                        krishiv_plan::TIME_TRAVEL_OPTION.to_owned(),
+                        OptionValue::from_user(
+                            krishiv_plan::TIME_TRAVEL_OPTION,
+                            format!("{:?}", t.kind),
+                        ),
+                    );
+                }
                 for o in options {
                     let key: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
                     let key = key.join(".");
@@ -605,12 +801,12 @@ impl Lowerer {
                 let source = match &name.parts[..] {
                     // `parquet.`s3://...``: a path, kept typed so that its
                     // credentials never sit in a name.
-                    [format, path] if path.quoted && is_path(&path.value) => ReadSource::Files {
+                    [format, path] if path.quoted && is_path(&path.value) => ReadSource::files(
                         // As written: Spark names it so in errors.
-                        format: format.value.clone(),
-                        paths: vec![OptionValue::from_user("path", path.value.clone())],
-                        options: opts,
-                    },
+                        format.value.clone(),
+                        vec![OptionValue::from_user("path", path.value.clone())],
+                        opts,
+                    ),
                     _ => ReadSource::Table {
                         name: parts,
                         options: opts,
@@ -637,6 +833,31 @@ impl Lowerer {
                 return Err(unsupported("IDENTIFIER()", name.span));
             }
             TableFactorKind::Values(rows) => self.inline_table(rows, tf.alias.as_ref(), tf.span)?,
+            TableFactorKind::JsonTable(t) => self.json_table(t, tf.span)?,
+            TableFactorKind::Unnest { args, ordinality } => {
+                // Spark's `Generate(Unnest(..))` over one row; the analyzer types the arrays and
+                // expands them as `inline` of an array of structs (as `stack`).
+                let lowered = args.iter().map(|a| self.arg(a)).collect::<R<Vec<_>>>()?;
+                let name = if *ordinality {
+                    krishiv_plan::UNNEST_ORDINALITY_FUNCTION
+                } else {
+                    krishiv_plan::UNNEST_FUNCTION
+                };
+                let call = self.call(name, lowered, tf.span);
+                let one_row = self.node(PlanNode::OneRowRelation, tf.span);
+                self.node(
+                    PlanNode::Generate {
+                        input: arc(one_row),
+                        kind: krishiv_plan::GeneratorKind::Inline,
+                        outer: false,
+                        arg: Arc::new(call),
+                        output: Vec::new(),
+                        names: Vec::new(),
+                        qualifier: None,
+                    },
+                    tf.span,
+                )
+            }
             TableFactorKind::TableFunction {
                 name,
                 dynamic_name,
@@ -648,18 +869,20 @@ impl Lowerer {
                 if name.parts.len() > 3 {
                     return Err(unsupported("table-valued functions", tf.span));
                 }
-                for a in args {
-                    if matches!(a.expr.kind, crate::ast::ExprKind::TableArgument(_)) {
-                        return Err(unsupported("table-valued functions", a.span));
-                    }
-                }
                 // A named argument (`f(x => 1)`) travels as an `Alias`; the
                 // analyzer binds it for a SQL-bodied function and refuses it
-                // for any other table function.
+                // for any other table function. A `TABLE(...)` argument is a
+                // `SubqueryKind::Table` subquery, which only a Python table
+                // function takes.
                 let lowered = args
                     .iter()
                     .map(|a| {
-                        let value = self.arg(&a.expr)?;
+                        let value = match &a.expr.kind {
+                            crate::ast::ExprKind::TableArgument(t) => {
+                                arc(self.table_argument(t, a.expr.span)?)
+                            }
+                            _ => self.arg(&a.expr)?,
+                        };
                         Ok(match &a.name {
                             Some(n) => Arc::new(self.ex(
                                 ExprNode::Alias {
@@ -684,18 +907,37 @@ impl Lowerer {
                 // runs it as the select list `SELECT json_tuple(..)` over one
                 // row, and its alias-count error differs from a subquery's.
                 if let (Some(kind), 1) = (kind, name.parts.len()) {
-                    // `variant_explode` names its one parameter `input`
-                    // (Spark's `FunctionSignature(InputParameter("input"))`).
+                    if let Some(a) = args
+                        .iter()
+                        .find(|a| matches!(a.expr.kind, crate::ast::ExprKind::TableArgument(_)))
+                    {
+                        return Err(unsupported("table-valued functions", a.span));
+                    }
+                    // Spark 4.3 declares one parameter per generator: `collection`
+                    // for `explode` and `posexplode` (and their `_outer` forms),
+                    // `input` for `inline` (`_outer`) and `variant_explode`. A
+                    // name is taken only as that parameter of a one-argument call.
+                    let param = match kind {
+                        krishiv_plan::GeneratorKind::Explode
+                        | krishiv_plan::GeneratorKind::PosExplode => "collection",
+                        _ => "input",
+                    };
                     let named = |a: &&crate::ast::FunctionArg| match &a.name {
-                        Some(n) => {
-                            kind != krishiv_plan::GeneratorKind::VariantExplode
-                                || args.len() != 1
-                                || !n.value.eq_ignore_ascii_case("input")
-                        }
+                        Some(n) => args.len() != 1 || !n.value.eq_ignore_ascii_case(param),
                         None => false,
                     };
                     if let Some(a) = args.iter().find(named) {
-                        return Err(unsupported("table-valued functions", a.span));
+                        return Err(match &a.name {
+                            Some(n) if !n.value.eq_ignore_ascii_case(param) => err(
+                                UnrecognizedParameterName {
+                                    routine_name: format!("`{lname}`"),
+                                    argument_name: format!("`{}`", n.value),
+                                    proposal: format!("`{param}`"),
+                                },
+                                a.span,
+                            ),
+                            _ => unsupported("table-valued functions", a.span),
+                        });
                     }
                     let arg = &self.generator_arg(&name.parts[0], args, tf.span)?;
                     let one_row = self.node(PlanNode::OneRowRelation, tf.span);
@@ -730,6 +972,203 @@ impl Lowerer {
             }
         };
         Ok(plan)
+    }
+
+    fn text_literal(&self, s: &str, span: Span) -> krishiv_plan::Expr {
+        self.ex(ExprNode::Literal(IrLiteral::String(s.to_owned())), span)
+    }
+
+    /// `JSON_TABLE(input, 'row path' COLUMNS (...) [... ON ERROR])` (the flat form): a `posexplode` of the row texts
+    /// of the input, then one projected column per `COLUMNS` entry, read from the row text and cast to its type.
+    fn json_table(&mut self, t: &crate::ast::JsonTable, span: Span) -> R<LogicalPlan> {
+        use crate::ast::JsonTableColumnKind as Kind;
+        let call_text = json_table_text(t);
+        let invalid = |location: String, path: &str, at: Span| {
+            err(
+                krishiv_common::error::DatatypeMismatchInvalidJsonTablePath {
+                    sql_expr: format!("\"{call_text}\""),
+                    location,
+                    path: sql_string_value(path),
+                },
+                at,
+            )
+        };
+        if !json_table_path_ok(&t.path, true) {
+            return Err(invalid("row path".to_owned(), &t.path, t.path_span));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for c in &t.columns {
+            if !seen.insert(c.name.value.to_ascii_lowercase()) {
+                return Err(err(
+                    krishiv_common::error::InvalidSqlSyntaxDuplicateJsonTableColumn {
+                        column_name: format!("`{}`", c.name.value),
+                    },
+                    c.span,
+                ));
+            }
+        }
+        let input = self.arg(&t.input)?;
+        let rows = self.call(
+            "__json_table_rows",
+            vec![
+                input,
+                arc(self.text_literal(&t.path, span)),
+                arc(self.ex(
+                    ExprNode::Literal(IrLiteral::Boolean(t.error_on_error)),
+                    span,
+                )),
+            ],
+            span,
+        );
+        let (pos, row) = ("__json_table_pos", "__json_table_row");
+        let one_row = self.node(PlanNode::OneRowRelation, span);
+        let generated = self.node(
+            PlanNode::Generate {
+                input: arc(one_row),
+                kind: krishiv_plan::GeneratorKind::PosExplode,
+                outer: false,
+                arg: arc(rows),
+                output: Vec::new(),
+                names: vec![pos.to_owned(), row.to_owned()],
+                qualifier: None,
+            },
+            span,
+        );
+        let mut exprs = Vec::with_capacity(t.columns.len());
+        for c in &t.columns {
+            let sp = c.span;
+            let value = match &c.kind {
+                Kind::Ordinality => {
+                    let next = self.call(
+                        Builtin::Add.name(),
+                        vec![
+                            arc(self.column(vec![pos.to_owned()], sp)),
+                            arc(self.ex(ExprNode::Literal(IrLiteral::Integer(1)), sp)),
+                        ],
+                        sp,
+                    );
+                    self.ex(
+                        ExprNode::Cast {
+                            expr: arc(next),
+                            to: krishiv_types::DataType::Long,
+                            mode: CastMode::Default,
+                        },
+                        sp,
+                    )
+                }
+                Kind::Value { data_type, path } | Kind::Exists { data_type, path } => {
+                    let (path_text, path_span) = match path {
+                        Some((p, at)) => (p.clone(), *at),
+                        None => (json_table_default_path(&c.name.value), c.span),
+                    };
+                    if !json_table_path_ok(&path_text, false) {
+                        return Err(invalid(
+                            format!("column '{}'", c.name.value),
+                            &path_text,
+                            path_span,
+                        ));
+                    }
+                    let function = if matches!(c.kind, Kind::Exists { .. }) {
+                        "__json_table_exists"
+                    } else {
+                        "__json_table_value"
+                    };
+                    let read = self.call(
+                        function,
+                        vec![
+                            arc(self.column(vec![row.to_owned()], sp)),
+                            arc(self.text_literal(&path_text, sp)),
+                            // The call Spark names when no cast reaches the column's type: the analyzer
+                            // checks the cast in the session's mode and prints this text.
+                            arc(self.text_literal(&call_text, sp)),
+                        ],
+                        sp,
+                    );
+                    let to = data_type
+                        .without_char_varchar()
+                        .to_data_type()
+                        .map_err(|e| err(e, data_type.span))?;
+                    if matches!(c.kind, Kind::Value { .. }) && to == krishiv_types::DataType::String
+                    {
+                        read
+                    } else {
+                        self.ex(
+                            ExprNode::Cast {
+                                expr: arc(read),
+                                to,
+                                mode: CastMode::Default,
+                            },
+                            sp,
+                        )
+                    }
+                }
+            };
+            exprs.push(arc(self.ex(
+                ExprNode::Alias {
+                    expr: arc(value),
+                    name: c.name.value.clone(),
+                },
+                sp,
+            )));
+        }
+        Ok(self.node(
+            PlanNode::Project {
+                input: arc(generated),
+                exprs,
+            },
+            span,
+        ))
+    }
+
+    /// `TABLE(name)` or `TABLE(query)` with its partitioning, as an
+    /// argument of a table-function call: a `SubqueryKind::Table`
+    /// subquery (Spark's `FunctionTableSubqueryArgumentExpression`). The
+    /// parser and `validate` have refused the forms Spark's parser refuses.
+    fn table_argument(
+        &mut self,
+        t: &crate::ast::TableArgument,
+        span: crate::ast::Span,
+    ) -> R<krishiv_plan::Expr> {
+        let plan = match &t.source {
+            crate::ast::TableArgumentSource::Query(q) => self.deeper(|l| l.subquery(q))?,
+            crate::ast::TableArgumentSource::Table(crate::ast::DdlName::Parts(name)) => {
+                let tf = crate::ast::TableFactor {
+                    kind: TableFactorKind::Table {
+                        name: name.clone(),
+                        temporal: None,
+                        options: Vec::new(),
+                    },
+                    sample: None,
+                    alias: None,
+                    span: name.span,
+                };
+                self.factor(&tf)?
+            }
+            crate::ast::TableArgumentSource::Table(_) => {
+                return Err(unsupported("IDENTIFIER() in a TABLE argument", span));
+            }
+        };
+        let mut spec = krishiv_plan::TableArgSpec::default();
+        if let Some(p) = &t.partitioning {
+            spec.single_partition = p.single;
+            spec.partition_by = p
+                .partition_by
+                .iter()
+                .map(|e| self.arg(e))
+                .collect::<R<Vec<_>>>()?;
+            spec.order_by = p
+                .order_by
+                .iter()
+                .map(|o| self.sort_order(o))
+                .collect::<R<Vec<_>>>()?;
+        }
+        Ok(self.ex(
+            ExprNode::Subquery {
+                kind: krishiv_plan::SubqueryKind::Table(spec),
+                plan: arc(plan),
+            },
+            span,
+        ))
     }
 
     /// `plan` under the `SubqueryAlias` of `a` (the one wrapper both the
@@ -790,5 +1229,105 @@ impl Lowerer {
             },
             span,
         ))
+    }
+}
+
+/// Whether `path` is a path `JSON_TABLE` takes: `$`, then `.key`, `['key']`, `["key"]` and `[n]` steps, and with
+/// `row` one trailing `[*]` (Spark: "simple, wildcard-free paths").
+fn json_table_path_ok(path: &str, row: bool) -> bool {
+    let Some(mut rest) = path.strip_prefix('$') else {
+        return false;
+    };
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix('.') {
+            let end = r.find(['.', '[']).unwrap_or(r.len());
+            if end == 0 || &r[..end] == "*" {
+                return false;
+            }
+            rest = &r[end..];
+        } else if let Some(r) = rest.strip_prefix("['") {
+            let Some(end) = r.find('\'') else {
+                return false;
+            };
+            let Some(after) = r[end..].strip_prefix("']") else {
+                return false;
+            };
+            rest = after;
+        } else if let Some(r) = rest.strip_prefix('[') {
+            if row && r == "*]" {
+                return true;
+            }
+            let end = r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len());
+            let Some(after) = r[end..].strip_prefix(']') else {
+                return false;
+            };
+            if end == 0 || r[..end].parse::<usize>().is_err() {
+                return false;
+            }
+            rest = after;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// The path of a column written without one, as Spark builds it: `$['name']` (a name holding `'` makes it invalid).
+/// Spark's path parser reads the name between the quotes as is, so a backslash is a key character; the kernel's
+/// parser unescapes, so it is doubled here to select the same key.
+fn json_table_default_path(name: &str) -> String {
+    format!("$['{}']", name.replace('\\', "\\\\"))
+}
+
+/// A value as Spark's `toSQLValue` prints a string: quoted, `\` and `'` escaped.
+fn sql_string_value(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// `JSON_TABLE(...)` as Spark prints the call in an error: the paths as written and the columns with their SQL
+/// types. **Named divergence:** Spark prints the input text; here it is elided as `...` because an error message
+/// must not repeat a document (pinned by `the_error_does_not_repeat_the_input_document`).
+fn json_table_text(t: &crate::ast::JsonTable) -> String {
+    use crate::ast::JsonTableColumnKind as Kind;
+    let input = "...";
+    let columns: Vec<String> = t
+        .columns
+        .iter()
+        .map(|c| match &c.kind {
+            Kind::Ordinality => format!("{} FOR ORDINALITY", c.name.value),
+            Kind::Value { data_type, path } | Kind::Exists { data_type, path } => {
+                let exists = if matches!(c.kind, Kind::Exists { .. }) {
+                    " EXISTS"
+                } else {
+                    ""
+                };
+                let path = path.as_ref().map_or_else(
+                    || json_table_default_path(&c.name.value),
+                    |(p, _)| p.clone(),
+                );
+                let ty = data_type
+                    .without_char_varchar()
+                    .to_data_type()
+                    .map_or_else(|_| "...".to_owned(), |d| d.sql());
+                format!("{} {ty}{exists} PATH '{path}'", c.name.value)
+            }
+        })
+        .collect();
+    format!(
+        "JSON_TABLE({input}, '{}' COLUMNS ({}) {} ON ERROR)",
+        t.path,
+        columns.join(", "),
+        if t.error_on_error { "ERROR" } else { "NULL" }
+    )
+}
+
+#[cfg(test)]
+mod default_path_tests {
+    use super::json_table_default_path;
+
+    #[test]
+    fn a_backslash_in_a_column_name_stays_a_key_character() {
+        assert_eq!(json_table_default_path("a"), "$['a']");
+        assert_eq!(json_table_default_path("a\\b"), "$['a\\\\b']");
     }
 }

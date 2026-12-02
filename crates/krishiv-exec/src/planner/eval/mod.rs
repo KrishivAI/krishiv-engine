@@ -25,9 +25,16 @@
 mod arith;
 mod between;
 mod cast;
+#[cfg(test)]
+mod compile_tests;
 mod cond;
+mod conjunction;
+#[cfg(test)]
+mod conjunction_tests;
+mod cost;
 mod field;
 mod func;
+pub(crate) use func::relabeled;
 mod hof;
 mod in_prefix;
 mod interval;
@@ -48,9 +55,9 @@ use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, UInt32Array, new_null_array};
 use arrow_schema::{DataType as ArrowType, SchemaRef};
 use krishiv_common::config::{
-    ANSI_ENABLED, BINARY_OUTPUT_STYLE, Config, LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS,
-    LEGACY_STATISTICAL_AGGREGATE, LEGACY_TIME_PARSER_POLICY, MAP_KEY_DEDUP_POLICY,
-    SESSION_TIME_ZONE,
+    ANSI_ENABLED, BINARY_OUTPUT_STYLE, Config, IO_TEXT_SECOND_OFFSETS, LEGACY_CODING_ERROR_ACTION,
+    LEGACY_JAVA_CHARSETS, LEGACY_STATISTICAL_AGGREGATE, LEGACY_TIME_PARSER_POLICY,
+    MAP_KEY_DEDUP_POLICY, SESSION_TIME_ZONE,
 };
 use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
 use krishiv_kernels::KernelCtx;
@@ -217,6 +224,9 @@ pub(crate) struct EvalEnv {
     pub(crate) legacy_coding_error_action: bool,
     /// `spark.sql.legacy.timeParserPolicy = LEGACY`; plan data too.
     pub(crate) legacy_time_parser: bool,
+    /// `spark.sql.files.supportSecondOffsetFormat`; plan data too (the `second_offsets` codec
+    /// feature, only when on and the plan calls `to_json`, `to_csv` or `to_xml`).
+    pub(crate) second_offsets: bool,
     /// `spark.sql.binaryOutputStyle`; plan data too (the `binary_output_style` codec feature).
     pub(crate) binary_style: krishiv_kernels::binary_style::BinaryStyle,
     /// Counts the unseeded random binds of one plan instantiation (see
@@ -276,6 +286,10 @@ impl EvalEnv {
             .get(&LEGACY_TIME_PARSER_POLICY)
             .and_then(|v| v.as_str())
             .is_some_and(|s| s.eq_ignore_ascii_case("LEGACY"));
+        let second_offsets = config
+            .get(&IO_TEXT_SECOND_OFFSETS)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(true);
         let binary_style = config
             .get(&BINARY_OUTPUT_STYLE)
             .and_then(|v| v.as_str())
@@ -299,6 +313,7 @@ impl EvalEnv {
             legacy_java_charsets,
             legacy_coding_error_action,
             legacy_time_parser,
+            second_offsets,
             binary_style,
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
@@ -320,7 +335,13 @@ impl EvalEnv {
             legacy_statistical_aggregate: env.legacy_statistical_aggregate,
             zone: env.zone,
             zone_name: env.zone_name.clone(),
-            kernels: KernelCtx::new(),
+            kernels: KernelCtx::new().with_spark_version(
+                env.spark_version
+                    .as_deref()
+                    .and_then(krishiv_kernels::SparkVersion::from_line)
+                    // Absent: Spark 4.2, what plans written before the field ran.
+                    .unwrap_or(krishiv_kernels::SparkVersion::V4_2),
+            ),
             query_start_micros: env.query_start_micros,
             user: Arc::clone(&env.user),
             udfs: None,
@@ -328,6 +349,7 @@ impl EvalEnv {
             legacy_java_charsets: env.legacy_java_charsets,
             legacy_coding_error_action: env.legacy_coding_error_action,
             legacy_time_parser: env.legacy_time_parser,
+            second_offsets: !env.no_second_offsets,
             binary_style: env
                 .binary_output_style
                 .as_deref()
@@ -351,11 +373,15 @@ impl EvalEnv {
             legacy_java_charsets: self.legacy_java_charsets,
             legacy_coding_error_action: self.legacy_coding_error_action,
             legacy_time_parser: self.legacy_time_parser,
+            no_second_offsets: !self.second_offsets,
             // An unset style and an explicit `HEX_DISCRETE` print alike: only a different style
             // is plan data, so older plans encode as before.
             binary_output_style: (self.binary_style
                 != krishiv_kernels::binary_style::BinaryStyle::default())
             .then(|| Arc::from(self.binary_style.name())),
+            // Likewise only a version other than 4.2 (what an absent field means) is plan data.
+            spark_version: (self.kernels.spark_version() != krishiv_kernels::SparkVersion::V4_2)
+                .then(|| Arc::from(self.kernels.spark_version().line())),
         }
     }
 }
@@ -399,9 +425,20 @@ fn column(input: Input<'_>, c: &BoundColumn) -> Result<Arc<dyn PhysExpr>> {
         .position(|a| *a == c.id)
         .ok_or_else(|| internal(&format!("attribute #{} is not an input column", c.id.0)))?;
     let field = input.schema.field(index);
+    // The expression-input guard (design P3-T075 §5): a vector carrier is read as the plain list every kernel and
+    // function was written against. Plain column items of a projection never come through here, so they keep it.
+    let data_type =
+        match field.data_type() {
+            // The engine's plain list: field `element`, with the carrier's own element nullability (a vector of
+            // non-null elements is `array<float>` with `containsNull = false`, as a plain list of it is).
+            ArrowType::FixedSizeList(item, _) => ArrowType::List(Arc::new(
+                arrow_schema::Field::new("element", item.data_type().clone(), item.is_nullable()),
+            )),
+            other => other.clone(),
+        };
     Ok(Arc::new(Column {
         index,
-        data_type: field.data_type().clone(),
+        data_type,
         nullable: field.is_nullable(),
     }))
 }
@@ -591,6 +628,9 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 && hof::is_supported(name)
             {
                 return hof::compile(name, f, input, e);
+            }
+            if f.id == FunctionId::Builtin(Builtin::And) && f.args.len() == 2 {
+                return conjunction_of(f, input);
             }
             let mut args = f
                 .args
@@ -804,7 +844,8 @@ fn builtin(
             let r = args.pop().ok_or_else(arity)?;
             let l = args.pop().ok_or_else(arity)?;
             let r_never_raises = runs_anywhere(f, 1, env.ansi);
-            logic::and_or(b == Builtin::And, l, r, r_never_raises)
+            let r_costly = f.args.get(1).is_some_and(|a| cost::costly(a));
+            logic::and_or(b == Builtin::And, l, r, r_never_raises, r_costly)
         }
         (Builtin::Not, 1) => logic::not(args.pop().ok_or_else(arity)?),
         (Builtin::IsNull | Builtin::IsNotNull, 1) => {
@@ -900,7 +941,13 @@ fn builtin(
         // `rlike(a, b)` is Spark's `RLike(a, b)`: the `regexp_like` kernel
         // over the same arguments, reporting Spark's `rlike` name.
         (Builtin::RLike, 2) => func::compile("rlike", f, args, input, e)?,
-        (Builtin::When, n) if n >= 2 => cond::when(args, out, env)?,
+        (Builtin::When, n) if n >= 2 => {
+            let whole = f
+                .args
+                .iter()
+                .all(|a| krishiv_plan::runs_on_any_row(a, env.ansi));
+            cond::when(args, out, env, whole)?
+        }
         (Builtin::Concat, _) => strings::concat(args, f.nullable)?,
         _ => {
             return Err(unsupported(&format!(
@@ -912,6 +959,36 @@ fn builtin(
     })
 }
 
+/// A chain of `AND`s as one [`conjunction::conjunction`] of its conjuncts, in written order.
+fn conjunction_of(f: &ResolvedFunction, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
+    fn flatten<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Function(f))
+                if f.kind == FunctionKind::Scalar
+                    && f.id == FunctionId::Builtin(Builtin::And)
+                    && f.args.len() == 2 =>
+            {
+                f.args.iter().for_each(|a| flatten(a, out));
+            }
+            _ => out.push(e),
+        }
+    }
+    let mut conjuncts = Vec::new();
+    f.args.iter().for_each(|a| flatten(a, &mut conjuncts));
+    let parts = conjuncts
+        .into_iter()
+        .map(|c| {
+            Ok(conjunction::Part {
+                expr: compile(c, input)?,
+                movable: !krishiv_plan::may_raise(c, input.env.ansi)
+                    && krishiv_plan::is_deterministic(c),
+                cost: cost::class(c),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(conjunction::conjunction(parts))
+}
+
 /// Whether argument `i` of `f` may run on rows Spark would not evaluate it
 /// on: it raises on no row ([`krishiv_plan::may_raise`]) and is
 /// deterministic, so evaluating it there cannot be observed.
@@ -921,9 +998,15 @@ fn runs_anywhere(f: &ResolvedFunction, i: usize, ansi: bool) -> bool {
         .is_some_and(|a| !krishiv_plan::may_raise(a, ansi) && krishiv_plan::is_deterministic(a))
 }
 
+/// `e IS NOT NULL`, built after optimization (the optimizer folds it over a non-nullable `e`,
+/// which would drop `e`'s evaluation and so what it raises).
+pub(crate) fn is_not_null(e: Arc<dyn PhysExpr>) -> Arc<dyn PhysExpr> {
+    logic::is_null(false, e)
+}
+
 /// Kleene `l AND r`.
 pub(crate) fn and(l: Arc<dyn PhysExpr>, r: Arc<dyn PhysExpr>) -> Arc<dyn PhysExpr> {
-    logic::and_or(true, l, r, false)
+    logic::and_or(true, l, r, false, false)
 }
 
 fn arity() -> krishiv_common::error::KrishivError {
@@ -952,11 +1035,17 @@ impl PhysExpr for Column {
     }
 
     fn eval(&self, batch: &RecordBatch, _partition: u32) -> Result<Value> {
-        batch
+        let column = batch
             .columns()
             .get(self.index)
-            .map(|c| Value::Array(Arc::clone(c)))
-            .ok_or_else(|| internal("input column out of range"))
+            .ok_or_else(|| internal("input column out of range"))?;
+        // A vector carrier reads as a plain list (see `column`).
+        match (column.as_fixed_size_list_opt(), &self.data_type) {
+            (Some(vector), ArrowType::List(item)) => Ok(Value::Array(Arc::new(
+                crate::carrier::fixed_to_list(vector, item)?,
+            ))),
+            _ => Ok(Value::Array(Arc::clone(column))),
+        }
     }
 }
 
@@ -1090,8 +1179,86 @@ pub(crate) fn literal_array(l: &Literal) -> Result<ArrayRef> {
                 .map_err(|e| internal(&e.to_string()))?,
             )
         }
+        Literal::Array {
+            data_type,
+            elements,
+        } => {
+            let ArrowType::List(field) = DataType::Array(Arc::clone(data_type)).to_arrow() else {
+                return Err(internal("an array literal's Arrow type"));
+            };
+            let values = concat_literals(elements.iter(), field.data_type())?;
+            let len = i32::try_from(values.len())
+                .map_err(|_| internal("an array literal past the 32-bit offset limit"))?;
+            Arc::new(
+                arrow_array::ListArray::try_new(
+                    field,
+                    OffsetBuffer::new(ScalarBuffer::from(vec![0, len])),
+                    values,
+                    None,
+                )
+                .map_err(|e| internal(&e.to_string()))?,
+            )
+        }
+        Literal::KeyValueMap { data_type, entries } => {
+            let ArrowType::Map(entries_field, sorted) =
+                DataType::Map(Arc::clone(data_type)).to_arrow()
+            else {
+                return Err(internal("a map literal's Arrow type"));
+            };
+            let ArrowType::Struct(kv) = entries_field.data_type() else {
+                return Err(internal("a map literal's entries type"));
+            };
+            let [key_field, value_field] = &kv[..] else {
+                return Err(internal("a map literal's entries type"));
+            };
+            let keys = concat_literals(entries.iter().map(|(k, _)| k), key_field.data_type())?;
+            let values = concat_literals(entries.iter().map(|(_, v)| v), value_field.data_type())?;
+            let len = i32::try_from(keys.len())
+                .map_err(|_| internal("a map literal past the 32-bit offset limit"))?;
+            let pairs = StructArray::try_new(kv.clone(), vec![keys, values], None)
+                .map_err(|e| internal(&e.to_string()))?;
+            Arc::new(
+                MapArray::try_new(
+                    entries_field,
+                    OffsetBuffer::new(ScalarBuffer::from(vec![0, len])),
+                    pairs,
+                    None,
+                    sorted,
+                )
+                .map_err(|e| internal(&e.to_string()))?,
+            )
+        }
+        Literal::Struct { data_type, fields } => {
+            let ArrowType::Struct(arrow_fields) =
+                DataType::Struct((**data_type).clone()).to_arrow()
+            else {
+                return Err(internal("a struct literal's Arrow type"));
+            };
+            let columns = fields
+                .iter()
+                .map(literal_array)
+                .collect::<Result<Vec<_>>>()?;
+            Arc::new(
+                StructArray::try_new_with_length(arrow_fields, columns, None, 1)
+                    .map_err(|e| internal(&e.to_string()))?,
+            )
+        }
         _ => return Err(unsupported("interval literals in physical plans")),
     })
+}
+
+/// The one-row arrays of `values` joined into one array of `data_type`
+/// (an empty one when there are none).
+fn concat_literals<'a>(
+    values: impl Iterator<Item = &'a Literal>,
+    data_type: &ArrowType,
+) -> Result<ArrayRef> {
+    let arrays = values.map(literal_array).collect::<Result<Vec<_>>>()?;
+    if arrays.is_empty() {
+        return Ok(arrow_array::new_empty_array(data_type));
+    }
+    let refs: Vec<&dyn arrow_array::Array> = arrays.iter().map(AsRef::as_ref).collect();
+    arrow_select::concat::concat(&refs).map_err(|e| internal(&e.to_string()))
 }
 
 /// A compiled expression as the operators' [`Predicate`] and
@@ -1201,6 +1368,124 @@ mod tests {
         assert_eq!(values, [Some("FAILFAST"), Some("dd/MM/yyyy")]);
     }
 
+    /// Nested literals build one-row list, map and struct arrays of exactly
+    /// their type's Arrow form: empty, with a null element, and nested.
+    #[test]
+    fn nested_literals_build_one_row_arrays_of_their_arrow_type() {
+        use arrow_array::cast::AsArray;
+        use arrow_array::{Array, ListArray};
+        use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
+
+        let ints = |values: Vec<Literal>| {
+            Literal::array(ArrayType::new(DataType::Integer, true), values).unwrap()
+        };
+        let array_type: DataType = ArrayType::new(DataType::Integer, true).into();
+
+        // Empty.
+        let empty = super::literal_array(&ints(vec![])).unwrap();
+        assert_eq!(empty.data_type(), &array_type.to_arrow());
+        assert_eq!((empty.len(), empty.as_list::<i32>().value(0).len()), (1, 0));
+
+        // A null element.
+        let a = super::literal_array(&ints(vec![
+            Literal::Integer(1),
+            Literal::Null(Some(DataType::Integer)),
+            Literal::Integer(3),
+        ]))
+        .unwrap();
+        assert_eq!(a.data_type(), &array_type.to_arrow());
+        let list: &ListArray = a.as_list();
+        let row = list.value(0);
+        let values: Vec<Option<i32>> = row
+            .as_primitive::<arrow_array::types::Int32Type>()
+            .iter()
+            .collect();
+        assert_eq!(values, [Some(1), None, Some(3)]);
+
+        // Array of arrays, strings inside.
+        let outer_type = ArrayType::new(array_type.clone(), true);
+        let outer = Literal::array(
+            outer_type.clone(),
+            vec![
+                ints(vec![Literal::Integer(7)]),
+                Literal::Null(Some(array_type)),
+                ints(vec![]),
+            ],
+        )
+        .unwrap();
+        let a = super::literal_array(&outer).unwrap();
+        assert_eq!(a.data_type(), &DataType::from(outer_type).to_arrow());
+        let inner = a.as_list::<i32>().value(0);
+        assert_eq!(inner.len(), 3);
+        assert!(inner.is_null(1));
+        let first = inner.as_list::<i32>().value(0);
+        let first = first.as_primitive::<arrow_array::types::Int32Type>();
+        assert_eq!((first.len(), first.value(0)), (1, 7));
+        assert_eq!(inner.as_list::<i32>().value(2).len(), 0);
+
+        // A map with a struct value.
+        let struct_type = StructType::new([
+            StructField::new("a", DataType::Integer, false),
+            StructField::new("s", DataType::String, true),
+        ]);
+        let map_type = MapType::new(DataType::String, struct_type.clone().into(), true);
+        let entry = |k: &str, v: i32| {
+            (
+                Literal::String(k.to_owned()),
+                Literal::struct_value(
+                    struct_type.clone(),
+                    vec![Literal::Integer(v), Literal::Null(Some(DataType::String))],
+                )
+                .unwrap(),
+            )
+        };
+        let map =
+            Literal::key_value_map(map_type.clone(), vec![entry("x", 1), entry("y", 2)]).unwrap();
+        let a = super::literal_array(&map).unwrap();
+        assert_eq!(a.data_type(), &DataType::from(map_type).to_arrow());
+        let m = a.as_map();
+        assert_eq!((m.len(), m.value_length(0)), (1, 2));
+        // Strings are `Utf8` or `Utf8View` by the literal's Arrow type.
+        let text = |a: &dyn arrow_array::Array, i: usize| -> String {
+            a.as_string_opt::<i32>().map_or_else(
+                || a.as_string_view().value(i).to_owned(),
+                |v| v.value(i).to_owned(),
+            )
+        };
+        assert_eq!(
+            (text(m.keys(), 0), text(m.keys(), 1)),
+            ("x".to_owned(), "y".to_owned())
+        );
+        let values = m.values().as_struct();
+        let ints = values
+            .column(0)
+            .as_primitive::<arrow_array::types::Int32Type>();
+        assert_eq!((ints.value(0), ints.value(1)), (1, 2));
+        assert!(values.column(1).is_null(0) && values.column(1).is_null(1));
+
+        // An empty map and a bare struct.
+        let empty_map = Literal::key_value_map(
+            MapType::new(DataType::Integer, DataType::Integer, true),
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(super::literal_array(&empty_map).unwrap().len(), 1);
+        let st = Literal::struct_value(
+            struct_type.clone(),
+            vec![Literal::Integer(5), Literal::String("z".to_owned())],
+        )
+        .unwrap();
+        let a = super::literal_array(&st).unwrap();
+        assert_eq!(a.data_type(), &DataType::from(struct_type).to_arrow());
+        assert_eq!(a.as_struct().num_columns(), 2);
+        let first = a
+            .as_struct()
+            .column(0)
+            .as_primitive::<arrow_array::types::Int32Type>();
+        assert_eq!((first.len(), first.value(0)), (1, 5));
+        assert_eq!(text(a.as_struct().column(1).as_ref(), 0), "z");
+    }
+
     /// `scatter` puts the i-th value at the i-th set row, NULL elsewhere,
     /// keeping the values' own NULLs, for booleans and strings alike.
     #[test]
@@ -1295,6 +1580,7 @@ mod tests {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            second_offsets: true,
             binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
             seed_salt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             partition_shift: 0,

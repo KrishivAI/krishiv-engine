@@ -23,34 +23,8 @@ use prost_reflect::{DescriptorPool, DynamicMessage};
 /// other fixture must translate.
 const UNSUPPORTED: &[(&str, ErrorClass)] = &[
     ("alias_multi", ErrorClass::KrishivUnsupportedFeature),
-    ("aggregate_pivot", ErrorClass::KrishivUnsupportedFeature),
-    (
-        "distinct",
-        ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported,
-    ),
-    (
-        "filter_expression_string",
-        ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported,
-    ),
-    (
-        "literals_array",
-        ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported,
-    ),
-    ("read_schema_string", ErrorClass::KrishivUnsupportedFeature),
-    (
-        "select_expr",
-        ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported,
-    ),
     (
         "show_string",
-        ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported,
-    ),
-    (
-        "to_df",
-        ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported,
-    ),
-    (
-        "with_column_renamed",
         ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported,
     ),
 ];

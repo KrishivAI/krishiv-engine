@@ -43,12 +43,13 @@ pub use epoch::{
     timestamp_from_seconds_decimal, timestamp_from_seconds_double, unix_time,
 };
 pub use format::{
-    ParsePolicy, TimePattern, format_timestamps, parse_date_one, parse_dates, parse_ntz,
-    parse_ntz_one, parse_timestamp_one, parse_timestamps, seconds_to_timestamps,
+    ParsePolicy, TimePattern, format_timestamps, format_timestamps_nanos, parse_date_one,
+    parse_dates, parse_ntz, parse_ntz_one, parse_timestamp_one, parse_timestamps,
+    seconds_to_timestamps,
 };
 pub use make::{TimestampFields, make_timestamp, make_timestamp_from_date};
 pub use unit::{TimestampUnit, timestamp_add, timestamp_diff};
-pub use zone::{ZoneRef, resolve_zone, zone_id};
+pub use zone::{Region, ZoneRef, resolve_zone, zone_id};
 
 use crate::cast::datetime::{
     MICROS_PER_DAY, civil_from_days, days_from_civil, local_to_utc, utc_to_local,

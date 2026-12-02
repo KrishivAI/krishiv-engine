@@ -8,20 +8,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_exec::AsOfMergeDirection;
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{
     AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall,
 };
 use krishiv_exec::physical::{
-    AggregatePlan, ExchangeFilterPlan, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme,
-    JoinDistribution, JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan,
-    ProbeSelect, ProjectItemPlan, Residual, ScanFilter, ScanNode, ScanRuntimeFilter,
-    SortMergeJoinPlan, SubqueryPlan, SubqueryValueKind, WritePlan,
+    AggregatePlan, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
+    NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProbeSelect, ProjectItemPlan, Residual,
+    ScanFilter, ScanNode, SortMergeJoinPlan, SubqueryPlan, SubqueryValueKind, TableWriteRequest,
+    WritePlan,
 };
-use krishiv_exec::planner::ExplainNode;
+use krishiv_exec::planner::{ExplainNode, RowLevelOperation, WriteMode};
 use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, WindowFunctionPlan};
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
-use krishiv_io::{ColumnPath, KeyFilterOptions};
+use krishiv_io::ColumnPath;
 use krishiv_plan::{
     AttrId, BoundColumn, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind, Literal,
     Origin, ReadSource, ResolvedExpr, ResolvedFunction, Scan, YearMonthField,
@@ -29,6 +30,7 @@ use krishiv_plan::{
 use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
+use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -56,7 +58,11 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
     let features = plan_features(plan);
     let mut e = Encoder::default();
     for tree in plan.roots() {
-        let order = post_order(tree, PhysNode::children);
+        let order = post_order(tree, |n| {
+            let mut v = n.children();
+            v.extend(n.measure());
+            v
+        });
         for node in &order {
             let message = e.node(node)?;
             e.nodes.insert(std::ptr::from_ref(*node), e.table.len());
@@ -99,7 +105,9 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         explain,
         explain_root,
         warnings: plan.warnings().to_vec(),
-        env: Some(env(plan.env())),
+        // `plan_features` listed `second_offsets` exactly where the plan formats offsets and the
+        // session keeps their seconds, the one case the flag is written true.
+        env: Some(env(plan.env(), features.contains(&Feature::SecondOffsets))?),
         exprs: e.exprs,
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
@@ -149,8 +157,17 @@ fn index(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| CodecError::Unsupported("more than 2^32 entries".to_owned()))
 }
 
-fn env(env: &ExprEnv) -> pb::ExprEnv {
-    pb::ExprEnv {
+/// The wire form of `env`. A Spark version the decoder does not accept (`decode.rs`: 4.0, 4.1
+/// and 4.3; absent is 4.2) is refused here, so no writer sends bytes its reader calls corrupt.
+fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
+    if let Some(line) = env.spark_version.as_deref()
+        && !matches!(line, "4.0" | "4.1" | "4.3")
+    {
+        return Err(CodecError::Unsupported(format!(
+            "the Spark version {line:?} in the expression environment"
+        )));
+    }
+    Ok(pb::ExprEnv {
         ansi: env.ansi,
         zone: env.zone,
         zone_name: env.zone_name.as_deref().map(str::to_owned),
@@ -161,8 +178,16 @@ fn env(env: &ExprEnv) -> pb::ExprEnv {
         legacy_java_charsets: env.legacy_java_charsets.then_some(true),
         legacy_coding_error_action: env.legacy_coding_error_action.then_some(true),
         legacy_time_parser: env.legacy_time_parser.then_some(true),
+        // True only where it matters and is listed as a feature; false always, so a 3.5-profile
+        // plan decodes as it was written (absent is true for a plan without the calls).
+        second_offsets: if env.no_second_offsets {
+            Some(false)
+        } else {
+            formats_offsets.then_some(true)
+        },
         binary_output_style: env.binary_output_style.as_deref().map(str::to_owned),
-    }
+        spark_version: env.spark_version.as_deref().map(str::to_owned),
+    })
 }
 
 #[derive(Default)]
@@ -306,6 +331,34 @@ impl Encoder {
                 limit: *limit,
                 offset: *offset,
             }),
+            PhysNode::Tail { input, limit } => Kind::Tail(pb::TailNode {
+                input: self.node_index(input)?,
+                limit: *limit,
+            }),
+            PhysNode::Sample {
+                input,
+                lower,
+                upper,
+                seed,
+            } => Kind::Sample(pb::SampleNode {
+                input: self.node_index(input)?,
+                lower: *lower,
+                upper: *upper,
+                seed: *seed,
+            }),
+            PhysNode::CollectMetrics {
+                input,
+                name,
+                measure,
+                instance,
+                limit,
+            } => Kind::CollectMetrics(pb::CollectMetricsNode {
+                input: self.node_index(input)?,
+                name: name.clone(),
+                measure: self.node_index(measure)?,
+                instance: *instance,
+                limit: *limit,
+            }),
             PhysNode::ReplicateRows {
                 input,
                 layout: l,
@@ -334,6 +387,72 @@ impl Encoder {
                     })
                     .collect::<Result<_>>()?,
             }),
+            PhysNode::PythonMap { input, udf } => Kind::PythonMap(pb::PythonMapNode {
+                input: self.node_index(input)?,
+                udf: Some(self.python_relation(udf)?),
+            }),
+            PhysNode::PythonUdtf { input, udf, call } => Kind::PythonUdtf(pb::PythonUdtfNode {
+                input: self.node_index(input)?,
+                udf: Some(self.python_relation(udf)?),
+                arg_names: call
+                    .arg_names
+                    .iter()
+                    .map(|n| pb::PythonUdtfArgName { name: n.clone() })
+                    .collect(),
+                table: call.table.as_ref().map(|t| pb::PythonUdtfTable {
+                    position: t.position as u64,
+                    columns: indexes(&t.columns),
+                    names: t.names.clone(),
+                    partition_child_indexes: indexes(&t.partition_child_indexes),
+                }),
+                carried: indexes(&call.carried),
+                analyzed: call.analyzed.clone(),
+            }),
+            PhysNode::PythonGroupMap { input, keys, udf } => {
+                Kind::PythonGroupMap(pb::PythonGroupMapNode {
+                    input: self.node_index(input)?,
+                    keys: indexes(keys),
+                    udf: Some(self.python_relation(udf)?),
+                })
+            }
+            PhysNode::PythonCoGroupMap {
+                input,
+                keys,
+                side,
+                udf,
+            } => Kind::PythonCoGroupMap(pb::PythonCoGroupMapNode {
+                input: self.node_index(input)?,
+                keys: indexes(keys),
+                side: u64::try_from(*side).map_err(|_| {
+                    CodecError::Unsupported("a side column out of range".to_owned())
+                })?,
+                udf: Some(self.python_relation(udf)?),
+            }),
+            PhysNode::PythonAggregate {
+                input,
+                layout: l,
+                keys,
+                key_values,
+                calls,
+                window,
+            } => Kind::PythonAggregate(pb::PythonAggregateNode {
+                input: self.node_index(input)?,
+                layout: layout(l),
+                keys: indexes(keys),
+                key_values: indexes(key_values),
+                window: window.as_ref().map(|bounded| pb::PythonWindow {
+                    bounded: bounded.clone(),
+                }),
+                calls: calls
+                    .iter()
+                    .map(|c| {
+                        Ok(pb::PythonCall {
+                            call: self.expr(&c.call)?,
+                            output: c.output.0,
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            }),
             PhysNode::Generate {
                 input,
                 layout: l,
@@ -351,6 +470,7 @@ impl Encoder {
                     krishiv_plan::GeneratorKind::VariantExplode => {
                         pb::GeneratorKind::VariantExplode
                     }
+                    krishiv_plan::GeneratorKind::PythonUdtf => pb::GeneratorKind::PythonUdtf,
                 }
                 .into(),
                 outer: *outer,
@@ -404,6 +524,11 @@ impl Encoder {
                     .map(|w| write_plan(w, &self.nested))
                     .transpose()?,
             }),
+            PhysNode::TableWrite {
+                input,
+                table,
+                request,
+            } => Kind::TableWrite(self.table_write(input, table, request)?),
             PhysNode::Exchange(exchange) => Kind::Exchange(self.exchange(exchange)?),
             PhysNode::Expand {
                 input,
@@ -577,6 +702,20 @@ impl Encoder {
             null_safe: join.null_safe.clone(),
             residual: self.residual(join.residual.as_ref())?,
             single_match: join.single_match,
+            as_of: match &join.as_of {
+                None => None,
+                Some(a) => Some(pb::AsOfMerge {
+                    left_column: a.left_column as u64,
+                    right_column: a.right_column as u64,
+                    direction: match a.direction {
+                        AsOfMergeDirection::Backward => pb::AsOfMergeDirection::Backward,
+                        AsOfMergeDirection::Forward => pb::AsOfMergeDirection::Forward,
+                    } as i32,
+                    allow_exact: a.allow_exact,
+                    distance: self.residual(a.distance.as_ref())?,
+                    distance_on_every_pair: a.distance_on_every_pair,
+                }),
+            },
         })
     }
 
@@ -606,7 +745,85 @@ impl Encoder {
         })
     }
 
+    fn table_write(
+        &mut self,
+        input: &PhysNode,
+        table: &Scan,
+        request: &TableWriteRequest,
+    ) -> Result<pb::TableWriteNode> {
+        use pb::table_write_node::Request;
+        let Scan {
+            source,
+            output,
+            version,
+        } = table;
+        let options = |o: &std::collections::BTreeMap<String, String>| {
+            o.iter()
+                .map(|(k, v)| map_entry(k, v))
+                .collect::<Result<Vec<_>>>()
+        };
+        let request = match request {
+            TableWriteRequest::Write(w) => {
+                let (mode, filter) = match &w.mode {
+                    WriteMode::Append => (pb::TableWriteMode::Append, None),
+                    WriteMode::Truncate => (pb::TableWriteMode::Truncate, None),
+                    WriteMode::OverwriteByFilter(f) => {
+                        (pb::TableWriteMode::OverwriteByFilter, Some(self.expr(f)?))
+                    }
+                    WriteMode::OverwriteDynamic => (pb::TableWriteMode::OverwriteDynamic, None),
+                    other => {
+                        return Err(CodecError::Unsupported(format!("the write mode {other:?}")));
+                    }
+                };
+                Request::Write(pb::TableWriteRequest {
+                    mode: mode.into(),
+                    filter,
+                    table_name: w.table_name.clone(),
+                    input_schema: flagged_schema_bytes(&w.input_schema, &self.nested),
+                    options: options(&w.options)?,
+                    write_id: w.write_id.clone(),
+                })
+            }
+            TableWriteRequest::RowLevel(r) => Request::RowLevel(pb::RowLevelWriteRequest {
+                op: match r.op {
+                    RowLevelOperation::Delete => pb::RowLevelOperation::Delete,
+                    RowLevelOperation::Update => pb::RowLevelOperation::Update,
+                    RowLevelOperation::Merge => pb::RowLevelOperation::Merge,
+                    other => {
+                        return Err(CodecError::Unsupported(format!(
+                            "the row-level operation {other:?}"
+                        )));
+                    }
+                }
+                .into(),
+                table_name: r.table_name.clone(),
+                input_schema: flagged_schema_bytes(&r.input_schema, &self.nested),
+                touched: r.touched.clone(),
+                read_filter: r.read_filter.as_ref().map(|f| self.expr(f)).transpose()?,
+                options: options(&r.options)?,
+                write_id: r.write_id.clone(),
+            }),
+        };
+        Ok(pb::TableWriteNode {
+            input: self.node_index(input)?,
+            table: Some(pb::TableRef {
+                source: Some(read_source(source, &self.nested)?),
+                output: output
+                    .iter()
+                    .map(|c| bound_column(c, &self.nested))
+                    .collect::<Result<_>>()?,
+                version: version.map(|v| v.0),
+            }),
+            request: Some(request),
+        })
+    }
+
     fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
+        if node.decided.is_some() {
+            return Err(CodecError::Unsupported(
+                "a Python data source in a distributed plan".to_owned(),
+            ));
+        }
         let Scan {
             source,
             output,
@@ -625,7 +842,7 @@ impl Encoder {
             .transpose()?;
         Ok(pb::ScanNode {
             id: node.id.0,
-            source: Some(read_source(source)?),
+            source: Some(read_source(source, &self.nested)?),
             output: output
                 .iter()
                 .map(|c| bound_column(c, &self.nested))
@@ -743,6 +960,48 @@ impl Encoder {
         })
     }
 
+    /// A Python relation node's UDF, frame sides and declared result.
+    fn python_relation(
+        &self,
+        r: &krishiv_exec::physical::PythonRelationPlan,
+    ) -> Result<pb::PythonRelation> {
+        Ok(pb::PythonRelation {
+            udf: Some(pb::PythonUdfFunction {
+                name: r.udf.name.clone(),
+                version: u64::from(r.udf.version),
+                eval_type: r.udf.eval_type.code(),
+                thread_safe: r.udf.thread_safe,
+            }),
+            deterministic: r.udf.deterministic,
+            sides: r
+                .sides
+                .iter()
+                .map(|s| {
+                    Ok(pb::PythonFrameSide {
+                        columns: indexes(&s.columns),
+                        names: s.names.clone(),
+                        types: s
+                            .types
+                            .iter()
+                            .map(|t| spark_type(t, &self.nested))
+                            .collect::<Result<_>>()?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+            output: r
+                .output
+                .iter()
+                .map(|c| {
+                    Ok(pb::PythonOutputColumn {
+                        name: c.name.clone(),
+                        data_type: Some(spark_type(&c.data_type, &self.nested)?),
+                        nullable: c.nullable,
+                    })
+                })
+                .collect::<Result<_>>()?,
+        })
+    }
+
     fn function(&self, f: &ResolvedFunction) -> Result<pb::Function> {
         let id = match &f.id {
             FunctionId::Builtin(b) => pb::function::Id::Builtin(b.name().to_owned()),
@@ -812,7 +1071,7 @@ fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn>
     })
 }
 
-fn column_path(p: &ColumnPath) -> pb::ColumnPath {
+pub(crate) fn column_path(p: &ColumnPath) -> pb::ColumnPath {
     pb::ColumnPath { parts: p.0.clone() }
 }
 
@@ -878,58 +1137,6 @@ fn partitioning(p: &Partitioning) -> pb::Partitioning {
     }
 }
 
-fn join_filter(f: &JoinFilterPlan) -> pb::JoinFilter {
-    let KeyFilterOptions {
-        max_values,
-        exact_max_values,
-        bloom,
-        scan_waits,
-        bloom_max_items,
-        bloom_max_bytes,
-        bloom_fpp,
-        bloom_max_fpp,
-        bloom_bytes,
-    } = f.options;
-    pb::JoinFilter {
-        id: f.id.0,
-        key: f.key as u64,
-        options: Some(pb::KeyFilterOptions {
-            max_values: max_values as u64,
-            exact_max_values: exact_max_values as u64,
-            bloom,
-            scan_waits,
-            bloom_max_items,
-            bloom_max_bytes: bloom_max_bytes as u64,
-            bloom_fpp,
-            bloom_max_fpp,
-            bloom_bytes,
-        }),
-    }
-}
-
-fn exchange_filter(f: &ExchangeFilterPlan, nested: &Cell<bool>) -> pb::ExchangeFilter {
-    pb::ExchangeFilter {
-        id: f.id.0,
-        column: u64::try_from(f.column).unwrap_or(u64::MAX),
-        key_type: arrow_bytes(&f.key_type, nested),
-        options: join_filter(&JoinFilterPlan {
-            id: f.id,
-            key: 0,
-            options: f.options,
-        })
-        .options,
-        null_safe: f.null_safe,
-    }
-}
-
-fn scan_filter(f: &ScanRuntimeFilter, nested: &Cell<bool>) -> pb::ScanRuntimeFilter {
-    pb::ScanRuntimeFilter {
-        id: f.id.0,
-        column: Some(column_path(&f.column)),
-        key_type: arrow_bytes(&f.key_type, nested),
-    }
-}
-
 fn row_stage(s: &RowStageSettings) -> pb::RowStageSettings {
     pb::RowStageSettings {
         min_rows: s.min_rows,
@@ -969,6 +1176,15 @@ fn window_function(f: &WindowFunctionPlan, nested: &Cell<bool>) -> Result<pb::Wi
             input: *input as u64,
             n: *n,
             ignore_nulls: *ignore_nulls,
+            data_type: arrow_bytes(data_type, nested),
+        }),
+        WindowFunction::CounterDiff {
+            counter,
+            start_time,
+            data_type,
+        } => Function::CounterDiff(pb::CounterDiffFunction {
+            counter: *counter as u64,
+            start_time: start_time.map(|c| c as u64),
             data_type: arrow_bytes(data_type, nested),
         }),
     };
@@ -1064,7 +1280,8 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
             ..
         } => *accuracy <= 0 || bad_percentages(percentages),
         AggregateFunction::ApproxCountDistinct { p } => !(4..=30).contains(p),
-        _ => false,
+        AggregateFunction::HistogramNumeric { nb } => *nb < 2,
+        f => crate::encode_sketch::bad_parameter(f),
     };
     if invalid {
         return Err(CodecError::Unsupported(
@@ -1083,6 +1300,9 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         AggregateFunction::CollectSet => (pb::AggregateFunction::CollectSet, false),
         AggregateFunction::VectorSum => (pb::AggregateFunction::VectorSum, false),
         AggregateFunction::VectorAvg => (pb::AggregateFunction::VectorAvg, false),
+        AggregateFunction::BitmapConstructAgg => (pb::AggregateFunction::BitmapConstructAgg, false),
+        AggregateFunction::BitmapOrAgg => (pb::AggregateFunction::BitmapOrAgg, false),
+        AggregateFunction::BitmapAndAgg => (pb::AggregateFunction::BitmapAndAgg, false),
         AggregateFunction::BitAnd => (pb::AggregateFunction::BitAnd, false),
         AggregateFunction::BitOr => (pb::AggregateFunction::BitOr, false),
         AggregateFunction::BitXor => (pb::AggregateFunction::BitXor, false),
@@ -1170,6 +1390,21 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
                 nested,
             ));
         }
+        AggregateFunction::HistogramNumeric { nb } => {
+            let mut e = percentile_expr(
+                pb::AggregateFunction::HistogramNumeric,
+                &[],
+                false,
+                false,
+                0,
+                false,
+                0,
+                a,
+                nested,
+            );
+            e.histogram_bins = *nb;
+            return Ok(e);
+        }
         AggregateFunction::ApproxCountDistinct { p } => {
             return Ok(percentile_expr(
                 pb::AggregateFunction::ApproxCountDistinct,
@@ -1183,6 +1418,18 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
                 nested,
             ));
         }
+        AggregateFunction::HllSketchAgg { .. }
+        | AggregateFunction::HllUnionAgg { .. }
+        | AggregateFunction::ThetaSketchAgg { .. }
+        | AggregateFunction::ThetaUnionAgg { .. }
+        | AggregateFunction::ThetaIntersectionAgg
+        | AggregateFunction::KllSketchAgg { .. }
+        | AggregateFunction::KllMergeAgg { .. }
+        | AggregateFunction::TupleSketchAgg { .. }
+        | AggregateFunction::TupleUnionAgg { .. }
+        | AggregateFunction::TupleIntersectionAgg { .. } => {
+            return Ok(crate::encode_sketch::sketch_expr(a, nested));
+        }
         AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
         AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),
         AggregateFunction::VarSamp => (pb::AggregateFunction::VarSamp, false),
@@ -1195,12 +1442,8 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         AggregateFunction::AnyValue { ignore_nulls } => {
             (pb::AggregateFunction::AnyValue, *ignore_nulls)
         }
-        // `min`/`max` of a collated string have no wire form yet: the plan stays on one node.
-        AggregateFunction::MaxByKeyFirst | AggregateFunction::MinByKeyFirst => {
-            return Err(CodecError::Unsupported(
-                "min/max of a collated string".to_owned(),
-            ));
-        }
+        AggregateFunction::MaxByKeyFirst => (pb::AggregateFunction::MaxByKeyFirst, false),
+        AggregateFunction::MinByKeyFirst => (pb::AggregateFunction::MinByKeyFirst, false),
         AggregateFunction::MaxBy => (pb::AggregateFunction::MaxBy, false),
         AggregateFunction::MinBy => (pb::AggregateFunction::MinBy, false),
         AggregateFunction::Udf(call) => {
@@ -1264,7 +1507,7 @@ fn udaf_call(call: &UdafCall, nested: &Cell<bool>) -> Result<pb::UdafCall> {
     clippy::too_many_arguments,
     reason = "one call site, every folded parameter"
 )]
-fn percentile_expr(
+pub(crate) fn percentile_expr(
     function: pb::AggregateFunction,
     percentages: &[f64],
     array: bool,
@@ -1296,7 +1539,7 @@ fn percentile_expr(
     }
 }
 
-fn read_source(source: &ReadSource) -> Result<pb::ReadSource> {
+fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options
@@ -1313,6 +1556,8 @@ fn read_source(source: &ReadSource) -> Result<pb::ReadSource> {
             format,
             paths,
             options: o,
+            schema,
+            ..
         } => Kind::Files(pb::FilesSource {
             format: format.clone(),
             paths: paths
@@ -1320,6 +1565,18 @@ fn read_source(source: &ReadSource) -> Result<pb::ReadSource> {
                 .map(|p| option("path", p))
                 .collect::<Result<_>>()?,
             options: options(o)?,
+            // Written only when declared: a plan that infers keeps its bytes.
+            schema: schema
+                .as_ref()
+                .map(|s| spark_type(&DataType::Struct(s.clone()), nested))
+                .transpose()?,
+        }),
+        ReadSource::Local(l) => Kind::Local(pb::LocalSource {
+            hash: l.relation().hash.as_bytes().to_vec(),
+            schema: flagged_schema_bytes(l.schema(), nested),
+            rows: l.rows(),
+            batches: l.batches() as u64,
+            bytes: l.bytes(),
         }),
         _ => {
             return Err(CodecError::Unsupported(
@@ -1355,6 +1612,10 @@ fn write_plan(write: &WritePlan, nested: &Cell<bool>) -> Result<pb::WritePlan> {
                 })
             })
             .collect::<Result<_>>()?,
+        bucket: write.bucket.as_ref().map(|b| pb::WriteBucket {
+            column: b.column as u64,
+            sort_by: indexes(&b.sort_by),
+        }),
     })
 }
 
@@ -1401,7 +1662,7 @@ fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
 
 /// The IPC bytes of the Arrow type `t`; `nested` is set when it is or holds an
 /// array, map or struct.
-fn arrow_bytes(t: &arrow_schema::DataType, nested: &Cell<bool>) -> Vec<u8> {
+pub(crate) fn arrow_bytes(t: &arrow_schema::DataType, nested: &Cell<bool>) -> Vec<u8> {
     if arrow_type_is_nested(t) {
         nested.set(true);
     }
@@ -1451,6 +1712,12 @@ fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
         DataType::Timestamp => (Kind::Timestamp, 0, 0, 0),
         DataType::TimestampNtz => (Kind::TimestampNtz, 0, 0, 0),
         DataType::Time { precision } => (Kind::Time, u32::from(*precision), 0, 0),
+        DataType::TimestampNanos { precision } => {
+            (Kind::TimestampNanos, u32::from(*precision), 0, 0)
+        }
+        DataType::TimestampNtzNanos { precision } => {
+            (Kind::TimestampNtzNanos, u32::from(*precision), 0, 0)
+        }
         DataType::Geometry { srid } => (Kind::Geometry, 0, 0, srid.to_i32()),
         DataType::Geography { srid } => (Kind::Geography, 0, 0, srid.to_i32()),
         DataType::Variant => (Kind::Variant, 0, 0, 0),
@@ -1471,9 +1738,27 @@ fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
             });
         }
         DataType::CalendarInterval => (Kind::CalendarInterval, 0, 0, 0),
+        DataType::Udt(u) => {
+            // Spark's JSON form: the class names and the storage type. A storage type that is an
+            // array, map or struct is a nested type the reader needs `nested_types` for.
+            if u.sql_type().any_type(&DataType::is_nested) {
+                nested.set(true);
+            }
+            // The decoder reads the UDT object as one depth level: refuse here what it would refuse there.
+            if t.nesting_depth() > DataType::MAX_NESTING_DEPTH {
+                return Err(CodecError::Unsupported(
+                    "a user-defined type nested deeper than the decoder reads".to_owned(),
+                ));
+            }
+            return Ok(pb::DataType {
+                kind: Kind::Udt as i32,
+                json: t.json(),
+                ..pb::DataType::default()
+            });
+        }
         DataType::CollatedString(c) => {
-            // By canonical name: ids index an ICU build's table.
-            if c.is_indeterminate() || c.is_utf8_binary() {
+            // By canonical name: ids index an ICU build's table. INDETERMINATE is `null`.
+            if c.is_utf8_binary() {
                 return Err(CodecError::Unsupported(format!(
                     "a string type of collation {c}"
                 )));
@@ -1551,6 +1836,38 @@ fn literal(l: &Literal, nested: &Cell<bool>) -> Result<pb::Literal> {
                 .map(|(key, value)| map_entry(key, value))
                 .collect::<Result<_>>()?,
         }),
+        Literal::Array {
+            data_type,
+            elements,
+        } => Kind::Array(pb::ArrayLiteral {
+            data_type: Some(spark_type(&DataType::Array(Arc::clone(data_type)), nested)?),
+            elements: elements
+                .iter()
+                .map(|e| nested_member(e, nested))
+                .collect::<Result<_>>()?,
+        }),
+        Literal::KeyValueMap { data_type, entries } => Kind::KeyValueMap(pb::KeyValueMapLiteral {
+            data_type: Some(spark_type(&DataType::Map(Arc::clone(data_type)), nested)?),
+            entries: entries
+                .iter()
+                .map(|(k, v)| {
+                    Ok(pb::KeyValueEntry {
+                        key: Some(nested_member(k, nested)?),
+                        value: Some(nested_member(v, nested)?),
+                    })
+                })
+                .collect::<Result<_>>()?,
+        }),
+        Literal::Struct { data_type, fields } => Kind::Struct(pb::StructLiteral {
+            data_type: Some(spark_type(
+                &DataType::Struct((**data_type).clone()),
+                nested,
+            )?),
+            fields: fields
+                .iter()
+                .map(|e| nested_member(e, nested))
+                .collect::<Result<_>>()?,
+        }),
         _ => {
             return Err(CodecError::Unsupported(
                 "a literal kind this version does not know".to_owned(),
@@ -1558,6 +1875,18 @@ fn literal(l: &Literal, nested: &Cell<bool>) -> Result<pb::Literal> {
         }
     };
     Ok(pb::Literal { kind: Some(kind) })
+}
+
+/// A value inside a nested literal. The options map is its own feature
+/// (`options_map_literals`), which the walk reports for an expression, not for
+/// a member, so it does not travel inside one.
+fn nested_member(l: &Literal, nested: &Cell<bool>) -> Result<pb::Literal> {
+    if matches!(l, Literal::Map(_)) {
+        return Err(CodecError::Unsupported(
+            "an options map inside an array, map or struct literal".to_owned(),
+        ));
+    }
+    literal(l, nested)
 }
 
 fn year_month_field(f: YearMonthField) -> pb::YearMonthField {

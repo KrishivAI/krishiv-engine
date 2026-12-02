@@ -124,6 +124,21 @@ message ExprEnv {
   // would print `[45 61]`.
   // feature: binary_output_style
   optional string binary_output_style = 11;
+  // The Spark release line ("4.0", "4.1", "4.3") whose behaviour the kernels and function
+  // bindings reproduce (the session's profile). Absent means Spark 4.2, what every plan
+  // written before the feature ran, so a 0.2 writer's plan keeps its meaning; a 0.3 session
+  // on its default 4.3 profile sets "4.3", and a worker without the feature (which would run
+  // it as Spark 4.2) refuses it.
+  // feature: spark_version
+  optional string spark_version = 12;
+  // `spark.sql.files.supportSecondOffsetFormat`: whether the default `timestampFormat` of
+  // `to_json`, `to_csv` and `to_xml` keeps an offset's seconds (`[XXXXX]`, true, the Spark 4
+  // default) or drops them (`XXX`, false, the 3.5 profile). True is written only for a plan that
+  // calls one of them, and lists the feature: a reader without it would drop the seconds. Absent
+  // means what every plan written before the field meant: false for a plan that calls one of them
+  // (the seconds are dropped), true for any other plan (where it changes nothing).
+  // feature: second_offsets
+  optional bool second_offsets = 13;
 }
 
 message ExplainNode {
@@ -172,7 +187,236 @@ message Node {
     ExchangeSourceNode exchange_source = 25;
     // feature: python_udf
     PythonEvalNode python_eval = 26;
+    // feature: sample
+    SampleNode sample = 27;
+    // feature: python_udf_relations
+    PythonMapNode python_map = 28;
+    // feature: python_udf_relations
+    PythonGroupMapNode python_group_map = 29;
+    // feature: python_udf_relations
+    PythonCoGroupMapNode python_co_group_map = 30;
+    // feature: python_udf_relations
+    PythonAggregateNode python_aggregate = 31;
+    // feature: table_write
+    TableWriteNode table_write = 32;
+    // feature: observe
+    CollectMetricsNode collect_metrics = 33;
+    // feature: python_udtf
+    PythonUdtfNode python_udtf = 34;
+    // feature: tail
+    TailNode tail = 35;
   }
+}
+
+// feature: table_write
+// The rows of `input` written into a table provider's sink: `table` names the
+// provider as a scan does, and is resolved when the plan is instantiated, into
+// the table's writer or the rewriter of its row-level table. The node returns
+// no rows; the sink commits when it finalizes.
+message TableWriteNode {
+  uint32 input = 1;
+  TableRef table = 2;
+  oneof request {
+    TableWriteRequest write = 3;
+    RowLevelWriteRequest row_level = 4;
+  }
+}
+
+// feature: table_write
+// A table as the provider resolver names it (a scan's source, columns and
+// pinned version).
+message TableRef {
+  ReadSource source = 1;
+  repeated BoundColumn output = 2;
+  optional sint64 version = 3;
+}
+
+// feature: table_write
+// A write: the table's writer for `mode`.
+message TableWriteRequest {
+  TableWriteMode mode = 1;
+  // The rows an overwrite by filter replaces (an expression table index).
+  optional uint32 filter = 2;
+  string table_name = 3;
+  // The rows the sink receives (Arrow IPC `Schema` flatbuffer).
+  bytes input_schema = 4;
+  // Plain text only: an inline secret or a URL with credentials fails to encode.
+  repeated MapLiteralEntry options = 5;
+  optional string write_id = 6;
+}
+
+// feature: table_write
+enum TableWriteMode {
+  TABLE_WRITE_MODE_UNSPECIFIED = 0;
+  TABLE_WRITE_MODE_APPEND = 1;
+  TABLE_WRITE_MODE_TRUNCATE = 2;
+  TABLE_WRITE_MODE_OVERWRITE_BY_FILTER = 3;
+  TABLE_WRITE_MODE_OVERWRITE_DYNAMIC = 4;
+}
+
+// feature: table_write
+// A copy-on-write rewrite: the rewriter of the table's row-level table.
+message RowLevelWriteRequest {
+  RowLevelOperation op = 1;
+  string table_name = 2;
+  // The rows the sink receives (Arrow IPC `Schema` flatbuffer).
+  bytes input_schema = 3;
+  // The files the rewrite replaces (encoded file references, the values of
+  // `_krishiv_row_file`).
+  repeated bytes touched = 4;
+  // The statement's condition (an expression table index); absent: every row was read.
+  optional uint32 read_filter = 5;
+  // Plain text only, as `TableWriteRequest.options`.
+  repeated MapLiteralEntry options = 6;
+  optional string write_id = 7;
+}
+
+// feature: table_write
+enum RowLevelOperation {
+  ROW_LEVEL_OPERATION_UNSPECIFIED = 0;
+  ROW_LEVEL_OPERATION_DELETE = 1;
+  ROW_LEVEL_OPERATION_UPDATE = 2;
+  ROW_LEVEL_OPERATION_MERGE = 3;
+}
+
+// feature: sample
+// `TABLESAMPLE` (Spark's Bernoulli `SampleExec`): each row of input
+// partition `i` takes the next draw of `XORShiftRandom(seed + i)` and is
+// kept when it falls in `[lower, upper)`. The seed is always resolved (an
+// unseeded sample's is drawn when the plan is built).
+message SampleNode {
+  uint32 input = 1;
+  double lower = 2;
+  double upper = 3;
+  int64 seed = 4;
+}
+
+// feature: tail
+// `Dataset.tail`: the last `limit` rows of `input` in plan order.
+message TailNode {
+  uint32 input = 1;
+  uint64 limit = 2;
+}
+
+// feature: observe
+// `Dataset.observe`: the rows of `input` pass through unchanged while the
+// metrics (`measure`, a plan over no relation: `OneRow` stands for the input's
+// rows) are folded into an observation named `name`.
+message CollectMetricsNode {
+  uint32 input = 1;
+  string name = 2;
+  uint32 measure = 3;
+  // The planner's rank of this node among the plan's observing nodes, in plan
+  // order: of several nodes with one name the highest is the observation's.
+  uint32 instance = 4;
+  // At most this many rows are folded (a `LIMIT` above takes no more).
+  optional uint64 limit = 5;
+}
+
+// feature: python_udf_relations
+// `mapInPandas` / `mapInArrow`: each partition of `input` sent to a Python
+// UDF task.
+message PythonMapNode {
+  uint32 input = 1;
+  PythonRelation udf = 2;
+}
+
+// feature: python_udtf
+// A Python table function (eval types 300-302) over `input`: one task per
+// partition; `udf`'s one side holds the scalar argument columns, its output
+// the carried columns then the UDTF's.
+message PythonUdtfNode {
+  uint32 input = 1;
+  PythonRelation udf = 2;
+  // Per argument, in call order: its name (unset for a positional one).
+  repeated PythonUdtfArgName arg_names = 3;
+  // The `TABLE` argument, if any.
+  PythonUdtfTable table = 4;
+  // The input columns each result row leads with (a `LATERAL` call).
+  repeated uint64 carried = 5;
+  // `analyze`'s pickled `AnalyzeResult`, if any.
+  optional bytes analyzed = 6;
+}
+
+// feature: python_udtf
+message PythonUdtfArgName {
+  optional string name = 1;
+}
+
+// feature: python_udtf
+// The `TABLE` argument's row struct: its fields as input columns, their
+// names, and the fields that are `PARTITION BY` values.
+message PythonUdtfTable {
+  uint64 position = 1;
+  repeated uint64 columns = 2;
+  repeated string names = 3;
+  repeated uint64 partition_child_indexes = 4;
+}
+
+// feature: python_udf_relations
+// A grouped map over `input` clustered and sorted by the key columns.
+message PythonGroupMapNode {
+  uint32 input = 1;
+  repeated uint64 keys = 2;
+  PythonRelation udf = 3;
+}
+
+// feature: python_udf_relations
+// A cogrouped map over both relations in one stream, sorted by the key
+// columns then the side column.
+message PythonCoGroupMapNode {
+  uint32 input = 1;
+  repeated uint64 keys = 2;
+  uint64 side = 3;
+  PythonRelation udf = 4;
+}
+
+// feature: python_udf_relations
+// An aggregate of grouped-aggregate Python UDF calls over `input` clustered
+// and sorted by the key columns (`keys`: a collated key's comparison key);
+// each group shows its first row's `key_values`.
+message PythonAggregateNode {
+  uint32 input = 1;
+  repeated uint64 layout = 2;
+  repeated uint64 keys = 3;
+  repeated PythonCall calls = 4;
+  repeated uint64 key_values = 5;
+  // feature: python_udf_windows
+  PythonWindow window = 6;
+}
+
+// feature: python_udf_windows
+// A `PythonAggregateNode` in window form (Spark's `ArrowWindowPythonExec`):
+// `keys` are the window's partitioning, the output every input row with one
+// value per call; per call, whether its frame is bounded (its first two
+// arguments are each row's frame start and end).
+message PythonWindow {
+  repeated bool bounded = 1;
+}
+
+// feature: python_udf_relations
+// The Python UDF of a relation node: by name and version, the columns of its
+// frames per side, and its declared result.
+message PythonRelation {
+  PythonUdfFunction udf = 1;
+  repeated PythonFrameSide sides = 2;
+  repeated PythonOutputColumn output = 3;
+  // Whether the UDF is deterministic (Spark's `udfDeterministic`).
+  bool deterministic = 4;
+}
+
+// feature: python_udf_relations
+message PythonFrameSide {
+  repeated uint64 columns = 1;
+  repeated string names = 2;
+  repeated DataType types = 3;
+}
+
+// feature: python_udf_relations
+message PythonOutputColumn {
+  string name = 1;
+  DataType data_type = 2;
+  bool nullable = 3;
 }
 
 // feature: python_udf
@@ -365,6 +609,8 @@ enum GeneratorKind {
   GENERATOR_KIND_INLINE = 3;
   // feature: variant_explode
   GENERATOR_KIND_VARIANT_EXPLODE = 4;
+  // feature: python_udf_relations
+  GENERATOR_KIND_PYTHON_UDTF = 5;
 }
 
 // feature: expand
@@ -447,6 +693,8 @@ message WindowFunctionPlan {
     OffsetFunction offset_value = 11;
     // feature: window_offset_functions
     NthValueFunction nth_value = 12;
+    // feature: window_counter_diff
+    CounterDiffFunction counter_diff = 13;
   }
   WindowFrame frame = 8;
   // A boolean input column an aggregate is restricted to.
@@ -474,6 +722,15 @@ message NthValueFunction {
   bool ignore_nulls = 3;
   // Arrow IPC `Schema` flatbuffer of one field.
   bytes data_type = 4;
+}
+
+// `counter_diff(counter[, start_time])`: input column `counter`, and column `start_time` when present.
+// feature: window_counter_diff
+message CounterDiffFunction {
+  uint64 counter = 1;
+  optional uint64 start_time = 2;
+  // Arrow IPC `Schema` flatbuffer of one field.
+  bytes data_type = 3;
 }
 
 message WindowFrame {
@@ -620,6 +877,75 @@ enum AggregateFunction {
   // A session aggregate UDF, by name and version (`AggregateExpr.udaf`).
   // feature: rust_udaf
   AGGREGATE_FUNCTION_UDF = 46;
+  // `max` of a collated string: `MAX_BY` of the value by its collation key,
+  // keeping the first of equal keys.
+  // feature: collated_min_max
+  AGGREGATE_FUNCTION_MAX_BY_KEY_FIRST = 47;
+  // `min` of a collated string, as `MAX_BY_KEY_FIRST`.
+  // feature: collated_min_max
+  AGGREGATE_FUNCTION_MIN_BY_KEY_FIRST = 48;
+  // feature: histogram_numeric
+  AGGREGATE_FUNCTION_HISTOGRAM_NUMERIC = 49;
+  // `bitmap_construct_agg(position)`: a 4,096-byte bitmap of the positions.
+  // feature: bitmap_aggregates
+  AGGREGATE_FUNCTION_BITMAP_CONSTRUCT_AGG = 50;
+  // `bitmap_or_agg(bitmap)`.
+  // feature: bitmap_aggregates
+  AGGREGATE_FUNCTION_BITMAP_OR_AGG = 51;
+  // `bitmap_and_agg(bitmap)`.
+  // feature: bitmap_aggregates
+  AGGREGATE_FUNCTION_BITMAP_AND_AGG = 52;
+  // `hll_sketch_agg(x, lgConfigK)`: the folded lgConfigK is `hll_precision`.
+  // feature: hll_sketch_aggregates
+  AGGREGATE_FUNCTION_HLL_SKETCH_AGG = 53;
+  // `hll_union_agg(sketch, allowDifferentLgConfigK)`: the folded flag is `hll_precision` (0 or 1).
+  // feature: hll_sketch_aggregates
+  AGGREGATE_FUNCTION_HLL_UNION_AGG = 54;
+  // `theta_sketch_agg(x, lgNomEntries)`: the folded lgNomEntries is `hll_precision` (4 to 26).
+  // feature: theta_sketch_aggregates
+  AGGREGATE_FUNCTION_THETA_SKETCH_AGG = 55;
+  // `theta_union_agg(sketch, lgNomEntries)`: the folded lgNomEntries is `hll_precision` (4 to 26).
+  // feature: theta_sketch_aggregates
+  AGGREGATE_FUNCTION_THETA_UNION_AGG = 56;
+  // `theta_intersection_agg(sketch)`.
+  // feature: theta_sketch_aggregates
+  AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG = 57;
+  // `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_SKETCH_AGG_BIGINT = 58;
+  // `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_SKETCH_AGG_FLOAT = 59;
+  // `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_SKETCH_AGG_DOUBLE = 60;
+  // `kll_merge_agg_*(sketch[, k])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_MERGE_AGG_BIGINT = 61;
+  // `kll_merge_agg_*(sketch[, k])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_MERGE_AGG_FLOAT = 62;
+  // `kll_merge_agg_*(sketch[, k])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+  // feature: kll_sketch_aggregates
+  AGGREGATE_FUNCTION_KLL_MERGE_AGG_DOUBLE = 63;
+  // `tuple_sketch_agg_double(key, summary[, lgNomEntries[, mode]])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE = 64;
+  // `tuple_sketch_agg_integer(key, summary[, lgNomEntries[, mode]])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER = 65;
+  // `tuple_union_agg_double(sketch[, lgNomEntries[, mode]])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE = 66;
+  // `tuple_union_agg_integer(sketch[, lgNomEntries[, mode]])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER = 67;
+  // `tuple_intersection_agg_double(sketch[, mode])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE = 68;
+  // `tuple_intersection_agg_integer(sketch[, mode])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+  // feature: tuple_sketch_aggregates
+  AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER = 69;
 }
 
 enum AggregateInput {
@@ -674,6 +1000,9 @@ message AggregateExpr {
   bytes result_element = 17;
   // feature: rust_udaf (`AGGREGATE_FUNCTION_UDF` only: the call).
   UdafCall udaf = 18;
+  // feature: histogram_numeric (`histogram_numeric` only: the folded number of
+  // bins, at least 2).
+  int32 histogram_bins = 19;
 }
 
 // The call of a session aggregate UDF: its implementation by name and
@@ -799,6 +1128,34 @@ message SortMergeJoinNode {
   repeated bool null_safe = 6;
   optional Residual residual = 7;
   bool single_match = 8;
+  // feature: as_of_join
+  optional AsOfMerge as_of = 9;
+}
+
+// feature: as_of_join
+// An as-of join's match: the as-of column of each input, the direction and whether an equal
+// value matches.
+message AsOfMerge {
+  // feature: as_of_join
+  uint64 left_column = 1;
+  // feature: as_of_join
+  uint64 right_column = 2;
+  // feature: as_of_join
+  AsOfMergeDirection direction = 3;
+  // feature: as_of_join
+  bool allow_exact = 4;
+  // feature: as_of_join
+  optional Residual distance = 5;
+  // feature: as_of_join
+  // The distance counts on every passing pair, in both directions (Spark's Connect form).
+  bool distance_on_every_pair = 6;
+}
+
+// feature: as_of_join
+enum AsOfMergeDirection {
+  AS_OF_MERGE_DIRECTION_UNSPECIFIED = 0;
+  AS_OF_MERGE_DIRECTION_BACKWARD = 1;
+  AS_OF_MERGE_DIRECTION_FORWARD = 2;
 }
 
 enum JoinDistribution {
@@ -818,6 +1175,18 @@ message JoinFilter {
   uint64 id = 1;
   uint64 key = 2;
   KeyFilterOptions options = 3;
+  // feature: join_filter_bound
+  // A build column the filter is collected from instead of the key `key`
+  // (a bound from a comparison conjunct of the join's residual).
+  optional uint64 bound_column = 4;
+}
+
+// feature: join_filter_bound
+// Which end of the collected min/max range drops rows.
+enum RangeSide {
+  RANGE_SIDE_BOTH = 0;
+  RANGE_SIDE_UPPER = 1;
+  RANGE_SIDE_LOWER = 2;
 }
 
 message KeyFilterOptions {
@@ -833,6 +1202,11 @@ message KeyFilterOptions {
   // ignorable: a reader that skips it sizes each Bloom for its keys; filters
   // of several build partitions then merge to their range, and pass more rows.
   optional uint32 bloom_bytes = 9;
+  // ignorable: a reader that skips it loses the Bloom form of a build past
+  // `bloom_max_items` or one that sheds its hashes to spill (a range only).
+  optional uint32 bloom_spill_bytes = 10;
+  // feature: join_filter_bound
+  RangeSide side = 11;
 }
 
 message UnionNode {
@@ -863,6 +1237,17 @@ message WritePlan {
   // feature: write_column_types
   // Input columns whose Spark type their Arrow type doesn't say.
   repeated WriteColumnType column_types = 9;
+  // feature: write_bucketed
+  // Bucketed output: the input column with each row's bucket id, and the columns each bucket is sorted by.
+  WriteBucket bucket = 10;
+}
+
+// feature: write_bucketed
+message WriteBucket {
+  // feature: write_bucketed
+  uint64 column = 1;
+  // feature: write_bucketed
+  repeated uint64 sort_by = 2;
 }
 
 // feature: write_column_types
@@ -966,6 +1351,8 @@ message ReadSource {
   oneof kind {
     TableSource table = 1;
     FilesSource files = 2;
+    // feature: local_relation_source
+    LocalSource local = 3;
   }
 }
 
@@ -978,6 +1365,23 @@ message FilesSource {
   string format = 1;
   repeated OptionValue paths = 2;
   map<string, OptionValue> options = 3;
+  // feature: file_source_schema
+  // The schema the user declared (a struct type); absent: inferred.
+  DataType schema = 4;
+}
+
+// Arrow data a plan reads (Spark's LocalRelation), named by content hash. The
+// data is never in the plan: it lives in the session's relation store of the
+// process that runs the plan, found by `hash`; a process without it fails.
+// feature: local_relation_source
+message LocalSource {
+  // SHA-256 content hash (32 bytes).
+  bytes hash = 1;
+  // Arrow IPC `Schema` flatbuffer of the stored batches.
+  bytes schema = 2;
+  uint64 rows = 3;
+  uint64 batches = 4;
+  uint64 bytes = 5;
 }
 
 // A data source option: plain text or a reference to a secret. An inline
@@ -1169,15 +1573,27 @@ message DataType {
     KIND_COLLATED_STRING = 22;
     // feature: variant_type
     KIND_VARIANT = 23;
+    // feature: udt_type
+    KIND_UDT = 24;
+    // feature: timestamp_nanos_types
+    KIND_TIMESTAMP_NANOS = 25;
+    // feature: timestamp_nanos_types
+    KIND_TIMESTAMP_NTZ_NANOS = 26;
   }
   Kind kind = 1;
-  // `KIND_DECIMAL` and `KIND_TIME` only.
+  // `KIND_DECIMAL`, `KIND_TIME`, `KIND_TIMESTAMP_NANOS` and
+  // `KIND_TIMESTAMP_NTZ_NANOS` only. A `KIND_TIME` precision of 7 to 9
+  // (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos; the two
+  // nanosecond timestamp kinds (Spark 4.3's `TIMESTAMP_LTZ(p)` and
+  // `TIMESTAMP_NTZ(p)`) hold 7 to 9.
   uint32 precision = 2;
   // `KIND_DECIMAL` only.
   uint32 scale = 3;
   // feature: nested_types
-  // `KIND_NESTED` only: an array, map or struct type as Spark's JSON form
+  // `KIND_NESTED`: an array, map or struct type as Spark's JSON form
   // (`DataType.json`), which keeps nullability and field metadata.
+  // `KIND_UDT`: the user-defined type as Spark's JSON form (class names and
+  // the storage type).
   string json = 4;
   // feature: geo_types
   // `KIND_GEOMETRY` and `KIND_GEOGRAPHY` only: the SRID, -1 for `ANY`.
@@ -1197,7 +1613,8 @@ message DataType {
   // feature: collated_strings
   // `KIND_COLLATED_STRING` only: the collation's canonical name (never
   // `UTF8_BINARY`, which is `KIND_STRING`). Ids index an ICU build's
-  // table, so they never travel.
+  // table, so they never travel. The INDETERMINATE collation is `null`
+  // (feature `indeterminate_collation`).
   string collation = 10;
 }
 
@@ -1237,7 +1654,42 @@ message Literal {
     CalendarLiteral calendar = 17;
     // feature: options_map_literals
     MapLiteral map = 18;
+    // feature: nested_literals
+    ArrayLiteral array = 19;
+    // feature: nested_literals
+    KeyValueMapLiteral key_value_map = 20;
+    // feature: nested_literals
+    StructLiteral struct = 21;
   }
+}
+
+// feature: nested_literals
+// An array value of any element type: `data_type` is the array type (a
+// nested type, so `nested_types` too), each element a literal of the element
+// type, a null one a typed `NullLiteral`.
+message ArrayLiteral {
+  DataType data_type = 1;
+  repeated Literal elements = 2;
+}
+
+// feature: nested_literals
+// A map value of any key and value type (not the options-only `MapLiteral`).
+message KeyValueMapLiteral {
+  DataType data_type = 1;
+  repeated KeyValueEntry entries = 2;
+}
+
+// feature: nested_literals
+message KeyValueEntry {
+  Literal key = 1;
+  Literal value = 2;
+}
+
+// feature: nested_literals
+// A struct value: one literal per field of `data_type`, in field order.
+message StructLiteral {
+  DataType data_type = 1;
+  repeated Literal fields = 2;
 }
 
 // feature: options_map_literals

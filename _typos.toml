@@ -6,11 +6,13 @@ extend-exclude = [
     "tests/spark-golden/**",
     "tests/fixtures/**",
     "docs/reference/sql/**",
+    "docs/reference/errors/**",
     "docs/reference/python/**",
     "docs/reference/rust/**",
     "crates/krishiv-functions/vendored/spark-function-docs.jsonl",
+    "crates/krishiv-functions/vendored/spark-function-descriptions.tsv",
     "crates/*/tests/fixtures/**",
-    "crates/krishiv-common/vendored/spark-error-conditions.json",
+    "crates/krishiv-common/vendored/spark-error-conditions*.json",
     "crates/krishiv-types/vendored/collations.tsv",
     # generated Java zone-name table (PONT, TAHT)
     "crates/krishiv-kernels/src/datetime_pattern/zone_names.rs",
@@ -19,9 +21,16 @@ extend-exclude = [
     # PySpark 4.2.0 modules vendored unchanged but for their imports (NOTICE)
     "python/krishiv/_udf/conversion.py",
     "python/krishiv/_udf/pandas_types.py",
+    "crates/krishiv-udf-pool/worker/krishiv/_udf/**",
     "python/krishiv/_udf/pandas_utils.py",
     "python/krishiv/_udf/typehints.py",
     "python/krishiv/_udf/loose_version.py",
+    # the same vendored modules, copied into the sandboxed UDF worker
+    "crates/krishiv-udf-pool/worker/krishiv/_udf/conversion.py",
+    "crates/krishiv-udf-pool/worker/krishiv/_udf/pandas_types.py",
+    "crates/krishiv-udf-pool/worker/krishiv/_udf/pandas_utils.py",
+    "crates/krishiv-udf-pool/worker/krishiv/_udf/typehints.py",
+    "crates/krishiv-udf-pool/worker/krishiv/_udf/loose_version.py",
     # adapted PySpark 4.2.0 tests and their golden tables (NOTICE)
     "python/tests/pyspark_udf/test_udf.py",
     "python/tests/pyspark_udf/test_pandas_udf_scalar.py",
@@ -41,10 +50,16 @@ extend-exclude = [
 extend-ignore-re = [
     '"(ECT|IST)"',         # Java's short time-zone IDs (Europe/Paris, Asia/Kolkata)
     'spark\.implicits\._', # Spark's implicit-conversions import
+    "'SELEC 1'",           # a deliberately misspelled statement in the classifier tests and analyze goldens
     '"abd"',               # a probed property key in the krishiv-sql map-order tests (its hash fixes the order)
+    "'abd'",               # a string value of the Delta stats oracle rows (gen_delta_fixtures.py)
     '"Bash\([^"]*\)"',     # command patterns in agent permission rules (bundled git options like -nam)
     # the zone name in LEGACY parser docs and tests
     '(`IST`|\d\d:\d\d (IST|ist)")',
+    # base64 HTTP Basic credentials in the Flight SQL auth tests
+    '"Basic [A-Za-z0-9+/=]+"',
+    # malformed boolean option values in the krishiv-kernels text option tests
+    '"(tru|t\\u\{1d400\}ue)"',
 ]
 
 [default.extend-identifiers]
@@ -55,8 +70,12 @@ TraficSourceID = "TraficSourceID"
 # Spark / Arrow / project vocabulary that looks like a typo.
 nd = "nd"                   # "nondeterministic" shorthand in the function-matrix generator
 unparseable = "unparseable" # key in committed function-matrix manifest
+SER = "SER"                 # the _SER storage levels (MEMORY_ONLY_SER)
 ba = "ba"
 sesion = "sesion"           # invalid qualifier in the session-variable golden (`system.sesion.var1`)
 sesson = "sesson"           # invalid qualifier in the session-variable golden (`b.sesson.var1`)
 WRONLY = "WRONLY"           # `OFlags::WRONLY` (write-only open flag) in the anchored store
 selct = "selct"             # intentional misspelling in the syntax-error golden (error is at EXECUTE, not inside)
+mor = "mor"                 # Iceberg merge-on-read tables `mor2`, `mor3` in the PR-53b round trip
+MOR = "MOR"                 # the merge-on-read table properties in gen_iceberg_roundtrip.py
+SCHEM = "SCHEM"             # the JDBC `TABLE_SCHEM` column of `DatabaseMetaData.getSchemas` (Flight SQL JDBC test)

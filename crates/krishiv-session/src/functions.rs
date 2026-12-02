@@ -43,6 +43,21 @@ pub fn expr(text: &str) -> Result<Column, krishiv_common::error::KrishivError> {
     Ok(Column::new((*lowered).clone()))
 }
 
+/// [`expr`] under a statement's parser options, for text a statement wrote (a `MERGE` clause or
+/// `ON` condition read again): `"x"` stays an identifier under `doubleQuotedIdentifiers`.
+/// The text is a piece of the statement, so its offsets are not the statement's: it is read
+/// under [`DF_SOURCE`](crate::run_site::DF_SOURCE), as a DataFrame expression string is, and an
+/// error in it carries no query-context fragment cut from the statement at the wrong place.
+pub(crate) fn expr_with(
+    text: &str,
+    options: &krishiv_sql::ParserOptions,
+) -> Result<Column, krishiv_common::error::KrishivError> {
+    let lowered =
+        krishiv_sql::parse_and_lower_named_expression(text, options, crate::run_site::DF_SOURCE)
+            .map_err(|e| e.error)?;
+    Ok(Column::new((*lowered).clone()))
+}
+
 /// A literal value.
 ///
 /// ```
@@ -68,6 +83,23 @@ pub fn lit(value: impl IntoLiteral) -> Column {
 #[must_use]
 pub fn map_literal(pairs: Vec<(String, String)>) -> Column {
     Column::new(Expr::literal(Literal::Map(pairs)))
+}
+
+/// The lambda `params -> body` of a higher-order function call (`transform`, `filter`,
+/// `aggregate`, ...). The body refers to a parameter through `col(name)`, as the SQL form
+/// `x -> x + 1` does; the analyzer binds the names when the call is resolved.
+///
+/// ```
+/// use krishiv_session::functions::{call_function, col, lambda, lit};
+/// let plus_one = lambda(["x"], col("x") + lit(1));
+/// let call = call_function("transform", [col("xs"), plus_one]);
+/// ```
+#[must_use]
+pub fn lambda<S: Into<String>>(params: impl IntoIterator<Item = S>, body: Column) -> Column {
+    Column::new(Expr::lambda(
+        params.into_iter().map(Into::into).collect(),
+        body.expr,
+    ))
 }
 
 /// The untyped `NULL` literal (`lit(None)` in PySpark; Spark's `void` type).
@@ -154,8 +186,8 @@ pub fn call_udf(name: &str, args: impl IntoIterator<Item = Column>) -> Column {
     call_function(name, args)
 }
 
-/// A call of an unregistered Python UDF (a DataFrame-side `udf(...)`,
-/// design P2-T059 unit 2c (a)): `def` at `version` (top bit set), shown as
+/// A call of an unregistered Python UDF (a DataFrame-side `udf(...)`):
+/// `def` at `version` (top bit set), shown as
 /// `def.name(args)` and resolvable only through this call, never by name
 /// from SQL. The runtime the session holds must know `(def.name, version)`.
 ///

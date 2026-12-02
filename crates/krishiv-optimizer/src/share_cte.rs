@@ -23,6 +23,15 @@
 //!   filter and projection chain is cheaper to rescan than to buffer, and it
 //!   keeps its runtime filters.
 //!
+//! Members are grouped by their body's core: the body below the filters and
+//! projections at its top. When the bodies of a group differ there (an outer
+//! filter pushed into one instance above its windows, TPC-DS q47 and q57),
+//! the core is the definition: each member keeps its `Shift` and its own
+//! filters and projections, over a `CteRef` of the core in the body's ids.
+//! So does a group of equal bodies whose chain above the core is
+//! nondeterministic or holds an outer reference: the chain stays per
+//! instance, as the copies would evaluate it.
+//!
 //! The rewrite replaces each member `Shift` alone by a `CteRef` that
 //! produces exactly the ids the shift produced, so no parent changes, and
 //! wraps the root in one `WithCte` holding the definitions. Members nested
@@ -31,6 +40,7 @@
 //! physical planner, which keeps the copies when a runtime filter reaches
 //! one of them.
 
+use crate::expr::{AddrMap, AddrSet};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -48,13 +58,13 @@ use crate::restrict::subquery_plans;
 pub(crate) const SHARED_PREFIX: &str = "__shared_";
 
 /// One instance: the `Shift` node, its body and offset.
-struct Member {
-    shift: Arc<LogicalPlan>,
-    body: Arc<LogicalPlan>,
-    offset: u64,
+pub(crate) struct Member {
+    pub(crate) shift: Arc<LogicalPlan>,
+    pub(crate) body: Arc<LogicalPlan>,
+    pub(crate) offset: u64,
     /// How many paths from the root reach it: a `Shift` shared through
     /// `Arc` (both sides of a `UNION ALL` of one CTE) is read that many times.
-    uses: u64,
+    pub(crate) uses: u64,
 }
 
 /// `root` with its groups of equal instances shared. With `direct`, the
@@ -73,12 +83,23 @@ pub(crate) fn share(
     if groups.is_empty() {
         return Ok(root);
     }
-    let mut replace: HashMap<*const LogicalPlan, Arc<LogicalPlan>> = HashMap::new();
+    let mut replace: AddrMap<LogicalPlan, Arc<LogicalPlan>> = Default::default();
     let mut bodies: Vec<(String, Arc<LogicalPlan>)> = Vec::new();
     let mut keys: HashSet<Vec<AttrId>> = HashSet::new();
     for group in groups {
         let first = &members[group[0]];
-        let Some(output) = first.body.resolved_output() else {
+        // Equal bodies are shared whole when the whole body may be shared;
+        // bodies that differ only in the filters and projections above an
+        // equal core, or whose chain over it is nondeterministic or
+        // correlated, share the core (each member evaluates its own chain).
+        let whole = worth_sharing(&first.body)
+            && group.iter().all(|&i| equal(&members[i].body, &first.body));
+        let def = if whole {
+            Arc::clone(&first.body)
+        } else {
+            Arc::clone(core(&first.body))
+        };
+        let Some(output) = def.resolved_output() else {
             continue;
         };
         let source: Vec<AttrId> = output.iter().map(|c| c.id).collect();
@@ -86,9 +107,22 @@ pub(crate) fn share(
             continue;
         }
         let name = format!("{SHARED_PREFIX}{}", bodies.len());
-        bodies.push((name.clone(), Arc::clone(&first.body)));
+        bodies.push((name.clone(), Arc::clone(&def)));
         for &i in &group {
             let m = &members[i];
+            if !whole && !equal(&m.body, &def) {
+                // The member keeps its `Shift` and the chain above its core;
+                // the core reads the definition in the body's own ids.
+                replace.insert(
+                    Arc::as_ptr(core(&m.body)),
+                    Arc::new(LogicalPlan::new(PlanNode::CteRef(CteRef {
+                        name: name.clone(),
+                        source: source.clone(),
+                        output: output.clone(),
+                    }))),
+                );
+                continue;
+            }
             let shifted: Option<Vec<BoundColumn>> = output
                 .iter()
                 .map(|c| {
@@ -116,7 +150,7 @@ pub(crate) fn share(
     }
     let mut sharer = Sharer {
         replace: &replace,
-        done: HashMap::new(),
+        done: Default::default(),
     };
     let input = sharer.go(Arc::clone(&root))?;
     // Each definition is its body with the groups nested inside it shared too.
@@ -131,20 +165,70 @@ pub(crate) fn share(
     // unused definition; the planner never plans it.
     Ok(Arc::new(LogicalPlan::new(PlanNode::WithCte {
         input,
-        ctes,
+        ctes: dependencies_first(ctes),
     })))
+}
+
+/// `ctes` ordered so that each definition follows the definitions it reads
+/// (a group nested in another group's body is read by that body's
+/// definition), as a `WITH` lists them; otherwise in their given order.
+fn dependencies_first(ctes: Vec<Cte>) -> Vec<Cte> {
+    let names: HashMap<String, usize> = ctes
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.name.clone(), i))
+        .collect();
+    let reads: Vec<Vec<usize>> = ctes
+        .iter()
+        .map(|c| {
+            let mut out = Vec::new();
+            walk(&c.plan, &mut |p| {
+                if let PlanNode::CteRef(r) = &p.node
+                    && let Some(&i) = names.get(&r.name)
+                {
+                    out.push(i);
+                }
+            });
+            out
+        })
+        .collect();
+    // Depth-first, dependencies before the definition; a cycle cannot occur
+    // (a body never contains itself), and `placed` stops one anyway.
+    let mut order: Vec<usize> = Vec::with_capacity(ctes.len());
+    let mut placed = vec![false; ctes.len()];
+    for start in 0..ctes.len() {
+        let mut stack = vec![(start, false)];
+        while let Some((i, expanded)) = stack.pop() {
+            if expanded {
+                order.push(i);
+                continue;
+            }
+            if placed[i] {
+                continue;
+            }
+            placed[i] = true;
+            stack.push((i, true));
+            for &d in reads[i].iter().rev() {
+                if !placed[d] {
+                    stack.push((d, false));
+                }
+            }
+        }
+    }
+    let mut slots: Vec<Option<Cte>> = ctes.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
 /// Every `Shift` of the plan (subquery plans included), once each, with the
 /// number of paths that reach it; with `direct`, also one member per shifted
 /// body that is reached other than through a `Shift` (offset 0, `shift` is
 /// the body itself).
-fn shifts(root: &Arc<LogicalPlan>, direct: bool) -> Vec<Member> {
+pub(crate) fn shifts(root: &Arc<LogicalPlan>, direct: bool) -> Vec<Member> {
     // The relations in post-order (children before parents), each with its
     // children, then path counts from the root down.
     let mut order: Vec<Arc<LogicalPlan>> = Vec::new();
-    let mut kids: HashMap<*const LogicalPlan, Vec<Arc<LogicalPlan>>> = HashMap::new();
-    let mut seen: HashSet<*const LogicalPlan> = HashSet::new();
+    let mut kids: AddrMap<LogicalPlan, Vec<Arc<LogicalPlan>>> = Default::default();
+    let mut seen: AddrSet<LogicalPlan> = Default::default();
     let mut stack: Vec<(Arc<LogicalPlan>, bool)> = vec![(Arc::clone(root), false)];
     while let Some((p, expanded)) = stack.pop() {
         if expanded {
@@ -155,15 +239,18 @@ fn shifts(root: &Arc<LogicalPlan>, direct: bool) -> Vec<Member> {
             continue;
         }
         let mut children = Vec::new();
-        p.for_each_expr(&mut |e| children.extend(subquery_plans(e)));
-        p.for_each_child(&mut |c| children.push(Arc::clone(c)));
+        // No candidate inside a security barrier (G2): a whole barrier may be shared, nothing in it.
+        if !matches!(p.node, PlanNode::SecurityBarrier { .. }) {
+            p.for_each_expr(&mut |e| children.extend(subquery_plans(e)));
+            p.for_each_child(&mut |c| children.push(Arc::clone(c)));
+        }
         stack.push((Arc::clone(&p), true));
         for c in &children {
             stack.push((Arc::clone(c), false));
         }
         kids.insert(Arc::as_ptr(&p), children);
     }
-    let mut paths: HashMap<*const LogicalPlan, u64> = HashMap::new();
+    let mut paths: AddrMap<LogicalPlan, u64> = Default::default();
     paths.insert(Arc::as_ptr(root), 1);
     let mut out = Vec::new();
     for p in order.iter().rev() {
@@ -192,8 +279,8 @@ fn shifts(root: &Arc<LogicalPlan>, direct: bool) -> Vec<Member> {
 /// A member per shifted body that some path reaches without a `Shift`:
 /// `paths(B) - sum of paths(Shift over B)`. A structurally equal body in
 /// another `Arc` is not counted, which is safe.
-fn direct_members(members: &[Member], paths: &HashMap<*const LogicalPlan, u64>) -> Vec<Member> {
-    let mut through_shift: HashMap<*const LogicalPlan, (Arc<LogicalPlan>, u64)> = HashMap::new();
+fn direct_members(members: &[Member], paths: &AddrMap<LogicalPlan, u64>) -> Vec<Member> {
+    let mut through_shift: AddrMap<LogicalPlan, (Arc<LogicalPlan>, u64)> = Default::default();
     for m in members {
         let e = through_shift
             .entry(Arc::as_ptr(&m.body))
@@ -230,10 +317,12 @@ fn direct_members(members: &[Member], paths: &HashMap<*const LogicalPlan, u64>) 
 fn groups(members: &[Member]) -> Vec<Vec<usize>> {
     let mut buckets: HashMap<u128, Vec<Vec<usize>>> = HashMap::new();
     for (i, m) in members.iter().enumerate() {
-        let groups = buckets.entry(normalized_subtree_hash(&m.body)).or_default();
+        let groups = buckets
+            .entry(normalized_subtree_hash(core(&m.body)))
+            .or_default();
         match groups
             .iter_mut()
-            .find(|g| equal(&members[g[0]].body, &m.body))
+            .find(|g| equal(core(&members[g[0]].body), core(&m.body)))
         {
             Some(g) => g.push(i),
             None => groups.push(vec![i]),
@@ -244,7 +333,7 @@ fn groups(members: &[Member]) -> Vec<Vec<usize>> {
         .flatten()
         .filter(|g| {
             g.iter().map(|&i| members[i].uses).sum::<u64>() >= 2
-                && worth_sharing(&members[g[0]].body)
+                && worth_sharing(core(&members[g[0]].body))
         })
         .collect();
     // A stable order: by first member.
@@ -252,19 +341,39 @@ fn groups(members: &[Member]) -> Vec<Vec<usize>> {
     out
 }
 
+/// `body` below the filters and projections at its top: what members whose
+/// bodies differ only there have in common (TPC-DS q47 and q57: the outer
+/// filter pushed into one instance of `v1` above its windows).
+pub(crate) fn core(body: &Arc<LogicalPlan>) -> &Arc<LogicalPlan> {
+    let mut cur = body;
+    while let PlanNode::Project { input, .. } | PlanNode::Filter { input, .. } = &cur.node {
+        cur = input;
+    }
+    cur
+}
+
 fn equal(a: &Arc<LogicalPlan>, b: &Arc<LogicalPlan>) -> bool {
     Arc::ptr_eq(a, b) || **a == **b
 }
 
 /// Whether `body` is deterministic, holds no outer reference and a pipeline
-/// breaker.
-fn worth_sharing(body: &Arc<LogicalPlan>) -> bool {
-    deterministic(body) && !has_outer(body) && has_breaker(body)
+/// breaker. An unseeded `TABLESAMPLE` is not shared: Spark plans one
+/// `SampleExec`, with its own seed, per reference.
+pub(crate) fn worth_sharing(body: &Arc<LogicalPlan>) -> bool {
+    deterministic(body) && !has_outer(body) && has_breaker(body) && !has_unseeded_sample(body)
+}
+
+pub(crate) fn has_unseeded_sample(plan: &Arc<LogicalPlan>) -> bool {
+    let mut found = false;
+    walk_all(plan, &mut |p| {
+        found |= matches!(p.node, PlanNode::Sample { seed: None, .. });
+    });
+    found
 }
 
 fn has_outer(plan: &Arc<LogicalPlan>) -> bool {
     let mut found = false;
-    walk(plan, &mut |p| {
+    walk_all(plan, &mut |p| {
         p.for_each_expr(&mut |e| found |= has_outer_reference(e));
     });
     found
@@ -288,30 +397,45 @@ fn has_breaker(plan: &Arc<LogicalPlan>) -> bool {
 }
 
 /// Calls `f` on every relation under `plan` (subquery plans included), once
-/// each.
+/// each, stopping at a security barrier (candidate discovery: nothing inside
+/// one is shared).
 fn walk(plan: &Arc<LogicalPlan>, f: &mut impl FnMut(&Arc<LogicalPlan>)) {
-    let mut seen = HashSet::new();
+    walk_fenced(plan, true, f);
+}
+
+/// [`walk`] through security barriers too: what makes a body unsafe to share
+/// (an unseeded sample, an outer reference) counts wherever it sits.
+fn walk_all(plan: &Arc<LogicalPlan>, f: &mut impl FnMut(&Arc<LogicalPlan>)) {
+    walk_fenced(plan, false, f);
+}
+
+fn walk_fenced(plan: &Arc<LogicalPlan>, fence: bool, f: &mut impl FnMut(&Arc<LogicalPlan>)) {
+    let mut seen = crate::expr::AddrSet::default();
     let mut stack = vec![Arc::clone(plan)];
     while let Some(p) = stack.pop() {
         if !seen.insert(Arc::as_ptr(&p)) {
             continue;
         }
         f(&p);
+        if fence && matches!(p.node, PlanNode::SecurityBarrier { .. }) {
+            continue;
+        }
         p.for_each_expr(&mut |e| stack.extend(subquery_plans(e)));
         p.for_each_child(&mut |c| stack.push(Arc::clone(c)));
     }
 }
 
-/// A top-down rewrite that replaces the members and rebuilds what is above.
-struct Sharer<'a> {
-    replace: &'a HashMap<*const LogicalPlan, Arc<LogicalPlan>>,
+/// A top-down rewrite that replaces the members and rebuilds what is above
+/// (also `share_scan`'s).
+pub(crate) struct Sharer<'a> {
+    pub(crate) replace: &'a AddrMap<LogicalPlan, Arc<LogicalPlan>>,
     /// Original → rewritten; the original is kept alive so its address stays
     /// unique.
-    done: HashMap<*const LogicalPlan, (Arc<LogicalPlan>, Arc<LogicalPlan>)>,
+    pub(crate) done: AddrMap<LogicalPlan, (Arc<LogicalPlan>, Arc<LogicalPlan>)>,
 }
 
 impl Sharer<'_> {
-    fn go(&mut self, plan: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, KrishivError> {
+    pub(crate) fn go(&mut self, plan: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, KrishivError> {
         let key = Arc::as_ptr(&plan);
         if let Some(r) = self.replace.get(&key) {
             return Ok(Arc::clone(r));
@@ -329,7 +453,10 @@ impl Sharer<'_> {
     /// A definition's body: its children and expressions are rewritten, but
     /// the body itself is not replaced by its own reference (a direct member
     /// is keyed by the body's pointer).
-    fn go_def(&mut self, plan: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, KrishivError> {
+    pub(crate) fn go_def(
+        &mut self,
+        plan: Arc<LogicalPlan>,
+    ) -> Result<Arc<LogicalPlan>, KrishivError> {
         // Only the body's own direct reference (`output == source`, offset 0)
         // is skipped; a shared `Shift` that happens to be a body is replaced.
         let own = self.replace.get(&Arc::as_ptr(&plan)).is_some_and(|r| {

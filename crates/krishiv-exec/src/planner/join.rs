@@ -35,7 +35,7 @@ use krishiv_plan::{
 use super::build::{Planned, Planner, internal, unsupported};
 use super::build_project::Request;
 use super::eval::canonical_carrier;
-use super::explain::ExplainNode;
+use super::explain::{ExplainNode, InputFacts, NodeFacts};
 use super::orient::{InputStats, StatsSource, builds_left, orient};
 use super::properties::{Distribution, Placement};
 use crate::error::Result;
@@ -46,6 +46,8 @@ use crate::physical::{
 };
 use crate::values::Producer;
 
+mod asof;
+
 impl Planner<'_> {
     pub(crate) fn join(
         &mut self,
@@ -53,6 +55,7 @@ impl Planner<'_> {
         right: &Arc<LogicalPlan>,
         kind: JoinKind,
         condition: &JoinCondition,
+        demand: Option<HashSet<AttrId>>,
     ) -> Result<Planned> {
         // Taken first: every path below either uses it or drops it.
         let request = self.take_request(left, right);
@@ -67,7 +70,17 @@ impl Planner<'_> {
             return self.join_with_python_udfs(left, right, kind, on);
         }
         let hints = (self.side_hint(left), self.side_hint(right));
-        let planned = (self.plan(left)?, self.plan(right)?);
+        // Each side is asked for what the parent reads plus what the condition reads (study 38
+        // lever A). The other side's ids in it can only keep a column here (a superset of what is
+        // read), never drop one.
+        let demand = match on {
+            Some(on) => super::build::with_columns_of(demand, on),
+            None => demand,
+        };
+        self.demand.clone_from(&demand);
+        let planned_left = self.plan(left)?;
+        self.demand = demand;
+        let planned = (planned_left, self.plan(right)?);
         self.join_planned((left, right), planned, hints, kind, on, request)
     }
 
@@ -306,20 +319,37 @@ impl Planner<'_> {
         // runtime filters to the probe side's scans.
         let mut published = Vec::new();
         let mut runtime_filters = Vec::new();
-        if join_type.drops_unmatched_probe() && !merge {
+        let mut gaps = Vec::new();
+        // `GroupKeyCode`'s encoding join (design P2b D2 section 2.3): a
+        // dimension joined by `<=>` on its keys with their numbered
+        // dictionary, which holds every key tuple the dimension has, so a
+        // filter would drop nothing and cost a probe per row.
+        let encodes = !keys.is_empty()
+            && keys.iter().all(|k| k.2)
+            && (krishiv_optimizer::is_group_code_dictionary(&logical.0)
+                || krishiv_optimizer::is_group_code_dictionary(&logical.1));
+        if join_type.drops_unmatched_probe() && !merge && !encodes {
             let key_types: Vec<_> = probe_keys
                 .iter()
                 .map(|&k| probe.schema.field(k).data_type().clone())
                 .collect();
-            let rf = self.runtime_filters(
+            let mut rf = self.runtime_filters(
                 &probe,
                 &probe_exprs,
                 &key_types,
                 &build.node,
                 (build_rows, distribution == JoinDistribution::Partitioned),
             );
+            // Bounds from the comparison conjuncts (design P3-0.3.1 D2).
+            self.residual_bounds(
+                (&probe, &build),
+                (&probe_exprs, &residual),
+                build_rows,
+                &mut rf,
+            );
             published = rf.explain;
             runtime_filters = rf.filters;
+            gaps = rf.gaps;
         }
         let mut layout = probe.layout.clone();
         let mut sites = probe.sites.clone();
@@ -337,6 +367,20 @@ impl Planner<'_> {
         }
         if join_type == JoinType::Inner {
             sites.extend(build.sites.iter().cloned());
+            if self.rf.equated_sites {
+                for s in
+                    super::runtime_filter::equated_sites(&probe, &probe_exprs, &build, &build_exprs)
+                {
+                    // One site per (column, scan column): a key equated
+                    // twice targets its scan once (review NIT-3).
+                    if !sites
+                        .iter()
+                        .any(|t| t.attr == s.attr && t.scan == s.scan && t.column == s.column)
+                    {
+                        sites.push(s);
+                    }
+                }
+            }
         }
         if join_type.builds_preserved() {
             // The rows the join returns are build rows (a right outer
@@ -387,6 +431,21 @@ impl Planner<'_> {
             ));
         }
         let (probe_schema, build_schema) = (Arc::clone(&probe.schema), Arc::clone(&build.schema));
+        let facts = {
+            let (p_plan, b_plan) = if preferred.is_some() {
+                (build_plan, probe_plan)
+            } else {
+                (probe_plan, build_plan)
+            };
+            NodeFacts {
+                inputs: vec![
+                    self.input_facts(p_plan, &probe.explain),
+                    self.input_facts(b_plan, &build.explain),
+                ],
+                filter_gaps: gaps,
+                ..NodeFacts::default()
+            }
+        };
         if merge {
             let plan = SortMergeJoinPlan {
                 probe: Box::new(probe.node),
@@ -397,6 +456,7 @@ impl Planner<'_> {
                 null_safe,
                 residual: filter,
                 single_match,
+                as_of: None,
             };
             // Validates the join and gives its schema.
             let schema =
@@ -414,7 +474,7 @@ impl Planner<'_> {
                 schema,
                 node: PhysNode::SortMergeJoin(plan),
                 layout,
-                explain: ExplainNode::new("SortMergeJoin", detail, inputs),
+                explain: ExplainNode::new("SortMergeJoin", detail, inputs).with_facts(facts),
                 sites,
                 placement,
             });
@@ -458,7 +518,8 @@ impl Planner<'_> {
             schema,
             node: PhysNode::HashJoin(plan),
             layout,
-            explain: ExplainNode::new("HashJoin", detail, vec![probe.explain, build.explain]),
+            explain: ExplainNode::new("HashJoin", detail, vec![probe.explain, build.explain])
+                .with_facts(facts),
             sites,
             placement,
         })
@@ -476,7 +537,32 @@ fn residual_of(probe: &Planned, build: &Planned, residual: &[&Expr]) -> Option<R
     })
 }
 
+/// The tables without statistics that the scans under `node` read.
+fn tables_without_stats(node: &ExplainNode, out: &mut Vec<String>) {
+    if let Some(f) = &node.facts {
+        for t in &f.tables_without_stats {
+            if !out.contains(t) {
+                out.push(t.clone());
+            }
+        }
+    }
+    for c in &node.children {
+        tables_without_stats(c, out);
+    }
+}
+
 impl Planner<'_> {
+    /// What the advisor keeps of one join input planned from `plan` and printed as `explain`.
+    fn input_facts(&self, plan: &Arc<LogicalPlan>, explain: &ExplainNode) -> InputFacts {
+        let mut tables = Vec::new();
+        tables_without_stats(explain, &mut tables);
+        InputFacts {
+            estimated_rows: self.estimated_rows(plan),
+            statistics: self.has_statistics(plan),
+            tables_without_stats: tables,
+        }
+    }
+
     /// The statistics of a join input planned as `schema` from `plan`.
     fn input_stats(&self, plan: &Arc<LogicalPlan>, schema: &arrow_schema::Schema) -> InputStats {
         let rows = self.estimated_rows(plan);

@@ -21,9 +21,10 @@ use krishiv_common::error::{
     InvalidIdentifier, InvalidResetCommandFormat, InvalidSetSyntax, InvalidSqlPathSchemaReference,
     InvalidSqlSyntaxCreateRoutineWithIfNotExistsAndReplace,
     InvalidSqlSyntaxCreateTempFuncWithDatabase, InvalidSqlSyntaxCreateTempFuncWithIfNotExists,
-    InvalidStatementOrClause, InvalidTempObjQualifier, KrishivError, KrishivUnsupportedFeature,
-    LegacyErrorTemp0035, LegacyErrorTemp0045, LegacyErrorTemp0053, ParseEmptyStatement,
-    ParseSyntaxError, SyntaxDiscontinuedBangEqualsNot, UnclosedBracketedComment,
+    InvalidStatementOrClause, InvalidTempObjQualifier, KrishivError, KrishivJvmFunctionUnsupported,
+    KrishivUnsupportedFeature, LegacyErrorTemp0035, LegacyErrorTemp0045, LegacyErrorTemp0053,
+    ParseEmptyStatement, ParseSyntaxError, SyntaxDiscontinuedBangEqualsNot,
+    UnclosedBracketedComment,
 };
 
 use crate::ast::Span;
@@ -240,12 +241,24 @@ pub(crate) fn invalid_temp_obj_qualifier(
     )
 }
 
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a function implemented by a JVM class.
-pub(crate) fn unsupported_function_class(span: Span) -> ParseError {
+/// `KRISHIV_JVM_FUNCTION_UNSUPPORTED` for a function implemented by a JVM class, with the
+/// replacement the migration table knows (`jvm_udf::hint`). The class text is used to pick the
+/// hint only: a string literal is never echoed in an error.
+pub(crate) fn unsupported_function_class(
+    function: String,
+    class_name: &str,
+    span: Span,
+) -> ParseError {
+    let hint = crate::parser::jvm_udf::hint(&function, class_name);
+    at(KrishivJvmFunctionUnsupported { function, hint }, span)
+}
+
+/// `KRISHIV_UNSUPPORTED_FEATURE` for `EXPLAIN FORMAT JSON PHYSICAL`, reserved
+/// for a JSON plan tree.
+pub(crate) fn explain_json_physical(span: Span) -> ParseError {
     at(
         KrishivUnsupportedFeature {
-            feature: "CREATE FUNCTION ... AS 'class' (a function implemented by a JVM class)"
-                .to_owned(),
+            feature: "EXPLAIN FORMAT JSON PHYSICAL (reserved for a JSON physical plan)".to_owned(),
         },
         span,
     )
@@ -261,6 +274,40 @@ pub(crate) fn invalid_time_zone_displacement(span: Span) -> ParseError {
 /// (Spark's message names what the change needs).
 pub(crate) fn legacy_error_temp_0035(message: String, span: Span) -> ParseError {
     at(LegacyErrorTemp0035 { message }, span)
+}
+
+/// `MULTIPLE_TIME_TRAVEL_SPEC`: an `@` suffix together with a time travel clause.
+pub(crate) fn multiple_time_travel_spec(span: Span) -> ParseError {
+    at(krishiv_common::error::MultipleTimeTravelSpec {}, span)
+}
+
+/// `INVALID_SQL_SYNTAX.COMMENT_ON_COLUMN_INCORRECT_IDENTIFIER`: `COMMENT ON COLUMN` with a bare name.
+pub(crate) fn comment_on_column_incorrect_identifier(span: Span) -> ParseError {
+    at(
+        krishiv_common::error::InvalidSqlSyntaxCommentOnColumnIncorrectIdentifier {},
+        span,
+    )
+}
+
+/// `INVALID_TIME_TRAVEL_TIMESTAMP_FORMAT`: an `@` timestamp that is not `yyyyMMddHHmmssSSS`.
+pub(crate) fn invalid_time_travel_timestamp_format(timestamp: String, span: Span) -> ParseError {
+    at(
+        krishiv_common::error::InvalidTimeTravelTimestampFormat {
+            timestamp,
+            format: "yyyyMMddHHmmssSSS".to_owned(),
+        },
+        span,
+    )
+}
+
+/// `UNSUPPORTED_FEATURE.TIME_TRAVEL_AT_SYNTAX`: the `@` suffix with its config off.
+pub(crate) fn time_travel_at_syntax(span: Span) -> ParseError {
+    at(
+        krishiv_common::error::UnsupportedFeatureTimeTravelAtSyntax {
+            config: "\"spark.sql.timeTravel.atSyntax.enabled\"".to_owned(),
+        },
+        span,
+    )
 }
 
 /// `INVALID_SQL_SYNTAX.CREATE_TEMP_FUNC_WITH_DATABASE`: a temporary

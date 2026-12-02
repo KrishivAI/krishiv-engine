@@ -33,7 +33,9 @@ fn query_results_are_written_committed_and_read_back() {
     let want = rows(&super::run(&db.plan_sql(sql).unwrap()).unwrap());
 
     let out = tempfile::tempdir().unwrap();
-    let store = Arc::new(LocalFileSystem::new_with_prefix(out.path()).unwrap());
+    let store = Arc::new(krishiv_io::LocalDirsAsMissing::new(
+        LocalFileSystem::new_with_prefix(out.path()).unwrap(),
+    ));
     let sched = IoScheduler::new(IoConfig::default());
     let id = StoreId::new("file://out");
     sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
@@ -65,6 +67,7 @@ fn query_results_are_written_committed_and_read_back() {
             target_file_bytes: 0,
             partition_by: Vec::new(),
             column_types: std::collections::BTreeMap::new(),
+            bucket: None,
         })
         .unwrap()
         .with_io(io.clone())
@@ -128,6 +131,7 @@ fn query_results_are_written_committed_and_read_back() {
                 target_file_bytes: 0,
                 partition_by: Vec::new(),
                 column_types: std::collections::BTreeMap::new(),
+                bucket: None,
             }),
         },
         krishiv_exec::physical::WritePlan::result_schema(),
@@ -143,7 +147,9 @@ fn query_results_are_written_committed_and_read_back() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
+            spark_version: None,
         },
     );
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
@@ -170,6 +176,7 @@ fn query_results_are_written_committed_and_read_back() {
         target_file_bytes: 0,
         partition_by: Vec::new(),
         column_types: std::collections::BTreeMap::new(),
+        bucket: None,
     };
     let bad_plan = krishiv_exec::physical::PhysicalPlan::new(
         PhysNode::WriteFiles {
@@ -189,7 +196,9 @@ fn query_results_are_written_committed_and_read_back() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
+            spark_version: None,
         },
     );
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()))
@@ -323,6 +332,7 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
             version: None,
         };
         let node = PhysNode::Scan(krishiv_exec::physical::ScanNode {
+            decided: None,
             id: krishiv_exec::physical::ScanId(1),
             scan,
             projection: vec![krishiv_io::ColumnPath::new("id")],
@@ -341,6 +351,7 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
             target_file_bytes: 0,
             partition_by: Vec::new(),
             column_types: std::collections::BTreeMap::new(),
+            bucket: None,
         };
         let plan = krishiv_exec::physical::PhysicalPlan::new(
             PhysNode::WriteFiles {
@@ -360,7 +371,9 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                no_second_offsets: false,
                 binary_output_style: None,
+                spark_version: None,
             },
         );
         let worker = WorkerContext::new(Arc::clone(&tables) as _)
@@ -509,6 +522,7 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
             version: None,
         };
         let node = PhysNode::Scan(krishiv_exec::physical::ScanNode {
+            decided: None,
             id: krishiv_exec::physical::ScanId(1),
             scan,
             projection: vec![krishiv_io::ColumnPath::new("id")],
@@ -527,6 +541,7 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
             target_file_bytes: 0,
             partition_by: Vec::new(),
             column_types: std::collections::BTreeMap::new(),
+            bucket: None,
         };
         let plan = krishiv_exec::physical::PhysicalPlan::new(
             PhysNode::WriteFiles {
@@ -546,7 +561,9 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                no_second_offsets: false,
                 binary_output_style: None,
+                spark_version: None,
             },
         );
         let worker = WorkerContext::new(Arc::clone(&tables) as _)
@@ -712,6 +729,7 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
             version: None,
         };
         let node = PhysNode::Scan(krishiv_exec::physical::ScanNode {
+            decided: None,
             id: krishiv_exec::physical::ScanId(1),
             scan,
             projection: vec![krishiv_io::ColumnPath::new("id")],
@@ -730,6 +748,7 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
             target_file_bytes: 0,
             partition_by: Vec::new(),
             column_types: std::collections::BTreeMap::new(),
+            bucket: None,
         };
         let plan = krishiv_exec::physical::PhysicalPlan::new(
             PhysNode::WriteFiles {
@@ -749,7 +768,9 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                no_second_offsets: false,
                 binary_output_style: None,
+                spark_version: None,
             },
         );
         let worker = WorkerContext::new(Arc::clone(&tables) as _)
@@ -832,7 +853,9 @@ fn a_write_without_a_write_plan_is_refused() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
+            spark_version: None,
         },
     );
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
@@ -871,6 +894,7 @@ fn a_write_without_a_configuration_is_refused() {
                 target_file_bytes: 0,
                 partition_by: Vec::new(),
                 column_types: std::collections::BTreeMap::new(),
+                bucket: None,
             }),
         },
         krishiv_exec::physical::WritePlan::result_schema(),
@@ -886,7 +910,9 @@ fn a_write_without_a_configuration_is_refused() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
+            spark_version: None,
         },
     );
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()))
@@ -919,6 +945,7 @@ fn a_partitioned_write_sorts_by_the_partition_columns_below_the_writer() {
         target_file_bytes: 0,
         partition_by,
         column_types: std::collections::BTreeMap::new(),
+        bucket: None,
     };
     // A partition column the input does not have is refused, not
     // indexed.
@@ -983,6 +1010,7 @@ fn a_write_with_an_out_of_range_partition_column_is_refused() {
                 target_file_bytes: 0,
                 partition_by: vec![9],
                 column_types: std::collections::BTreeMap::new(),
+                bucket: None,
             }),
         },
         WritePlan::result_schema(),
@@ -998,7 +1026,9 @@ fn a_write_with_an_out_of_range_partition_column_is_refused() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            no_second_offsets: false,
             binary_output_style: None,
+            spark_version: None,
         },
     );
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()))
@@ -1053,6 +1083,7 @@ fn a_worker_writes_csv_binaries_in_the_sessions_output_style() {
                 target_file_bytes: 0,
                 partition_by: Vec::new(),
                 column_types: BTreeMap::new(),
+                bucket: None,
             })
             .unwrap()
             .with_io(sched.context())

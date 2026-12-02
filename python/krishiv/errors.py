@@ -22,6 +22,35 @@ from typing import Any
 # file; the JVM `error-conditions.json` vendored in krishiv-common carries none of these,
 # not even the pre-existing ones like `NOT_EXPECTED_TYPE`).
 _TEMPLATES = {
+    "_LEGACY_ERROR_TEMP_1312": "'<operation>' does not support bucketBy right now.",
+    "_LEGACY_ERROR_TEMP_1313": "'<operation>' does not support bucketBy and sortBy right now.",
+    "SORT_BY_WITHOUT_BUCKETING": "sortBy must be used together with bucketBy.",
+    "CANNOT_INFER_TYPE_FOR_FIELD": "Unable to infer the type of the field `<field_name>`.",
+    "CANNOT_INFER_SCHEMA_FOR_TYPE": "Can not infer schema for type: `<data_type>`.",
+    "FIELD_DATA_TYPE_UNACCEPTABLE": "<data_type> can not accept object <obj> in type <obj_type>.",
+    "FIELD_DATA_TYPE_UNACCEPTABLE_WITH_NAME": (
+        "<field_name>: <data_type> can not accept object <obj> in type <obj_type>."
+    ),
+    "FIELD_NOT_NULLABLE": "Field is not nullable, but got None.",
+    "FIELD_NOT_NULLABLE_WITH_NAME": "<field_name>: This field is not nullable, but got None.",
+    "FIELD_STRUCT_LENGTH_MISMATCH": (
+        "Length of object (<object_length>) does not match with length of fields (<field_length>)."
+    ),
+    "FIELD_STRUCT_LENGTH_MISMATCH_WITH_NAME": (
+        "<field_name>: Length of object (<object_length>) does not match with length of fields (<field_length>)."
+    ),
+    "VALUE_OUT_OF_BOUNDS": (
+        "Value for `<arg_name>` must be between <lower_bound> and <upper_bound> (inclusive), got <actual>"
+    ),
+    "STRUCT_ARRAY_LENGTH_MISMATCH": (
+        "Input row doesn't have expected number of values required by the schema. "
+        "<expected> fields are required while <actual> values are provided."
+    ),
+    "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION": (
+        " The <roundedValue> rounded half up from <originalValue> cannot be represented as "
+        "Decimal(<precision>, <scale>)."
+    ),
+    "UNSUPPORTED_TIME_TYPE": "The data type TIME is not supported.",
     "NOT_IMPLEMENTED": "<feature> is not implemented.",
     "CONTEXT_ONLY_VALID_ON_DRIVER": (
         "It appears that you are attempting to reference SparkContext from a broadcast variable, action, or "
@@ -29,6 +58,14 @@ _TEMPLATES = {
         "information, see SPARK-5063."
     ),
     "CANNOT_SET_TOGETHER": "<arg_list> should not be set together.",
+    "JVM_ATTRIBUTE_NOT_SUPPORTED": "Attribute `<attr_name>` is not supported: Krishiv runs without a JVM.",
+    "CANNOT_BE_EMPTY": "At least one <item> must be specified.",
+    "CANNOT_CONVERT_TYPE": "Cannot convert <from_type> into <to_type>.",
+    "TOO_MANY_VALUES": "Expected <expected> values for `<item>`, got <actual>.",
+    "NO_ACTIVE_OR_DEFAULT_SESSION": (
+        "No active or default Spark session found. Please create a new Spark session before running the code."
+    ),
+    "ATTRIBUTE_NOT_SUPPORTED": "Attribute `<attr_name>` is not supported.",
     "NOT_EXPECTED_TYPE": "Argument `<arg_name>` should be <expected_type>, got <arg_type>.",
     "CANNOT_CONVERT_COLUMN_INTO_BOOL": (
         "Cannot convert column into bool: please use '&' for 'and', '|' for 'or', "
@@ -42,6 +79,7 @@ _TEMPLATES = {
         "Length mismatch: Expected axis has <expected_length> elements, new values have <actual_length> elements."
     ),
     "CANNOT_INFER_EMPTY_SCHEMA": "Can not infer schema from an empty dataset.",
+    "INVALID_NDARRAY_DIMENSION": "NumPy array input should be of <dimensions> dimensions.",
     "CANNOT_DETERMINE_TYPE": "Some of types cannot be determined after inferring.",
     "CANNOT_MERGE_TYPE": "Can not merge type `<data_type1>` and `<data_type2>`.",
     "INVALID_WHEN_USAGE": (
@@ -55,6 +93,11 @@ _TEMPLATES = {
     "NOT_NUMERIC_COLUMNS": (
         "Numeric aggregation function can only be applied on numeric columns, got <invalid_columns>."
     ),
+    "NOT_LIST_OF_COLUMN": "Argument `<arg_name>` should be a list[Column], got <arg_type>.",
+    "REUSE_OBSERVATION": "An Observation can be used with a DataFrame only once.",
+    "NO_OBSERVE_BEFORE_GET": "Should observe by calling `DataFrame.observe` before `get`.",
+    "VALUE_ALLOWED": "Value for `<arg_name>` does not allow <disallowed_value>.",
+    "VALUE_NOT_NON_EMPTY_STR": "Value for `<arg_name>` must be a non-empty string, got '<arg_value>'.",
     "VALUE_NOT_POSITIVE": "Value for `<arg_name>` must be positive, got '<arg_value>'.",
     "NEGATIVE_VALUE": "Value for `<arg_name>` must be greater than or equal to 0, got '<arg_value>'.",
     "ARGUMENT_REQUIRED": "Argument `<arg_name>` is required when <condition>.",
@@ -68,6 +111,7 @@ _TEMPLATES = {
     "CANNOT_BE_NONE": "Argument `<arg_name>` cannot be None.",
     "WRONG_NUM_COLUMNS": "Function `<func_name>` should take at least <num_cols> columns.",
     "UNSUPPORTED_DATA_TYPE": "Unsupported DataType `<data_type>`.",
+    "UNSUPPORTED_DATA_TYPE_FOR_ARROW": "Single data type <data_type> is not supported with Arrow.",
     "UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION": "<data_type> is not supported in conversion to Arrow.",
     "DIFFERENT_ROWS": "<error_msg>",
     "DIFFERENT_SCHEMA": "Schemas do not match.\n--- actual\n+++ expected\n<error_msg>",
@@ -101,12 +145,115 @@ _TEMPLATES = {
     "CANNOT_SPECIFY_RETURN_TYPE_FOR_UDF": (
         "returnType can not be specified when `<arg_name>` is a user-defined function, but got <return_type>."
     ),
+    "DATA_SOURCE_PUSHDOWN_DISABLED": (
+        "<type> implements pushFilters() but filter pushdown is disabled because configuration '<conf>' is false. "
+        "Set it to true to enable filter pushdown."
+    ),
+    "DATA_SOURCE_INVALID_RETURN_TYPE": (
+        "Unsupported return type ('<type>') from Python data source '<name>'. Expected types: <supported_types>."
+    ),
+    "DATA_SOURCE_RETURN_SCHEMA_MISMATCH": (
+        "Return schema mismatch in the result from 'read' method. Expected: <expected> columns, Found: <actual> "
+        "columns. Make sure the returned values match the required output schema."
+    ),
+    "DATA_SOURCE_TYPE_MISMATCH": "Expected <expected>, but got <actual>.",
+    "DATA_SOURCE_EXTRANEOUS_FILTERS": (
+        "<type>.pushFilters() returned filters that are not part of the input. Make sure that each returned filter "
+        "is one of the input filters by reference."
+    ),
+    # JVM classes the Python data source API raises itself (the engine's registry has them too).
+    "PYTHON_DATA_SOURCE_ERROR": "Failed to <action> Python data source <type>: <msg>",
+    "NO_ACTIVE_SESSION": "No active Spark session found. Please create a new Spark session before running the code.",
+    "PYTHON_EXCEPTION": "<msg>: <traceback>",
+    "KRISHIV_PYTHON_DATA_SOURCE_LIMIT": (
+        "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read "
+        "path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow "
+        "the source's options or split it into smaller sources)."
+    ),
+    "UNSUPPORTED_DATA_SOURCE_SAVE_MODE": (
+        'The data source "<source>" cannot be written in the <createMode> mode. '
+        'Please use either the "Append" or "Overwrite" mode instead.'
+    ),
     "INVALID_UDF_EVAL_TYPE": "Eval type for UDF must be <eval_type>.",
     "INVALID_PANDAS_UDF_TYPE": "`<arg_name>` should be one of the values from PandasUDFType, got <arg_type>",
     "INVALID_PANDAS_UDF": "Invalid function: <detail>",
     "INVALID_RETURN_TYPE_FOR_PANDAS_UDF": "Pandas UDF should return StructType for <eval_type>, got <return_type>.",
     "INVALID_RETURN_TYPE_FOR_ARROW_UDF": (
         "Grouped and Cogrouped map Arrow UDF should return StructType for <eval_type>, got <return_type>."
+    ),
+    "CANNOT_PARSE_DATATYPE": "Unable to parse datatype. <msg>.",
+    "HIGHER_ORDER_FUNCTION_SHOULD_RETURN_COLUMN": "Function `<func_name>` should return Column, got <return_type>.",
+    "INPUT_NOT_FULLY_CONSUMED": "The input iterator must be fully consumed.",
+    "INVALID_ARROW_UDTF_TABLE_ARGUMENT": (
+        "Arrow UDTFs with PARTITION BY must have a TABLE argument that results in a PyArrow RecordBatch, but got "
+        "<actual_type>."
+    ),
+    "INVALID_INTERVAL_CASTING": "Interval <start_field> to <end_field> is invalid.",
+    "INVALID_TYPENAME_CALL": "StructField does not have typeName. Use typeName on its type explicitly instead.",
+    "INVALID_WINDOW_BOUND_TYPE": "Invalid window bound type: <window_bound_type>.",
+    "MALFORMED_GEOGRAPHY": "Geography binary is malformed. Please check the data source is valid.",
+    "MALFORMED_GEOMETRY": "Geometry binary is malformed. Please check the data source is valid.",
+    "NOT_SAME_TYPE": (
+        "Argument `<arg_name1>` and `<arg_name2>` should be the same type, got <arg_type1> and <arg_type2>."
+    ),
+    "OUTPUT_EXCEEDS_INPUT_ROWS": "The number of output rows must not exceed the number of input rows.",
+    "PYTHON_VERSION_MISMATCH": (
+        "Python in worker has different version: <worker_version> than that in driver: <driver_version>, PySpark "
+        "cannot run with different minor versions.\nPlease check environment variables PYSPARK_PYTHON and "
+        "PYSPARK_DRIVER_PYTHON are correctly set."
+    ),
+    "RESULT_COLUMN_NAMES_MISMATCH": "Column names of the returned data do not match specified schema.<missing><extra>",
+    "RESULT_COLUMN_SCHEMA_MISMATCH": (
+        "Number of columns of the returned data doesn't match specified schema. Expected: <expected> Actual: <actual>"
+    ),
+    "RESULT_COLUMN_TYPES_MISMATCH": (
+        "Column types of the returned data do not match specified schema. Mismatch: <mismatch>."
+    ),
+    "SLICE_WITH_STEP": "Slice with step is not supported.",
+    "UDTF_ARROW_DATA_CONVERSION_ERROR": (
+        "Cannot convert UDTF output to Arrow. Data: <data>. Schema: <schema>. Arrow Schema: <arrow_schema>."
+    ),
+    "UDTF_ARROW_TYPE_CONVERSION_ERROR": (
+        "PyArrow UDTF must return an iterator of pyarrow.Table or pyarrow.RecordBatch objects."
+    ),
+    "UDTF_CONSTRUCTOR_INVALID_IMPLEMENTS_ANALYZE_METHOD": (
+        "Failed to evaluate the user-defined table function '<name>' because its constructor is invalid: the "
+        "function implements the 'analyze' method, but its constructor has more than two arguments (including the "
+        "'self' reference). Please update the table function so that its constructor accepts exactly one 'self' "
+        "argument, or one 'self' argument plus another argument for the result of the 'analyze' method, and try "
+        "the query again."
+    ),
+    "UDTF_CONSTRUCTOR_INVALID_NO_ANALYZE_METHOD": (
+        "Failed to evaluate the user-defined table function '<name>' because its constructor is invalid: the "
+        "function does not implement the 'analyze' method, and its constructor has more than one argument "
+        "(including the 'self' reference). Please update the table function so that its constructor accepts "
+        "exactly one 'self' argument, and try the query again."
+    ),
+    "UDTF_EVAL_METHOD_ARGUMENTS_DO_NOT_MATCH_SIGNATURE": (
+        "Failed to evaluate the user-defined table function '<name>' because the function arguments did not match "
+        "the expected signature of the 'eval' method (<reason>). Please update the query so that this table "
+        "function call provides arguments matching the expected signature, or else update the table function so "
+        "that its 'eval' method accepts the provided arguments, and then try the query again."
+    ),
+    "UDTF_EXEC_ERROR": "User defined table function encountered an error in the '<method_name>' method: <error>",
+    "UDTF_INVALID_OUTPUT_ROW_TYPE": (
+        "The type of an individual output row in the '<func>' method of the UDTF is invalid. Each row should be a "
+        "tuple, list, or dict, but got '<type>'. Please make sure that the output rows are of the correct type."
+    ),
+    "UDTF_RETURN_NOT_ITERABLE": (
+        "The return value of the '<func>' method of the UDTF is invalid. It should be an iterable (e.g., generator "
+        "or list), but got '<type>'. Please make sure that the UDTF returns one of these types."
+    ),
+    "UDTF_RETURN_SCHEMA_MISMATCH": (
+        "The number of columns in the result does not match the specified schema. Expected column count: "
+        "<expected>, Actual column count: <actual>. Please make sure the values returned by the '<func>' method "
+        "have the same number of columns as specified in the output schema."
+    ),
+    "UNSUPPORTED_PARAM_TYPE_FOR_HIGHER_ORDER_FUNCTION": (
+        "Function `<func_name>` should use only POSITIONAL or POSITIONAL OR KEYWORD arguments."
+    ),
+    "WRONG_NUM_ARGS_FOR_HIGHER_ORDER_FUNCTION": (
+        "Function `<func_name>` should take between 1 and 3 arguments, but the provided function takes <num_args>."
     ),
 }
 
@@ -257,6 +404,14 @@ def _context_from_native(raw: Any) -> QueryContext:
     )
 
 
+# The SQLSTATE PySpark's error reader gives these classes (error-conditions.json), used when a raise
+# site names none, so every raise of the class carries it.
+_SQL_STATE_OF_CLASS: dict[str, str] = {
+    "NOT_EXPECTED_TYPE": "42K09",
+    "ATTRIBUTE_NOT_SUPPORTED": "0A000",
+}
+
+
 class PySparkException(Exception):
     """Base of all Krishiv errors (``pyspark.errors.PySparkException``)."""
 
@@ -278,6 +433,8 @@ class PySparkException(Exception):
         self._error_class = errorClass
         self._message_parameters = messageParameters
         self._contexts = [c if isinstance(c, QueryContext) else _context_from_native(c) for c in contexts or []]
+        if sqlState is None and errorClass is not None:
+            sqlState = _SQL_STATE_OF_CLASS.get(errorClass)
         self._sql_state = sqlState
         self._rendered = rendered
 
@@ -398,6 +555,11 @@ class PySparkNotImplementedError(PySparkException, NotImplementedError):
     pass
 
 
+class PySparkNotImplementedAttributeError(PySparkNotImplementedError, AttributeError):
+    """``NOT_IMPLEMENTED`` for an attribute: also an ``AttributeError``, so ``hasattr`` and
+    ``getattr(obj, name, default)`` work on names the engine lacks (as PySpark Connect's JVM attributes)."""
+
+
 class PySparkImportError(PySparkException, ImportError):
     pass
 
@@ -422,9 +584,16 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     ("INCONSISTENT_BEHAVIOR_CROSS_VERSION", SparkUpgradeException),
     ("INVALID_ARRAY_INDEX", ArrayIndexOutOfBoundsException),
     ("INVALID_PARAMETER_VALUE", IllegalArgumentException),
+    # Spark's legacy analysis errors (`_LEGACY_ERROR_TEMP_1xxx`) are `AnalysisException`s.
+    ("_LEGACY_ERROR_TEMP_1", AnalysisException),
     ("PARSE_", ParseException),
+    # Spark raises it from `QueryCompilationErrors` for every `action`/`type` pair.
+    ("PYTHON_DATA_SOURCE_ERROR", AnalysisException),
     ("UNSUPPORTED_DATATYPE", ParseException),
     ("INVALID_SQL_SYNTAX", ParseException),
+    # Spark's unnamed errors: 0xxx come from `QueryParsingErrors`, 1xxx from `QueryCompilationErrors`.
+    ("_LEGACY_ERROR_TEMP_0", ParseException),
+    ("_LEGACY_ERROR_TEMP_1", AnalysisException),
 )
 # By SQLSTATE: the analyzer's class 42 (42601, syntax, is the parser's), arithmetic
 # (22012 division by zero, 22003 overflow), datetime (22007, 22008), 0A000 unsupported.
@@ -481,14 +650,48 @@ def not_implemented(feature: str) -> PySparkNotImplementedError:
     return PySparkNotImplementedError(errorClass="NOT_IMPLEMENTED", messageParameters={"feature": feature})
 
 
+class UnsupportedFeatureAttributeError(UnsupportedOperationException, AttributeError):
+    """``KRISHIV_UNSUPPORTED_FEATURE`` raised where Spark has an attribute Krishiv lacks. It is also an
+    ``AttributeError``, so ``getattr(obj, name, default)``, ``hasattr`` and ``inspect.getmembers`` treat the
+    name as absent, as they do for a plain missing attribute."""
+
+
+class UnsupportedFeatureImportError(UnsupportedOperationException, ImportError):
+    """``KRISHIV_UNSUPPORTED_FEATURE`` raised by importing a module Krishiv lacks. It is also an
+    ``ImportError``, so ``try: import x except ImportError`` and ``pkgutil.walk_packages`` treat the
+    module as absent."""
+
+
+def _unsupported_args(feature: str) -> dict[str, Any]:
+    return {
+        "errorClass": "KRISHIV_UNSUPPORTED_FEATURE",
+        "messageParameters": {"feature": feature},
+        "sqlState": "0A000",
+    }
+
+
+def _unsupported_text(feature: str) -> str:
+    return f"[KRISHIV_UNSUPPORTED_FEATURE] The feature {feature} is not supported by Krishiv yet. SQLSTATE: 0A000"
+
+
+def unsupported_attribute(feature: str) -> UnsupportedFeatureAttributeError:
+    """:func:`unsupported_feature` for an attribute or property (also an ``AttributeError``)."""
+    return UnsupportedFeatureAttributeError(_unsupported_text(feature), **_unsupported_args(feature))
+
+
+def unsupported_module(feature: str) -> UnsupportedFeatureImportError:
+    """:func:`unsupported_feature` for a module (also an ``ImportError``)."""
+    return UnsupportedFeatureImportError(_unsupported_text(feature), **_unsupported_args(feature))
+
+
+def not_implemented_attribute(feature: str) -> PySparkNotImplementedAttributeError:
+    """:func:`not_implemented` for a property: ``hasattr`` is ``False`` and the error still says ``NOT_IMPLEMENTED``."""
+    return PySparkNotImplementedAttributeError(errorClass="NOT_IMPLEMENTED", messageParameters={"feature": feature})
+
+
 def unsupported_feature(feature: str) -> UnsupportedOperationException:
     """The engine's unsupported-feature error, as the engine itself raises it
     (``KRISHIV_UNSUPPORTED_FEATURE``, SQLSTATE ``0A000``): for a PySpark method
     whose plan the engine cannot build or run yet, where emulating it is out
     of scope. Raised eagerly, as there is no plan to attach it to."""
-    return UnsupportedOperationException(
-        f"[KRISHIV_UNSUPPORTED_FEATURE] The feature {feature} is not supported by Krishiv yet. SQLSTATE: 0A000",
-        errorClass="KRISHIV_UNSUPPORTED_FEATURE",
-        messageParameters={"feature": feature},
-        sqlState="0A000",
-    )
+    return UnsupportedOperationException(_unsupported_text(feature), **_unsupported_args(feature))

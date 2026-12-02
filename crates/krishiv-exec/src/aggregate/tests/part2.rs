@@ -535,6 +535,11 @@ async fn row_layout_metrics() {
         .unwrap();
     assert!(extra(&m, "HashAggregate", "row_abandons") > 0);
     assert!(extra(&m, "HashAggregate", "row_final_tasks") > 1);
+    // Several final tasks need wide tables: some widened, copying rows.
+    let widens = extra(&m, "HashAggregate", "row_widens_early")
+        + extra(&m, "HashAggregate", "row_widens_late");
+    assert!(widens > 0);
+    assert!(extra(&m, "HashAggregate", "row_widened_rows") > 0);
     assert_eq!(extra(&m, "HashAggregate", "row_final_spills"), 0);
     assert_eq!(extra(&m, "HashAggregate", "row_final_flushes"), 0);
     assert_eq!(extra(&m, "HashAggregate", "groups"), 90_000);
@@ -585,6 +590,120 @@ async fn row_merge_flushes_then_spills() {
     let m = agg.metrics();
     assert!(m.spill_runs > 0);
     assert_eq!(m.groups, 90_000);
+}
+
+/// Final-phase tasks presize their row pages and accumulators when the
+/// pool grants them at the start, and merge as before when it does not:
+/// the same groups at every limit, no memory left after the query, every
+/// task presized with ample memory and fewer under a tight limit.
+#[tokio::test]
+async fn row_merge_presizes_pages_when_granted() {
+    let (s, b) = grouped_input(200_000, 90_000);
+    let expected = run_rows(single(&s, &b)).await;
+    let (_m, scope) = spill_dir();
+    let mut sp = spec(&s, vec![0], grouped_aggs(&s));
+    sp.spill = Some(scope);
+    let mut presized = Vec::new();
+    for limit in [1 << 30, 24 << 20, 12 << 20] {
+        let agg = HashAggregate::with_row_mode(sp.clone(), rowtable::Mode::Append).unwrap();
+        let o = Opts {
+            limit,
+            both_layouts: false,
+            ..Opts::default()
+        };
+        let (out, m) = exec_with(AggregateNode::new(scan(&s, b.clone()), agg), o, true)
+            .await
+            .unwrap();
+        assert_eq!(rows(&out), expected, "limit {limit}");
+        let tasks = extra(&m, "HashAggregate", "row_final_tasks");
+        presized.push((tasks, extra(&m, "HashAggregate", "row_final_presized")));
+    }
+    // Never more presized tasks than tasks, at any limit (a task that stalls
+    // and runs again counts once).
+    for &(t, p) in &presized {
+        assert!(p <= t, "presized {p} > tasks {t}: {presized:?}");
+    }
+    let (tasks, all) = presized[0];
+    assert!(tasks > 1);
+    assert_eq!(all, tasks, "every task presized with ample memory");
+    // A tight limit that still reaches the final phase (tasks > 0)
+    // refuses some presizing.
+    assert!(
+        presized.iter().any(|&(t, p)| t > 0 && p < t),
+        "a tight limit refuses some presizing: {presized:?}"
+    );
+}
+
+/// Presized pages hold a task's whole output while its inputs are still
+/// held, where the merge without them frees each input as it goes. With
+/// every key distinct (TPC-H q16's pairs) a limit that fits the merge but
+/// not every input beside the outputs must not presize: before, tasks
+/// presized at the smallest limit the merge fits, and q16 spilled where it
+/// fitted (SF1000: 53 s -> 100 s, 6.6 GB spilled). The smallest fitting
+/// limit is found on a 4 MB grid; there and at 1.25 times it nothing
+/// presizes (the inputs are about half of what that limit holds, so the
+/// gate needs about twice it); 1 GB still presizes. At every limit: the
+/// same groups, and a run that presized neither flushed nor spilled.
+/// On main before the gate it failed with tasks presized at the fitting
+/// limit: `presized at 16 MB, fits at 16 MB`.
+#[tokio::test]
+async fn row_merge_presizes_only_beside_its_inputs() {
+    let (s, b) = grouped_input(120_000, 120_000);
+    let expected = run_rows(single(&s, &b)).await;
+    let (_m, scope) = spill_dir();
+    let mut sp = spec(&s, vec![0], grouped_aggs(&s));
+    sp.spill = Some(scope);
+    // (MB, tasks, presized, flushes, spills) of each run.
+    let mut seen: Vec<(usize, u64, u64, u64, u64)> = Vec::new();
+    let run = async |mb: usize, seen: &mut Vec<(usize, u64, u64, u64, u64)>| {
+        let agg = HashAggregate::with_row_mode(sp.clone(), rowtable::Mode::Append).unwrap();
+        let o = Opts {
+            limit: mb << 20,
+            both_layouts: false,
+            ..Opts::default()
+        };
+        let r = exec_with(AggregateNode::new(scan(&s, b.clone()), agg), o, true).await;
+        let (out, m) = r.unwrap_or_else(|e| panic!("{mb} MB: {e}"));
+        assert_eq!(rows(&out), expected, "{mb} MB");
+        let get = |n| extra(&m, "HashAggregate", n);
+        let run = (
+            mb,
+            get("row_final_tasks"),
+            get("row_final_presized"),
+            get("row_final_flushes"),
+            get("row_final_spills"),
+        );
+        seen.push(run);
+        let (_, _, presized, flushes, spills) = run;
+        if presized > 0 {
+            assert_eq!((flushes, spills), (0, 0), "{mb} MB: {seen:?}");
+        }
+        run
+    };
+    let mut fits = None;
+    for mb in (8..=40).step_by(4) {
+        let (_, tasks, presized, flushes, spills) = run(mb, &mut seen).await;
+        if tasks > 0 && flushes == 0 && spills == 0 {
+            fits = Some((mb, presized));
+            break;
+        }
+    }
+    let (fits, presized) = fits.unwrap_or_else(|| panic!("the merge never fits: {seen:?}"));
+    assert_eq!(
+        presized, 0,
+        "presized at {fits} MB, fits at {fits} MB: {seen:?}"
+    );
+    let above = fits * 5 / 4;
+    let (_, _, presized, _, _) = run(above, &mut seen).await;
+    assert_eq!(
+        presized, 0,
+        "presized at {above} MB, fits at {fits} MB: {seen:?}"
+    );
+    let (_, tasks, presized, _, _) = run(1 << 10, &mut seen).await;
+    assert!(
+        tasks > 1 && presized == tasks,
+        "1 GB presizes every task: {seen:?}"
+    );
 }
 
 /// The final phase frees each driver partition once merged: with every key
@@ -671,6 +790,7 @@ async fn a_cancel_during_a_result_spill_releases_everything() {
         io_threads: 1,
         blocking_threads: 1,
         io_blocking_threads: 2,
+        release_when_idle: true,
     })
     .unwrap();
     let runner = QueryRunner::new(executor);

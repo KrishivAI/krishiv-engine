@@ -36,7 +36,9 @@ def df(spark: SparkSession) -> DataFrame:
 
 def shown(df: DataFrame, capsys: pytest.CaptureFixture[str], *args: Any, **kwargs: Any) -> str:
     df.show(*args, **kwargs)
-    return capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.endswith("\n\n")  # PySpark's `print` adds an empty line after the table text (PY-079)
+    return out[:-1]
 
 
 def test_smoke_select_one_to_arrow(spark: SparkSession) -> None:
@@ -325,7 +327,7 @@ def test_dataframe_is_a_stream_for_duckdb_twice(df: DataFrame) -> None:
 
 
 def test_requested_schema_and_capsule(df: DataFrame) -> None:
-    own = df.toArrow().schema
+    own = pa.RecordBatchReader.from_stream(df).schema  # the engine's types, which may be views
     wanted = pa.schema([(name, own.field(i).type) for i, name in enumerate("abc")])
     capsule = df.__arrow_c_stream__(wanted.__arrow_c_schema__())
     got = pa.RecordBatchReader._import_from_c_capsule(capsule).read_all()

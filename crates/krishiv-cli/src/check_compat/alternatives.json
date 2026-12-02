@@ -1,9 +1,7 @@
 {
- "hll_sketch_agg": "approx_count_distinct(expr) returns the estimate directly; serialized HyperLogLog sketches are not available",
- "hll_sketch_estimate": "approx_count_distinct(expr) over the raw column returns the estimate; serialized HyperLogLog sketches are not available",
+ "approx_top_k": "exact top k, one row per value: SELECT x, count(*) AS c FROM t GROUP BY x ORDER BY c DESC LIMIT k (a full count, not a sketch)",
  "java_method": "Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference)",
  "reflect": "Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference)",
- "theta_sketch_agg": "approx_count_distinct(expr) returns a distinct-count estimate; Theta sketches are not available",
- "theta_sketch_estimate": "approx_count_distinct(expr) over the raw column returns a distinct-count estimate; Theta sketches are not available",
+ "sentences": "for the words of one sentence: regexp_extract_all(str, '[A-Za-z0-9_]+', 0); Spark's sentence and word break rules are not reproduced",
  "try_reflect": "Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference)"
 }

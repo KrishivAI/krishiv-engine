@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from typing import Any
 
+from krishiv._udf._localtime import _local_naive, _naive_to_utc  # noqa: F401  (shared with the UDF worker package)
 from krishiv.sql.row import Row, _create_row
 from krishiv.sql.types import (
     ArrayType,
@@ -79,17 +80,129 @@ def holds_interval(simple_type: str) -> bool:
     return _HOLDS_INTERVAL.search(simple_type) is not None
 
 
+def _plain_type(t: Any, pa: Any) -> Any:
+    """``t`` with ``string_view`` as ``string`` and ``binary_view`` as ``binary``, at any depth. List views and
+    dictionary values are not walked: the engine hands out neither."""
+
+    def plain(f: Any) -> Any:
+        return f.with_type(_plain_type(f.type, pa))
+
+    if t == pa.string_view():
+        return pa.string()
+    if t == pa.binary_view():
+        return pa.binary()
+    if pa.types.is_struct(t):
+        return pa.struct([plain(f) for f in t])
+    if pa.types.is_map(t):
+        return pa.map_(plain(t.key_field), plain(t.item_field), keys_sorted=t.keys_sorted)
+    if pa.types.is_list(t):
+        return pa.list_(plain(t.value_field))
+    if pa.types.is_large_list(t):
+        return pa.large_list(plain(t.value_field))
+    if pa.types.is_fixed_size_list(t):
+        return pa.list_(plain(t.value_field), t.list_size)
+    return t
+
+
+def without_views(table: Any) -> Any:
+    """``table`` with no Arrow view types: Spark hands out ``string`` and ``binary``, while the engine may
+    hold either as a view."""
+    pa = require_pyarrow("toArrow")
+    schema = pa.schema([f.with_type(_plain_type(f.type, pa)) for f in table.schema], metadata=table.schema.metadata)
+    if schema.equals(table.schema):
+        return table
+    columns = []
+    for column, field in zip(table.columns, schema, strict=True):
+        try:
+            columns.append(column.cast(field.type))
+        except pa.ArrowNotImplementedError:
+            # pyarrow before 18 has no cast from the view types (no CI job runs such a pyarrow).
+            chunks = [pa.array(c.to_pylist(), field.type) for c in column.chunks]
+            columns.append(pa.chunked_array(chunks, type=field.type))
+    return pa.table(columns, schema=schema)
+
+
 def rows_of(table: Any) -> list[Row]:
     """The rows of a pyarrow ``Table`` as ``Row``s, with Spark's Python types (structs as ``Row``, maps as ``dict``)."""
     names = list(table.schema.names)
     columns = [_column_values(table.column(i)) for i in range(table.num_columns)]
     if not names:
         return [Row() for _ in range(table.num_rows)]  # no columns: one empty Row per row, as PySpark
-    return [_create_row(names, list(values)) for values in zip(*columns, strict=True)]
+    # One field list for every row (as PySpark does) and `tuple.__new__` directly: this loop runs once per
+    # result row, so a per-row copy and a call to `_create_row` were most of a `collect()`'s time (PY-071).
+    new = tuple.__new__
+    rows = [new(Row, values) for values in zip(*columns, strict=True)]
+    for row in rows:
+        row.__fields__ = names
+    return rows
 
 
 def _column_values(column: Any) -> list[Any]:
-    return [_value(v, column.type) for v in column.to_pylist()]
+    if _has_duplicate_struct_fields(column.type):
+        # ``to_pylist`` raises on a struct with duplicate field names: walk the arrays by position instead.
+        return _by_position(column.combine_chunks() if hasattr(column, "combine_chunks") else column, column.type)
+    values: list[Any] = column.to_pylist()
+    if _is_plain(column.type):
+        return values
+    return [_value(v, column.type) for v in values]
+
+
+def _is_plain(arrow_type: Any) -> bool:
+    """True when ``to_pylist`` already gives PySpark's Python value for this type (no zone change,
+    no nested ``Row``, ``dict`` or variant)."""
+    import pyarrow as pa
+
+    t = arrow_type
+    if pa.types.is_timestamp(t):
+        return t.tz is None
+    return not (
+        pa.types.is_struct(t)
+        or pa.types.is_map(t)
+        or pa.types.is_list(t)
+        or pa.types.is_large_list(t)
+        or pa.types.is_fixed_size_list(t)
+    )
+
+
+def _has_duplicate_struct_fields(arrow_type: Any) -> bool:
+    import pyarrow as pa
+
+    if pa.types.is_struct(arrow_type):
+        names = [arrow_type.field(i).name for i in range(arrow_type.num_fields)]
+        return len(set(names)) != len(names) or any(
+            _has_duplicate_struct_fields(arrow_type.field(i).type) for i in range(arrow_type.num_fields)
+        )
+    if pa.types.is_map(arrow_type):
+        return _has_duplicate_struct_fields(arrow_type.key_type) or _has_duplicate_struct_fields(arrow_type.item_type)
+    if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type) or pa.types.is_fixed_size_list(arrow_type):
+        return _has_duplicate_struct_fields(arrow_type.value_type)
+    return False
+
+
+def _by_position(array: Any, arrow_type: Any) -> list[Any]:
+    """``array`` as PySpark Python values, struct fields read by position (so duplicate names survive)."""
+    import pyarrow as pa
+
+    if not _has_duplicate_struct_fields(arrow_type):
+        return [_value(v, arrow_type) for v in array.to_pylist()]
+    if pa.types.is_struct(arrow_type):
+        fields = [arrow_type.field(i) for i in range(arrow_type.num_fields)]
+        children = [_by_position(array.field(i), f.type) for i, f in enumerate(fields)]
+        names = [f.name for f in fields]
+        valid = array.is_valid().to_pylist()
+        return [_create_row(names, [c[j] for c in children]) if ok else None for j, ok in enumerate(valid)]
+    if pa.types.is_map(arrow_type):
+        out: list[Any] = []
+        for scalar in array:
+            if not scalar.is_valid:
+                out.append(None)
+                continue
+            entries = scalar.values
+            keys = _by_position(entries.field(0), arrow_type.key_type)
+            vals = _by_position(entries.field(1), arrow_type.item_type)
+            out.append(dict(zip(keys, vals, strict=True)))
+        return out
+    return [None if not scalar.is_valid else _by_position(scalar.values, arrow_type.value_type) for scalar in array]
 
 
 def _value(value: Any, arrow_type: Any) -> Any:
@@ -100,7 +213,7 @@ def _value(value: Any, arrow_type: Any) -> Any:
 
     if pa.types.is_timestamp(arrow_type) and arrow_type.tz is not None:
         # An instant: PySpark returns it as a naive datetime in the client's local time zone.
-        return value.astimezone().replace(tzinfo=None)
+        return _local_naive(value)
     from krishiv.sql.variant import VariantVal, is_variant_struct
 
     if is_variant_struct(arrow_type):

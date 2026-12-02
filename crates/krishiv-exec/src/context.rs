@@ -14,7 +14,7 @@ use krishiv_common::config::{
 };
 use krishiv_common::error::KrishivError;
 use krishiv_memory::{
-    ConsumerHandle, ConsumerId, MemoryPool, Reservation, SpillOwner, SpillSignal, SpillStats,
+    ConsumerHandle, ConsumerId, MemoryPool, Reservation, Seat, SpillOwner, SpillSignal, SpillStats,
 };
 
 use crate::cancel::CancellationToken;
@@ -58,11 +58,16 @@ pub struct ExecConfig {
     pub agg_direct_keys: bool,
     /// Collect the costlier metrics of a detailed profile (`EXPLAIN
     /// ANALYZE`): per-lookup hash-table probe lengths. The always-on
-    /// counters do not depend on it.
+    /// counters do not depend on it. A hash join's direct index
+    /// (`krishiv.exec.join.directIndex`) is off under it, so a detailed
+    /// profile times the hashed probe, not the direct one.
     pub detailed_metrics: bool,
     /// Hash joins use the row layout and its size-adaptive index
     /// (`krishiv.exec.join.rowLayout`; P2-T158).
     pub join_row_layout: bool,
+    /// A small build with one integer key is probed through an array indexed
+    /// by the key (`krishiv.exec.join.directIndex`; perf levers J1, J2).
+    pub join_direct_index: bool,
     /// Level-0 radix bits of a row-layout join build
     /// (`krishiv.exec.join.radixBits`, 3 to 6).
     pub join_radix_bits: u32,
@@ -85,6 +90,18 @@ pub struct ExecConfig {
     /// hashes take a fixed seed (a constant unless
     /// `krishiv.exec.seed` names one) (`krishiv.deterministicOrder`).
     pub deterministic_order: bool,
+    /// A `UNION ALL` of inputs that are each one partition (Spark's
+    /// `SinglePartition`) is one partition: its inputs run in turn at index
+    /// 0 (`krishiv.sql.unionOutputPartitioning`, Spark's
+    /// `spark.sql.unionOutputPartitioning`).
+    pub union_output_partitioning: bool,
+    /// Drivers join small batches before a sink that asks for it and the
+    /// operators of its pipeline that do (`krishiv.exec.coalesceInput`;
+    /// Polars item 2, J1).
+    pub coalesce_input: bool,
+    /// A pipeline group starts once every pipeline it depends on has ended,
+    /// not when the whole wave before it has (`krishiv.exec.dataflowScheduling`).
+    pub dataflow_scheduling: bool,
 }
 
 /// The key-hash seed of `krishiv.deterministicOrder` when `krishiv.exec.seed`
@@ -105,12 +122,16 @@ impl Default for ExecConfig {
             agg_direct_keys: true,
             detailed_metrics: false,
             join_row_layout: true,
+            join_direct_index: true,
             join_radix_bits: 3,
             sort_hash_buckets: true,
             join_merge_buffer_bytes: 0,
             shared_broadcast_bytes: None,
             join_idle_spill_after: Duration::from_secs(1),
             deterministic_order: false,
+            union_output_partitioning: true,
+            coalesce_input: true,
+            dataflow_scheduling: true,
         }
     }
 }
@@ -134,6 +155,10 @@ impl ExecConfig {
             .unwrap_or(true);
         let join_row_layout = config
             .get(&EXEC_JOIN_ROW_LAYOUT)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(true);
+        let join_direct_index = config
+            .get(&krishiv_common::config::EXEC_JOIN_DIRECT_INDEX)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
             .unwrap_or(true);
         let join_radix_bits = config
@@ -163,6 +188,18 @@ impl ExecConfig {
             .get(&krishiv_common::config::DETERMINISTIC_ORDER)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
             .unwrap_or(false);
+        let union_output_partitioning = config
+            .get(&krishiv_common::config::UNION_OUTPUT_PARTITIONING)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(true);
+        let coalesce_input = config
+            .get(&krishiv_common::config::EXEC_COALESCE_INPUT)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(true);
+        let dataflow_scheduling = config
+            .get(&krishiv_common::config::EXEC_DATAFLOW_SCHEDULING)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(false);
         // Under `krishiv.deterministicOrder` the key hashes are seeded too
         // (`krishiv.exec.seed` when set, else a fixed seed): spill partitions
         // follow the seeded hash, so a random seed per query would order the
@@ -180,10 +217,14 @@ impl ExecConfig {
             agg_row_layout,
             agg_direct_keys,
             join_row_layout,
+            join_direct_index,
             join_radix_bits,
             join_merge_buffer_bytes,
             shared_broadcast_bytes,
             join_idle_spill_after,
+            union_output_partitioning,
+            coalesce_input,
+            dataflow_scheduling,
             ..Self::default()
         }
     }
@@ -226,11 +267,188 @@ pub struct QueryContext {
     /// The scans' decode working sets (`krishiv_io::ScanGate`), made on
     /// first use with a budget of a quarter of the query's memory limit.
     scan_gate: OnceLock<Arc<krishiv_io::ScanGate>>,
+    /// The partial states of each observing node (`Dataset.observe`), by name
+    /// and the planner's instance number (see [`Self::observe_partial`]).
+    observed: Mutex<BTreeMap<(String, u32), Observed>>,
+    /// The memory consumer that holds the retained partial states of `observed` (charged to the
+    /// pool, so a variable-size metric such as `collect_list` cannot outgrow the query's limit).
+    observed_memory: Mutex<Option<Reservation>>,
     finished: AtomicBool,
     finished_event: Event,
     /// Blocking closures in flight; the query ends only once they have.
     blocking: AtomicUsize,
     blocking_idle: Event,
+}
+
+/// One instance of an observation's node and the partial states of its
+/// drivers.
+struct Observed {
+    finalizer: Arc<crate::aggregate::Finalizer>,
+    /// The drivers' states, kept in `(partition, lane)` order whatever order they arrived in, so
+    /// an order-sensitive metric (`collect_list`, `first`, a float `sum`) is the same every run.
+    partials: Vec<arrow_array::RecordBatch>,
+    /// The `(partition, lane)` of each of `partials`, ascending.
+    order: Vec<(u32, usize)>,
+}
+
+/// Puts `item` at the place `key` sorts to in `keys`, keeping `items` parallel to them; equal keys
+/// keep their arrival order.
+fn insert_in_order<T>(
+    keys: &mut Vec<(u32, usize)>,
+    items: &mut Vec<T>,
+    key: (u32, usize),
+    item: T,
+) {
+    let at = keys.partition_point(|k| *k <= key);
+    keys.insert(at, key);
+    items.insert(at, item);
+}
+
+#[cfg(test)]
+mod forward_observed_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema};
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+
+    use crate::aggregate::Finalizer;
+    use crate::{ExecConfig, QueryContext, QueryId, WorkloadClass};
+
+    fn states(rows: i64) -> RecordBatch {
+        let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+        RecordBatch::try_new(
+            schema,
+            vec![Arc::new(Int64Array::from_iter_values(0..rows))],
+        )
+        .unwrap()
+    }
+
+    fn query(id: u64, pool: Arc<dyn MemoryPool>) -> Arc<QueryContext> {
+        QueryContext::new(
+            QueryId(id),
+            WorkloadClass::Batch,
+            ExecConfig::default(),
+            pool,
+        )
+    }
+
+    fn root() -> Arc<TreePool> {
+        TreePool::new(&MemoryConfig {
+            limit: None,
+            quantum: 1,
+            spill_scratch_reserve: 0,
+            ..MemoryConfig::default()
+        })
+    }
+
+    /// The partials move from the task's pool to the query's: never counted twice, so a query
+    /// pool that holds them once (but not twice) takes them.
+    #[test]
+    fn forwarded_partials_are_moved_not_charged_twice() {
+        let finalizer = Finalizer::count_for_tests("m").unwrap();
+        let (a, b) = (states(40_000), states(40_000));
+        let once = a.get_array_memory_size() + b.get_array_memory_size();
+        let root = root();
+        let parent = query(1, root.child("q", Some(once + once / 2)));
+        let task = query(2, parent.pool().child("task", None));
+        task.observe_partial(&finalizer, (0, 0), a).unwrap();
+        task.observe_partial(&finalizer, (1, 0), b).unwrap();
+        assert_eq!(parent.pool().reserved(), once);
+        task.forward_observed_to(&parent).unwrap();
+        assert_eq!(task.pool().reserved(), 0);
+        assert_eq!(parent.pool().reserved(), once);
+    }
+
+    /// A parent that cannot hold the partials fails the forward and leaves nothing charged to
+    /// the task.
+    #[test]
+    fn a_failed_forward_releases_the_task_charge() {
+        let finalizer = Finalizer::count_for_tests("m").unwrap();
+        let a = states(40_000);
+        let bytes = a.get_array_memory_size();
+        let parent = query(1, root().child("q", Some(bytes / 2)));
+        let task = query(2, root().child("task", None));
+        task.observe_partial(&finalizer, (0, 0), a).unwrap();
+        assert_eq!(task.pool().reserved(), bytes);
+        let e = task.forward_observed_to(&parent).unwrap_err();
+        assert_eq!(e.error_class().name(), "UNABLE_TO_ACQUIRE_MEMORY", "{e}");
+        assert_eq!(task.pool().reserved(), 0);
+    }
+
+    /// A take racing the senders never splits a partial's charge from its insert: whatever the
+    /// interleaving, the pool holds exactly the bytes of the partials still retained.
+    #[test]
+    fn a_take_racing_partials_keeps_the_charge_equal_to_what_is_held() {
+        let finalizer = Finalizer::count_for_tests("m").unwrap();
+        let bytes = states(64).get_array_memory_size();
+        for round in 0..20_u32 {
+            let ctx = query(1, root().child("q", None));
+            let taken_partials = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for lane in 0..4_usize {
+                    let (ctx, finalizer) = (&ctx, &finalizer);
+                    scope.spawn(move || {
+                        for i in 0..50_u32 {
+                            ctx.observe_partial(finalizer, (round * 1_000 + i, lane), states(64))
+                                .unwrap();
+                        }
+                    });
+                }
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        let (taken, _held) = ctx.take_observed_states();
+                        taken_partials.fetch_add(
+                            taken.values().map(|o| o.partials.len()).sum::<usize>(),
+                            Ordering::Relaxed,
+                        );
+                        std::thread::yield_now();
+                    }
+                });
+            });
+            let held: usize = crate::sync::lock(&ctx.observed)
+                .values()
+                .map(|o| o.partials.len())
+                .sum();
+            assert_eq!(
+                ctx.pool().reserved(),
+                held * bytes,
+                "round {round}: {held} partials held"
+            );
+            let (rest, held_back) = ctx.take_observed_states();
+            let total = taken_partials.load(Ordering::Relaxed)
+                + rest.values().map(|o| o.partials.len()).sum::<usize>();
+            // No partial is lost: every one sent (4 lanes x 50) is in some take.
+            assert_eq!(total, 200, "round {round}: partials lost between takes");
+            drop((rest, held_back));
+            assert_eq!(ctx.pool().reserved(), 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod observe_order_tests {
+    use super::insert_in_order;
+
+    #[test]
+    fn partials_merge_in_partition_and_lane_order_whatever_the_arrival_order() {
+        let sources = [(0, 0), (0, 1), (1, 0), (2, 0), (2, 1)];
+        for rot in 0..sources.len() {
+            for rev in [false, true] {
+                let mut arrival = sources.to_vec();
+                arrival.rotate_left(rot);
+                if rev {
+                    arrival.reverse();
+                }
+                let (mut keys, mut items) = (Vec::new(), Vec::new());
+                for k in arrival {
+                    insert_in_order(&mut keys, &mut items, k, k);
+                }
+                assert_eq!(items, sources);
+            }
+        }
+    }
 }
 
 impl fmt::Debug for QueryContext {
@@ -266,11 +484,140 @@ impl QueryContext {
             threads: Mutex::new(BTreeMap::new()),
             spills: Mutex::new(BTreeMap::new()),
             scan_gate: OnceLock::new(),
+            observed: Mutex::new(BTreeMap::new()),
+            observed_memory: Mutex::new(None),
             finished: AtomicBool::new(false),
             finished_event: Event::default(),
             blocking: AtomicUsize::new(0),
             blocking_idle: Event::default(),
         })
+    }
+
+    /// A driver's partial states of an observation: its task metric, sent
+    /// when the driver's input ended (or was abandoned). The states of one
+    /// instance of the node merge in [`Self::observed`]. The retained states
+    /// are charged to the query's pool.
+    ///
+    /// # Errors
+    /// `UNABLE_TO_ACQUIRE_MEMORY` when the pool cannot hold them.
+    pub(crate) fn observe_partial(
+        &self,
+        finalizer: &Arc<crate::aggregate::Finalizer>,
+        source: (u32, usize),
+        states: arrow_array::RecordBatch,
+    ) -> Result<()> {
+        let bytes = states.get_array_memory_size();
+        // Both locks, memory first (the order `take_observed_each` takes them in): the charge and
+        // the insert are one step, so a take never splits them.
+        let mut held = lock(&self.observed_memory);
+        let reservation = held.get_or_insert_with(|| self.observed_consumer().reservation());
+        reservation.try_grow(bytes)?;
+        let mut all = lock(&self.observed);
+        let o = all
+            .entry((finalizer.name().to_owned(), finalizer.instance()))
+            .or_insert_with(|| Observed {
+                finalizer: Arc::clone(finalizer),
+                partials: Vec::new(),
+                order: Vec::new(),
+            });
+        insert_in_order(&mut o.order, &mut o.partials, source, states);
+        Ok(())
+    }
+
+    /// Moves this context's observation partials to `parent`, for a task of a staged run whose
+    /// own context ends before the query's (the parent's `observed` then reports them). Each
+    /// partial's bytes move: released from this context's pool before `parent`'s is charged, so
+    /// they are never counted twice (the task's pool is usually a child of the query's).
+    ///
+    /// # Errors
+    /// `UNABLE_TO_ACQUIRE_MEMORY` when the parent's pool cannot hold them; this context's charge
+    /// is released all the same.
+    #[doc(hidden)]
+    pub fn forward_observed_to(&self, parent: &Self) -> Result<()> {
+        // The states and their charge leave together, as in `take_observed_each`. The held
+        // reservation is dropped on every exit, an error included: what it still holds goes back.
+        let (taken, mut held) = self.take_observed_states();
+        for o in taken.into_values() {
+            for (source, states) in o.order.into_iter().zip(o.partials) {
+                if let Some(reservation) = held.as_mut() {
+                    reservation.shrink(states.get_array_memory_size());
+                }
+                parent.observe_partial(&o.finalizer, source, states)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn observed_consumer(&self) -> Arc<ConsumerHandle> {
+        ConsumerHandle::register(Arc::clone(&self.pool), "observed-metrics", None)
+    }
+
+    /// The observations (`Dataset.observe`) of the query so far: each name's
+    /// metrics as a one-row batch, the columns named as the metrics are.
+    /// An observation whose node never ran is absent. Where a name has
+    /// several instances in the plan (a self-join of an observed relation)
+    /// the last one's states are the observation's, not their sum, as in
+    /// Spark.
+    ///
+    /// # Errors
+    /// A metric's own error (finalizing runs its expressions), or
+    /// `UNABLE_TO_ACQUIRE_MEMORY` (the first one, by name).
+    #[doc(hidden)]
+    pub fn observed(&self) -> Result<BTreeMap<String, arrow_array::RecordBatch>> {
+        self.observed_each()
+            .into_iter()
+            .map(|(n, r)| Ok((n, r?)))
+            .collect()
+    }
+
+    /// [`Self::observed`] with each observation's own outcome: one whose
+    /// finalization fails does not take the others with it.
+    #[doc(hidden)]
+    pub fn observed_each(&self) -> BTreeMap<String, Result<arrow_array::RecordBatch>> {
+        let all = lock(&self.observed);
+        self.finalize_observed(&all)
+    }
+
+    fn finalize_observed(
+        &self,
+        all: &BTreeMap<(String, u32), Observed>,
+    ) -> BTreeMap<String, Result<arrow_array::RecordBatch>> {
+        // Keys sort by name then instance: the last one of a name overwrites.
+        let last: BTreeMap<&String, &Observed> =
+            all.iter().map(|((name, _), o)| (name, o)).collect();
+        let consumer = self.observed_consumer();
+        last.into_iter()
+            .map(|(name, o)| {
+                // The merge table is charged while it lives.
+                let mut reservation = consumer.reservation();
+                (
+                    name.clone(),
+                    o.finalizer.finalize(&o.partials, &mut reservation),
+                )
+            })
+            .collect()
+    }
+
+    /// [`Self::observed_each`] for the delivery of the observations: the retained partial states
+    /// and their reservation are released after, so a query a caller still holds (an ended result
+    /// stream) keeps no observation memory. A later read sees only states sent since.
+    #[doc(hidden)]
+    pub fn take_observed_each(&self) -> BTreeMap<String, Result<arrow_array::RecordBatch>> {
+        let (taken, held) = self.take_observed_states();
+        let out = self.finalize_observed(&taken);
+        // The retained states go back to the pool only after they were finalized.
+        drop(taken);
+        drop(held);
+        out
+    }
+
+    /// The retained states and their reservation, left together under both locks: a partial sent
+    /// meanwhile lands wholly before (and is reported) or wholly after (and is kept, charged,
+    /// for a later read), never half of each.
+    fn take_observed_states(&self) -> (BTreeMap<(String, u32), Observed>, Option<Reservation>) {
+        let mut held = lock(&self.observed_memory);
+        let mut all = lock(&self.observed);
+        (std::mem::take(&mut *all), held.take())
     }
 
     /// The query id.
@@ -371,7 +718,7 @@ impl QueryContext {
     /// The error a driver stopped by cancellation ends with: the reason's
     /// error of a [`Self::cancel_with`] cancellation, else
     /// `OPERATION_CANCELED`.
-    pub(crate) fn cancellation(&self) -> KrishivError {
+    pub fn cancellation(&self) -> KrishivError {
         self.cancel_error.get().cloned().unwrap_or_else(cancelled)
     }
 
@@ -531,9 +878,24 @@ pub struct TaskContext {
     /// stream whichever driver read it; this id is the fallback for untagged
     /// batches. The first driver of a group reads partition 0.
     partition: u32,
+    /// `(lane, lanes)` of a logical-partition driver (T094 G1), else `None`.
+    lane: Option<(usize, usize)>,
     /// The first partition id of the driver's pipeline-group member (the
     /// offset of a `UNION ALL` child).
     partition_base: u32,
+    /// The first partition id an operator numbers its input's partitions
+    /// from, so that an id minus it is Spark's partition index of the
+    /// operator's input: its `UNION ALL` branch's own base below the union;
+    /// above a plain union, the base that puts this branch after the
+    /// partitions of the branches before it; above a coalesced union, the
+    /// member's own base (every branch at index 0). Computed by
+    /// `numbering.rs` from `Pipeline::origins`. The member's own base for a
+    /// source; the group's top numbering for the sink.
+    numbering_base: u32,
+    /// Nanoseconds this context's [`run_blocking`](Self::run_blocking)
+    /// closures have run on the blocking pool (the driver counts them as the
+    /// operator's compute time while its step was pending).
+    blocking_ns: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl fmt::Debug for TaskContext {
@@ -564,8 +926,25 @@ impl TaskContext {
             dependency: None,
             second_dependency: None,
             partition: 0,
+            lane: None,
             partition_base: 0,
+            numbering_base: 0,
+            blocking_ns: Arc::default(),
         }
+    }
+
+    /// The same context for the driver of lane `lane` out of `lanes`.
+    #[must_use]
+    pub(crate) fn with_lane(mut self, lane: Option<(usize, usize)>) -> Self {
+        self.lane = lane;
+        self
+    }
+
+    /// `(lane, lanes)` when this driver is one of the logical partitions of
+    /// `krishiv.deterministicOrder` (T094 G1): a source then claims only the
+    /// morsels dealt to its lane ([`MorselCursor::claim_strided`](crate::MorselCursor::claim_strided)).
+    pub fn lane(&self) -> Option<(usize, usize)> {
+        self.lane
     }
 
     /// The same context for the driver `partition` (its scheduler-assigned
@@ -579,7 +958,24 @@ impl TaskContext {
     #[must_use]
     pub(crate) fn with_partition_base(mut self, base: u32) -> Self {
         self.partition_base = base;
+        self.numbering_base = base;
         self
+    }
+
+    /// The same context for an operator that numbers its input's
+    /// partitions from `base` (see [`Self::numbering_base`]).
+    #[must_use]
+    pub(crate) fn with_numbering_base(mut self, base: u32) -> Self {
+        self.numbering_base = base;
+        self
+    }
+
+    /// The first partition id this operator numbers its input's partitions
+    /// from: a partition (or split) id minus this is Spark's partition index
+    /// of the operator's input, so a sample in a `UNION ALL` branch draws as
+    /// the branch's own `SampleExec` does.
+    pub(crate) fn numbering_base(&self) -> u32 {
+        self.numbering_base
     }
 
     /// The first partition id of this driver's pipeline-group member: the
@@ -602,6 +998,9 @@ impl TaskContext {
     /// For a breaker's source side (in `Source::global_state`): the
     /// finalized global state of its sink side (see
     /// [`PipelineBuilder::set_breaker_source`](crate::PipelineBuilder::set_breaker_source)).
+    /// A pipeline's sink sees the same state in `Sink::global_state` (from
+    /// its group's first member, for a fan-in): a sink that continues the
+    /// breaker's state adopts it (`aggregate/distinct.rs` `KeyFeed`).
     pub fn dependency(&self) -> Option<&GlobalState> {
         self.dependency.as_ref()
     }
@@ -628,6 +1027,18 @@ impl TaskContext {
         &self.executor
     }
 
+    /// The driver count a source cuts its morsels for. Under `krishiv.deterministicOrder` it is
+    /// a constant (the logical partitions), never the executor's thread count: which rows a
+    /// morsel holds decides the result's bytes, and must not follow the machine (T094 G1).
+    #[must_use]
+    pub fn layout_parallelism(&self) -> usize {
+        if self.query.config().deterministic_order {
+            crate::runner::DETERMINISTIC_LOGICAL_PARTITIONS
+        } else {
+            self.executor.parallelism()
+        }
+    }
+
     /// Runs non-yielding work over ~1 ms on the bounded blocking pool and
     /// returns its result. Long closures check
     /// [`QueryContext::is_cancelled`] between chunks of ≤ 10 ms; the query
@@ -641,13 +1052,39 @@ impl TaskContext {
         F: FnOnce() -> Result<T> + Send + 'static,
     {
         let guard = self.query.blocking_started();
+        let (executor, ran) = (Arc::clone(&self.executor), Arc::clone(&self.blocking_ns));
         // The guard travels with the result, so a result that holds memory
         // (a reservation) and is dropped because the caller went away (a
         // cancelled query) is dropped before the query can count the
         // closure as done (a tuple drops its fields in order).
-        let (out, guard) = run_blocking(&*self.executor, move || f().map(|v| (v, guard))).await?;
+        let (out, guard) = run_blocking(&*self.executor, move || {
+            let start = executor.now();
+            let out = f();
+            let ns = executor.now().saturating_duration_since(start).as_nanos();
+            ran.fetch_add(
+                u64::try_from(ns).unwrap_or(u64::MAX),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            out.map(|v| (v, guard))
+        })
+        .await?;
         drop(guard);
         Ok(out)
+    }
+
+    /// How long this context's [`run_blocking`](Self::run_blocking)
+    /// closures have run so far (a closure counts once it returns).
+    pub(crate) fn blocking_time(&self) -> Duration {
+        Duration::from_nanos(self.blocking_ns.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The counter [`run_blocking`](Self::run_blocking) adds to, for a
+    /// source's state: `get_data` has no context, so a source that runs
+    /// work on the blocking pool adds its run time here
+    /// (`operators::sort::counted`) and the driver counts it as the
+    /// source's compute, not as a wait.
+    pub(crate) fn blocking_counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.blocking_ns)
     }
 
     /// The operator this context belongs to.
@@ -729,6 +1166,14 @@ impl MemoryHandle {
     /// The spill signal: publish spillable bytes here.
     pub fn signal(&self) -> &Arc<SpillSignal> {
         &self.signal
+    }
+
+    /// A seat of this consumer in the query's cohort `name` (`None` outside a query): see
+    /// [`ConsumerHandle::join_cohort`]. While it holds, another driver's arbitration round
+    /// waits for this consumer's memory before it fails a request.
+    #[must_use]
+    pub fn join_cohort(&self, name: &'static str) -> Option<Seat> {
+        self.consumer.join_cohort(name)
     }
 
     pub(crate) fn consumer(&self) -> &Arc<ConsumerHandle> {

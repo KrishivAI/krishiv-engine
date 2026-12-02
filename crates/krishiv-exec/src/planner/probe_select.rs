@@ -120,6 +120,13 @@ impl Planner<'_> {
         else {
             return None;
         };
+        // Not into a scan under a security barrier: the policy's filter keeps its own operator.
+        if let PhysNode::Filter { input, .. } = n
+            && let PhysNode::Scan(scan) = &**input
+            && self.guarded.contains(&scan.id)
+        {
+            return None;
+        }
         if !subqueries.is_empty()
             || has_subquery(predicate)
             || !is_deterministic(predicate)
@@ -323,6 +330,7 @@ mod tests {
             name: "Filter".to_owned(),
             detail: "true".to_owned(),
             children: vec![ExplainNode::leaf("OneRow", "")],
+            facts: None,
         };
         assert_eq!(
             take_filter_input(&mut node, &mut explain, 0).as_deref(),

@@ -73,6 +73,10 @@ impl TestDir {
 }
 
 impl SpillConfig {
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "its test plants a symbolic link (Unix only)")
+    )]
     fn with_dir(self, dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
@@ -890,6 +894,22 @@ fn open_never_follows_planted_symlinks() {
     assert!(victim.0.join("precious").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn check_spill_root_agrees_with_open_without_touching_the_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new();
+    dir.create();
+    for (mode, ok) in [(0o777, false), (0o770, false), (0o700, true)] {
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(super::check_spill_root(&dir.0).is_ok(), ok, "{mode:o}");
+        // No session, lock or probe was left behind.
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+    // Missing: created private at start, so it passes.
+    assert!(super::check_spill_root(&dir.0.join("missing")).is_ok());
+}
+
 #[cfg(unix)]
 #[test]
 fn open_checks_who_owns_and_can_write_the_directory() {
@@ -1325,6 +1345,19 @@ fn writer_scratch_is_reserved_in_full_and_returned() {
 }
 
 #[test]
+fn a_scope_reports_its_drop_behind_window() {
+    let dir = TestDir::new();
+    for window in [0, 8 << 20, 1 << 30] {
+        let manager = SpillManager::open(&SpillConfig {
+            drop_behind: window,
+            ..dir.config(SpillCodec::None)
+        })
+        .unwrap();
+        assert_eq!(manager.scope().unwrap().drop_behind_bytes(), window);
+    }
+}
+
+#[test]
 fn concurrent_writers_never_exceed_the_cap() {
     let dir = TestDir::new();
     let manager = SpillManager::open(&SpillConfig {
@@ -1395,7 +1428,10 @@ fn config_keys_drive_the_spill_config() {
     // `.../krishiv/spill` under the user cache dir, or `krishiv-spill-<uid>`.
     let d = defaults.dir.to_string_lossy().into_owned();
     assert!(
-        d.contains("krishiv/spill") || d.contains("krishiv-spill-"),
+        defaults
+            .dir
+            .ends_with(std::path::Path::new("krishiv").join("spill"))
+            || d.contains("krishiv-spill-"),
         "{d}"
     );
 

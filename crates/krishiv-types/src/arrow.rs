@@ -12,12 +12,12 @@
 //! | `date` | `Date32` | |
 //! | `timestamp` | `Timestamp(Microsecond, "UTC")` | |
 //! | `timestamp_ntz` | `Timestamp(Microsecond, None)` | |
-//! | `time(p)` | `Time64(Nanosecond)`, tagged when `p < 6` | |
+//! | `time(p)` | `Time64(Nanosecond)`, tagged when `p != 6` | |
 //! | `interval year to month` | `Interval(YearMonth)`, tagged for other fields | |
 //! | `interval day to second` | `Duration(Microsecond)`, tagged for other fields | |
 //! | `interval` | `Struct<months: Int32, days: Int32, microseconds: Int64>`, children non-null and marked with [`CALENDAR_CHILD_METADATA_KEY`] (Spark's `CalendarInterval`) | `Interval(MonthDayNano)` (the session edges convert to and from it) |
 //! | `geometry(s)` / `geography(s)` | `Struct<srid: Int32, wkb: BinaryView>`, both children non-null, always tagged | |
-//! | `array<e>` | `List` of a field `element` (nullable when `containsNull`) | `LargeList`, any child name |
+//! | `array<e>` | `List` of a field `element` (nullable when `containsNull`) | `LargeList`, `FixedSizeList` (the vector carrier, any length), any child name |
 //! | `map<k,v>` | `Map` of a non-null struct `entries` of `key` (non-null) and `value` (nullable when `valueContainsNull`), unsorted | any child names |
 //! | `struct<...>` | `Struct` of the fields | |
 //! | `variant` | `Struct<metadata: BinaryView, value: BinaryView>`, both children non-null and marked with [`VARIANT_CHILD_METADATA_KEY`]; the field also carries the Arrow extension name `arrow.parquet.variant` | |
@@ -170,6 +170,13 @@ pub fn is_calendar_struct(arrow: &ArrowType) -> bool {
         && *arrow == calendar_struct()
 }
 
+/// Whether `arrow` is the struct of a spatial value (`GEOMETRY` or `GEOGRAPHY`): `(srid, wkb)`, both children
+/// non-null (a NULL value holds empty ones).
+#[must_use]
+pub fn is_spatial_struct(arrow: &ArrowType) -> bool {
+    *arrow == spatial_struct()
+}
+
 /// Whether `arrow` is the struct of a variant value.
 #[must_use]
 pub fn is_variant_struct(arrow: &ArrowType) -> bool {
@@ -208,7 +215,8 @@ fn map_decimals(arrow: &ArrowType, to: fn(u8, i8) -> ArrowType) -> ArrowType {
 /// what an Arrow value of any carrier becomes when it enters a query.
 #[must_use]
 pub fn canonical_arrow_type(arrow: &ArrowType) -> ArrowType {
-    let arrow = map_calendar(arrow, false);
+    let arrow = map_fixed_lists(arrow, true);
+    let arrow = map_calendar(&arrow, false);
     map_decimals(&arrow, |p, s| {
         if p <= DECIMAL64_MAX_PRECISION {
             ArrowType::Decimal64(p, s)
@@ -228,7 +236,41 @@ pub fn client_arrow_type(arrow: &ArrowType) -> ArrowType {
 /// `Interval(MonthDayNano)` (Spark's own Arrow form of it).
 #[must_use]
 pub fn edge_arrow_type(arrow: &ArrowType) -> ArrowType {
-    map_calendar(&client_arrow_type(arrow), true)
+    map_calendar(&client_arrow_type(&map_fixed_lists(arrow, false)), true)
+}
+
+/// The longest vector the engine carries as a `FixedSizeList`: the bound keeps `N` times a batch's rows
+/// far from the `i32` offsets of the plain list it becomes at an expression input.
+pub const MAX_VECTOR_LENGTH: i32 = 65_536;
+
+/// Whether `arrow` is a vector carrier: a top-level `FixedSizeList` of `Float32` or `Float64` of length `1..=`
+/// [`MAX_VECTOR_LENGTH`].
+#[must_use]
+pub fn is_vector_carrier(arrow: &ArrowType) -> bool {
+    matches!(arrow, ArrowType::FixedSizeList(f, n)
+        if (1..=MAX_VECTOR_LENGTH).contains(n)
+            && matches!(f.data_type(), ArrowType::Float32 | ArrowType::Float64))
+}
+
+/// `arrow` with every `FixedSizeList` a plain `List`, except (when `keep_vectors`) a vector carrier at the top
+/// level: the carrier a column is born with only where a source's schema says so, and never nested.
+fn map_fixed_lists(arrow: &ArrowType, keep_vectors: bool) -> ArrowType {
+    if keep_vectors && is_vector_carrier(arrow) {
+        return arrow.clone();
+    }
+    let field = |f: &Field| {
+        f.clone()
+            .with_data_type(map_fixed_lists(f.data_type(), false))
+    };
+    match arrow {
+        ArrowType::FixedSizeList(f, _) | ArrowType::List(f) => ArrowType::List(Arc::new(field(f))),
+        ArrowType::LargeList(f) => ArrowType::LargeList(Arc::new(field(f))),
+        ArrowType::Map(f, sorted) => ArrowType::Map(Arc::new(field(f)), *sorted),
+        ArrowType::Struct(fields) => {
+            ArrowType::Struct(fields.iter().map(|f| field(f)).collect::<Fields>())
+        }
+        other => other.clone(),
+    }
 }
 
 /// `arrow` with each calendar interval on the struct carrier (`to_edge == false`) or on `Interval(MonthDayNano)`.
@@ -277,12 +319,19 @@ impl DataType {
                 Some(Arc::from(TIMESTAMP_ARROW_TIME_ZONE)),
             ),
             Self::TimestampNtz => ArrowType::Timestamp(TimeUnit::Microsecond, None),
+            Self::TimestampNanos { .. } => ArrowType::Timestamp(
+                TimeUnit::Nanosecond,
+                Some(Arc::from(TIMESTAMP_ARROW_TIME_ZONE)),
+            ),
+            Self::TimestampNtzNanos { .. } => ArrowType::Timestamp(TimeUnit::Nanosecond, None),
             Self::Time { .. } => ArrowType::Time64(TimeUnit::Nanosecond),
             Self::YearMonthInterval { .. } => ArrowType::Interval(IntervalUnit::YearMonth),
             Self::DayTimeInterval { .. } => ArrowType::Duration(TimeUnit::Microsecond),
             Self::CalendarInterval => calendar_struct(),
             Self::Geometry { .. } | Self::Geography { .. } => spatial_struct(),
             Self::Variant => variant_struct(),
+            // Computed on as its storage type (P3-T079); the class names ride the field metadata.
+            Self::Udt(u) => u.sql_type().to_arrow(),
             Self::Array(a) => ArrowType::List(Arc::new(
                 a.element_type()
                     .to_arrow_field("element", a.contains_null()),
@@ -322,6 +371,7 @@ impl DataType {
             arrow,
             ArrowType::List(_)
                 | ArrowType::LargeList(_)
+                | ArrowType::FixedSizeList(..)
                 | ArrowType::Map(..)
                 | ArrowType::Struct(_)
         );
@@ -345,13 +395,23 @@ impl DataType {
             ArrowType::Date32 => Self::Date,
             ArrowType::Timestamp(TimeUnit::Microsecond, Some(_)) => Self::Timestamp,
             ArrowType::Timestamp(TimeUnit::Microsecond, None) => Self::TimestampNtz,
+            // An Arrow nanosecond timestamp is the widest precision: a narrower one is not
+            // recoverable from the Arrow type, so the plan keeps the SQL type.
+            ArrowType::Timestamp(TimeUnit::Nanosecond, Some(_)) => Self::TimestampNanos {
+                precision: Self::TIME_MAX_PRECISION,
+            },
+            ArrowType::Timestamp(TimeUnit::Nanosecond, None) => Self::TimestampNtzNanos {
+                precision: Self::TIME_MAX_PRECISION,
+            },
             ArrowType::Time64(TimeUnit::Nanosecond) => Self::Time {
                 precision: Self::TIME_DEFAULT_PRECISION,
             },
             ArrowType::Interval(IntervalUnit::YearMonth) => Self::DEFAULT_YEAR_MONTH_INTERVAL,
             ArrowType::Duration(TimeUnit::Microsecond) => Self::DEFAULT_DAY_TIME_INTERVAL,
             ArrowType::Interval(IntervalUnit::MonthDayNano) => Self::CalendarInterval,
-            ArrowType::List(f) | ArrowType::LargeList(f) => {
+            // A fixed-length list is the stored carrier of `array<T>` (design P3-T075): the length is not part of
+            // the Spark type.
+            ArrowType::List(f) | ArrowType::LargeList(f) | ArrowType::FixedSizeList(f, _) => {
                 ArrayType::new(Self::from_arrow_field_at(f, depth + 1)?, f.is_nullable()).into()
             }
             ArrowType::Map(entries, _) => match entries.data_type() {
@@ -380,6 +440,8 @@ impl DataType {
     /// (the canonical type or one of the alternatives in the module docs).
     pub(crate) fn is_valid_storage(&self, arrow: &ArrowType) -> bool {
         match (self, arrow) {
+            // A UDT is stored as its SQL type (P3-T079).
+            (Self::Udt(u), _) => u.sql_type().is_valid_storage(arrow),
             (Self::String, ArrowType::BinaryView | ArrowType::Binary | ArrowType::LargeBinary)
             | (
                 Self::CollatedString(_),
@@ -400,6 +462,8 @@ impl DataType {
             (Self::Timestamp, ArrowType::Timestamp(..))
             | (
                 Self::Time { .. }
+                | Self::TimestampNanos { .. }
+                | Self::TimestampNtzNanos { .. }
                 | Self::Geometry { .. }
                 | Self::Geography { .. }
                 | Self::Variant
@@ -409,9 +473,10 @@ impl DataType {
             ) => *arrow == self.to_arrow(),
             // The element, key, value or field types decide, so a tag on the
             // top-level field can say what plain nested fields don't.
-            (Self::Array(a), ArrowType::List(e) | ArrowType::LargeList(e)) => {
-                a.element_type().is_valid_storage(e.data_type())
-            }
+            (
+                Self::Array(a),
+                ArrowType::List(e) | ArrowType::LargeList(e) | ArrowType::FixedSizeList(e, _),
+            ) => a.element_type().is_valid_storage(e.data_type()),
             (Self::Map(m), ArrowType::Map(entries, _)) => match entries.data_type() {
                 ArrowType::Struct(kv) => match (kv.first(), kv.get(1)) {
                     (Some(k), Some(v)) => {
@@ -434,7 +499,7 @@ impl DataType {
 
     /// A field of the canonical Arrow type, tagged with the Spark type when
     /// the Arrow type alone does not determine it (`decimal(0,0)`, `time(p)`
-    /// below precision 6, intervals with other than the default fields,
+    /// of a precision other than 6, intervals with other than the default fields,
     /// geometry, geography and variant).
     pub fn to_arrow_field(&self, name: impl Into<String>, nullable: bool) -> Field {
         self.tagged_field(name, self.to_arrow(), nullable)
@@ -466,7 +531,14 @@ impl DataType {
         let field = Field::new(name, storage, nullable);
         let mut metadata = HashMap::new();
         if needs_tag {
-            metadata.insert(SPARK_TYPE_METADATA_KEY.to_owned(), self.catalog_string());
+            // A type that is or holds a UDT is tagged with its JSON, at any depth: the class names are not in a
+            // DDL string (`catalog_string` shows a UDT as its storage type).
+            let tag = if self.any_type(&|t| matches!(t, Self::Udt(_))) {
+                self.json()
+            } else {
+                self.catalog_string()
+            };
+            metadata.insert(SPARK_TYPE_METADATA_KEY.to_owned(), tag);
         }
         if *self == Self::Variant {
             metadata.insert(
@@ -505,7 +577,14 @@ impl DataType {
             }
             None => Self::from_arrow_at(field.data_type(), depth),
             Some(tag) => {
-                let t = crate::parse_data_type(tag)?;
+                let t = if tag.starts_with('{') {
+                    // The tag is the engine's own `json()`, which writes INDETERMINATE as `string collate null`.
+                    Self::from_canonical_json(tag)?
+                } else {
+                    // A tag names a type something already stored, so the nanosecond types read
+                    // whatever the session's flag says (the reader of the column decides).
+                    crate::parse_data_type_in(tag, crate::TypeGrammar::V4_3Nanos)?
+                };
                 if depth + t.nesting_depth() > Self::MAX_NESTING_DEPTH {
                     return Err(error::too_deep());
                 }

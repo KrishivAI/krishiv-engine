@@ -218,6 +218,28 @@ fn options_follow_spark_confs() {
 }
 
 #[test]
+fn from_starting_a_select_list_is_its_first_column() {
+    // A select list is never empty, so outside ANSI mode `SELECT FROM t` is
+    // the column `FROM` aliased `t` (postgreSQL/create_view).
+    let d = ParserOptions::default();
+    for sql in [
+        "SELECT FROM view_base_table GROUP BY key HAVING length(data) > 0",
+        "SELECT a, FROM t",
+        "SELECT FROM t FROM u",
+    ] {
+        assert!(parse_query(sql, &d).is_ok(), "{sql}");
+    }
+    // Still the keyword after a column, and under ANSI keywords.
+    let q = parse_query("SELECT a FROM t", &d).unwrap();
+    assert!(format!("{q:?}").contains("from:"), "{q:?}");
+    let all = ParserOptions {
+        enforce_reserved_keywords: true,
+        ..ParserOptions::default()
+    };
+    assert!(parse_query("SELECT FROM t", &all).is_err());
+}
+
+#[test]
 fn syntax_errors_match_spark() {
     let d = ParserOptions::default();
     let cases = [
@@ -265,8 +287,13 @@ fn other_error_classes() {
     // Spark checks the unclosed comment only after the statement parsed, so a
     // syntax error before it wins.
     assert_eq!(
-        class("SELECT FROM WHERE /* never closed"),
+        class("SELECT ) /* never closed"),
         ErrorClass::ParseSyntaxError
+    );
+    // `SELECT FROM WHERE` now parses (the column `FROM` aliased `WHERE`), so the comment is what Spark reports.
+    assert_eq!(
+        class("SELECT FROM WHERE /* never closed"),
+        ErrorClass::UnclosedBracketedComment
     );
     assert_eq!(
         class("SELECT ab\u{e9} FROM t"),
@@ -319,7 +346,7 @@ fn depth_is_capped_without_stack_overflow() {
         let (inline, shallow, too_deep) = (deep(16), deep(400), deep(5000));
         // The deepest statement parsed on the caller's stack fits in 1 MiB.
         let i = std::thread::Builder::new()
-            .stack_size(1 << 20)
+            .stack_size(if cfg!(windows) { 4 << 20 } else { 1 << 20 })
             .spawn(move || parse_query(&inline, &ParserOptions::default()).map(drop))
             .unwrap()
             .join()
@@ -871,6 +898,70 @@ fn explain_errors_follow_spark() {
     assert_eq!(e.span.range(), 17..25);
 }
 
+/// `EXPLAIN FORMAT JSON <statement>` (a Krishiv extension, P3-T063 N2):
+/// only `FORMAT JSON` right after `EXPLAIN` is the format; `format` stays
+/// a name everywhere else, other formats fail as before, and `PHYSICAL`
+/// after it is reserved.
+#[test]
+fn explain_format_json() {
+    use ast::{ExplainMode, Statement};
+    let d = ParserOptions::default();
+    let explain = |sql: &str| match parse_statement(sql, &d) {
+        Ok(Statement::Explain(e)) => e,
+        other => panic!("{sql} does not parse as EXPLAIN: {other:?}"),
+    };
+    for sql in [
+        "EXPLAIN FORMAT JSON SELECT 1",
+        "explain format json select 1",
+        "EXPLAIN FORMAT JSON SELECT * FROM format",
+        "EXPLAIN FORMAT JSON SELECT format FROM format AS json",
+        "EXPLAIN FORMAT JSON FROM format SELECT *",
+    ] {
+        let e = explain(sql);
+        assert_eq!(e.mode, ExplainMode::Json, "{sql}");
+        assert!(matches!(*e.statement, Statement::Query(_)), "{sql}");
+        assert_eq!(e.span.range(), 0..sql.len(), "{sql}");
+    }
+    // A table named `format`, with or without an alias `json`, is a name.
+    for sql in [
+        "EXPLAIN SELECT * FROM format",
+        "EXPLAIN SELECT * FROM format json",
+        "EXPLAIN FROM format SELECT *",
+    ] {
+        assert_eq!(explain(sql).mode, ExplainMode::Simple, "{sql}");
+    }
+    // Any statement is explained, an `EXPLAIN` too.
+    let e = explain("EXPLAIN FORMAT JSON INSERT INTO t SELECT 1");
+    assert!(matches!(*e.statement, Statement::Insert(_)));
+    let e = explain("EXPLAIN FORMAT JSON DROP TABLE t");
+    assert!(matches!(*e.statement, Statement::DropTable(_)));
+    let e = explain("EXPLAIN FORMAT JSON EXPLAIN ANALYZE INSERT INTO t SELECT 1");
+    let Statement::Explain(inner) = &*e.statement else {
+        panic!("not an explained EXPLAIN: {e:?}");
+    };
+    assert_eq!(inner.mode, ExplainMode::Analyze);
+    // Other formats are not modes: `FORMAT` starts the explained statement,
+    // which is a syntax error, as in Spark (which has no `FORMAT` at all).
+    let fail = |sql: &str| parse_statement(sql, &d).unwrap_err();
+    for sql in [
+        "EXPLAIN FORMAT XML SELECT 1",
+        "EXPLAIN FORMAT SELECT 1",
+        "EXPLAIN FORMAT 'json' SELECT 1",
+    ] {
+        assert_eq!(
+            fail(sql).error.error_class(),
+            ErrorClass::ParseSyntaxError,
+            "{sql}"
+        );
+    }
+    assert_eq!(fail("EXPLAIN FORMAT JSON").span.range(), 19..19);
+    // `FORMAT JSON PHYSICAL` is reserved for a plan tree.
+    let e = fail("EXPLAIN FORMAT JSON PHYSICAL SELECT 1");
+    assert_eq!(e.error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert_eq!(e.span.range(), 8..28);
+    assert!(e.error.to_string().contains("EXPLAIN FORMAT JSON PHYSICAL"));
+}
+
 /// A long `EXPLAIN` chain is capped without deep recursion.
 #[test]
 fn explain_chains_are_capped_without_recursion() {
@@ -1177,9 +1268,9 @@ fn expression_strings_lower_like_select_items() {
         panic!("not an alias: {lowered:?}");
     };
     assert_eq!(name, "c");
-    // Constructs the IR lacks fail while lowering.
+    // A parameter marker nothing bound is Spark's `UNBOUND_SQL_PARAMETER`.
     let e = parse_and_lower_named_expression("?", &d, SourceId(0)).unwrap_err();
-    assert_eq!(e.error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert_eq!(e.error.error_class().name(), "UNBOUND_SQL_PARAMETER");
 }
 
 /// `lower_expression` lowers one parsed expression as `SELECT` items lower

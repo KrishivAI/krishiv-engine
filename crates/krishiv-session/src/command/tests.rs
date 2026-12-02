@@ -324,7 +324,11 @@ fn map_variable_error_attaches_contexts() {
             .collect(),
         span: Span::new(28, 32),
     };
-    let e = unresolved_variable(&name(&["builtin", "var1"]), RESOLVE_SEARCH_PATH, &text);
+    let e = unresolved_variable(
+        &name(&["builtin", "var1"]),
+        "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]",
+        &text,
+    );
     assert_eq!(e.error_class(), ErrorClass::UnresolvedVariable);
     assert_eq!(
         e.query_contexts(),
@@ -353,5 +357,34 @@ fn eval_variable_value_needs_one_row_one_column() {
             ErrorClass::InternalError,
             "{sql}"
         );
+    }
+}
+
+#[test]
+fn dropping_the_future_stops_a_script() {
+    let session = Session::new().unwrap();
+    block_on(session.sql("DECLARE counter INT DEFAULT 0")).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    // Run the endless script until its action is registered and a while longer, then drop it.
+    runtime.block_on(async {
+        let work = session
+            .sql("BEGIN WHILE TRUE DO SET session.counter = session.counter + 1; END WHILE; END");
+        let timeout = tokio::time::sleep(std::time::Duration::from_millis(300));
+        tokio::pin!(work);
+        tokio::pin!(timeout);
+        futures::future::select(work, timeout).await;
+    });
+    // The script's task holds its action until the abort lands on an executor thread: wait for
+    // that. A script that keeps running never gives it up.
+    let dropped_at = std::time::Instant::now();
+    while session.state.runtime.actions.live_count() > 0 {
+        assert!(
+            dropped_at.elapsed() < std::time::Duration::from_secs(60),
+            "the script kept running after it was dropped"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }

@@ -27,12 +27,13 @@ use super::bind::{BoundTable, same, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{
-    Bound, Cx, WindowUse, names, pretty, semantic_key, synth_call, synth_call_of, unresolved,
+    Bound, Cx, WindowUse, arg_type, names, pretty, semantic_key, synth_call, synth_call_of,
+    unresolved,
 };
 use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
 use crate::{
-    AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,
+    AsOfMatch, AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,
     JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanNode, ReadSource, ResolvedExpr,
     ResolvedFunction, Scan, SortOrder,
 };
@@ -245,6 +246,37 @@ impl Resolver<'_> {
         rel
     }
 
+    /// A read of a local relation: a scan without a qualifier over the
+    /// columns of its Arrow schema, with fresh attributes.
+    pub(super) fn local(
+        &mut self,
+        p: &LogicalPlan,
+        l: &crate::LocalRelation,
+    ) -> Result<Rel, AnalysisError> {
+        let mut out = Vec::with_capacity(l.schema().fields().len());
+        for f in l.schema().fields() {
+            let data_type = krishiv_types::DataType::from_arrow_field(f)
+                .map_err(|e| AnalysisError::new(e, p.origin))?;
+            out.push(Attr {
+                col: BoundColumn {
+                    id: self.fresh(),
+                    name: f.name().clone(),
+                    data_type,
+                    nullable: f.is_nullable(),
+                },
+                qual: no_qual(),
+                source: None,
+                duplicate: false,
+            });
+        }
+        let node = PlanNode::Scan(Scan {
+            source: ReadSource::Local(l.clone()),
+            output: out.iter().map(|a| a.col.clone()).collect(),
+            version: None,
+        });
+        Ok(self.make(p.origin, node, out, &[]))
+    }
+
     /// `c` as an instance: every id inside shifted by `offset`; `plan` is
     /// the `Shift` node when it exists already. Ids past `MAX_ID` are an
     /// error, never an overflow.
@@ -333,7 +365,34 @@ impl Resolver<'_> {
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
         let c = self.child(input, env)?;
-        self.project_items(p, &c, exprs, env)
+        let r = self.project_items(p, &c, exprs, env)?;
+        // A global aggregate over a metric view (`SELECT measure(m) FROM mv`): Spark's rule fires on it.
+        if super::metric_view::reads_metric_view(&c.plan)
+            && super::metric_view::is_aggregate(&r.plan)
+        {
+            return self.metric_view_global_aggregate(p, input, exprs, env);
+        }
+        Ok(r)
+    }
+
+    /// The global aggregate of a metric-view projection; out of line so `project`'s frame, on the
+    /// resolver's recursion path, stays small.
+    #[inline(never)]
+    fn metric_view_global_aggregate(
+        &mut self,
+        p: &LogicalPlan,
+        input: &Arc<LogicalPlan>,
+        exprs: &[Arc<Expr>],
+        env: &Arc<Env>,
+    ) -> Result<Rel, AnalysisError> {
+        let global = Grouping::GroupBy(Vec::new());
+        let agg = LogicalPlan::new(PlanNode::Aggregate {
+            input: Arc::clone(input),
+            grouping: global.clone(),
+            aggregates: exprs.to_vec(),
+        })
+        .with_origin(p.origin);
+        self.aggregate_node(&agg, input, &global, exprs, env)
     }
 
     pub(super) fn project_items(
@@ -612,7 +671,26 @@ impl Resolver<'_> {
         let mut items = Vec::new();
         let mut lateral: Vec<Attr> = Vec::new();
         let lca = self.ctx.conf.lateral_column_alias;
-        for e in exprs {
+        for (position, e) in exprs.iter().enumerate() {
+            // An item that is the input's own column at the same position (what `withColumn` passes
+            // through) is already resolved: bound without the expression machinery, as `bind` and
+            // `named` would leave it. Linear in the width, not quadratic over a chain of steps.
+            if let ExprNode::Resolved(ResolvedExpr::Column(col)) = &e.node
+                && extra.is_none()
+                && c.out.get(position).is_some_and(|a| a.col == *col)
+            {
+                items.push(Bound {
+                    expr: Arc::clone(e),
+                    // As `bind` types a column: an untyped NULL is `None`.
+                    ty: arg_type(col.data_type.clone(), col.nullable),
+                    agg: None,
+                    win: None,
+                    outer: None,
+                    lateral: Vec::new(),
+                    shown: None,
+                });
+                continue;
+            }
             if let ExprNode::Star(s) = &e.node {
                 let cx = Self::cx(&c.out, &rels, env, op);
                 // `* EXCEPT (s.f)` and `s.* EXCEPT (...)` rebuild the structs.
@@ -846,7 +924,11 @@ impl Resolver<'_> {
         pass: &[Attr],
     ) -> Rel {
         if pass.is_empty() && items.iter().all(|b| b.lateral.is_empty()) {
-            let out = items.iter().map(|b| out_attr(b, &base.out)).collect();
+            let out = items
+                .iter()
+                .enumerate()
+                .map(|(i, b)| out_attr_at(b, &base.out, i))
+                .collect();
             let exprs = items.iter().map(|b| Arc::clone(&b.expr)).collect();
             return self.projection(origin, base, exprs, out);
         }
@@ -1169,7 +1251,7 @@ impl Resolver<'_> {
     /// filter (`restore`), and that is not such a stack: Spark does not
     /// resolve a sort through it (`GROUP BY x + 1 HAVING sum(l) > 1 ORDER BY
     /// x + 1` is UNRESOLVED_COLUMN, checked against 4.2.0).
-    fn through_to_agg(c: &Rel) -> Option<(Vec<Rel>, Rel)> {
+    fn through_to_agg(c: &Rel, past_restore: bool) -> Option<(Vec<Rel>, Rel)> {
         let mut layers = Vec::new();
         let mut cur = c.clone();
         loop {
@@ -1185,6 +1267,20 @@ impl Resolver<'_> {
             }
             let child = match cur.widen.as_deref() {
                 Some(Widen::Through { child }) => child.clone(),
+                // The projection `restore` puts over a `HAVING` that read a
+                // grouping column its select list drops (`SELECT 1 AS a, 2 AS a
+                // ... GROUP BY a HAVING a > 1 ORDER BY a`).
+                Some(Widen::Project { input, exprs })
+                    if past_restore
+                        && exprs.iter().all(|e| {
+                            matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)))
+                        })
+                        && matches!(cur.plan.node, PlanNode::Project { .. })
+                        && matches!(input.widen.as_deref(), Some(Widen::Through { .. }))
+                        && input.agg.is_none() =>
+                {
+                    input.clone()
+                }
                 _ => return None,
             };
             layers.push(cur);
@@ -1197,6 +1293,11 @@ impl Resolver<'_> {
     fn rewrapped(&self, layers: &[Rel], inner: Rel) -> Rel {
         let mut built = inner;
         for rel in layers.iter().rev() {
+            // A `restore` projection is dropped: the caller restores the
+            // columns it widened past.
+            if matches!(rel.widen.as_deref(), Some(Widen::Project { .. })) {
+                continue;
+            }
             let child = built;
             let plan = Arc::clone(&rel.plan)
                 .map_children(|_| Ok::<_, Infallible>(Arc::clone(&child.plan)))
@@ -1497,7 +1598,7 @@ pub(super) fn is_generated_metadata(a: &Attr) -> bool {
 
 /// The `_metadata` struct: Spark's field names, types and order; `row_index`
 /// only for Parquet.
-fn metadata_type(row_index: bool) -> DataType {
+pub(super) fn metadata_type(row_index: bool) -> DataType {
     use krishiv_types::{StructField, StructType, parse_metadata};
     let mark = || {
         parse_metadata(&format!(
@@ -1569,8 +1670,13 @@ mod lift;
 pub(in crate::analyzer) use lift::*;
 
 mod sortlimit;
+pub(super) use sortlimit::LimitKind;
 
 mod join;
+
+mod asof;
+
+mod na;
 
 mod distinct;
 

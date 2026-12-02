@@ -263,7 +263,13 @@ fn round(t: &DataType, scale: Option<i32>, mode: RoundMode, opts: &BindOptions) 
 
 /// `ceil`/`floor` of a `double` as a `bigint`, of a `bigint` as it is, or of
 /// a decimal to `scale`.
-fn ceil_floor(t: &DataType, scale: Option<i32>, ceil: bool, one_arg: bool) -> Option<Binding> {
+fn ceil_floor(
+    t: &DataType,
+    scale: Option<i32>,
+    ceil: bool,
+    one_arg: bool,
+    ansi: bool,
+) -> Option<Binding> {
     let rounding = if ceil {
         DecimalRounding::Ceiling
     } else {
@@ -272,7 +278,11 @@ fn ceil_floor(t: &DataType, scale: Option<i32>, ceil: bool, one_arg: bool) -> Op
     Some(match t {
         DataType::Int64 if one_arg => Binding::new(DataType::Int64, |x: &Inputs<'_>| x.column(0)),
         DataType::Float64 if one_arg => Binding::new(DataType::Int64, move |x: &Inputs<'_>| {
-            Ok(Arc::new(math::ceil_floor_to_long(&x.array::<Float64Type>(0)?, ceil)) as ArrayRef)
+            Ok(Arc::new(math::ceil_floor_to_long_checked(
+                &x.array::<Float64Type>(0)?,
+                ceil,
+                ansi,
+            )?) as ArrayRef)
         }),
         // Spark's one-argument `floor`/`ceil` keep the type of a decimal whose scale is 0
         // (`case dt @ DecimalType.Fixed(_, 0) => dt`), and its values are already whole.
@@ -328,6 +338,9 @@ fn extremum(t: &DataType, kind: Extremum, n: usize) -> Option<Binding> {
         DataType::Int32 => prim!(Int32Type),
         DataType::Int64 => prim!(Int64Type),
         DataType::Date32 => prim!(Date32Type),
+        DataType::Timestamp(arrow_schema::TimeUnit::Nanosecond, _) => {
+            prim!(arrow_array::types::TimestampNanosecondType)
+        }
         DataType::Timestamp(..) => prim!(TimestampMicrosecondType),
         DataType::Decimal128(..) => prim!(Decimal128Type),
         DataType::Float32 => flt!(Float32Type),
@@ -353,6 +366,13 @@ fn extremum(t: &DataType, kind: Extremum, n: usize) -> Option<Binding> {
             let refs: Vec<_> = cols.iter().collect();
             Ok(Arc::new(math::extremum_bytes(kind, &refs)?) as ArrayRef)
         }),
+        DataType::Struct(_) | DataType::List(_) => {
+            Binding::new(t.clone(), move |x: &Inputs<'_>| {
+                let cols = (0..n).map(|i| x.column(i)).collect::<Result<Vec<_>, _>>()?;
+                let refs: Vec<&dyn Array> = cols.iter().map(AsRef::as_ref).collect();
+                Ok(math::extremum_nested(kind, &refs)?)
+            })
+        }
         _ => return None,
     })
 }
@@ -496,7 +516,11 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 Ok(s) => s,
                 Err(e) => return Some((listed, Err(e))),
             };
-            match ceil_floor(t, scale, listed != "floor", args.len() == 1) {
+            // Spark 4.3 raises ARITHMETIC_OVERFLOW under ANSI for a double outside BIGINT; 4.2 and
+            // earlier saturate (ADR 0023).
+            let raises =
+                opts.ansi && opts.kernel.spark_version() >= krishiv_kernels::SparkVersion::V4_3;
+            match ceil_floor(t, scale, listed != "floor", args.len() == 1, raises) {
                 Some(b) => b,
                 None => return Some((listed, Err(bad_types(listed, args)))),
             }
@@ -505,8 +529,15 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             Some(b) => b,
             None => return Some((listed, Err(bad_types(listed, args)))),
         },
+        // Strings (and binaries) arrive in any carrier: a `createDataFrame` column may be
+        // `LargeUtf8` beside a `Utf8View` literal; both are read as `Utf8` (R1-D-13).
         ("greatest" | "least", [first, rest @ ..])
-            if !rest.is_empty() && rest.iter().all(|t| t == first) =>
+            if !rest.is_empty()
+                && rest.iter().all(|t| {
+                    t == first
+                        || (is_string(t) && is_string(first))
+                        || (is_binary(t) && is_binary(first))
+                }) =>
         {
             let kind = if listed == "greatest" {
                 Extremum::Greatest

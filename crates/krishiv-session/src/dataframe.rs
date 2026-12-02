@@ -16,32 +16,45 @@ use arrow_schema::{Schema, SchemaRef};
 use futures::StreamExt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::secret::OptionValue;
-use krishiv_plan::analyzer::{AnalyzedPlan, TableColumn};
-use krishiv_plan::cache::CacheKey;
+use krishiv_plan::analyzer::AnalyzedPlan;
 use krishiv_plan::{
-    Expr, Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanId, PlanNode,
-    ReadSource, SetOperation,
+    Expr, Grouping, JoinCondition, JoinKind, LogicalPlan, Origin, PlanId, PlanNode, ReadSource,
+    SetOperation,
 };
 
-use crate::catalog::TempTable;
+use crate::cache::SnapshotLease;
 use crate::column::Column;
+use crate::run_site::DF_SOURCE;
 use crate::session::{QueryEnv, RecordBatchStream, Session, WriteTarget, read_files, typed_paths};
-use crate::{cache::RelationCache, run_site::DF_SOURCE};
 
+pub(crate) mod checkpoint;
 mod fill_stream;
+mod generators;
 mod geo_gate;
+mod observe;
+mod python_relations;
+pub use observe::ObservedSink;
+pub(crate) use observe::{Observers, PendingObservations, deliver};
+mod boxed;
+mod count;
+mod metadata;
+mod pivot;
+mod temp_view;
 mod traced;
 
-use fill_stream::FillStream;
+pub(crate) use fill_stream::{CacheFill, FillKind};
 
 /// A storage level for [`DataFrame::persist`], as PySpark's
-/// `StorageLevel`. Every level maps to memory: the relation cache holds
-/// Arrow batches under the `relation_cache` pool, so a level asking for
-/// disk behaves like its memory-only counterpart for now (disk levels
-/// spill there later).
+/// `StorageLevel`. Memory levels keep the snapshot as Arrow batches under the
+/// `relation_cache` pool and drop it under memory pressure (the next use
+/// refills it); `MEMORY_AND_DISK` moves it to a spill file instead, and so
+/// does a snapshot over `krishiv.cache.maxBytes`; `DISK_ONLY` writes it to a
+/// spill file when it fills. Off-heap and replication are accepted and
+/// reported as asked: one copy is kept, in the engine's memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageLevel {
-    /// Keep entries on disk (accepted; stored in memory for now).
+    /// Keep entries on disk (when they do not fit in memory, or always
+    /// without `use_memory`).
     pub use_disk: bool,
     /// Keep entries in memory.
     pub use_memory: bool,
@@ -54,6 +67,14 @@ pub struct StorageLevel {
 }
 
 impl StorageLevel {
+    /// `NONE`: what an uncached frame reports; persisting at it registers nothing.
+    pub const NONE: Self = Self {
+        use_disk: false,
+        use_memory: false,
+        use_off_heap: false,
+        deserialized: false,
+        replication: 1,
+    };
     /// `MEMORY_ONLY`: one in-memory copy.
     pub const MEMORY_ONLY: Self = Self {
         use_disk: false,
@@ -67,7 +88,7 @@ impl StorageLevel {
         replication: 2,
         ..Self::MEMORY_ONLY
     };
-    /// `MEMORY_AND_DISK`: one in-memory copy (`cache`'s level).
+    /// `MEMORY_AND_DISK`: in memory, moved to disk under pressure (`cache`'s level).
     pub const MEMORY_AND_DISK: Self = Self {
         use_disk: true,
         ..Self::MEMORY_ONLY
@@ -77,14 +98,14 @@ impl StorageLevel {
         use_disk: true,
         ..Self::MEMORY_ONLY_2
     };
-    /// `DISK_ONLY`: accepted as `MEMORY_ONLY`.
+    /// `DISK_ONLY`: written to a spill file when it fills.
     pub const DISK_ONLY: Self = Self {
         use_disk: true,
         use_memory: false,
         deserialized: false,
         ..Self::MEMORY_ONLY
     };
-    /// `DISK_ONLY_2`: accepted as `MEMORY_ONLY`.
+    /// `DISK_ONLY_2`: accepted as `DISK_ONLY`.
     pub const DISK_ONLY_2: Self = Self {
         replication: 2,
         ..Self::DISK_ONLY
@@ -150,52 +171,14 @@ pub(crate) struct Analysis {
     pub(crate) analyzed: Arc<AnalyzedPlan>,
 }
 
-/// What an action stores into the relation cache when its stream completes.
-pub(crate) enum CacheFill {
-    /// This frame asked for no cache, or the whole plan already hit.
-    No,
-    /// Materialize the stream's batches under `key` when it completes.
-    Fill {
-        key: CacheKey,
-        fallback: SchemaRef,
-        reads_files: bool,
-        tables: Vec<String>,
-        /// The cache's invalidation generation before the query was analyzed.
-        generation: u64,
-        /// The query's own `krishiv.cache.maxBytes`.
-        cap: usize,
-    },
-}
-
-impl CacheFill {
-    /// `stream`, filling `cache` when it ends cleanly (see [`FillStream`]).
-    fn fill(self, stream: RecordBatchStream, cache: &Arc<RelationCache>) -> RecordBatchStream {
-        match self {
-            Self::No => stream,
-            Self::Fill {
-                key,
-                fallback,
-                reads_files,
-                tables,
-                generation,
-                cap,
-            } => Box::pin(FillStream {
-                inner: stream,
-                cache: Arc::clone(cache),
-                key,
-                schema: None,
-                fallback,
-                reads_files,
-                tables,
-                batches: Vec::new(),
-                bytes: 0,
-                cap,
-                generation,
-                reservation: Some(cache.reserve_fill()),
-                filled: false,
-            }),
-        }
-    }
+/// The schema a client sees of `analyzed`'s output: names, Arrow types and nullability.
+fn client_schema_of(analyzed: &AnalyzedPlan) -> SchemaRef {
+    let fields: Vec<_> = analyzed
+        .output
+        .iter()
+        .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
+        .collect();
+    crate::carrier::client_schema(&Schema::new(fields))
 }
 
 /// A lazy query: its rows are computed by actions (`collect`,
@@ -225,14 +208,19 @@ pub struct DataFrame {
     /// An error found while building the frame (an invalid table name),
     /// raised by its first action, as Spark Connect raises it.
     invalid: Option<KrishivError>,
-    /// The storage level a `cache` or `persist` asked for: the next action
-    /// materializes this plan into the relation cache. Derived frames do
-    /// not inherit it, but their actions still read matching entries.
-    cache_request: Option<StorageLevel>,
     /// What the frame's actions say on their `krishiv.query` span: set for
     /// a frame `Session::sql` returned, absent for one a transformation
     /// built.
     trace: Option<Arc<crate::telemetry::QueryTrace>>,
+    /// The statement this frame runs as when it has no analysis of its own yet: the first
+    /// statement the frame came from (a frame derived from a `Session::sql` frame, whatever its
+    /// inputs), so its analysis keeps the statement's text, class, `system.queries` row and
+    /// sample salt.
+    statement: Option<Arc<QueryEnv>>,
+    /// Whether this frame's analysis errors render SQL spans against `statement`'s text: only
+    /// the `count(*)` frame [`Self::count`] builds, which adds no expression of its own. A frame
+    /// derived by any other call has its own expressions, whose errors carry a DataFrame context.
+    statement_spans: bool,
     /// Owns what the plan reads by a name no SQL spells (a script result's table), as long as it lives.
     pub(crate) keep: Vec<Arc<dyn std::any::Any + Send + Sync>>,
 }
@@ -261,9 +249,23 @@ impl DataFrame {
             plan,
             analysis: Arc::default(),
             invalid: None,
-            cache_request: None,
             trace: None,
+            statement: None,
+            statement_spans: false,
             keep: Vec::new(),
+        }
+    }
+
+    /// A frame over `plan`, which keeps its plan id, owning `keep`: the frame a registration's
+    /// fill runs.
+    pub(crate) fn over_plan(
+        session: Session,
+        plan: Arc<LogicalPlan>,
+        keep: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+    ) -> Self {
+        Self {
+            keep,
+            ..Self::new(session, plan)
         }
     }
 
@@ -289,8 +291,9 @@ impl DataFrame {
             plan: Arc::new(plan),
             analysis: Arc::default(),
             invalid: self.invalid.clone(),
-            cache_request: None,
             trace: None,
+            statement: self.statement_for_derived(),
+            statement_spans: false,
             keep: self.keep.clone(),
         }
     }
@@ -326,10 +329,7 @@ impl DataFrame {
     /// ```
     #[must_use]
     pub fn select(&self, cols: impl IntoIterator<Item = impl Into<Column>>) -> Self {
-        self.derive(PlanNode::Project {
-            input: Arc::clone(&self.plan),
-            exprs: exprs(cols),
-        })
+        self.select_lifting_generators(exprs(cols))
     }
 
     /// `SELECT` of SQL expression strings (PySpark's `selectExpr`): each
@@ -358,10 +358,7 @@ impl DataFrame {
                     .map_err(|e| e.error)?,
             );
         }
-        Ok(self.derive(PlanNode::Project {
-            input: Arc::clone(&self.plan),
-            exprs: lowered,
-        }))
+        Ok(self.select_lifting_generators(lowered))
     }
 
     /// Rows where `condition` is true (PySpark's `filter`).
@@ -430,6 +427,9 @@ impl DataFrame {
     /// ```
     #[must_use]
     pub fn with_column(&self, name: &str, value: Column) -> Self {
+        if let Some(generated) = self.with_column_generator(name, &Arc::new(value.expr.clone())) {
+            return generated;
+        }
         self.derive(PlanNode::WithColumns {
             input: Arc::clone(&self.plan),
             columns: vec![(name.to_owned(), Arc::new(value.expr))],
@@ -514,6 +514,7 @@ impl DataFrame {
             df: self.clone(),
             keys: keys.into_iter().map(|k| k.into().expr).collect(),
             sets,
+            pivot: None,
         }
     }
 
@@ -601,7 +602,12 @@ impl DataFrame {
         if out.invalid.is_none() {
             out.invalid.clone_from(&other.invalid);
         }
-        out.keep.extend(other.keep.iter().cloned());
+        // A handle both frames hold (a join of a frame with one derived from it) is kept once.
+        for k in &other.keep {
+            if !out.keep.iter().any(|have| Arc::ptr_eq(have, k)) {
+                out.keep.push(Arc::clone(k));
+            }
+        }
         out
     }
 
@@ -637,206 +643,9 @@ impl DataFrame {
         })
     }
 
-    /// The same as [`Self::order_by`] (PySpark's `sort`).
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").sort(["a"]);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn sort(&self, keys: impl IntoIterator<Item = impl Into<Column>>) -> Self {
-        self.order_by(keys)
-    }
-
-    /// The first `n` rows (PySpark's `limit`).
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").limit(10);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn limit(&self, n: i32) -> Self {
-        self.derive(PlanNode::Limit {
-            input: Arc::clone(&self.plan),
-            limit: Arc::new(Expr::literal(Literal::Integer(n))),
-        })
-    }
-
-    /// This DataFrame without its first `n` rows (PySpark's `offset`);
-    /// `df.offset(m).limit(n)` is `LIMIT n OFFSET m`.
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").offset(10).limit(5);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn offset(&self, n: i32) -> Self {
-        self.derive(PlanNode::Offset {
-            input: Arc::clone(&self.plan),
-            offset: Arc::new(Expr::literal(Literal::Integer(n))),
-        })
-    }
-
-    /// The distinct rows (PySpark's `distinct`).
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").distinct();
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn distinct(&self) -> Self {
-        self.derive(PlanNode::Distinct {
-            input: Arc::clone(&self.plan),
-        })
-    }
-
-    /// Every row of this DataFrame and `other`, columns matched by
-    /// position (PySpark's `union` and `unionAll`; SQL's `UNION ALL`).
-    /// Column types widen per position; a different column count fails
-    /// analysis.
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("l").union(&s.table("r"));
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn union(&self, other: &Self) -> Self {
-        self.pair(
-            other,
-            PlanNode::Union {
-                inputs: vec![Arc::clone(&self.plan), Arc::clone(&other.plan)],
-                by_name: false,
-                allow_missing_columns: false,
-            },
-        )
-    }
-
-    /// Every row of this DataFrame and `other`, columns matched by name
-    /// (PySpark's `unionByName`): `other`'s columns are reordered to this
-    /// frame's, and with `allow_missing_columns` a column one side lacks
-    /// reads NULL there.
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("l").union_by_name(&s.table("r"), true);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn union_by_name(&self, other: &Self, allow_missing_columns: bool) -> Self {
-        self.pair(
-            other,
-            PlanNode::Union {
-                inputs: vec![Arc::clone(&self.plan), Arc::clone(&other.plan)],
-                by_name: true,
-                allow_missing_columns,
-            },
-        )
-    }
-
-    /// The rows of this DataFrame the `other` one has too, without
-    /// duplicates (PySpark's `intersect`; SQL's `INTERSECT`).
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("l").intersect(&s.table("r"));
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn intersect(&self, other: &Self) -> Self {
-        self.set_op(other, SetOperation::Intersect, false)
-    }
-
-    /// The rows of this DataFrame the `other` one has too, duplicates kept
-    /// (PySpark's `intersectAll`; SQL's `INTERSECT ALL`).
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("l").intersect_all(&s.table("r"));
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn intersect_all(&self, other: &Self) -> Self {
-        self.set_op(other, SetOperation::Intersect, true)
-    }
-
-    /// The rows of this DataFrame the `other` one lacks, without
-    /// duplicates (PySpark's `subtract`; SQL's `EXCEPT`).
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("l").subtract(&s.table("r"));
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn subtract(&self, other: &Self) -> Self {
-        self.set_op(other, SetOperation::Except, false)
-    }
-
-    /// The rows of this DataFrame the `other` one lacks, duplicates kept
-    /// (PySpark's `exceptAll`; SQL's `EXCEPT ALL`).
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("l").except_all(&s.table("r"));
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn except_all(&self, other: &Self) -> Self {
-        self.set_op(other, SetOperation::Except, true)
-    }
-
-    /// This DataFrame with the hint `name` and `params` (PySpark's
-    /// `hint`): a join strategy hint wraps the relations `params` name
-    /// (columns and string literals name relations); an unknown hint and
-    /// a hint naming no relation come back as warnings, and a
-    /// partitioning hint (`COALESCE`, `REPARTITION`, ...) is checked and
-    /// otherwise dropped: a single-node plan has no partitions to set.
-    /// The hint never changes the rows.
-    ///
-    /// ```
-    /// # use krishiv_session::functions::lit;
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").hint("BROADCAST", [lit("t")]);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn hint(&self, name: &str, params: impl IntoIterator<Item = impl Into<Column>>) -> Self {
-        self.derive(PlanNode::Hint {
-            input: Arc::clone(&self.plan),
-            name: name.to_owned(),
-            params: params
-                .into_iter()
-                .map(|c| Arc::new(c.into().expr))
-                .collect(),
-        })
-    }
-
-    /// This DataFrame with its columns renamed to `names`, in order
-    /// (PySpark's `toDF`; SQL's `AS (columns)`). A different count fails
-    /// analysis.
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").to_df(["x", "y"]);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn to_df(&self, names: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        self.derive(PlanNode::SubqueryAlias {
-            input: Arc::clone(&self.plan),
-            alias: String::new(),
-            columns: names.into_iter().map(|n| n.as_ref().to_owned()).collect(),
-        })
-    }
-
-    /// A sample of the rows (PySpark's `sample`). The engine cannot
-    /// sample yet: the returned frame fails its first action with
-    /// `KRISHIV_UNSUPPORTED_FEATURE`, as do the schema and the plans.
+    /// A sample of the rows (PySpark's `sample`). The engine has no sample plan node, so this
+    /// frame fails its first action with `KRISHIV_UNSUPPORTED_FEATURE`; the Python layer builds
+    /// sampling from `rand(seed)` (a filter on the draw) and does not call this.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -845,7 +654,7 @@ impl DataFrame {
     /// ```
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`: sampling is not supported yet.
+    /// `KRISHIV_UNSUPPORTED_FEATURE`: there is no sample plan node.
     #[must_use]
     pub fn sample(&self, _with_replacement: bool, _fraction: f64, _seed: i64) -> Self {
         Self::invalid(
@@ -990,13 +799,22 @@ impl DataFrame {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     ///
+    /// The plan holds the inlined queries of the `SQL SECURITY DEFINER` views it reads, so it is
+    /// shown as `EXPLAIN` shows one: only to a principal that may read, as invoker, what those
+    /// views read (ADR 0048 A1 §3; P3-T062 review r3 X2).
+    ///
     /// # Errors
-    /// Spark's analysis errors.
+    /// Spark's analysis errors; `KRISHIV_INSUFFICIENT_PERMISSIONS`, redacted, when a definer
+    /// view's reads are not the principal's.
     #[cfg(feature = "unstable-ir")]
     pub async fn analyzed(&self) -> Result<Arc<AnalyzedPlan>, KrishivError> {
         let df = self.clone();
         self.session
-            .on_executor(async move { Ok(Arc::clone(&df.analysis().await?.analyzed)) })
+            .on_executor(async move {
+                let analyzed = Arc::clone(&df.analysis().await?.analyzed);
+                df.session.authorize_shown_definer_reads(&analyzed).await?;
+                Ok(analyzed)
+            })
             .await
     }
 
@@ -1005,6 +823,17 @@ impl DataFrame {
     /// invalidation ran since and no files are read (by path or through a file view), else a fresh one,
     /// which lists them again.
     pub(crate) async fn analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
+        self.analysis_with(false).await
+    }
+
+    /// [`Self::analysis`] whose read denials write no audit record (P3 PR-14d): the
+    /// caller answers a denial with an analysis of its own, which is audited. A success is
+    /// the frame's ordinary analysis and is kept as one.
+    pub(crate) async fn trial_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
+        self.analysis_with(true).await
+    }
+
+    async fn analysis_with(&self, quiet_denials: bool) -> Result<Arc<Analysis>, KrishivError> {
         let cached = self
             .analysis
             .lock()
@@ -1013,24 +842,52 @@ impl DataFrame {
         let mut env = self.session.query_env();
         // A fresh analysis is still the same statement: keep what
         // `system.queries` shows of it.
-        if let Some(a) = &cached {
-            env.copy_text_from(&a.env);
-            env.statement_class = a.env.statement_class;
-            env.row = Arc::clone(&a.env.row);
+        if let Some(statement) = cached.as_ref().map(|a| &a.env).or(self.statement.as_ref()) {
+            env.copy_text_from(statement);
+            env.statement_class = statement.statement_class;
+            env.row = Arc::clone(&statement.row);
+            env.sample_salt = statement.sample_salt;
         }
+        // A first analysis as another frame's statement: its errors carry
+        // that statement's SQL span.
+        let text = match (&cached, &self.statement) {
+            (None, Some(statement)) if self.statement_spans => statement.redacted.clone(),
+            _ => None,
+        };
         if let Some(a) = cached
             && !a.analyzed.reads_files
             && !a.env.catalog.loaded_file_views()
+            && !a.env.catalog.has_bound_scans()
             && a.env.conf_version == env.conf_version
             && a.env.catalog_epoch == env.catalog_epoch
             && a.env.variables_version == env.variables_version
             && a.env.cache_generation == env.cache_generation
             && a.env.functions_version == env.functions_version
             && a.env.policy_version == env.policy_version
+            && env.catalogs_at(&a.analyzed.context.catalog_epochs)
         {
             return Ok(a);
         }
-        self.analyzed_in(env).await
+        env.set_quiet_denials(quiet_denials, &self.session.state.policy);
+        // A fresh analysis of a SQL statement's frame (an action after `sql`) asks the policy
+        // for that statement: its class and query id reach a provider's questions (ADR 0049).
+        let context = match (
+            env.statement_class,
+            crate::access::StatementContext::current(),
+        ) {
+            (Some(class), None) => Some(crate::access::StatementContext::new(
+                class,
+                self.session.operation_id().map(crate::QueryId::as_str),
+                Arc::clone(&env.row),
+            )),
+            _ => None,
+        };
+        match context {
+            Some(context) => {
+                Box::pin(context.scope(self.analyzed_in_with_text(env, text.as_deref()))).await
+            }
+            None => self.analyzed_in_with_text(env, text.as_deref()).await,
+        }
     }
 
     /// [`Self::analysis`] for an action that runs the query: a re-analysis
@@ -1048,12 +905,17 @@ impl DataFrame {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if let Some(a) = cached {
-            let id =
-                self.session
-                    .record_refused(a.env.text.as_deref(), a.env.statement_class, &error);
+        if let Some(statement) = cached
+            .map(|a| Arc::clone(&a.env))
+            .or_else(|| self.statement.clone())
+        {
+            let id = self.session.record_refused(
+                statement.text.as_deref(),
+                statement.statement_class,
+                &error,
+            );
             // Shared with the statement's marker, so `sql` adds no second row.
-            *a.env.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+            *statement.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
         }
         Err(error)
     }
@@ -1073,17 +935,37 @@ impl DataFrame {
         if let Some(e) = &self.invalid {
             return Err(e.clone());
         }
-        let analyzed = self.session.analyze_in(&self.plan, &env, text).await?;
+        // A checkpoint the plan runs first is execution, not planning: the clock starts after it.
+        let plan = self.plan_with_checkpoints().await?;
+        let began = std::time::Instant::now();
+        let (analyzed, through_views) = self.session.analyze_in(&plan, &env, text).await?;
+        // Analysis-only paths (DESCRIBE QUERY, `schema`) never reach `open_files`: refuse a
+        // time-travel clause they would otherwise describe as the current table.
+        env.catalog.check_reference_options(analyzed.plan.root())?;
         let mut env = env;
+        // A trial's analysis is kept as an ordinary one: later checks are audited and told to
+        // the policy.
+        env.set_quiet_denials(false, &self.session.state.policy);
+        debug_assert!(env.asks_policy(&self.session.state.policy));
         if let Some(t) = text {
             env.set_text(t);
         }
+        env.observers = Arc::new(self.observers_through(through_views));
+        env.planning.analysis_done(began);
         let analysis = Arc::new(Analysis {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
         });
         *self.analysis.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&analysis));
         Ok(analysis)
+    }
+
+    /// This frame's own statement, for the text and class its first analysis lists in
+    /// `system.queries` (a `spark.sql` relation a Spark Connect client sends back).
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn with_first_statement(mut self, env: QueryEnv) -> Self {
+        self.statement = Some(Arc::new(env));
+        self
     }
 
     /// Makes the statement `text` of class `class` the one this frame's executions show in
@@ -1133,14 +1015,39 @@ impl DataFrame {
     }
 
     async fn schema_here(&self) -> Result<SchemaRef, KrishivError> {
-        let a = self.analysis().await?;
-        let fields: Vec<_> = a
-            .analyzed
-            .output
-            .iter()
-            .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
-            .collect();
-        Ok(crate::carrier::client_schema(&Schema::new(fields)))
+        Ok(client_schema_of(&self.analysis().await?.analyzed))
+    }
+
+    /// The result's schema from the analysis this frame already holds, without revalidating it:
+    /// no fresh analysis even when the plan reads files (which [`Self::schema`] analyzes again
+    /// every call), so a catalog, configuration or file change since that analysis is not seen.
+    /// Only for a caller that analyzed the frame a moment ago in the same request, as Arrow
+    /// Flight SQL does right after [`crate::Session::sql_query_with`] (MODES-4 F1). A frame that
+    /// holds no analysis yet gets [`Self::schema`]. Not covered by semver.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// use krishiv_session::{QueryOptions, SqlQuery};
+    /// let q = futures::executor::block_on(s.sql_query_with("SELECT 1 AS a", QueryOptions::default()))?;
+    /// let SqlQuery::Query(df) = q else { unreachable!() };
+    /// let schema = futures::executor::block_on(df.held_schema())?;
+    /// assert_eq!(schema.field(0).name(), "a");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::schema`], when the frame holds no analysis.
+    #[cfg(feature = "unstable-ir")]
+    pub async fn held_schema(&self) -> Result<SchemaRef, KrishivError> {
+        let held = self
+            .analysis
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match held {
+            Some(a) => Ok(client_schema_of(&a.analyzed)),
+            None => self.schema().await,
+        }
     }
 
     /// Runs the query; its result rows, in batches. Dropping the stream
@@ -1190,37 +1097,42 @@ impl DataFrame {
 
     /// The analyzed plan with cached subplans replaced by scans of their
     /// snapshots (the plan that is planned and run), or `None` when no
-    /// subplan is cached.
+    /// subplan is cached, and the snapshots it reads, held by the action.
     pub(crate) fn cache_substituted(
         &self,
         a: &Arc<Analysis>,
-    ) -> Result<Option<AnalyzedPlan>, KrishivError> {
-        let Some(sub) = self.session.state.cache.substitute(&a.analyzed) else {
-            return Ok(None);
+    ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        let cache = &self.session.state.cache;
+        let Some(sub) = cache.substitute(&a.analyzed) else {
+            return Ok((None, SnapshotLease::default()));
         };
         // The query keeps its snapshots: clearing the cache before it is
-        // planned must not fail it.
-        for (name, table) in sub.tables {
-            a.env.catalog.pin_cached(name, table);
-        }
-        Ok(Some(AnalyzedPlan {
+        // planned must not fail it, nor free memory it still reads.
+        let lease = SnapshotLease::pin(&a.env.catalog, cache, sub.tables);
+        let plan = AnalyzedPlan {
             plan: krishiv_plan::Plan::try_new(sub.plan)?,
             ..(*a.analyzed).clone()
-        }))
+        };
+        Ok((Some(plan), lease))
     }
 
     /// The physical plan with every cached (sub)plan substituted, and what
     /// to fill into the cache when the stream completes: the key and the
-    /// snapshot shape, or `None` when this frame asked for no cache or the
-    /// whole plan already hit.
+    /// snapshot shape when the whole plan is registered but holds no data
+    /// yet, else nothing. A registered proper subtree without data is run
+    /// first, as a query of its own, so the plan reads its snapshot.
     pub(crate) async fn physical_cached(
         &self,
         a: &Arc<Analysis>,
     ) -> Result<(krishiv_exec::planner::PhysicalPlan, CacheFill), KrishivError> {
-        let key = CacheKey::of(&a.analyzed);
+        self.session.register_pending_caches().await;
+        self.session.fill_registered_subtrees(&a.analyzed).await;
+        let key = crate::cache::key_of(a.analyzed.plan.root(), &a.analyzed);
         let hit = self.session.state.cache.lookup(&key).is_some();
+        let mut lease = SnapshotLease::default();
         let planned = match self.cache_substituted(a) {
-            Ok(owned) => {
+            Ok((owned, held)) => {
+                lease = held;
                 let analyzed = owned.as_ref().unwrap_or(&a.analyzed);
                 self.session.physical(analyzed, &a.env).await
             }
@@ -1240,31 +1152,45 @@ impl DataFrame {
                 return Err(error);
             }
         };
-        let fill = if hit || self.cache_request.is_none() {
-            CacheFill::No
+        let claim = if hit {
+            None
         } else {
-            let fields: Vec<_> = a
-                .analyzed
-                .output
-                .iter()
-                .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
-                .collect();
-            CacheFill::Fill {
-                key,
-                fallback: Arc::new(Schema::new(fields)),
-                reads_files: a.analyzed.reads_files,
-                generation: a.env.cache_generation,
-                cap: a.env.cache_cap,
-                tables: {
-                    let mut tables = crate::cache::read_tables(a.analyzed.plan.root());
-                    tables.extend(crate::cache::unresolved_tables(&self.plan));
-                    tables.sort();
-                    tables.dedup();
-                    tables
-                },
+            self.session.state.cache.claim_fill(&key)
+        };
+        let kind = match claim {
+            None => FillKind::No,
+            Some(claim) => {
+                let fields: Vec<_> = a
+                    .analyzed
+                    .output
+                    .iter()
+                    .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
+                    .collect();
+                let disk = self
+                    .session
+                    .state
+                    .cache
+                    .level_of(&key)
+                    .is_some_and(|l| l.use_disk);
+                FillKind::Fill {
+                    disk,
+                    key,
+                    fallback: Arc::new(Schema::new(fields)),
+                    reads_files: a.analyzed.reads_files,
+                    generation: a.env.cache_generation,
+                    cap: a.env.cache_cap,
+                    claim,
+                    tables: {
+                        let mut tables = crate::cache::read_tables(a.analyzed.plan.root());
+                        tables.extend(crate::cache::unresolved_tables(&self.plan));
+                        tables.sort();
+                        tables.dedup();
+                        tables
+                    },
+                }
             }
         };
-        Ok((physical, fill))
+        Ok((physical, CacheFill { kind, lease }))
     }
 
     /// Runs the query and returns its rows. Dropping the future cancels
@@ -1291,34 +1217,13 @@ impl DataFrame {
         Ok(out)
     }
 
-    /// The number of result rows.
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
-    /// # let batch = arrow_array::RecordBatch::try_new(schema.clone(), vec![std::sync::Arc::new(arrow_array::Int32Array::from(vec![3, 1, 2]))]).unwrap();
-    /// # s.register_batches("t", schema, vec![batch])?;
-    /// assert_eq!(futures::executor::block_on(s.table("t").count())?, 3);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    ///
-    /// # Errors
-    /// As [`Self::collect`].
-    pub async fn count(&self) -> Result<u64, KrishivError> {
-        let mut stream = self.execute_stream().await?;
-        let mut rows = 0_u64;
-        while let Some(batch) = stream.next().await {
-            rows += batch?.num_rows() as u64;
-        }
-        Ok(rows)
-    }
-
-    /// Caches this frame's rows in memory (PySpark's `cache`, Spark's
-    /// `MEMORY_AND_DISK` default): the next action materializes the plan
-    /// into the session's relation cache, and later actions of this or any
-    /// frame with the same result read the snapshot instead of recomputing
-    /// it. Materialization is lazy and all-or-nothing; when the snapshot
-    /// would exceed `krishiv.cache.maxBytes` the query runs uncached.
+    /// Caches this frame's rows (PySpark's `cache`, at
+    /// `spark.sql.defaultCacheStorageLevel`, `MEMORY_AND_DISK` unless set): the plan is registered at once
+    /// ([`Self::is_cached`] is true from this call on), and the first action
+    /// of any frame that uses it materializes it into the session's relation
+    /// cache; later actions read the snapshot instead of recomputing it.
+    /// Materialization is lazy and all-or-nothing; when the snapshot would
+    /// exceed `krishiv.cache.maxBytes` the query runs uncached.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -1329,11 +1234,15 @@ impl DataFrame {
     /// ```
     #[must_use]
     pub fn cache(&self) -> Self {
-        self.persist(StorageLevel::MEMORY_AND_DISK)
+        self.persist(StorageLevel::default_of(
+            &self.session.state.conf.snapshot(),
+        ))
     }
 
-    /// Caches this frame's rows at `level` (PySpark's `persist`): every
-    /// level maps to memory for now (see [`StorageLevel`]).
+    /// Caches this frame's rows at `level` (PySpark's `persist`; where each
+    /// level keeps them: [`StorageLevel`]). Persisting a plan
+    /// that is already cached keeps the first level (Spark logs a warning),
+    /// and [`StorageLevel::NONE`] does nothing.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -1344,15 +1253,19 @@ impl DataFrame {
     /// ```
     #[must_use]
     pub fn persist(&self, level: StorageLevel) -> Self {
-        Self {
-            cache_request: Some(level),
-            ..self.clone()
+        if self.invalid.is_none() {
+            self.session
+                .state
+                .cache
+                .request(Arc::clone(&self.plan), self.keep.clone(), level);
         }
+        self.clone()
     }
 
-    /// Drops this frame's cached snapshot, if any (PySpark's `unpersist`),
-    /// returning the pool memory to baseline. Frames derived from this one
-    /// are unaffected: they read the cache only while an entry matches.
+    /// Drops this frame's cached snapshot and its registration, if any
+    /// (PySpark's `unpersist`), returning the pool memory to baseline.
+    /// Frames derived from this one are unaffected: they read the cache only
+    /// while an entry matches. Unpersisting an uncached frame does nothing.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -1368,35 +1281,63 @@ impl DataFrame {
         let df = self.clone();
         self.session
             .on_executor(async move {
+                df.session.register_pending_caches().await;
                 let a = df.analysis().await?;
-                df.session.state.cache.remove(&CacheKey::of(&a.analyzed));
-                Ok(Self {
-                    cache_request: None,
-                    ..df
-                })
+                df.session
+                    .state
+                    .cache
+                    .remove(&crate::cache::key_of(a.analyzed.plan.root(), &a.analyzed));
+                Ok(df)
             })
             .await
     }
 
-    /// Whether this frame's plan is cached now: an entry matches it, under
-    /// this principal and policy version.
+    /// Whether this frame's plan is cached: registered by `cache()` or
+    /// `persist()` (whether or not it holds data yet), under this principal
+    /// and policy version.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
     /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
     /// # s.register_batches("t", schema, vec![])?;
     /// assert!(!futures::executor::block_on(s.table("t").is_cached())?);
+    /// assert!(futures::executor::block_on(s.table("t").cache().is_cached())?);
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     ///
     /// # Errors
     /// Spark's analysis errors.
     pub async fn is_cached(&self) -> Result<bool, KrishivError> {
+        Ok(self.storage_level().await? != StorageLevel::NONE)
+    }
+
+    /// The level this frame's plan is cached at (PySpark's `storageLevel`):
+    /// the level of the first `persist`, or [`StorageLevel::NONE`] when it is
+    /// not cached.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// let level = futures::executor::block_on(s.table("t").persist(krishiv_session::StorageLevel::DISK_ONLY).storage_level())?;
+    /// assert_eq!(level, krishiv_session::StorageLevel::DISK_ONLY);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Spark's analysis errors.
+    pub async fn storage_level(&self) -> Result<StorageLevel, KrishivError> {
         let df = self.clone();
         self.session
             .on_executor(async move {
+                df.session.register_pending_caches().await;
                 let a = df.analysis().await?;
-                Ok(df.session.state.cache.contains(&CacheKey::of(&a.analyzed)))
+                Ok(df
+                    .session
+                    .state
+                    .cache
+                    .level_of(&crate::cache::key_of(a.analyzed.plan.root(), &a.analyzed))
+                    .unwrap_or(StorageLevel::NONE))
             })
             .await
     }
@@ -1423,7 +1364,7 @@ impl DataFrame {
         self.session
             .on_executor(async move {
                 let a = df.analysis().await?;
-                let (_, physical) = df.session.physical_inspected(&a.analyzed, &a.env).await?;
+                let (_, physical) = df.session.physical_counted(&a.analyzed, &a.env).await?;
                 let mut all = a.analyzed.warnings.clone();
                 all.extend(physical.warnings().iter().cloned());
                 Ok(all)
@@ -1526,9 +1467,11 @@ impl DataFrame {
             format: "parquet".to_owned(),
             mode: "error".to_owned(),
             options: BTreeMap::new(),
+            table_options: BTreeMap::new(),
             partition_by: Vec::new(),
             bucket_by: None,
             sort_by: None,
+            bucket_table: false,
             format_set: false,
         }
     }
@@ -1700,80 +1643,10 @@ impl DataFrame {
             writer = writer.sort_by(cols);
         }
         if insert_into {
-            writer.insert_into(table).await
+            Box::pin(writer.insert_into(table)).await
         } else {
             writer.save_as_table(table).await
         }
-    }
-
-    /// Registers this DataFrame as the temporary view `name`, replacing any
-    /// table or view of that name (PySpark's `createOrReplaceTempView`).
-    /// A view over a read by path lists its files again at every query;
-    /// any other view inlines its plan as a subquery wherever it is read.
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let e = futures::executor::block_on(s.table("t").create_or_replace_temp_view("v")).unwrap_err();
-    /// assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND");
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    ///
-    /// # Errors
-    /// Analysis errors, and `KRISHIV_RESERVED_TEMP_VIEW_NAME` when `name`
-    /// starts with the reserved snapshot prefix `` `__krishiv_snapshot_` ``
-    /// or the cache prefix `` `__krishiv_cache_` `` (in any letter case),
-    /// which [`Session::sql`] cannot spell either.
-    pub async fn create_or_replace_temp_view(&self, name: &str) -> Result<(), KrishivError> {
-        let (df, name) = (self.clone(), name.to_owned());
-        self.session
-            .on_executor(async move { df.temp_view_here(&name).await })
-            .await
-    }
-
-    async fn temp_view_here(&self, name: &str) -> Result<(), KrishivError> {
-        if crate::catalog::is_reserved_view_name(name) {
-            return Err(crate::catalog::reserved_temp_view_name(name));
-        }
-        // Spark analyzes the view's plan first: its errors come first.
-        let analysis = self.analysis().await?;
-        let columns: Vec<TableColumn> =
-            crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?
-                .output
-                .iter()
-                .map(|c| TableColumn::new(c.name.clone(), c.data_type.clone(), c.nullable))
-                .collect();
-        // A view over files keeps listing them: files added or changed
-        // later show up in the next query.
-        if let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node {
-            self.session.state.catalog.put(
-                name,
-                TempTable::Files {
-                    source: source.clone(),
-                    columns,
-                    known: false,
-                    permanent: false,
-                    partitions: Some(Default::default()),
-                },
-            );
-            self.session.state.cache.invalidate_table(name);
-            return Ok(());
-        }
-        // Any other view snapshots its input: the analyzed plan is stored,
-        // with the temporary tables it reads pinned under hidden names, so
-        // a view built from itself reads the old definition, as in Spark.
-        // (SQL `CREATE VIEW` keeps the unresolved query instead, so it
-        // follows the tables it reads.)
-        let (expanded, pins, new_pins) = crate::catalog::pin_temp_tables(
-            &self.session.state.catalog,
-            analysis.analyzed.plan.root(),
-            analysis.env.analysis.conf.case_sensitive,
-        )?;
-        self.session
-            .state
-            .catalog
-            .put_view(name, expanded, columns, pins, new_pins);
-        self.session.state.cache.invalidate_table(name);
-        Ok(())
     }
 }
 
@@ -1797,6 +1670,8 @@ pub struct GroupedData {
     df: DataFrame,
     keys: Vec<Expr>,
     sets: Sets,
+    /// Set by [`GroupedData::pivot`].
+    pivot: Option<pivot::Pivoting>,
 }
 
 impl GroupedData {
@@ -1811,8 +1686,18 @@ impl GroupedData {
     /// ```
     #[must_use]
     pub fn agg(&self, aggregates: impl IntoIterator<Item = Column>) -> DataFrame {
-        let keys: Vec<Arc<Expr>> = self.keys.iter().cloned().map(Arc::new).collect();
-        let mut output = keys.clone();
+        use krishiv_plan::ExprNode;
+        if let Some(p) = &self.pivot {
+            return self.pivot_agg(p, aggregates.into_iter().collect());
+        }
+        // The output keeps `expr AS name`; the grouping expressions are the bare
+        // `expr`, as `GROUP BY expr` in SQL: an alias is not an input column.
+        let mut output: Vec<Arc<Expr>> = self.keys.iter().cloned().map(Arc::new).collect();
+        let bare = |k: &Expr| match &k.node {
+            ExprNode::Alias { expr, .. } => Arc::clone(expr),
+            _ => Arc::new(k.clone()),
+        };
+        let keys: Vec<Arc<Expr>> = self.keys.iter().map(bare).collect();
         output.extend(aggregates.into_iter().map(|c| Arc::new(c.expr)));
         let grouping = match &self.sets {
             Sets::GroupBy => Grouping::GroupBy(keys),
@@ -1822,7 +1707,7 @@ impl GroupedData {
                 exprs: keys,
                 sets: sets
                     .iter()
-                    .map(|set| set.iter().cloned().map(Arc::new).collect())
+                    .map(|set| set.iter().map(bare).collect())
                     .collect(),
             },
         };
@@ -1834,80 +1719,12 @@ impl GroupedData {
     }
 }
 
-/// Reads files ([`Session::read`]; PySpark's `DataFrameReader`).
-#[derive(Debug, Clone)]
-#[must_use]
-pub struct DataFrameReader {
-    session: Session,
-    format: String,
-    options: BTreeMap<String, OptionValue>,
-}
-
-impl DataFrameReader {
-    pub(crate) fn new(session: Session) -> Self {
-        Self {
-            session,
-            format: "parquet".to_owned(),
-            options: BTreeMap::new(),
-        }
-    }
-
-    /// The file format (default `parquet`, as Spark's
-    /// `spark.sql.sources.default`).
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.read().format("parquet").load(["/data/t"]);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn format(mut self, format: &str) -> Self {
-        self.format = format.to_owned();
-        self
-    }
-
-    /// A read option; values are typed as secrets where Spark redacts them.
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.read().option("mergeSchema", "false").parquet(["/data/t"]);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn option(mut self, key: &str, value: &str) -> Self {
-        self.options
-            .insert(key.to_owned(), OptionValue::from_user(key, value));
-        self
-    }
-
-    /// Reads `paths` in the format.
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.read().load(["/data/t", "/data/u"]);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn load<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
-        let plan = read_files(&self.format, typed_paths(paths), self.options);
-        DataFrame::new(self.session, Arc::new(plan))
-    }
-
-    /// Reads Parquet files (PySpark's `read.parquet`).
-    ///
-    /// ```
-    /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.read().parquet(["/data/t"]);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn parquet<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
-        self.format("parquet").load(paths)
-    }
-}
-
 /// The expressions of `cols`.
 fn exprs(cols: impl IntoIterator<Item = impl Into<Column>>) -> Vec<Arc<Expr>> {
     cols.into_iter().map(|c| Arc::new(c.into().expr)).collect()
 }
 
+mod reader;
+pub use reader::DataFrameReader;
 mod writer;
 pub use writer::{DataFrameWriter, DataFrameWriterV2};

@@ -225,6 +225,30 @@ fn kind_name(kind: FunctionKind) -> &'static str {
     }
 }
 
+/// Whether a function takes or returns the `TIME` type, which Spark 4.2.0 gates behind
+/// `spark.sql.timeType.enabled` (SQL-2): its name says so, or an example writes a `TIME` literal.
+fn uses_time_type(name: &str, examples: &[(String, String)]) -> bool {
+    const NAMED: [&str; 5] = [
+        "current_time",
+        "make_time",
+        "time",
+        "to_time",
+        "try_to_time",
+    ];
+    if name.starts_with("time_") || NAMED.contains(&name) {
+        return true;
+    }
+    examples.iter().any(|(sql, _)| {
+        let lower = sql.to_ascii_lowercase();
+        lower.match_indices("time").any(|(i, _)| {
+            let before = lower[..i].chars().next_back();
+            let after = lower[i + 4..].trim_start();
+            !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'')
+                && after.starts_with('\'')
+        })
+    })
+}
+
 /// Names Spark lists as functions that Krishiv's parser and analyzer own as syntax (operators and
 /// keywords), so the function registry has no entry for them.
 fn is_syntax(name: &str) -> bool {
@@ -247,12 +271,20 @@ fn is_syntax(name: &str) -> bool {
 
 /// Names implemented outside the function registry: the planner's built-in operators
 /// (`krishiv_plan::Builtin`, e.g. `concat`, `div`), the grouping functions the analyzer lowers,
-/// the table functions `range` and `sql_keywords`, and `collate`, which the SQL lowering handles.
+/// the table functions `range` and `sql_keywords`, `collate`, which the SQL lowering handles, and `session_window` and
+/// `window_time`, which the analyzer rewrites (`analyzer/time_window.rs`).
 fn plan_owned(name: &str) -> bool {
     krishiv_plan::Builtin::from_name(name).is_some()
         || matches!(
             name.to_ascii_lowercase().as_str(),
-            "grouping" | "grouping_id" | "range" | "sql_keywords" | "collate"
+            "grouping"
+                | "grouping_id"
+                | "range"
+                | "sql_keywords"
+                | "collate"
+                | "window"
+                | "session_window"
+                | "window_time"
         )
 }
 
@@ -263,6 +295,62 @@ fn status(name: &str, def: Option<&FunctionDef>) -> &'static str {
         None => "Not implemented yet",
         Some(d) if matches!(d.execution, Execution::Cast) => "Implemented (rewritten to a `CAST`)",
         Some(_) => "Implemented",
+    }
+}
+
+/// Spark's usage text links with HTML (`<a href="url">text</a>`), which a Markdown page shows as
+/// written: the tag and the whole address as one unbreakable word (a phone page scrolled sideways
+/// on it). Each becomes a Markdown link, or with `markdown` false its text alone (a page's
+/// description line is plain text). The brackets of the text are escaped, an address with a
+/// parenthesis goes in `<...>`, and an angle bracket of an address is percent-encoded.
+fn html_links(desc: &str, markdown: bool) -> String {
+    const OPEN: &str = "<a href=\"";
+    let mut out = String::with_capacity(desc.len());
+    let mut rest = desc;
+    while let Some(start) = rest.find(OPEN) {
+        let Some((url, tail)) = rest[start + OPEN.len()..].split_once("\">") else {
+            break;
+        };
+        let Some((text, tail)) = tail.split_once("</a>") else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        if markdown {
+            // A bracket in the text or a parenthesis in the address would end the link early,
+            // and an angle bracket in the address would end its `<...>` form.
+            let text = text.replace('[', "\\[").replace(']', "\\]");
+            let url = url.replace('<', "%3C").replace('>', "%3E");
+            if url.contains(['(', ')']) {
+                let _ = write!(out, "[{text}](<{url}>)");
+            } else {
+                let _ = write!(out, "[{text}]({url})");
+            }
+        } else {
+            out.push_str(text);
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A page's description: the first sentence of Spark's usage text, else a line naming the function.
+fn description_of(name: &str, desc: &str) -> String {
+    let flat = desc.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut first = flat.as_str();
+    // The first sentence: stop at ". " but never inside backticks or after an ellipsis.
+    for (i, _) in flat.match_indices(". ") {
+        let head = &flat[..=i];
+        if head.matches('`').count() % 2 == 0 && !head.ends_with("..") {
+            first = head;
+            break;
+        }
+    }
+    let first = first.trim();
+    if first.is_empty() {
+        format!("The Spark SQL function {name}: syntax, examples and Krishiv's status.")
+    } else {
+        first.trim_end_matches(['"', ',']).to_owned()
     }
 }
 
@@ -278,7 +366,9 @@ fn page(
     };
     let (sig, desc) = split_usage(&doc.usage);
     let spark = reg.spark_function(&doc.name);
-    let mut m = String::new();
+    let mut m =
+        crate::docs_ext::front_matter(&description_of(&doc.name, &html_links(&desc, false)));
+    let desc = html_links(&desc, true);
     let _ = write!(
         m,
         "# `{}`\n\n<!-- @generated by `cargo xtask docs-sql`; do not edit. -->\n\n",
@@ -298,6 +388,41 @@ fn page(
         |s| format!("{} and later", s.since.line()),
     );
     let _ = write!(m, "**Applies to:** {krishiv}. Spark: {spark_line}.\n\n");
+    let examples = parse_examples(&doc.examples);
+    if implemented && uses_time_type(&doc.name, &examples) {
+        m.push_str(
+            "**Note.** The `TIME` type is off by default in Spark 4.2.0 and in Krishiv. Examples that use \
+             it fail with `UNSUPPORTED_TIME_TYPE` until `spark.sql.timeType.enabled` is set to \
+             `true`.\n\n",
+        );
+    }
+    if doc.name == "version" && implemented {
+        m.push_str(
+            "**Note.** Spark returns its version and a git revision (`4.2.0 <40-character hash>`). \
+             Krishiv returns the Spark version it runs as, `4.2.0`, with no revision.\n\n",
+        );
+    }
+    if matches!(
+        doc.name.as_str(),
+        "tuple_sketch_agg_double" | "tuple_sketch_agg_integer"
+    ) && implemented
+    {
+        m.push_str(
+            "**Note.** Krishiv plans every aggregate as a partial and a final stage, so the final stage always \
+             merges the partial sketches and cuts the result to 2^`lgNomEntries` entries. Spark cuts the result \
+             only after a merge, so over a single partition (`range(100)` with `lgNomEntries` 5) it keeps every \
+             retained entry (51 at theta 0.3564956426418521) where Krishiv keeps fewer (the sketch bytes, \
+             `tuple_sketch_estimate_*` and `tuple_sketch_theta_*` differ). Over several partitions the results \
+             are the same, `lgNomEntries` 4 included.\n\n",
+        );
+    }
+    if doc.name.starts_with("kll_sketch_to_string_") && implemented {
+        m.push_str(
+            "**Note.** The text matches Spark line for line for a sketch that has not left exact mode. In \
+             estimation mode the levels, retained items and compact size are those of Krishiv's sketch, which \
+             differ from Spark's, and two runs of one query can differ from each other.\n\n",
+        );
+    }
     if !sig.is_empty() {
         let _ = write!(m, "## Syntax\n\n```text\n{sig}\n```\n\n");
     }
@@ -338,7 +463,6 @@ fn page(
         }
     }
     m.push('\n');
-    let examples = parse_examples(&doc.examples);
     if !examples.is_empty() {
         m.push_str("## Examples\n\n");
         for (n, (sql, spark_result)) in examples.iter().enumerate() {
@@ -400,11 +524,13 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
     }
     let mut out = BTreeMap::new();
     let mut index = String::from(
-        "# SQL function reference\n\n<!-- @generated by `cargo xtask docs-sql`; do not edit. -->\n\n\
+        "---\ndescription: \"Every Spark built-in function and operator, with Spark's description and examples and Krishiv's status.\"\n---\n\n\
+         # SQL function reference\n\n<!-- @generated by `cargo xtask docs-sql`; do not edit. -->\n\n\
          Every Spark built-in function and operator, with Spark 4.2.0's description and examples and Krishiv's status.\n\n\
          | Function | Kind | Krishiv | Description |\n|---|---|---|---|\n",
     );
     let mut implemented = 0_usize;
+    let mut missing: Vec<&str> = Vec::new();
     for doc in &docs {
         let file = PathBuf::from(OUT_DIR).join(format!("{}.md", slug(&doc.name)));
         if out
@@ -419,6 +545,9 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
         );
         let def = def || is_syntax(&doc.name) || plan_owned(&doc.name);
         implemented += usize::from(def);
+        if !def {
+            missing.push(&doc.name);
+        }
         let (_, desc) = split_usage(&doc.usage);
         let first = desc.lines().next().unwrap_or("").replace('|', "\\|");
         let kind = reg
@@ -435,9 +564,25 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
     }
     let _ = write!(
         index,
-        "\n{implemented} of {} functions are implemented.\n",
-        docs.len()
+        "\n{implemented} of {} functions are implemented. The {} that are not are listed in \
+         [functions not implemented yet](not-implemented.md).\n",
+        docs.len(),
+        missing.len()
     );
+    let mut gap = String::from(
+        "---\ndescription: \"Spark built-in functions that Krishiv does not implement yet.\"\n---\n\n\
+         # Functions not implemented yet\n\n<!-- @generated by `cargo xtask docs-sql`; do not edit. -->\n\n",
+    );
+    let _ = write!(
+        gap,
+        "{} Spark 4.2.0 functions have no Krishiv implementation yet; calling one fails with \
+         `KRISHIV_UNSUPPORTED_FEATURE`. Each links to its page.\n\n",
+        missing.len()
+    );
+    for n in &missing {
+        let _ = writeln!(gap, "- [`{}`]({}.md)", n.replace('|', "\\|"), slug(n));
+    }
+    out.insert(PathBuf::from(OUT_DIR).join("not-implemented.md"), gap);
     out.insert(PathBuf::from(OUT_DIR).join("index.md"), index);
     out.insert(
         PathBuf::from(OUT_DIR).join("_meta.json"),
@@ -507,6 +652,33 @@ mod tests {
         assert_eq!(slug("a-B"), "op-a-minus-b");
         assert_eq!(slug("\u{e9}"), format!("op-u{:x}", 0xe9));
         assert_eq!(slug(""), "op-");
+    }
+
+    #[test]
+    fn an_html_link_of_sparks_text_becomes_a_markdown_link() {
+        let spark = "See <a href=\"https://spark.apache.org/x.html#a-b\">'Types of windows'</a> in the \
+                     guide, and <a href=\"https://e.org/\">this</a>.";
+        assert_eq!(
+            html_links(spark, true),
+            "See ['Types of windows'](https://spark.apache.org/x.html#a-b) in the guide, and \
+             [this](https://e.org/)."
+        );
+        assert_eq!(
+            html_links(spark, false),
+            "See 'Types of windows' in the guide, and this."
+        );
+        assert_eq!(
+            html_links("<a href=\"https://e.org/a_(b)\">x[1]</a>", true),
+            "[x\\[1\\]](<https://e.org/a_(b)>)"
+        );
+        assert_eq!(
+            html_links("<a href=\"https://e.org/a<b>(c)\">x</a>", true),
+            "[x](<https://e.org/a%3Cb%3E(c)>)"
+        );
+        // Text without a whole link is kept as written.
+        for kept in ["a < b", "<a href=\"u", "<a href=\"u\">open"] {
+            assert_eq!(html_links(kept, true), kept);
+        }
     }
 
     #[test]

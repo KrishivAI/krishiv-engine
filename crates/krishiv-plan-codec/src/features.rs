@@ -40,7 +40,10 @@ use std::sync::Arc;
 
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, is_moment};
-use krishiv_exec::physical::{HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan};
+use krishiv_exec::physical::{
+    HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, TableWriteRequest,
+};
+use krishiv_exec::planner::WriteMode;
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
 use krishiv_types::DataType;
@@ -120,56 +123,84 @@ macro_rules! registry {
 registry! {
     (aggregate_filter, AggregateFilter, POST_MIGRATION_READER_VERSION, Semantic, "An aggregate's `FILTER (WHERE ...)` mask column."),
     (any_value_by_aggregates, AnyValueByAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `any_value`, `max_by` and `min_by` aggregates."),
+    (as_of_join, AsOfJoin, POST_MIGRATION_READER_VERSION, Semantic, "A sort-merge join's as-of match (`SortMergeJoinPlan.as_of`, Spark 4.3's `ASOF JOIN`): each left row with the nearest right row of its keys by the as-of columns; without it the join would return every matching pair."),
     (binary_output_style, BinaryOutputStyle, POST_MIGRATION_READER_VERSION, Semantic, "The `binary_output_style` expression environment setting (`spark.sql.binaryOutputStyle`): `to_csv` and `to_xml` print binary fields as UTF-8 text, signed bytes, base64 or hex instead of `[45 61]`."),
+    (bitmap_aggregates, BitmapAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The bitmap aggregates (`bitmap_construct_agg`, `bitmap_or_agg`, `bitmap_and_agg`): a 4,096-byte bitmap per group."),
     (calendar_struct, CalendarStruct, POST_MIGRATION_READER_VERSION, Semantic, "CALENDAR INTERVAL columns on the struct carrier (months, days, microseconds, each child marked `krishiv.calendar`; ADR 0009 update 2026-11-06). A reader without it would read the column as a plain STRUCT."),
     (captured_eval_mode, CapturedEvalMode, POST_MIGRATION_READER_VERSION, Semantic, "An expression evaluated in a fixed ANSI mode whatever the query's: the body of a SQL function created under the other mode (T184). A reader without it would evaluate the body in the query's mode."),
+    (collated_min_max, CollatedMinMax, POST_MIGRATION_READER_VERSION, Semantic, "`max` and `min` of a collated string (`MAX_BY_KEY_FIRST`, `MIN_BY_KEY_FIRST`): the value of the largest or smallest collation key, the first of equal keys kept."),
     (collated_strings, CollatedStrings, POST_MIGRATION_READER_VERSION, Semantic, "STRING types with a collation other than UTF8_BINARY, by canonical name."),
     (collect_aggregates, CollectAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The collect and vector aggregates (`collect_list`, `collect_set`, `vector_sum`, `vector_avg`)."),
     (exchange_filters, ExchangeFilters, POST_MIGRATION_READER_VERSION, Optimization, "Runtime filters an exchange collects from the rows it writes, for scans of other stages (`ExchangePlan.filters`, distributed stages); without them the fragmenter drops the filters, which never changes rows."),
     (exchange_source, ExchangeSource, POST_MIGRATION_READER_VERSION, Semantic, "The `ExchangeSource` node: a plan fragment's read of an exchange another stage wrote (distributed stages)."),
     (existence_join, ExistenceJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `Existence` join type (Spark's `ExistenceJoin`: `EXISTS` and `IN` outside a filter conjunct), hash or nested loop."),
     (expand, Expand, 5, Semantic, "The `Expand` node and its `NullOf` project item (ROLLUP, CUBE, GROUPING SETS)."),
+    (file_source_schema, FileSourceSchema, POST_MIGRATION_READER_VERSION, Semantic, "A user-declared schema on a file read (`ReadSource::Files.schema`). A reader without it would infer the columns again and misread formats such as CSV. The schema is a struct type, so a plan with one lists `nested_types` too."),
+    (fixed_size_list_carrier, FixedSizeListCarrier, POST_MIGRATION_READER_VERSION, Semantic, "A vector column on the `FixedSizeList` carrier (design P3-T075): an `array<float>` or `array<double>` stored with its length. A reader without it would read the column through code that expects a plain list."),
     (fused_probe, FusedProbe, POST_MIGRATION_READER_VERSION, Optimization, "A hash join's probe selection (`HashJoinPlan.select`, design P2-E3 U2): a filter and a scan's runtime-filter row stage fused into the probe, which joins the selected rows by id; without it the planner keeps the `Filter` node and the scan's own row stage."),
     (generate, Generate, POST_MIGRATION_READER_VERSION, Semantic, "The `Generate` node (`explode`, `posexplode`, `inline` and their `_outer` forms)."),
     (geo_types, GeoTypes, POST_MIGRATION_READER_VERSION, Semantic, "The `GEOMETRY` and `GEOGRAPHY` types, with their SRID."),
+    (histogram_numeric, HistogramNumeric, POST_MIGRATION_READER_VERSION, Semantic, "The `histogram_numeric` aggregate (Spark's `NumericHistogram`, with its folded number of bins)."),
+    (hll_sketch_aggregates, HllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches HLL aggregates (`hll_sketch_agg` with its folded lgConfigK, `hll_union_agg` with its folded allowDifferentLgConfigK): a sketch per group."),
+    (indeterminate_collation, IndeterminateCollation, POST_MIGRATION_READER_VERSION, Semantic, "STRING types of the INDETERMINATE collation (`string collate null`: a mixed expression's operands' collations conflict), by its name `null`, alone or inside a nested type."),
     (interval_types, IntervalTypes, POST_MIGRATION_READER_VERSION, Semantic, "The year-month, day-time and calendar interval types, with their fields; calendar literals, and year-month and day-time literals as a cast or function argument. A bare year-month or day-time literal stays baseline."),
     (join_build_preserved, JoinBuildPreserved, POST_MIGRATION_READER_VERSION, Optimization, "Joins that build their preserved side (`RightSemi`, `RightAnti`, `RightOuter`); without it the planner builds the other side (`LeftSemi`, `LeftAnti`, `LeftOuter`)."),
+    (join_filter_bound, JoinFilterBound, POST_MIGRATION_READER_VERSION, Optimization, "A hash join's runtime filter collected from a build column as a one-sided range (`JoinFilter.bound_column`, `KeyFilterOptions.side`; design P3-0.3.1 D2): the bound of a comparison conjunct of the residual, `p < b` publishing `p <= max(b)`; without it the planner publishes no such filter, which never changes rows."),
     (join_full_outer, JoinFullOuter, POST_MIGRATION_READER_VERSION, Semantic, "The `FULL_OUTER` hash join: both sides preserved, with no equivalent plan without it."),
     (join_single_match, JoinSingleMatch, POST_MIGRATION_READER_VERSION, Semantic, "The single-match flag of a `LeftOuter` hash join (a scalar subquery: more than one match per probe row is an error)."),
     (key_group_hash, KeyGroupHash, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges that route by key-group ranges of the routing hash `H_kg` version 1 (XXH64, seed 0, of the normalized key bytes, folded over several columns)."),
+    (kll_sketch_aggregates, KllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches KLL quantile aggregates (`kll_sketch_agg_bigint`, `_float`, `_double` with their folded k; `kll_merge_agg_*` with their folded k, if any): a sketch per group."),
     (lambda_functions, LambdaFunctions, POST_MIGRATION_READER_VERSION, Semantic, "Lambda expressions (`x -> body`) and variables: the bound bodies of higher-order function arguments (`transform`, `filter`, `exists`, `forall`)."),
     (late_fetch, LateFetch, POST_MIGRATION_READER_VERSION, Optimization, "The `LateFetch` node and a scan's row id: a top-N that ranks a narrow scan and reads the other columns of its rows afterwards."),
     (legacy_charset_switches, LegacyCharsetSwitches, POST_MIGRATION_READER_VERSION, Semantic, "The session's `encode`/`decode` switches (`spark.sql.legacy.javaCharsets`, `spark.sql.legacy.codingErrorAction`); without them a worker would refuse the charset or raise on malformed input."),
     (legacy_statistical_aggregate, LegacyStatisticalAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The `legacy_statistical_aggregate` expression environment flag (`spark.sql.legacy.statisticalAggregate`): the sample moment aggregates give NaN instead of NULL where Spark divides by zero."),
     (legacy_time_parser, LegacyTimeParser, POST_MIGRATION_READER_VERSION, Semantic, "The `legacy_time_parser` expression environment flag (`spark.sql.legacy.timeParserPolicy=LEGACY`): the datetime pattern functions use `SimpleDateFormat`, and the JSON, CSV and XML functions the lenient `FastDateFormat`."),
     (limit_offset, LimitOffset, 3, Semantic, "A `Limit` that skips leading rows (a nonzero offset)."),
+    (local_relation_source, LocalRelationSource, POST_MIGRATION_READER_VERSION, Semantic, "A read of Arrow data held in the session's relation store (`ReadSource::Local`, Spark's `LocalRelation`), named by content hash; the data is not in the plan. A reader without it has no way to read the relation."),
     (map_key_dedup_policy, MapKeyDedupPolicy, POST_MIGRATION_READER_VERSION, Semantic, "The session's map-key dedup policy (`LAST_WIN`); without it a worker keeps the first value on duplicate map keys."),
     (mode_regr_bit_listagg_aggs, ModeRegrBitListaggAggs, POST_MIGRATION_READER_VERSION, Semantic, "The `mode`, regression (`regr_*`), bitwise (`bit_and`, `bit_or`, `bit_xor`), `listagg`/`string_agg` and `try_sum`/`try_avg` aggregates."),
     (moment_aggregates, MomentAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The moment aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, `skewness`, `kurtosis`, `corr`, `covar_samp`, `covar_pop`)."),
+    (nested_literals, NestedLiterals, POST_MIGRATION_READER_VERSION, Semantic, "An array, map or struct literal value (`Literal::{Array, KeyValueMap, Struct}`). The literal's type is a nested type, so a plan with one lists `nested_types` too."),
     (nested_types, NestedTypes, POST_MIGRATION_READER_VERSION, Semantic, "Array, map and struct types (`DataType.KIND_NESTED`, written as Spark's JSON form of the type)."),
+    (observe, Observe, POST_MIGRATION_READER_VERSION, Semantic, "The `CollectMetrics` node (`Dataset.observe`): rows pass through while the metrics of a named observation are folded; a worker without it cannot report them."),
     (options_map_literals, OptionsMapLiterals, POST_MIGRATION_READER_VERSION, Semantic, "A `MAP<STRING, STRING>` literal: the options of one call (`from_json`, `from_csv`, `from_xml`). Entries are classified as source options are: a sensitive key or a URL with credentials does not encode (ADR 0038)."),
     (partial_aggregate, PartialAggregate, POST_MIGRATION_READER_VERSION, Optimization, "Partial aggregates below a join, whose states a later aggregate merges (eager aggregation)."),
     (partitioned_writes, PartitionedWrites, POST_MIGRATION_READER_VERSION, Semantic, "A `WritePlan` laid out by partition columns (Spark's directory layout)."),
     (percentile_aggregates, PercentileAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The percentile family and `approx_count_distinct` aggregates (`percentile`, `percentile_approx`, `percentile_disc`, `approx_count_distinct` with their folded parameters)."),
     (python_udf, PythonUdf, POST_MIGRATION_READER_VERSION, Semantic, "Python UDF calls (`PythonUdfFunction`, by name and registration version) and the `PythonEval` node evaluating them; a worker without a UDF runtime refuses the plan."),
+    (python_udf_relations, PythonUdfRelations, POST_MIGRATION_READER_VERSION, Semantic, "The Python UDF relation kinds (design P3-T085): the `PythonMap`, `PythonGroupMap`, `PythonCoGroupMap` and `PythonAggregate` nodes, the Python UDTF generator and the eval types beyond the scalar ones (Spark's codes 201-217, 251-254, 300-302); a worker without a runtime for them refuses the plan. A `PythonEval` of the scalar iterator codes 204 and 251 runs from the reader that also has `python_udf_windows` on; an earlier reader with this feature decodes it and fails at run time with `KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH` (no such reader was released)."),
+    (python_udf_windows, PythonUdfWindows, POST_MIGRATION_READER_VERSION, Semantic, "A `PythonAggregate` node in window form (design P3-T085 §3.1, Spark's `ArrowWindowPythonExec`): a window aggregate of Python UDFs (codes 203, 253), every input row with one value per call, a bounded frame's rows with their frame bounds; an older reader would run it as a grouped aggregate."),
+    (python_udtf, PythonUdtf, POST_MIGRATION_READER_VERSION, Semantic, "The `PythonUdtf` node (a Python table function, eval types 300-302, design P3-T085 §3.1): one UDTF task per partition fed the call's arguments (a `TABLE` argument as one struct column per row, its `PARTITION BY` values among its fields), a `LATERAL` call's input columns carried ahead of the results, and `analyze`'s pickled result; a worker without a UDTF runtime refuses the plan."),
     (range, Range, POST_MIGRATION_READER_VERSION, Semantic, "The `Range` node (`range(start, end, step, numSlices)`)."),
     (rust_udaf, RustUdaf, POST_MIGRATION_READER_VERSION, Semantic, "A call of a session-registered native Rust aggregate UDF (`UdafCall`, by name and version, with its argument and state columns)."),
     (rust_udf, RustUdf, POST_MIGRATION_READER_VERSION, Semantic, "A call of a session-registered native Rust UDF (`UdfFunction`, by name and version)."),
+    (sample, Sample, POST_MIGRATION_READER_VERSION, Semantic, "The `Sample` node (`TABLESAMPLE`: Spark's Bernoulli sample of each input partition from `XORShiftRandom(seed + partition)`)."),
+    (second_offsets, SecondOffsets, POST_MIGRATION_READER_VERSION, Semantic, "A call of `to_json`, `to_csv` or `to_xml` under `spark.sql.files.supportSecondOffsetFormat = true` (the Spark 4 default): the default `timestampFormat` keeps the seconds of a zone offset (`[XXXXX]`). A reader without the feature would drop them (`XXX`), as every plan written before it did."),
     (session_zone_name, SessionZoneName, POST_MIGRATION_READER_VERSION, Semantic, "The configured session time zone name (`spark.sql.session.timeZone`) where it differs from the rendered offset; without it a worker shows the offset in `current_timezone()` and `VV`/`z` patterns."),
     (shared_subplan, SharedSubplan, POST_MIGRATION_READER_VERSION, Semantic, "Subplans run once per query and read by several `SharedRead` nodes (`WITH` bodies computed once)."),
     (sort_merge_join, SortMergeJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `SortMergeJoin` node: a join of its inputs sorted on the keys (a `MERGE` hint or `krishiv.exec.join.strategy`)."),
+    (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
+    (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
+    (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
+    (theta_sketch_aggregates, ThetaSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Theta aggregates (`theta_sketch_agg` and `theta_union_agg` with their folded lgNomEntries, `theta_intersection_agg`): a sketch per group."),
+    (time_precision_nanos, TimePrecisionNanos, POST_MIGRATION_READER_VERSION, Semantic, "A `TIME(p)` type with p in 7..9 (Spark 4.3's nanosecond `TIME`), alone or inside an array, map, struct or user-defined type: a reader that knows only `time_type` (p <= 6) would refuse it as corrupt. Such a type contributes this feature alone, not `time_type`; a `TIME(p <= 6)` elsewhere in the plan still adds `time_type` beside it."),
     (time_type, TimeType, POST_MIGRATION_READER_VERSION, Semantic, "The `TIME` type, with its precision."),
+    (timestamp_nanos_types, TimestampNanosTypes, POST_MIGRATION_READER_VERSION, Semantic, "The nanosecond timestamp types `TIMESTAMP_LTZ(p)` and `TIMESTAMP_NTZ(p)`, p in 7..9 (Spark 4.3, `spark.sql.timestampNanosTypes.enabled`; Arrow `Timestamp(Nanosecond)`), alone or inside an array, map, struct or user-defined type: an older reader knows neither the kinds nor the Arrow carrier."),
+    (tuple_sketch_aggregates, TupleSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Tuple aggregates (`tuple_sketch_agg_double`, `_integer`, `tuple_union_agg_*`, `tuple_intersection_agg_*`) with their folded lgNomEntries and summary mode: a sketch per group."),
+    (udt_type, UdtType, POST_MIGRATION_READER_VERSION, Semantic, "User-defined types (Spark `UserDefinedType`): stored as their SQL type, with the class names in the plan."),
     (union_loop, UnionLoop, POST_MIGRATION_READER_VERSION, Semantic, "The `UnionLoop` and `LoopRef` nodes (recursive common table expressions run as a loop)."),
     (variant_explode, VariantExplode, POST_MIGRATION_READER_VERSION, Semantic, "The `variant_explode` generator (and `variant_explode_outer`): the fields of a variant object or the elements of a variant array."),
     (variant_type, VariantType, POST_MIGRATION_READER_VERSION, Semantic, "The `VARIANT` type (Parquet Variant v1 values, unshredded in memory)."),
     (window, Window, 4, Semantic, "The `Window` node and its functions."),
+    (window_counter_diff, WindowCounterDiff, POST_MIGRATION_READER_VERSION, Semantic, "The window function `counter_diff` (Spark 4.3): the increase of a cumulative counter between rows, with an optional start time that marks resets."),
     (window_frame_offsets, WindowFrameOffsets, POST_MIGRATION_READER_VERSION, Semantic, "`ROWS` window frame bounds at an offset from the current row (`n PRECEDING`, `n FOLLOWING`)."),
     (window_group_limit, WindowGroupLimit, POST_MIGRATION_READER_VERSION, Optimization, "The `WindowGroupLimit` node (the rows of each partition within a rank)."),
     (window_offset_functions, WindowOffsetFunctions, POST_MIGRATION_READER_VERSION, Semantic, "The window functions `lag`, `lead` and `nth_value`."),
     (window_range_bounds, WindowRangeBounds, POST_MIGRATION_READER_VERSION, Semantic, "`RANGE` window frame bounds at a value distance from the current row's ordering key (`RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING`)."),
     (window_range_day_time_bounds, WindowRangeDayTimeBounds, POST_MIGRATION_READER_VERSION, Semantic, "`RANGE` window frame bounds that are a day-time interval over a timestamp ordering key (`RANGE BETWEEN INTERVAL '1' DAY PRECEDING AND CURRENT ROW`): whole days on the session zone's clock for a `TIMESTAMP`, elapsed time below a day."),
     (window_range_month_bounds, WindowRangeMonthBounds, POST_MIGRATION_READER_VERSION, Semantic, "`RANGE` window frame bounds that are a year-month interval, moving a date or timestamp ordering key by calendar months (`RANGE BETWEEN CURRENT ROW AND INTERVAL '1' MONTH FOLLOWING`)."),
+    (write_bucketed, WriteBucketed, POST_MIGRATION_READER_VERSION, Semantic, "A `WritePlan` with a bucket column: the writer drops it from the files, names each file with its bucket id and expects the rows sorted by partition, bucket and `sortBy` columns; a reader without it would write the bucket id as data."),
     (write_column_types, WriteColumnTypes, POST_MIGRATION_READER_VERSION, Semantic, "A `WritePlan` naming the Spark types of input columns whose Arrow type doesn't say them (an interval's fields): without them a file's footer and text forms would use other fields."),
     (write_plan, WritePlan, POST_MIGRATION_READER_VERSION, Semantic, "The `WriteFiles` node's `WritePlan` (format, store, directory, job id and file limits): the file sink is built at instantiation from it with the task's partition and attempt."),
 }
@@ -226,17 +257,38 @@ pub enum Construct<'a> {
     /// output schema or of an aggregate's result element, or a child field
     /// of an Arrow type): its metadata can name the Spark type.
     ArrowField(&'a arrow_schema::Field),
+    /// The same Arrow field, for the `TIME` precision its metadata names: a
+    /// field can hold both a collated string and a nanosecond `TIME`.
+    ArrowFieldTime(&'a arrow_schema::Field),
     /// A lambda expression or variable: the bound body of a higher-order
     /// function's argument.
     Lambda,
     /// An expression pinned to an ANSI mode (`ResolvedExpr::EvalMode`).
     EvalMode,
+    /// A `WritePlan` with a bucket column.
+    WriteBucketed,
     /// A `WritePlan` naming the Spark types of input columns.
     WriteColumnTypes,
+    /// The type of a nested literal (array, map or struct): a nested type
+    /// the literal carries itself, so `nested_types` is listed with
+    /// `nested_literals`.
+    NestedLiteralType,
+    /// The schema a file read declares (`ReadSource::Files.schema`).
+    FileSourceSchema,
+    /// A scan of a local relation (`ReadSource::Local`).
+    LocalRelationSource,
+    /// A declared schema's struct type, written as one nested type (so
+    /// `nested_types` is listed with `file_source_schema`).
+    SchemaType,
     /// A `Generate` node's generator.
     Generator(krishiv_plan::GeneratorKind),
     /// A hash join's probe selection (`HashJoinPlan.select`).
     ProbeSelect,
+    /// A hash join's runtime filter collected as a bound from a build
+    /// column (`JoinFilterPlan::column`, a one-sided range).
+    JoinFilterBound,
+    /// A Python UDF's eval type (of a call or a relation node's UDF).
+    PythonEvalType(krishiv_plan::PythonEvalType),
 }
 
 /// The feature a type needs on its own. The walk reports a type inside an
@@ -247,15 +299,60 @@ pub enum Construct<'a> {
 /// mapped there, and classified here.
 fn type_feature(t: &DataType) -> Option<Feature> {
     match t {
+        DataType::Time { precision } if *precision > MICROS_TIME_PRECISION => {
+            Some(Feature::TimePrecisionNanos)
+        }
         DataType::Time { .. } => Some(Feature::TimeType),
+        DataType::TimestampNanos { .. } | DataType::TimestampNtzNanos { .. } => {
+            Some(Feature::TimestampNanosTypes)
+        }
         DataType::Geometry { .. } | DataType::Geography { .. } => Some(Feature::GeoTypes),
         DataType::YearMonthInterval { .. }
         | DataType::DayTimeInterval { .. }
         | DataType::CalendarInterval => Some(Feature::IntervalTypes),
+        DataType::CollatedString(c) if c.is_indeterminate() => {
+            Some(Feature::IndeterminateCollation)
+        }
         DataType::CollatedString(c) if !c.is_utf8_binary() => Some(Feature::CollatedStrings),
         DataType::Variant => Some(Feature::VariantType),
+        DataType::Udt(_) => Some(Feature::UdtType),
         _ => t.is_nested().then_some(Feature::NestedTypes),
     }
+}
+
+/// The highest `TIME` precision a reader with only `time_type` decodes.
+const MICROS_TIME_PRECISION: u8 = 6;
+
+/// Whether `t` is or holds a `TIME` with a precision past microseconds.
+fn nanos_time(t: &DataType) -> bool {
+    match t {
+        DataType::Time { precision } => *precision > MICROS_TIME_PRECISION,
+        DataType::Array(a) => nanos_time(a.element_type()),
+        DataType::Map(m) => nanos_time(m.key_type()) || nanos_time(m.value_type()),
+        DataType::Struct(s) => s.fields().iter().any(|x| nanos_time(x.data_type())),
+        DataType::Udt(u) => nanos_time(u.sql_type()),
+        _ => false,
+    }
+}
+
+/// The Spark type an Arrow field's [`SPARK_TYPE_METADATA_KEY`] tag names,
+/// read as `DataType::from_arrow_field` reads it: the engine's JSON form for
+/// a type that is or holds a user-defined type, DDL otherwise. A malformed
+/// tag is the reader's to refuse, not a feature.
+fn tag_type(field: &arrow_schema::Field) -> Option<DataType> {
+    let tag = field.metadata().get(SPARK_TYPE_METADATA_KEY)?;
+    if tag.starts_with('{') {
+        DataType::from_canonical_json(tag).ok()
+    } else {
+        krishiv_types::parse_data_type(tag).ok()
+    }
+}
+
+/// Whether an Arrow field's tag names a type that is or holds a nanosecond
+/// `TIME` (a user-defined type over one included): the carrier
+/// (`Time64(ns)`) is the same at every precision.
+fn nanos_time_field(field: &arrow_schema::Field) -> bool {
+    tag_type(field).is_some_and(|t| nanos_time(&t))
 }
 
 /// Whether `t` is or holds a collated string.
@@ -265,6 +362,7 @@ fn collated(t: &DataType) -> bool {
         DataType::Array(a) => collated(a.element_type()),
         DataType::Map(m) => collated(m.key_type()) || collated(m.value_type()),
         DataType::Struct(s) => s.fields().iter().any(|x| collated(x.data_type())),
+        DataType::Udt(u) => collated(u.sql_type()),
         _ => false,
     }
 }
@@ -273,17 +371,67 @@ fn collated(t: &DataType) -> bool {
 /// that is or holds a collated string: the carrier (`Utf8View`) alone says
 /// `string`. A malformed tag is the reader's to refuse, not a feature.
 fn collated_field(field: &arrow_schema::Field) -> bool {
+    tag_type(field).is_some_and(|t| collated(&t))
+}
+
+/// Whether `t` is or holds a string of the INDETERMINATE collation.
+fn indeterminate(t: &DataType) -> bool {
+    match t {
+        DataType::CollatedString(c) => c.is_indeterminate(),
+        DataType::Array(a) => indeterminate(a.element_type()),
+        DataType::Map(m) => indeterminate(m.key_type()) || indeterminate(m.value_type()),
+        DataType::Struct(s) => s.fields().iter().any(|x| indeterminate(x.data_type())),
+        DataType::Udt(u) => indeterminate(u.sql_type()),
+        _ => false,
+    }
+}
+
+/// Whether an Arrow field's tag names the INDETERMINATE collation, alone or inside an array, map,
+/// struct or user-defined type. A DDL tag (`string collate null`) is matched as text, since
+/// `parse_data_type` refuses it; a JSON tag is parsed, since its form may be `spark.null` in a
+/// field's `__COLLATIONS` (a user-defined type over a struct) with no `collate null` in the text.
+fn indeterminate_field(field: &arrow_schema::Field) -> bool {
     field
         .metadata()
         .get(SPARK_TYPE_METADATA_KEY)
-        .and_then(|tag| krishiv_types::parse_data_type(tag).ok())
-        .is_some_and(|t| collated(&t))
+        .is_some_and(|tag| tag.contains("collate null"))
+        || tag_type(field).is_some_and(|t| indeterminate(&t))
+}
+
+/// The constructs of a source a plan reads or writes: a declared file schema, or the stored
+/// batches of a local relation. Inferred file reads and table reads need nothing here (the
+/// encoder refuses a table read it cannot write).
+fn visit_read_source<'a>(source: &'a krishiv_plan::ReadSource, f: &mut impl FnMut(Construct<'a>)) {
+    match source {
+        krishiv_plan::ReadSource::Files {
+            schema: Some(schema),
+            ..
+        } => {
+            f(Construct::FileSourceSchema);
+            f(Construct::SchemaType);
+            schema
+                .fields()
+                .iter()
+                .for_each(|x| visit_type(x.data_type(), f));
+        }
+        // The stored batches' Arrow schema travels in the plan, so its fields are classified like
+        // any schema the plan writes.
+        krishiv_plan::ReadSource::Local(l) => {
+            f(Construct::LocalRelationSource);
+            l.schema()
+                .fields()
+                .iter()
+                .for_each(|field| visit_arrow_field(field, f));
+        }
+        _ => {}
+    }
 }
 
 /// `field`, its type and every field and type inside it as constructs: the
 /// tag of a field at any depth can name a collated type.
 fn visit_arrow_field<'a>(field: &'a arrow_schema::Field, f: &mut impl FnMut(Construct<'a>)) {
     f(Construct::ArrowField(field));
+    f(Construct::ArrowFieldTime(field));
     visit_arrow(field.data_type(), f);
 }
 
@@ -298,6 +446,8 @@ fn visit_type<'a>(t: &'a DataType, f: &mut impl FnMut(Construct<'a>)) {
             visit_type(m.value_type(), f);
         }
         DataType::Struct(s) => s.fields().iter().for_each(|x| visit_type(x.data_type(), f)),
+        // A user-defined type is stored as its SQL type: what that holds is a construct too.
+        DataType::Udt(u) => visit_type(u.sql_type(), f),
         _ => {}
     }
 }
@@ -372,7 +522,10 @@ fn arrow_nested(t: &arrow_schema::DataType) -> bool {
 /// excludes it (it is `calendar_struct`).
 pub(crate) fn arrow_type_is_nested(t: &arrow_schema::DataType) -> bool {
     // A variant's carrier is one value, not a struct: it needs `variant_type`, not `nested_types`.
-    !krishiv_types::arrow::is_variant_struct(t) && arrow_nested(t)
+    // Nor is a vector carrier: it needs `fixed_size_list_carrier`.
+    !krishiv_types::arrow::is_variant_struct(t)
+        && !matches!(t, arrow_schema::DataType::FixedSizeList(..))
+        && arrow_nested(t)
 }
 
 /// The feature `construct` needs, or `None` for the epoch-1 baseline.
@@ -395,9 +548,22 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::SharedRead { .. } => Some(Feature::SharedSubplan),
             PhysNode::ExchangeSource { .. } => Some(Feature::ExchangeSource),
             PhysNode::UnionLoop { .. } | PhysNode::LoopRef { .. } => Some(Feature::UnionLoop),
+            PhysNode::SortMergeJoin(j) if j.as_of.is_some() => Some(Feature::AsOfJoin),
             PhysNode::SortMergeJoin(_) => Some(Feature::SortMergeJoin),
             PhysNode::WindowGroupLimit { .. } => Some(Feature::WindowGroupLimit),
             PhysNode::PythonEval { .. } => Some(Feature::PythonUdf),
+            PhysNode::Sample { .. } => Some(Feature::Sample),
+            PhysNode::Tail { .. } => Some(Feature::Tail),
+            PhysNode::CollectMetrics { .. } => Some(Feature::Observe),
+            PhysNode::PythonAggregate {
+                window: Some(_), ..
+            } => Some(Feature::PythonUdfWindows),
+            PhysNode::PythonMap { .. }
+            | PhysNode::PythonGroupMap { .. }
+            | PhysNode::PythonCoGroupMap { .. }
+            | PhysNode::PythonAggregate { window: None, .. } => Some(Feature::PythonUdfRelations),
+            PhysNode::PythonUdtf { .. } => Some(Feature::PythonUdtf),
+            PhysNode::TableWrite { .. } => Some(Feature::TableWrite),
             // A partitioned write needs a reader that
             // lays files out by partition (the older fields would be
             // ignored and the rows written flat).
@@ -458,15 +624,24 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             WindowFunction::Offset { .. } | WindowFunction::NthValue { .. } => {
                 Some(Feature::WindowOffsetFunctions)
             }
+            WindowFunction::CounterDiff { .. } => Some(Feature::WindowCounterDiff),
         },
         // A lambda is plan data behind its own feature: a reader without
         // it misreads the higher-order call's argument.
         Construct::Lambda => Some(Feature::LambdaFunctions),
         Construct::EvalMode => Some(Feature::CapturedEvalMode),
+        Construct::WriteBucketed => Some(Feature::WriteBucketed),
         Construct::WriteColumnTypes => Some(Feature::WriteColumnTypes),
+        Construct::NestedLiteralType | Construct::SchemaType => Some(Feature::NestedTypes),
+        Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
+        Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
+        Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
+        // The scalar kinds came with `python_udf`; every other kind is newer.
+        Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
         Construct::Generator(kind) => match kind {
             krishiv_plan::GeneratorKind::VariantExplode => Some(Feature::VariantExplode),
+            krishiv_plan::GeneratorKind::PythonUdtf => Some(Feature::PythonUdfRelations),
             krishiv_plan::GeneratorKind::Explode
             | krishiv_plan::GeneratorKind::PosExplode
             | krishiv_plan::GeneratorKind::Inline => None,
@@ -477,9 +652,23 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         // arm walks the element, key, value and field types, so that
         // `array<variant>` needs it too.
         Construct::Type(t) => type_feature(t),
-        Construct::ArrowField(field) => collated_field(field).then_some(Feature::CollatedStrings),
+        Construct::ArrowField(field) => {
+            if indeterminate_field(field) {
+                Some(Feature::IndeterminateCollation)
+            } else {
+                collated_field(field).then_some(Feature::CollatedStrings)
+            }
+        }
+        Construct::ArrowFieldTime(field) => {
+            nanos_time_field(field).then_some(Feature::TimePrecisionNanos)
+        }
         Construct::ArrowType(t) => {
-            if arrow_time(t) {
+            if matches!(
+                t,
+                arrow_schema::DataType::Timestamp(arrow_schema::TimeUnit::Nanosecond, _)
+            ) {
+                Some(Feature::TimestampNanosTypes)
+            } else if arrow_time(t) {
                 Some(Feature::TimeType)
             } else if arrow_interval(t) {
                 Some(Feature::IntervalTypes)
@@ -489,6 +678,9 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             } else if krishiv_types::arrow::is_variant_struct(t) {
                 // A variant's carrier is one value, not a struct.
                 Some(Feature::VariantType)
+            } else if matches!(t, arrow_schema::DataType::FixedSizeList(..)) {
+                // A vector carrier is one value, not a nested type: a reader needs the carrier, not `nested_types`.
+                Some(Feature::FixedSizeListCarrier)
             } else {
                 arrow_nested(t).then_some(Feature::NestedTypes)
             }
@@ -497,6 +689,9 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             ExprNode::Resolved(ResolvedExpr::Field { .. }) => Some(Feature::StructField),
             ExprNode::Literal(Literal::CalendarInterval { .. }) => Some(Feature::IntervalTypes),
             ExprNode::Literal(Literal::Map(_)) => Some(Feature::OptionsMapLiterals),
+            ExprNode::Literal(
+                Literal::Array { .. } | Literal::KeyValueMap { .. } | Literal::Struct { .. },
+            ) => Some(Feature::NestedLiterals),
             // The year-month and day-time literal kinds predate the feature,
             // so a bare one stays baseline: whatever reads its column names
             // the interval type. As an argument nothing else may name it, and
@@ -555,9 +750,10 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | AggregateFunction::CovarPop => Some(Feature::MomentAggregates),
             AggregateFunction::AnyValue { .. }
             | AggregateFunction::MaxBy
-            | AggregateFunction::MinBy
-            | AggregateFunction::MaxByKeyFirst
-            | AggregateFunction::MinByKeyFirst => Some(Feature::AnyValueByAggregates),
+            | AggregateFunction::MinBy => Some(Feature::AnyValueByAggregates),
+            AggregateFunction::MaxByKeyFirst | AggregateFunction::MinByKeyFirst => {
+                Some(Feature::CollatedMinMax)
+            }
             AggregateFunction::CollectList
             | AggregateFunction::CollectSet
             | AggregateFunction::VectorSum
@@ -584,6 +780,24 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | AggregateFunction::PercentileApprox { .. }
             | AggregateFunction::PercentileDisc { .. }
             | AggregateFunction::ApproxCountDistinct { .. } => Some(Feature::PercentileAggregates),
+            AggregateFunction::HistogramNumeric { .. } => Some(Feature::HistogramNumeric),
+            AggregateFunction::BitmapConstructAgg
+            | AggregateFunction::BitmapOrAgg
+            | AggregateFunction::BitmapAndAgg => Some(Feature::BitmapAggregates),
+            AggregateFunction::HllSketchAgg { .. } | AggregateFunction::HllUnionAgg { .. } => {
+                Some(Feature::HllSketchAggregates)
+            }
+            AggregateFunction::TupleSketchAgg { .. }
+            | AggregateFunction::TupleUnionAgg { .. }
+            | AggregateFunction::TupleIntersectionAgg { .. } => {
+                Some(Feature::TupleSketchAggregates)
+            }
+            AggregateFunction::KllSketchAgg { .. } | AggregateFunction::KllMergeAgg { .. } => {
+                Some(Feature::KllSketchAggregates)
+            }
+            AggregateFunction::ThetaSketchAgg { .. }
+            | AggregateFunction::ThetaUnionAgg { .. }
+            | AggregateFunction::ThetaIntersectionAgg => Some(Feature::ThetaSketchAggregates),
             AggregateFunction::Udf(_) => Some(Feature::RustUdaf),
         },
         // Built-ins and registry functions travel by name; only a
@@ -644,6 +858,12 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             if j.select.is_some() {
                 f(Construct::ProbeSelect);
             }
+            if j.runtime_filters
+                .iter()
+                .any(|r| r.column.is_some() || r.options.side != krishiv_io::RangeSide::Both)
+            {
+                f(Construct::JoinFilterBound);
+            }
         }
         PhysNode::SortMergeJoin(j) => f(Construct::Join(j.join_type)),
         PhysNode::NestedLoopJoin(j) => f(Construct::Join(j.join_type)),
@@ -659,6 +879,17 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                     .for_each(|field| visit_arrow_field(field, f));
             }
         }
+        // The request's schema is classified by field, as an exchange's is.
+        // The target's source is written too (`TableRef.source`), so it is classified as a
+        // scan's is.
+        PhysNode::TableWrite { request, table, .. } => {
+            visit_read_source(&table.source, f);
+            request
+                .input_schema()
+                .fields()
+                .iter()
+                .for_each(|field| visit_arrow_field(field, f));
+        }
         // A reduce fragment may name a type only in the schema it reads
         // (a sort by column index above it), so the schema is classified
         // by field, as the plan's output schema is.
@@ -673,24 +904,38 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .iter()
                 .for_each(|field| visit_arrow_field(field, f));
         }
-        PhysNode::Scan(_)
-        | PhysNode::LateFetch { .. }
-        | PhysNode::OneRow
+        PhysNode::Scan(scan) | PhysNode::LateFetch { scan, .. } => {
+            visit_read_source(&scan.scan.source, f);
+        }
+        PhysNode::OneRow
         | PhysNode::SharedRead { .. }
         | PhysNode::UnionLoop { .. }
         | PhysNode::LoopRef { .. }
         | PhysNode::Range(_)
         | PhysNode::Filter { .. }
         | PhysNode::Limit { .. }
+        | PhysNode::Tail { .. }
         | PhysNode::ReplicateRows { .. }
+        | PhysNode::Sample { .. }
         | PhysNode::Sort { .. }
         | PhysNode::TopN { .. }
         | PhysNode::WindowGroupLimit { .. }
         | PhysNode::PythonEval { .. }
+        | PhysNode::CollectMetrics { .. }
+        | PhysNode::PythonAggregate { .. }
         | PhysNode::Union { .. } => {}
+        PhysNode::PythonMap { udf, .. }
+        | PhysNode::PythonGroupMap { udf, .. }
+        | PhysNode::PythonCoGroupMap { udf, .. }
+        | PhysNode::PythonUdtf { udf, .. } => {
+            f(Construct::PythonEvalType(udf.udf.eval_type));
+        }
         PhysNode::WriteFiles { write, .. } => {
             if write.as_ref().is_some_and(|w| !w.column_types.is_empty()) {
                 f(Construct::WriteColumnTypes);
+            }
+            if write.as_ref().is_some_and(|w| w.bucket.is_some()) {
+                f(Construct::WriteBucketed);
             }
         }
     }
@@ -711,9 +956,41 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             f(Construct::EvalMode);
         }
         f(Construct::Expr(e));
+        nested_literal_types(e, f);
         // A UDF call hides in any expression of the node (`exprs_of`
         // already yields every descendant, so one node check is enough).
         functions_in(e, f);
+    }
+}
+
+/// A nested literal's type as constructs: the literal itself is a nested type
+/// (`nested_types`), and the types inside it are visited as any type is
+/// (`array<time(3)>` needs `time_type` too).
+fn nested_literal_types<'a>(e: &'a Expr, f: &mut impl FnMut(Construct<'a>)) {
+    let ExprNode::Literal(l) = &e.node else {
+        return;
+    };
+    match l {
+        Literal::Array { data_type, .. } => {
+            f(Construct::NestedLiteralType);
+            visit_type(data_type.element_type(), f);
+        }
+        Literal::KeyValueMap { data_type, .. } => {
+            f(Construct::NestedLiteralType);
+            visit_type(data_type.key_type(), f);
+            visit_type(data_type.value_type(), f);
+        }
+        Literal::Struct { data_type, .. } => {
+            f(Construct::NestedLiteralType);
+            data_type
+                .fields()
+                .iter()
+                .for_each(|x| visit_type(x.data_type(), f));
+        }
+        // Scalars and the options map have no type of their own to visit;
+        // `Literal` is non-exhaustive, and a kind added later fails to encode
+        // (`encode::literal`) until it is handled there.
+        _ => {}
     }
 }
 
@@ -723,7 +1000,8 @@ fn arrow_types_of(node: &PhysNode) -> Vec<&arrow_schema::DataType> {
         match function {
             WindowFunction::Aggregate(a) => out.push(&a.arg_type),
             WindowFunction::Offset { data_type, .. }
-            | WindowFunction::NthValue { data_type, .. } => out.push(data_type),
+            | WindowFunction::NthValue { data_type, .. }
+            | WindowFunction::CounterDiff { data_type, .. } => out.push(data_type),
             WindowFunction::RowNumber
             | WindowFunction::Rank
             | WindowFunction::DenseRank
@@ -780,8 +1058,19 @@ fn types_of<'a>(node: &'a PhysNode) -> Vec<&'a DataType> {
     if let PhysNode::Scan(scan) | PhysNode::LateFetch { scan, .. } = node {
         out.extend(scan.scan.output.iter().map(|c| &c.data_type));
     }
+    if let PhysNode::TableWrite { table, .. } = node {
+        out.extend(table.output.iter().map(|c| &c.data_type));
+    }
     if let PhysNode::WriteFiles { write: Some(w), .. } = node {
         out.extend(w.column_types.values());
+    }
+    if let PhysNode::PythonMap { udf, .. }
+    | PhysNode::PythonGroupMap { udf, .. }
+    | PhysNode::PythonCoGroupMap { udf, .. }
+    | PhysNode::PythonUdtf { udf, .. } = node
+    {
+        out.extend(udf.sides.iter().flat_map(|s| &s.types));
+        out.extend(udf.output.iter().map(|c| &c.data_type));
     }
     out
 }
@@ -806,7 +1095,9 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         }
         PhysNode::ReplicateRows { count, .. } => roots.push(count),
         PhysNode::Generate { arg, .. } => roots.push(arg),
-        PhysNode::PythonEval { calls, .. } => roots.extend(calls.iter().map(|c| &c.call)),
+        PhysNode::PythonEval { calls, .. } | PhysNode::PythonAggregate { calls, .. } => {
+            roots.extend(calls.iter().map(|c| &c.call));
+        }
         PhysNode::HashJoin(j) => {
             roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts));
             roots.extend(
@@ -816,24 +1107,48 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
                     .map(|f| &f.predicate),
             );
         }
-        PhysNode::SortMergeJoin(j) => roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts)),
+        PhysNode::SortMergeJoin(j) => {
+            roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts));
+            // The as-of distance is an expression too: it may carry an `EvalMode`.
+            roots.extend(
+                j.as_of
+                    .iter()
+                    .flat_map(|a| a.distance.iter())
+                    .flat_map(|d| &d.conjuncts),
+            );
+        }
         PhysNode::NestedLoopJoin(j) => roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts)),
+        PhysNode::TableWrite { request, .. } => match request {
+            TableWriteRequest::Write(w) => {
+                if let WriteMode::OverwriteByFilter(filter) = &w.mode {
+                    roots.push(filter);
+                }
+            }
+            TableWriteRequest::RowLevel(r) => roots.extend(r.read_filter.iter()),
+        },
         PhysNode::OneRow
         | PhysNode::SharedRead { .. }
         | PhysNode::LateFetch { .. }
         | PhysNode::UnionLoop { .. }
         | PhysNode::LoopRef { .. }
         | PhysNode::Limit { .. }
+        | PhysNode::Tail { .. }
+        | PhysNode::Sample { .. }
         | PhysNode::Range(_)
         | PhysNode::Sort { .. }
         | PhysNode::TopN { .. }
         | PhysNode::Window { .. }
         | PhysNode::WindowGroupLimit { .. }
         | PhysNode::Aggregate { .. }
+        | PhysNode::CollectMetrics { .. }
         | PhysNode::Union { .. }
         | PhysNode::WriteFiles { .. }
         | PhysNode::Exchange(_)
-        | PhysNode::ExchangeSource { .. } => {}
+        | PhysNode::ExchangeSource { .. }
+        | PhysNode::PythonMap { .. }
+        | PhysNode::PythonGroupMap { .. }
+        | PhysNode::PythonCoGroupMap { .. }
+        | PhysNode::PythonUdtf { .. } => {}
     }
     // Expressions share subtrees: each is visited once.
     let mut seen = std::collections::HashSet::new();
@@ -860,7 +1175,32 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
 fn functions_in<'a>(e: &'a Arc<Expr>, f: &mut impl FnMut(Construct<'a>)) {
     if let ExprNode::Resolved(ResolvedExpr::Function(c)) = &e.node {
         f(Construct::Function(&c.id));
+        if let FunctionId::PythonUdf { eval_type, .. } = &c.id {
+            f(Construct::PythonEvalType(*eval_type));
+        }
     }
+}
+
+/// Whether a plan under `roots` calls `to_json`, `to_csv` or `to_xml`: the functions whose
+/// default `timestampFormat` the `second_offsets` setting picks.
+pub(crate) fn formats_offsets<'a>(roots: impl IntoIterator<Item = &'a PhysNode>) -> bool {
+    let mut found = false;
+    let mut stack: Vec<&PhysNode> = roots.into_iter().collect();
+    while let Some(node) = stack.pop() {
+        constructs_of(node, &mut |c| {
+            if let Construct::Function(FunctionId::Registry { name, .. }) = c
+                && matches!(name.as_str(), "to_json" | "to_csv" | "to_xml")
+            {
+                found = true;
+            }
+        });
+        if found {
+            return true;
+        }
+        stack.extend(node.children());
+        stack.extend(node.measure());
+    }
+    false
 }
 
 /// The features `plan` uses: a pure function of its content. Subquery plans
@@ -882,8 +1222,14 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
     if plan.env().legacy_time_parser {
         out.insert(Feature::LegacyTimeParser);
     }
+    if !plan.env().no_second_offsets && formats_offsets(plan.roots()) {
+        out.insert(Feature::SecondOffsets);
+    }
     if plan.env().binary_output_style.is_some() {
         out.insert(Feature::BinaryOutputStyle);
+    }
+    if plan.env().spark_version.is_some() {
+        out.insert(Feature::SparkVersion);
     }
     if plan.env().zone_name.is_some() {
         out.insert(Feature::SessionZoneName);
@@ -904,6 +1250,7 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
             out.extend(feature_of(c));
         });
         stack.extend(node.children());
+        stack.extend(node.measure());
     }
     for field in plan.schema().fields() {
         visit_arrow_field(field, &mut |c| out.extend(feature_of(c)));

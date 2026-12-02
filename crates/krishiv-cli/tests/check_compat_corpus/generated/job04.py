@@ -2,7 +2,8 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.kll_sketch_to_string_double("a"), F.col("b"))
-df = df.select(F.left("a"), F.col("b"))
-df = df.select(F.approx_top_k("a"), F.col("b"))
-df = df.select(F.legacy_fn_38("a"), F.col("b"))
+df = spark.sql("SELECT rpad(a) FROM t4")
+df = df.select(F.greatest("a"), F.col("b"))
+df = spark.sql("SELECT python_worker_logs(a) FROM t4")
+df = df.select(F.array_size("a"), F.col("b"))
+df = df.select(F.python_worker_logs("a"), F.col("b"))

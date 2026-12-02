@@ -1,0 +1,21 @@
+{
+  "cases": {
+    "fn-aggregate": [
+      10
+    ],
+    "parser-pipe-collate": [
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17
+    ],
+    "sql-commands": [
+      7
+    ]
+  },
+  "file": "hll",
+  "format_version": 1
+}

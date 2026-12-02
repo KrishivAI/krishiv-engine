@@ -50,13 +50,28 @@ pub const FILE_SOURCE_OPTIONS: &[&str] = &[
     "maxRecordsPerFile",
     "partitionOverwriteMode",
     "timeZone",
+    // The write's idempotency key (E34): read by the session's commit log, never by a format.
+    "krishiv.write.idempotencyKey",
 ];
 
 /// The type of an option value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionKind {
-    /// `true` / `false`, case-insensitive.
+    /// `true` / `false`, case-insensitive, trimmed.
     Bool,
+    /// `true` / `false` as Scala's `toBoolean` reads them (the JSON flags,
+    /// CSV `multiLine` and `enableDateTimeParsingFallback`): Java's
+    /// `equalsIgnoreCase`, not trimmed; anything else is
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` (Spark: a plain
+    /// `IllegalArgumentException`).
+    ToBoolean,
+    /// `true` / `false` as `CSVOptions.getBool` reads them: lower-cased,
+    /// not trimmed; anything else is `_LEGACY_ERROR_TEMP_2147`.
+    GetBool,
+    /// `true` / `false` as a data source's `DataSourceOptions` cast reads
+    /// them (Avro's flags): Java's `equalsIgnoreCase`, not trimmed; anything
+    /// else is `STDS_INVALID_OPTION_VALUE.WITH_MESSAGE`.
+    SourceBoolean,
     /// An integer within `min..=max`.
     Int {
         /// Smallest value.
@@ -70,6 +85,17 @@ pub enum OptionKind {
     Enum(&'static [&'static str]),
     /// A secret (an encryption key, a password): never printed.
     Secret,
+}
+
+impl OptionKind {
+    /// Whether the value is a boolean (any of the three readings).
+    #[must_use]
+    pub const fn is_bool(self) -> bool {
+        matches!(
+            self,
+            Self::Bool | Self::ToBoolean | Self::GetBool | Self::SourceBoolean
+        )
+    }
 }
 
 /// The default of an option.
@@ -98,7 +124,8 @@ pub struct OptionSpec {
     /// `spark.sql.parquet.mergeSchema`.
     pub conf_fallback: Option<&'static str>,
     /// Whether the value changes how file metadata decodes (a footer
-    /// decryption key): its fingerprint joins the metadata cache key.
+    /// decryption key, the compression suffix rules): its fingerprint joins
+    /// the metadata cache key.
     pub metadata_key: bool,
     /// One-line description.
     pub doc: &'static str,
@@ -167,6 +194,19 @@ pub struct FormatOptions {
     values: BTreeMap<&'static str, Value>,
     ignored: Vec<String>,
     write_seed: Option<String>,
+    /// The per-read `ignoreCorruptFiles` and `ignoreMissingFiles` options,
+    /// when given: they take precedence over the session conf
+    /// ([`crate::ScanOptions::for_read`]), as Spark's `FileSourceOptions`.
+    file_source: FileSourceFlags,
+}
+
+/// The framework options of [`FILE_SOURCE_OPTIONS`] that change how a read
+/// treats a file it cannot read; `None` when the read leaves the session
+/// conf in charge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FileSourceFlags {
+    ignore_corrupt_files: Option<bool>,
+    ignore_missing_files: Option<bool>,
 }
 
 impl fmt::Debug for FormatOptions {
@@ -176,7 +216,19 @@ impl fmt::Debug for FormatOptions {
             .field("values", &self.values)
             .field("ignored", &self.ignored)
             .field("write_seed", &self.write_seed)
+            .field("file_source", &self.file_source)
             .finish()
+    }
+}
+
+impl FormatOptions {
+    /// Whether `other` reads as these options do: the same format and the
+    /// same values (session fallbacks included) and ignored options.
+    pub(crate) fn same_read(&self, other: &Self) -> bool {
+        std::ptr::eq(self.schema, other.schema)
+            && self.values == other.values
+            && self.ignored == other.ignored
+            && self.file_source == other.file_source
     }
 }
 
@@ -207,9 +259,18 @@ impl OptionSchema {
         let mut values = BTreeMap::new();
         let mut ignored = Vec::new();
         let mut warnings = Vec::new();
+        let mut file_source = FileSourceFlags::default();
         for (key, value) in user {
             if let Some(spec) = self.spec(key) {
-                values.insert(spec.name, self.typed(spec, key, value)?);
+                // A format that declares a framework flag itself (CSV and
+                // JSON declare `ignoreCorruptFiles` for inference) reads it
+                // as the framework does and still gives the scan its
+                // per-read value.
+                let typed = match self.file_source_flag(&mut file_source, key, value)? {
+                    Some(b) => Value::Bool(b),
+                    None => self.typed(spec, key, value)?,
+                };
+                values.insert(spec.name, typed);
             } else if is_store_option(key) {
                 // Object-store configuration (`fs.s3a.*`, `fs.gs.*`,
                 // `fs.azure.*`): resolved by the store layer from the same
@@ -218,9 +279,12 @@ impl OptionSchema {
                 // `OptionValue`'s `Display` prints plain values as given
                 // and secrets redacted, so only non-secrets are visible.
                 ignored.push(format!("{key}={value}"));
-            } else if !FILE_SOURCE_OPTIONS
-                .iter()
-                .any(|o| o.eq_ignore_ascii_case(key))
+            } else if self
+                .file_source_flag(&mut file_source, key, value)?
+                .is_none()
+                && !FILE_SOURCE_OPTIONS
+                    .iter()
+                    .any(|o| o.eq_ignore_ascii_case(key))
             {
                 let suggestion = self.closest(key);
                 if strict {
@@ -248,6 +312,12 @@ impl OptionSchema {
             }
             let fallback = spec.conf_fallback.and_then(|k| conf_value(session, k));
             if let Some(raw) = fallback {
+                // A boolean conf is trimmed (`booleanConf`), an option not.
+                let raw = if spec.kind.is_bool() {
+                    raw.trim().to_owned()
+                } else {
+                    raw
+                };
                 let v = OptionValue::from_user(spec.name, raw);
                 values.insert(spec.name, self.typed(spec, spec.name, &v)?);
             } else if let Some(v) = default_value(spec.default) {
@@ -260,9 +330,38 @@ impl OptionSchema {
                 values,
                 ignored,
                 write_seed: None,
+                file_source,
             },
             warnings,
         ))
+    }
+
+    /// `user` without the options named as their own session conf
+    /// (`spark.sql.timeType.enabled`, `krishiv.io.text.timeNanos`, CSV's
+    /// `spark.sql.csv.parser.columnPruning.enabled`). Spark reads those from
+    /// `SQLConf` only and ignores a read or write option of that name, so
+    /// the session value (or the plan-carried one, see
+    /// [`Self::with_conf_fallbacks`]) decides. Call it where user options
+    /// enter a query, before [`Self::parse`] or `with_conf_fallbacks`.
+    #[must_use]
+    pub fn without_session_confs<'a>(
+        &self,
+        user: &'a BTreeMap<String, OptionValue>,
+    ) -> std::borrow::Cow<'a, BTreeMap<String, OptionValue>> {
+        let session_only = |k: &str| {
+            self.options
+                .iter()
+                .any(|s| s.conf_fallback == Some(s.name) && s.name.eq_ignore_ascii_case(k))
+        };
+        if !user.keys().any(|k| session_only(k)) {
+            return std::borrow::Cow::Borrowed(user);
+        }
+        std::borrow::Cow::Owned(
+            user.iter()
+                .filter(|(k, _)| !session_only(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )
     }
 
     /// `user` with the value `session` gives each conf fallback the user
@@ -295,6 +394,13 @@ impl OptionSchema {
                 continue;
             }
             if let Some(raw) = conf_value(session, conf) {
+                // Spark trims a boolean conf (`booleanConf`), but an option
+                // is not trimmed (`toBoolean`): carry the conf as it reads.
+                let raw = if spec.kind.is_bool() {
+                    raw.trim().to_owned()
+                } else {
+                    raw
+                };
                 out.insert(spec.name.to_owned(), OptionValue::from_user(spec.name, raw));
             }
         }
@@ -328,6 +434,16 @@ impl OptionSchema {
                     Err(self.invalid(key, raw, "expected `true` or `false`"))
                 }
             }
+            OptionKind::ToBoolean => {
+                krishiv_kernels::text::option_to_boolean(self.format, spec.name, raw)
+                    .map(Value::Bool)
+            }
+            OptionKind::GetBool => {
+                krishiv_kernels::text::option_get_bool(spec.name, raw).map(Value::Bool)
+            }
+            OptionKind::SourceBoolean => {
+                krishiv_kernels::text::option_source_boolean(spec.name, raw).map(Value::Bool)
+            }
             OptionKind::Int { min, max } => s
                 .parse::<i64>()
                 .ok()
@@ -345,6 +461,45 @@ impl OptionSchema {
                     self.invalid(key, raw, &format!("expected one of {}", allowed.join(", ")))
                 }),
             OptionKind::Secret => Err(self.invalid(key, raw, "unreachable")),
+        }
+    }
+
+    /// Records `key` in `flags` when it is a per-read framework flag
+    /// (`ignoreCorruptFiles`, `ignoreMissingFiles`) and returns its value;
+    /// `None` for any other key.
+    fn file_source_flag(
+        &self,
+        flags: &mut FileSourceFlags,
+        key: &str,
+        value: &OptionValue,
+    ) -> Result<Option<bool>> {
+        let slot = if key.eq_ignore_ascii_case("ignoreCorruptFiles") {
+            &mut flags.ignore_corrupt_files
+        } else if key.eq_ignore_ascii_case("ignoreMissingFiles") {
+            &mut flags.ignore_missing_files
+        } else {
+            return Ok(None);
+        };
+        let b = self.flag(key, value)?;
+        *slot = Some(b);
+        Ok(Some(b))
+    }
+
+    /// A boolean framework option (`ignoreCorruptFiles`, `ignoreMissingFiles`),
+    /// read as Spark's `FileSourceOptions` does (Scala's `toBoolean`): any
+    /// case, but not trimmed, so `" true "` is refused (Spark 4.2.0:
+    /// `IllegalArgumentException: For input string: " true "`). The SQL conf
+    /// of the same name is trimmed, as Spark's `booleanConf` is: `parse`'s
+    /// own fallback reads it through `typed`, and `with_conf_fallbacks`
+    /// carries a boolean conf trimmed.
+    fn flag(&self, key: &str, value: &OptionValue) -> Result<bool> {
+        let Some(raw) = value.as_plain() else {
+            return Err(self.invalid(key, "<secret>", "a secret is not allowed here"));
+        };
+        match raw {
+            s if s.eq_ignore_ascii_case("true") => Ok(true),
+            s if s.eq_ignore_ascii_case("false") => Ok(false),
+            _ => Err(self.invalid(key, raw, "expected `true` or `false`")),
         }
     }
 
@@ -433,7 +588,20 @@ impl FormatOptions {
             values,
             ignored: Vec::new(),
             write_seed: None,
+            file_source: FileSourceFlags::default(),
         }
+    }
+
+    /// The per-read `ignoreCorruptFiles` option, when given.
+    #[must_use]
+    pub fn ignore_corrupt_files(&self) -> Option<bool> {
+        self.file_source.ignore_corrupt_files
+    }
+
+    /// The per-read `ignoreMissingFiles` option, when given.
+    #[must_use]
+    pub fn ignore_missing_files(&self) -> Option<bool> {
+        self.file_source.ignore_missing_files
     }
 
     /// These options for the write of one file, seeded with `seed`: text

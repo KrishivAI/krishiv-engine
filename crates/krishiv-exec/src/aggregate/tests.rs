@@ -52,6 +52,8 @@ struct Opts {
     detailed: bool,
     /// `krishiv.exec.agg.directKeys`.
     direct: bool,
+    /// `krishiv.deterministicOrder`.
+    deterministic: bool,
 }
 
 impl Default for Opts {
@@ -63,6 +65,7 @@ impl Default for Opts {
             seed: Some(7),
             detailed: false,
             direct: true,
+            deterministic: false,
         }
     }
 }
@@ -134,6 +137,7 @@ async fn exec_with(
         agg_row_layout: rows,
         detailed_metrics: o.detailed,
         agg_direct_keys: o.direct,
+        deterministic_order: o.deterministic,
         ..ExecConfig::default()
     };
     let q = QueryContext::new(
@@ -172,6 +176,14 @@ fn spill_dir() -> (TestSpill, SpillScope) {
 
 /// [`spill_dir`] holding at most `max_bytes` of spill files.
 fn spill_dir_capped(max_bytes: u64) -> (TestSpill, SpillScope) {
+    spill_dir_with(&SpillConfig {
+        max_bytes,
+        ..SpillConfig::default()
+    })
+}
+
+/// [`spill_dir`] with `config`'s settings (its `dir` is replaced).
+fn spill_dir_with(config: &SpillConfig) -> (TestSpill, SpillScope) {
     let dir = tempfile::Builder::new()
         .prefix("krishiv-agg-")
         .tempdir()
@@ -180,8 +192,7 @@ fn spill_dir_capped(max_bytes: u64) -> (TestSpill, SpillScope) {
         // A path inside the temporary directory: the manager creates it
         // private (0700), whatever the umask.
         dir: dir.path().join("spill"),
-        max_bytes,
-        ..SpillConfig::default()
+        ..config.clone()
     })
     .unwrap();
     let scope = manager.scope().unwrap();
@@ -540,7 +551,9 @@ fn picks() -> Vec<(AggregateFunction, usize)> {
 }
 mod collect;
 mod disk;
+mod distinct_count;
 mod misc;
+mod output_filter;
 mod simple;
 mod spill_writers;
 mod structs;

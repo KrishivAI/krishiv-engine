@@ -66,6 +66,7 @@ impl Planner<'_> {
         let mut arg_at = Vec::with_capacity(calls.len());
         let mut lowered = Vec::with_capacity(calls.len());
         for c in &calls {
+            check_constants(&c.f)?;
             let l = lower(&c.f)
                 .ok_or_else(|| unsupported(&format!("the aggregate function {}", c.f.id.name())))?;
             let args = state_input(&c.f).map_or(l.args, |(columns, _)| columns.to_vec());
@@ -189,7 +190,14 @@ impl Planner<'_> {
         // gives its schema.
         let spec = aggregate_spec(&input.schema, &plan, &self.env, None);
         let schema = spec.output_schema()?;
-        aggregate_node(Arc::new(crate::physical::Unbuilt), spec, &plan.distinct)?;
+        // Validated as the worker builds it by default (the planner has no
+        // session config; the worker reads it at instantiation).
+        aggregate_node(
+            Arc::new(crate::physical::Unbuilt),
+            spec,
+            &plan.distinct,
+            crate::aggregate::distinct_count_at_merge(None),
+        )?;
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
         layout.extend(calls.iter().map(|c| c.id));
         // Grouping keys keep their attributes: a filter on one drops whole
@@ -259,7 +267,14 @@ impl Planner<'_> {
     ) -> Result<Planned> {
         let spec = aggregate_spec(&input.schema, &plan, &self.env, None);
         let schema = spec.output_schema()?;
-        aggregate_node(Arc::new(crate::physical::Unbuilt), spec, &plan.distinct)?;
+        // Validated as the worker builds it by default (the planner has no
+        // session config; the worker reads it at instantiation).
+        aggregate_node(
+            Arc::new(crate::physical::Unbuilt),
+            spec,
+            &plan.distinct,
+            crate::aggregate::distinct_count_at_merge(None),
+        )?;
         let k = plan.group_by.len();
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
         for _ in k..schema.fields().len() {
@@ -306,28 +321,31 @@ impl Planner<'_> {
             if f.kind != FunctionKind::Aggregate || f.distinct || f.filter.is_some() {
                 return Err(internal(&format!("{e} cannot run as a partial aggregate")));
             }
+            check_constants(f)?;
             let l = lower(f)
                 .ok_or_else(|| unsupported(&format!("the aggregate function {}", f.id.name())))?;
             if matches!(l.function, AggregateFunction::Udf(_)) {
                 return Err(unsupported("a partial aggregate of an aggregate UDF"));
             }
-            arg_at.push(wanted.len()..wanted.len() + l.args.len());
-            wanted.extend(l.args);
-            functions.push(l.function);
+            // A call over `StateInput` merges a previous partial's states and
+            // emits them again (the partial merge of `distinct_phases`; a
+            // rollup level computed from its parent, `rollup_chain`).
+            let merge = state_input(f);
+            let args = merge.map_or(l.args, |(columns, _)| columns.to_vec());
+            arg_at.push(wanted.len()..wanted.len() + args.len());
+            wanted.extend(args);
+            functions.push((l.function, merge.map(|(_, raw)| raw.clone())));
             names.push(e.to_string());
         }
         let (input, columns) = self.with_columns(input, &wanted)?;
         let k = keys.len();
         let mut aggregates = Vec::with_capacity(calls.len());
-        for ((function, at), name) in functions.into_iter().zip(arg_at).zip(&names) {
+        for (((function, raw), at), name) in functions.into_iter().zip(arg_at).zip(&names) {
             let args = columns[at].to_vec();
-            aggregates.push(aggregate_expr(
-                function,
-                args,
-                None,
-                &input.schema,
-                name.clone(),
-            )?);
+            aggregates.push(match raw {
+                Some(raw) => merging_expr(function, args, &raw, &input.schema, name.clone())?,
+                None => aggregate_expr(function, args, None, &input.schema, name.clone())?,
+            });
         }
         let plan = AggregatePlan {
             group_by: columns[..k].to_vec(),
@@ -337,7 +355,14 @@ impl Planner<'_> {
         };
         let spec = aggregate_spec(&input.schema, &plan, &self.env, None);
         let schema = spec.output_schema()?;
-        aggregate_node(Arc::new(crate::physical::Unbuilt), spec, &plan.distinct)?;
+        // Validated as the worker builds it by default (the planner has no
+        // session config; the worker reads it at instantiation).
+        aggregate_node(
+            Arc::new(crate::physical::Unbuilt),
+            spec,
+            &plan.distinct,
+            crate::aggregate::distinct_count_at_merge(None),
+        )?;
         // The optimizer typed the states without the executor's help.
         let produced = schema.fields().iter().skip(k).map(|f| f.data_type());
         let declared = states.iter().map(|c| c.data_type.to_arrow());
@@ -435,6 +460,92 @@ pub(super) struct Lowered {
     pub(super) args: Vec<Arc<Expr>>,
 }
 
+/// The `lgConfigK` literal of an `hll_sketch_agg` call: its value, `0` for a NULL (Spark reads `null` as an
+/// `Int` 0), `None` for anything that is not a constant.
+fn integer_literal(e: &Arc<Expr>) -> Option<i64> {
+    match &e.node {
+        ExprNode::Literal(Literal::Integer(v)) => Some(i64::from(*v)),
+        ExprNode::Literal(Literal::Null(_)) => Some(0),
+        _ => None,
+    }
+}
+
+/// The constants of the HLL aggregates, checked as Spark checks them when it builds the first buffer:
+/// `HLL_K_MUST_BE_CONSTANT` for an `lgConfigK` that is not a literal, `HLL_INVALID_LG_K` for one outside
+/// `4..=21` (a NULL is 0).
+pub(super) fn check_constants(f: &ResolvedFunction) -> Result<()> {
+    if f.id.name() == "hll_sketch_agg"
+        && let Some(k) = f.args.get(1)
+    {
+        let Some(v) = integer_literal(k) else {
+            return Err(krishiv_common::error::HllKMustBeConstant {
+                function: "`hll_sketch_agg`".to_owned(),
+            }
+            .into());
+        };
+        krishiv_functions::sketch::hll::check_lg_k(i32::try_from(v).unwrap_or(i32::MAX))?;
+    }
+    // Theta: `THETA_LG_NOM_ENTRIES_MUST_BE_CONSTANT` for a size that is not a literal, `SKETCH_INVALID_LG_NOM_ENTRIES`
+    // for one outside `4..=26` (a NULL is 0), named after the aggregate.
+    // Built-ins only: a native aggregate UDF may carry the same name.
+    if matches!(f.id, FunctionId::Registry { .. })
+        && matches!(f.id.name(), "theta_sketch_agg" | "theta_union_agg")
+        && let Some(k) = f.args.get(1)
+    {
+        let name = f.id.name();
+        let Some(v) = integer_literal(k) else {
+            return Err(krishiv_common::error::ThetaLgNomEntriesMustBeConstant {
+                function: format!("`{name}`"),
+            }
+            .into());
+        };
+        krishiv_functions::sketch::theta::check_lg_nom(i32::try_from(v).unwrap_or(i32::MAX), name)?;
+    }
+    Ok(())
+}
+
+/// The element type of a KLL aggregate's name.
+fn kll_type(name: &str) -> Option<krishiv_functions::sketch::kll::KllType> {
+    use krishiv_functions::sketch::kll::KllType;
+    match name.rsplit('_').next()? {
+        "bigint" => Some(KllType::Bigint),
+        "float" => Some(KllType::Float),
+        "double" => Some(KllType::Double),
+        _ => None,
+    }
+}
+
+/// The folded `k` of a KLL aggregate call: `Some(Some(k))` given, `Some(None)` omitted; `None` when it is not a
+/// literal in `8..=65535` (the analyzer checked it).
+fn kll_k(f: &ResolvedFunction) -> Option<Option<u16>> {
+    match f.args.get(1) {
+        None => Some(None),
+        Some(e) => u16::try_from(integer_literal(e)?).ok().map(Some),
+    }
+}
+
+/// The `lgNomEntries` and mode of a Tuple aggregate call (the analyzer checked them): `lg_at` and `mode_at` are their
+/// argument positions; an omitted one takes Spark's default (12, `sum`). `None` when one is not a literal.
+fn tuple_constants(
+    f: &ResolvedFunction,
+    lg_at: Option<usize>,
+    mode_at: usize,
+) -> Option<(u8, krishiv_functions::sketch::tuple::Mode)> {
+    use krishiv_functions::sketch::tuple::Mode;
+    let lg = match lg_at.and_then(|i| f.args.get(i)) {
+        None => 12,
+        Some(e) => u8::try_from(integer_literal(e)?).ok()?,
+    };
+    let mode = match f.args.get(mode_at) {
+        None => Mode::Sum,
+        Some(e) => match &e.node {
+            ExprNode::Literal(Literal::String(m)) => Mode::parse(m, f.id.name()).ok()?,
+            _ => return None,
+        },
+    };
+    Some((lg, mode))
+}
+
 /// `None` for a function the executor does not run as an aggregate.
 pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
     // Before the names: a UDF may be called as a built-in is (`count`).
@@ -528,6 +639,109 @@ pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
         "bit_and" if f.args.len() == 1 => (AggregateFunction::BitAnd, f.args.clone()),
         "bit_or" if f.args.len() == 1 => (AggregateFunction::BitOr, f.args.clone()),
         "bit_xor" if f.args.len() == 1 => (AggregateFunction::BitXor, f.args.clone()),
+        "bitmap_construct_agg" if f.args.len() == 1 => {
+            (AggregateFunction::BitmapConstructAgg, f.args.clone())
+        }
+        "bitmap_or_agg" if f.args.len() == 1 => (AggregateFunction::BitmapOrAgg, f.args.clone()),
+        "bitmap_and_agg" if f.args.len() == 1 => (AggregateFunction::BitmapAndAgg, f.args.clone()),
+        "hll_sketch_agg" if f.args.len() == 2 => {
+            let k = integer_literal(&f.args[1])?;
+            let lg_k = u8::try_from(k).ok()?;
+            (
+                AggregateFunction::HllSketchAgg { lg_k },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "theta_sketch_agg" if f.args.len() == 2 => {
+            let lg_nom = u8::try_from(integer_literal(&f.args[1])?).ok()?;
+            (
+                AggregateFunction::ThetaSketchAgg { lg_nom },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "theta_union_agg" if f.args.len() == 2 => {
+            let lg_nom = u8::try_from(integer_literal(&f.args[1])?).ok()?;
+            (
+                AggregateFunction::ThetaUnionAgg { lg_nom },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "theta_intersection_agg" if f.args.len() == 1 => {
+            (AggregateFunction::ThetaIntersectionAgg, f.args.clone())
+        }
+        "kll_sketch_agg_bigint" | "kll_sketch_agg_float" | "kll_sketch_agg_double"
+            if matches!(f.args.len(), 1 | 2) =>
+        {
+            let k = kll_k(f)?.unwrap_or(krishiv_functions::sketch::kll::DEFAULT_K);
+            (
+                AggregateFunction::KllSketchAgg {
+                    ty: kll_type(f.id.name())?,
+                    k,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "kll_merge_agg_bigint" | "kll_merge_agg_float" | "kll_merge_agg_double"
+            if matches!(f.args.len(), 1 | 2) =>
+        {
+            (
+                AggregateFunction::KllMergeAgg {
+                    ty: kll_type(f.id.name())?,
+                    k: kll_k(f)?,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "tuple_sketch_agg_double" | "tuple_sketch_agg_integer"
+            if (2..=4).contains(&f.args.len()) =>
+        {
+            let (lg_nom, mode) = tuple_constants(f, Some(2), 3)?;
+            (
+                AggregateFunction::TupleSketchAgg {
+                    integer: f.id.name().ends_with("integer"),
+                    lg_nom,
+                    mode,
+                },
+                vec![Arc::clone(&f.args[0]), Arc::clone(&f.args[1])],
+            )
+        }
+        "tuple_union_agg_double" | "tuple_union_agg_integer" if (1..=3).contains(&f.args.len()) => {
+            let (lg_nom, mode) = tuple_constants(f, Some(1), 2)?;
+            (
+                AggregateFunction::TupleUnionAgg {
+                    integer: f.id.name().ends_with("integer"),
+                    lg_nom,
+                    mode,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "tuple_intersection_agg_double" | "tuple_intersection_agg_integer"
+            if matches!(f.args.len(), 1 | 2) =>
+        {
+            let (_, mode) = tuple_constants(f, None, 1)?;
+            (
+                AggregateFunction::TupleIntersectionAgg {
+                    integer: f.id.name().ends_with("integer"),
+                    mode,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "hll_union_agg" if f.args.len() == 2 => {
+            // A NULL flag reads as false (Spark's `null.asInstanceOf[Boolean]`).
+            let allow = match &f.args[1].node {
+                ExprNode::Literal(Literal::Boolean(b)) => *b,
+                ExprNode::Literal(Literal::Null(_)) => false,
+                _ => return None,
+            };
+            (
+                AggregateFunction::HllUnionAgg {
+                    allow_different: allow,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
         "mode" => mode_lower(f)?,
         "listagg" => listagg_lower(f)?,
         "percentile" if f.args.len() == 3 => {
@@ -592,6 +806,15 @@ pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
                     reverse: *reverse,
                     legacy: *legacy,
                 },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "histogram_numeric" if f.args.len() == 2 => {
+            let ExprNode::Literal(krishiv_plan::Literal::Integer(nb)) = &f.args[1].node else {
+                return None;
+            };
+            (
+                AggregateFunction::HistogramNumeric { nb: *nb },
                 vec![Arc::clone(&f.args[0])],
             )
         }

@@ -311,9 +311,34 @@ fn syntax_errors_match_spark() {
     // Anything after the statement but `;`.
     let e = fail("CREATE FUNCTION f() RETURN 1 2");
     assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError);
-    // The Hive form (`AS 'class'`) is not a SQL function.
-    let sql = "CREATE FUNCTION f AS 'com.example.F'";
-    assert_eq!(fail(sql).span.text(sql), "AS");
+    // The Hive form (`AS 'class'`) parses permanent as well as temporary
+    // (Spark 4.2.0 creates `CREATE FUNCTION f AS 'x.Y'`); the engine has no
+    // JVM to load the class (SQL-15).
+    for sql in [
+        "CREATE FUNCTION f AS 'com.example.F'",
+        "CREATE FUNCTION db.f AS 'com.example.F' USING JAR 'a.jar'",
+    ] {
+        assert_eq!(
+            fail(sql).error.error_class(),
+            ErrorClass::KrishivJvmFunctionUnsupported,
+            "{sql}"
+        );
+    }
+    // The error names the function and the class, and suggests the built-in a stock Hive class stands for.
+    let e = fail(
+        "CREATE TEMPORARY FUNCTION my_nvl AS 'org.apache.hadoop.hive.ql.udf.generic.GenericUDFNvl'",
+    );
+    let text = e.error.to_string();
+    assert!(text.contains("my_nvl"), "{text}");
+    assert!(
+        !text.contains("GenericUDFNvl"),
+        "the class literal is not echoed: {text}"
+    );
+    assert_eq!(e.error.error_class().sql_state(), Some("0A000"));
+    assert_eq!(
+        text,
+        "[KRISHIV_JVM_FUNCTION_UNSUPPORTED] The function my_nvl is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. Use the built-in function `nvl` instead. SQLSTATE: 0A000"
+    );
 }
 
 #[test]
@@ -490,4 +515,40 @@ fn truncated_and_mutilated_statements_never_panic() {
             check(&kept.join(" "));
         }
     }
+}
+
+#[test]
+fn a_persisted_python_function_parses_as_its_own_statement() {
+    let options = ParserOptions::default();
+    let parsed = parse_statement(
+        "CREATE OR REPLACE FUNCTION f AS 'python' USING PYTHON 'g'",
+        &options,
+    )
+    .expect("parses");
+    let Statement::CreatePersistedFunction(f) = parsed else {
+        panic!("not a persisted function: {parsed:?}");
+    };
+    assert!(f.or_replace && !f.if_not_exists);
+    assert_eq!(f.registered, "g");
+    // A temporary one, or another class, is still the JVM refusal.
+    for (text, class) in [
+        (
+            "CREATE TEMPORARY FUNCTION f AS 'python' USING PYTHON 'g'",
+            ErrorClass::KrishivJvmFunctionUnsupported,
+        ),
+        (
+            "CREATE FUNCTION f AS 'com.example.F' USING PYTHON 'g'",
+            ErrorClass::ParseSyntaxError,
+        ),
+    ] {
+        let e = parse_statement(text, &options).expect_err(text);
+        assert_eq!(e.error.error_class(), class, "{text}");
+    }
+    // OR REPLACE with IF NOT EXISTS is Spark's own refusal for a routine.
+    let text = "CREATE OR REPLACE FUNCTION IF NOT EXISTS f AS 'python' USING PYTHON 'g'";
+    let e = parse_statement(text, &options).expect_err(text);
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::InvalidSqlSyntaxCreateRoutineWithIfNotExistsAndReplace
+    );
 }

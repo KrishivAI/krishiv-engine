@@ -2,7 +2,8 @@
 //! Admin and UI API server (layer L6).
 //!
 //! Serves the embedded SPA at `/` and the versioned REST surface under
-//! `/api/v1`. Binds loopback by default (ADR 0024); auth arrives later.
+//! `/api/v1`. Binds loopback by default (ADR 0024); guarded routes ask a
+//! [`guard::Guard`] (P3-T002).
 
 #![forbid(unsafe_code)]
 
@@ -23,14 +24,45 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "metrics-prometheus")]
 pub mod metrics;
 
+#[cfg(feature = "access-external")]
+pub mod access_external;
+pub mod admin;
+#[cfg(feature = "admin-api")]
+pub mod admin_v1;
+mod advice;
+pub mod drain;
+pub mod embed;
+pub mod guard;
 pub mod internal;
+pub mod pages;
+pub mod readiness;
+#[cfg(feature = "tls")]
+pub mod tls;
+pub mod udf_workers;
+mod workload;
 
+#[cfg(feature = "session")]
+pub mod embedded;
+#[cfg(feature = "session")]
+pub mod session_guard;
 #[cfg(feature = "session")]
 pub mod session_source;
 
+/// `GET /api/v1/version`, a deprecated alias of `GET /api/admin/v1/version` (design P3-T066 D6):
+/// answered with `Deprecation` (RFC 9745) and a `Link` to its successor, and removed at 1.0.
 async fn version() -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "application/json")],
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (
+                axum::http::HeaderName::from_static("deprecation"),
+                "@1794787200",
+            ),
+            (
+                header::LINK,
+                "</api/admin/v1/version>; rel=\"successor-version\"",
+            ),
+        ],
         format!("{{\"version\":\"{VERSION}\"}}"),
     )
 }
@@ -47,12 +79,20 @@ async fn api_not_found() -> impl IntoResponse {
 /// Serves an embedded asset; extension-less paths fall back to the SPA shell.
 async fn assets(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
-    let found = krishiv_ui_assets::get(path).or_else(|| {
-        let last = path.rsplit('/').next().unwrap_or(path);
-        (!last.contains('.'))
-            .then(|| krishiv_ui_assets::get(""))
-            .flatten()
-    });
+    // The page's asset links are relative (`./assets/x.js`, ADR 0024), so on a deep link (`/queries/q1/profile`) the
+    // browser asks for `/queries/q1/assets/x.js` or `/queries/q1/favicon.svg`: those are the root's files (T071).
+    let rooted = path
+        .rfind("assets/")
+        .map(|i| &path[i..])
+        .or_else(|| path.ends_with("/favicon.svg").then_some("favicon.svg"));
+    let found = krishiv_ui_assets::get(path)
+        .or_else(|| rooted.and_then(krishiv_ui_assets::get))
+        .or_else(|| {
+            let last = path.rsplit('/').next().unwrap_or(path);
+            (!last.contains('.'))
+                .then(|| krishiv_ui_assets::get(""))
+                .flatten()
+        });
     match found {
         Some(a) => (
             [(header::CONTENT_TYPE, a.content_type)],
@@ -71,6 +111,16 @@ pub fn router() -> Router {
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .fallback(assets)
+}
+
+/// The admin API without the web UI: [`router`] with no asset fallback (a
+/// server built or configured without the UI serves no page).
+pub fn api_router() -> Router {
+    Router::new()
+        .route("/api/v1/version", get(version))
+        .route("/api", any(api_not_found))
+        .route("/api/", any(api_not_found))
+        .route("/api/{*rest}", any(api_not_found))
 }
 
 /// Serves on an already-bound listener until the future is dropped.

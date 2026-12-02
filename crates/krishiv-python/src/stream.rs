@@ -11,10 +11,11 @@
 pub(crate) mod ffi;
 mod query;
 
-pub(crate) use self::query::{ErrorSlot, QueryReader, wait_for};
+pub(crate) use self::query::{ErrorSlot, Interrupt, QueryReader, SIGNAL_POLL, Waiter};
 
 use std::ffi::CStr;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use arrow_array::RecordBatchReader;
 use arrow_array::ffi::FFI_ArrowArray;
@@ -27,7 +28,7 @@ use pyo3::prelude::*;
 use pyo3::sync::critical_section::with_critical_section;
 use pyo3::types::{PyCapsule, PyCapsuleMethods, PyTuple};
 
-use self::ffi::{ARRAY_CAPSULE, MemoryReader, SCHEMA_CAPSULE, STREAM_CAPSULE};
+use self::ffi::{ARRAY_CAPSULE, MemoryReader, Requested, SCHEMA_CAPSULE, STREAM_CAPSULE};
 
 /// `KRISHIV_INVALID_ARROW_DATA` and other bridge errors surface as
 /// `ValueError` carrying the Spark-style message (`[CLASS] … SQLSTATE: …`).
@@ -72,11 +73,44 @@ fn capsule_name(capsule: &Bound<'_, PyCapsule>) -> String {
 /// the GIL).
 pub(crate) struct Detaching<R>(pub(crate) R);
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     /// Whether the calling thread holds the GIL. Not in the limited API, so
     /// pyo3-ffi leaves it out of abi3 builds; every CPython 3.11+ exports it,
     /// and the wheels (Linux, macOS) resolve it from the host interpreter.
-    fn PyGILState_Check() -> std::ffi::c_int;
+    #[link_name = "PyGILState_Check"]
+    fn gilstate_check() -> std::ffi::c_int;
+}
+
+/// Windows links an extension against `python3.lib`, the stable-ABI import library, which has no
+/// `PyGILState_Check` (the link fails with LNK2019). It is looked up at run time in the interpreter's
+/// own DLL instead. Only the 3.11 path calls it, so the DLL is `python311.dll`; when it cannot be
+/// found the answer is "not attached", which skips the detach (never an unsound detach).
+#[cfg(windows)]
+unsafe fn gilstate_check() -> std::ffi::c_int {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::sync::OnceLock;
+    type Check = unsafe extern "C" fn() -> c_int;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    static CHECK: OnceLock<Option<Check>> = OnceLock::new();
+    let check = CHECK.get_or_init(|| {
+        // SAFETY: both names are NUL-terminated literals; the module handle is only passed back to
+        // `GetProcAddress`, and a non-null result is `PyGILState_Check`, of the declared signature.
+        unsafe {
+            let module = GetModuleHandleA(c"python311.dll".as_ptr());
+            if module.is_null() {
+                return None;
+            }
+            let f = GetProcAddress(module, c"PyGILState_Check".as_ptr());
+            (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, Check>(f))
+        }
+    });
+    // SAFETY: a plain query of the calling thread's state, callable with or without the GIL.
+    check.map_or(0, |f| unsafe { f() })
 }
 
 /// Whether the calling thread is attached to Python (holds the GIL, or on a
@@ -97,7 +131,7 @@ fn attached() -> bool {
     if version < 0x030C_0000 {
         // SAFETY: a plain query of the calling thread's state; callable with
         // or without the GIL.
-        return unsafe { PyGILState_Check() } != 0;
+        return unsafe { gilstate_check() } != 0;
     }
     // SAFETY: on 3.12+ the swap reads and writes only the calling thread's
     // current state: NULL detaches it if it was attached, and the swap back
@@ -150,8 +184,24 @@ pub struct ArrowStream {
     schema: SchemaRef,
     /// Taken by the first `__arrow_c_stream__` call.
     reader: Mutex<Option<Box<dyn RecordBatchReader + Send>>>,
+    /// Set by [`ArrowStream::use_placeholder_names`]: the consumer renames columns back, so a NUL in a column
+    /// name may be exported under a placeholder.
+    placeholders: AtomicBool,
     /// Set when the stream is a query's result: where its reader leaves the engine error.
     error: Option<ErrorSlot>,
+    /// Where the reader leaves the Python error (`KeyboardInterrupt`) of the signal that ended the query.
+    interrupted: Option<InterruptSlot>,
+}
+
+/// The Python error a reader's signal check raised, for [`ArrowStream::check_error`] to raise.
+pub(crate) type InterruptSlot = Arc<Mutex<Option<PyErr>>>;
+
+/// Sets the interpreter's pending SIGINT again (`PyErr_SetInterruptEx`), so its next signal check raises
+/// `KeyboardInterrupt`.
+pub(crate) fn rearm_interrupt() {
+    // SAFETY: `PyErr_SetInterruptEx` only sets the interpreter's pending-signal flag; it may be called
+    // from any thread, with or without the GIL.
+    unsafe { pyo3::ffi::PyErr_SetInterruptEx(2) };
 }
 
 impl std::fmt::Debug for ArrowStream {
@@ -168,8 +218,16 @@ impl ArrowStream {
         Self {
             schema: reader.schema(),
             reader: Mutex::new(Some(reader)),
+            placeholders: AtomicBool::new(false),
             error: None,
+            interrupted: None,
         }
+    }
+
+    /// This stream, raising the error in `slot` first (see [`Self::check_error`]).
+    pub(crate) fn with_interrupt_slot(mut self, slot: InterruptSlot) -> Self {
+        self.interrupted = Some(slot);
+        self
     }
 
     /// This stream, reporting engine errors through `slot` (see [`Self::check_error`]).
@@ -262,7 +320,10 @@ impl ArrowStream {
 
     /// The schema as an `arrow_schema` capsule; does not consume the stream.
     fn __arrow_c_schema__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyCapsule>> {
-        let schema = FFI_ArrowSchema::try_from(self.schema.as_ref())
+        // As `__arrow_c_stream__`: a NUL in a field name cannot cross the C data interface.
+        let safe = ffi::nul_safe_schema(&self.schema, self.placeholders.load(Ordering::Relaxed))
+            .map_err(|e| crate::errors::to_py(py, &e))?;
+        let schema = FFI_ArrowSchema::try_from(safe.as_deref().unwrap_or(self.schema.as_ref()))
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         PyCapsule::new_with_value(py, schema, SCHEMA_CAPSULE)
     }
@@ -299,6 +360,16 @@ impl ArrowStream {
                 )
             }
         };
+        // A NUL in a column name cannot cross the C data interface: such columns are exported under placeholder
+        // names (`names` has the true ones); a NUL in a nested name is refused with a Krishiv error.
+        let requested = match (
+            requested,
+            ffi::nul_safe_schema(&self.schema, self.placeholders.load(Ordering::Relaxed)),
+        ) {
+            (_, Err(e)) => return Err(crate::errors::to_py(py, &e)),
+            (Some(Requested::Use(schema)), Ok(_)) => Some(Requested::Use(schema)),
+            (other, Ok(safe)) => safe.map(Requested::Use).or(other),
+        };
         let reader = self
             .reader
             .lock()
@@ -311,11 +382,37 @@ impl ArrowStream {
     /// Raises the engine error that ended the stream, with its Spark error class
     /// (the C stream carries only an Arrow error message); does nothing if there was none.
     fn check_error(&self, py: Python<'_>) -> PyResult<()> {
+        let raised = self
+            .interrupted
+            .as_ref()
+            .and_then(|slot| slot.lock().ok()?.take());
+        if let Some(err) = raised {
+            // Consume the signal `rearm_interrupt` set for consumers that do not come here.
+            let _ = py.check_signals();
+            return Err(err);
+        }
         let taken = self
             .error
             .as_ref()
             .and_then(|slot| slot.lock().ok()?.take());
         taken.map_or(Ok(()), |e| Err(crate::errors::to_py(py, &e)))
+    }
+
+    /// Lets `__arrow_c_stream__` export a column name with a NUL under a placeholder name: for a consumer that
+    /// renames its columns back to [`Self::names`] (the DataFrame's own pyarrow import). Without it, such a name
+    /// is refused with `KRISHIV_UNSUPPORTED_FEATURE` (Polars and DuckDB cannot rename).
+    fn use_placeholder_names(&self) {
+        self.placeholders.store(true, Ordering::Relaxed);
+    }
+
+    /// The top-level column names, as they are (a name with a NUL is exported under a placeholder by
+    /// `__arrow_c_stream__`; a consumer that imports by pyarrow renames its columns back to these).
+    fn names(&self) -> Vec<String> {
+        self.schema
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect()
     }
 
     /// Whether the stream was already handed out by `__arrow_c_stream__`.

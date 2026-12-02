@@ -19,7 +19,8 @@
 //! Anything the rule cannot prove equal leaves the plan as it is. The refusals are numbered as in
 //! the design note (section 2.2); form J (`sum`, `count`) is not part of this rule yet.
 
-use std::collections::{HashMap, HashSet};
+use crate::expr::{AttrMap, Attrs};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
@@ -32,11 +33,12 @@ use krishiv_types::DataType;
 
 use crate::dag;
 use crate::eager::refusal_of_call;
-use crate::estimate::Estimator;
+use crate::estimate::{Estimator, Memo};
 use crate::expr::{
     Classes, and_all, builtin, column, conjuncts, data_type, equality, equality_classes,
     has_outer_reference, has_subquery, is_deterministic, references, same, strip_alias, substitute,
 };
+use crate::join_order;
 use crate::plan_stats::default_size;
 use crate::restrict::{MAX_ID, max_id};
 use crate::stats::{RelStats, Statistics};
@@ -46,9 +48,16 @@ pub(crate) fn rewrite(
     root: Arc<LogicalPlan>,
     stats: &dyn Statistics,
     propagate: bool,
+    joins: join_order::Settings,
 ) -> Result<(Arc<LogicalPlan>, Vec<String>), KrishivError> {
     let mut r = Rule {
         est: Estimator::with_propagation(stats, propagate),
+        stats,
+        propagate,
+        joins: join_order::Settings {
+            trace: false,
+            ..joins
+        },
         root: Arc::clone(&root),
         next: None,
         notes: Vec::new(),
@@ -59,6 +68,10 @@ pub(crate) fn rewrite(
 
 struct Rule<'a> {
     est: Estimator<'a>,
+    /// What the guard orders the outer block with (see [`Rule::fire`]'s guard).
+    stats: &'a dyn Statistics,
+    propagate: bool,
+    joins: join_order::Settings,
     root: Arc<LogicalPlan>,
     /// The next unused attribute id, computed at the first firing.
     next: Option<u64>,
@@ -125,10 +138,10 @@ impl Rule<'_> {
         }
         // Group keys are plain columns of `S`.
         let keys: Vec<&BoundColumn> = keys.iter().map(|k| plain(k)).collect::<Option<_>>()?;
-        let key_ids: HashSet<AttrId> = keys.iter().map(|k| k.id).collect();
+        let key_ids: Attrs = keys.iter().map(|k| k.id).collect();
         // The outputs: a key as it is, or an expression over calls and keys.
         let agg_cols = a.resolved_output()?;
-        let a_ids: HashSet<AttrId> = agg_cols.iter().map(|c| c.id).collect();
+        let a_ids: Attrs = agg_cols.iter().map(|c| c.id).collect();
         let mut outputs: Vec<(BoundColumn, Arc<Expr>)> = Vec::new();
         let mut calls: Vec<Arc<Expr>> = Vec::new();
         for e in aggregates {
@@ -160,7 +173,7 @@ impl Rule<'_> {
                 ),
                 _ => false,
             };
-            if !ok || refusal_of_call(f, &none, false).is_err() {
+            if !ok || refusal_of_call(f, &none, false, false).is_err() {
                 return None;
             }
         }
@@ -179,8 +192,8 @@ impl Rule<'_> {
         }
         // The condition: `k = e` for every key once, the rest is `R`.
         let x_cols = x.resolved_output()?;
-        let x_ids: HashSet<AttrId> = x_cols.iter().map(|c| c.id).collect();
-        let mut pairs: HashMap<AttrId, &BoundColumn> = HashMap::new();
+        let x_ids: Attrs = x_cols.iter().map(|c| c.id).collect();
+        let mut pairs: AttrMap<&BoundColumn> = AttrMap::default();
         let mut rest: Vec<Arc<Expr>> = above;
         let cond_parts = conjuncts(cond);
         let eqs: Vec<Option<[&BoundColumn; 2]>> = cond_parts.iter().map(|c| equality(c)).collect();
@@ -222,7 +235,7 @@ impl Rule<'_> {
         let xb = flatten_block(x)?;
         // Leaves: every leaf of `S` is one leaf of `X`, injectively.
         let mut taken: HashSet<usize> = HashSet::new();
-        let mut to_x: HashMap<AttrId, Arc<Expr>> = HashMap::new();
+        let mut to_x: AttrMap<Arc<Expr>> = AttrMap::default();
         let mut s_leaf_x: Vec<usize> = Vec::new();
         for sl in &sb.leaves {
             let found: Vec<usize> = (0..xb.leaves.len())
@@ -244,7 +257,7 @@ impl Rule<'_> {
             }
         }
         // `X_S`'s columns.
-        let mut xs_ids: HashSet<AttrId> = HashSet::new();
+        let mut xs_ids: Attrs = Attrs::default();
         for i in &taken {
             let l = &xb.leaves[*i];
             for c in l.body.resolved_output()? {
@@ -289,9 +302,9 @@ impl Rule<'_> {
         let in_cls =
             |c: &mut Classes, id: AttrId| p_cols.iter().any(|p| c.find(p.id) == c.find(id));
         // Condition 4: equal row sets per group.
-        let null_ignoring: Option<HashSet<AttrId>> = {
+        let null_ignoring: Option<Attrs> = {
             // `isnotnull(c)` is harmless when every call's sole argument is `c`.
-            let mut set = HashSet::new();
+            let mut set = Attrs::default();
             let mut all = true;
             for c in &calls {
                 match function(c).map(|f| f.args.as_slice()) {
@@ -359,8 +372,23 @@ impl Rule<'_> {
         let _ = only_d;
         // The guard (design 2.4): the bytes the window sorts must not exceed the bytes the second
         // scan reads. An estimate without statistics is no basis: no firing.
+        //
+        // The rule runs before join ordering, so `X` is still the block as written: q02's is a
+        // cross join of `part` and `supplier` with `partsupp`'s two keys above it, which the
+        // estimator prices at the cross join's rows. Join ordering runs after this rule and orders
+        // the window's input too, so the guard prices `X` ordered with the session's settings. It is
+        // an estimate of that order, not the same one: here every column of `X` counts as read, and
+        // ordering later sees the inferred filters and restrictions. The rewritten plan still
+        // carries `X` as written.
         let outs = join.resolved_output()?;
-        let x_est = self.est.plan(x);
+        let (ordered, _) = join_order::reorder(
+            x,
+            self.stats,
+            self.propagate,
+            self.joins,
+            &mut Memo::default(),
+        );
+        let x_est = self.est.plan(&ordered);
         if !x_est.from_statistics {
             return None;
         }
@@ -369,7 +397,7 @@ impl Rule<'_> {
                 .iter()
                 .map(|c| default_size(&c.data_type) as f64)
                 .sum::<f64>();
-        let mut used: HashSet<AttrId> = HashSet::new();
+        let mut used: Attrs = Attrs::default();
         for c in &sb.conjuncts {
             used.extend(references(c));
         }
@@ -438,7 +466,7 @@ impl Rule<'_> {
         }
         self.next = Some(next);
         // Each aggregate output as an expression over the window columns.
-        let mut value: HashMap<AttrId, Arc<Expr>> = HashMap::new();
+        let mut value: AttrMap<Arc<Expr>> = AttrMap::default();
         for (out, inner) in &outputs {
             let over = replace_calls(inner, &call_cols);
             let over = substitute(&over, &to_x);
@@ -583,6 +611,16 @@ fn flatten_block(p: &Arc<LogicalPlan>) -> Option<Block> {
     Some(block)
 }
 
+/// Whether a `Limit` or a `Tail` is anywhere in `p`: its rows are not one value to share.
+fn has_bounded_node(p: &Arc<LogicalPlan>) -> bool {
+    if matches!(p.node, PlanNode::Limit { .. } | PlanNode::Tail { .. }) {
+        return true;
+    }
+    let mut found = false;
+    p.for_each_child(&mut |c| found = found || has_bounded_node(c));
+    found
+}
+
 fn walk(p: &Arc<LogicalPlan>, ctx: u64, out: &mut Block) -> Option<()> {
     let add = |pred: &Arc<Expr>, out: &mut Block| -> Option<()> {
         if !is_deterministic(pred) || has_subquery(pred) || has_outer_reference(pred) {
@@ -616,11 +654,14 @@ fn walk(p: &Arc<LogicalPlan>, ctx: u64, out: &mut Block) -> Option<()> {
             walk(input, ctx, out)
         }
         PlanNode::Shift { input, offset } => walk(input, ctx.checked_add(*offset)?, out),
-        PlanNode::Limit { .. } | PlanNode::Aggregate { .. } | PlanNode::Window { .. } => None,
+        PlanNode::Limit { .. }
+        | PlanNode::Tail { .. }
+        | PlanNode::Aggregate { .. }
+        | PlanNode::Window { .. } => None,
         _ => {
             // A leaf: a scan or another relation the block reads whole.
             // Everything below it too (a `rand()` or a limit under a union is not one value).
-            crate::inline_cte::deterministic(p).then(|| {
+            (crate::inline_cte::deterministic(p) && !has_bounded_node(p)).then(|| {
                 out.leaves.push(Leaf {
                     body: Arc::clone(p),
                     offset: ctx,

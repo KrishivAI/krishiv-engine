@@ -137,6 +137,82 @@ def test_conf_argv_exact(tmp_path: Path):
         eng.teardown()
 
 
+def test_dataset_defaults_do_not_carry_over_to_the_next_dataset(tmp_path: Path):
+    runner = make_runner(tmp_path, "runner")
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d, v in ((a, "true"), (b, "false")):
+        d.mkdir()
+        (d / "session.conf").write_text(f"k={v}\nonly.{d.name}=1\n")
+    eng = KrishivEngine(binary=runner, conf=[("given", "x")])
+    try:
+        eng.setup(Dataset("asof", 1, a, ["t"]))
+        assert eng.config()["conf"] == ["given=x", "k=true", "only.a=1"]
+        eng.teardown()
+        eng.setup(Dataset("asof", 1, b, ["t"]))
+        assert eng.config()["conf"] == ["given=x", "k=false", "only.b=1"]
+        argv = json.loads(Path(str(runner) + ".argv").read_text())
+        assert argv[-6:] == ["--conf", "given=x", "--conf", "k=false", "--conf", "only.b=1"]
+    finally:
+        eng.teardown()
+
+
+def test_an_explicit_conf_wins_over_the_dataset_default(tmp_path: Path):
+    runner = make_runner(tmp_path, "runner")
+    (tmp_path / "session.conf").write_text("k=true\n")
+    eng = KrishivEngine(binary=runner, conf=[("k", "false")])
+    try:
+        eng.setup(Dataset("asof", 1, tmp_path, ["t"]))
+        assert eng.config()["conf"] == ["k=false"]
+    finally:
+        eng.teardown()
+
+
+def test_branch_alignment_is_recorded_when_the_runner_reports_it(tmp_path: Path):
+    info = {"profile": "dist", "target-cpu": "x86-64-v3", "branch-align": "32B"}
+    eng = KrishivEngine(binary=make_runner(tmp_path, "aligned", info))
+    assert eng.runner_build_info() == {"build_profile": "dist", "target_cpu": "x86-64-v3", "branch_align": "32B"}
+
+
+def test_kernel_target_is_recorded_when_the_runner_reports_it(tmp_path: Path):
+    info = {"profile": "dist", "target-cpu": "x86-64-v3", "branch-align": "32B", "kernel-target": "x86_64v3"}
+    eng = KrishivEngine(binary=make_runner(tmp_path, "capped", info))
+    build = eng.runner_build_info()
+    assert build is not None
+    assert build["kernel_target"] == "x86_64v3"
+    # A capped side and an uncapped one are flagged like any other build difference.
+    uncapped = {**build, "kernel_target": "x86_64v4"}
+    msg = ab.build_mismatch({"a": {"build_info": build}, "b": {"build_info": uncapped}})
+    assert msg is not None
+    assert "kernel_target A=x86_64v3 B=x86_64v4" in msg
+
+
+def test_pgo_is_recorded_when_the_runner_reports_it(tmp_path: Path):
+    info = {"profile": "dist", "target-cpu": "x86-64-v3", "pgo": "66fd6c68"}
+    eng = KrishivEngine(binary=make_runner(tmp_path, "pgo", info))
+    build = eng.runner_build_info()
+    assert build is not None
+    assert build["pgo"] == "66fd6c68"
+
+
+def test_build_mismatch_names_the_fields_that_differ():
+    plain = {"build_profile": "dist", "target_cpu": "x86-64-v3"}
+    aligned = {**plain, "branch_align": "32B"}
+    off = {**plain, "branch_align": "off"}
+
+    def sides(a, b):
+        return {"a": {"build_info": a}, "b": {"build_info": b}}
+
+    assert ab.build_mismatch(sides(aligned, aligned)) is None
+    assert ab.build_mismatch(sides(None, aligned)) is None  # a runner that cannot say is not compared
+    msg = ab.build_mismatch(sides(off, aligned))
+    assert msg is not None
+    assert "branch_align A=off B=32B" in msg
+    assert "target_cpu" not in msg
+    msg = ab.build_mismatch(sides(plain, aligned))
+    assert msg is not None
+    assert "branch_align A=unreported B=32B" in msg
+
+
 def test_build_info_is_recorded_when_supported_and_skipped_otherwise(tmp_path: Path):
     old = KrishivEngine(binary=make_runner(tmp_path, "old"))
     new = KrishivEngine(binary=make_runner(tmp_path, "new", {"profile": "dist", "target-cpu": "x86-64-v3"}))
@@ -254,6 +330,28 @@ def test_run_ab_writes_both_sides_into_the_result(tmp_path: Path, monkeypatch: p
     assert rec["queries"]["q01"]["status"] == "ok"
     assert rec["summary"]["queries_ok"] == 1
     assert "B/A geomean" in ab.markdown(rec)
+    assert "build_mismatch" not in rec  # one runner cannot report its build: nothing to compare
+
+
+def test_run_ab_records_and_prints_a_build_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    data = tmp_path / "data"
+    ds = data / "tpch-duckdb" / "sf1"
+    ds.mkdir(parents=True)
+    pq.write_table(pa.table({"a": [1]}), ds / "t.parquet")
+    plain = {"profile": "dist", "target-cpu": "x86-64-v3", "branch-align": "off"}
+    a_runner = make_runner(tmp_path, "a-runner", plain)
+    b_runner = make_runner(tmp_path, "b-runner", {**plain, "branch-align": "32B"})
+    monkeypatch.setenv("KRISHIV_DATA", str(data))
+    monkeypatch.setattr(ab, "load_queries", lambda *_, **__: [q()])
+    monkeypatch.setattr(ab, "wait_idle", lambda: None)
+    out = ab.run_ab(1, "tpch-duckdb", str(a_runner), str(b_runner), [], [], reps=1)
+    rec = json.loads(out.read_text())
+    assert "branch_align A=off B=32B" in rec["build_mismatch"]
+    assert "**Warning:** A and B runners are built differently" in ab.markdown(rec)
+    assert "warning: A and B runners are built differently" in capsys.readouterr().out
 
 
 def test_summary_geomean_and_ci_use_the_b_over_a_direction():

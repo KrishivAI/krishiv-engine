@@ -805,6 +805,56 @@ fn scan_options_read_the_session() {
 }
 
 #[test]
+fn the_read_options_take_precedence_over_the_session() {
+    let (on, _) = Config::from_pairs([
+        ("spark.sql.files.ignoreCorruptFiles", "true"),
+        ("spark.sql.files.ignoreMissingFiles", "true"),
+    ])
+    .unwrap();
+    let v = |k: &'static str, x: &str| (k, OptionValue::from_user(k, x));
+    // Unset: the session decides.
+    let (o, _) = parse(&[], &on).unwrap();
+    assert_eq!(
+        (o.ignore_corrupt_files(), o.ignore_missing_files()),
+        (None, None)
+    );
+    let s = ScanOptions::for_read(&on, &o);
+    assert!(s.ignore_corrupt_files && s.ignore_missing_files);
+    // Given (any case of the name and value): the read decides, either way.
+    let (o, _) = parse(
+        &[
+            v("IGNORECORRUPTFILES", "False"),
+            v("ignoreMissingFiles", "false"),
+        ],
+        &on,
+    )
+    .unwrap();
+    let s = ScanOptions::for_read(&on, &o);
+    assert!(!s.ignore_corrupt_files && !s.ignore_missing_files);
+    let (o, _) = parse(&[v("ignoreCorruptFiles", "TRUE")], &Config::new()).unwrap();
+    let s = ScanOptions::for_read(&Config::new(), &o);
+    assert!(s.ignore_corrupt_files && !s.ignore_missing_files);
+    // The flags key the read: two reads that differ only in them differ.
+    let (off, _) = parse(&[v("ignoreCorruptFiles", "false")], &Config::new()).unwrap();
+    assert!(!o.same_read(&off) && o.same_read(&o.clone()));
+    // Not a boolean; nor one with spaces around it (Spark 4.2.0's
+    // `toBoolean`: `For input string: " true "`), though the conf is trimmed.
+    for k in ["ignoreCorruptFiles", "ignoreMissingFiles"] {
+        for bad in ["yes", " true ", "false "] {
+            let e = parse(&[v(k, bad)], &Config::new()).unwrap_err();
+            assert_eq!(
+                e.error_class().name(),
+                "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
+                "{k} {bad:?}"
+            );
+        }
+    }
+    let (padded, _) =
+        Config::from_pairs([("spark.sql.files.ignoreCorruptFiles", " true ")]).unwrap();
+    assert!(ScanOptions::from_config(&padded).ignore_corrupt_files);
+}
+
+#[test]
 fn secrets_stay_secret_and_key_the_cache() {
     let rt = || OptionValue::from_user("key", "hunter2");
     let (o, _) = parse(&[("key", rt())], &Config::new()).unwrap();
@@ -1328,6 +1378,17 @@ fn case_rules_field_ids_and_column_mapping() {
         ),
         Some(1)
     );
+    // Under id mapping a field without an id (a Variant's `metadata`/`value`) is matched by name.
+    assert_eq!(
+        one(
+            &read(
+                schema(vec![f("gamma", DataType::Int32)]),
+                FieldMapping::DeltaColumnMapping { by_id: true }
+            ),
+            0
+        ),
+        Some(3)
+    );
     let dup = schema(vec![f("a", DataType::Int32), f("A", DataType::Int32)]);
     let e = mapper(&schema(vec![f("a", DataType::Int32)]), &dup, by_name()).unwrap_err();
     // Spark 4.2: FAILED_READ_FILE.NO_HINT caused by _LEGACY_ERROR_TEMP_2093.
@@ -1666,6 +1727,7 @@ fn capabilities_and_metadata_needs() {
         page_checksums: false,
         write: false,
         random_access: None,
+        suffixes: crate::text::codec::CompressionSuffixes::default(),
     };
     assert!(
         caps.is_splittable("a.csv")
@@ -1879,4 +1941,34 @@ fn a_projector_reuses_its_plan_across_batches_and_follows_a_schema_change() {
     assert_eq!(moved.schema().field(0).name(), "b");
     // A missing column is still an error, not a stale answer.
     assert!(p.project(&batch(&["a", "c"])).is_err());
+}
+
+mod field_ids;
+
+/// A column read floored to a lower nanosecond precision takes no pushed
+/// predicate: the file holds the unfloored digits, which a filter of the
+/// table precision would compare against (CodeRabbit on #1072). The same
+/// precision still pushes.
+#[test]
+fn no_predicate_is_pushed_onto_a_floored_nanosecond_column() {
+    use krishiv_types::DataType as K;
+    let ntz = |p: u8| K::TimestampNtzNanos { precision: p }.to_arrow_field("t", true);
+    let file = Arc::new(Schema::new(vec![ntz(9)]));
+    let probe = PushdownExpr::IsNotNull(col("t"));
+    // A runtime filter on the column (a join key) is dropped the same way.
+    let dynamic = |p: u8| {
+        let table = Arc::new(Schema::new(vec![ntz(p)]));
+        let m = mapper(&table, &file, by_name()).unwrap();
+        let filter = Arc::new(crate::RuntimeFilter::new(
+            crate::FilterId(1),
+            col("t"),
+            table.field(0).data_type().clone(),
+        ));
+        let mut req = ScanRequest::all(Arc::clone(&table));
+        req.dynamic
+            .push(crate::ScanFilter::new(filter, &table).unwrap_or_else(|| panic!("t")));
+        (m.map_predicate(&probe), m.file_request(&req).dynamic.len())
+    };
+    assert_eq!(dynamic(7), (None, 0));
+    assert_eq!(dynamic(9), (Some(probe.clone()), 1));
 }

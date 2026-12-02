@@ -30,9 +30,11 @@ cargo deny check                                 # licenses, bans, advisories, d
 cargo machete                                    # unused deps
 cargo hack check --each-feature --workspace --locked   # features stay additive
 cargo xtask layering                             # L0–L7 layer rule (xtask/layers.toml)
-cargo xtask quarantine [--list]                 # flaky-test registry tests/quarantine.toml vs .config/nextest.toml; a test is quarantined at most 3 days (owner, issue, deadline), then fixed or removed
+cargo xtask quarantine [--list|--flaky LOG]     # --flaky: fail on nextest FLAKY tests (passed only on retry) not in the registry; flaky-test registry tests/quarantine.toml vs .config/nextest.toml; a test is quarantined at most 3 days (owner, issue, deadline), then fixed or removed
+cargo xtask release-check [VERSION]              # read-only release preflight (version, publish list order, changelog, workflows, tag); RELEASING.md "Release checklist"
+cargo xtask ci-time [--file F | --compare BEFORE AFTER]   # PR-gate wall time (median, p90) from gh run list; save lists before/after a CI change and compare
 cargo xtask connect-coverage [--check]          # docs/reference/connect/coverage.md + tests/connect/coverage.json from crates/krishiv-connect/src/coverage.rs
-cargo xtask docs-config | docs-errors            # regenerate config / error-class docs
+cargo xtask docs-config | docs-errors [--check]   # regenerate the config page / docs/reference/errors/ (committed)
 cargo xtask docs-sql | docs-python | docs-rust [--check]   # docs/reference/{sql/functions,python,rust}/ (docs-rust needs nightly rustdoc + `cargo install rustdoc-md --version 0.2.0 --locked`; the docs-reference nightly job diffs them); docs-config docs/reference/config/index.md
 cargo xtask budgets [--build-time] [--write-baseline]   # crate-count / build-time / size budgets; PRs are gated against CI's measurement of main, `budgets.json` is only a reference record / fallback
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # docs gate
@@ -46,7 +48,7 @@ cargo xtask coverage-summary | diff-coverage --base <ref>      # per-crate %; co
 cargo xtask spdx | source-guard | workflow-lint  # SPDX headers; no ParquetObject{Reader,Writer}; no pull_request_target
 cargo xtask file-size [--write-baseline]         # (updates only the lines of files your branch changed; never other files) no src/ file grows past 2,000 lines; xtask/file-size-baseline/<crate>.txt lists the files already over (they may shrink, never grow)
 cargo xtask map <crate> | maps-check [--report]   # per-file module doc, line count and public items; missing //! lines, stale CLAUDE.md layout names, files over 2,000 lines (report-only in precheck)
-cargo xtask qerror [--data DIR] [--scale N] [--suite tpch|tpcds]...  # q-error (estimated vs actual rows per join/aggregate) over TPC-H/TPC-DS: median, p95; generated data by default
+cargo xtask qerror [--data DIR] [--scale N] [--suite tpch|tpcds]... [--ndv exact|theta]  # q-error (estimated vs actual rows per join/aggregate) over TPC-H/TPC-DS: median, p95; generated data by default
 cargo xtask pr-size|dco|changes --base <ref>     # PR size cap (10,000 counted lines), DCO sign-off, Rust-job path filter
 taplo fmt --check; typos                         # TOML format, spelling (markdownlint-cli2 for *.md)
 ```
@@ -66,7 +68,7 @@ they need user approval; pushes use `git push -u origin p<n>/<branch>`.
 
 ## Layout
 - `crates/` — the workspace (layers below). `xtask/` — repo tooling. `.github/workflows/` — ci, nightly-bench, compat.
-- `deny.toml`, `budgets.json`, `renovate.json` — dependency and size gates. `budgets.json` is a reference record (and the fallback when main has no measurement); the authoritative baseline is the measurement CI makes on every push to main (`main-measure.yml`: `budgets-main`, `wheel-sizes-main` artifacts), picked by `.github/scripts/main-baseline.sh`. A PR's own `budgets.json` is never read by the gate.
+- `deny.toml`, `budgets.json`, `renovate.json` — dependency and size gates. `budgets.json` is a reference record (and the fallback when main has no measurement); the authoritative baseline is the measurement CI makes every night on main (`main-measure.yml`, 23:00 UTC, or on demand: `budgets-main`, `wheel-sizes-main` artifacts), picked by `.github/scripts/main-baseline.sh`. A PR's own `budgets.json` is never read by the gate.
 - `bench/` (uv harness; baselines in `bench/baselines/`, see `bench/README.md`), `tests/` (`spark-golden/` vendored
   Spark goldens + Krishiv-authored goldens, `fixtures/spark-<ver>/` hash fixtures, `sqllogictest/`, `scripts/`),
   `python/` (maturin package), `ui/` (Svelte source; built assets are committed in `crates/krishiv-ui-assets`).
@@ -94,12 +96,17 @@ New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, and write its
   Ground truth comes from apache/spark source at tags + a real Spark run (spark-semantics agent), never memory.
   Divergence is explicit and opt-in per expression; no global allowIncompatible switch. Observable hashing is
   Murmur3 seed 42.
+- **Flaky tests:** a test that fails and passes on a retry (nextest `FLAKY`) is a bug, not noise. The nightly run on main
+  fails on one that is not in `tests/quarantine.toml` (the tests `.config/nextest.toml` retries on purpose are exempt;
+  `cargo xtask quarantine --flaky LOG` prints the stanza to add:
+  owner, issue, deadline within 3 days). Quarantine is a stop-gap; fix the test or the code, then remove the entry. Never
+  loosen an assertion or raise a limit to hide a flake.
 - **Cargo features are additive only**; behaviour flags are runtime config `krishiv.*` / `krishiv.experimental.*`
   (ADR 0027).
-- **`unsafe` only** in krishiv-memory, krishiv-kernels and FFI crates (krishiv-python, SDK bridges), each block with
-  `// SAFETY:`; everything else `#![forbid(unsafe_code)]` (ADR 0029).
+- **`unsafe` only** in krishiv-memory, krishiv-kernels and FFI crates (krishiv-python, SDK bridges, the temporary
+  krishiv-arrow-bridge), each block with `// SAFETY:`; everything else `#![forbid(unsafe_code)]` (ADR 0029).
 - No `unwrap`/`expect`/`panic` in library code; `thiserror` errors with a Spark error class + SQLSTATE from
-  the generated registry (`crates/krishiv-common/vendored/spark-error-conditions.json`, Spark 4.2.0); no `anyhow` in libraries.
+  the generated registry (`crates/krishiv-common/vendored/`, the union of Spark 4.2.1 and 4.3.0); no `anyhow` in libraries.
 - On-disk formats carry a version; N reads N−1 (ADR 0026). Public surfaces change only via ADR.
 - Identifiers are `krishiv` / `krishiv-*` (ADR 0030). Decisions change only through an ADR (skill `krishiv-adr`).
 - Never commit secrets. Commit identity: a human author only (`gopal tathe` or `techysneha14`, noreply). **No AI

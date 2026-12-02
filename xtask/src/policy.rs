@@ -53,6 +53,47 @@ impl DiffArgs {
         }
     }
 
+    /// Paths the range adds (renames count as added), for the changelog-fragment check.
+    ///
+    /// # Errors
+    /// Returns the git failure message.
+    pub fn git_added_files(&self) -> Result<Vec<String>, String> {
+        let range = format!("{}...{}", self.base, self.head);
+        let out = self.git(&["diff", "--name-only", "--diff-filter=AR", &range])?;
+        Ok(out.lines().map(str::to_owned).collect())
+    }
+
+    /// Paths the range modifies, for the changelog-fragment check.
+    ///
+    /// # Errors
+    /// Returns the git failure message.
+    pub fn git_modified_files(&self) -> Result<Vec<String>, String> {
+        let range = format!("{}...{}", self.base, self.head);
+        let out = self.git(&["diff", "--name-only", "--diff-filter=M", &range])?;
+        Ok(out.lines().map(str::to_owned).collect())
+    }
+
+    /// The text of `path` at the head of the range.
+    ///
+    /// # Errors
+    /// Returns the git failure message, or a message when the blob is not valid UTF-8 (the
+    /// release reader uses `read_to_string`, so the check must reject what it would).
+    pub fn git_show_head(&self, path: &str) -> Result<String, String> {
+        let spec = format!("{}:{path}", self.head);
+        let out = Command::new("git")
+            .args(["show", &spec])
+            .current_dir(&self.repo)
+            .output()
+            .map_err(|e| format!("failed to run git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git show {spec} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        String::from_utf8(out.stdout).map_err(|_| format!("{path} is not valid UTF-8"))
+    }
+
     /// `git diff -U0` of the range, for line-level reports.
     ///
     /// # Errors
@@ -173,6 +214,14 @@ fn print_pr_size(report: &ci::SizeReport) -> Result<(), String> {
     );
     println!("{summary}");
     step_summary(&summary);
+    if report.near_cap() {
+        println!(
+            "::warning title=PR size::{} counted changed lines is over {} (70% of the {} cap); consider splitting the PR.",
+            report.counted,
+            ci::WARN_CHANGED_LINES,
+            ci::MAX_CHANGED_LINES
+        );
+    }
     if report.within_cap() {
         return Ok(());
     }
@@ -276,6 +325,18 @@ pub fn run_workflow_lint(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// `file` relative to `root`, its components joined with `/` on every platform:
+/// the rules match prefixes such as `crates/krishiv-exec/src/`, and reports name
+/// files the same way on Windows.
+fn repo_rel(root: &Path, file: &Path) -> String {
+    file.strip_prefix(root)
+        .unwrap_or(file)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// `xtask spdx`: `.rs` files under `crates/` and `xtask/` and `.py` files under
 /// `python/` need the SPDX header. (`bench/` and `tests/` join once their
 /// owners have added headers.)
@@ -291,7 +352,7 @@ pub fn run_spdx(root: &Path) -> Result<(), String> {
     let missing: Vec<String> = files
         .iter()
         .filter(|f| !std::fs::read_to_string(f).is_ok_and(|t| lint::has_spdx_header(&t)))
-        .map(|f| f.strip_prefix(root).unwrap_or(f).display().to_string())
+        .map(|f| repo_rel(root, f))
         .collect();
     if missing.is_empty() {
         println!("spdx: OK ({} files)", files.len());
@@ -324,11 +385,7 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
-        let rel = file
-            .strip_prefix(root)
-            .unwrap_or(file)
-            .display()
-            .to_string();
+        let rel = repo_rel(root, file);
         if rel.starts_with("crates/krishiv-exec/src/") {
             exec_sources.push((rel, text));
         }
@@ -346,11 +403,7 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
-        let rel = file
-            .strip_prefix(root)
-            .unwrap_or(file)
-            .display()
-            .to_string();
+        let rel = repo_rel(root, file);
         for (line, ident) in lint::banned_idents_in(&text) {
             hits.push(format!(
                 "{rel}:{line}: `{ident}` is banned (parquet's object_store feature is off; ADR 0028)"

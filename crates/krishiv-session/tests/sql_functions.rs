@@ -692,10 +692,6 @@ fn what_is_not_supported_is_named() {
     let s = session();
     for (sql, feature) in [
         (
-            "CREATE FUNCTION other_catalog.default.p() RETURNS INT RETURN 1",
-            "functions of catalogs other than spark_catalog",
-        ),
-        (
             "CREATE TEMPORARY FUNCTION p() RETURNS INT LANGUAGE python RETURN 1",
             "LANGUAGE python functions",
         ),
@@ -1422,4 +1418,364 @@ fn pinned_bodies_survive_the_optimizer_and_grouping() {
         "SELECT off_add(cast(max(0 * id + 2147483647) AS INT) + 1) FROM people",
     );
     assert_eq!(class_and_params(&e).0, "ARITHMETIC_OVERFLOW");
+}
+
+/// A session UDF `udf_r8(x)` returning `x` (a Rust UDF, a temporary function to Spark).
+#[derive(Debug)]
+struct Same;
+
+impl krishiv_session::ScalarUdf for Same {
+    fn name(&self) -> &str {
+        "udf_r8"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| {
+            krishiv_session::Signature::Exact(vec![krishiv_session::UdfInputType::Exact(
+                DataType::Integer,
+            )])
+        })
+    }
+
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Ok(krishiv_session::ReturnField {
+            data_type: DataType::Integer,
+            nullable: true,
+        })
+    }
+
+    fn invoke(
+        &self,
+        args: &[krishiv_session::UdfArg<'_>],
+        _: usize,
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<ArrayRef, krishiv_session::UdfError> {
+        Ok(args[0].array())
+    }
+}
+
+/// Review r7 concern 3 (r8 item 2): `CREATE [OR REPLACE] FUNCTION` of a stored function whose
+/// body references an object of the session is refused, and nothing is stored or replaced. Spark
+/// v4.2.0 `CreateSQLFunctionCommand.scala` lines 256-258 and 371-394
+/// (`verifyTemporaryObjectsNotExists`: temporary views, then temporary functions, then temporary
+/// variables) raises `INVALID_TEMP_OBJ_REFERENCE` with the parameters of
+/// `UserDefinedFunctionErrors.invalidTemp{View,Func,Var}Reference` (lines 67-99): `obj`
+/// `FUNCTION`, `tempObj` `VIEW` / `FUNCTION` / `VARIABLE`; a registered UDF is a temporary
+/// function there. `objName` as `sql-udf.sql.out` prints it (`foo3_5d`).
+#[test]
+fn a_stored_function_body_may_reference_no_object_of_the_session() {
+    let s = session();
+    ok(&s, "CREATE TEMPORARY VIEW tv_r8 AS SELECT 1 AS x");
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION tf_r8(x INT) RETURNS INT RETURN x",
+    );
+    ok(&s, "DECLARE VARIABLE var_r8 INT DEFAULT 7");
+    s.register_udf(Same).unwrap();
+    // `OR REPLACE` over an existing function leaves it as it was.
+    ok(&s, "CREATE FUNCTION r8_old() RETURNS INT RETURN 1");
+    let cases = [
+        ("RETURN (SELECT max(x) FROM tv_r8)", "VIEW", "`tv_r8`"),
+        ("RETURN tf_r8(1)", "FUNCTION", "`tf_r8`"),
+        ("RETURN udf_r8(1)", "FUNCTION", "`udf_r8`"),
+        (
+            "RETURN (SELECT max(c) FROM (SELECT 1 AS c) WHERE c < udf_r8(2))",
+            "FUNCTION",
+            "`udf_r8`",
+        ),
+        ("RETURN var_r8", "VARIABLE", "`var_r8`"),
+        ("RETURN (SELECT var_r8 + 1)", "VARIABLE", "`var_r8`"),
+        (
+            "RETURN session.var_r8 + 1",
+            "VARIABLE",
+            "`session`.`var_r8`",
+        ),
+    ];
+    for (head, name) in [
+        ("CREATE FUNCTION", "r8_new"),
+        ("CREATE OR REPLACE FUNCTION", "r8_old"),
+    ] {
+        for (body, kind, temp) in cases {
+            let sql = format!("{head} {name}() RETURNS INT {body}");
+            let (class, params) = class_and_params(&fails(&s, &sql));
+            assert_eq!(class, "INVALID_TEMP_OBJ_REFERENCE", "{sql}: {params:?}");
+            assert_eq!(params["obj"], "FUNCTION", "{sql}");
+            assert_eq!(params["objName"], format!("`default`.`{name}`"), "{sql}");
+            assert_eq!(params["tempObj"], kind, "{sql}");
+            assert_eq!(params["tempObjName"], temp, "{sql}");
+        }
+    }
+    let (class, _) = class_and_params(&fails(&s, "SELECT r8_new()"));
+    assert_eq!(class, "UNRESOLVED_ROUTINE");
+    assert_eq!(ok(&s, "SELECT r8_old()"), ["1"]);
+    // A parameter of a variable's name is the parameter; a temporary function may read them all.
+    ok(
+        &s,
+        "CREATE FUNCTION r8_param(var_r8 INT) RETURNS INT RETURN var_r8",
+    );
+    assert_eq!(ok(&s, "SELECT r8_param(3)"), ["3"]);
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION r8_tmp() RETURNS INT RETURN var_r8 + udf_r8(1) + tf_r8(1)",
+    );
+    assert_eq!(ok(&s, "SELECT r8_tmp()"), ["9"]);
+}
+
+/// Spark 4.2.1 (run 2026-11-22; `SQLFunctionExpression`'s children): an argument the body never
+/// reads is still checked against the GROUP BY. Probe: `probe-sqlfn/p.py` (`out-4.2.1.txt`).
+#[test]
+fn an_unread_argument_is_still_checked_against_the_group_by() {
+    let s = session();
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION seven(x BIGINT) RETURNS BIGINT RETURN 7",
+    );
+    let e = fails(&s, "SELECT name, seven(id) FROM people GROUP BY name");
+    let (class, params) = class_and_params(&e);
+    assert_eq!(class, "MISSING_AGGREGATION");
+    assert_eq!(params["expression"], "\"id\"");
+    let e = fails(&s, "SELECT seven(id), count(*) FROM people");
+    assert_eq!(e.error_class().name(), "MISSING_GROUP_BY");
+    // A grouped or aggregated argument is fine, and so is a call that is itself grouped.
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT id, seven(id) FROM people GROUP BY id ORDER BY id"
+        ),
+        ["1\t7", "2\t7", "3\t7"]
+    );
+    assert_eq!(ok(&s, "SELECT seven(sum(id)) FROM people"), ["7"]);
+    assert_eq!(
+        ok(&s, "SELECT seven(id) FROM people GROUP BY seven(id)"),
+        ["7"]
+    );
+    // Nested: the unread argument of an inner call inside an outer one.
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION wrap(y BIGINT) RETURNS BIGINT RETURN y + 1",
+    );
+    let e = fails(&s, "SELECT name, wrap(seven(id)) FROM people GROUP BY name");
+    assert_eq!(e.error_class().name(), "MISSING_AGGREGATION");
+    // HAVING reads the aggregate's output, where `id` is not a column.
+    let e = fails(
+        &s,
+        "SELECT name FROM people GROUP BY name HAVING seven(id) > 0",
+    );
+    assert_eq!(
+        e.error_class().name(),
+        "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+        "{e:?}"
+    );
+}
+
+/// Spark 4.2.1 (run 2026-11-22, probe `probe-sqlfn/p2.py`, `out2-4.2.1.txt`): a call is grouped
+/// only as the whole call `f(a, b)`. A body shared by every call (no cast needed) or one that is
+/// the caller's argument itself does not stand in for the call, whatever the order of the calls.
+#[test]
+fn a_call_with_an_unread_argument_is_grouped_only_as_a_whole() {
+    let s = session();
+    for f in [
+        "CREATE TEMPORARY FUNCTION seven_i(x INT) RETURNS INT RETURN 7",
+        "CREATE TEMPORARY FUNCTION seven_n(x INT) RETURN 7",
+        "CREATE TEMPORARY FUNCTION first_s(a STRING, b INT) RETURNS STRING RETURN a",
+        "CREATE TEMPORARY FUNCTION first_of(a INT, b INT) RETURNS INT RETURN a",
+    ] {
+        ok(&s, f);
+    }
+    for q in [
+        "SELECT name, seven_i(id), seven_i(1) FROM people GROUP BY name",
+        "SELECT name, seven_i(1), seven_i(id) FROM people GROUP BY name",
+        "SELECT name, seven_n(id), seven_n(1) FROM people GROUP BY name",
+        "SELECT name, first_s(name, id) FROM people GROUP BY name",
+        "SELECT seven_i(id) FROM people GROUP BY seven_i(1)",
+        "SELECT seven_i(id) + 1 FROM people GROUP BY seven_i(1) + 1",
+    ] {
+        let e = fails(&s, q);
+        let (class, params) = class_and_params(&e);
+        assert_eq!(class, "MISSING_AGGREGATION", "{q}");
+        assert_eq!(params["expression"], "\"id\"", "{q}");
+    }
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT name, first_s(name, 1) FROM people GROUP BY name ORDER BY name"
+        ),
+        ["NULL\tNULL", "b\tb", "c\tc"]
+    );
+    assert_eq!(
+        ok(&s, "SELECT seven_i(id) FROM people GROUP BY seven_i(id)"),
+        ["7"]
+    );
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT seven_i(id) + 1 FROM people GROUP BY seven_i(id) + 1"
+        ),
+        ["8"]
+    );
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT first_of(id, id + 0) FROM people GROUP BY id ORDER BY 1"
+        ),
+        ["1", "2", "3"]
+    );
+}
+
+/// Spark 4.2.0 and 4.3.0 (review of 364760722, 2026-11-22; the outcomes are the asserts below):
+/// a call that is not grouped as a whole is checked by its inputs, never by its body, and a call
+/// is keyed by its function and its inputs (Spark's canonicalized `SQLFunctionExpression`), so a
+/// body equal to a grouping expression, or two functions with the same body, never match.
+#[test]
+fn a_call_is_checked_by_its_inputs_never_its_body() {
+    let s = session();
+    for f in [
+        "CREATE TEMPORARY FUNCTION up1(a STRING) RETURN upper(a)",
+        "CREATE TEMPORARY FUNCTION up2(a STRING, b INT) RETURN upper(a)",
+        "CREATE TEMPORARY FUNCTION first_s(a STRING, b INT) RETURNS STRING RETURN a",
+        "CREATE TEMPORARY FUNCTION plus1(a INT, b INT) RETURN a + 1",
+        "CREATE TEMPORARY FUNCTION inc_a(a INT) RETURN a + 1",
+        "CREATE TEMPORARY FUNCTION inc_b(a INT) RETURN a + 1",
+    ] {
+        ok(&s, f);
+    }
+    for (q, expression) in [
+        ("SELECT plus1(id, 1) FROM people GROUP BY id + 1", "\"id\""),
+        (
+            "SELECT up2(name, 1) FROM people GROUP BY upper(name)",
+            "\"name\"",
+        ),
+        (
+            "SELECT up1(name) FROM people GROUP BY upper(name)",
+            "\"name\"",
+        ),
+        (
+            "SELECT upper(name) FROM people GROUP BY up1(name)",
+            "\"name\"",
+        ),
+        (
+            "SELECT first_s(first_s(name, id), id) FROM people GROUP BY first_s(name, id)",
+            "\"id\"",
+        ),
+        ("SELECT inc_b(id) FROM people GROUP BY inc_a(id)", "\"id\""),
+    ] {
+        let e = fails(&s, q);
+        let (class, params) = class_and_params(&e);
+        assert_eq!(class, "MISSING_AGGREGATION", "{q}");
+        assert_eq!(params["expression"], expression, "{q}");
+    }
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT plus1(id + 0, 1) FROM people GROUP BY id + 0 ORDER BY 1"
+        ),
+        ["2", "3", "4"]
+    );
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT first_s(first_s(name, id), 1) FROM people \
+             GROUP BY first_s(name, id) ORDER BY 1"
+        ),
+        ["NULL", "b", "c"]
+    );
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT up1(name) FROM people GROUP BY up1(name) ORDER BY 1"
+        ),
+        ["NULL", "B", "C"]
+    );
+    // HAVING matches the call against the aggregate's outputs as before.
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT up1(name) FROM people GROUP BY up1(name) HAVING up1(name) > 'B'"
+        ),
+        ["C"]
+    );
+}
+
+/// A call's inputs are its arguments as written, before the cast to the parameter type
+/// (Spark's `SQLFunctionExpression.inputs`; the cast comes later, in `makeSQLFunctionPlan`):
+/// `fs(id)` with `id INT` is not grouped by `CAST(id AS STRING)` (Spark 4.3.0 probe, review of
+/// 1c2627c64).
+#[test]
+fn a_call_s_inputs_are_its_arguments_before_the_parameter_cast() {
+    let s = session();
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION fs(a STRING) RETURNS STRING RETURN a",
+    );
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION fl(a BIGINT) RETURNS BIGINT RETURN a",
+    );
+    for q in [
+        "SELECT fs(id) FROM people GROUP BY CAST(id AS STRING)",
+        "SELECT fs(id) FROM people GROUP BY fs(CAST(id AS STRING))",
+        "SELECT fl(id) FROM people GROUP BY fl(CAST(id AS BIGINT))",
+    ] {
+        let e = fails(&s, q);
+        let (class, params) = class_and_params(&e);
+        assert_eq!(class, "MISSING_AGGREGATION", "{q}");
+        assert_eq!(params["expression"], "\"id\"", "{q}");
+    }
+    assert_eq!(
+        ok(&s, "SELECT fl(id) FROM people GROUP BY id ORDER BY 1"),
+        ["1", "2", "3"]
+    );
+    assert_eq!(
+        ok(&s, "SELECT fs(id) FROM people GROUP BY fs(id) ORDER BY 1"),
+        ["1", "2", "3"]
+    );
+}
+
+/// Spark 4.2.1 and 4.3.0 (probe `probe-sqlfn/p3.py`, `out3-<ver>.txt`, 2026-11-25): an item
+/// computed above the aggregate (a window, a lateral alias) and an item under the DISTINCT
+/// rewrite check a call by its inputs too, and a call over grouped inputs still lifts.
+#[test]
+fn a_call_above_the_aggregate_or_under_the_distinct_rewrite_is_checked_by_its_inputs() {
+    let s = session();
+    for f in [
+        "CREATE TEMPORARY FUNCTION seven_i(x INT) RETURNS INT RETURN 7",
+        "CREATE TEMPORARY FUNCTION first_s(a STRING, b INT) RETURNS STRING RETURN a",
+        "CREATE TEMPORARY FUNCTION first_of(a INT, b INT) RETURNS INT RETURN a",
+    ] {
+        ok(&s, f);
+    }
+    for q in [
+        "SELECT seven_i(id) + row_number() OVER (ORDER BY name) FROM people GROUP BY name",
+        "SELECT length(name) AS l, seven_i(id) + l FROM people GROUP BY name",
+        "SELECT first_s(name, id), count(DISTINCT id), count(DISTINCT name) FROM people GROUP BY name",
+    ] {
+        let e = fails(&s, q);
+        let (class, params) = class_and_params(&e);
+        assert_eq!(class, "MISSING_AGGREGATION", "{q}");
+        assert_eq!(params["expression"], "\"id\"", "{q}");
+    }
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT first_of(id, 1) + row_number() OVER (ORDER BY id) FROM people \
+             GROUP BY id ORDER BY 1"
+        ),
+        ["2", "4", "6"]
+    );
+    assert_eq!(
+        ok(
+            &s,
+            "SELECT first_s(name, 1), count(DISTINCT id), count(DISTINCT name) FROM people \
+             GROUP BY name ORDER BY 1"
+        ),
+        ["NULL\t1\t0", "b\t1\t1", "c\t1\t1"]
+    );
 }

@@ -21,7 +21,8 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     FailedToParseTooComplex, InvalidRecursiveCte, KrishivError, KrishivUnsupportedFeature,
-    MissingWindowSpecification, UnionNotSupportedInRecursiveCte, WrongNumArgsWithoutSuggestion,
+    MissingWindowSpecification, UnboundSqlParameter, UnionNotSupportedInRecursiveCte,
+    UnrecognizedParameterName, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_common::stack::{STEP, on_big_stack};
@@ -35,13 +36,13 @@ use krishiv_plan::{
 use krishiv_types::DecimalType;
 
 use crate::ast::{
-    Alias, BinaryOp, Expr, ExprKind, FrameBound, FrameBoundKind, FrameUnits, FromClause,
-    FromStatement, GroupBy, GroupItem, GroupItemKind, GroupWith, GroupingSet, Hint, Ident, Join,
-    JoinConstraint, JoinKind, LateralView, Limit, Literal, NamedWindow, NullTreatment, NumKind,
-    Pipe, PipeAggregate, PipeOp, PipeOpKind, Pivot, Query, Relation, RelationExt, SampleMethodKind,
-    SampleType, Select, SelectItem, SetExpr, SetExprKind, SetOperator, SetQuantifier, SortItem,
-    Span, TableAlias, TableFactor, TableFactorKind, TableSample, Truth, UnaryOp, Unpivot,
-    WindowRef, WindowSpec,
+    Alias, AsOfCriteria, AsOfFilter, BinaryOp, Expr, ExprKind, FrameBound, FrameBoundKind,
+    FrameUnits, FromClause, FromStatement, GroupBy, GroupItem, GroupItemKind, GroupWith,
+    GroupingSet, Hint, Ident, Join, JoinConstraint, JoinKind, LateralView, Limit, Literal,
+    NamedWindow, NullTreatment, NumKind, Pipe, PipeAggregate, PipeOp, PipeOpKind, Pivot, Query,
+    Relation, RelationExt, SampleMethodKind, SampleType, Select, SelectItem, SetExpr, SetExprKind,
+    SetOperator, SetQuantifier, SortItem, Span, TableAlias, TableFactor, TableFactorKind,
+    TableSample, Truth, UnaryOp, Unpivot, WindowRef, WindowSpec,
 };
 use crate::validate::literal::{self, Number, TypedKind};
 use crate::{ParseError, ParserOptions, parse_named_expression, parse_query};
@@ -848,6 +849,10 @@ impl Lowerer {
         Ok(plan)
     }
 
+    pub(super) fn sort_order(&mut self, s: &SortItem) -> R<SortOrder> {
+        self.sort_item(s)
+    }
+
     fn sort_item(&mut self, s: &SortItem) -> R<SortOrder> {
         let expr = arc(self.expr(&s.expr)?);
         let asc = s.asc.unwrap_or(true);
@@ -1438,6 +1443,26 @@ impl Lowerer {
                 // Spark's builder of `lag` and `lead`: `input` NULL, `offset`
                 // 1 and `default` NULL when not given.
                 let lname = name.value.to_ascii_lowercase();
+                // Spark registers only the one-argument `collect_union`; the
+                // null-treatment flag below is appended after this check, so
+                // a second argument is always the user's.
+                let builtin_q = match &qualifier[..] {
+                    [] => true,
+                    [b] => b.eq_ignore_ascii_case("builtin"),
+                    [s, b] => s.eq_ignore_ascii_case("system") && b.eq_ignore_ascii_case("builtin"),
+                    _ => false,
+                };
+                if lname == "collect_union" && builtin_q && args.len() != 1 {
+                    return Err(err(
+                        WrongNumArgsWithoutSuggestion {
+                            function_name: format!("`{}`", name.value),
+                            expected_num: "1".to_owned(),
+                            actual_num: args.len().to_string(),
+                            docroot: "https://spark.apache.org/docs/latest".to_owned(),
+                        },
+                        sp,
+                    ));
+                }
                 if matches!(lname.as_str(), "lag" | "lead") && args.len() < 3 {
                     let fill = [
                         IrLiteral::Null(None),
@@ -1571,8 +1596,24 @@ impl Lowerer {
                 self.call(b.name(), args, sp)
             }
             ExprKind::Nested(inner) => self.expr(inner)?,
-            ExprKind::Parameter(_) | ExprKind::NamedParameter(_) => {
-                return Err(unsupported("parameter markers", sp));
+            // No arguments were bound: Spark's analysis raises `UNBOUND_SQL_PARAMETER`
+            // (a `?` is `_` and its offset in the text; the session refines the offset and
+            // mixed markers from the statement text).
+            ExprKind::Parameter(_) => {
+                return Err(err(
+                    UnboundSqlParameter {
+                        name: format!("_{}", sp.start),
+                    },
+                    sp,
+                ));
+            }
+            ExprKind::NamedParameter(name) => {
+                return Err(err(
+                    UnboundSqlParameter {
+                        name: name.value.clone(),
+                    },
+                    sp,
+                ));
             }
             ExprKind::Subscript(base, index) => {
                 let args = vec![self.arg(base)?, self.arg(index)?];
@@ -1601,6 +1642,7 @@ impl Lowerer {
                 )
             }
             // `(a, b)` is `struct(a, b)` to Spark's `AstBuilder`.
+            ExprKind::Row(items) if row_is_named_struct(items) => self.row_ctor(items, sp)?,
             ExprKind::Row(items) | ExprKind::Struct(items) => self.struct_ctor(items, sp)?,
             // Every variant is lowered above; the wildcard stays because
             // `ExprKind` is non-exhaustive.
@@ -1651,6 +1693,56 @@ impl Lowerer {
         }
         Ok(self.call("struct", args, sp))
     }
+
+    /// A row constructor `(a, b)` is Spark's `CreateStruct` built at parse time, so it shows as
+    /// `named_struct(a, a, b, b)`: a column or alias names its field, anything else is `colN`.
+    fn row_ctor(&mut self, items: &[SelectItem], sp: Span) -> R<IrExpr> {
+        let mut args = Vec::with_capacity(items.len() * 2);
+        for (i, item) in items.iter().enumerate() {
+            let name = match &item.alias {
+                Some(Alias::Name(id)) => id.value.clone(),
+                _ => row_field_name(&item.expr).unwrap_or_else(|| format!("col{}", i + 1)),
+            };
+            args.push(arc(self.ex(ExprNode::Literal(IrLiteral::String(name)), sp)));
+            args.push(self.arg(&item.expr)?);
+        }
+        Ok(self.call("named_struct", args, sp))
+    }
+}
+
+/// The field name Spark's `CreateStruct.apply` gives an unaliased item: a column or field its own
+/// name, a lookup by a string literal that literal; parentheses make no node.
+fn row_field_name(e: &Expr) -> Option<String> {
+    match &without_parens(e).kind {
+        ExprKind::Column(parts) => parts.last().map(|p| p.value.clone()),
+        ExprKind::Field(_, f) => Some(f.value.clone()),
+        ExprKind::Subscript(_, key) => string_key(key),
+        _ => None,
+    }
+}
+
+/// A string literal lookup key, through any parentheses.
+fn string_key(key: &Expr) -> Option<String> {
+    match &without_parens(key).kind {
+        ExprKind::Literal(Literal::String(k)) => Some(k.clone()),
+        _ => None,
+    }
+}
+
+/// `e` inside any parentheses, however deep (no recursion).
+fn without_parens(mut e: &Expr) -> &Expr {
+    while let ExprKind::Nested(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+/// Whether a row constructor lowers to `named_struct`: no star and no alias list among its items.
+fn row_is_named_struct(items: &[SelectItem]) -> bool {
+    items.iter().all(|i| {
+        !matches!(i.expr.kind, ExprKind::Wildcard { .. })
+            && !matches!(i.alias, Some(Alias::List(_)))
+    })
 }
 
 /// The aggregates that take `IGNORE NULLS` / `RESPECT NULLS` (as their
@@ -1665,6 +1757,7 @@ fn takes_null_treatment(name: &str) -> bool {
         "lag",
         "lead",
         "nth_value",
+        "collect_union",
     ]
     .iter()
     .any(|n| name.eq_ignore_ascii_case(n))

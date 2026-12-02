@@ -77,6 +77,8 @@ fn from_csv_builds_structs() {
         timestamp_pattern: None,
         ntz_pattern: None,
         fallback: false,
+        date_fallback: false,
+        time_micros_only: false,
     };
     let zone = crate::cast::FixedOffset(0);
     let out = from_csv(
@@ -127,8 +129,8 @@ fn struct_to_csv_quotes() {
         &[FieldKind::Str],
         &o,
         &|_| Err(KernelError::unsupported("no date")),
-        &|_| Err(KernelError::unsupported("no ts")),
-        &|_| Err(KernelError::unsupported("no ntz")),
+        &|_, _| Err(KernelError::unsupported("no ts")),
+        &|_, _| Err(KernelError::unsupported("no ntz")),
     )
     .unwrap();
     assert_eq!(out.value(0), "\"a,b\"");
@@ -247,8 +249,8 @@ fn struct_to_csv_writes_every_kind_and_nested_values() {
         &kinds,
         &o,
         &|d| Ok(format!("D{d}")),
-        &|t| Ok(format!("T{t}")),
-        &|t| Ok(format!("N{t}")),
+        &|t, _| Ok(format!("T{t}")),
+        &|t, _| Ok(format!("N{t}")),
     )
     .unwrap();
     assert_eq!(
@@ -288,8 +290,8 @@ fn nested_values_of_exotic_types_are_refused() {
         &[FieldKind::Nested],
         &o,
         &|_| Ok(String::new()),
-        &|_| Ok(String::new()),
-        &|_| Ok(String::new()),
+        &|_, _| Ok(String::new()),
+        &|_, _| Ok(String::new()),
     )
     .unwrap_err();
     assert!(err.to_string().contains("CSV"), "{err}");
@@ -339,6 +341,8 @@ fn from_csv_converts_every_kind_and_reports_the_parsed_row() {
         timestamp_pattern: None,
         ntz_pattern: None,
         fallback: false,
+        date_fallback: false,
+        time_micros_only: false,
     };
     let zone = crate::cast::FixedOffset(0);
     let ts = |s: &str| -> Result<Option<i64>, KernelError> { Ok((s == "T").then_some(5)) };
@@ -405,4 +409,115 @@ fn from_csv_converts_every_kind_and_reports_the_parsed_row() {
     )
     .unwrap_err();
     assert_eq!(err.row(), Some(1), "{err}");
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: if cfg!(miri) { 2 } else { 256 },
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// The `memchr` length of an unquoted value is where the character walk
+    /// stops, for each record end the fast path takes.
+    #[test]
+    fn plain_len_stops_where_the_char_walk_stops(
+        text in "[a,;\"\\\\ \\r\\né\t]{0,24}",
+        pos in 0usize..24,
+        sep in proptest::sample::select(vec![",", ";", "\t"]),
+        eol in proptest::sample::select(vec![Eol::EndOfText, Eol::Default]),
+    ) {
+        let t = Tokenizer::new(Syntax { sep: sep.to_owned(), eol, ..Syntax::default() });
+        let pos = (0..=pos.min(text.len()))
+            .rev()
+            .find(|&p| text.is_char_boundary(p))
+            .unwrap_or(0);
+        let fast = Cursor { text: &text, pos };
+        let len = t.plain_len(&fast).expect("a one-byte separator takes the fast path");
+        let mut slow = Cursor { text: &text, pos };
+        let walked = t.unquoted_chars(&mut slow);
+        let end = pos.checked_add(len).expect("in the text");
+        proptest::prop_assert_eq!(&text[pos..end], walked.as_str());
+        proptest::prop_assert_eq!(end, slow.pos);
+    }
+}
+
+#[test]
+fn plain_len_leaves_other_separators_to_the_char_walk() {
+    let c = Cursor {
+        text: "a||b",
+        pos: 0,
+    };
+    let multi = Tokenizer::new(Syntax {
+        sep: "||".to_owned(),
+        ..Syntax::default()
+    });
+    assert_eq!(multi.plain_len(&c), None);
+    let custom = Tokenizer::new(Syntax {
+        eol: Eol::Custom("x".to_owned()),
+        ..Syntax::default()
+    });
+    assert_eq!(custom.plain_len(&c), None);
+    let wide = Tokenizer::new(Syntax {
+        sep: "é".to_owned(),
+        ..Syntax::default()
+    });
+    assert_eq!(wide.plain_len(&c), None);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: if cfg!(miri) { 2 } else { 256 },
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// The split fast path gives the walk's values, end and error, whenever
+    /// it applies.
+    #[test]
+    fn plain_record_agrees_with_the_walk(
+        text in "[ab,;\"\\\\ \\ré\t]{0,24}",
+        sep in proptest::sample::select(vec![",", ";", "\t", "é", ",;"]),
+        quote in proptest::sample::select(vec![Some('"'), Some('é'), None]),
+        max_columns in 1usize..6,
+        ltrim in proptest::bool::ANY,
+        rtrim in proptest::bool::ANY,
+        max_chars in proptest::option::of(0usize..3),
+        eol in proptest::sample::select(vec![Eol::EndOfText, Eol::Default]),
+        pos in 0usize..24,
+    ) {
+        let t = Tokenizer::new(Syntax {
+            sep: sep.to_owned(),
+            quote,
+            max_columns,
+            ltrim,
+            rtrim,
+            max_chars,
+            eol,
+            ..Syntax::default()
+        });
+        let pos = (0..=pos.min(text.len()))
+            .rev()
+            .find(|&p| text.is_char_boundary(p))
+            .unwrap_or(0);
+        let mut fast = Vec::new();
+        if let Some(got) = t.plain_record(&text, pos, &mut fast) {
+            let mut walk = Vec::new();
+            let want = t.record_walk(&text, pos, &mut walk);
+            proptest::prop_assert_eq!(got, want);
+            proptest::prop_assert_eq!(fast, walk);
+        }
+    }
+}
+
+#[test]
+fn plain_record_applies_to_a_quote_free_line() {
+    let t = Tokenizer::new(Syntax::default());
+    let mut out = Vec::new();
+    assert_eq!(t.plain_record("a,,b,", 0, &mut out), Some(Ok(5)));
+    assert_eq!(
+        out,
+        [Some("a".to_owned()), None, Some("b".to_owned()), None]
+    );
+    assert_eq!(t.plain_record("a,\"b\"", 0, &mut Vec::new()), None);
 }

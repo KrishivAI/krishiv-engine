@@ -58,6 +58,7 @@
 //! - Batches a merge moved past stay referenced until its output batch is
 //!   built: in-flight bytes, like every operator's output.
 
+mod bound;
 mod budget;
 mod keys;
 mod merge;
@@ -68,6 +69,7 @@ mod merge;
 mod sort;
 mod topn;
 
+pub(crate) use bound::TopBound;
 pub(crate) use keys::KeyEncoder;
 pub use keys::SortKey;
 pub(crate) use merge::{data_bytes, owned_rows};
@@ -107,6 +109,33 @@ where
     run_blocking(&**executor, move || {
         let _guard = guard;
         f()
+    })
+    .await
+}
+
+/// [`blocking`] whose run time is added to `ran`, a source's
+/// [`TaskContext::blocking_counter`]: the driver then counts the work as
+/// the source's compute time instead of as time blocked on I/O.
+pub(crate) async fn counted<T, F>(
+    query: &Arc<QueryContext>,
+    executor: &Arc<dyn Executor>,
+    ran: &Arc<std::sync::atomic::AtomicU64>,
+    f: F,
+) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    let (clock, ran) = (Arc::clone(executor), Arc::clone(ran));
+    blocking(query, executor, move || {
+        let start = clock.now();
+        let out = f();
+        let ns = clock.now().saturating_duration_since(start).as_nanos();
+        ran.fetch_add(
+            u64::try_from(ns).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        out
     })
     .await
 }

@@ -1,4 +1,8 @@
-**Version:** 0.2.0-alpha
+---
+description: "Krishiv: a Spark-compatible query engine, embedded."
+---
+
+**Version:** 0.3.0
 
 # Module `krishiv`
 
@@ -7,24 +11,37 @@ Krishiv: a Spark-compatible query engine, embedded.
 A [`Session`] runs Spark SQL ([`Session::sql`]) and DataFrames
 ([`DataFrame`], built with [`functions`] and [`Column`]) in this
 process. Results are Arrow record batches ([`arrow`]). Errors are
-[`Error`]s carrying Spark's error class and SQLSTATE.
+[`Error`]s carrying Spark's error class and SQLSTATE: match on
+[`Error::error_class`] against [`ErrorClass`] variants, or compare
+`error_class().name()` with Spark's class name.
+
+# Cargo features
+
+`kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `wasm-udf`,
+`celeborn` and `mimalloc` are reserved names: they enable no code in this crate
+yet (features are additive, so they can gain code later without breaking
+anyone who names them). The ones that do something are `delta`, `cloud`,
+`collations-icu` (on by default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and
+`telemetry-otlp`; `full` turns on the reserved names and the optional backends together.
 
 ```
-use std::sync::Arc;
-use krishiv::arrow::array::{Int32Array, RecordBatch};
-use krishiv::arrow::datatypes::{DataType, Field, Schema};
-use krishiv::functions::col;
-use krishiv::Session;
+fn example() -> Result<(), krishiv::Error> {
+    use std::sync::Arc;
+    use krishiv::arrow::array::{Int32Array, RecordBatch};
+    use krishiv::arrow::datatypes::{DataType, Field, Schema};
+    use krishiv::functions::col;
+    use krishiv::Session;
 
-let session = Session::new()?;
-let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
-let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int32Array::from(vec![3, 1, 2]))]).unwrap();
-session.register_batches("t", schema, vec![batch])?;
+    let session = Session::new()?;
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int32Array::from(vec![3, 1, 2]))]).unwrap();
+    session.register_batches("t", schema, vec![batch])?;
 
-let df = session.table("t").order_by([col("a").desc()]).limit(2);
-let rows: Vec<RecordBatch> = futures::executor::block_on(df.collect())?;
-assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
-# Ok::<(), krishiv::Error>(())
+    let df = session.table("t").order_by([col("a").desc()]).limit(2);
+    let rows: Vec<RecordBatch> = futures::executor::block_on(df.collect())?;
+    assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+    Ok(())
+}
 ```
 
 Actions are `async` and run on the session's own executor, so any
@@ -69,6 +86,18 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 ```
 
 ## Re-exports
+
+### Re-export `ErrorClass`
+
+```rust
+pub use krishiv_common::error::ErrorClass;
+```
+
+### Re-export `ErrorQueryContext`
+
+```rust
+pub use krishiv_common::error::ErrorQueryContext;
+```
 
 ### Re-export `KrishivError`
 

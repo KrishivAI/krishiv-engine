@@ -46,16 +46,31 @@ impl Session {
     pub(super) fn begin_script(&self) -> Result<ScriptRun, KrishivError> {
         self.check_open()?;
         let env = self.query_env();
+        // The script is the command this task runs: its row is listed with its text and class.
+        let script = crate::session::command_statement(env.text.is_some());
+        let (text, class) = match &script {
+            Some(s) => (Some(&*s.text), Some(s.class)),
+            None => (env.text.as_deref(), env.statement_class),
+        };
         let row = self.state.queries.begin_as(
             crate::system::TextPolicy::from_config(&env.config),
-            env.text.as_deref(),
-            env.statement_class,
+            text,
+            class,
             self.operation_id(),
         )?;
-        let index =
-            self.state
-                .runtime
-                .reserve(self.state.number, self.state.queries.session_id(), &row);
+        self.stamp_row(&row);
+        // The script's row is the statement's listed run: a failed script gets no refused row beside it.
+        if let Some(slot) = script.as_ref().and_then(|s| s.row.as_ref()) {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(row.clone());
+        }
+        let index = self.state.runtime.reserve_tagged(
+            self.state.number,
+            self.state.queries.session_id(),
+            &row,
+            self.tagging_of_row(&row),
+        );
         let pool = self
             .state
             .memory
@@ -78,7 +93,7 @@ impl Session {
         };
         // A failed attach drops `run`, which closes the row.
         self.attach(&ctx, &row, &env.config)?;
-        self.state.queries.mark_started(&row);
+        self.state.queries.mark_started(&row, None, 0);
         Ok(run)
     }
 }
@@ -90,7 +105,7 @@ impl Session {
     ///
     /// # Errors
     /// `UNABLE_TO_ACQUIRE_MEMORY` when the relation store cannot hold the rows.
-    pub(super) async fn script_result(
+    pub(crate) async fn script_result(
         &self,
         schema: SchemaRef,
         batches: Vec<RecordBatch>,
@@ -105,8 +120,12 @@ impl Session {
         let batches = batches
             .into_iter()
             .map(|b| {
-                RecordBatch::try_new(Arc::clone(&schema), b.columns().to_vec())
-                    .map_err(|e| crate::session::internal(e.to_string()))
+                RecordBatch::try_new_with_options(
+                    Arc::clone(&schema),
+                    b.columns().to_vec(),
+                    &arrow_array::RecordBatchOptions::new().with_row_count(Some(b.num_rows())),
+                )
+                .map_err(|e| crate::session::internal(e.to_string()))
             })
             .collect::<Result<Vec<_>, KrishivError>>()?;
         let (schema, batches) = if repeated {
@@ -117,8 +136,12 @@ impl Session {
             let batches = batches
                 .into_iter()
                 .map(|b| {
-                    RecordBatch::try_new(Arc::clone(&renamed), b.columns().to_vec())
-                        .map_err(|e| crate::session::internal(e.to_string()))
+                    RecordBatch::try_new_with_options(
+                        Arc::clone(&renamed),
+                        b.columns().to_vec(),
+                        &arrow_array::RecordBatchOptions::new().with_row_count(Some(b.num_rows())),
+                    )
+                    .map_err(|e| crate::session::internal(e.to_string()))
                 })
                 .collect::<Result<Vec<_>, KrishivError>>()?;
             (renamed, batches)
@@ -222,6 +245,7 @@ impl ScriptRun {
                 error_class,
                 operators: Vec::new(),
                 totals: None,
+                hints: None,
             },
         );
     }

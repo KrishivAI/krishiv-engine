@@ -170,13 +170,15 @@ impl Session {
                     .await?
             }
             statement => {
-                let class = krishiv_sql::classify(&statement);
+                let class = self.statement_class(&statement, &env);
                 // The text of the statement does not see a running script's locals (Spark's
                 // `EXECUTE IMMEDIATE` runs it apart from the script); its arguments did.
                 let plain = self.with_locals(Vec::new());
                 let mut env = plain.query_env();
                 env.identifier_spans = identifier_spans.into();
                 env.identifier_written = identifier_written.into();
+                // `system.queries` records the statement under its text and class (P3-T063 N3).
+                env.statement_class = Some(class.name());
                 plain.authorize_statement(&statement, class, &env).await?;
                 Box::pin(plain.run_statement(statement, env, &bound, &inner_text)).await?
             }
@@ -243,7 +245,7 @@ impl Session {
             let Some(key) = variable_key(name) else {
                 return Err(crate::command::unresolved_variable(
                     name,
-                    crate::variables::RESOLVE_SEARCH_PATH,
+                    &self.search_path(),
                     text,
                 ));
             };
@@ -360,6 +362,61 @@ fn duplicate_aliases(args: &[Argument], case_sensitive: bool) -> Result<(), Kris
     .into())
 }
 
+impl Session {
+    /// `sql` with its positional parameter markers (`?`) bound, in order, to the values of row
+    /// `row` of `batch`, one column per marker, each written as a literal exactly as an
+    /// `EXECUTE IMMEDIATE ... USING` argument is (Arrow Flight SQL prepared statements, P3-T101
+    /// note §4.4). Nothing is parsed beyond the markers and nothing runs.
+    ///
+    /// # Errors
+    /// `UNBOUND_SQL_PARAMETER` for a marker without a column, `ALL_PARAMETERS_MUST_BE_NAMED`
+    /// for named markers (`:name`), `KRISHIV_UNSUPPORTED_FEATURE` for a value no literal
+    /// carries exactly (arrays, maps, structs).
+    #[cfg(feature = "unstable-ir")]
+    pub fn bind_parameters(
+        &self,
+        sql: &str,
+        batch: &RecordBatch,
+        row: usize,
+    ) -> Result<String, KrishivError> {
+        self.bind_parameters_spanned(sql, batch, row)
+            .map(|(text, _)| text)
+    }
+
+    /// [`Self::bind_parameters`], with the byte range of each marker's value in the bound text,
+    /// in marker order (what [`crate::parameter_types::marker_types`] matches the analyzed plan's
+    /// literals against).
+    ///
+    /// # Errors
+    /// As [`Self::bind_parameters`].
+    #[cfg(feature = "unstable-ir")]
+    pub fn bind_parameters_spanned(
+        &self,
+        sql: &str,
+        batch: &RecordBatch,
+        row: usize,
+    ) -> Result<(String, Vec<std::ops::Range<usize>>), KrishivError> {
+        let env = self.query_env();
+        let escaped = env.parser.escaped_string_literals;
+        let mut args = Vec::with_capacity(batch.num_columns());
+        for column in 0..batch.num_columns() {
+            let (_, value) = arrow_field_value(batch, column, row)?;
+            args.push(Argument {
+                name: None,
+                explicit: false,
+                sql: render_literal(&value, escaped)?,
+                shown: batch.schema().field(column).name().clone(),
+            });
+        }
+        bind_spanned(
+            sql,
+            &args,
+            env.analysis.conf.case_sensitive,
+            env.parser.double_quoted_identifiers,
+        )
+    }
+}
+
 /// `sql` with each parameter marker replaced by its argument.
 ///
 /// Positional markers take the arguments in order (names are ignored);
@@ -372,6 +429,16 @@ fn bind(
     case_sensitive: bool,
     double_quoted_identifiers: bool,
 ) -> Result<String, KrishivError> {
+    bind_spanned(sql, args, case_sensitive, double_quoted_identifiers).map(|(text, _)| text)
+}
+
+/// [`bind`], with the byte range of each marker's value in the result, in marker order.
+fn bind_spanned(
+    sql: &str,
+    args: &[Argument],
+    case_sensitive: bool,
+    double_quoted_identifiers: bool,
+) -> Result<(String, Vec<std::ops::Range<usize>>), KrishivError> {
     let markers = krishiv_sql::parameter_markers(sql, double_quoted_identifiers);
     let named = markers.iter().filter(|m| m.name.is_some()).count();
     if named > 0 && named < markers.len() {
@@ -402,6 +469,7 @@ fn bind(
         }
     }
     let mut out = String::with_capacity(sql.len());
+    let mut spans = Vec::with_capacity(markers.len());
     let mut at = 0;
     for (ordinal, m) in markers.iter().enumerate() {
         out.push_str(sql.get(at..m.start).unwrap_or_default());
@@ -417,16 +485,20 @@ fn bind(
             }
             .into());
         };
-        pad_value(&mut out, &arg.sql, sql.get(m.end..).unwrap_or_default());
+        spans.push(pad_value(
+            &mut out,
+            &arg.sql,
+            sql.get(m.end..).unwrap_or_default(),
+        ));
         at = m.end;
     }
     out.push_str(sql.get(at..).unwrap_or_default());
-    Ok(out)
+    Ok((out, spans))
 }
 
 /// Appends `value` to `out` so that it stays a token of its own: a space where the text around it
-/// would otherwise join it (`5-?` with `-3`, `?FROM`).
-fn pad_value(out: &mut String, value: &str, rest: &str) {
+/// would otherwise join it (`5-?` with `-3`, `?FROM`); returns where `value` went.
+fn pad_value(out: &mut String, value: &str, rest: &str) -> std::ops::Range<usize> {
     let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '\'' | '"' | '`');
     if out
         .chars()
@@ -435,10 +507,13 @@ fn pad_value(out: &mut String, value: &str, rest: &str) {
     {
         out.push(' ');
     }
+    let start = out.len();
     out.push_str(value);
+    let span = start..out.len();
     if rest.chars().next().is_some_and(|c| word(c) || c == '-') {
         out.push(' ');
     }
+    span
 }
 
 /// `value` as SQL text that reads back as the same value and type, or an unsupported-feature
@@ -501,6 +576,9 @@ fn render_literal(value: &Literal, escaped_strings: bool) -> Result<String, Kris
         // `INTERVAL '3' DAY`: the literal's own SQL keeps the interval's fields.
         | Literal::YearMonthInterval { .. }
         | Literal::DayTimeInterval { .. } => Ok(value.to_string()),
+        Literal::Array { .. } | Literal::KeyValueMap { .. } | Literal::Struct { .. } => {
+            Err(unsupported("an array, map or struct type"))
+        }
         _ => Err(unsupported("this type")),
     }
 }
@@ -528,6 +606,34 @@ fn civil(micros: i64) -> String {
     )
 }
 
+/// A statement that reached analysis with parameter markers still in it (no arguments bound) fails as
+/// Spark's does: `INVALID_QUERY_MIXED_QUERY_PARAMETERS` when it writes both `?` and `:name`, else
+/// `UNBOUND_SQL_PARAMETER` for the first marker (`_` and the 0-based character offset of a `?`, the
+/// name of a `:name`). Any other error is returned as it is.
+pub(crate) fn unbound_markers(
+    error: KrishivError,
+    sql: &str,
+    double_quoted_identifiers: bool,
+) -> KrishivError {
+    if error.error_class() != krishiv_common::error::ErrorClass::UnboundSqlParameter {
+        return error;
+    }
+    let markers = krishiv_sql::parameter_markers(sql, double_quoted_identifiers);
+    let named = markers.iter().filter(|m| m.name.is_some()).count();
+    if named > 0 && named < markers.len() {
+        return InvalidQueryMixedQueryParameters {}.into();
+    }
+    match markers.first() {
+        Some(m) => UnboundSqlParameter {
+            name: m.name.clone().unwrap_or_else(|| {
+                format!("_{}", sql.get(..m.start).map_or(0, |p| p.chars().count()))
+            }),
+        }
+        .into(),
+        None => error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,6 +649,47 @@ mod tests {
 
     fn class(r: Result<String, KrishivError>) -> String {
         r.unwrap_err().error_class().name().to_owned()
+    }
+
+    #[cfg(feature = "unstable-ir")]
+    #[test]
+    fn bind_parameters_writes_each_column_as_a_literal() {
+        use std::sync::Arc;
+
+        use arrow_array::{Int64Array, StringArray};
+        use arrow_schema::{DataType as ArrowType, Field, Schema};
+
+        let session = Session::new().unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("a", ArrowType::Int64, true),
+            Field::new("b", ArrowType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![Some(7), None])),
+                Arc::new(StringArray::from(vec![Some("it's"), Some("x")])),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            session
+                .bind_parameters("SELECT ?, '?' , ? FROM t", &batch, 0)
+                .unwrap(),
+            "SELECT 7L, '?' , 'it\\'s' FROM t"
+        );
+        assert_eq!(
+            session.bind_parameters("SELECT ?+1", &batch, 1).unwrap(),
+            "SELECT CAST(NULL AS bigint)+1"
+        );
+        assert_eq!(
+            class(session.bind_parameters("SELECT ?, ?, ?", &batch, 0)),
+            "UNBOUND_SQL_PARAMETER"
+        );
+        assert_eq!(
+            class(session.bind_parameters("SELECT :a", &batch, 0)),
+            "ALL_PARAMETERS_MUST_BE_NAMED"
+        );
     }
 
     #[test]
@@ -634,6 +781,22 @@ mod tests {
         // With escapedStringLiterals a quote or backslash cannot be written back.
         assert!(render_literal(&Literal::String("a'b".into()), true).is_err());
         assert!(render_literal(&Literal::String("plain".into()), true).is_ok());
+    }
+
+    #[test]
+    fn bound_values_are_where_their_spans_say() {
+        let arg = |sql: &str| Argument {
+            name: None,
+            explicit: false,
+            sql: sql.to_owned(),
+            shown: String::new(),
+        };
+        let sql = "SELECT 5-?, ?FROM t WHERE d <= ?";
+        let (text, spans) =
+            bind_spanned(sql, &[arg("-3"), arg("NULL"), arg("'x'")], false, false).unwrap();
+        assert_eq!(text, "SELECT 5- -3, NULL FROM t WHERE d <= 'x'");
+        let values: Vec<&str> = spans.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(values, ["-3", "NULL", "'x'"]);
     }
 
     #[test]

@@ -87,6 +87,9 @@ def test_native_stub_matches_runtime() -> None:
         "WindowSpec",
         "ArrowStream",
         "AnonymousPythonUdf",
+        "LocalConnectServer",
+        "Observation",
+        "Console",
     }
     for cls_name, methods in classes.items():
         runtime = getattr(krishiv_native, cls_name)
@@ -112,10 +115,12 @@ def test_native_stub_matches_runtime() -> None:
         "col",
         "lit",
         "map_literal",
+        "lambda_function",
         "expr",
         "call_function",
         "count_star",
         "count_distinct",
+        "_pressure_epoch",
         "_udf_pool_shutdown",
         "_udf_runner_conf",
     }

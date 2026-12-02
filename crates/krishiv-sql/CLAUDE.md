@@ -22,10 +22,12 @@ Paths are relative to this crate.
 - `src/parser.rs` statement parser (recursive descent); `src/parser/expr.rs` precedence climbing
 - `src/parser/types.rs` type strings (`parse_data_type`, `parse_table_schema`, `parse_ddl_type`)
 - `src/ast.rs` spanned AST; `src/error.rs` parser errors with Spark classes
-- `src/validate/mod.rs` checks Spark's `AstBuilder` makes after parsing (`literal.rs`, `types.rs`, `interval.rs`; `pipe.rs`, `sample.rs`, `relation.rs`, `transform.rs` for the query-syntax tail)
+- `src/validate/mod.rs` checks Spark's `AstBuilder` makes after parsing (`literal.rs`, `types.rs`, `interval.rs`; `pipe.rs`, `sample.rs`, `relation.rs`, `transform.rs` for the query-syntax tail; `analyze.rs` the `ANALYZE` option)
 - `src/lower.rs` AST to unresolved `krishiv_plan::Plan` (`lower/pipe.rs`: pipe operators; `DISTRIBUTE BY`/`CLUSTER BY` lower to `PlanNode::Repartition`, `CLUSTER BY` adds a local ascending sort); `src/redact.rs` `redact_sql` to `RedactedSql`
 - `src/lower/identified.rs` `lower_identified`: the session's substituted `IDENTIFIER(..)` names (by span) mark their columns `ColumnRef::by_identifier`, so a select item of one is named as Spark names the clause
 - `src/summary.rs` `sanitize_query_text` (every literal `?`, comments dropped) and `query_summary` (`SELECT orders customers`): the telemetry forms of query text, from lexer tokens
+- `src/parser/access.rs` (P3-T062 G1, a Krishiv extension: open Spark has no such grammar) `GRANT`, `REVOKE [GRANT OPTION FOR]`, `SHOW GRANTS [ON ..] [TO ..]`, `CREATE ROLE`, `DROP ROLE`, `GRANT ROLE .. TO`, `REVOKE ROLE .. FROM` into `Statement::AccessControl` holding `krishiv_plan::analyzer::access_control::AccessCommand`; taken only at a statement start no Spark statement has (`SHOW GRANTS` only before the end, `ON` or `TO`), never under `EXPLAIN`; classified `ADMIN`, `SHOW GRANTS` `READ`; `tests/access_control.rs`
+- `src/parser/metric_view.rs` (P3 4.2-MV) `CREATE VIEW ... WITH METRICS LANGUAGE YAML AS $$...$$` into `Statement::CreateMetricView` (clauses as written, the body text); `create_full_view_command` tries `createView` first and keeps whichever reading gets further (ANTLR's prediction); `validate/metric_view.rs` the duplicate / `OR REPLACE` + `IF NOT EXISTS` / language checks. A missing `WITH METRICS` or `LANGUAGE` is left to the session (the error is keyed by Spark release); YAML expressions are parsed by the session; goldens `tests/fixtures/spark-{4.2.1,4.3.0}/metric-views/` (`src/tests/metric_view.rs`)
 - `src/classify.rs` statement classifier (`classify` → `StatementClass`, `explain_kind`, `statement_queries`, `statement_targets`: the privileges a statement needs on what it writes, creates or drops); goldens `tests/fixtures/statement-classes.tsv` (`tests/classify.rs`), corpus goldens in `krishiv-testkit` `tests/statement_classes.rs`
 
 ## Extension points
@@ -49,10 +51,13 @@ Paths are relative to this crate.
   type when the complex one fails later); optional type parts are taken only when complete.
 - Spark 4.2's query-syntax tail parses into the tree; their `AstBuilder` errors are in `validate/`. Pipe operators
   (`SetExprKind::Pipe`: input plus a flat `PipeOp` list; pipes bind below set operators; `lower/pipe.rs`) lower,
-  each behind a `PipeOperator` boundary. `TABLESAMPLE` lowers for `n ROWS` and for fractions that keep every row or
-  none; other fractions and `SYSTEM` are `KRISHIV_UNSUPPORTED_FEATURE`, as are `COLLATE`, `NEAREST BY`, `TABLE(...)` arguments,
+  each behind a `PipeOperator` boundary. `TABLESAMPLE` lowers `n ROWS` to a limit and `PERCENT` / `BUCKET x OUT OF y` (with
+  `REPEATABLE`) to `PlanNode::Sample` (goldens `tests/fixtures/spark-4.2.0/tablesample.json`, `src/tests/sample.rs`);
+  `SYSTEM` is `KRISHIV_UNSUPPORTED_FEATURE`, as are `COLLATE`, `NEAREST BY`, `TABLE(...)` arguments,
   `IDENTIFIER(...)` (names, function names, identifier literals unless `legacy_identifier_clause`), variant paths
-  and `TRANSFORM`.
+  and `TRANSFORM`. Spark 4.3's `ASOF JOIN` is Spark's `UNSUPPORTED_FEATURE.ASOF_JOIN` while
+  `spark.sql.join.asofJoin.enabled` is off, and lowers to `PlanNode::AsOfJoin` when it is on; it is parsed with its
+  `AstBuilder` checks in `validate/relation.rs` (the gate, `ParserOptions::asof_join`, and the match operator).
 - `FROM ... SELECT ...` stores its `FROM` once (`FromStatement`); never copy subtrees per use.
 - Ambiguities ANTLR resolves by prediction are decided deterministically; every decision is checked
   against a real Spark run (`tests/fixtures/spark-4.2.0/sql-parse-probe.json`,
@@ -88,4 +93,4 @@ Paths are relative to this crate.
 
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
-- `ast/` `ddl_nodes.rs` (DDL, SHOW/DESCRIBE, cache and DML nodes, the `impl Expr` helpers), `query_nodes.rs` (query and expression nodes; scripting nodes stay in `ast.rs`), both re-exported from `ast.rs`; `parser/` `query.rs`, `create.rs`, `commands.rs`, `errors.rs` (`impl Parser` by topic), `ddl/data.rs` (INSERT, DELETE, UPDATE, MERGE); `lower/relations.rs` (select list, GROUP BY, FROM); `tests/partN.rs`.
+- `ast/` `ddl_nodes.rs` (DDL, SHOW/DESCRIBE, cache and DML nodes, the `impl Expr` helpers), `query_nodes.rs` (query and expression nodes; scripting nodes stay in `ast.rs`), both re-exported from `ast.rs`; `parser/` `query.rs`, `create.rs`, `commands.rs`, `errors.rs`, `case.rs` (keywords read as columns and the `CASE` expression with its memo) (`impl Parser` by topic), `ddl/data.rs` (INSERT, DELETE, UPDATE, MERGE); `lower/relations.rs` (select list, GROUP BY, FROM; `JSON_TABLE(input, 'path' COLUMNS (...))`, the flat form, lowers to a `posexplode` of `__json_table_rows` projected through `__json_table_value`/`__json_table_exists` casts; `TableFactorKind::JsonTable`, parsed in `parser/query.rs`); `tests/partN.rs`.

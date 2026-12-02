@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stage 1, Bind: SQL text, functions, tables, pins and access decisions.
 
+mod descriptors;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -58,6 +60,9 @@ pub(super) struct Bindings {
     pub(super) files: Vec<BoundFiles>,
     /// Whether the plan reads files by path.
     pub(super) reads_files: bool,
+    /// The protobuf descriptor files the plan names, by path as written: their bytes, read after the access check, or why they
+    /// could not be read (`bind/descriptors.rs`).
+    pub(super) descriptors: HashMap<String, Result<Vec<u8>, krishiv_common::error::KrishivError>>,
     /// Securables of already-resolved scans, by name parts.
     pub(super) scans: HashMap<Vec<String>, usize>,
     /// The declared `CHAR`/`VARCHAR` types of the columns of already-resolved scans (a DataFrame's stored
@@ -70,6 +75,12 @@ pub(super) struct Bindings {
     pub(super) pins: BTreeMap<TableIdent, TableVersion>,
     pub(super) epochs: BTreeMap<String, u64>,
     pub(super) securables: Vec<(Securable, Privilege)>,
+    /// The [`Self::securables`] read only under a `SQL SECURITY DEFINER` view's text
+    /// ([`AnalysisContext::definer_texts`]): authorized for the view's owner, never asked of the
+    /// principal here, so the column pass skips them and the analysis does not report them.
+    pub(super) definer_only: std::collections::BTreeSet<usize>,
+    /// Whether the read being bound is under a definer view's text (see [`Self::definer_only`]).
+    pub(super) under_definer: bool,
     pub(super) query_text: Option<RedactedSql>,
     /// Spark's search path, for `TABLE_OR_VIEW_NOT_FOUND` and
     /// `UNRESOLVED_ROUTINE`.
@@ -78,6 +89,21 @@ pub(super) struct Bindings {
 
 pub(super) fn addr<T: ?Sized>(p: &T) -> usize {
     std::ptr::from_ref(p).cast::<u8>() as usize
+}
+
+/// Said after a refusal that comes from an ICU collation in a build without `collations-icu`
+/// (every Python wheel): Krishiv-only text, not Spark-observable.
+pub(super) const NO_ICU: &str =
+    " (this build has no ICU collations; the `krishiv` binary and the Docker image have them)";
+
+/// `feature`, with [`NO_ICU`] after it when `icu` (the refused leaf is an ICU collation) and the
+/// `collations-icu` feature is off.
+pub(super) fn icu_note(feature: &str, icu: bool) -> String {
+    if icu && !cfg!(feature = "collations-icu") {
+        format!("{feature}{NO_ICU}")
+    } else {
+        feature.to_owned()
+    }
 }
 
 pub(super) fn unsupported(feature: impl Into<String>, origin: Origin) -> AnalysisError {
@@ -123,25 +149,52 @@ pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings,
         b.sql.insert(addr(p), Arc::clone(&root));
         roots.push(root);
     }
-    sql_function_roots(ctx, &mut roots)?;
+    // Per root: whether it is only under definer views' texts (a body only they call).
+    let mut root_under = vec![false; roots.len()];
+    // Per root: whether it is a stored function's body (resolved like a stored view's text).
+    let mut root_stored = vec![false; roots.len()];
+    sql_function_roots(ctx, &mut roots, &mut root_under, &mut root_stored)?;
     let mut found = Vec::new();
+    // Per `found` entry: whether it is under a definer view's text.
+    let mut definer = Vec::new();
     let mut seen = HashSet::new();
     // Every CTE scope stays alive for the walk, so no scope address is
     // reused while `seen` holds it.
     let mut scopes: Vec<Arc<[String]>> = vec![Arc::from(Vec::new())];
-    for root in &roots {
-        let mut stack = vec![(Node::Plan(root), Arc::clone(&scopes[0]))];
-        while let Some((node, env)) = stack.pop() {
-            if !seen.insert((node.key() as usize, addr(&*env))) {
+    for ((root, &root_under), &root_stored) in roots.iter().zip(&root_under).zip(&root_stored) {
+        let mut stack = vec![(
+            Node::Plan(root),
+            Arc::clone(&scopes[0]),
+            root_under,
+            root_stored,
+        )];
+        while let Some((node, env, under, in_view)) = stack.pop() {
+            if !seen.insert((node.key() as usize, addr(&*env), under, in_view)) {
                 continue;
+            }
+            let under = under || matches!(node, Node::Plan(p) if ctx.definer_texts.contains(p));
+            let in_view =
+                in_view || matches!(node, Node::Plan(p) if ctx.stored_view_texts.contains(p));
+            if in_view {
+                check_in_stored_view(ctx, node)?;
             }
             let mut next = Vec::new();
             visit(node, &env, ctx, &mut next, &mut found)?;
+            definer.resize(found.len(), under);
             scopes.extend(next.iter().map(|(_, e)| Arc::clone(e)));
-            stack.extend(next.into_iter().rev());
+            stack.extend(next.into_iter().rev().map(|(n, e)| (n, e, under, in_view)));
         }
     }
-    load(ctx, &mut b, found).await?;
+    // The principal's own reads first, then those only a definer view's text makes: a name both
+    // read is bound (and asked) as the principal's, never served from the owner's check.
+    let (own, owner): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .zip(definer)
+        .partition(|(_, under)| !*under);
+    load(ctx, &mut b, own.into_iter().map(|(f, _)| f).collect()).await?;
+    b.under_definer = true;
+    load(ctx, &mut b, owner.into_iter().map(|(f, _)| f).collect()).await?;
+    b.under_definer = false;
     Ok(b)
 }
 
@@ -160,6 +213,32 @@ enum Found<'a> {
     FileScan(&'a ReadSource, &'a [BoundColumn], Origin),
     /// The scopes of the secret references in a table read's options (E12).
     Secrets(Vec<String>, Origin),
+    /// A table read whose options (`FROM t WITH (...)`) hold a server-scoped store key.
+    StoreOptions(Origin),
+    /// The descriptor file path of a `from_protobuf` / `to_protobuf` call.
+    Descriptor(&'a str, Origin),
+}
+
+/// Whether read `options` hold a server-scoped store key (`krishiv_io::is_server_scoped_option`).
+fn server_scoped(options: &BTreeMap<String, OptionValue>) -> bool {
+    options
+        .keys()
+        .any(|k| krishiv_io::is_server_scoped_option(k))
+}
+
+/// `Manage` on the cluster, for a read whose options hold a server-scoped store key (an
+/// endpoint, region, account or key file could point the store, and the server's credentials,
+/// at another host; P3-T067b), asked before anything is listed.
+async fn authorize_store_options(
+    ctx: &AnalysisContext,
+    b: &mut Bindings,
+    checked: &mut Vec<(Securable, usize)>,
+    origin: Origin,
+) -> Result<(), AnalysisError> {
+    let cluster = Securable::System("cluster".to_owned());
+    authorize_as(ctx, b, checked, cluster, Privilege::Manage, origin)
+        .await
+        .map(|_| ())
 }
 
 /// One node of the walk: reports what it reads, checks its functions, and
@@ -180,6 +259,9 @@ fn visit<'a>(
                     if !scopes.is_empty() {
                         found.push(Found::Secrets(scopes, p.origin));
                     }
+                    if server_scoped(options) {
+                        found.push(Found::StoreOptions(p.origin));
+                    }
                     let shadowed = name.len() == 1 && env.iter().any(|c| same(c, &name[0], cs));
                     if !shadowed {
                         found.push(Found::Table(name, p.origin));
@@ -188,6 +270,9 @@ fn visit<'a>(
                 PlanNode::Read(source @ ReadSource::Files { .. }) => {
                     found.push(Found::Files(source, p.origin));
                 }
+                // `Read(Local)` falls to the wildcard below on purpose:
+                // content-addressed data in the session's store has nothing
+                // to load and no securable to check.
                 // A plan resolved elsewhere is checked like a fresh one.
                 PlanNode::Scan(s) => match &s.source {
                     ReadSource::Table { name, options } => {
@@ -195,11 +280,15 @@ fn visit<'a>(
                         if !scopes.is_empty() {
                             found.push(Found::Secrets(scopes, p.origin));
                         }
+                        if server_scoped(options) {
+                            found.push(Found::StoreOptions(p.origin));
+                        }
                         found.push(Found::Scan(name, s.version, &s.output, p.origin));
                     }
                     source @ ReadSource::Files { .. } => {
                         found.push(Found::FileScan(source, &s.output, p.origin));
                     }
+                    ReadSource::Local(_) => {}
                 },
                 PlanNode::WithCte { input, ctes } => {
                     p.for_each_expr(&mut |e| next.push((Node::Expr(e), Arc::clone(env))));
@@ -229,7 +318,12 @@ fn visit<'a>(
                         }
                         match node {
                             Node::Plan(q) => next.push((Node::Plan(q), Arc::clone(env))),
-                            Node::Expr(e) => walk::children(Node::Expr(e), &mut stack),
+                            Node::Expr(e) => {
+                                if let Some(path) = descriptors::descriptor_path(e) {
+                                    found.push(Found::Descriptor(path, e.origin));
+                                }
+                                walk::children(Node::Expr(e), &mut stack);
+                            }
                         }
                     }
                     return Ok(());
@@ -242,6 +336,9 @@ fn visit<'a>(
         Node::Expr(e) => {
             if let ExprNode::Function(f) = &e.node {
                 check_function(ctx, f, e.origin)?;
+            }
+            if let Some(path) = descriptors::descriptor_path(e) {
+                found.push(Found::Descriptor(path, e.origin));
             }
             if let ExprNode::Subquery { plan, .. } = &e.node {
                 next.push((Node::Plan(plan), Arc::clone(env)));
@@ -256,57 +353,55 @@ fn visit<'a>(
 /// SQL-bodied function the plans in `roots` call, and of those they call
 /// in turn, so that the walk below binds the tables and functions they read
 /// like the query's own. A function is added once, however often it is
-/// called.
+/// called; `under` (one flag per root) holds whether a root is reached only
+/// under definer views' texts ([`AnalysisContext::definer_texts`]): such a
+/// body reads as the view's definer, who was asked about it (review r6 M8). A
+/// body also called outside them is added (again) as the principal's.
+/// `stored` (one flag per root) holds whether a root is a stored function's
+/// body: like a stored view's text, nothing of the reading session answers in
+/// it (review r7 R7-1). A temporary function's body is never the definer's:
+/// one reached under a definer view's text is refused (fails closed).
 fn sql_function_roots(
     ctx: &AnalysisContext,
     roots: &mut Vec<Arc<LogicalPlan>>,
+    under: &mut Vec<bool>,
+    stored: &mut Vec<bool>,
 ) -> Result<(), AnalysisError> {
-    let mut known: HashSet<String> = HashSet::new();
+    // Each function added, and whether only as reached under a definer's text.
+    let mut known: HashMap<String, bool> = HashMap::new();
     let mut next = 0;
     while next < roots.len() {
         let mut defs = Vec::new();
-        let _ = walk::visit_distinct(Node::Plan(&roots[next]), |node| {
-            if let Node::Plan(p) = node
-                && let PlanNode::TableFunction { name, .. } = &p.node
-                && let FunctionLookup::Sql(def) = ctx.functions.lookup(
-                    &name
-                        .split(crate::TABLE_FUNCTION_NAME_SEP)
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>(),
-                    ctx.profile,
-                )
-            {
-                defs.push(def);
-            }
-            if let Node::Expr(e) = node
-                && let ExprNode::Function(f) = &e.node
-                && is_registry_call(&f.name)
-                && let FunctionLookup::Sql(def) = ctx.functions.lookup(
-                    &if is_session_qualifier(&f.qualifier) {
-                        let mut parts = f.qualifier.clone();
-                        parts.push(f.name.clone());
-                        parts
-                    } else if f.qualifier.is_empty() {
-                        vec![f.name.clone()]
-                    } else if is_builtin_qualifier(&f.qualifier) {
-                        return ControlFlow::Continue(());
-                    } else {
-                        let mut parts = f.qualifier.clone();
-                        parts.push(f.name.clone());
-                        parts
-                    },
-                    ctx.profile,
-                )
-            {
-                defs.push(def);
-            }
-            ControlFlow::Continue(())
-        });
-        next += 1;
-        for def in defs {
-            if !known.insert(def.routine_name()) {
+        let mut seen: HashSet<(usize, bool)> = HashSet::new();
+        let mut stack = vec![(Node::Plan(&roots[next]), under[next])];
+        let mut children = Vec::new();
+        while let Some((node, below)) = stack.pop() {
+            let below = below || matches!(node, Node::Plan(p) if ctx.definer_texts.contains(p));
+            if !seen.insert((node.key() as usize, below)) {
                 continue;
             }
+            if let Some(def) = called_sql_function(ctx, node) {
+                defs.push((def, below));
+            }
+            walk::children(node, &mut children);
+            stack.extend(children.drain(..).rev().map(|c| (c, below)));
+        }
+        next += 1;
+        for (def, below) in defs {
+            if below && def.qualifier.is_empty() {
+                return Err(AnalysisError::new(
+                    UnresolvedRoutine {
+                        routine_name: def.routine_name(),
+                        search_path: search_path(ctx),
+                    },
+                    roots[0].origin,
+                ));
+            }
+            match known.get(&def.routine_name()) {
+                Some(&only_under) if !only_under || below => continue,
+                _ => {}
+            }
+            known.insert(def.routine_name(), below);
             if known.len() > crate::MAX_DEPTH {
                 return Err(AnalysisError::new(
                     krishiv_common::error::FailedToParseTooComplex {},
@@ -321,9 +416,129 @@ fn sql_function_roots(
                 input: Arc::new(LogicalPlan::new(PlanNode::OneRowRelation)),
                 exprs,
             })));
+            under.push(below);
+            stored.push(!def.qualifier.is_empty());
         }
     }
     Ok(())
+}
+
+/// The SQL-bodied function `node` calls, if any (a table function or a registry call).
+fn called_sql_function(ctx: &AnalysisContext, node: Node<'_>) -> Option<Arc<super::SqlFunction>> {
+    match node {
+        Node::Plan(p) => match &p.node {
+            PlanNode::TableFunction { name, .. } => sql_table_function(ctx, name),
+            _ => None,
+        },
+        Node::Expr(e) => match &e.node {
+            ExprNode::Function(f) => sql_call(ctx, f),
+            _ => None,
+        },
+    }
+}
+
+/// A node of a permanent view's text ([`AnalysisContext::stored_view_texts`], review r5 Z1): no
+/// function of the reading session answers in it. The session qualified every call a stored
+/// function of the view's path answers when it inlined the view, so a call still bare that no
+/// built-in answers, or one qualified `session.` / `system.session.`, is an unresolved routine
+/// (Spark v4.2.0 `SessionCatalog.scala` lines 2427-2441: while a permanent view resolves no
+/// temporary function answers); a table function of that shape that is no built-in one is
+/// unresolvable.
+fn check_in_stored_view(ctx: &AnalysisContext, node: Node<'_>) -> Result<(), AnalysisError> {
+    let builtin = |name: &str| {
+        let parts = ["system".to_owned(), "builtin".to_owned(), name.to_owned()];
+        !matches!(
+            ctx.functions.lookup(&parts, ctx.profile),
+            FunctionLookup::NotFound
+        )
+    };
+    match node {
+        Node::Expr(e) => {
+            let ExprNode::Function(f) = &e.node else {
+                return Ok(());
+            };
+            let session = is_session_qualifier(&f.qualifier);
+            let bare = f.qualifier.is_empty()
+                && is_registry_call(&f.name)
+                && !super::ops::is_qualify_wrapper(&f.name)
+                && !f.name.eq_ignore_ascii_case("stack")
+                && !is_unnest_call(&f.name)
+                && !is_grammar_unit_call(&f.name)
+                && !builtin(&f.name);
+            if session || bare {
+                let mut parts = f.qualifier.clone();
+                parts.push(f.name.clone());
+                return Err(AnalysisError::new(
+                    UnresolvedRoutine {
+                        routine_name: quoted(&parts),
+                        search_path: search_path(ctx),
+                    },
+                    e.origin,
+                ));
+            }
+        }
+        Node::Plan(p) => {
+            let PlanNode::TableFunction { name, .. } = &p.node else {
+                return Ok(());
+            };
+            let parts: Vec<String> = name
+                .split(crate::TABLE_FUNCTION_NAME_SEP)
+                .map(str::to_owned)
+                .collect();
+            let session = parts.len() > 1 && is_session_qualifier(&parts[..parts.len() - 1]);
+            let builtin_table = name.eq_ignore_ascii_case("json_tuple")
+                || matches!(
+                    ctx.table_functions.lookup(name, ctx.profile),
+                    super::TableFunctionLookup::Found(_)
+                );
+            if (session || parts.len() == 1) && !builtin_table {
+                return Err(AnalysisError::new(
+                    krishiv_common::error::UnresolvableTableValuedFunction {
+                        name: quoted(&parts),
+                    },
+                    p.origin,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The SQL-bodied table function `name` (a `FROM f(..)` table function name, parts joined by
+/// [`crate::TABLE_FUNCTION_NAME_SEP`]), if it is one.
+pub(super) fn sql_table_function(
+    ctx: &AnalysisContext,
+    name: &str,
+) -> Option<Arc<super::SqlFunction>> {
+    let parts: Vec<String> = name
+        .split(crate::TABLE_FUNCTION_NAME_SEP)
+        .map(str::to_owned)
+        .collect();
+    match ctx.functions.lookup(&parts, ctx.profile) {
+        FunctionLookup::Sql(def) => Some(def),
+        _ => None,
+    }
+}
+
+/// The SQL-bodied function an unresolved call `f` calls, if it calls one (a `builtin.` call never does).
+pub(super) fn sql_call(
+    ctx: &AnalysisContext,
+    f: &crate::FunctionCall,
+) -> Option<Arc<super::SqlFunction>> {
+    if !is_registry_call(&f.name) || is_builtin_qualifier(&f.qualifier) {
+        return None;
+    }
+    let parts = if f.qualifier.is_empty() {
+        vec![f.name.clone()]
+    } else {
+        let mut parts = f.qualifier.clone();
+        parts.push(f.name.clone());
+        parts
+    };
+    match ctx.functions.lookup(&parts, ctx.profile) {
+        FunctionLookup::Sql(def) => Some(def),
+        _ => None,
+    }
 }
 
 /// Whether a call of `name` is for the function registry to answer: not a
@@ -373,6 +588,11 @@ pub(super) fn check_function_namespace(
     Ok(())
 }
 
+/// The call lowering gives `UNNEST(..)` in `FROM`, which `generate_node` expands.
+fn is_unnest_call(name: &str) -> bool {
+    name == crate::UNNEST_FUNCTION || name == crate::UNNEST_ORDINALITY_FUNCTION
+}
+
 fn check_function(
     ctx: &AnalysisContext,
     f: &crate::FunctionCall,
@@ -380,7 +600,7 @@ fn check_function(
 ) -> Result<(), AnalysisError> {
     // A generator's `stack` argument is rewritten by Resolve; anywhere else
     // Resolve still refuses the call.
-    if f.qualifier.is_empty() && f.name.eq_ignore_ascii_case("stack") {
+    if f.qualifier.is_empty() && (f.name.eq_ignore_ascii_case("stack") || is_unnest_call(&f.name)) {
         return Ok(());
     }
     // `builtin.f` / `system.builtin.f` (case-insensitively) resolve to the
@@ -541,7 +761,7 @@ fn check_function(
 /// Whether `qualifier` names the built-in catalog (`builtin` or
 /// `system.builtin`, case-insensitively): such a call reaches built-ins
 /// only.
-pub(super) fn is_builtin_qualifier(qualifier: &[String]) -> bool {
+pub(crate) fn is_builtin_qualifier(qualifier: &[String]) -> bool {
     matches!(qualifier, [q] if q.eq_ignore_ascii_case("builtin"))
         || matches!(qualifier, [s, b]
         if s.eq_ignore_ascii_case("system") && b.eq_ignore_ascii_case("builtin"))
@@ -603,7 +823,7 @@ fn lower_sql(
         return Err(unsupported("SQL text without a SQL front end", origin));
     };
     let source = SourceId(u32::try_from(b.sql.len()).unwrap_or(u32::MAX));
-    let lowered = Arc::clone(frontend.lower(query, source)?.root());
+    let lowered = super::time_window::rewrite(Arc::clone(frontend.lower(query, source)?.root()))?;
     // SQL text follows the session's CTE precedence like the plan around it.
     let policy = super::legacy::CtePolicy {
         precedence: ctx.conf.cte_precedence,
@@ -670,9 +890,11 @@ fn fold(ident: &TableIdent, case_sensitive: bool) -> TableIdent {
     }
 }
 
-/// Asks the policy about `securable` once per query; a denial or any policy
-/// error fails closed, without the policy's reason or error text, and row
-/// filters and column masks are rejected until they can be applied.
+/// Asks the policy about the read of `securable` (a catalog table or view) once per query, as the
+/// analysis' [`AnalysisMode::read_privilege`](super::AnalysisMode::read_privilege) (`Select`, or
+/// `Browse` for a metadata analysis; paths always ask `Select`, see [`bind_files`]); a denial or
+/// any policy error fails closed, without the policy's reason or error text, and row filters and
+/// column masks on a `Select` are rejected until they can be applied.
 async fn authorize(
     ctx: &AnalysisContext,
     b: &mut Bindings,
@@ -680,7 +902,15 @@ async fn authorize(
     securable: Securable,
     origin: Origin,
 ) -> Result<usize, AnalysisError> {
-    authorize_as(ctx, b, checked, securable, Privilege::Select, origin).await
+    authorize_as(
+        ctx,
+        b,
+        checked,
+        securable,
+        ctx.mode.read_privilege(),
+        origin,
+    )
+    .await
 }
 
 /// `USAGE` on each secret scope in `scopes` (E12).
@@ -715,12 +945,76 @@ async fn authorize_as(
     {
         return Ok(*i);
     }
-    super::access::authorize(&*ctx.policy, &ctx.principal, &securable, privilege)
+    // A catalog table or view read under a definer view's text was asked of the view's owner
+    // (paths, secret scopes and store options are still the principal's).
+    if b.under_definer
+        && matches!(securable, Securable::Table(_) | Securable::View(_))
+        && matches!(privilege, Privilege::Select | Privilege::Browse)
+    {
+        b.securables.push((securable.clone(), privilege));
+        let i = b.securables.len() - 1;
+        b.definer_only.insert(i);
+        checked.push((securable, i));
+        return Ok(i);
+    }
+    // A policy that decides columns is asked only whether the schema may be seen here; the rows
+    // are asked per referenced column once the query is resolved (`authorize_columns`).
+    let asked = asked_privilege(ctx, &securable, privilege);
+    super::access::authorize_reported(&*ctx.policy, &ctx.principal, &securable, asked, privilege)
         .await
         .map_err(|e| AnalysisError::new(e, origin))?;
     b.securables.push((securable.clone(), privilege));
     checked.push((securable, b.securables.len() - 1));
     Ok(b.securables.len() - 1)
+}
+
+/// The privilege [`authorize_as`] asks for `privilege` on `securable`: `Browse` for a table or
+/// view read under a policy that decides columns.
+fn asked_privilege(
+    ctx: &AnalysisContext,
+    securable: &Securable,
+    privilege: Privilege,
+) -> Privilege {
+    if privilege == Privilege::Select
+        && matches!(securable, Securable::Table(_) | Securable::View(_))
+        && ctx.policy.column_level()
+    {
+        Privilege::Browse
+    } else {
+        privilege
+    }
+}
+
+/// Tells the policy the table reads [`load`] is about to ask (ADR 0049 §3), so a remote provider
+/// decides them in one call: each catalog read's name as located, as written and folded. A hint
+/// ([`AccessPolicy::prefetch`]): the names a bare read finds on the SQL path, the catalog's own
+/// identifier and the view kind are asked as they come.
+async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]) {
+    if b.under_definer {
+        return;
+    }
+    let cs = ctx.conf.case_sensitive;
+    let mut items: Vec<(Securable, Privilege)> = Vec::new();
+    for f in found {
+        let name = match f {
+            Found::Table(name, _) | Found::Scan(name, ..) => *name,
+            _ => continue,
+        };
+        let Some((_, ident)) = locate(ctx, name) else {
+            continue;
+        };
+        for ident in [fold(&ident, cs), ident] {
+            let securable = Securable::Table(ident);
+            let privilege = asked_privilege(ctx, &securable, ctx.mode.read_privilege());
+            let item = (securable, privilege);
+            if !items.contains(&item) {
+                items.push(item);
+            }
+        }
+    }
+    if !items.is_empty() {
+        ctx.policy.prefetch(&ctx.principal, &items).await;
+    }
 }
 
 /// For every table a plan reads (`Read` or an already-resolved `Scan`): asks
@@ -736,6 +1030,7 @@ async fn load(
 ) -> Result<(), AnalysisError> {
     let cs = ctx.conf.case_sensitive;
     let mut checked: Vec<(Securable, usize)> = Vec::new();
+    prefetch_reads(ctx, b, &found).await;
     // Scans already validated, by table: a scan of one table may differ from
     // another in version and columns, and each is checked on its own.
     type Seen<'a> = (Option<TableVersion>, &'a [BoundColumn]);
@@ -766,6 +1061,14 @@ async fn load(
             }
             Found::Secrets(scopes, origin) => {
                 authorize_usage(ctx, b, &mut checked, &scopes, origin).await?;
+                continue;
+            }
+            Found::StoreOptions(origin) => {
+                authorize_store_options(ctx, b, &mut checked, origin).await?;
+                continue;
+            }
+            Found::Descriptor(path, origin) => {
+                descriptors::bind_descriptor(ctx, b, &mut checked, path, origin).await?;
                 continue;
             }
             Found::Table(name, origin) => (name, None, &[][..], origin, false),
@@ -859,11 +1162,32 @@ async fn load(
             for first in [ident.clone(), fold(&ident, cs)] {
                 authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
             }
-            let failed = |_| {
+            let failed = |e: krishiv_common::error::KrishivError| {
+                // A delegated catalog's refusal, a catalog limit (P3-T067 §3.3) and a table the
+                // catalog serves in a form Krishiv refuses (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`:
+                // read restrictions, server-side planning, a metadata table, §4.1) are Krishiv's
+                // own text, never the provider's, and tell the user what to do: they stay as they
+                // are, as does a catalog's own `KRISHIV_CATALOG_FAILURE` (it carries its reason) and a
+                // refused location. Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may
+                // carry the provider's text and is hidden; the failure names only its class.
+                if matches!(
+                    e.error_class(),
+                    krishiv_common::error::ErrorClass::KrishivCatalogDelegationUnavailable
+                        | krishiv_common::error::ErrorClass::KrishivCatalogLimitExceeded
+                        | krishiv_common::error::ErrorClass::KrishivCatalogTableUnsupported
+                        | krishiv_common::error::ErrorClass::KrishivCatalogFailure
+                        | krishiv_common::error::ErrorClass::KrishivCatalogLocationRefused
+                ) {
+                    return AnalysisError::new(e, origin);
+                }
                 AnalysisError::new(
                     KrishivCatalogFailure {
                         catalog: quoted(std::slice::from_ref(&ident.catalog)),
                         relation_name: quoted(name),
+                        reason: format!(
+                            "the catalog's answer ({}) is not shown; the server log has the detail",
+                            e.error_class().name()
+                        ),
                     },
                     origin,
                 )
@@ -975,11 +1299,11 @@ async fn path_read(
         }
         SourceKind::Unknown => return Ok(BoundTable::Missing),
     }
-    let source = ReadSource::Files {
-        format: format.clone(),
-        paths: vec![OptionValue::from_user("path", path)],
-        options: BTreeMap::new(),
-    };
+    let source = ReadSource::files(
+        format.clone(),
+        vec![OptionValue::from_user("path", path)],
+        BTreeMap::new(),
+    );
     Ok(BoundTable::Files(
         bind_files(ctx, b, checked, &source, origin).await?,
     ))
@@ -1045,6 +1369,7 @@ async fn bind_files(
             format,
             paths,
             options,
+            schema,
         },
         Some(files),
     ) = (source, &ctx.files)
@@ -1057,31 +1382,57 @@ async fn bind_files(
         .map(|p| files.qualify(p))
         .collect::<Result<Vec<_>, _>>()
         .map_err(fail)?;
+    // `Select`, even in a metadata analysis: a path has no stored schema, and inferring one reads
+    // the files' contents (with CSV `header=true` the column names are the first line of the file;
+    // JSON keys and inferred types are content too), so `Browse` on a path would show a viewer the
+    // first line of any file under the allowed roots. Only catalog tables and views get `Browse`.
     for path in &qualified {
-        authorize(ctx, b, checked, Securable::Path(path.clone()), origin).await?;
+        let path = Securable::Path(path.clone());
+        authorize_as(ctx, b, checked, path, Privilege::Select, origin).await?;
     }
     // A `secret('scope', 'key')` reference in the options (or a path) is
     // resolved for the principal only with USAGE on its scope (E12), checked
     // before anything is listed or inferred.
     let scopes = super::access::secret_scopes(options.values().chain(&qualified));
     authorize_usage(ctx, b, checked, &scopes, origin).await?;
-    let columns = files
-        .infer(format, &qualified, options)
-        .await
-        .map_err(fail)?
-        .into_iter()
-        // Spark reads every file column as nullable.
-        .map(|c| TableColumn {
-            nullable: true,
-            ..c
-        })
-        .collect();
+    // A server-scoped store option (endpoint, region, account, key file) could point the store,
+    // and the server's credentials, at another host: `Manage` on the cluster (admin in server
+    // mode, P3-T067b), before anything is listed.
+    if server_scoped(options) {
+        authorize_store_options(ctx, b, checked, origin).await?;
+    }
+    // A user schema is never checked against inference: the files are read
+    // as it says (Spark's `userSpecifiedSchema`). Either way every file
+    // column is nullable, nested elements, values and fields too
+    // (`HadoopFsRelation` over `dataSchema.asNullable`), as the scan's rows
+    // are typed.
+    // A table format that declares its schema keeps it (`keeps_nullability`).
+    let keeps = files.keeps_nullability(format);
+    let columns = match schema {
+        Some(schema) => files.with_schema(format, &qualified, options, schema).await,
+        None => files.infer(format, &qualified, options).await,
+    }
+    .map_err(fail)?
+    .into_iter()
+    .map(|c| {
+        if keeps {
+            c
+        } else {
+            TableColumn {
+                nullable: true,
+                data_type: c.data_type.as_nullable(),
+                ..c
+            }
+        }
+    })
+    .collect();
     b.files.push(BoundFiles {
         source: source.clone(),
         read: ReadSource::Files {
             format: format.to_lowercase(),
             paths: qualified,
             options: options.clone(),
+            schema: schema.clone(),
         },
         columns,
     });

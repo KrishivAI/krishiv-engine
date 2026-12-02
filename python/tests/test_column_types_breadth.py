@@ -250,12 +250,18 @@ def test_docstring_examples_run_as_documented(spark: SparkSession) -> None:
 
     from krishiv.sql import column as columns
 
+    class _ShowChecker(doctest.OutputChecker):
+        """Exact comparison, except that Spark's ``show()`` ends with one extra empty line the docstrings omit."""
+
+        def check_output(self, want: str, got: str, optionflags: int) -> bool:
+            return super().check_output(want, got.removesuffix("\n") if got.endswith("\n\n") else got, optionflags)
+
     for name in ("getField", "withField", "dropFields"):
         method = getattr(columns.Column, name)
         assert method.__doc__
         test = doctest.DocTestParser().get_doctest(method.__doc__, {"spark": spark}, name, None, 0)
         assert test.examples
-        runner = doctest.DocTestRunner(verbose=False)
+        runner = doctest.DocTestRunner(verbose=False, checker=_ShowChecker())
         runner.run(test, out=lambda _: None)
         assert runner.failures == 0, name
         assert runner.tries > 0, name
@@ -519,12 +525,7 @@ def test_agg_dict(spark: SparkSession) -> None:
         df.groupBy("name").agg("age")  # ty: ignore[invalid-argument-type]
 
 
-def test_pivot_is_unsupported(df: DataFrame) -> None:
-    with pytest.raises(errors.UnsupportedOperationException) as bad:
-        df.groupBy("name").pivot("name")
-    assert bad.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
-    with pytest.raises(errors.UnsupportedOperationException):
-        df.groupBy("name").pivot("name", ["Alice"])
+def test_pivot_checks_its_arguments(df: DataFrame) -> None:
     with pytest.raises(errors.PySparkTypeError):
         df.groupBy("name").pivot(1)  # ty: ignore[invalid-argument-type]
     with pytest.raises(errors.PySparkTypeError):
@@ -607,7 +608,7 @@ def test_create_verify_schema(spark: SparkSession) -> None:
     with pytest.raises(errors.PySparkTypeError, match="can not accept"):
         spark.createDataFrame([("Alice", "x")], schema)
     strict = T.StructType([T.StructField("name", T.StringType(), False), T.StructField("age", T.IntegerType(), True)])
-    with pytest.raises(errors.PySparkTypeError, match="not nullable"):
+    with pytest.raises(errors.PySparkValueError, match="not nullable"):
         spark.createDataFrame([(None, 1)], strict)
     # Without verification the Arrow conversion decides (a datetime truncates to a date).
     assert spark.createDataFrame(
@@ -618,14 +619,13 @@ def test_create_verify_schema(spark: SparkSession) -> None:
     assert spark.createDataFrame([("Alice", 1)]).columns == ["_1", "_2"]
     with pytest.raises(TypeError):
         spark.createDataFrame(spark.range(1))
-    with pytest.raises(errors.PySparkNotImplementedError):
-        spark.createDataFrame(pa.table({"a": [1]}), schema="a int")
+    # An Arrow table takes a schema: its columns are cast.
+    assert spark.createDataFrame(pa.table({"a": [1]}), schema="a int").dtypes == [("a", "int")]
 
 
-def test_create_nested_schema_is_engine_unsupported(spark: SparkSession) -> None:
-    with pytest.raises(errors.UnsupportedOperationException) as bad:
-        spark.createDataFrame([([1, 2],)], T.StructType([T.StructField("a", T.ArrayType(T.IntegerType()))]))
-    assert bad.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
+def test_create_nested_schema(spark: SparkSession) -> None:
+    df = spark.createDataFrame([([1, 2],)], T.StructType([T.StructField("a", T.ArrayType(T.IntegerType()))]))
+    assert df.collect() == [Row(a=[1, 2])]
     with pytest.raises(errors.UnsupportedOperationException):
         spark.createDataFrame([("x",)], "a char(3)")
 
@@ -641,7 +641,8 @@ def test_empty_dataframe(spark: SparkSession, capsys: Any) -> None:
     assert capsys.readouterr().out.splitlines() == [
         "root",
         " |-- name: string (nullable = true)",
-        " |-- age: int (nullable = true)",
+        " |-- age: integer (nullable = true)",
+        "",
     ]
     assert spark.emptyDataFrame("name STRING, age INT").columns == ["name", "age"]
     with pytest.raises(errors.PySparkTypeError):
@@ -650,16 +651,17 @@ def test_empty_dataframe(spark: SparkSession, capsys: Any) -> None:
 
 def test_catalog(spark: SparkSession) -> None:
     assert spark.catalog.currentDatabase() == "default"
-    assert spark.catalog.listDatabases().collect() == [Row("default")]
+    assert [d.name for d in spark.catalog.listDatabases()] == ["default"]
     assert spark.catalog.tableExists("no_such_table") is False
     spark.range(2).createOrReplaceTempView("two")
     try:
         assert spark.catalog.tableExists("two") is True
-        tables = spark.catalog.listTables().collect()
+        tables = spark.catalog.listTables()
         assert [r.name for r in tables] == ["two"]
-        assert tables[0].asDict() == {
+        assert tables[0]._asdict() == {
             "name": "two",
-            "database": "default",
+            "catalog": None,
+            "namespace": [],
             "description": None,
             "tableType": "TEMPORARY",
             "isTemporary": True,
@@ -834,7 +836,7 @@ def test_catalog_hides_dataframe_tables(spark: SparkSession) -> None:
     [arrow_name] = set(spark._native.temp_table_names()) - before
     df.createOrReplaceTempView("visible_view")
     try:
-        names = [r.name for r in spark.catalog.listTables().collect()]
+        names = [r.name for r in spark.catalog.listTables()]
         assert "visible_view" in names
         assert not any(n.lower().startswith("__krishiv_arrow_") for n in names)
         assert spark.catalog.tableExists("visible_view")
@@ -853,3 +855,14 @@ def test_new_session_keeps_build_options() -> None:
     fresh = built.newSession()
     assert fresh.conf.get("spark.sql.session.timeZone") == "Asia/Tokyo"
     assert built.conf.get("spark.sql.session.timeZone") == "UTC"
+
+
+def test_nanosecond_timestamp_type_names_read_as_the_microsecond_types() -> None:
+    """Spark 4.3's ``timestamp_ntz(9)`` / ``timestamp_ltz(7)`` in a schema (``DataFrame.schema``)."""
+    for text, type_ in (
+        ("timestamp_ntz(9)", T.TimestampNTZType()),
+        ("timestamp_ntz(7)", T.TimestampNTZType()),
+        ("timestamp_ltz(8)", T.TimestampType()),
+        ("timestamp_ltz(9)", T.TimestampType()),
+    ):
+        assert T._parse_datatype_json_string(f'"{text}"') == type_

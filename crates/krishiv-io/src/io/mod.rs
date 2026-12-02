@@ -27,10 +27,15 @@ pub mod cache;
 mod coalesce;
 pub mod distinct_samples;
 pub mod fault;
+pub mod inferred;
+pub mod key_facts;
 pub mod latency;
+pub mod local_dirs;
 #[cfg(unix)]
 pub mod local_listing;
 mod pace;
+mod query_memory;
+pub mod staging;
 pub mod stores;
 pub mod upload;
 
@@ -54,7 +59,7 @@ use krishiv_common::config::{
     IO_REQUEST_TIMEOUT,
 };
 use krishiv_common::secret::SecretString;
-use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
+use krishiv_memory::{MemoryPool, Reservation};
 use object_store::path::Path;
 use object_store::{
     GetOptions, GetRange, ObjectMeta, ObjectStore, PutMode, PutOptions, PutPayload,
@@ -69,14 +74,19 @@ pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
 pub use self::fault::{FaultStats, FaultStore, ScheduledRequest, TransientError};
+pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
+pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
+use self::query_memory::MemorySlot;
+pub use self::query_memory::QueryIoMemory;
+pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
     GCS_KEYFILE, GCS_STORAGE_ROOT_URL, ObjectScheme, OpenedStore, ParsedUrl, S3_ACCESS_KEY,
     S3_ENDPOINT, S3_ENDPOINT_REGION, S3_PATH_STYLE_ACCESS, S3_REGION, S3_SECRET_KEY,
-    S3_SESSION_TOKEN, StoreRegistry, StoreSettings, parse_object_url, query_registry, register,
-    register_with_options,
+    S3_SESSION_TOKEN, StoreRegistry, StoreSettings, is_server_scoped_option, parse_object_url,
+    query_registry, register, register_with_options,
 };
 pub use self::upload::Upload;
 use crate::error::{
@@ -404,9 +414,15 @@ impl Lane {
 pub struct IoScheduler {
     config: IoConfig,
     stores: RwLock<HashMap<StoreId, Registered>>,
+    /// The stores that can delete the upload-staging files they hide from listings.
+    sweepers: RwLock<HashMap<StoreId, Arc<dyn staging::StagingSweep>>>,
     cache: MetadataCache,
     /// The distinct-value samples the planner took of file columns (P2-T164 U6).
     distinct_samples: DistinctSamples,
+    /// The key facts the planner counted of file tables (design P2b A5).
+    key_facts: KeyFacts,
+    /// The schemas formats inferred from files (see [`InferredSchemas`]).
+    inferred: InferredSchemas,
     /// The local block cache of remote reads, when `krishiv.io.cache.enabled`.
     block_cache: Option<Arc<BlockCache>>,
     runtime: Option<tokio::runtime::Handle>,
@@ -416,6 +432,9 @@ pub struct IoScheduler {
     /// options for the life of the runtime, so a query does not build its client and TLS roots
     /// again (see `krishiv_store::SharedHttpClients`).
     http_clients: krishiv_store::SharedHttpClients,
+    /// The runtime's memory root ([`Self::attach_memory`]): what work no query owns (a
+    /// detached Delta checkpoint) reserves from.
+    memory: std::sync::OnceLock<Arc<dyn MemoryPool>>,
 }
 
 impl fmt::Debug for IoScheduler {
@@ -431,16 +450,35 @@ impl IoScheduler {
     /// A scheduler whose requests run on the caller's task.
     #[must_use]
     pub fn new(config: IoConfig) -> Arc<Self> {
-        Self::build(config, None)
+        Self::build(config, None, krishiv_store::SharedHttpClients::new())
     }
 
     /// A scheduler whose requests run on `runtime` (the I/O runtime).
     #[must_use]
     pub fn with_runtime(config: IoConfig, runtime: tokio::runtime::Handle) -> Arc<Self> {
-        Self::build(config, Some(runtime))
+        Self::build(
+            config,
+            Some(runtime),
+            krishiv_store::SharedHttpClients::new(),
+        )
     }
 
-    fn build(config: IoConfig, runtime: Option<tokio::runtime::Handle>) -> Arc<Self> {
+    /// A scheduler whose requests run on `runtime` and whose stores connect through
+    /// `http_clients` (server mode: the egress policy's clients, design P3-T067 §5.2).
+    #[must_use]
+    pub fn with_runtime_and_http_clients(
+        config: IoConfig,
+        runtime: tokio::runtime::Handle,
+        http_clients: krishiv_store::SharedHttpClients,
+    ) -> Arc<Self> {
+        Self::build(config, Some(runtime), http_clients)
+    }
+
+    fn build(
+        config: IoConfig,
+        runtime: Option<tokio::runtime::Handle>,
+        http_clients: krishiv_store::SharedHttpClients,
+    ) -> Arc<Self> {
         // A cache that cannot start (no directory) is off, never an error.
         let block_cache = config.block_cache.clone().and_then(|c| {
             BlockCache::new(c)
@@ -451,13 +489,25 @@ impl IoScheduler {
             block_cache,
             cache: MetadataCache::new(config.metadata_cache_bytes),
             distinct_samples: DistinctSamples::default(),
+            key_facts: KeyFacts::default(),
+            inferred: InferredSchemas::default(),
             jitter: AtomicU64::new(config.seed),
             config,
             stores: RwLock::new(HashMap::new()),
+            sweepers: RwLock::new(HashMap::new()),
             runtime,
             totals: IoCounters::default(),
-            http_clients: krishiv_store::SharedHttpClients::new(),
+            http_clients,
+            memory: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The I/O runtime requests run on ([`Self::with_runtime`]), if any:
+    /// what a library that spawns its own I/O tasks (iceberg-rust's
+    /// `Runtime`) is handed, so its work stays off the compute workers.
+    #[must_use]
+    pub fn runtime(&self) -> Option<&tokio::runtime::Handle> {
+        self.runtime.as_ref()
     }
 
     /// The HTTP clients stores registered on this scheduler share (see
@@ -550,6 +600,10 @@ impl IoScheduler {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(id);
+        self.sweepers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id);
     }
 
     fn store(&self, id: &StoreId) -> Result<(Arc<dyn ObjectStore>, Arc<Lane>)> {
@@ -570,13 +624,16 @@ impl IoScheduler {
             counters: Arc::new(IoCounters::default()),
             secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
             principal: Arc::new(Principal::unset()),
-            memory: None,
+            memory: Arc::default(),
         }
     }
 
     /// Accounts the metadata cache in a child of `pool` (see
     /// [`MetadataCache::attach_pool`]).
+    /// The first pool attached is also the runtime's memory root ([`IoContext::runtime_memory`]).
     pub fn attach_memory(&self, pool: &Arc<dyn MemoryPool>) {
+        // A second attach keeps the first root: the caches below follow the latest pool.
+        let _ = self.memory.set(Arc::clone(pool));
         self.cache.attach_pool(pool);
         if let Some(c) = &self.block_cache {
             c.attach_pool(pool);
@@ -600,6 +657,19 @@ impl IoScheduler {
     #[must_use]
     pub fn distinct_samples(&self) -> &DistinctSamples {
         &self.distinct_samples
+    }
+
+    /// The key facts counted of file tables, next to the distinct-value
+    /// samples (design P2b A5 (d)).
+    #[must_use]
+    pub fn key_facts(&self) -> &KeyFacts {
+        &self.key_facts
+    }
+
+    /// The schemas formats inferred from files, next to the metadata cache.
+    #[must_use]
+    pub fn inferred_schemas(&self) -> &InferredSchemas {
+        &self.inferred
     }
 
     /// Process-wide counters.
@@ -751,8 +821,9 @@ pub struct IoContext {
     secrets: Arc<CachedSecrets>,
     /// Who runs the query: told to the secret resolver (E12).
     principal: Arc<Principal>,
-    /// The query's consumer for metadata reads ([`Held`] bytes).
-    memory: Option<Arc<ConsumerHandle>>,
+    /// The consumer for metadata reads ([`Held`] bytes), shared by the clones of the
+    /// context: the session's while a statement is planned, the query's while it runs.
+    memory: Arc<MemorySlot>,
 }
 
 /// Secrets resolved once per query: a later request for the same reference
@@ -875,22 +946,73 @@ impl IoContext {
     }
 
     /// This context reserving the bytes of metadata reads ([`Self::get_tail`],
-    /// [`Self::get_ranges_held`]) from `pool`, the query's pool.
+    /// [`Self::get_ranges_held`]) from `pool` (the session's pool, or a query's). The context
+    /// and its later clones share this binding; earlier clones keep theirs.
     #[must_use]
     pub fn with_memory(mut self, pool: Arc<dyn MemoryPool>) -> Self {
-        self.memory = Some(ConsumerHandle::register(pool, "file-metadata-reads", None));
+        self.memory = MemorySlot::over(pool);
         self
     }
 
-    /// The query's pool this context reserves metadata reads from, when it
-    /// has one ([`Self::with_memory`]).
+    /// This context reserving metadata reads from no pool, apart from its clones.
     #[must_use]
-    pub fn memory_pool(&self) -> Option<&Arc<dyn MemoryPool>> {
-        self.memory.as_ref().map(|h| h.pool())
+    pub fn without_memory(mut self) -> Self {
+        self.memory = Arc::default();
+        self
+    }
+
+    /// Charges the metadata reads of this context and every clone sharing its binding
+    /// (the file tables a planner opened with one) to `pool`, the running query's, while
+    /// the returned handle lives; afterwards they go back to the [`Self::with_memory`] pool.
+    /// Reservations taken before keep the pool they came from. Bindings may overlap (several
+    /// executions of one analyzed frame): the newest live one is charged, and the earlier one
+    /// again when it ends. Planning-time reads on the base pool use `grow`, so a wide footer
+    /// can abort a running query of the same session.
+    pub fn bind_query_memory(&self, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
+        self.memory.bind(pool)
+    }
+
+    /// The pool this context reserves metadata reads from now, when it has one
+    /// ([`Self::with_memory`], [`Self::bind_query_memory`]).
+    #[must_use]
+    pub fn memory_pool(&self) -> Option<Arc<dyn MemoryPool>> {
+        self.memory.current().map(|h| Arc::clone(h.pool()))
+    }
+
+    /// The runtime's memory root, when the scheduler was given one
+    /// ([`IoScheduler::attach_memory`]): for reads no query owns.
+    #[must_use]
+    pub fn runtime_memory(&self) -> Option<&Arc<dyn MemoryPool>> {
+        self.sched.memory.get()
+    }
+
+    /// An empty reservation from the context's pool, when it has one.
+    pub(crate) fn reservation(&self) -> Option<Reservation> {
+        self.memory.current().map(|h| h.reservation())
+    }
+
+    /// Grows (waiting for memory) or shrinks `r` to `bytes`.
+    ///
+    /// # Errors
+    /// Memory errors.
+    pub(crate) async fn resize_reservation(
+        &self,
+        r: &mut Option<Reservation>,
+        bytes: usize,
+    ) -> Result<()> {
+        if let Some(r) = r {
+            let have = r.size();
+            if bytes > have {
+                r.grow(bytes - have).await?;
+            } else {
+                r.shrink(have - bytes);
+            }
+        }
+        Ok(())
     }
 
     async fn reserve(&self, bytes: u64) -> Result<Option<Reservation>> {
-        let Some(h) = &self.memory else {
+        let Some(h) = self.memory.current() else {
             return Ok(None);
         };
         let mut r = h.reservation();
@@ -1477,6 +1599,37 @@ impl IoContext {
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
     pub async fn list(&self, store: &StoreId, prefix: &Path) -> Result<Vec<ObjectMeta>> {
+        self.list_after(store, prefix, None).await
+    }
+
+    /// Every object under the directory `prefix` of `store`, at any depth,
+    /// whose path sorts strictly after `offset` (UTF-8 byte order), sorted
+    /// by path: object_store's `list_with_offset`, the listing a Delta log
+    /// replay starts from. Stores that do not list in order are sorted here.
+    ///
+    /// # Errors
+    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
+    pub async fn list_from(
+        &self,
+        store: &StoreId,
+        prefix: &Path,
+        offset: &Path,
+    ) -> Result<Vec<ObjectMeta>> {
+        let mut out = self.list_after(store, prefix, Some(offset)).await?;
+        // The default `list_with_offset` filters but does not sort, and
+        // neither does the local file system's walk.
+        out.retain(|m| m.location.as_ref() > offset.as_ref());
+        out.sort_unstable_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
+        Ok(out)
+    }
+
+    /// [`Self::list`], or [`Self::list_from`] when `offset` is given.
+    async fn list_after(
+        &self,
+        store: &StoreId,
+        prefix: &Path,
+        offset: Option<&Path>,
+    ) -> Result<Vec<ObjectMeta>> {
         let (s, lane) = self.sched.store(store)?;
         let cfg = &self.sched.config;
         let display = format!("{store}/{prefix}");
@@ -1494,7 +1647,10 @@ impl IoContext {
             let (retry_after, reason) = {
                 let _permit = lane.admit(Direction::Read, prefix).await?;
                 self.count(|c| &c.requests, 1);
-                let mut listed = s.list(Some(prefix));
+                let mut listed = match offset {
+                    Some(offset) => s.list_with_offset(Some(prefix), offset),
+                    None => s.list(Some(prefix)),
+                };
                 let mut out = Vec::new();
                 loop {
                     match tokio::time::timeout(object_wait, futures::StreamExt::next(&mut listed))

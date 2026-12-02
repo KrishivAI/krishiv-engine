@@ -2,6 +2,7 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = spark.sql("SELECT collations(a) FROM t22")
-df = df.select(F.date_sub("a"), F.col("b"))
-df = spark.sql("SELECT legacy_fn_35(a) FROM t22")
+df = df.select(F.legacy_fn_14("a"), F.col("b"))
+df = df.select(F.tuple_union_agg_double("a"), F.col("b"))
+df = df.select(F.slice("a"), F.col("b"))
+df = df.select(F.xpath_long("a"), F.col("b"))

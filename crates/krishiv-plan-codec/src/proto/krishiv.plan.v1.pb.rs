@@ -131,6 +131,23 @@ pub struct ExprEnv {
     /// feature: binary_output_style
     #[prost(string, optional, tag = "11")]
     pub binary_output_style: ::core::option::Option<::prost::alloc::string::String>,
+    /// The Spark release line ("4.0", "4.1", "4.3") whose behaviour the kernels and function
+    /// bindings reproduce (the session's profile). Absent means Spark 4.2, what every plan
+    /// written before the feature ran, so a 0.2 writer's plan keeps its meaning; a 0.3 session
+    /// on its default 4.3 profile sets "4.3", and a worker without the feature (which would run
+    /// it as Spark 4.2) refuses it.
+    /// feature: spark_version
+    #[prost(string, optional, tag = "12")]
+    pub spark_version: ::core::option::Option<::prost::alloc::string::String>,
+    /// `spark.sql.files.supportSecondOffsetFormat`: whether the default `timestampFormat` of
+    /// `to_json`, `to_csv` and `to_xml` keeps an offset's seconds (`\[XXXXX\]`, true, the Spark 4
+    /// default) or drops them (`XXX`, false, the 3.5 profile). True is written only for a plan that
+    /// calls one of them, and lists the feature: a reader without it would drop the seconds. Absent
+    /// means what every plan written before the field meant: false for a plan that calls one of them
+    /// (the seconds are dropped), true for any other plan (where it changes nothing).
+    /// feature: second_offsets
+    #[prost(bool, optional, tag = "13")]
+    pub second_offsets: ::core::option::Option<bool>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExplainNode {
@@ -145,7 +162,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -217,7 +234,302 @@ pub mod node {
         /// feature: python_udf
         #[prost(message, tag = "26")]
         PythonEval(super::PythonEvalNode),
+        /// feature: sample
+        #[prost(message, tag = "27")]
+        Sample(super::SampleNode),
+        /// feature: python_udf_relations
+        #[prost(message, tag = "28")]
+        PythonMap(super::PythonMapNode),
+        /// feature: python_udf_relations
+        #[prost(message, tag = "29")]
+        PythonGroupMap(super::PythonGroupMapNode),
+        /// feature: python_udf_relations
+        #[prost(message, tag = "30")]
+        PythonCoGroupMap(super::PythonCoGroupMapNode),
+        /// feature: python_udf_relations
+        #[prost(message, tag = "31")]
+        PythonAggregate(super::PythonAggregateNode),
+        /// feature: table_write
+        #[prost(message, tag = "32")]
+        TableWrite(super::TableWriteNode),
+        /// feature: observe
+        #[prost(message, tag = "33")]
+        CollectMetrics(super::CollectMetricsNode),
+        /// feature: python_udtf
+        #[prost(message, tag = "34")]
+        PythonUdtf(super::PythonUdtfNode),
+        /// feature: tail
+        #[prost(message, tag = "35")]
+        Tail(super::TailNode),
     }
+}
+/// feature: table_write
+/// The rows of `input` written into a table provider's sink: `table` names the
+/// provider as a scan does, and is resolved when the plan is instantiated, into
+/// the table's writer or the rewriter of its row-level table. The node returns
+/// no rows; the sink commits when it finalizes.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TableWriteNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(message, optional, tag = "2")]
+    pub table: ::core::option::Option<TableRef>,
+    #[prost(oneof = "table_write_node::Request", tags = "3, 4")]
+    pub request: ::core::option::Option<table_write_node::Request>,
+}
+/// Nested message and enum types in `TableWriteNode`.
+pub mod table_write_node {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Request {
+        #[prost(message, tag = "3")]
+        Write(super::TableWriteRequest),
+        #[prost(message, tag = "4")]
+        RowLevel(super::RowLevelWriteRequest),
+    }
+}
+/// feature: table_write
+/// A table as the provider resolver names it (a scan's source, columns and
+/// pinned version).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TableRef {
+    #[prost(message, optional, tag = "1")]
+    pub source: ::core::option::Option<ReadSource>,
+    #[prost(message, repeated, tag = "2")]
+    pub output: ::prost::alloc::vec::Vec<BoundColumn>,
+    #[prost(sint64, optional, tag = "3")]
+    pub version: ::core::option::Option<i64>,
+}
+/// feature: table_write
+/// A write: the table's writer for `mode`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TableWriteRequest {
+    #[prost(enumeration = "TableWriteMode", tag = "1")]
+    pub mode: i32,
+    /// The rows an overwrite by filter replaces (an expression table index).
+    #[prost(uint32, optional, tag = "2")]
+    pub filter: ::core::option::Option<u32>,
+    #[prost(string, tag = "3")]
+    pub table_name: ::prost::alloc::string::String,
+    /// The rows the sink receives (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "4")]
+    pub input_schema: ::prost::alloc::vec::Vec<u8>,
+    /// Plain text only: an inline secret or a URL with credentials fails to encode.
+    #[prost(message, repeated, tag = "5")]
+    pub options: ::prost::alloc::vec::Vec<MapLiteralEntry>,
+    #[prost(string, optional, tag = "6")]
+    pub write_id: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// feature: table_write
+/// A copy-on-write rewrite: the rewriter of the table's row-level table.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RowLevelWriteRequest {
+    #[prost(enumeration = "RowLevelOperation", tag = "1")]
+    pub op: i32,
+    #[prost(string, tag = "2")]
+    pub table_name: ::prost::alloc::string::String,
+    /// The rows the sink receives (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "3")]
+    pub input_schema: ::prost::alloc::vec::Vec<u8>,
+    /// The files the rewrite replaces (encoded file references, the values of
+    /// `_krishiv_row_file`).
+    #[prost(bytes = "vec", repeated, tag = "4")]
+    pub touched: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+    /// The statement's condition (an expression table index); absent: every row was read.
+    #[prost(uint32, optional, tag = "5")]
+    pub read_filter: ::core::option::Option<u32>,
+    /// Plain text only, as `TableWriteRequest.options`.
+    #[prost(message, repeated, tag = "6")]
+    pub options: ::prost::alloc::vec::Vec<MapLiteralEntry>,
+    #[prost(string, optional, tag = "7")]
+    pub write_id: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// feature: sample
+/// `TABLESAMPLE` (Spark's Bernoulli `SampleExec`): each row of input
+/// partition `i` takes the next draw of `XORShiftRandom(seed + i)` and is
+/// kept when it falls in `[lower, upper)`. The seed is always resolved (an
+/// unseeded sample's is drawn when the plan is built).
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct SampleNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(double, tag = "2")]
+    pub lower: f64,
+    #[prost(double, tag = "3")]
+    pub upper: f64,
+    #[prost(int64, tag = "4")]
+    pub seed: i64,
+}
+/// feature: tail
+/// `Dataset.tail`: the last `limit` rows of `input` in plan order.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TailNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(uint64, tag = "2")]
+    pub limit: u64,
+}
+/// feature: observe
+/// `Dataset.observe`: the rows of `input` pass through unchanged while the
+/// metrics (`measure`, a plan over no relation: `OneRow` stands for the input's
+/// rows) are folded into an observation named `name`.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CollectMetricsNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "3")]
+    pub measure: u32,
+    /// The planner's rank of this node among the plan's observing nodes, in plan
+    /// order: of several nodes with one name the highest is the observation's.
+    #[prost(uint32, tag = "4")]
+    pub instance: u32,
+    /// At most this many rows are folded (a `LIMIT` above takes no more).
+    #[prost(uint64, optional, tag = "5")]
+    pub limit: ::core::option::Option<u64>,
+}
+/// feature: python_udf_relations
+/// `mapInPandas` / `mapInArrow`: each partition of `input` sent to a Python
+/// UDF task.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PythonMapNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(message, optional, tag = "2")]
+    pub udf: ::core::option::Option<PythonRelation>,
+}
+/// feature: python_udtf
+/// A Python table function (eval types 300-302) over `input`: one task per
+/// partition; `udf`'s one side holds the scalar argument columns, its output
+/// the carried columns then the UDTF's.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PythonUdtfNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(message, optional, tag = "2")]
+    pub udf: ::core::option::Option<PythonRelation>,
+    /// Per argument, in call order: its name (unset for a positional one).
+    #[prost(message, repeated, tag = "3")]
+    pub arg_names: ::prost::alloc::vec::Vec<PythonUdtfArgName>,
+    /// The `TABLE` argument, if any.
+    #[prost(message, optional, tag = "4")]
+    pub table: ::core::option::Option<PythonUdtfTable>,
+    /// The input columns each result row leads with (a `LATERAL` call).
+    #[prost(uint64, repeated, tag = "5")]
+    pub carried: ::prost::alloc::vec::Vec<u64>,
+    /// `analyze`'s pickled `AnalyzeResult`, if any.
+    #[prost(bytes = "vec", optional, tag = "6")]
+    pub analyzed: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+}
+/// feature: python_udtf
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PythonUdtfArgName {
+    #[prost(string, optional, tag = "1")]
+    pub name: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// feature: python_udtf
+/// The `TABLE` argument's row struct: its fields as input columns, their
+/// names, and the fields that are `PARTITION BY` values.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PythonUdtfTable {
+    #[prost(uint64, tag = "1")]
+    pub position: u64,
+    #[prost(uint64, repeated, tag = "2")]
+    pub columns: ::prost::alloc::vec::Vec<u64>,
+    #[prost(string, repeated, tag = "3")]
+    pub names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(uint64, repeated, tag = "4")]
+    pub partition_child_indexes: ::prost::alloc::vec::Vec<u64>,
+}
+/// feature: python_udf_relations
+/// A grouped map over `input` clustered and sorted by the key columns.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PythonGroupMapNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+    #[prost(message, optional, tag = "3")]
+    pub udf: ::core::option::Option<PythonRelation>,
+}
+/// feature: python_udf_relations
+/// A cogrouped map over both relations in one stream, sorted by the key
+/// columns then the side column.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PythonCoGroupMapNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+    #[prost(uint64, tag = "3")]
+    pub side: u64,
+    #[prost(message, optional, tag = "4")]
+    pub udf: ::core::option::Option<PythonRelation>,
+}
+/// feature: python_udf_relations
+/// An aggregate of grouped-aggregate Python UDF calls over `input` clustered
+/// and sorted by the key columns (`keys`: a collated key's comparison key);
+/// each group shows its first row's `key_values`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PythonAggregateNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub layout: ::prost::alloc::vec::Vec<u64>,
+    #[prost(uint64, repeated, tag = "3")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+    #[prost(message, repeated, tag = "4")]
+    pub calls: ::prost::alloc::vec::Vec<PythonCall>,
+    #[prost(uint64, repeated, tag = "5")]
+    pub key_values: ::prost::alloc::vec::Vec<u64>,
+    /// feature: python_udf_windows
+    #[prost(message, optional, tag = "6")]
+    pub window: ::core::option::Option<PythonWindow>,
+}
+/// feature: python_udf_windows
+/// A `PythonAggregateNode` in window form (Spark's `ArrowWindowPythonExec`):
+/// `keys` are the window's partitioning, the output every input row with one
+/// value per call; per call, whether its frame is bounded (its first two
+/// arguments are each row's frame start and end).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PythonWindow {
+    #[prost(bool, repeated, tag = "1")]
+    pub bounded: ::prost::alloc::vec::Vec<bool>,
+}
+/// feature: python_udf_relations
+/// The Python UDF of a relation node: by name and version, the columns of its
+/// frames per side, and its declared result.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PythonRelation {
+    #[prost(message, optional, tag = "1")]
+    pub udf: ::core::option::Option<PythonUdfFunction>,
+    #[prost(message, repeated, tag = "2")]
+    pub sides: ::prost::alloc::vec::Vec<PythonFrameSide>,
+    #[prost(message, repeated, tag = "3")]
+    pub output: ::prost::alloc::vec::Vec<PythonOutputColumn>,
+    /// Whether the UDF is deterministic (Spark's `udfDeterministic`).
+    #[prost(bool, tag = "4")]
+    pub deterministic: bool,
+}
+/// feature: python_udf_relations
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PythonFrameSide {
+    #[prost(uint64, repeated, tag = "1")]
+    pub columns: ::prost::alloc::vec::Vec<u64>,
+    #[prost(string, repeated, tag = "2")]
+    pub names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(message, repeated, tag = "3")]
+    pub types: ::prost::alloc::vec::Vec<DataType>,
+}
+/// feature: python_udf_relations
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PythonOutputColumn {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub data_type: ::core::option::Option<DataType>,
+    #[prost(bool, tag = "3")]
+    pub nullable: bool,
 }
 /// feature: python_udf
 /// The rows of `input`, then one column per Python UDF call over every row.
@@ -569,7 +881,7 @@ pub struct WindowFunctionPlan {
     pub name: ::prost::alloc::string::String,
     #[prost(
         oneof = "window_function_plan::Function",
-        tags = "1, 2, 3, 4, 5, 6, 7, 11, 12"
+        tags = "1, 2, 3, 4, 5, 6, 7, 11, 12, 13"
     )]
     pub function: ::core::option::Option<window_function_plan::Function>,
 }
@@ -598,6 +910,9 @@ pub mod window_function_plan {
         /// feature: window_offset_functions
         #[prost(message, tag = "12")]
         NthValue(super::NthValueFunction),
+        /// feature: window_counter_diff
+        #[prost(message, tag = "13")]
+        CounterDiff(super::CounterDiffFunction),
     }
 }
 /// `lag` / `lead`: input column `input` of the row `offset` rows after the
@@ -629,6 +944,18 @@ pub struct NthValueFunction {
     pub ignore_nulls: bool,
     /// Arrow IPC `Schema` flatbuffer of one field.
     #[prost(bytes = "vec", tag = "4")]
+    pub data_type: ::prost::alloc::vec::Vec<u8>,
+}
+/// `counter_diff(counter\[, start_time\])`: input column `counter`, and column `start_time` when present.
+/// feature: window_counter_diff
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CounterDiffFunction {
+    #[prost(uint64, tag = "1")]
+    pub counter: u64,
+    #[prost(uint64, optional, tag = "2")]
+    pub start_time: ::core::option::Option<u64>,
+    /// Arrow IPC `Schema` flatbuffer of one field.
+    #[prost(bytes = "vec", tag = "3")]
     pub data_type: ::prost::alloc::vec::Vec<u8>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -735,6 +1062,10 @@ pub struct AggregateExpr {
     /// feature: rust_udaf (`AGGREGATE_FUNCTION_UDF` only: the call).
     #[prost(message, optional, boxed, tag = "18")]
     pub udaf: ::core::option::Option<::prost::alloc::boxed::Box<UdafCall>>,
+    /// feature: histogram_numeric (`histogram_numeric` only: the folded number of
+    /// bins, at least 2).
+    #[prost(int32, tag = "19")]
+    pub histogram_bins: i32,
 }
 /// The call of a session aggregate UDF: its implementation by name and
 /// version, and the columns the planner fixed for it. A worker must hold
@@ -876,6 +1207,34 @@ pub struct SortMergeJoinNode {
     pub residual: ::core::option::Option<Residual>,
     #[prost(bool, tag = "8")]
     pub single_match: bool,
+    /// feature: as_of_join
+    #[prost(message, optional, tag = "9")]
+    pub as_of: ::core::option::Option<AsOfMerge>,
+}
+/// feature: as_of_join
+/// An as-of join's match: the as-of column of each input, the direction and whether an equal
+/// value matches.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AsOfMerge {
+    /// feature: as_of_join
+    #[prost(uint64, tag = "1")]
+    pub left_column: u64,
+    /// feature: as_of_join
+    #[prost(uint64, tag = "2")]
+    pub right_column: u64,
+    /// feature: as_of_join
+    #[prost(enumeration = "AsOfMergeDirection", tag = "3")]
+    pub direction: i32,
+    /// feature: as_of_join
+    #[prost(bool, tag = "4")]
+    pub allow_exact: bool,
+    /// feature: as_of_join
+    #[prost(message, optional, tag = "5")]
+    pub distance: ::core::option::Option<Residual>,
+    /// feature: as_of_join
+    /// The distance counts on every passing pair, in both directions (Spark's Connect form).
+    #[prost(bool, tag = "6")]
+    pub distance_on_every_pair: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NestedLoopJoinNode {
@@ -896,6 +1255,11 @@ pub struct JoinFilter {
     pub key: u64,
     #[prost(message, optional, tag = "3")]
     pub options: ::core::option::Option<KeyFilterOptions>,
+    /// feature: join_filter_bound
+    /// A build column the filter is collected from instead of the key `key`
+    /// (a bound from a comparison conjunct of the join's residual).
+    #[prost(uint64, optional, tag = "4")]
+    pub bound_column: ::core::option::Option<u64>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct KeyFilterOptions {
@@ -920,6 +1284,13 @@ pub struct KeyFilterOptions {
     /// of several build partitions then merge to their range, and pass more rows.
     #[prost(uint32, optional, tag = "9")]
     pub bloom_bytes: ::core::option::Option<u32>,
+    /// ignorable: a reader that skips it loses the Bloom form of a build past
+    /// `bloom_max_items` or one that sheds its hashes to spill (a range only).
+    #[prost(uint32, optional, tag = "10")]
+    pub bloom_spill_bytes: ::core::option::Option<u32>,
+    /// feature: join_filter_bound
+    #[prost(enumeration = "RangeSide", tag = "11")]
+    pub side: i32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct UnionNode {
@@ -965,6 +1336,20 @@ pub struct WritePlan {
     /// Input columns whose Spark type their Arrow type doesn't say.
     #[prost(message, repeated, tag = "9")]
     pub column_types: ::prost::alloc::vec::Vec<WriteColumnType>,
+    /// feature: write_bucketed
+    /// Bucketed output: the input column with each row's bucket id, and the columns each bucket is sorted by.
+    #[prost(message, optional, tag = "10")]
+    pub bucket: ::core::option::Option<WriteBucket>,
+}
+/// feature: write_bucketed
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WriteBucket {
+    /// feature: write_bucketed
+    #[prost(uint64, tag = "1")]
+    pub column: u64,
+    /// feature: write_bucketed
+    #[prost(uint64, repeated, tag = "2")]
+    pub sort_by: ::prost::alloc::vec::Vec<u64>,
 }
 /// feature: write_column_types
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1098,7 +1483,7 @@ pub struct RowStageSettings {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ReadSource {
-    #[prost(oneof = "read_source::Kind", tags = "1, 2")]
+    #[prost(oneof = "read_source::Kind", tags = "1, 2, 3")]
     pub kind: ::core::option::Option<read_source::Kind>,
 }
 /// Nested message and enum types in `ReadSource`.
@@ -1109,6 +1494,9 @@ pub mod read_source {
         Table(super::TableSource),
         #[prost(message, tag = "2")]
         Files(super::FilesSource),
+        /// feature: local_relation_source
+        #[prost(message, tag = "3")]
+        Local(super::LocalSource),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1132,6 +1520,29 @@ pub struct FilesSource {
         ::prost::alloc::string::String,
         OptionValue,
     >,
+    /// feature: file_source_schema
+    /// The schema the user declared (a struct type); absent: inferred.
+    #[prost(message, optional, tag = "4")]
+    pub schema: ::core::option::Option<DataType>,
+}
+/// Arrow data a plan reads (Spark's LocalRelation), named by content hash. The
+/// data is never in the plan: it lives in the session's relation store of the
+/// process that runs the plan, found by `hash`; a process without it fails.
+/// feature: local_relation_source
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LocalSource {
+    /// SHA-256 content hash (32 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub hash: ::prost::alloc::vec::Vec<u8>,
+    /// Arrow IPC `Schema` flatbuffer of the stored batches.
+    #[prost(bytes = "vec", tag = "2")]
+    pub schema: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint64, tag = "3")]
+    pub rows: u64,
+    #[prost(uint64, tag = "4")]
+    pub batches: u64,
+    #[prost(uint64, tag = "5")]
+    pub bytes: u64,
 }
 /// A data source option: plain text or a reference to a secret. An inline
 /// secret or a URL carrying credentials is not encodable (ADR 0038).
@@ -1355,15 +1766,21 @@ pub struct PythonUdfFunction {
 pub struct DataType {
     #[prost(enumeration = "data_type::Kind", tag = "1")]
     pub kind: i32,
-    /// `KIND_DECIMAL` and `KIND_TIME` only.
+    /// `KIND_DECIMAL`, `KIND_TIME`, `KIND_TIMESTAMP_NANOS` and
+    /// `KIND_TIMESTAMP_NTZ_NANOS` only. A `KIND_TIME` precision of 7 to 9
+    /// (Spark 4.3's nanosecond TIME) needs feature: time_precision_nanos; the two
+    /// nanosecond timestamp kinds (Spark 4.3's `TIMESTAMP_LTZ(p)` and
+    /// `TIMESTAMP_NTZ(p)`) hold 7 to 9.
     #[prost(uint32, tag = "2")]
     pub precision: u32,
     /// `KIND_DECIMAL` only.
     #[prost(uint32, tag = "3")]
     pub scale: u32,
     /// feature: nested_types
-    /// `KIND_NESTED` only: an array, map or struct type as Spark's JSON form
+    /// `KIND_NESTED`: an array, map or struct type as Spark's JSON form
     /// (`DataType.json`), which keeps nullability and field metadata.
+    /// `KIND_UDT`: the user-defined type as Spark's JSON form (class names and
+    /// the storage type).
     #[prost(string, tag = "4")]
     pub json: ::prost::alloc::string::String,
     /// feature: geo_types
@@ -1389,7 +1806,8 @@ pub struct DataType {
     /// feature: collated_strings
     /// `KIND_COLLATED_STRING` only: the collation's canonical name (never
     /// `UTF8_BINARY`, which is `KIND_STRING`). Ids index an ICU build's
-    /// table, so they never travel.
+    /// table, so they never travel. The INDETERMINATE collation is `null`
+    /// (feature `indeterminate_collation`).
     #[prost(string, tag = "10")]
     pub collation: ::prost::alloc::string::String,
 }
@@ -1441,6 +1859,12 @@ pub mod data_type {
         CollatedString = 22,
         /// feature: variant_type
         Variant = 23,
+        /// feature: udt_type
+        Udt = 24,
+        /// feature: timestamp_nanos_types
+        TimestampNanos = 25,
+        /// feature: timestamp_nanos_types
+        TimestampNtzNanos = 26,
     }
     impl Kind {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -1473,6 +1897,9 @@ pub mod data_type {
                 Self::CalendarInterval => "KIND_CALENDAR_INTERVAL",
                 Self::CollatedString => "KIND_COLLATED_STRING",
                 Self::Variant => "KIND_VARIANT",
+                Self::Udt => "KIND_UDT",
+                Self::TimestampNanos => "KIND_TIMESTAMP_NANOS",
+                Self::TimestampNtzNanos => "KIND_TIMESTAMP_NTZ_NANOS",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1502,6 +1929,9 @@ pub mod data_type {
                 "KIND_CALENDAR_INTERVAL" => Some(Self::CalendarInterval),
                 "KIND_COLLATED_STRING" => Some(Self::CollatedString),
                 "KIND_VARIANT" => Some(Self::Variant),
+                "KIND_UDT" => Some(Self::Udt),
+                "KIND_TIMESTAMP_NANOS" => Some(Self::TimestampNanos),
+                "KIND_TIMESTAMP_NTZ_NANOS" => Some(Self::TimestampNtzNanos),
                 _ => None,
             }
         }
@@ -1511,7 +1941,7 @@ pub mod data_type {
 pub struct Literal {
     #[prost(
         oneof = "literal::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21"
     )]
     pub kind: ::core::option::Option<literal::Kind>,
 }
@@ -1557,7 +1987,53 @@ pub mod literal {
         /// feature: options_map_literals
         #[prost(message, tag = "18")]
         Map(super::MapLiteral),
+        /// feature: nested_literals
+        #[prost(message, tag = "19")]
+        Array(super::ArrayLiteral),
+        /// feature: nested_literals
+        #[prost(message, tag = "20")]
+        KeyValueMap(super::KeyValueMapLiteral),
+        /// feature: nested_literals
+        #[prost(message, tag = "21")]
+        Struct(super::StructLiteral),
     }
+}
+/// feature: nested_literals
+/// An array value of any element type: `data_type` is the array type (a
+/// nested type, so `nested_types` too), each element a literal of the element
+/// type, a null one a typed `NullLiteral`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ArrayLiteral {
+    #[prost(message, optional, tag = "1")]
+    pub data_type: ::core::option::Option<DataType>,
+    #[prost(message, repeated, tag = "2")]
+    pub elements: ::prost::alloc::vec::Vec<Literal>,
+}
+/// feature: nested_literals
+/// A map value of any key and value type (not the options-only `MapLiteral`).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct KeyValueMapLiteral {
+    #[prost(message, optional, tag = "1")]
+    pub data_type: ::core::option::Option<DataType>,
+    #[prost(message, repeated, tag = "2")]
+    pub entries: ::prost::alloc::vec::Vec<KeyValueEntry>,
+}
+/// feature: nested_literals
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct KeyValueEntry {
+    #[prost(message, optional, tag = "1")]
+    pub key: ::core::option::Option<Literal>,
+    #[prost(message, optional, tag = "2")]
+    pub value: ::core::option::Option<Literal>,
+}
+/// feature: nested_literals
+/// A struct value: one literal per field of `data_type`, in field order.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StructLiteral {
+    #[prost(message, optional, tag = "1")]
+    pub data_type: ::core::option::Option<DataType>,
+    #[prost(message, repeated, tag = "2")]
+    pub fields: ::prost::alloc::vec::Vec<Literal>,
 }
 /// feature: options_map_literals
 /// A `MAP<STRING, STRING>` literal: one call's options (`from_json`,
@@ -1617,6 +2093,75 @@ pub struct CalendarLiteral {
     #[prost(sint64, tag = "3")]
     pub micros: i64,
 }
+/// feature: table_write
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum TableWriteMode {
+    Unspecified = 0,
+    Append = 1,
+    Truncate = 2,
+    OverwriteByFilter = 3,
+    OverwriteDynamic = 4,
+}
+impl TableWriteMode {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "TABLE_WRITE_MODE_UNSPECIFIED",
+            Self::Append => "TABLE_WRITE_MODE_APPEND",
+            Self::Truncate => "TABLE_WRITE_MODE_TRUNCATE",
+            Self::OverwriteByFilter => "TABLE_WRITE_MODE_OVERWRITE_BY_FILTER",
+            Self::OverwriteDynamic => "TABLE_WRITE_MODE_OVERWRITE_DYNAMIC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "TABLE_WRITE_MODE_UNSPECIFIED" => Some(Self::Unspecified),
+            "TABLE_WRITE_MODE_APPEND" => Some(Self::Append),
+            "TABLE_WRITE_MODE_TRUNCATE" => Some(Self::Truncate),
+            "TABLE_WRITE_MODE_OVERWRITE_BY_FILTER" => Some(Self::OverwriteByFilter),
+            "TABLE_WRITE_MODE_OVERWRITE_DYNAMIC" => Some(Self::OverwriteDynamic),
+            _ => None,
+        }
+    }
+}
+/// feature: table_write
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum RowLevelOperation {
+    Unspecified = 0,
+    Delete = 1,
+    Update = 2,
+    Merge = 3,
+}
+impl RowLevelOperation {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ROW_LEVEL_OPERATION_UNSPECIFIED",
+            Self::Delete => "ROW_LEVEL_OPERATION_DELETE",
+            Self::Update => "ROW_LEVEL_OPERATION_UPDATE",
+            Self::Merge => "ROW_LEVEL_OPERATION_MERGE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ROW_LEVEL_OPERATION_UNSPECIFIED" => Some(Self::Unspecified),
+            "ROW_LEVEL_OPERATION_DELETE" => Some(Self::Delete),
+            "ROW_LEVEL_OPERATION_UPDATE" => Some(Self::Update),
+            "ROW_LEVEL_OPERATION_MERGE" => Some(Self::Merge),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum SubqueryValueKind {
@@ -1656,6 +2201,8 @@ pub enum GeneratorKind {
     Inline = 3,
     /// feature: variant_explode
     VariantExplode = 4,
+    /// feature: python_udf_relations
+    PythonUdtf = 5,
 }
 impl GeneratorKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1669,6 +2216,7 @@ impl GeneratorKind {
             Self::PosExplode => "GENERATOR_KIND_POS_EXPLODE",
             Self::Inline => "GENERATOR_KIND_INLINE",
             Self::VariantExplode => "GENERATOR_KIND_VARIANT_EXPLODE",
+            Self::PythonUdtf => "GENERATOR_KIND_PYTHON_UDTF",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1679,6 +2227,7 @@ impl GeneratorKind {
             "GENERATOR_KIND_POS_EXPLODE" => Some(Self::PosExplode),
             "GENERATOR_KIND_INLINE" => Some(Self::Inline),
             "GENERATOR_KIND_VARIANT_EXPLODE" => Some(Self::VariantExplode),
+            "GENERATOR_KIND_PYTHON_UDTF" => Some(Self::PythonUdtf),
             _ => None,
         }
     }
@@ -1916,6 +2465,75 @@ pub enum AggregateFunction {
     /// A session aggregate UDF, by name and version (`AggregateExpr.udaf`).
     /// feature: rust_udaf
     Udf = 46,
+    /// `max` of a collated string: `MAX_BY` of the value by its collation key,
+    /// keeping the first of equal keys.
+    /// feature: collated_min_max
+    MaxByKeyFirst = 47,
+    /// `min` of a collated string, as `MAX_BY_KEY_FIRST`.
+    /// feature: collated_min_max
+    MinByKeyFirst = 48,
+    /// feature: histogram_numeric
+    HistogramNumeric = 49,
+    /// `bitmap_construct_agg(position)`: a 4,096-byte bitmap of the positions.
+    /// feature: bitmap_aggregates
+    BitmapConstructAgg = 50,
+    /// `bitmap_or_agg(bitmap)`.
+    /// feature: bitmap_aggregates
+    BitmapOrAgg = 51,
+    /// `bitmap_and_agg(bitmap)`.
+    /// feature: bitmap_aggregates
+    BitmapAndAgg = 52,
+    /// `hll_sketch_agg(x, lgConfigK)`: the folded lgConfigK is `hll_precision`.
+    /// feature: hll_sketch_aggregates
+    HllSketchAgg = 53,
+    /// `hll_union_agg(sketch, allowDifferentLgConfigK)`: the folded flag is `hll_precision` (0 or 1).
+    /// feature: hll_sketch_aggregates
+    HllUnionAgg = 54,
+    /// `theta_sketch_agg(x, lgNomEntries)`: the folded lgNomEntries is `hll_precision` (4 to 26).
+    /// feature: theta_sketch_aggregates
+    ThetaSketchAgg = 55,
+    /// `theta_union_agg(sketch, lgNomEntries)`: the folded lgNomEntries is `hll_precision` (4 to 26).
+    /// feature: theta_sketch_aggregates
+    ThetaUnionAgg = 56,
+    /// `theta_intersection_agg(sketch)`.
+    /// feature: theta_sketch_aggregates
+    ThetaIntersectionAgg = 57,
+    /// `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+    /// feature: kll_sketch_aggregates
+    KllSketchAggBigint = 58,
+    /// `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+    /// feature: kll_sketch_aggregates
+    KllSketchAggFloat = 59,
+    /// `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+    /// feature: kll_sketch_aggregates
+    KllSketchAggDouble = 60,
+    /// `kll_merge_agg_*(sketch\[, k\])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+    /// feature: kll_sketch_aggregates
+    KllMergeAggBigint = 61,
+    /// `kll_merge_agg_*(sketch\[, k\])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+    /// feature: kll_sketch_aggregates
+    KllMergeAggFloat = 62,
+    /// `kll_merge_agg_*(sketch\[, k\])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+    /// feature: kll_sketch_aggregates
+    KllMergeAggDouble = 63,
+    /// `tuple_sketch_agg_double(key, summary\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleSketchAggDouble = 64,
+    /// `tuple_sketch_agg_integer(key, summary\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleSketchAggInteger = 65,
+    /// `tuple_union_agg_double(sketch\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleUnionAggDouble = 66,
+    /// `tuple_union_agg_integer(sketch\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleUnionAggInteger = 67,
+    /// `tuple_intersection_agg_double(sketch\[, mode\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleIntersectionAggDouble = 68,
+    /// `tuple_intersection_agg_integer(sketch\[, mode\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleIntersectionAggInteger = 69,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1971,6 +2589,33 @@ impl AggregateFunction {
             Self::MaxBy => "AGGREGATE_FUNCTION_MAX_BY",
             Self::MinBy => "AGGREGATE_FUNCTION_MIN_BY",
             Self::Udf => "AGGREGATE_FUNCTION_UDF",
+            Self::MaxByKeyFirst => "AGGREGATE_FUNCTION_MAX_BY_KEY_FIRST",
+            Self::MinByKeyFirst => "AGGREGATE_FUNCTION_MIN_BY_KEY_FIRST",
+            Self::HistogramNumeric => "AGGREGATE_FUNCTION_HISTOGRAM_NUMERIC",
+            Self::BitmapConstructAgg => "AGGREGATE_FUNCTION_BITMAP_CONSTRUCT_AGG",
+            Self::BitmapOrAgg => "AGGREGATE_FUNCTION_BITMAP_OR_AGG",
+            Self::BitmapAndAgg => "AGGREGATE_FUNCTION_BITMAP_AND_AGG",
+            Self::HllSketchAgg => "AGGREGATE_FUNCTION_HLL_SKETCH_AGG",
+            Self::HllUnionAgg => "AGGREGATE_FUNCTION_HLL_UNION_AGG",
+            Self::ThetaSketchAgg => "AGGREGATE_FUNCTION_THETA_SKETCH_AGG",
+            Self::ThetaUnionAgg => "AGGREGATE_FUNCTION_THETA_UNION_AGG",
+            Self::ThetaIntersectionAgg => "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG",
+            Self::KllSketchAggBigint => "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_BIGINT",
+            Self::KllSketchAggFloat => "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_FLOAT",
+            Self::KllSketchAggDouble => "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_DOUBLE",
+            Self::KllMergeAggBigint => "AGGREGATE_FUNCTION_KLL_MERGE_AGG_BIGINT",
+            Self::KllMergeAggFloat => "AGGREGATE_FUNCTION_KLL_MERGE_AGG_FLOAT",
+            Self::KllMergeAggDouble => "AGGREGATE_FUNCTION_KLL_MERGE_AGG_DOUBLE",
+            Self::TupleSketchAggDouble => "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE",
+            Self::TupleSketchAggInteger => "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER",
+            Self::TupleUnionAggDouble => "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE",
+            Self::TupleUnionAggInteger => "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER",
+            Self::TupleIntersectionAggDouble => {
+                "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE"
+            }
+            Self::TupleIntersectionAggInteger => {
+                "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER"
+            }
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2023,6 +2668,43 @@ impl AggregateFunction {
             "AGGREGATE_FUNCTION_MAX_BY" => Some(Self::MaxBy),
             "AGGREGATE_FUNCTION_MIN_BY" => Some(Self::MinBy),
             "AGGREGATE_FUNCTION_UDF" => Some(Self::Udf),
+            "AGGREGATE_FUNCTION_MAX_BY_KEY_FIRST" => Some(Self::MaxByKeyFirst),
+            "AGGREGATE_FUNCTION_MIN_BY_KEY_FIRST" => Some(Self::MinByKeyFirst),
+            "AGGREGATE_FUNCTION_HISTOGRAM_NUMERIC" => Some(Self::HistogramNumeric),
+            "AGGREGATE_FUNCTION_BITMAP_CONSTRUCT_AGG" => Some(Self::BitmapConstructAgg),
+            "AGGREGATE_FUNCTION_BITMAP_OR_AGG" => Some(Self::BitmapOrAgg),
+            "AGGREGATE_FUNCTION_BITMAP_AND_AGG" => Some(Self::BitmapAndAgg),
+            "AGGREGATE_FUNCTION_HLL_SKETCH_AGG" => Some(Self::HllSketchAgg),
+            "AGGREGATE_FUNCTION_HLL_UNION_AGG" => Some(Self::HllUnionAgg),
+            "AGGREGATE_FUNCTION_THETA_SKETCH_AGG" => Some(Self::ThetaSketchAgg),
+            "AGGREGATE_FUNCTION_THETA_UNION_AGG" => Some(Self::ThetaUnionAgg),
+            "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG" => {
+                Some(Self::ThetaIntersectionAgg)
+            }
+            "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_BIGINT" => Some(Self::KllSketchAggBigint),
+            "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_FLOAT" => Some(Self::KllSketchAggFloat),
+            "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_DOUBLE" => Some(Self::KllSketchAggDouble),
+            "AGGREGATE_FUNCTION_KLL_MERGE_AGG_BIGINT" => Some(Self::KllMergeAggBigint),
+            "AGGREGATE_FUNCTION_KLL_MERGE_AGG_FLOAT" => Some(Self::KllMergeAggFloat),
+            "AGGREGATE_FUNCTION_KLL_MERGE_AGG_DOUBLE" => Some(Self::KllMergeAggDouble),
+            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE" => {
+                Some(Self::TupleSketchAggDouble)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER" => {
+                Some(Self::TupleSketchAggInteger)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE" => {
+                Some(Self::TupleUnionAggDouble)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER" => {
+                Some(Self::TupleUnionAggInteger)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE" => {
+                Some(Self::TupleIntersectionAggDouble)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER" => {
+                Some(Self::TupleIntersectionAggInteger)
+            }
             _ => None,
         }
     }
@@ -2119,6 +2801,36 @@ impl JoinType {
         }
     }
 }
+/// feature: as_of_join
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AsOfMergeDirection {
+    Unspecified = 0,
+    Backward = 1,
+    Forward = 2,
+}
+impl AsOfMergeDirection {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "AS_OF_MERGE_DIRECTION_UNSPECIFIED",
+            Self::Backward => "AS_OF_MERGE_DIRECTION_BACKWARD",
+            Self::Forward => "AS_OF_MERGE_DIRECTION_FORWARD",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AS_OF_MERGE_DIRECTION_UNSPECIFIED" => Some(Self::Unspecified),
+            "AS_OF_MERGE_DIRECTION_BACKWARD" => Some(Self::Backward),
+            "AS_OF_MERGE_DIRECTION_FORWARD" => Some(Self::Forward),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum JoinDistribution {
@@ -2144,6 +2856,37 @@ impl JoinDistribution {
             "JOIN_DISTRIBUTION_UNSPECIFIED" => Some(Self::Unspecified),
             "JOIN_DISTRIBUTION_BROADCAST" => Some(Self::Broadcast),
             "JOIN_DISTRIBUTION_PARTITIONED" => Some(Self::Partitioned),
+            _ => None,
+        }
+    }
+}
+/// feature: join_filter_bound
+/// Which end of the collected min/max range drops rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum RangeSide {
+    Both = 0,
+    Upper = 1,
+    Lower = 2,
+}
+impl RangeSide {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Both => "RANGE_SIDE_BOTH",
+            Self::Upper => "RANGE_SIDE_UPPER",
+            Self::Lower => "RANGE_SIDE_LOWER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "RANGE_SIDE_BOTH" => Some(Self::Both),
+            "RANGE_SIDE_UPPER" => Some(Self::Upper),
+            "RANGE_SIDE_LOWER" => Some(Self::Lower),
             _ => None,
         }
     }

@@ -3,19 +3,23 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
-use krishiv_common::config::{Config, SESSION_TIME_ZONE, Scope, ValueType, lookup};
+use krishiv_common::config::{
+    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, IO_PARQUET_INFER_EMPTY_FILES,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
+};
 use krishiv_common::error::{
     CannotModifyStaticConfig, InvalidConfValueRequirement, InvalidConfValueTimeZone, KrishivError,
 };
+use krishiv_common::redact::{REDACTED, is_redacted_option, is_redacted_setting};
 use krishiv_kernels::cast::FixedOffset;
 use krishiv_kernels::datetime::{resolve_zone, zone_id};
+use krishiv_plan::analyzer::SparkProfile;
 
-/// Prefixes of entries read once, when the session is built (memory pool,
-/// spill directory, I/O scheduler): setting them later would not apply,
-/// so it fails like a static config.
-pub(crate) const BUILD_TIME: &[&str] = &["krishiv.memory.", "krishiv.spill.", "krishiv.io."];
-
-/// Session keys fixed when the session is built (its memory pool).
+/// Session-scope keys fixed when the session is built (its memory pool): `SET` of one fails like
+/// a static config, a builder option sets it. Every other session-scope key is read per query, so
+/// `SET` takes it, whatever its prefix (SQL-23: the `krishiv.io.*` format-option fallbacks and
+/// `krishiv.io.prefetchBytes` are read from each query's configuration snapshot).
 const SESSION_BUILD_TIME: &[&str] = &["krishiv.session.memoryLimit"];
 
 /// The configuration of a session, shared by its clones. Queries read an
@@ -33,6 +37,60 @@ pub(crate) struct ConfStore {
     /// The default of `spark.sql.session.timeZone`, read once when the
     /// session is built (see [`local_zone`]).
     local_zone: Arc<str>,
+    /// Whether the catalog declaration keys are startup only (a server runtime, design P3-T067
+    /// §2.2, decisions 1 and 7): set when the session is built, never changed.
+    pub(crate) static_catalogs: bool,
+    /// The session's Spark profile: the default of an entry whose Spark default differs by release
+    /// ([`profile_default`]).
+    profile: SparkProfile,
+}
+
+/// The entries whose Spark default differs by release ([`profile_default`]).
+static PROFILE_KEYS: [&ConfigEntry; 7] = [
+    &ANSI_ENABLED,
+    &PYTHON_UDTF_ARROW_ENABLED,
+    &IO_TEXT_TIME_NANOS,
+    &IO_TEXT_INFER_TIME,
+    &IO_TEXT_SECOND_OFFSETS,
+    &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_TEXT_COMPRESSION_SUFFIXES,
+];
+
+/// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
+/// `spark.sql.ansi.enabled` is `false` before 4.0 (`SQLConf.scala`: `SPARK_ANSI_SQL_MODE == "true"` at v3.5.6 and
+/// v3.5.10, `!= "false"` at v4.0.0; Krishiv does not read that variable), and
+/// `spark.sql.execution.pythonUDTF.arrow.enabled` is `false` before 4.2 (v3.5.6, v4.0.0 and v4.1.0; `true` at
+/// v4.2.0); the text-file `TIME` switches are `false` before 4.3, and `spark.sql.files.supportSecondOffsetFormat`
+/// before 4.0.
+fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigValue> {
+    // Spark 4.2 reads a `TIME` of a CSV or JSON file in the default grammar as microseconds; 4.3 keeps
+    // nanoseconds (a `timeFormat` pattern keeps every digit in both). Only 4.3's text inference gives `TIME`.
+    // Which suffixes name a text file's codec: 3.5 knows the lower-case ones, 4.0 any case, 4.1
+    // `.gzip`, `.zst` and `.zstd` too (the registry's default).
+    if entry.key == IO_TEXT_COMPRESSION_SUFFIXES.key {
+        let rules = match profile {
+            SparkProfile::V3_5 => "exact",
+            SparkProfile::V4_0 => "anyCase",
+            _ => return None,
+        };
+        return Some(ConfigValue::String(rules.into()));
+    }
+    // Up to 4.2, Parquet schema inference opens zero-byte files too.
+    if entry.key == IO_PARQUET_INFER_EMPTY_FILES.key {
+        return (profile < SparkProfile::V4_3).then_some(ConfigValue::Bool(true));
+    }
+    let off = if entry.key == ANSI_ENABLED.key {
+        profile < SparkProfile::V4_0
+    } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
+        profile < SparkProfile::V4_2
+    } else if entry.key == IO_TEXT_SECOND_OFFSETS.key {
+        // `spark.sql.files.supportSecondOffsetFormat` (default true) came in Spark 4.0; 3.5 writes `[XXX]`.
+        profile < SparkProfile::V4_0
+    } else {
+        (entry.key == IO_TEXT_TIME_NANOS.key || entry.key == IO_TEXT_INFER_TIME.key)
+            && profile < SparkProfile::V4_3
+    };
+    off.then_some(ConfigValue::Bool(false))
 }
 
 /// Fails when `key` is one of the switches the engine refuses and `value` sets it to the refused value.
@@ -62,11 +120,30 @@ const UNSUPPORTED_CHAR_VARCHAR_SWITCHES: &[(&str, &str)] = &[
     ("spark.sql.legacy.noCharPaddingInPredicate", "true"),
 ];
 
-/// The builder's initial settings, checked as `SET` checks a runtime one.
+/// The builder's initial settings, checked as `SET` checks a runtime one: the
+/// refused switches, and a time zone resolved against the time zone database
+/// (the registry checks only its form), so an unknown or padded zone fails
+/// when the session is built, as Spark's `SQLConf` check fails it.
 pub(crate) fn check_pairs(pairs: &[(String, String)]) -> Result<(), KrishivError> {
-    pairs
-        .iter()
-        .try_for_each(|(k, v)| refuse_unsupported_switch(k, v))
+    pairs.iter().try_for_each(|(k, v)| {
+        refuse_unsupported_switch(k, v)?;
+        check_time_zone(k, v)
+    })
+}
+
+/// `INVALID_CONF_VALUE.TIME_ZONE` when `key` is a time zone setting (its
+/// canonical key or the Spark alias) and `value`, as given, is no zone.
+fn check_time_zone(key: &str, value: &str) -> Result<(), KrishivError> {
+    if lookup(key).is_some_and(|e| e.value_type == ValueType::TimeZone)
+        && resolve_zone(value).is_err()
+    {
+        return Err(InvalidConfValueTimeZone {
+            conf_name: key.to_owned(),
+            conf_value: value.to_owned(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// Spark switches for collation features the engine refuses (ADR 0043 Decision 7 and 9): the
@@ -102,6 +179,8 @@ impl ConfStore {
             current: RwLock::new((config, 0)),
             initial,
             local_zone: Arc::clone(&self.local_zone),
+            static_catalogs: self.static_catalogs,
+            profile: self.profile,
         }
     }
 
@@ -110,7 +189,15 @@ impl ConfStore {
             current: RwLock::new((Arc::new(config.clone()), 0)),
             initial: config,
             local_zone: Arc::from(local_zone),
+            static_catalogs: false,
+            profile: SparkProfile::default(),
         }
+    }
+
+    /// This store for a session of `profile` (the defaults that differ by Spark release).
+    pub(crate) fn with_profile(mut self, profile: SparkProfile) -> Self {
+        self.profile = profile;
+        self
     }
 
     /// The zone an unset `spark.sql.session.timeZone` means.
@@ -124,19 +211,62 @@ impl ConfStore {
     /// does not list it (as in Spark).
     pub(crate) fn query_snapshot(&self) -> (Arc<Config>, u64) {
         let (config, version) = self.versioned_snapshot();
-        if config.get(&SESSION_TIME_ZONE).is_some() {
+        let zone_unset = config.get(&SESSION_TIME_ZONE).is_none();
+        let profile_keys: Vec<(&ConfigEntry, ConfigValue)> = PROFILE_KEYS
+            .into_iter()
+            .filter(|entry| !config.is_set(entry))
+            .filter_map(|entry| Some((entry, profile_default(entry, self.profile)?)))
+            .collect();
+        if !zone_unset && profile_keys.is_empty() {
             return (config, version);
         }
         let mut effective = Config::clone(&config);
-        match effective.set(SESSION_TIME_ZONE.key, &self.local_zone) {
-            Ok(_) => (Arc::new(effective), version),
-            // Not reached: `local_zone` only returns zones the entry accepts.
-            Err(_) => (config, version),
+        // The profile's defaults are what every reader of the query's configuration sees, not only
+        // `value` (review R2-2 of PR-26c-4).
+        for (entry, value) in &profile_keys {
+            if effective.set(entry.key, &value.to_string()).is_err() {
+                return (config, version);
+            }
         }
+        if zone_unset
+            && effective
+                .set(SESSION_TIME_ZONE.key, &self.local_zone)
+                .is_err()
+        {
+            // Not reached: `local_zone` only returns zones the entry accepts.
+            return (config, version);
+        }
+        (Arc::new(effective), version)
     }
 
     pub(crate) fn snapshot(&self) -> Arc<Config> {
         self.versioned_snapshot().0
+    }
+
+    /// The configuration as a query sees it ([`Self::query_snapshot`] without its version): the
+    /// reader for any key whose unset value depends on the session's Spark profile
+    /// (`spark.sql.ansi.enabled` and the parser options it gates), so a parse outside a query
+    /// agrees with the query and with `conf.get`. `${..}` substitution reads [`Self::snapshot`]:
+    /// Spark substitutes only keys that are set, never a default.
+    pub(crate) fn effective(&self) -> Arc<Config> {
+        self.query_snapshot().0
+    }
+
+    /// Whether `config` gives a server-scoped store key (`krishiv_io::is_server_scoped_option`:
+    /// endpoints, regions, accounts, key files) another value than the configuration the session
+    /// was built with, i.e. whether the session itself redirected a store (P3-T067b).
+    pub(crate) fn store_settings_changed(&self, config: &Config) -> bool {
+        let endpoints = |c: &Config| {
+            let mut v: Vec<(String, String)> = c
+                .explicit_unregistered()
+                .into_iter()
+                .filter(|(k, _)| krishiv_io::is_server_scoped_option(k))
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.to_owned()))
+                .collect();
+            v.sort();
+            v
+        };
+        endpoints(config) != endpoints(&self.initial)
     }
 
     /// Every explicitly set key with its value as text, sorted by key: what
@@ -144,7 +274,7 @@ impl ConfStore {
     pub(crate) fn explicit_entries(&self) -> Vec<(String, String)> {
         let config = self.snapshot();
         let mut rows: Vec<(String, String)> = config
-            .explicit_registered()
+            .explicit_registered_as_set()
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value))
             .chain(
@@ -178,7 +308,14 @@ impl ConfStore {
     /// The value of `key` as `spark.conf.get` and `SET key` show it: an
     /// unset session time zone shows the local zone.
     pub(crate) fn value(&self, key: &str) -> Option<String> {
-        get(&self.snapshot(), key).or_else(|| {
+        let config = self.snapshot();
+        if let Some(entry) = lookup(krishiv_common::config::resolve_alternative(key))
+            && !config.is_set(entry)
+            && let Some(v) = profile_default(entry, self.profile)
+        {
+            return Some(v.to_string());
+        }
+        get(&config, key).or_else(|| {
             lookup(key)
                 .is_some_and(|entry| entry.key == SESSION_TIME_ZONE.key)
                 .then(|| self.local_zone.to_string())
@@ -205,14 +342,41 @@ impl ConfStore {
 /// The zone Java's `TimeZone.getDefault` gives on this host, which is the
 /// default of `spark.sql.session.timeZone`.
 pub(crate) fn local_zone() -> String {
-    let tz = std::env::var("TZ").ok();
+    let tz = zone_env(cfg!(windows), std::env::var("TZ").ok());
     let link = std::fs::read_link("/etc/localtime").ok();
     let file = std::fs::read_to_string("/etc/timezone").ok();
+    let system = system_zone();
     local_zone_from(
         tz.as_deref(),
         link.as_deref().and_then(std::path::Path::to_str),
         file.as_deref(),
+        system.as_deref(),
     )
+}
+
+/// The `TZ` that decides the zone: none on Windows, where the JDK reads the
+/// zone Windows is set to (`GetDynamicTimeZoneInformation` mapped through
+/// `tzmappings`, `TimeZone_md.c`) and never `TZ`. From the JDK source, not a
+/// Spark run on Windows; the Windows wheel job sets a `TZ` that differs from
+/// the system zone and checks the system zone wins.
+fn zone_env(windows: bool, tz: Option<String>) -> Option<String> {
+    tz.filter(|_| !windows)
+}
+
+/// The IANA name of the zone Windows is set to (Windows has no
+/// `/etc/localtime`). Java maps the Windows zone through its own
+/// `tzmappings`, so for the same zone and region the name can differ from
+/// Java's (a legacy alias such as `Asia/Calcutta`, or another city of the
+/// same zone); [`java_zone_id`] keeps or drops the name as it is.
+#[cfg(windows)]
+fn system_zone() -> Option<String> {
+    iana_time_zone::get_timezone().ok()
+}
+
+/// Unix hosts name their zone through `/etc/localtime` or `/etc/timezone`.
+#[cfg(not(windows))]
+fn system_zone() -> Option<String> {
+    None
 }
 
 /// [`local_zone`] with its inputs as arguments. Checked against Spark 4.2.0
@@ -221,8 +385,14 @@ pub(crate) fn local_zone() -> String {
 /// links to (without `posix/`). Java compares a non-link `/etc/localtime` with the zoneinfo
 /// files; this reads `/etc/timezone` instead, else `UTC`. Java asks libc for
 /// the offset of a `TZ` it does not know, which reads POSIX strings
-/// ([`posix_zone_id`]).
-fn local_zone_from(tz: Option<&str>, link: Option<&str>, file: Option<&str>) -> String {
+/// ([`posix_zone_id`]). `system` is the platform's own zone name where it has
+/// no such files (Windows), read last.
+fn local_zone_from(
+    tz: Option<&str>,
+    link: Option<&str>,
+    file: Option<&str>,
+    system: Option<&str>,
+) -> String {
     if let Some(tz) = tz.filter(|tz| !tz.is_empty()) {
         let name = tz.strip_prefix(':').unwrap_or(tz);
         let name = name.strip_prefix("posix/").unwrap_or(name);
@@ -233,6 +403,7 @@ fn local_zone_from(tz: Option<&str>, link: Option<&str>, file: Option<&str>) -> 
     link.and_then(|link| link.rsplit_once("zoneinfo/"))
         .map(|(_, zone)| zone.strip_prefix("posix/").unwrap_or(zone))
         .or_else(|| file.map(str::trim))
+        .or(system)
         .and_then(java_zone_id)
         .unwrap_or_else(|| "UTC".to_owned())
 }
@@ -299,8 +470,8 @@ fn leading_number(text: &str) -> Option<(u32, &str)> {
 /// `krishiv.*` key or Spark alias) with its default, else an unregistered
 /// key as set.
 pub(crate) fn get(config: &Config, key: &str) -> Option<String> {
-    match lookup(key) {
-        Some(entry) => config.get(entry).map(ToString::to_string),
+    match lookup(krishiv_common::config::resolve_alternative(key)) {
+        Some(entry) => config.text(entry),
         None => config.get_unregistered(key).map(str::to_owned),
     }
 }
@@ -308,11 +479,7 @@ pub(crate) fn get(config: &Config, key: &str) -> Option<String> {
 /// Whether `key` can change after the session is built.
 pub(crate) fn is_modifiable(key: &str) -> bool {
     match lookup(key) {
-        Some(entry) => {
-            entry.scope == Scope::Session
-                && !BUILD_TIME.iter().any(|p| entry.key.starts_with(p))
-                && !SESSION_BUILD_TIME.contains(&entry.key)
-        }
+        Some(entry) => entry.scope == Scope::Session && !SESSION_BUILD_TIME.contains(&entry.key),
         None => true,
     }
 }
@@ -367,8 +534,25 @@ impl RuntimeConf {
     /// of the wrong type. Unknown keys of other prefixes are kept.
     /// `INVALID_CONF_VALUE.TIME_ZONE` for a session time zone (`spark.sql.session.timeZone`
     /// or `krishiv.sql.session.timeZone`) no zone database entry or offset names.
+    ///
+    /// When the pair is one `Config.get` hides
+    /// ([`krishiv_common::redact::is_redacted_setting`]: a secret-like key, or a value that looks
+    /// like a credential), the error shows `*********(redacted)` wherever it would repeat the value.
+    /// Spark repeats it; this is a difference toward safety (threat model T-C8), and every other
+    /// pair keeps Spark's text. Settings given at startup (`SessionBuilder::config`, the CLI's
+    /// `--conf`) are the operator's own input and are not covered: their errors repeat the value.
     pub fn set(&self, key: &str, value: &str) -> Result<(), KrishivError> {
-        if !is_modifiable(key) {
+        self.set_unredacted(key, value).map_err(|e| {
+            if is_redacted_setting(key, Some(value)) {
+                e.with_value_redacted(value, key)
+            } else {
+                e
+            }
+        })
+    }
+
+    fn set_unredacted(&self, key: &str, value: &str) -> Result<(), KrishivError> {
+        if !self.is_modifiable(key) {
             return Err(CannotModifyStaticConfig {
                 key: format!("\"{key}\""),
             }
@@ -377,18 +561,10 @@ impl RuntimeConf {
         // Collation switches the engine does not honour yet (ADR 0043): turning one on would
         // change results silently, so it is refused.
         refuse_unsupported_switch(key, value)?;
-        // A time zone setting (under its canonical key or the Spark alias)
-        // is resolved against the time zone database, which `krishiv-common`
-        // has not: the text as given, as Spark's `ZoneId.of` takes it.
-        if lookup(key).is_some_and(|e| e.value_type == ValueType::TimeZone)
-            && resolve_zone(value).is_err()
-        {
-            return Err(InvalidConfValueTimeZone {
-                conf_name: key.to_owned(),
-                conf_value: value.to_owned(),
-            }
-            .into());
-        }
+        // A time zone setting is resolved against the time zone database,
+        // which `krishiv-common` has not: the text as given, as Spark's
+        // `ZoneId.of` takes it.
+        check_time_zone(key, value)?;
         if lookup(key).is_some_and(|e| std::ptr::eq(e, &krishiv_common::config::SQL_DEFAULT_PATH))
             && krishiv_common::sql_path::parse_conf(value).is_none()
         {
@@ -418,7 +594,7 @@ impl RuntimeConf {
     /// # Errors
     /// `CANNOT_MODIFY_STATIC_CONFIG` as for [`Self::set`].
     pub fn unset(&self, key: &str) -> Result<(), KrishivError> {
-        if !is_modifiable(key) {
+        if !self.is_modifiable(key) {
             return Err(CannotModifyStaticConfig {
                 key: format!("\"{key}\""),
             }
@@ -451,9 +627,26 @@ impl RuntimeConf {
     /// assert!(!session.conf().is_modifiable("krishiv.memory.limit"));
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
+    ///
+    /// In a session of a server runtime the catalog declaration keys
+    /// (`krishiv.catalog.<name>.*`, `spark.sql.catalog.*`) are startup only, for every role
+    /// (design P3-T067 §2.2: a session-declared catalog is a client-chosen URL the server
+    /// fetches); an embedded session is unchanged.
     #[must_use]
     pub fn is_modifiable(&self, key: &str) -> bool {
         is_modifiable(key)
+            && !(self.store.static_catalogs && crate::catalog_decl::is_declaration_key(key))
+    }
+}
+
+/// The value `SET` and `SET key` print for a pair: Spark's `SQLConf.redactOptions` hides it when
+/// the key or the value looks like a secret or names a URL
+/// ([`is_redacted_option`]). Only the echo of `SET key = value` shows such a value.
+pub(crate) fn shown(key: &str, value: String) -> String {
+    if is_redacted_option(key, &value) {
+        REDACTED.to_owned()
+    } else {
+        value
     }
 }
 
@@ -463,7 +656,111 @@ mod tests {
 
     use krishiv_common::config::Config;
 
-    use super::{ConfStore, get, local_zone_from};
+    use super::{ConfStore, get, local_zone_from, zone_env};
+    use krishiv_common::config::{ANSI_ENABLED, PYTHON_UDTF_ARROW_ENABLED};
+    use krishiv_plan::analyzer::SparkProfile;
+
+    /// What a query's configuration holds for a key whose Spark default differs by release is the profile's
+    /// default, as `conf.get` shows it; a set value wins and `SET` still lists only set keys (review R2-2).
+    #[test]
+    fn a_query_snapshot_holds_the_profile_default() {
+        let key = &PYTHON_UDTF_ARROW_ENABLED;
+        for (profile, want) in [(SparkProfile::V4_1, "false"), (SparkProfile::V4_2, "true")] {
+            let store = ConfStore::new(Config::default()).with_profile(profile);
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config.get(key).map(ToString::to_string).as_deref(),
+                Some(want)
+            );
+            assert_eq!(store.value(key.key).as_deref(), Some(want));
+            assert!(store.explicit_entries().iter().all(|(k, _)| k != key.key));
+            store.update(|c| c.set(key.key, "true").map(drop)).unwrap();
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config.get(key).map(ToString::to_string).as_deref(),
+                Some("true")
+            );
+        }
+    }
+
+    /// `spark.sql.ansi.enabled` defaults to `false` on the 3.5 profile and `true` from 4.0 (`SQLConf.scala` at
+    /// v3.5.10 and v4.0.0, issue S4M-3); a set value wins on either.
+    #[test]
+    fn the_ansi_default_follows_the_profile() {
+        let key = &ANSI_ENABLED;
+        for (profile, want) in [
+            (SparkProfile::V3_5, "false"),
+            (SparkProfile::V4_0, "true"),
+            (SparkProfile::V4_3, "true"),
+        ] {
+            let store = ConfStore::new(Config::default()).with_profile(profile);
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config.get(key).map(ToString::to_string).as_deref(),
+                Some(want),
+                "{profile:?}"
+            );
+            assert_eq!(store.value("spark.sql.ansi.enabled").as_deref(), Some(want));
+            assert!(store.explicit_entries().iter().all(|(k, _)| k != key.key));
+            let flipped = if want == "true" { "false" } else { "true" };
+            store.update(|c| c.set(key.key, flipped).map(drop)).unwrap();
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config.get(key).map(ToString::to_string).as_deref(),
+                Some(flipped)
+            );
+            assert_eq!(
+                store.value("spark.sql.ansi.enabled").as_deref(),
+                Some(flipped)
+            );
+        }
+    }
+
+    /// A `TIME` read from a CSV or JSON file keeps nanoseconds, and inference gives `TIME`, under the 4.3 profile
+    /// only: Spark 4.2 reads every `TIME` as microseconds and infers `TIMESTAMP` (`krishiv-session/tests/time_file_scan.rs`).
+    #[test]
+    fn text_time_nanos_follows_the_profile() {
+        for key in [
+            &krishiv_common::config::IO_TEXT_TIME_NANOS,
+            &krishiv_common::config::IO_TEXT_INFER_TIME,
+        ] {
+            for (profile, want) in [
+                (SparkProfile::V4_1, "false"),
+                (SparkProfile::V4_2, "false"),
+                (SparkProfile::V4_3, "true"),
+            ] {
+                let store = ConfStore::new(Config::default()).with_profile(profile);
+                let (config, _) = store.query_snapshot();
+                assert_eq!(
+                    config.get(key).map(ToString::to_string).as_deref(),
+                    Some(want),
+                    "{profile:?}"
+                );
+            }
+        }
+    }
+
+    /// CSV and JSON writes keep an offset's seconds from the 4.0 profile on
+    /// (`spark.sql.files.supportSecondOffsetFormat`, new in Spark 4.0).
+    #[test]
+    fn text_second_offsets_follow_the_profile() {
+        for (profile, want) in [
+            (SparkProfile::V3_5, "false"),
+            (SparkProfile::V4_0, "true"),
+            (SparkProfile::V4_3, "true"),
+        ] {
+            let store = ConfStore::new(Config::default()).with_profile(profile);
+            let (config, _) = store.query_snapshot();
+            assert_eq!(
+                config
+                    .get(&krishiv_common::config::IO_TEXT_SECOND_OFFSETS)
+                    .map(ToString::to_string)
+                    .as_deref(),
+                Some(want),
+                "{profile:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_snapshot_pairs_a_configuration_with_its_own_version() {
@@ -492,7 +789,7 @@ mod tests {
     /// Every expected value comes from a Spark 4.2.0 run with that `TZ`.
     #[test]
     fn the_local_zone_is_the_one_java_picks() {
-        let tz = |tz| local_zone_from(Some(tz), Some("/x/zoneinfo/Asia/Dubai"), None);
+        let tz = |tz| local_zone_from(Some(tz), Some("/x/zoneinfo/Asia/Dubai"), None, None);
         for (input, expected) in [
             ("Asia/Kolkata", "Asia/Kolkata"),
             (":Asia/Tokyo", "Asia/Tokyo"),
@@ -524,22 +821,69 @@ mod tests {
     #[test]
     fn without_tz_the_local_zone_comes_from_the_system() {
         let link = "/usr/share/zoneinfo/Europe/Berlin";
-        assert_eq!(local_zone_from(None, Some(link), None), "Europe/Berlin");
         assert_eq!(
-            local_zone_from(None, Some("/usr/share/zoneinfo/posix/Asia/Tokyo"), None),
+            local_zone_from(None, Some(link), None, None),
+            "Europe/Berlin"
+        );
+        assert_eq!(
+            local_zone_from(
+                None,
+                Some("/usr/share/zoneinfo/posix/Asia/Tokyo"),
+                None,
+                None
+            ),
             "Asia/Tokyo"
         );
         assert_eq!(
-            local_zone_from(None, Some("../usr/share/zoneinfo/Etc/UTC"), None),
+            local_zone_from(None, Some("../usr/share/zoneinfo/Etc/UTC"), None, None),
             "Etc/UTC"
         );
         assert_eq!(
-            local_zone_from(None, None, Some("Asia/Tokyo\n")),
+            local_zone_from(None, None, Some("Asia/Tokyo\n"), None),
             "Asia/Tokyo"
         );
-        assert_eq!(local_zone_from(None, Some("/opt/oddity"), None), "UTC");
-        assert_eq!(local_zone_from(None, None, Some("Mars/Base\n")), "UTC");
-        assert_eq!(local_zone_from(None, None, None), "UTC");
+        assert_eq!(
+            local_zone_from(None, Some("/opt/oddity"), None, None),
+            "UTC"
+        );
+        assert_eq!(
+            local_zone_from(None, None, Some("Mars/Base\n"), None),
+            "UTC"
+        );
+        assert_eq!(local_zone_from(None, None, None, None), "UTC");
+    }
+
+    /// Windows has neither file; its own zone comes last, after `TZ`.
+    #[test]
+    fn without_zone_files_the_platform_zone_decides() {
+        let berlin = Some("Europe/Berlin");
+        assert_eq!(local_zone_from(None, None, None, berlin), "Europe/Berlin");
+        assert_eq!(
+            local_zone_from(Some("Asia/Tokyo"), None, None, berlin),
+            "Asia/Tokyo"
+        );
+        assert_eq!(
+            local_zone_from(Some(""), None, None, berlin),
+            "Europe/Berlin"
+        );
+        let link = Some("/usr/share/zoneinfo/Asia/Dubai");
+        assert_eq!(local_zone_from(None, link, None, berlin), "Asia/Dubai");
+        assert_eq!(local_zone_from(None, None, None, Some("Mars/Base")), "UTC");
+    }
+
+    #[test]
+    fn windows_ignores_tz_like_the_jdk() {
+        let ny = || Some("America/New_York".to_owned());
+        assert_eq!(zone_env(true, ny()), None);
+        assert_eq!(zone_env(false, ny()).as_deref(), Some("America/New_York"));
+        assert_eq!(zone_env(false, None), None);
+        // A Windows host set to Berlin with an inherited TZ: Berlin, as Java.
+        let berlin = Some("Europe/Berlin");
+        let tz = zone_env(true, ny());
+        assert_eq!(
+            local_zone_from(tz.as_deref(), None, None, berlin),
+            "Europe/Berlin"
+        );
     }
 
     #[test]

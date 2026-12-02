@@ -195,6 +195,38 @@ fn sorted_key_ranges_skip_most_row_groups() {
     assert_eq!(first, 41_000);
 }
 
+/// The file statistics sum each row group's `max - min` of an integer column: a sorted column
+/// spans a slice of its range per unit, a shuffled one all of it.
+#[test]
+fn unit_widths_sum_over_row_groups() {
+    let env = Env::new();
+    let props = || {
+        WriterProperties::builder()
+            .set_max_row_group_row_count(Some(1000))
+            .build()
+    };
+    let width = |name: &str, values: Vec<i32>| {
+        let file = env.put(name, write(&[ints("k", values)], props()));
+        let o = env.options(&[]);
+        let meta = env
+            .rt
+            .block_on(
+                env.io
+                    .read_metadata(&ParquetFormat, &file, MetadataNeeds::default(), &o),
+            )
+            .unwrap();
+        meta.statistics().columns[0].unit_width_sum
+    };
+    // 10 row groups of 1000 sorted values: each spans 999.
+    assert_eq!(
+        width("sorted.parquet", (0..10_000).collect()),
+        Some(9_990.0)
+    );
+    // Interleaved: row group g holds 100g ..= 9099 + 100g.
+    let shuffled = (0..10_000).map(|i| (i % 10) * 1000 + i / 10).collect();
+    assert_eq!(width("shuffled.parquet", shuffled), Some(10.0 * 9_099.0));
+}
+
 /// `TIMESTAMP(MILLIS)` columns (Spark's `outputTimestampType=TIMESTAMP_MILLIS`)
 /// read as Spark reads them: microsecond timestamps, with and without a
 /// zone; their statistics prune in microseconds too.
@@ -745,7 +777,7 @@ fn binary_as_string() {
             .clone()
     };
     assert_eq!(read(&env.options(&[])), DataType::BinaryView);
-    let o = env.options(&[("binaryAsString", "true")]);
+    let o = env.options(&[("spark.sql.parquet.binaryAsString", "true")]);
     assert_eq!(read(&o), DataType::Utf8View);
     let out = env
         .scan(
@@ -1833,4 +1865,70 @@ fn dictionary_encoded_nested_leaves_round_trip() {
             );
         }
     }
+}
+
+/// A vector column written as a `FixedSizeList` reads back as one (design P3-T075 §6, decision D1): the footer's
+/// `ARROW:schema` keeps the carrier, a row selection and null vectors included. (That the file is byte-identical to a
+/// `List` write of the same values, and that Spark reads it, is not checked here: P3-T075 review M3.)
+#[test]
+fn a_vector_column_round_trips_as_a_fixed_size_list() {
+    let env = Env::new();
+    let item = Arc::new(Field::new("item", DataType::Float32, true));
+    let values = arrow_array::Float32Array::from(vec![
+        Some(1.0),
+        Some(2.0),
+        Some(3.0),
+        None,
+        None,
+        None,
+        Some(7.0),
+        None,
+        Some(9.0),
+    ]);
+    let vectors = arrow_array::FixedSizeListArray::try_new(
+        Arc::clone(&item),
+        3,
+        Arc::new(values),
+        Some(vec![true, false, true].into()),
+    )
+    .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "v",
+        vectors.data_type().clone(),
+        true,
+    )]));
+    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(vectors)]).unwrap();
+    let file = env.put(
+        "vectors.parquet",
+        write(std::slice::from_ref(&batch), WriterProperties::default()),
+    );
+    let o = env.options(&[]);
+    let meta = env
+        .rt
+        .block_on(
+            env.io
+                .read_metadata(&ParquetFormat, &file, MetadataNeeds::default(), &o),
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            meta.schema().field(0).data_type(),
+            DataType::FixedSizeList(_, 3)
+        ),
+        "{:?}",
+        meta.schema()
+    );
+    let out = env
+        .scan(&file, &ScanRequest::all(meta.schema()), &o)
+        .unwrap();
+    let out = arrow_select::concat::concat_batches(&out[0].schema(), &out).unwrap();
+    assert_eq!(out.column(0).to_data(), batch.column(0).to_data());
+    let mut req = ScanRequest::all(meta.schema());
+    req.selection = Some(RowSelection::from_ranges(std::iter::once(1..3)));
+    let out = env.scan(&file, &req, &o).unwrap();
+    let out = arrow_select::concat::concat_batches(&out[0].schema(), &out).unwrap();
+    assert_eq!(
+        out.column(0).to_data(),
+        batch.column(0).slice(1, 2).to_data()
+    );
 }

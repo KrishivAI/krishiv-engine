@@ -13,7 +13,13 @@ from .paths import data_root
 from .report import write_report
 from .runner import run_suite
 
-ABBA_DATASET = {"tpch": "tpch-duckdb", "tpcds": "tpcds", "clickbench": "clickbench", "dsb": "dsb@v1"}
+ABBA_DATASET = {
+    "tpch": "tpch-duckdb",
+    "tpcds": "tpcds",
+    "clickbench": "clickbench",
+    "dsb": "dsb@v1",
+    "asof": "asof",
+}
 
 
 def _add_memcap_args(p: argparse.ArgumentParser) -> None:
@@ -42,7 +48,7 @@ def _run_memcap(ap: argparse.ArgumentParser, a, engines: list[str]) -> None:
         ap.error(str(e))
 
 
-RUNNER_HELP = "krishiv-bench-runner binary (wins over $KRISHIV_BENCH_RUNNER)"
+RUNNER_HELP = "krishiv-bench-runner binary (wins over $KRISHIV_BENCH_RUNNER); for krishiv-connect, the `krishiv` binary"
 
 
 def _set_runner(path: str | None) -> None:
@@ -129,12 +135,23 @@ def add_reference_cache_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _key_value(ap: argparse.ArgumentParser, text: str) -> tuple[str, str]:
+    k, sep, v = text.partition("=")
+    if not sep or not k:
+        ap.error(f"--krishiv-conf takes KEY=VALUE (got {text!r})")
+    return k, v
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="krishiv-bench")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run a suite on an engine, write JSON to $KRISHIV_DATA/results")
     r.add_argument("--engine", required=True, choices=[*ENGINES, "spark"])
-    r.add_argument("--suite", default="tpch", choices=["tpch", "tpch-nested", "tpcds", "dsb", "memcap", *H2O_SUITES])
+    r.add_argument(
+        "--suite",
+        default="tpch",
+        choices=["tpch", "tpch-nested", "tpcds", "clickbench", "dsb", "memcap", "asof", *H2O_SUITES],
+    )
     add_h2o_args(r)
     r.add_argument("--sf", type=float, default=1)
     r.add_argument(
@@ -159,6 +176,20 @@ def main(argv=None) -> None:
     r.add_argument("--timeout", type=float, default=600, help="per-query timeout seconds (0 = none)")
     r.add_argument("--runner", help=RUNNER_HELP)
     r.add_argument(
+        "--timed-run",
+        action="store_true",
+        help="time each run with the engine's Arrow `timed_run` (for krishiv: the runner's seconds), then one untimed "
+        "run for the answer checks; the mode comparison's setting",
+    )
+    r.add_argument(
+        "--krishiv-conf",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="engine setting for krishiv, krishiv-connect, krishiv-flightsql and krishiv-python (repeatable); for "
+        "the server modes it goes to `krishiv server --conf`, for krishiv-python to the session builder",
+    )
+    r.add_argument(
         "--cold",
         action="store_true",
         help="evict the dataset from the page cache before every run (results are not comparable with warm runs)",
@@ -168,7 +199,7 @@ def main(argv=None) -> None:
         type=float,
         default=memguard.DEFAULT_MIN_FRACTION,
         help="wait before each timed run until MemAvailable is this fraction of MemTotal, and mark runs that dip "
-        "below it 'invalid: memory reclaimed' (0 = off)",
+        "below it by more than the engine's own RSS growth 'invalid: memory reclaimed' (0 = off)",
     )
     r.add_argument(
         "--mem-retries",
@@ -192,7 +223,7 @@ def main(argv=None) -> None:
     ab = sub.add_parser(
         "abba", help="interleaved ABBA Krishiv vs DuckDB (P2-T142); needs the dist-profile runner binary"
     )
-    ab.add_argument("--suite", default="tpch", choices=["tpch", "tpcds", "clickbench"])
+    ab.add_argument("--suite", default="tpch", choices=["tpch", "tpcds", "clickbench", "asof"])
     ab.add_argument("--sf", type=float, default=10)
     ab.add_argument("--dataset", default=None, help="dataset dir under $KRISHIV_DATA (default per suite)")
     ab.add_argument("--reps", type=int, default=3, help="ABBA blocks per query (2 samples per engine each)")
@@ -320,6 +351,12 @@ def main(argv=None) -> None:
         "--cgroup-gb", type=int, help="with --sequential: MemoryMax (GB, no swap) of each engine worker's cgroup scope"
     )
     rr.add_argument("--profile", action="store_true", help="also record Krishiv's per-phase wall times (ours method)")
+    rr.add_argument(
+        "--krishiv-reference",
+        action="store_true",
+        help="with --sequential: when DuckDB gives no answer, time Krishiv unverified and check the other engines "
+        "against Krishiv's rows (e.g. TPC-H q18 at SF1000)",
+    )
     _add_memcap_args(rr)
     rf = sub.add_parser(
         "remote-filter",
@@ -426,8 +463,20 @@ def main(argv=None) -> None:
     tr = sub.add_parser("trend", help="per-query Krishiv/DuckDB ratios over time, from the abba results on disk")
     tr.add_argument("--out", help="Markdown file (default $KRISHIV_DATA/results/trend.md)")
     tr.add_argument("--last", type=int, default=10, help="runs per suite shown")
+    pg = sub.add_parser("pgo-train", help="PGO training: every query of a suite once on an instrumented runner")
+    pg.add_argument("pgo_runner", help="runner built with -Cprofile-generate (cargo xtask pgo train)")
+    pg.add_argument("pgo_suite", choices=["tpch", "tpcds", "clickbench"])
+    pg.add_argument("--sf", type=int, default=1, help="TPC scale factor (ClickBench reads $KRISHIV_DATA/clickbench)")
     a = ap.parse_args(argv)
     _set_runner(getattr(a, "runner", None))
+    if a.cmd == "pgo-train":
+        from .pgo_train import train
+
+        res = train(a.pgo_runner, a.pgo_suite, a.sf)
+        print(res.line())
+        for f in res.failed:
+            print("  FAILED", f)
+        return
     if a.cmd == "bisect":
         from .bisect import BisectError, run_bisect
 
@@ -483,6 +532,8 @@ def main(argv=None) -> None:
             ap.error(f"--methods must be a comma list of: ours, theirs (got {a.methods!r})")
         if a.cgroup_gb is not None and not a.sequential:
             ap.error("--cgroup-gb needs --sequential (the cgroup scope is one engine worker's)")
+        if a.krishiv_reference and not a.sequential:
+            ap.error("--krishiv-reference needs --sequential")
         run_reproduce(
             a.suite,
             a.sf,
@@ -502,6 +553,7 @@ def main(argv=None) -> None:
             reference_cache=not a.no_reference_cache,
             refresh_reference=a.refresh_reference,
             cold=a.cold,
+            krishiv_reference=a.krishiv_reference,
         )
     elif a.cmd == "ledger":
         from .ledger import run_ledger
@@ -657,6 +709,19 @@ def main(argv=None) -> None:
             kw["container_data_root"] = a.spark_data_root or None
         if a.engine == "krishiv":
             kw["threads"] = a.duckdb_threads
+        if a.engine in ("krishiv-connect", "krishiv-flightsql") and a.runner:
+            kw["binary"] = a.runner  # the `krishiv` binary (it runs `krishiv server`)
+        if a.engine in ("krishiv", "krishiv-connect", "krishiv-flightsql", "krishiv-python") and a.krishiv_conf:
+            kw["conf"] = [_key_value(ap, c) for c in a.krishiv_conf]
+        if a.engine in ("krishiv-connect", "krishiv-flightsql", "krishiv-python") and a.duckdb_threads:
+            from .adapters.session_modes import usable_cores
+
+            # No config key sets a session's compute threads: it uses every core the process may run on.
+            if a.duckdb_threads != usable_cores():
+                ap.error(
+                    f"--duckdb-threads {a.duckdb_threads}: {a.engine} uses every core this process may run on "
+                    f"({usable_cores()}); set the CPU affinity (taskset) instead"
+                )
         if a.engine == "duckdb":
             kw["memory_limit"] = a.duckdb_memory_limit
             if a.duckdb_threads:
@@ -692,6 +757,7 @@ def main(argv=None) -> None:
             a.cold,
             min_mem_avail=a.min_mem_avail or None,
             mem_retries=a.mem_retries,
+            timed_run=a.timed_run,
         )
         print(f"result: {f}")
     elif a.suite == "micro":

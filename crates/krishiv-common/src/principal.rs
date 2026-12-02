@@ -21,6 +21,18 @@ pub struct Principal {
     pub tenant: Option<String>,
     /// User or service principal.
     pub kind: PrincipalKind,
+    /// The service principal that acts for this one (trusted impersonation, P3-T061 §4.2 rule
+    /// 4), `None` when the principal authenticated itself. Authorization checks the principal
+    /// itself; the audit and `system.queries` / `system.sessions` show both. It never enters
+    /// [`Self::id`]: what a query may read is the end user's, whoever asked for it.
+    pub delegated_by: Option<String>,
+    /// The reader this principal acts for while it reads the query of a `SQL SECURITY DEFINER`
+    /// view as the view's definer (P3-T062 §2.4), or `scheduler` for a materialized view refresh
+    /// run as its owner. `None` for a principal that acts for itself. Such a principal holds
+    /// only what is granted to its own name: never the session's admin role, never the groups or
+    /// the objects of the statement that runs it. It enters [`Self::id`], so a plan analyzed
+    /// for it is never reused for the definer itself.
+    pub definer_for: Option<String>,
 }
 
 /// The kind of a principal.
@@ -42,7 +54,28 @@ impl Principal {
             groups: Vec::new(),
             tenant: None,
             kind,
+            delegated_by: None,
+            definer_for: None,
         }
+    }
+
+    /// The principal `name` reading a `SQL SECURITY DEFINER` view's query for `reader` (see
+    /// [`Self::definer_for`]): a user principal without groups or tenant, so it holds only what
+    /// is granted to `name` itself.
+    #[must_use]
+    pub fn definer(name: impl Into<String>, reader: impl Into<String>) -> Self {
+        Self {
+            definer_for: Some(reader.into()),
+            ..Self::new(name, PrincipalKind::User)
+        }
+    }
+
+    /// This principal, acting through the service principal `delegator` (trusted
+    /// impersonation).
+    #[must_use]
+    pub fn with_delegator(mut self, delegator: impl Into<String>) -> Self {
+        self.delegated_by = Some(delegator.into());
+        self
     }
 
     /// The principal of a context nobody has set one on: it has no name, and
@@ -66,16 +99,11 @@ impl Principal {
             .iter()
             .find_map(|k| std::env::var(k).ok())
             .unwrap_or_else(|| "unknown".to_owned());
-        Self {
-            name,
-            groups: Vec::new(),
-            tenant: None,
-            kind: PrincipalKind::User,
-        }
+        Self::new(name, PrincipalKind::User)
     }
 
     /// The identity that enters the context fingerprint: kind, tenant,
-    /// name and the sorted groups (a policy may decide by group).
+    /// name, the sorted groups (a policy may decide by group) and the reader a definer acts for.
     #[must_use]
     pub fn id(&self) -> String {
         let kind = match self.kind {
@@ -91,13 +119,58 @@ impl Principal {
             .as_ref()
             .map_or_else(|| "-".to_owned(), |t| quoted(std::slice::from_ref(t)));
         format!(
-            "{kind}:{tenant}/{}{}",
+            "{kind}:{tenant}/{}{}{}",
             quoted(std::slice::from_ref(&self.name)),
             if groups.is_empty() {
                 String::new()
             } else {
                 format!("[{}]", quoted(&groups))
-            }
+            },
+            self.definer_for
+                .as_ref()
+                .map_or_else(String::new, |by| format!(
+                    "<{}",
+                    quoted(std::slice::from_ref(by))
+                ))
+        )
+    }
+}
+
+/// The identity a session and a policy barrier are owned by: kind, tenant, name and the service
+/// principal acting for it. Groups and a definer's reader are left out: two sessions of one user
+/// with different groups are one owner. `Display` is the owner key `system.sessions` compares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct PrincipalKey {
+    /// [`Principal::kind`].
+    pub kind: PrincipalKind,
+    /// [`Principal::tenant`].
+    pub tenant: Option<String>,
+    /// [`Principal::name`].
+    pub name: String,
+    /// [`Principal::delegated_by`].
+    pub delegated_by: Option<String>,
+}
+
+impl PrincipalKey {
+    /// The key of `principal`.
+    #[must_use]
+    pub fn of(principal: &Principal) -> Self {
+        Self {
+            kind: principal.kind,
+            tenant: principal.tenant.clone(),
+            name: principal.name.clone(),
+            delegated_by: principal.delegated_by.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for PrincipalKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?}|{:?}|{}|{:?}",
+            self.kind, self.tenant, self.name, self.delegated_by
         )
     }
 }
@@ -105,6 +178,22 @@ impl Principal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_principal_key_leaves_groups_and_the_definer_reader_out() {
+        let mut a = Principal::new("ana", PrincipalKind::User).with_delegator("svc");
+        a.tenant = Some("t".to_owned());
+        let mut b = a.clone();
+        b.groups = vec!["g".to_owned()];
+        b.definer_for = Some("bob".to_owned());
+        assert_eq!(PrincipalKey::of(&a), PrincipalKey::of(&b));
+        assert_eq!(
+            PrincipalKey::of(&a).to_string(),
+            r#"User|Some("t")|ana|Some("svc")"#
+        );
+        let other = Principal::new("ana", PrincipalKind::Service);
+        assert_ne!(PrincipalKey::of(&a), PrincipalKey::of(&other));
+    }
 
     #[test]
     fn no_tenant_and_an_empty_tenant_have_different_ids() {
@@ -123,6 +212,26 @@ mod tests {
         let mut b = Principal::new("y", PrincipalKind::User);
         b.tenant = Some("t/`x".to_owned());
         assert_ne!(a.id(), b.id());
+    }
+
+    #[test]
+    fn a_definer_principal_has_its_own_id() {
+        let owner = Principal::new("ana", PrincipalKind::User);
+        let derived = Principal::definer("ana", "bob");
+        assert_eq!(derived.definer_for.as_deref(), Some("bob"));
+        assert_eq!(derived.delegated_by, None);
+        assert_eq!(owner.id(), "user:-/`ana`");
+        assert_eq!(derived.id(), "user:-/`ana`<`bob`");
+    }
+
+    #[test]
+    fn the_delegator_is_kept_but_not_in_the_id() {
+        let alice = Principal::new("alice", PrincipalKind::User);
+        let via = alice.clone().with_delegator("portal");
+        assert_eq!(via.delegated_by.as_deref(), Some("portal"));
+        assert_eq!(alice.delegated_by, None);
+        assert_eq!(via.id(), alice.id());
+        assert_ne!(via, alice);
     }
 
     #[test]

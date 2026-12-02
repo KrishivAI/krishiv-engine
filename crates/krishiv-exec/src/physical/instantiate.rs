@@ -49,17 +49,13 @@ use krishiv_io::{
 use krishiv_memory::SpillScope;
 use krishiv_plan::{AttrId, Expr};
 use krishiv_udf_sdk::UdfLibrary;
-use object_store::path::Path;
 
 use super::{
     AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, NestedLoopPlan, Partitioning, PhysNode,
     PhysicalPlan, ProjectItemPlan, Residual, ScanId, ScanNode, ScanSplits, SharedPlan,
     SortMergeJoinPlan, SubqueryPlan, ValueId, Version, WritePlan, files_of, partitions_of,
 };
-use crate::aggregate::{
-    AggInput, AggregateExpr, AggregateNode, AggregateOutput, AggregateSpec, HashAggregate,
-    distinct_plan,
-};
+use crate::aggregate::{AggInput, AggregateExpr, AggregateOutput, CollectMetrics, HashAggregate};
 use crate::error::{Result, internal};
 use crate::exchange::{Exchange, ExchangeRead, ExchangeSink, ExchangeWrite, MapOutputId};
 use crate::join::{
@@ -71,13 +67,13 @@ use crate::loops::UnionLoopSource;
 use crate::operator::{Operator, Sink, Source};
 use crate::operators::{
     Expand, FileWrite, FileWriteSink, Filter, FilterPushdown, Generate, LateFetch, NullOf,
-    Predicate, Project, ProjectItem, PushedFilter, ReplicateRows, RuntimeFilters, ScanPushdown,
-    ScanPushdowns, Sort, SortKey, TopN,
+    Predicate, Project, ProjectItem, PushedFilter, ReplicateRows, RuntimeFilters, Sample,
+    ScanPushdown, ScanPushdowns, Sort, SortKey, TopN,
 };
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
 use crate::planner::eval::{self, Compiled, EvalEnv, Input, PhysExpr};
-use crate::planner::nodes::{BreakerNode, FanInNode, OperatorNode, OrderedNode, SourceNode};
+use crate::planner::nodes::{BreakerNode, OperatorNode, OrderedInput, OrderedNode, SourceNode};
 use crate::planner::subquery::{SubquerySink, SubqueryValue, WithSubqueries};
 use crate::shared::{Output, SharedSink, SharedSource};
 use crate::values::{
@@ -89,11 +85,19 @@ mod detached;
 mod distributed;
 mod order;
 mod python_eval;
+mod python_relation;
+mod reads;
+mod table_write;
+mod union;
+pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
+mod aggregate;
 mod join;
+mod observe;
 use distributed::planned_schema_holds;
-pub(crate) use join::hash_join;
-use order::{range_ordered_evals, reads_range_in_order};
+pub(crate) use join::{hash_join, sort_merge_join};
+pub(crate) use observe::collect_metrics_op;
+use order::{limit_reads_in_order, range_ordered_evals, reads_range_in_order};
 
 /// Creates the spill scope of one instantiation: the query's own spill
 /// directory on this worker, removed when the scope's last holder (the
@@ -132,6 +136,8 @@ pub struct WorkerContext {
     exchange: Option<Arc<dyn Exchange>>,
     /// The job's broadcast builds on this worker, shared by its tasks.
     broadcasts: Option<Arc<BroadcastTables>>,
+    /// The rows one execution read from decided scans, shared by its tasks.
+    execution_reads: Option<Arc<crate::operators::ExecutionReads>>,
     /// Whether a partial and a final aggregate around an exchange run as one
     /// breaker (the default; see [`fused_aggregate`]).
     fuse_aggregates: bool,
@@ -223,6 +229,7 @@ impl WorkerContext {
             producer: Producer::default(),
             exchange: None,
             broadcasts: None,
+            execution_reads: None,
             fuse_aggregates: true,
         }
     }
@@ -329,6 +336,12 @@ impl WorkerContext {
         self
     }
 
+    /// `krishiv.exec.agg.distinctCountAtMerge` from this worker's configuration
+    /// (`aggregate/distinct.rs`); every path building a distinct plan reads it.
+    pub(crate) fn distinct_count_at_merge(&self) -> bool {
+        crate::aggregate::distinct_count_at_merge(self.config.as_deref())
+    }
+
     /// The fixed spill scope, if one is set ([`Self::with_spill`]).
     pub fn spill(&self) -> Option<&SpillScope> {
         self.spill.as_ref()
@@ -345,6 +358,30 @@ impl WorkerContext {
             (Some(scope), _) => Ok(Some(scope.clone())),
             (None, Some(scopes)) => Ok(Some(scopes.scope()?)),
             (None, None) => Ok(None),
+        }
+    }
+
+    /// As [`Self::spill_scope`], for a query that does not need to spill to run: when the
+    /// factory cannot make the spill directory (a read-only root, no writable home, RS-29) the
+    /// query runs without spilling and the first such failure is logged with the error; an
+    /// operator that then needs to spill fails with its memory error. Every later failure is a
+    /// debug record, so a server does not log once per query.
+    pub fn spill_scope_if_available(&self) -> Option<SpillScope> {
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        match self.spill_scope() {
+            Ok(scope) => scope,
+            Err(e) => {
+                if WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    tracing::debug!(error = %e, "queries run without spilling");
+                } else {
+                    tracing::warn!(
+                        error = %e,
+                        "the spill directory cannot be used, so queries run without spilling; \
+                         set `krishiv.spill.dir` to a writable local directory"
+                    );
+                }
+                None
+            }
         }
     }
 
@@ -369,6 +406,7 @@ impl fmt::Debug for WorkerContext {
             .field("producer", &self.producer)
             .field("exchange", &self.exchange.is_some())
             .field("broadcasts", &self.broadcasts.is_some())
+            .field("execution_reads", &self.execution_reads.is_some())
             .field("fuse_aggregates", &self.fuse_aggregates)
             .finish_non_exhaustive()
     }
@@ -432,7 +470,7 @@ fn instantiate_with_schemas(
     task: &TaskSpec,
 ) -> Result<(Arc<dyn ExecNode>, BTreeMap<ExchangeId, SchemaRef>)> {
     let run = || {
-        let spill = worker.spill_scope()?;
+        let spill = worker.spill_scope_if_available();
         let mut env = EvalEnv::from_plan(plan.env());
         // The UDFs travel with the worker, never with the plan.
         env.udfs = worker.udfs.clone();
@@ -451,9 +489,12 @@ fn instantiate_with_schemas(
             loops: HashMap::new(),
             schemas: BTreeMap::new(),
             unit_weights: HashSet::new(),
+            output_filters: HashMap::new(),
+            output_bounds: HashMap::new(),
             range_ordered: range_ordered_evals(plan.roots(), Some(plan.root())),
             salts: HashMap::new(),
             stages: HashMap::new(),
+            partition_ordered: HashSet::new(),
         };
         for root in plan.roots() {
             cx.declare_filters(root)?;
@@ -527,6 +568,10 @@ struct Instantiation<'a> {
     /// Aggregate nodes (by address) that refuse weights other than 1: the
     /// partial phase of a written-out `DISTINCT` aggregation.
     unit_weights: HashSet<usize>,
+    /// Output filters handed down by `Filter`s, by aggregate node address.
+    output_filters: HashMap<usize, aggregate::PendingFilter>,
+    /// Bounds handed down by `TopN`s, by aggregate node address.
+    output_bounds: HashMap<usize, aggregate::PendingBound>,
     /// `PythonEval` nodes (by address) keeping a `range`'s order (`order.rs`).
     range_ordered: HashSet<usize>,
     /// The first unseeded-random salt of each shared plan, as the
@@ -534,6 +579,9 @@ struct Instantiation<'a> {
     salts: HashMap<super::SharedId, u64>,
     /// Each scan's runtime filters, for the probe it may hand its row stage.
     stages: HashMap<ScanId, RuntimeFilters>,
+    /// The scans a `Sample` reads through split-keeping nodes: each reads
+    /// its partitions whole and tags them ([`ScanPushdowns::partition_order`]).
+    partition_ordered: HashSet<ScanId>,
 }
 
 /// A shared plan's body and the sink that keeps its rows; every reader's pipeline depends on this one.
@@ -652,13 +700,13 @@ pub(crate) fn fused_aggregate<'p>(
 
 /// The phases of `single`, an aggregation with `DISTINCT` aggregates over raw
 /// input, around an exchange (Spark's single-distinct plan, as
-/// [`distinct_plan`] runs it in one place): a partial phase grouped by the
+/// [`distinct_plan`](crate::aggregate::distinct_plan) runs it in one place): a partial phase grouped by the
 /// keys and the distinct arguments computing the other aggregates' states; a
 /// partial merge after the exchange on the same columns, which removes the
 /// pairs several tasks sent; and the final phase grouped by the keys, which
 /// aggregates each distinct value once (as plain aggregates over the now
 /// distinct argument columns) and merges the other states. `None` where
-/// [`distinct_plan`] has no such plan: no distinct aggregate, distinct
+/// [`distinct_plan`](crate::aggregate::distinct_plan) has no such plan: no distinct aggregate, distinct
 /// aggregates over different arguments or with a filter, or input that is not
 /// raw.
 pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 3]> {
@@ -899,8 +947,7 @@ impl Instantiation<'_> {
         Ok(())
     }
 
-    /// Builds `n`, tagged with its pre-order index so the operators it
-    /// adds report under it.
+    /// Builds `n`, tagged with its pre-order index (its operators' report).
     fn node(&mut self, n: &PhysNode) -> Result<Built> {
         let built = self.untagged(n)?;
         Ok(self.tag(n, built))
@@ -923,6 +970,11 @@ impl Instantiation<'_> {
     fn untagged(&mut self, n: &PhysNode) -> Result<Built> {
         match n {
             PhysNode::PythonEval { .. } => self.python_eval(n),
+            PhysNode::PythonMap { .. }
+            | PhysNode::PythonGroupMap { .. }
+            | PhysNode::PythonCoGroupMap { .. }
+            | PhysNode::PythonUdtf { .. }
+            | PhysNode::PythonAggregate { .. } => self.python_relation(n),
             PhysNode::Scan(s) => self.scan(s),
             PhysNode::Range(r) => {
                 let source = Arc::new(crate::operators::Range::new(
@@ -1023,9 +1075,12 @@ impl Instantiation<'_> {
                 layout,
                 predicate,
                 subqueries,
-            } => self.with_subqueries(input, subqueries, |input, v| {
-                filter_op(input, layout, predicate, v)
-            }),
+            } => {
+                self.note_output_filter(input, layout, predicate, subqueries);
+                self.with_subqueries(input, subqueries, |input, v| {
+                    filter_op(input, layout, predicate, v)
+                })
+            }
             PhysNode::Project {
                 input,
                 layout,
@@ -1034,6 +1089,15 @@ impl Instantiation<'_> {
                 subqueries,
             } => self.with_subqueries(input, subqueries, |input, v| {
                 Ok(project_op(input, layout, items, nullable.as_deref(), v)? as Arc<dyn Operator>)
+            }),
+            PhysNode::CollectMetrics {
+                input,
+                name,
+                measure,
+                instance,
+                limit,
+            } => self.with_subqueries(input, &[], |input, v| {
+                collect_metrics_op(name, *instance, *limit, measure, input, v)
             }),
             PhysNode::ReplicateRows {
                 input,
@@ -1067,7 +1131,7 @@ impl Instantiation<'_> {
                 offset,
                 limit,
             } => {
-                let ordered = reads_range_in_order(input);
+                let ordered = limit_reads_in_order(input, *offset, *limit);
                 let input = self.node(input)?;
                 let op = crate::operators::Limit::with_offset(
                     Arc::clone(&input.schema),
@@ -1076,7 +1140,8 @@ impl Instantiation<'_> {
                 );
                 let built = operator(input, op);
                 // Which rows a parallel limit passes follows the batch
-                // order; a `range` has a defined order, so one driver keeps it.
+                // order; a `range` or a short read of a filterless scan has
+                // a defined order (Spark's take reads partitions in order).
                 Ok(if ordered {
                     Built {
                         schema: built.schema,
@@ -1085,6 +1150,29 @@ impl Instantiation<'_> {
                 } else {
                     built
                 })
+            }
+            PhysNode::Tail { input, limit } => {
+                let input = self.node(input)?;
+                let tail = crate::operators::Tail::new(Arc::clone(&input.schema), *limit);
+                // The last rows are those of the stream's order: the input
+                // runs one driver per pipeline, branches of a union in turn,
+                // and the breaker keeps the last rows over all of them.
+                let input = Built {
+                    schema: input.schema,
+                    node: Arc::new(OrderedInput { inner: input.node }),
+                };
+                Ok(breaker(input, Arc::clone(&tail) as Arc<dyn Sink>, tail))
+            }
+            PhysNode::Sample {
+                input,
+                lower,
+                upper,
+                seed,
+            } => {
+                sampled_scans(input, &mut self.partition_ordered);
+                let input = self.node(input)?;
+                let op = Sample::new(Arc::clone(&input.schema), *lower, *upper, *seed);
+                Ok(operator(input, op))
             }
             PhysNode::Sort { input, keys } => {
                 let buckets = hash_buckets(input, keys);
@@ -1167,8 +1255,11 @@ impl Instantiation<'_> {
                 limit,
                 bound,
             } => {
+                self.note_output_bound(input, keys, *limit);
+                let below = input.as_ref();
                 let input = self.node(input)?;
                 let top = top_n(&input.schema, keys, *limit)?;
+                let top = self.top_n_bound(below, &input.schema, keys, top);
                 let top = Arc::new(match bound {
                     Some(id) => top.with_bound(Arc::clone(&self.values), *id),
                     None => top,
@@ -1179,7 +1270,7 @@ impl Instantiation<'_> {
                 if self.worker.fuse_aggregates
                     && let Some((partial, below, fused)) = fused_aggregate(aggregate, input)
                 {
-                    return self.fused(partial, below, &fused);
+                    return self.fused(n, partial, below, &fused);
                 }
                 if let Some((partial, below, single)) = fused_distinct(aggregate, input) {
                     if self.worker.fuse_aggregates {
@@ -1187,7 +1278,12 @@ impl Instantiation<'_> {
                         let spec =
                             aggregate_spec(&input.schema, &single, &self.env, self.spill.clone());
                         let schema = spec.output_schema()?;
-                        let node = aggregate_node(input.node, spec, &single.distinct)?;
+                        let node = crate::aggregate::distinct_plan_with(
+                            input.node,
+                            spec,
+                            &single.distinct,
+                            self.worker.distinct_count_at_merge(),
+                        )?;
                         return Ok(Built { node, schema });
                     }
                     // Written out, the partial phase is where a row's weight
@@ -1201,7 +1297,7 @@ impl Instantiation<'_> {
                     aggregate_spec(&input.schema, aggregate, &self.env, self.spill.clone());
                 spec.require_unit_weights = unit;
                 let schema = spec.output_schema()?;
-                let node = aggregate_node(input.node, spec, &aggregate.distinct)?;
+                let node = self.aggregate_node_of(n, input.node, spec, &aggregate.distinct)?;
                 Ok(Built { node, schema })
             }
             PhysNode::HashJoin(j) => self.hash_join(j),
@@ -1225,28 +1321,13 @@ impl Instantiation<'_> {
                     }),
                 })
             }
-            PhysNode::Union { inputs } => {
-                let mut nodes = Vec::with_capacity(inputs.len());
-                let mut schema: Option<SchemaRef> = None;
-                for i in inputs {
-                    let built = self.node(i)?;
-                    match &schema {
-                        None => schema = Some(built.schema),
-                        Some(s) if s.fields() != built.schema.fields() => {
-                            return Err(internal(
-                                "union inputs of different physical types".to_owned(),
-                            ));
-                        }
-                        Some(_) => {}
-                    }
-                    nodes.push(built.node);
-                }
-                Ok(Built {
-                    schema: schema.ok_or_else(|| internal("a union without inputs".to_owned()))?,
-                    node: Arc::new(FanInNode { inputs: nodes }),
-                })
-            }
+            PhysNode::Union { inputs } => self.union(inputs),
             PhysNode::WriteFiles { input, write } => self.write_files(input, write),
+            PhysNode::TableWrite {
+                input,
+                table,
+                request,
+            } => self.table_write(input, table, request),
             // See the module docs: the operators around an exchange
             // implement it on one worker.
             PhysNode::Exchange(e) if e.partitioning == Partitioning::Broadcast => self.broadcast(e),
@@ -1268,7 +1349,7 @@ impl Instantiation<'_> {
     }
 
     fn scan(&mut self, s: &ScanNode) -> Result<Built> {
-        let factory = self.worker.tables.provider(&s.scan)?.scan()?;
+        let factory = self.scan_factory(s)?;
         let factory = self.splits(s.id, factory)?;
         if s.row_id && !factory.supports_take() {
             return Err(internal(format!(
@@ -1302,6 +1383,7 @@ impl Instantiation<'_> {
             filters,
             dynamic,
             row_id: s.row_id,
+            partition_order: self.partition_ordered.contains(&s.id),
             metadata: crate::operators::scan_metadata(&s.scan),
             ..ScanPushdowns::default()
         })?;
@@ -1388,14 +1470,15 @@ impl Instantiation<'_> {
             fields,
             input.schema.metadata().clone(),
         ));
-        let sink = Arc::new(FileWriteSink::try_new(
+        let bucket_column = write.bucket.as_ref().map(|b| b.column);
+        let sink = Arc::new(FileWriteSink::try_new_bucketed(
             Arc::clone(&format),
             io,
             written,
             options,
             WriteOptions {
                 store: StoreId::new(&write.store),
-                dir: Path::from(write.dir.as_str()),
+                dir: krishiv_io::local_object_path(&[write.dir.as_str()])?,
                 task: self.task.partition,
                 job_uuid: effective_job_uuid(&write.job_uuid, self.task.attempt),
                 max_records_per_file: write.max_records_per_file,
@@ -1418,6 +1501,7 @@ impl Instantiation<'_> {
                     })
                     .collect::<Result<_>>()?,
             },
+            bucket_column,
         )?);
         Ok(Built {
             schema: Source::schema(sink.as_ref()),
@@ -1483,6 +1567,7 @@ impl Instantiation<'_> {
     /// `partial`, its source side under the final one.
     fn fused(
         &mut self,
+        n: &PhysNode,
         partial: &PhysNode,
         below: &PhysNode,
         fused: &AggregatePlan,
@@ -1493,7 +1578,7 @@ impl Instantiation<'_> {
         let node = Arc::new(FusedAggregateNode {
             partial: self.ids.get(&std::ptr::from_ref(partial).addr()).copied(),
             input: input.node,
-            agg: HashAggregate::fused(spec)?,
+            agg: self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?,
         });
         Ok(Built { node, schema })
     }
@@ -1768,44 +1853,12 @@ pub(crate) fn scan_filter(
         env,
         subqueries: &[],
     };
-    let compiled = compile_one(predicate, layout, table, &v)?;
     Ok(PushedFilter {
-        predicate: Arc::new(Compiled(compiled)),
+        predicate: Arc::new(Compiled(compile_one(predicate, layout, table, &v)?)),
         expr: crate::planner::pushdown::translate(predicate, &scan.output),
         rows: crate::planner::pushdown::row_level(predicate, &scan.output, env.ansi),
+        partitions: crate::planner::pushdown::never_raising(predicate, &scan.output, env.ansi),
     })
-}
-
-pub(crate) fn aggregate_spec(
-    input: &SchemaRef,
-    a: &AggregatePlan,
-    env: &EvalEnv,
-    spill: Option<SpillScope>,
-) -> AggregateSpec {
-    AggregateSpec {
-        input: Arc::clone(input),
-        group_by: a.group_by.clone(),
-        aggregates: a.aggregates.clone(),
-        output: a.output,
-        ansi: env.ansi,
-        spill,
-        require_unit_weights: false,
-        legacy_statistical: env.legacy_statistical_aggregate,
-        udafs: crate::aggregate::UdafEnv::of(env.udfs.as_ref(), env.zone),
-    }
-}
-
-/// The aggregate of `spec` over `input` (two for `DISTINCT` aggregates).
-pub(crate) fn aggregate_node(
-    input: Arc<dyn ExecNode>,
-    spec: AggregateSpec,
-    distinct: &[bool],
-) -> Result<Arc<dyn ExecNode>> {
-    if distinct.iter().any(|d| *d) {
-        distinct_plan(input, spec, distinct)
-    } else {
-        Ok(AggregateNode::new(input, HashAggregate::new(spec)?))
-    }
 }
 
 /// The conjunction of a join's residual conjuncts over probe then build
@@ -1833,26 +1886,6 @@ fn residual(
         all = eval::and(e, all);
     }
     Ok(Some(Arc::new(Compiled(all)) as Arc<dyn Predicate>))
-}
-
-pub(crate) fn sort_merge_join(
-    probe: &SchemaRef,
-    build: &SchemaRef,
-    j: &SortMergeJoinPlan,
-    env: &EvalEnv,
-    spill: Option<SpillScope>,
-) -> Result<SortMergeJoin> {
-    SortMergeJoin::try_new(JoinSpec {
-        join_type: j.join_type,
-        probe_schema: Arc::clone(probe),
-        build_schema: Arc::clone(build),
-        probe_keys: j.probe_keys.clone(),
-        build_keys: j.build_keys.clone(),
-        null_safe: j.null_safe.clone(),
-        filter: residual(probe, build, j.residual.as_ref(), env)?,
-        single_match: j.single_match,
-        spill,
-    })
 }
 
 pub(crate) fn nested_loop_join(
@@ -1891,6 +1924,26 @@ pub(crate) struct Unbuilt;
 impl ExecNode for Unbuilt {
     fn build_pipelines(self: Arc<Self>, _b: &mut PipelineBuilder) -> Result<()> {
         Err(internal("a validation-only plan node was run".to_owned()))
+    }
+}
+
+/// The scans `input` (a sample's input) reads through nodes that keep each
+/// batch's split: a sample's draws follow those scans' partitions.
+fn sampled_scans(input: &PhysNode, out: &mut HashSet<ScanId>) {
+    match input {
+        PhysNode::Scan(s) => {
+            out.insert(s.id);
+        }
+        // The operators that tag their output with the input batch's split
+        // (`with_split(input.split())`); an `Expand` or anything past an
+        // exchange or a breaker numbers its own partitions.
+        PhysNode::Filter { input, .. }
+        | PhysNode::Project { input, .. }
+        | PhysNode::Generate { input, .. }
+        | PhysNode::ReplicateRows { input, .. }
+        | PhysNode::Sample { input, .. } => sampled_scans(input, out),
+        PhysNode::Union { inputs } => inputs.iter().for_each(|i| sampled_scans(i, out)),
+        _ => {}
     }
 }
 

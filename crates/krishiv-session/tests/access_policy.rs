@@ -12,13 +12,18 @@
 //! * a filtered reader cannot write; denials do not reveal existence;
 //! * `PathPrefixPolicy` keeps reads and writes under its roots.
 #![cfg(test)]
+mod file_url;
+mod literal_path;
+use file_url::file_url;
+use literal_path::sql_path;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use arrow_array::{Int32Array, RecordBatch};
+use arrow_array::cast::AsArray;
+use arrow_array::{Array, Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
@@ -141,6 +146,34 @@ fn rows(s: &Session, sql: &str) -> Result<usize, KrishivError> {
     })
 }
 
+/// Every row of `sql`'s result, each cell as text (`NULL` for a null).
+fn cells(s: &Session, sql: &str) -> Vec<Vec<String>> {
+    let batches = block_on(async { s.sql(sql).await?.collect().await })
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let mut out = Vec::new();
+    for b in &batches {
+        for row in 0..b.num_rows() {
+            out.push(
+                b.columns()
+                    .iter()
+                    .map(|c| {
+                        if c.is_null(row) {
+                            "NULL".to_owned()
+                        } else {
+                            match c.data_type() {
+                                DataType::Utf8 => c.as_string::<i32>().value(row).to_owned(),
+                                DataType::Utf8View => c.as_string_view().value(row).to_owned(),
+                                t => panic!("{sql}: a {t} metadata column"),
+                            }
+                        }
+                    })
+                    .collect(),
+            );
+        }
+    }
+    out
+}
+
 fn class(r: Result<impl Sized, KrishivError>) -> String {
     match r {
         Ok(_) => "OK".to_owned(),
@@ -244,6 +277,7 @@ fn writes(s: &Session, f: &Fixture) -> Vec<(&'static str, String)> {
         ),
         ("TRUNCATE", sql("TRUNCATE TABLE t")),
         ("ANALYZE TABLE", sql("ANALYZE TABLE t COMPUTE STATISTICS")),
+        ("ANALYZE TABLES", sql("ANALYZE TABLES COMPUTE STATISTICS")),
     ]
 }
 
@@ -445,7 +479,7 @@ fn names_are_checked_as_written_and_folded() {
     // Every change asks about the read first (a filtered reader may not
     // change the securable).
     let cwd = std::env::current_dir().unwrap();
-    let loc = format!("path 'file:{}/loc'", cwd.display());
+    let loc = format!("path '{}/loc'", file_url(&cwd));
     assert_eq!(
         asked("CREATE TABLE x.y USING parquet LOCATION 'loc' AS SELECT 1"),
         [
@@ -473,7 +507,7 @@ fn names_are_checked_as_written_and_folded() {
     );
     assert_eq!(
         asked("SHOW TABLES"),
-        ["SELECT namespace `spark_catalog`.`default`"]
+        ["BROWSE namespace `spark_catalog`.`default`"]
     );
     assert_eq!(
         asked("CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1"),
@@ -487,7 +521,7 @@ fn names_are_checked_as_written_and_folded() {
         asked("REFRESH TABLE t"),
         [
             "SELECT table `spark_catalog`.`default`.`t`",
-            "MONITOR system `cluster`"
+            "MANAGE system `cluster`"
         ]
     );
     assert_eq!(asked("SET a = b"), Vec::<String>::new());
@@ -738,6 +772,8 @@ fn a_directory_swapped_during_the_write_is_denied_and_cleaned_up() {
     };
     let policy = PathPrefixPolicy::new([&root], Arc::new(AllowAll)).unwrap();
     let s = session(Arc::new(policy));
+    let counts = Arc::new(krishiv_session::auth::DeniedCounts::new());
+    s.count_denials(Arc::clone(&counts), krishiv_session::auth::Surface::Connect);
     let df = block_on(s.sql("SELECT id FROM range(0, 20000, 1, 1)")).unwrap();
     let result = block_on(
         df.write()
@@ -749,6 +785,9 @@ fn a_directory_swapped_during_the_write_is_denied_and_cleaned_up() {
         "the swap happened during the write"
     );
     assert_eq!(class(result), DENIED);
+    // One refusal, one denial counted: the error path does not ask about an audited denial again.
+    let denied: u64 = counts.counts().iter().map(|c| c.count).sum();
+    assert_eq!(denied, 1);
     assert_eq!(tree(&outside), before, "nothing changed outside the root");
     // Files written before the swap are in the renamed directory, inside
     // the root; the link now at `out` cannot be followed to remove them.
@@ -842,7 +881,7 @@ fn a_file_in_the_way_of_the_target_is_handled_as_before() {
     assert_eq!(e.error_class().name(), "PATH_ALREADY_EXISTS", "{text}");
     assert!(
         text.contains(&format!(
-            "file/{}",
+            "file:/{}",
             target.display().to_string().trim_start_matches('/')
         )),
         "{text}"
@@ -857,15 +896,30 @@ fn a_file_in_the_way_of_the_target_is_handled_as_before() {
     assert!(target.is_dir());
 }
 
-/// A directory above the target whose name object paths would encode cannot
-/// be addressed: refused up front (it used to write into a differently named
-/// sibling directory).
+/// A directory above the target whose name object paths used to encode
+/// (non-ASCII, `~`, `%`) is written into under its own name, never into a
+/// differently named sibling.
 #[cfg(unix)]
 #[test]
-fn a_special_character_in_an_ancestor_name_is_refused() {
+fn a_special_character_in_an_ancestor_name_is_written_into() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    let dir = root.join("jos\u{e9}");
+    for name in ["jos\u{e9}", "RUNNER~1", "a%7Eb"] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = session(Arc::new(AllowAll));
+        let df = block_on(s.sql("SELECT 1 AS a")).unwrap();
+        let out = dir.join("out");
+        block_on(df.write().parquet(out.to_str().unwrap())).unwrap();
+        assert!(out.join("_SUCCESS").exists(), "{name}");
+    }
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        3,
+        "no sibling was created"
+    );
+    // A control character is a name no object path holds: refused up front.
+    let dir = root.join("a\u{1}b");
     std::fs::create_dir_all(&dir).unwrap();
     let s = session(Arc::new(AllowAll));
     let df = block_on(s.sql("SELECT 1 AS a")).unwrap();
@@ -875,15 +929,11 @@ fn a_special_character_in_an_ancestor_name_is_refused() {
         "KRISHIV_UNSUPPORTED_FEATURE"
     );
     assert!(!out.exists());
-    assert_eq!(
-        std::fs::read_dir(&root).unwrap().count(),
-        1,
-        "no sibling was created"
-    );
 }
 
-/// A file where a directory of the path should be fails as a storage error,
-/// not an internal one.
+/// A file where a directory of the path should be fails as a failed write with the OS reason
+/// as its cause, not an internal error; the file is left as it was (the classes and modes are
+/// in `write_under_file.rs`).
 #[cfg(unix)]
 #[test]
 fn a_file_on_the_path_is_a_storage_failure() {
@@ -895,7 +945,7 @@ fn a_file_on_the_path_is_a_storage_failure() {
     let out = root.join("f/sub/out");
     assert_eq!(
         class(block_on(df.write().parquet(out.to_str().unwrap()))),
-        "KRISHIV_OBJECT_STORE_REQUEST_FAILED"
+        "TASK_WRITE_FAILED"
     );
     assert_eq!(std::fs::read(root.join("f")).unwrap(), b"x");
 }
@@ -914,12 +964,14 @@ fn writes_go_to_the_directory_a_link_names_and_are_checked_there() {
     let df = block_on(s.sql("SELECT 1 AS a")).unwrap();
     let e = block_on(df.write().parquet(root.join("link/o").to_str().unwrap())).unwrap_err();
     assert_eq!(e.error_class().name(), DENIED);
-    // The denial names the directory the write would have gone to.
+    // The policy is asked about the directory the write would have gone to, but the denial names the
+    // path as written: it never shows where a link points.
     assert!(
         e.to_string()
-            .contains(&format!("{}/o", outside.canonicalize().unwrap().display())),
+            .contains(&format!("'file:{}/link/o'", root.display())),
         "{e}"
     );
+    assert!(!e.to_string().contains("outside"), "{e}");
     assert!(!outside.join("o").exists());
 }
 
@@ -961,11 +1013,11 @@ fn a_temporary_table_location_is_checked() {
     for sql in [
         format!(
             "CREATE TEMPORARY TABLE x USING parquet LOCATION '{}' AS SELECT 1 AS a",
-            loc.display()
+            sql_path(&loc)
         ),
         format!(
             "CREATE TEMPORARY TABLE x USING parquet LOCATION '{}'",
-            dir.path().display()
+            sql_path(dir.path())
         ),
     ] {
         assert_eq!(class(block_on(s.sql(&sql))), DENIED, "{sql}");
@@ -1164,8 +1216,10 @@ fn a_stored_function_cannot_read_a_temporary_table() {
 static DENY_VIEWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn deny_view_selects(securable: &Securable, p: Privilege) -> AccessDecision {
+    // Metadata of a view needs `Browse` on it, its data and statistics `Select` (ADR 0046 §4):
+    // denying both hides it from every statement below.
     if DENY_VIEWS.load(std::sync::atomic::Ordering::SeqCst)
-        && p == Privilege::Select
+        && matches!(p, Privilege::Select | Privilege::Browse)
         && matches!(securable, Securable::View(_))
     {
         deny()
@@ -1365,7 +1419,8 @@ fn statement_info_lists_the_view_securable() {
 }
 
 /// A grant on the table-named securable does not show a permanent view's definition, columns or
-/// properties: those statements need `SELECT` on the view, as a query of it does.
+/// properties: those statements need `SELECT` on the view, as a query of it does; a listing leaves
+/// the view out.
 #[test]
 fn describing_a_view_needs_the_view_securable() {
     let dir = tempfile::tempdir().unwrap();
@@ -1394,25 +1449,103 @@ fn describing_a_view_needs_the_view_securable() {
         "DESCRIBE TABLE pv",
         "DESCRIBE TABLE EXTENDED pv",
         "SHOW COLUMNS IN pv",
-        "SHOW TABLE EXTENDED LIKE 'pv'",
     ];
     let results: Vec<_> = denied
         .iter()
         .map(|sql| class(block_on(s.sql(sql))))
         .collect();
-    let table_ok = block_on(async { s.sql("SHOW CREATE TABLE pt").await?.collect().await }).is_ok()
-        && block_on(async {
-            s.sql("SHOW TABLE EXTENDED LIKE 'pt'")
+    // A listing hides what the principal may not see instead of failing on it (P3-T062 §2.4),
+    // so the view's entry is simply absent: no denial that would say it exists.
+    let listed = block_on(async {
+        s.sql("SHOW TABLE EXTENDED LIKE 'pv'")
+            .await?
+            .collect()
+            .await
+    })
+    .map(|b| b.iter().map(RecordBatch::num_rows).sum::<usize>());
+    // The table's own entry, exactly (review M4: a filter that drops every row must fail here).
+    let extended = |pattern: &str| {
+        block_on(async {
+            s.sql(&format!("SHOW TABLE EXTENDED LIKE '{pattern}'"))
                 .await?
                 .collect()
                 .await
         })
-        .is_ok();
+        .map(|b| extended_names(&b))
+    };
+    let table_ok = block_on(async { s.sql("SHOW CREATE TABLE pt").await?.collect().await }).is_ok()
+        && extended("pt").ok() == Some(vec!["pt".to_owned()])
+        && extended("p*").ok() == Some(vec!["pt".to_owned()]);
     DENY_VIEWS.store(false, std::sync::atomic::Ordering::SeqCst);
     for (sql, c) in denied.iter().zip(&results) {
         assert_eq!(c, DENIED, "{sql}");
     }
+    assert_eq!(
+        listed.ok(),
+        Some(0),
+        "SHOW TABLE EXTENDED LIKE 'pv' lists nothing"
+    );
     assert!(table_ok, "the table itself stays readable");
+}
+
+/// The `tableName` column of `SHOW TABLE EXTENDED` rows.
+fn extended_names(batches: &[RecordBatch]) -> Vec<String> {
+    let mut out = Vec::new();
+    for b in batches {
+        let column = arrow_cast::display::ArrayFormatter::try_new(
+            b.column_by_name("tableName").unwrap().as_ref(),
+            &arrow_cast::display::FormatOptions::default(),
+        )
+        .unwrap();
+        for i in 0..b.num_rows() {
+            out.push(column.value(i).to_string());
+        }
+    }
+    out
+}
+
+static BROWSE_ONLY_VIEWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn browse_only_views(securable: &Securable, p: Privilege) -> AccessDecision {
+    if BROWSE_ONLY_VIEWS.load(std::sync::atomic::Ordering::SeqCst)
+        && p == Privilege::Select
+        && matches!(securable, Securable::View(_))
+    {
+        deny()
+    } else {
+        AccessDecision::Allow
+    }
+}
+
+/// Review M5: a view the principal may list (`Browse`) but not read (`Select`) is left out of
+/// `SHOW TABLE EXTENDED`, whose entry holds the view's text; the statement still lists the rest.
+#[test]
+fn show_table_extended_leaves_out_a_view_it_may_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(Policy::new(browse_only_views));
+    s.conf()
+        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .unwrap();
+    for sql in [
+        "CREATE TABLE qt (a INT) USING parquet",
+        "CREATE VIEW qv AS SELECT a FROM qt",
+    ] {
+        block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    }
+    BROWSE_ONLY_VIEWS.store(true, std::sync::atomic::Ordering::SeqCst);
+    let listed = block_on(async {
+        s.sql("SHOW TABLE EXTENDED LIKE 'q*'")
+            .await?
+            .collect()
+            .await
+    })
+    .map(|b| extended_names(&b));
+    let views = block_on(async { s.sql("SHOW VIEWS LIKE 'qv'").await?.collect().await })
+        .map(|b| b.iter().map(RecordBatch::num_rows).sum::<usize>());
+    BROWSE_ONLY_VIEWS.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(listed.unwrap(), vec!["qt".to_owned()]);
+    // It is still listed where no text is shown.
+    assert_eq!(views.unwrap(), 1);
 }
 
 /// An access policy whose rules and version change while a session lives.
@@ -1603,6 +1736,64 @@ fn dataframe_overwrites_need_drop_and_modify() {
         )),
         DENIED
     );
+}
+
+/// E34 (review of #966): a keyed overwrite retry is asked what the overwrite asks, `Drop` first, so a
+/// denial does not depend on whether the table's commit log holds the key.
+#[test]
+fn a_keyed_overwrite_retry_is_denied_like_the_first_try() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(Policy::new(no_drop));
+    s.conf()
+        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .unwrap();
+    let write = |mode: &str, key: &str| {
+        class(block_on(
+            s.table("t")
+                .write()
+                .mode(mode)
+                .option("krishiv.write.idempotencyKey", key)
+                .save_as_table("keyed"),
+        ))
+    };
+    assert_eq!(write("errorifexists", "k1"), "OK");
+    // A key the log holds and one it does not: the same denial.
+    assert_eq!(write("overwrite", "k1"), DENIED);
+    assert_eq!(write("overwrite", "k2"), DENIED);
+    assert_eq!(block_on(s.table("keyed").count()).unwrap(), 3);
+    // An invalid key is reported after the denial, not before it.
+    assert_eq!(write("overwrite", ""), DENIED);
+}
+
+/// E34 (second review of #966): a Delta overwrite is a data overwrite that asks no `Drop`, keyed or not.
+#[cfg(feature = "delta")]
+#[test]
+fn a_keyed_delta_overwrite_is_allowed_like_the_unkeyed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(Policy::new(no_drop));
+    s.conf()
+        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .unwrap();
+    block_on(s.table("t").write().format("delta").save_as_table("d")).unwrap();
+    let unkeyed = class(block_on(
+        s.table("t")
+            .write()
+            .format("delta")
+            .mode("overwrite")
+            .save_as_table("d"),
+    ));
+    let keyed = class(block_on(
+        s.table("t")
+            .write()
+            .format("delta")
+            .mode("overwrite")
+            .option("krishiv.write.idempotencyKey", "k")
+            .save_as_table("d"),
+    ));
+    assert_eq!(unkeyed, "OK");
+    assert_eq!(keyed, "OK");
+    // Each overwrite replaced the table with the source's rows.
+    assert_eq!(block_on(s.table("d").count()).unwrap(), 3);
 }
 
 /// `ignore` on an existing table is still authorized: a denial must not tell an existing table
@@ -1954,4 +2145,78 @@ fn a_bare_read_placed_by_the_path_in_a_stored_schema_is_authorized_in_that_schem
     })
     .unwrap();
     assert_eq!(rows(&s, "SELECT * FROM t_path").unwrap(), 1);
+}
+
+fn deny_view_rows(securable: &Securable, p: Privilege) -> AccessDecision {
+    if p == Privilege::Select && matches!(securable, Securable::View(_)) {
+        deny()
+    } else {
+        AccessDecision::Allow
+    }
+}
+
+/// ADR 0046 §4: `Browse` on a view shows that it exists and its columns; its text (the query
+/// and its literals), statistics and rows need `Select`.
+#[test]
+fn browse_on_a_view_shows_its_schema_not_its_text_or_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(Policy::new(deny_view_rows));
+    s.conf()
+        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .unwrap();
+    for sql in [
+        "CREATE TABLE pt (a INT) USING parquet",
+        "CREATE VIEW pv AS SELECT a, 42 AS secret_literal FROM pt",
+    ] {
+        block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    }
+    // Exactly the schema: names and types (comment NULL: the golden file `view-schema-evolution.sql.out` prints it empty
+    // only because Spark's DESCRIBE text formatting does), no row carrying the view's text or its literal.
+    let row = |c: &[&str]| c.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        cells(&s, "DESCRIBE TABLE pv"),
+        [
+            row(&["a", "int", "NULL"]),
+            row(&["secret_literal", "int", "NULL"])
+        ]
+    );
+    assert_eq!(
+        cells(&s, "SHOW COLUMNS IN pv"),
+        [row(&["a"]), row(&["secret_literal"])]
+    );
+    // The view has no user properties; its `view.*` entries (where the text lives) are not shown.
+    assert!(cells(&s, "SHOW TBLPROPERTIES pv").is_empty());
+    // A listing leaves the entry (which holds the text) out instead of failing as a whole
+    // (review M5): no row, so no text.
+    assert!(cells(&s, "SHOW TABLE EXTENDED LIKE 'pv'").is_empty());
+    for sql in [
+        "SHOW CREATE TABLE pv",
+        "DESCRIBE TABLE EXTENDED pv",
+        "SELECT * FROM pv",
+    ] {
+        assert_eq!(class(block_on(s.sql(sql))), DENIED, "{sql}");
+    }
+}
+
+/// E14 (design `P3-E14-security-barrier.md` §7.5): `AllowWith` stays refused (ADR 0036:
+/// `KRISHIV_UNSUPPORTED_FEATURE`), and no barrier
+/// reaches a production plan; the planner's barrier exists only for P5-T045 to place.
+#[test]
+fn a_row_column_policy_is_still_refused_and_no_plan_holds_a_barrier() {
+    let s = session(Policy::new(filtered_reads));
+    assert_eq!(
+        class(block_on(s.sql("SELECT * FROM t")).and_then(|df| block_on(df.collect()))),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    let s = session(Policy::new(allow));
+    let explained = block_on(async {
+        let df = s
+            .sql("EXPLAIN EXTENDED SELECT a FROM t WHERE a > 1")
+            .await?;
+        df.collect().await
+    })
+    .unwrap();
+    let text = format!("{explained:?}");
+    assert!(text.contains("Filter"), "{text}");
+    assert!(!text.contains("SecurityBarrier"), "{text}");
 }

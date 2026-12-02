@@ -2,6 +2,9 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.approx_top_k("a"), F.col("b"))
-df = spark.sql("SELECT regexp_replace(a) FROM t15")
-df = spark.sql("SELECT tuple_sketch_estimate_integer(a) FROM t15")
+df = spark.sql("SELECT nullif(a) FROM t15")
+df = df.select(F.schema_of_variant_agg("a"), F.col("b"))
+df = df.select(F.legacy_fn_37("a"), F.col("b"))
+df = df.select(F.to_date("a"), F.col("b"))
+df = df.select(F.std("a"), F.col("b"))
+df = df.select(F.approx_top_k_estimate("a"), F.col("b"))

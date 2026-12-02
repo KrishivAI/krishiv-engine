@@ -21,7 +21,9 @@ use krishiv_common::error::{
     InvalidOptionsNonMapFunction, InvalidOptionsNonStringType, InvalidSchemaNonStringLiteral,
     KrishivError, KrishivUnsupportedFeature,
 };
-use krishiv_types::{ArrayType, DataType, StructField, StructType, parse_data_type};
+use krishiv_types::{
+    ArrayType, DataType, StructField, StructType, TypeGrammar, parse_data_type_in,
+};
 
 use super::Execution;
 use super::defs::Spec;
@@ -41,6 +43,22 @@ pub(super) fn specs() -> Vec<Spec> {
         &["get_json_object"],
         &Inputs::Expects(vec![exact(DataType::String), exact(DataType::String)]),
         string_result,
+    ));
+    // `JSON_TABLE`'s lowering: the row texts (path and flag literal), then each column's value or existence.
+    out.extend(scalar(
+        &["__json_table_rows"],
+        &Inputs::Expects(vec![
+            exact(DataType::String),
+            exact(DataType::String),
+            exact(DataType::Boolean),
+        ]),
+        table_rows_result,
+    ));
+    out.extend(scalar(&["__json_table_value"], &Inputs::Any, string_result));
+    out.extend(scalar(
+        &["__json_table_exists"],
+        &Inputs::Any,
+        exists_result,
     ));
     out.extend(scalar(&["schema_of_json"], &Inputs::Any, schema_of_json));
     out.extend(scalar(&["to_json"], &Inputs::Any, to_json));
@@ -67,6 +85,19 @@ fn array_result(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
         DataType::Array(ArrayType::new(DataType::String, false).into()),
         true,
     ))
+}
+
+/// `__json_table_rows`: an `ARRAY<STRING>` of row texts, never NULL.
+fn table_rows_result(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    Ok(ArgType::new(
+        DataType::Array(ArrayType::new(DataType::String, false).into()),
+        false,
+    ))
+}
+
+/// `__json_table_exists`: a `BOOLEAN`, NULL for a NULL row.
+fn exists_result(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    Ok(ArgType::new(DataType::Boolean, true))
 }
 
 /// `get_json_object`: a `STRING`, always nullable.
@@ -149,7 +180,7 @@ fn from_json(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
             .into());
         }
     };
-    let parsed = parse_json_schema(&schema)?;
+    let parsed = parse_json_schema_in(&schema, c.type_grammar())?;
     if holds_variant(&parsed) {
         // Spark reads a JSON value as a variant there; the reader does not yet.
         return Err(KrishivUnsupportedFeature {
@@ -210,10 +241,15 @@ fn has_non_string_map_key(t: &DataType) -> bool {
     }
 }
 
-/// Parses a `from_json` schema: a data type, or a bare struct field list
-/// (which Spark accepts without `struct<...>`). The direct parse's error
-/// is reported when the wrapped parse fails too.
-pub(crate) fn parse_json_schema(schema: &str) -> Result<DataType, KrishivError> {
+/// Parses a `from_json` schema under `grammar` (Spark 4.2 refuses `TIME(7..=9)` and has no
+/// `TIMESTAMP_NTZ(p)`; 4.3 has the nanosecond types only when they are enabled): a data type, or a
+/// bare struct field list (which Spark accepts without `struct<...>`). The direct parse's error is
+/// reported when the wrapped parse fails too.
+pub(crate) fn parse_json_schema_in(
+    schema: &str,
+    grammar: TypeGrammar,
+) -> Result<DataType, KrishivError> {
+    let parse_data_type = |s: &str| parse_data_type_in(s, grammar);
     match parse_data_type(schema).and_then(DataType::refuse_collations) {
         Ok(parsed) => Ok(parsed),
         Err(first) => {

@@ -22,6 +22,20 @@ reviews:
     - "!**/Cargo.lock"
     - "!tests/fixtures/**"
     - "!**/generated/**"
+    # Generated or bulk data files (and the changelog fragments, owner 2026-11-23): a review of them spends the
+    # hourly quota on no finding. Hand-kept files stay reviewed: the golden scripts and manifests
+    # (known-failures*.json, exclusions.json), the .slt tests, docs/reference/sql/{index,statements}.md.
+    - "!**/*.snap"
+    - "!tests/spark-golden/v4.2.0/**"
+    - "!tests/spark-golden/known-failures-cases/**"
+    - "!tests/spark-golden/profiles/**"
+    - "!**/uv.lock"
+    - "!**/requirements*.txt"
+    - "!docs/reference/sql/functions/**"
+    - "!docs/reference/config/**"
+    - "!docs/reference/python/**"
+    - "!docs/reference/rust/**"
+    - "!changelog.d/**"
   path_instructions:
     - path: "crates/**/*.rs"
       instructions: >-
@@ -91,10 +105,13 @@ reviews:
         Report only correctness, security, licence and reproducibility issues.
         Do not comment on style, naming or other nitpicks.
   auto_review:
-    enabled: true
+    # Paced, not automatic (owner 2026-11-26): the plan allows about 5 reviews an hour and 1 an hour after 60 in 7 days,
+    # every reviewed push counting. A keeper script (keeper/bin/coderabbit-pacer.sh) asks for ONE review an hour with
+    # `@coderabbitai review` on the most important open PR whose head it has not reviewed, so we never hit the limit.
+    # The old label gate made it skip almost every PR because nobody added the label.
+    enabled: false
     drafts: false
     base_branches: ["main"]
-    # Review when a PR opens; later reviews run only on `@coderabbitai review`.
     auto_incremental_review: false
   finishing_touches:
     docstrings:

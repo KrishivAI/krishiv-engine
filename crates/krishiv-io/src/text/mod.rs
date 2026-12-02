@@ -19,6 +19,8 @@
 pub(crate) mod codec;
 mod datetime;
 pub(crate) mod reader;
+#[cfg(test)]
+pub(crate) mod time_golden;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -26,6 +28,111 @@ use std::sync::Arc;
 use arrow_schema::{Schema, SchemaRef};
 
 pub(crate) use self::datetime::Datetimes;
+
+/// The session's `TIME` gate, carried to the CSV and JSON readers as an
+/// option named as the conf (`OptionSchema::with_conf_fallbacks`): schema
+/// inference gives `TIME` only while it is on, as Spark 4.3.0's
+/// `CSVInferSchema` / `JsonInferSchema` read `SQLConf.isTimeTypeEnabled`.
+pub(crate) const TIME_TYPE_CONF: &str = krishiv_common::config::TIME_TYPE_ENABLED;
+
+/// The session's `krishiv.io.text.timeNanos`, read as an option named as the
+/// conf: a `TIME` read keeps nine fraction digits (Spark 4.3.0) or six (Spark
+/// 4.2, whose default `TIME` grammar reads microseconds; a `timeFormat` pattern
+/// keeps every digit in both).
+pub(crate) const TIME_NANOS_CONF: &str = "krishiv.io.text.timeNanos";
+
+/// The session's `krishiv.io.text.secondOffsets`
+/// (`spark.sql.files.supportSecondOffsetFormat`), read as an option named as
+/// the conf: the default `timestampFormat` of a write keeps an offset's
+/// seconds (`[XXXXX]`, Spark 4.0 on) or drops them (`[XXX]`, Spark 3.5;
+/// `FileSourceOptions.commonTimestampFormat`).
+pub(crate) const SECOND_OFFSETS_CONF: &str = "krishiv.io.text.secondOffsets";
+
+/// The session's `krishiv.io.text.inferTime`, read as an option named as the
+/// conf: schema inference may give `TIME` (with [`TIME_TYPE_CONF`] on) only
+/// under the Spark 4.3 profile; Spark 4.2's `CSVInferSchema` /
+/// `JsonInferSchema` never give `TIME` (Spark 4.2.1 run, gate on:
+/// `tests/fixtures/spark-4.2.1/time-text-profiles.json`).
+pub(crate) const TIME_INFER_CONF: &str = "krishiv.io.text.inferTime";
+
+/// The session's `spark.sql.timestampType`, read as a session-only conf
+/// option (JSON): inference gives `TIMESTAMP_NTZ` only when it is
+/// `TIMESTAMP_NTZ` (Spark's `JsonInferSchema.isDefaultNTZ`).
+pub(crate) const TIMESTAMP_TYPE_CONF: &str = "spark.sql.timestampType";
+
+/// The session's `spark.sql.legacy.timeParserPolicy`, read as a
+/// session-only conf option (JSON): `LEGACY` reads dates and timestamps
+/// with `FastDateFormat` patterns and the lenient fallback (`JSONOptions`,
+/// `JacksonParser`), and inference takes a zone-less timestamp text as
+/// `TIMESTAMP` (SPARK-46769).
+pub(crate) const PARSER_POLICY_CONF: &str = "spark.sql.legacy.timeParserPolicy";
+
+/// Whether the session's default timestamp type is `TIMESTAMP_NTZ`
+/// ([`TIMESTAMP_TYPE_CONF`]).
+pub(crate) fn default_ntz(o: &crate::options::FormatOptions) -> bool {
+    o.str(TIMESTAMP_TYPE_CONF)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("TIMESTAMP_NTZ"))
+}
+
+/// CSV's `preferDate` (`CSVOptions.preferDate`): always off under
+/// `timeParserPolicy=LEGACY`, where Spark never reads the option (any value
+/// goes), else the option read with `getBool`, on by default.
+///
+/// # Errors
+/// `_LEGACY_ERROR_TEMP_2147` for a value other than `true` / `false` outside
+/// `LEGACY`.
+pub(crate) fn prefer_date(
+    o: &crate::options::FormatOptions,
+) -> Result<bool, krishiv_common::error::KrishivError> {
+    if legacy_parser(o) {
+        return Ok(false);
+    }
+    o.str("preferDate").map_or(Ok(true), |v| {
+        krishiv_kernels::text::option_get_bool("preferDate", v)
+    })
+}
+
+/// Whether the session's parser policy is `LEGACY` ([`PARSER_POLICY_CONF`]).
+pub(crate) fn legacy_parser(o: &crate::options::FormatOptions) -> bool {
+    o.str(PARSER_POLICY_CONF)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("LEGACY"))
+}
+
+/// Whether schema inference may give `TIME`: the session's gate and its
+/// Spark 4.3 profile ([`TIME_INFER_CONF`]).
+pub(crate) fn infers_time(o: &crate::options::FormatOptions) -> bool {
+    o.bool(TIME_TYPE_CONF).unwrap_or(false) && o.bool(TIME_INFER_CONF).unwrap_or(true)
+}
+
+/// Spark 4.3.0 refuses to write a `TIME` column (at any depth) to a text
+/// file while [`TIME_TYPE_CONF`] is off: `UNSUPPORTED_TIME_TYPE`.
+///
+/// # Errors
+/// `UNSUPPORTED_TIME_TYPE`.
+pub(crate) fn refuse_time_without_gate(
+    schema: &arrow_schema::Schema,
+    o: &crate::options::FormatOptions,
+) -> Result<(), krishiv_common::error::KrishivError> {
+    fn has_time(t: &arrow_schema::DataType) -> bool {
+        use arrow_schema::DataType as A;
+        match t {
+            A::Time32(_) | A::Time64(_) => true,
+            A::List(f)
+            | A::LargeList(f)
+            | A::ListView(f)
+            | A::FixedSizeList(f, _)
+            | A::Map(f, _) => has_time(f.data_type()),
+            A::Struct(fs) => fs.iter().any(|f| has_time(f.data_type())),
+            _ => false,
+        }
+    }
+    if !o.bool(TIME_TYPE_CONF).unwrap_or(false)
+        && schema.fields().iter().any(|f| has_time(f.data_type()))
+    {
+        return Err(krishiv_common::error::UnsupportedTimeType {}.into());
+    }
+    Ok(())
+}
 use crate::error::unsupported;
 use crate::format::FileMetadata;
 use crate::stats::{FileStatistics, Precision};
@@ -63,15 +170,21 @@ impl FileMetadata for TextMetadata {
 }
 
 impl TextMetadata {
-    /// The metadata of the listed `file`.
+    /// The metadata of the listed `file` under the read's suffix rules (the
+    /// metadata cache keys on them: [`compression_suffixes_spec`]).
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a compressed file.
-    pub(crate) fn of(file: &crate::io::FileRef) -> crate::error::Result<Self> {
-        check_plain(file.path.as_ref())?;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a zstd file under the rules of a
+    /// Spark line before 4.1.
+    pub(crate) fn of(
+        file: &crate::io::FileRef,
+        o: &crate::options::FormatOptions,
+    ) -> crate::error::Result<Self> {
+        let rules = codec::CompressionSuffixes::of(o);
+        check_plain(file.path.as_ref(), rules)?;
         Ok(Self {
             size: file.size,
-            codec: codec::Codec::of_path(file.path.as_ref()),
+            codec: codec::Codec::of_path(file.path.as_ref(), rules),
         })
     }
 
@@ -247,22 +360,47 @@ mod codec_tests;
 #[cfg(test)]
 mod format_codec_tests;
 #[cfg(test)]
+mod reader_tests;
+#[cfg(test)]
 mod tests;
 
-/// Compression suffixes this build cannot read.
-const UNREADABLE: &[&str] = &[".zst", ".zstd"];
+/// Zstandard's suffixes, which the rules of Spark 3.5 and 4.0 do not name.
+const ZSTD_SUFFIXES: &[&str] = &[".zst", ".zstd"];
 
-/// Checks that the file at `path` is not in a codec this build lacks.
+/// Checks that the file at `path` is not a zstd file the `rules` have no codec
+/// for: stock Spark 3.5 and 4.0 fail on `.zst`, and reading either suffix as
+/// text would give the compressed bytes.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a zstd file.
-pub(crate) fn check_plain(path: &str) -> crate::error::Result<()> {
-    if UNREADABLE.iter().any(|s| path.ends_with(s)) {
+/// `KRISHIV_UNSUPPORTED_FEATURE` for such a file.
+pub(crate) fn check_plain(
+    path: &str,
+    rules: codec::CompressionSuffixes,
+) -> crate::error::Result<()> {
+    if rules != codec::CompressionSuffixes::Extended
+        && ZSTD_SUFFIXES.iter().any(|s| rules.matches(path, s))
+    {
         return Err(unsupported(format!(
-            "reading zstd-compressed files such as {path} (Spark's text sources have no zstd codec)"
+            "reading zstd-compressed files such as {path} under this Spark profile (Spark reads \
+             them from 4.1: {})",
+            codec::SUFFIXES_CONF
         )));
     }
     Ok(())
+}
+
+/// The session's [`codec::SUFFIXES_CONF`] as a conf option of the line
+/// formats. The codec it gives a file is part of the file's metadata, so it
+/// joins the metadata cache key.
+pub(crate) fn compression_suffixes_spec() -> crate::options::OptionSpec {
+    crate::options::OptionSpec {
+        name: codec::SUFFIXES_CONF,
+        kind: crate::options::OptionKind::Enum(codec::SUFFIXES_VALUES),
+        default: crate::options::OptionDefault::Str("extended"),
+        conf_fallback: Some(codec::SUFFIXES_CONF),
+        metadata_key: true,
+        doc: "The session's `krishiv.io.text.compressionSuffixes` (from its Spark profile): which file suffixes name a compression codec.",
+    }
 }
 
 /// The codec the write options ask for.

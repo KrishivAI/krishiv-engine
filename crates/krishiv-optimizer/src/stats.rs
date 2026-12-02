@@ -14,6 +14,7 @@
 //! fractions, distinct counts) is propagated by `estimate`; the types it
 //! produces are here.
 
+use crate::expr::AttrMap;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -28,7 +29,7 @@ use crate::expr::substitute;
 pub(crate) fn reads_cse(e: &Expr) -> bool {
     let mut found = false;
     let mut stack = vec![e];
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::expr::AddrSet::default();
     while let Some(x) = stack.pop() {
         if !seen.insert(std::ptr::from_ref(x)) {
             continue;
@@ -49,17 +50,17 @@ pub(crate) fn reads_cse(e: &Expr) -> bool {
 /// its definition's values, so estimates read the definition instead of
 /// the column: the same rows are estimated before and after the
 /// common-subexpression pass runs.
-pub(crate) fn cse_definitions(p: &LogicalPlan) -> HashMap<AttrId, Arc<Expr>> {
-    let mut defs = HashMap::new();
+pub(crate) fn cse_definitions(p: &LogicalPlan) -> AttrMap<Arc<Expr>> {
+    let mut defs = AttrMap::default();
     let mut plans = vec![p];
-    let mut seen_plans = std::collections::HashSet::new();
+    let mut seen_plans = crate::expr::AddrSet::default();
     while let Some(q) = plans.pop() {
         if !seen_plans.insert(std::ptr::from_ref(q)) {
             continue;
         }
         let mut stack: Vec<&Expr> = Vec::new();
         q.for_each_expr(&mut |e| stack.push(e));
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::expr::AddrSet::default();
         while let Some(e) = stack.pop() {
             if !seen.insert(std::ptr::from_ref(e)) {
                 continue;
@@ -79,7 +80,7 @@ pub(crate) fn cse_definitions(p: &LogicalPlan) -> HashMap<AttrId, Arc<Expr>> {
 /// `e` with every common-subexpression column replaced by its definition
 /// (see [`cse_definitions`]); `e` itself when there is nothing to replace.
 /// Definitions hold no `cse_*` references themselves, so one pass suffices.
-pub(crate) fn resolve_cse(e: &Arc<Expr>, defs: &HashMap<AttrId, Arc<Expr>>) -> Arc<Expr> {
+pub(crate) fn resolve_cse(e: &Arc<Expr>, defs: &AttrMap<Arc<Expr>>) -> Arc<Expr> {
     if defs.is_empty() || !reads_cse(e) {
         return Arc::clone(e);
     }
@@ -107,10 +108,34 @@ pub enum StatSource {
     /// query was planned (P2-T164 U6): exact for a table the sample read
     /// whole, else extrapolated (GEE).
     Sampled,
+    /// A Theta sketch's estimate, read from the table format's statistics (an Iceberg Puffin `ndv`,
+    /// P3-T024): an estimate of the snapshot read, stronger than a sample and weaker than a count
+    /// the provider reports exactly.
+    Sketch,
     /// Reported by the table provider (Parquet footers, table-format
     /// metadata) or supplied with the table.
     #[default]
     Provided,
+}
+
+impl StatSource {
+    /// The name `EXPLAIN` shows for the source of a distinct count.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Guess => "guess",
+            Self::IntegralRange => "integral range",
+            Self::Sampled => "sampled",
+            Self::Sketch => "sketch",
+            Self::Provided => "provided",
+        }
+    }
+}
+
+impl std::fmt::Display for StatSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Statistics of one column.
@@ -144,6 +169,48 @@ pub trait Statistics: Send + Sync + fmt::Debug {
     /// The statistics of the table `scan` reads at its pinned version, when
     /// known.
     fn table(&self, scan: &Scan) -> Option<TableStats>;
+
+    /// Sets of column names, each unique among the rows of the table `scan`
+    /// reads at its pinned version whose columns of the set are all non-NULL
+    /// (two such rows never agree, under the engine's `=` for the columns'
+    /// types, on every column of a set; a floating-point column, where `0.0`
+    /// and `-0.0` agree, is never used as a key). Names are the scan's output
+    /// column names (`Scan::output`), as `table` keys its columns. A fact,
+    /// never an estimate: a rewrite that returns other rows when it is false
+    /// reads it (`payload_above`, design P2b A5). None by default.
+    fn unique_keys(&self, scan: &Scan) -> Vec<Vec<String>> {
+        let _ = scan;
+        Vec::new()
+    }
+
+    /// A request, never a fact: a rewrite that needs `columns` (names of
+    /// `scan`'s output columns, sorted) unique in the table `scan` reads,
+    /// where no fact says so yet ([`Self::unique_keys`]). The session may
+    /// count the columns before it optimizes again (design P2b A5, (d):
+    /// `krishiv.optimizer.discoverKeys`); a request never changes a plan.
+    /// Ignored by default.
+    fn want_unique(&self, scan: &Scan, columns: &[String]) {
+        let _ = (scan, columns);
+    }
+
+    /// For a column (by `scan`'s output name) of the table `scan` reads, the
+    /// mean scan unit's (Parquet row group's) `max - min` over the table's
+    /// `max - min`, from footer statistics: near 0 for a column written in
+    /// order, so a runtime filter on it skips most units. An estimate, read
+    /// only by the join orderer's prune-first choice. Unknown by default.
+    fn unit_spread(&self, scan: &Scan, column: &str) -> Option<f64> {
+        let _ = (scan, column);
+        None
+    }
+
+    /// Whether the table `scan` reads can be read with no column at all and
+    /// still return its rows: its reader takes each batch's row count from
+    /// the files' own metadata (Parquet row groups), so a `COUNT(*)` reads
+    /// only footers. The default says no, and pruning then keeps one column.
+    fn reads_rows_without_columns(&self, scan: &Scan) -> bool {
+        let _ = scan;
+        false
+    }
 }
 
 /// No statistics: every table is estimated by default.
@@ -177,6 +244,10 @@ pub struct AttrStats {
     pub min: Option<f64>,
     /// An upper bound of the non-null values.
     pub max: Option<f64>,
+    /// Whether `min`/`max` rest on an estimate (a `count`'s maximum is the
+    /// estimated input rows) rather than on statistics or literals: such a
+    /// range may guide costs but proves nothing.
+    pub range_estimated: bool,
     /// Where the distinct count comes from.
     pub source: StatSource,
 }
@@ -190,6 +261,7 @@ impl AttrStats {
             null_frac: 0.0,
             min: None,
             max: None,
+            range_estimated: false,
             source: StatSource::Guess,
         }
     }
@@ -209,7 +281,7 @@ pub struct RelStats {
     /// decisions read at least 1 ([`Self::rows_for_costing`]).
     pub rows: f64,
     /// Per output attribute.
-    pub cols: HashMap<AttrId, AttrStats>,
+    pub cols: AttrMap<AttrStats>,
     /// Whether every table below reports statistics, so the estimate does
     /// not rest on default row counts (a `WITH` reference has its definition's;
     /// one whose definition is out of scope counts as default-sized).
@@ -294,7 +366,25 @@ mod tests {
     use krishiv_plan::Literal;
     use krishiv_types::DecimalType;
 
-    use super::number;
+    use super::{StatSource, number};
+
+    /// Weakest first (a combination takes the weakest input's source), each with its `EXPLAIN` name.
+    #[test]
+    fn sources_are_ordered_weakest_first_and_named() {
+        use StatSource as S;
+        let all = [
+            S::Guess,
+            S::IntegralRange,
+            S::Sampled,
+            S::Sketch,
+            S::Provided,
+        ];
+        assert!(all.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(
+            all.map(|s| s.to_string()),
+            ["guess", "integral range", "sampled", "sketch", "provided"]
+        );
+    }
 
     #[test]
     fn literals_compare_on_one_scale() {

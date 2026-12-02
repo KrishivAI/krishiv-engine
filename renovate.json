@@ -3,6 +3,10 @@
   "extends": [
     "config:recommended"
   ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**"
+  ],
   "schedule": [
     "before 6am on monday"
   ],
@@ -81,6 +85,29 @@
         "pyspark"
       ],
       "enabled": false
+    },
+    {
+      "description": "GitHub Actions pins: one weekly PR for all action updates (owner 2026-11-15)",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "github actions",
+      "schedule": [
+        "before 6am on monday"
+      ]
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Connect client images",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^tests/connect-clients/run\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\w+=\"[^:\"]+:(?<currentValue>[^@\"]+)@(?<currentDigest>sha256:[a-f0-9]+)\""
+      ],
+      "versioningTemplate": "docker"
     }
   ]
 }

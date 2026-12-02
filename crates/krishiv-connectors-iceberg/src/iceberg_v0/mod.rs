@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Everything that names an `iceberg` (iceberg-rust 0.11, Arrow 58) item. The module
+//! is private: what leaves it is Krishiv types only.
+
+pub(crate) mod append;
+pub(crate) mod commit;
+pub(crate) mod data_file;
+pub(crate) mod delete_write;
+pub(crate) mod deletes;
+pub(crate) mod eq_deletes;
+pub(crate) mod filter;
+pub(crate) mod lazy;
+pub(crate) mod lineage;
+pub(crate) mod maintenance;
+pub(crate) mod manifest_cache;
+pub(crate) mod merge;
+pub(crate) mod mor_sink;
+pub(crate) mod overwrite;
+pub(crate) mod provider;
+pub(crate) mod puffin_stats;
+pub(crate) mod rest_commit;
+pub(crate) mod rolling;
+pub(crate) mod row_delta;
+pub(crate) mod row_level;
+pub(crate) mod scan;
+pub(crate) mod sink;
+pub(crate) mod statistics_file;
+pub(crate) mod stats;
+pub(crate) mod storage;
+pub(crate) mod table;
+#[cfg(feature = "testing")]
+pub(crate) mod testing;
+pub(crate) mod types;
+pub(crate) mod validate;
+pub(crate) mod write;
+pub(crate) mod write_metrics;
+
+#[cfg(test)]
+mod append_tests;
+#[cfg(test)]
+#[cfg(feature = "cloud")]
+mod azure_tests;
+#[cfg(test)]
+mod baseline_tests;
+#[cfg(test)]
+mod commit_tests;
+#[cfg(test)]
+mod cow_fault_tests;
+#[cfg(test)]
+mod cow_tests;
+#[cfg(test)]
+mod data_file_tests;
+#[cfg(test)]
+mod delete_tests;
+#[cfg(test)]
+mod dst_tests;
+#[cfg(test)]
+mod evolution_tests;
+#[cfg(test)]
+mod filter_tests;
+#[cfg(test)]
+mod lineage_tests;
+#[cfg(test)]
+mod maintenance_tests;
+#[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
+mod mor_fault_tests;
+#[cfg(test)]
+mod mor_sink_tests;
+#[cfg(test)]
+mod mor_tests;
+// The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
+#[cfg(test)]
+#[cfg(unix)]
+mod oracle_tests;
+#[cfg(test)]
+mod overwrite_tests;
+#[cfg(test)]
+mod provider_tests;
+#[cfg(test)]
+mod puffin_stats_tests;
+#[cfg(test)]
+mod rest_commit_tests;
+#[cfg(test)]
+mod rewrite_group_tests;
+#[cfg(test)]
+mod rolling_tests;
+#[cfg(test)]
+mod roundtrip_tests;
+#[cfg(test)]
+mod scan_tests;
+#[cfg(test)]
+mod sink_tests;
+#[cfg(test)]
+mod statistics_tests;
+#[cfg(test)]
+mod table_tests;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod type_golden_tests;
+#[cfg(test)]
+mod validate_tests;
+#[cfg(test)]
+mod write_conformance_tests;
+#[cfg(test)]
+mod write_tests;

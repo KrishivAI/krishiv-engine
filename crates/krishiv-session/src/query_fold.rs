@@ -35,6 +35,11 @@ pub(crate) struct QueryStart {
 }
 
 impl QueryStart {
+    /// Time since the query started.
+    pub(crate) fn elapsed(&self) -> std::time::Duration {
+        self.started.elapsed()
+    }
+
     pub(crate) fn capture(state: &SessionState, io: &krishiv_io::IoContext) -> Self {
         let totals = state.io.totals();
         let own = io.counters();
@@ -50,11 +55,28 @@ impl QueryStart {
         }
     }
 
+    /// A reader of the bytes the query has read since [`Self::capture`], for a permit that outlives
+    /// the fold (a cancelled query's tasks may still read until they end).
+    pub(crate) fn read_probe(&self) -> impl Fn() -> u64 + Send + 'static {
+        let io = self.io.clone();
+        let baseline = self.bytes_read;
+        move || IoCounters::get(&io.counters().bytes_read).saturating_sub(baseline)
+    }
+
+    /// Bytes the query's own I/O context has read since [`Self::capture`].
+    pub(crate) fn bytes_read_since(&self) -> u64 {
+        IoCounters::get(&self.io.counters().bytes_read).saturating_sub(self.bytes_read)
+    }
+
     /// Folds the query's metrics with the deltas since [`Self::capture`]:
     /// the one fold of this query. `error` is the stream's terminal error,
     /// if any; otherwise the query's own error decides the outcome (none is
     /// success). A zero wall time means the query never finished (a
     /// cancelled stream dropped early): the duration then runs to now.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the query's end state; bundling it would add a struct used once"
+    )]
     fn fold(
         self,
         state: &SessionState,
@@ -62,6 +84,8 @@ impl QueryStart {
         error: Option<&KrishivError>,
         metrics_on: bool,
         log_id: &str,
+        hints: Option<Vec<crate::system::HintRow>>,
+        withhold_operators: bool,
     ) {
         let stored = query.error();
         let (status, error_class) = Status::from_error(error.or(stored.as_ref()));
@@ -69,6 +93,8 @@ impl QueryStart {
             state.queries.note_error(log_id, e);
         }
         let metrics = query.metrics();
+        // The totals of a withheld plan's scans and pipelines are left out with its operators.
+        let shown = |total: i64| (!withhold_operators).then_some(total);
         let wall = metrics.wall_time;
         // A zero wall time means the query never finished (a cancelled
         // stream dropped early): the duration then runs from query start
@@ -90,10 +116,12 @@ impl QueryStart {
                 wall_ns: i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX),
                 peak_memory_bytes: i64::try_from(metrics.memory.peak_reserved).unwrap_or(i64::MAX),
                 error_class: error_class.as_deref(),
+                hints: hints.filter(|_| status == Status::Succeeded),
                 // The most operators one query keeps.
                 operators: metrics
                     .operators
                     .iter()
+                    .filter(|_| !withhold_operators)
                     .take(500)
                     .map(|(id, e)| crate::system::OperatorRow::of(log_id, *id, e, metrics.workers))
                     .collect(),
@@ -105,42 +133,52 @@ impl QueryStart {
                         .map(|e| i64::try_from(e.metrics.rows_in).unwrap_or(i64::MAX))
                         .max(),
                     // The query's own counters (its I/O context), since it started.
-                    bytes_read: i64::try_from(
-                        IoCounters::get(&self.io.counters().bytes_read)
-                            .saturating_sub(self.bytes_read),
-                    )
-                    .unwrap_or(i64::MAX),
+                    bytes_read: shown(
+                        i64::try_from(
+                            IoCounters::get(&self.io.counters().bytes_read)
+                                .saturating_sub(self.bytes_read),
+                        )
+                        .unwrap_or(i64::MAX),
+                    ),
                     bytes_written: i64::try_from(
                         IoCounters::get(&self.io.counters().bytes_written)
                             .saturating_sub(self.bytes_written),
                     )
                     .unwrap_or(i64::MAX),
-                    files_read: metrics
-                        .operators
-                        .values()
-                        .filter(|e| {
-                            e.role == krishiv_exec::OperatorRole::Source && e.name.ends_with("Scan")
-                        })
-                        .flat_map(|e| e.extra.iter())
-                        .filter(|(n, _)| n == "scan_files")
-                        .map(|(_, m)| match m {
-                            krishiv_exec::Metric::Count(n) => i64::try_from(*n).unwrap_or(i64::MAX),
-                            _ => 0,
-                        })
-                        .fold(0, i64::saturating_add),
+                    files_read: shown(
+                        metrics
+                            .operators
+                            .values()
+                            .filter(|e| {
+                                e.role == krishiv_exec::OperatorRole::Source
+                                    && e.name.ends_with("Scan")
+                            })
+                            .flat_map(|e| e.extra.iter())
+                            .filter(|(n, _)| n == "scan_files")
+                            .map(|(_, m)| match m {
+                                krishiv_exec::Metric::Count(n) => {
+                                    i64::try_from(*n).unwrap_or(i64::MAX)
+                                }
+                                _ => 0,
+                            })
+                            .fold(0, i64::saturating_add),
+                    ),
                     files_written: i64::try_from(
                         IoCounters::get(&self.io.counters().files_written)
                             .saturating_sub(self.files_written),
                     )
                     .unwrap_or(i64::MAX),
-                    rows_read: metrics
-                        .operators
-                        .values()
-                        .filter(|e| {
-                            e.role == krishiv_exec::OperatorRole::Source && e.name.ends_with("Scan")
-                        })
-                        .map(|e| i64::try_from(e.metrics.rows_out).unwrap_or(i64::MAX))
-                        .fold(0, i64::saturating_add),
+                    rows_read: shown(
+                        metrics
+                            .operators
+                            .values()
+                            .filter(|e| {
+                                e.role == krishiv_exec::OperatorRole::Source
+                                    && e.name.ends_with("Scan")
+                            })
+                            .map(|e| i64::try_from(e.metrics.rows_out).unwrap_or(i64::MAX))
+                            .fold(0, i64::saturating_add),
+                    ),
                     rows_written: metrics
                         .operators
                         .values()
@@ -149,17 +187,21 @@ impl QueryStart {
                         .fold(0, i64::saturating_add),
                     workload_class: query.class().as_str(),
                     cpu_ns: i64::try_from(metrics.drivers.busy.as_nanos()).unwrap_or(i64::MAX),
-                    spill_bytes: metrics
-                        .operators
-                        .values()
-                        .map(|e| i64::try_from(e.metrics.spill_write_bytes).unwrap_or(i64::MAX))
-                        .fold(0, i64::saturating_add),
-                    spill_files: metrics
-                        .operators
-                        .values()
-                        .map(|e| i64::try_from(e.metrics.spill_files).unwrap_or(i64::MAX))
-                        .fold(0, i64::saturating_add),
-                    pipelines: i64::try_from(metrics.pipelines.len()).unwrap_or(i64::MAX),
+                    spill_bytes: shown(
+                        metrics
+                            .operators
+                            .values()
+                            .map(|e| i64::try_from(e.metrics.spill_write_bytes).unwrap_or(i64::MAX))
+                            .fold(0, i64::saturating_add),
+                    ),
+                    spill_files: shown(
+                        metrics
+                            .operators
+                            .values()
+                            .map(|e| i64::try_from(e.metrics.spill_files).unwrap_or(i64::MAX))
+                            .fold(0, i64::saturating_add),
+                    ),
+                    pipelines: shown(i64::try_from(metrics.pipelines.len()).unwrap_or(i64::MAX)),
                     workers: i64::try_from(metrics.workers).unwrap_or(i64::MAX),
                 }),
             },
@@ -194,6 +236,9 @@ pub(crate) struct QueryFold {
     pub(crate) query: Arc<QueryContext>,
     pub(crate) state: Arc<SessionState>,
     pub(crate) start: QueryStart,
+    /// The query's pool bound to the statement's I/O context: footer and metadata reads of
+    /// the file tables the planner opened charge the query while it runs.
+    pub(crate) _io_memory: Option<krishiv_io::QueryIoMemory>,
     /// `krishiv.metrics.enabled` as the query started.
     pub(crate) metrics_on: bool,
     /// The query's id in `system.queries`.
@@ -204,6 +249,114 @@ pub(crate) struct QueryFold {
     /// The statement's operation id, held until the query's stream ends, so
     /// a running query keeps its id taken even after its DataFrame drops.
     pub(crate) _operation: Option<Arc<crate::history::Operation>>,
+    /// What the persisted history needs of the query, kept only when `krishiv.history.path` is set.
+    pub(crate) history: Option<HistoryJob>,
+    /// What the advisor needs of the query (P3-T073); `None` with `krishiv.advisor.enabled=false`.
+    pub(crate) advisor: Option<AdvisorJob>,
+    /// The query's operators are not recorded (`QueryEnv::withhold_profile`, review M2).
+    pub(crate) withhold_operators: bool,
+}
+
+/// The plan tree (with the planner's facts) and thresholds the advisor reads when the query ends.
+pub(crate) struct AdvisorJob {
+    pub(crate) plan: krishiv_exec::profile::ProfileNode,
+    pub(crate) settings: krishiv_exec::profile::HintSettings,
+}
+
+impl AdvisorJob {
+    /// The job for `plan` under the query's configuration, `None` when the advisor is off.
+    pub(crate) fn of(
+        plan: &krishiv_exec::planner::PhysicalPlan,
+        config: &krishiv_common::config::Config,
+    ) -> Option<Self> {
+        let settings = krishiv_exec::profile::HintSettings::from_config(config);
+        settings.enabled.then(|| Self {
+            plan: krishiv_exec::profile::ProfileNode::of(plan),
+            settings,
+        })
+    }
+}
+
+/// The plan and who ran the query, held until the query ends, for the persisted history.
+pub(crate) struct HistoryJob {
+    pub(crate) plan: krishiv_exec::planner::PhysicalPlan,
+    pub(crate) sql: Option<String>,
+    /// Whether the query ran with detailed metrics (probe lengths and the like).
+    pub(crate) detailed: bool,
+    /// Where the entry waits for a file write's commit, when it is one.
+    pub(crate) hold: Option<Arc<crate::profile_history::HistoryHold>>,
+    pub(crate) identity: krishiv_exec::profile::ProfileIdentity,
+    pub(crate) trace: Option<serde_json::Value>,
+    /// The tables the query scanned and the columns it compared with values, with their statistics.
+    pub(crate) scans: Vec<krishiv_exec::profile::ProfileScan>,
+    /// The query's `system.queries.planning_ns`, stamped on its row before the job is made.
+    pub(crate) planning_ns: Option<u64>,
+}
+
+impl crate::session::QueryEnv {
+    /// The persisted-history job for the query whose `system.queries` row is `row_id`, when the runtime keeps a history.
+    pub(crate) fn history_job(
+        &self,
+        session: &crate::session::Session,
+        row_id: &str,
+        plan: &krishiv_exec::planner::PhysicalPlan,
+        detailed: bool,
+    ) -> Option<HistoryJob> {
+        session.state.runtime.profile_history.as_ref()?;
+        let scans = krishiv_exec::profile::profile_scans(plan, &|scan| {
+            use krishiv_exec::planner::TableProviderResolver as _;
+            self.catalog.provider(scan).ok()?.statistics()
+        });
+        Some(HistoryJob::of(
+            session,
+            row_id,
+            plan,
+            scans,
+            self.text.as_deref(),
+            detailed,
+            self.history_hold.clone(),
+        ))
+    }
+}
+
+impl HistoryJob {
+    /// The job for the query whose `system.queries` row is `row_id`.
+    pub(crate) fn of(
+        session: &crate::session::Session,
+        row_id: &str,
+        plan: &krishiv_exec::planner::PhysicalPlan,
+        scans: Vec<krishiv_exec::profile::ProfileScan>,
+        sql: Option<&str>,
+        detailed: bool,
+        hold: Option<Arc<crate::profile_history::HistoryHold>>,
+    ) -> Self {
+        let who = crate::telemetry::Who::of(session);
+        let state = &session.state;
+        let mut trace = serde_json::json!({ "session_id": who.session_id });
+        if let (Some(t), Some(o)) = (&who.trace_id, trace.as_object_mut()) {
+            o.insert("trace_id".to_owned(), t.clone().into());
+        }
+        Self {
+            plan: plan.clone(),
+            sql: sql.map(str::to_owned),
+            detailed,
+            hold,
+            identity: krishiv_exec::profile::ProfileIdentity {
+                principal: who.principal,
+                // The tags the query's own row holds (request tags included, and not changed by a `set_tag`
+                // while it waited), as `system.queries` shows them.
+                tags: state
+                    .queries
+                    .row_tags(row_id)
+                    .unwrap_or_else(|| state.queries.tags())
+                    .into_iter()
+                    .collect(),
+            },
+            trace: Some(trace),
+            scans,
+            planning_ns: state.queries.row_planning_ns(row_id),
+        }
+    }
 }
 
 impl QueryFold {
@@ -213,7 +366,12 @@ impl QueryFold {
     /// query reports every task ended. Releasing it at once would let the next query start
     /// beside work still using the first one's slot and memory.
     pub(crate) fn finish_cancelled(mut self, error: Option<&KrishivError>) {
+        self.report_usage();
+        let probe = self.start.read_probe();
+        let reported = self.start.bytes_read_since();
         let permit = std::mem::replace(&mut self._permit, Permit::unlimited());
+        // A scan task still running after cancellation keeps charging this query's pool.
+        let io_memory = self._io_memory.take();
         let query = Arc::clone(&self.query);
         let state = Arc::clone(&self.state);
         self.finish(error);
@@ -225,7 +383,8 @@ impl QueryFold {
             krishiv_exec::WorkloadClass::Interactive,
             Box::pin(async move {
                 query.finished().await;
-                drop(permit);
+                Self::settle_permit(permit, &probe, reported);
+                drop(io_memory);
             }),
         ));
     }
@@ -233,7 +392,11 @@ impl QueryFold {
     /// As [`Self::finish_cancelled`] for a query dropped while `submit` was still running:
     /// `setup` reports when the submit task is done and whether it started the query.
     pub(crate) fn finish_after_setup(mut self, setup: tokio::sync::oneshot::Receiver<bool>) {
+        self.report_usage();
+        let probe = self.start.read_probe();
+        let reported = self.start.bytes_read_since();
         let permit = std::mem::replace(&mut self._permit, Permit::unlimited());
+        let io_memory = self._io_memory.take();
         let query = Arc::clone(&self.query);
         let state = Arc::clone(&self.state);
         self.finish(None);
@@ -243,19 +406,97 @@ impl QueryFold {
                 if setup.await.unwrap_or(false) {
                     query.finished().await;
                 }
-                drop(permit);
+                Self::settle_permit(permit, &probe, reported);
+                drop(io_memory);
             }),
         ));
     }
 
-    pub(crate) fn finish(self, error: Option<&KrishivError>) {
+    /// Reports the bytes the query scanned to its resource group's scan quota (charged when the
+    /// slot drops); a permit without a group slot has nowhere to report.
+    fn report_usage(&self) {
+        if let Some(slot) = self._permit.slot::<crate::resource_groups::GroupSlot>() {
+            slot.add_bytes_read(self.start.bytes_read_since());
+        }
+    }
+
+    /// Charges what the query read after [`Self::report_usage`] to the group, then gives the
+    /// permit back: called once the query's tasks have all ended.
+    fn settle_permit(permit: Permit, probe: &(impl Fn() -> u64 + ?Sized), reported: u64) {
+        if let Some(slot) = permit.slot::<crate::resource_groups::GroupSlot>() {
+            slot.add_bytes_read(probe().saturating_sub(reported));
+        }
+        drop(permit);
+    }
+
+    pub(crate) fn finish(mut self, error: Option<&KrishivError>) {
+        self.report_usage();
+        // After execution, from the finished metrics: planning is untouched.
+        let found = self.advisor.take().map(|job| {
+            krishiv_exec::profile::hints(&job.plan, &self.query.metrics(), &job.settings)
+        });
+        let hints = found
+            .as_ref()
+            .map(|h| h.iter().map(crate::system::HintRow::of).collect());
+        self.record_history(error, found.unwrap_or_default());
         self.start.fold(
             &self.state,
             &self.query,
             error,
             self.metrics_on,
             &self.log_id,
+            hints,
+            self.withhold_operators,
         );
+    }
+
+    /// Queues the query's profile for the persisted history: the queue send is all the query pays; the profile is built and written on the history thread.
+    fn record_history(
+        &mut self,
+        error: Option<&KrishivError>,
+        hints: Vec<krishiv_exec::profile::Hint>,
+    ) {
+        // The plan moves into the entry: the one copy of it is the one taken when the query started.
+        let (Some(job), Some(store)) = (self.history.take(), &self.state.runtime.profile_history)
+        else {
+            return;
+        };
+        let stored = self.query.error();
+        let (status, error_class) = Status::from_error(error.or(stored.as_ref()));
+        let metrics = self.query.metrics();
+        let wall = if metrics.wall_time.is_zero() {
+            self.start.elapsed()
+        } else {
+            metrics.wall_time
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let entry = crate::profile_history::HistoryEntry {
+            query_id: self.log_id.clone(),
+            finished_at_ms: now,
+            state: match status {
+                Status::Succeeded => "finished",
+                Status::Failed => "failed",
+                Status::Cancelled => "cancelled",
+                Status::Denied => "denied",
+            },
+            error_class,
+            sql: job.sql,
+            detailed: job.detailed,
+            duration_ns: i64::try_from(wall.as_nanos()).unwrap_or(i64::MAX),
+            plan: job.plan,
+            metrics,
+            identity: job.identity,
+            trace: job.trace,
+            scans: job.scans,
+            hints,
+            planning_ns: job.planning_ns,
+        };
+        match &job.hold {
+            Some(hold) => hold.offer(entry, store),
+            None => store.record(entry),
+        }
     }
 }
 

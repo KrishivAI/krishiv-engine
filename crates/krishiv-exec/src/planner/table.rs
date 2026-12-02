@@ -8,13 +8,16 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivUnsupportedFeature, TableOrViewNotFound};
-use krishiv_memory::RelationLease;
+use krishiv_memory::{RelationLease, SpillFile};
 use krishiv_optimizer::{Statistics, TableStats};
 use krishiv_plan::{ReadSource, Scan};
 use krishiv_types::batch::Batch;
 
 use crate::error::Result;
-use crate::operators::{MemoryScan, ScanPushdown};
+use crate::operator::Sink;
+use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
+use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
+use crate::planner::write::{TableCapabilities, WriteRequest};
 
 /// A table the executor can read: the scan factory the planner pushes
 /// projections and filters into, and the table's statistics.
@@ -38,6 +41,83 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     fn scan_units(&self) -> Option<u64> {
         None
     }
+
+    /// Whether a scan of the table can read no column at all and still
+    /// return its rows: the reader takes each batch's row count from the
+    /// files' own metadata, so a `COUNT(*)` reads only footers. The default
+    /// says no, and the optimizer keeps one column; a table whose rows on
+    /// disk are not its rows (deletion files) must keep the default.
+    fn reads_rows_without_columns(&self) -> bool {
+        false
+    }
+
+    /// The write modes the table declared (Spark's `TableCapability`). The
+    /// session checks them before planning a write; the default declares
+    /// none, so a read-only table is never offered one.
+    fn capabilities(&self) -> TableCapabilities {
+        TableCapabilities::default()
+    }
+
+    /// The sink a write ends in. Every write commits atomically through the
+    /// table's format, never by rename (spec 13 §7): the commit happens when
+    /// the sink finalizes, with `request.write_id` as its idempotency key, and
+    /// a failed or cancelled write leaves nothing visible.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` when the table did not declare
+    /// what the mode needs ([`capabilities`](Self::capabilities)).
+    fn writer(&self, request: &WriteRequest) -> Result<Arc<dyn Sink>> {
+        self.capabilities()
+            .check(&request.mode, &request.table_name)?;
+        Err(KrishivUnsupportedFeature {
+            feature: format!("a writer for {self:?}"),
+        }
+        .into())
+    }
+
+    /// The table as `op` changes it (`DELETE`, `UPDATE`, `MERGE`; design
+    /// `P3-PR-DML-row-level.md`), at the version this provider reads. The default offers
+    /// none: the statement is refused as Spark refuses it for a v1 table.
+    fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
+        let _ = op;
+        None
+    }
+
+    /// Whether every scan of this provider reads the same rows (a table-format snapshot at one
+    /// version, an immutable in-memory table): a statement that reads it twice, as `MERGE`
+    /// reads its source, need not copy it first. The default is no (a file listing is taken
+    /// again per scan).
+    fn pinned(&self) -> bool {
+        false
+    }
+
+    /// Sets of column names, each unique among the table's rows whose
+    /// columns of the set are all non-NULL (a fact, never an estimate:
+    /// [`Statistics::unique_keys`]). None by default; a [`FileTable`]
+    /// reports the sets a key count proved (design P2b A5 (d)).
+    ///
+    /// [`FileTable`]: super::FileTable
+    fn unique_keys(&self) -> Vec<Vec<String>> {
+        Vec::new()
+    }
+
+    /// For a column of the table, the mean scan unit's (Parquet row group's)
+    /// `max - min` over the table's `max - min`, from footer statistics
+    /// ([`Statistics::unit_spread`]): small for a column written in order.
+    /// Unknown by default.
+    fn unit_spread(&self, column: &str) -> Option<f64> {
+        let _ = column;
+        None
+    }
+
+    /// The optimizer wants `columns` (sorted names) proven unique
+    /// ([`Statistics::want_unique`]): a request the session may answer with
+    /// a key count. Ignored by default; a [`FileTable`] keeps it.
+    ///
+    /// [`FileTable`]: super::FileTable
+    fn want_unique(&self, columns: &[String]) {
+        let _ = columns;
+    }
 }
 
 /// Finds the provider of the table a resolved scan reads, at the version
@@ -49,6 +129,35 @@ pub trait TableProviderResolver: Send + Sync + fmt::Debug {
     /// `TABLE_OR_VIEW_NOT_FOUND` when the table is gone;
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a source the resolver cannot open.
     fn provider(&self, scan: &Scan) -> Result<Arc<dyn TableProvider>>;
+
+    /// Keeps `bound` for this plan and names it.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` by default: a resolver that cannot hold one refuses the plan.
+    fn bind_scan(
+        &self,
+        bound: Arc<dyn crate::operators::BoundScan>,
+    ) -> Result<crate::operators::BoundScanId> {
+        let _ = bound;
+        Err(KrishivUnsupportedFeature {
+            feature: "a Python data source in this planning context".to_owned(),
+        }
+        .into())
+    }
+
+    /// The read [`Self::bind_scan`] named.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` by default and for an unknown id.
+    fn bound_scan(
+        &self,
+        id: crate::operators::BoundScanId,
+    ) -> Result<Arc<dyn crate::operators::BoundScan>> {
+        let _ = id;
+        Err(crate::error::internal(
+            "no bound scan in this context".to_owned(),
+        ))
+    }
 }
 
 /// The optimizer's [`Statistics`] read from table providers.
@@ -58,6 +167,29 @@ pub struct ProviderStatistics(pub Arc<dyn TableProviderResolver>);
 impl Statistics for ProviderStatistics {
     fn table(&self, scan: &Scan) -> Option<TableStats> {
         self.0.provider(scan).ok()?.statistics()
+    }
+
+    fn unique_keys(&self, scan: &Scan) -> Vec<Vec<String>> {
+        self.0
+            .provider(scan)
+            .map(|p| p.unique_keys())
+            .unwrap_or_default()
+    }
+
+    fn want_unique(&self, scan: &Scan, columns: &[String]) {
+        if let Ok(p) = self.0.provider(scan) {
+            p.want_unique(columns);
+        }
+    }
+
+    fn unit_spread(&self, scan: &Scan, column: &str) -> Option<f64> {
+        self.0.provider(scan).ok()?.unit_spread(column)
+    }
+
+    fn reads_rows_without_columns(&self, scan: &Scan) -> bool {
+        self.0
+            .provider(scan)
+            .is_ok_and(|p| p.reads_rows_without_columns())
     }
 }
 
@@ -155,6 +287,52 @@ impl TableProvider for MemoryTable {
     }
 }
 
+/// A table held in one spill file (a relation cache entry on disk, design
+/// P3-T083 §3.2). Its scan streams the file a batch at a time under the
+/// reading query's memory ([`SpilledScan`]); the file lives as long as the
+/// table and every scan built from it.
+#[derive(Debug, Clone)]
+pub struct SpilledTable {
+    schema: SchemaRef,
+    file: Arc<SpillFile>,
+}
+
+impl SpilledTable {
+    /// A table of the batches in `file`, of the file's schema.
+    pub fn new(file: SpillFile) -> Self {
+        Self {
+            schema: Arc::clone(file.schema()),
+            file: Arc::new(file),
+        }
+    }
+
+    /// The spill file.
+    #[must_use]
+    pub fn file(&self) -> &SpillFile {
+        &self.file
+    }
+}
+
+impl TableProvider for SpilledTable {
+    fn scan(&self) -> Result<Arc<dyn ScanPushdown>> {
+        Ok(Arc::new(SpilledScan::try_new(
+            Arc::clone(&self.schema),
+            Arc::clone(&self.file),
+        )?))
+    }
+
+    fn statistics(&self) -> Option<TableStats> {
+        Some(TableStats {
+            rows: self.file.num_rows(),
+            ..TableStats::default()
+        })
+    }
+
+    fn pinned(&self) -> bool {
+        true
+    }
+}
+
 /// Providers by table name: the fully qualified name parts the analyzer
 /// resolves to (`["spark_catalog", "default", "t"]`), compared ASCII
 /// case-insensitively.
@@ -185,7 +363,8 @@ impl TableProviderResolver for MemoryTables {
     fn provider(&self, scan: &Scan) -> Result<Arc<dyn TableProvider>> {
         let ReadSource::Table { name, .. } = &scan.source else {
             return Err(KrishivUnsupportedFeature {
-                feature: "reading files by path from in-memory tables".to_owned(),
+                feature: "reading files by path or a local relation from in-memory tables"
+                    .to_owned(),
             }
             .into());
         };

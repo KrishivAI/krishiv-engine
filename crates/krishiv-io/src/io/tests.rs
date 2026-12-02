@@ -150,7 +150,7 @@ fn coalescing_waste_depends_on_the_store() {
         "S3A://b",
         "gs://b",
         "az://c",
-        "abfss://c@a",
+        "abfss://c@a.dfs.core.windows.net",
         "https://h",
     ] {
         assert!(StoreId::new(remote).is_remote(), "{remote}");
@@ -170,6 +170,39 @@ fn coalescing_waste_depends_on_the_store() {
     };
     assert_eq!(c.waste(&StoreId::new("file")), w);
     assert_eq!(c.waste(&StoreId::new("s3://bucket")), w);
+}
+
+#[test]
+fn a_printed_object_path_re_parses_to_its_store_and_key() {
+    for input in [
+        "s3a://bucket/dir/k.parquet",
+        "gs://bucket/k",
+        "abfss://c@acct.dfs.core.windows.net/dir/k",
+        "abfs://c@Acct.blob.core.windows.net/dir/k",
+        "abfss://ws@onelake.blob.fabric.microsoft.com/lh/k",
+        "abfss://ws@wsid.z28.dfs.fabric.microsoft.com/lh/k",
+        "abfss://ws@wsid.z28.blob.fabric.microsoft.com/lh/k",
+        "az://c/k",
+    ] {
+        let url = parse_object_url(input).unwrap();
+        let file = FileRef {
+            store: url.store_id.clone(),
+            path: url.key.clone(),
+            size: 1,
+            version: VersionToken::Modified(0),
+            modified_micros: None,
+        };
+        let printed = file.display_path();
+        let again = parse_object_url(&printed).unwrap();
+        assert_eq!(again.store_id, url.store_id, "{input} -> {printed}");
+        assert_eq!(again.key, url.key, "{input} -> {printed}");
+    }
+    // An Azure Storage id names the account's `dfs` host, whichever name the path used.
+    let blob = parse_object_url("abfs://c@acct.blob.core.windows.net/k").unwrap();
+    assert_eq!(
+        blob.store_id.to_string(),
+        "abfss://c@acct.dfs.core.windows.net"
+    );
 }
 
 #[test]
@@ -655,6 +688,128 @@ fn the_fault_store_delegates_and_flags_unscheduled_requests() {
     });
 }
 
+/// Two executions of one analyzed frame overlap: the newer one is charged while it lives, the
+/// older one again when it ends, and the session pool only when both have.
+#[test]
+fn overlapping_bound_queries_hand_back_to_the_earlier_one() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let root = TreePool::new(&MemoryConfig::default());
+    let session = root.child("session", None);
+    let s = setup(IoConfig::default());
+    let io = s.io.with_memory(Arc::clone(&session));
+    let (a, b) = (session.child("a", None), session.child("b", None));
+    let bound_a = io.bind_query_memory(Arc::clone(&a));
+    let bound_b = io.bind_query_memory(Arc::clone(&b));
+    assert!(Arc::ptr_eq(&io.memory_pool().unwrap(), &b));
+    drop(bound_b);
+    assert!(
+        Arc::ptr_eq(&io.memory_pool().unwrap(), &a),
+        "the earlier query is charged again"
+    );
+    drop(bound_a);
+    assert!(Arc::ptr_eq(&io.memory_pool().unwrap(), &session));
+}
+
+#[test]
+fn a_bound_query_pool_charges_every_clone_until_it_ends() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    rt().block_on(async {
+        let root = TreePool::new(&MemoryConfig::default());
+        let session = root.child("session", None);
+        let s = setup(IoConfig::default());
+        let io = s.io.clone().with_memory(Arc::clone(&session));
+        // A clone taken during planning (a file table) shares the binding.
+        let planned = io.clone();
+        let f = put(&s, "b", 200_000).await;
+        let tail = planned.get_tail(&f, 0).await.unwrap();
+        assert!(
+            session.reserved() >= 64 << 10,
+            "planning reads charge the session"
+        );
+        let query = session.child("q", None);
+        let bound = io.bind_query_memory(Arc::clone(&query));
+        assert!(
+            Arc::ptr_eq(&planned.memory_pool().unwrap(), &query),
+            "the clone charges the query"
+        );
+        let held = planned.get_ranges_held(&f, &[0..1000]).await.unwrap();
+        assert!(
+            query.reserved() >= 1000,
+            "the query's reads charge the query"
+        );
+        drop(tail);
+        assert_eq!(
+            session.reserved(),
+            query.reserved(),
+            "the earlier read went back"
+        );
+        drop(held);
+        assert_eq!(query.reserved(), 0);
+        drop(bound);
+        // The query is over: a clone kept past it charges the session again and holds no
+        // consumer of the query's pool.
+        assert!(Arc::ptr_eq(&planned.memory_pool().unwrap(), &session));
+        assert!(
+            !query.snapshot().entries.iter().any(|e| e.is_consumer),
+            "no consumer left in the query pool"
+        );
+        let tail = planned.get_tail(&f, 0).await.unwrap();
+        assert!(session.reserved() >= 64 << 10);
+        assert_eq!(query.reserved(), 0);
+        drop(tail);
+        // `without_memory` and `with_memory` leave their clone's binding alone.
+        let other = root.child("other", None);
+        let apart = planned.clone().without_memory();
+        assert!(apart.memory_pool().is_none());
+        let moved = planned.clone().with_memory(Arc::clone(&other));
+        assert!(Arc::ptr_eq(&moved.memory_pool().unwrap(), &other));
+        assert!(Arc::ptr_eq(&planned.memory_pool().unwrap(), &session));
+        assert_eq!(root.reserved(), 0);
+    });
+}
+
+#[test]
+fn the_first_attached_pool_is_the_runtime_memory() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let s = setup(IoConfig::default());
+    assert!(s.io.runtime_memory().is_none());
+    let first: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let second: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    s.io.scheduler().attach_memory(&first);
+    s.io.scheduler().attach_memory(&second);
+    assert!(Arc::ptr_eq(s.io.runtime_memory().unwrap(), &first));
+}
+
+#[test]
+fn a_context_without_memory_reserves_nothing_from_the_query() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    rt().block_on(async {
+        let root = TreePool::new(&MemoryConfig::default());
+        let query = root.child("q", None);
+        let s = setup(IoConfig::default());
+        let io = s.io.clone().with_memory(Arc::clone(&query));
+        let detached = io.clone().without_memory();
+        assert!(detached.memory_pool().is_none());
+        assert!(
+            io.memory_pool().is_some(),
+            "the original keeps its consumer"
+        );
+        let f = put(&s, "m", 200_000).await;
+        let tail = detached.get_tail(&f, 0).await.unwrap();
+        assert_eq!(
+            query.reserved(),
+            0,
+            "the held tail is not charged to the query"
+        );
+        assert_eq!(
+            query.peak_reserved(),
+            0,
+            "the read never reserved from the query, not even for a moment"
+        );
+        drop(tail);
+    });
+}
+
 #[test]
 fn metadata_reads_and_the_cache_are_reserved() {
     use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
@@ -1023,5 +1178,76 @@ fn read_latency_counts_every_read_attempt_to_a_remote_store_only() {
         let total: u64 = s.sched.totals().read_latency.counts().iter().sum();
         let own: u64 = s.io.counters().read_latency.counts().iter().sum();
         assert_eq!((total, own), (3, 3));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn list_from_is_recursive_sorted_and_strictly_after_the_offset() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("t/_delta_log");
+        std::fs::create_dir_all(root.join("_sidecars/deep")).unwrap();
+        // Written out of order so the store's walk order is not the answer.
+        for name in [
+            "00000000000000000002.json",
+            "_sidecars/deep/a.parquet",
+            "00000000000000000000.json",
+            "00000000000000000001.json",
+            "00000000000000000001.checkpoint.parquet",
+            "_last_checkpoint",
+        ] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
+        let sched = IoScheduler::new(IoConfig::default());
+        let id = StoreId::new("file");
+        sched.register_whole_listing_store(
+            id.clone(),
+            Arc::new(local_listing::SettledLocalFileSystem::new()) as Arc<dyn ObjectStore>,
+        );
+        let io = sched.context();
+        let dir = Path::from_absolute_path(&root).unwrap();
+        let names = |listed: Vec<ObjectMeta>| -> Vec<String> {
+            listed
+                .iter()
+                .map(|m| {
+                    m.location
+                        .as_ref()
+                        .strip_prefix(&format!("{dir}/"))
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect()
+        };
+        let offset = Path::parse(format!("{dir}/00000000000000000000.json")).unwrap();
+        let got = names(io.list_from(&id, &dir, &offset).await.unwrap());
+        assert_eq!(
+            got,
+            [
+                "00000000000000000001.checkpoint.parquet",
+                "00000000000000000001.json",
+                "00000000000000000002.json",
+                "_last_checkpoint",
+                "_sidecars/deep/a.parquet",
+            ]
+        );
+        // An offset past everything lists nothing; an offset before everything lists all.
+        let last = Path::parse(format!("{dir}/_sidecars/deep/a.parquet")).unwrap();
+        assert!(io.list_from(&id, &dir, &last).await.unwrap().is_empty());
+        let all = names(io.list_from(&id, &dir, &dir).await.unwrap());
+        assert_eq!(all.len(), 6);
+        assert!(all.windows(2).all(|w| w[0] < w[1]));
+        // A missing directory is an empty listing.
+        let missing = Path::parse(format!("{dir}/nope")).unwrap();
+        assert!(
+            io.list_from(&id, &missing, &missing)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     });
 }

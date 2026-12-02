@@ -28,18 +28,23 @@ use crate::{Expr, ExprNode, JoinStrategy, Literal, LogicalPlan, PlanNode, ReadSo
 
 type R<T> = Result<T, AnalysisError>;
 
+/// Whether a `Hint` relation is anywhere in `root` (a walk of the whole plan).
+pub(super) fn has_hint(root: &Arc<LogicalPlan>) -> bool {
+    visit_distinct(Node::Plan(root), |n| match n {
+        Node::Plan(p) if matches!(p.node, PlanNode::Hint { .. }) => {
+            std::ops::ControlFlow::Break(())
+        }
+        _ => std::ops::ControlFlow::Continue(()),
+    })
+    .is_break()
+}
+
 /// `root` with its hints resolved, and the warnings they raised.
 pub(super) fn resolve(
     root: &Arc<LogicalPlan>,
     case_sensitive: bool,
 ) -> R<(Arc<LogicalPlan>, Vec<String>)> {
-    let found = visit_distinct(Node::Plan(root), |n| match n {
-        Node::Plan(p) if matches!(p.node, PlanNode::Hint { .. }) => {
-            std::ops::ControlFlow::Break(())
-        }
-        _ => std::ops::ControlFlow::Continue(()),
-    });
-    if found.is_continue() {
+    if !has_hint(root) {
         return Ok((Arc::clone(root), Vec::new()));
     }
     let mut h = Hints {
@@ -160,7 +165,8 @@ impl Hints {
             PlanNode::SubqueryAlias { alias, .. } => Some(alias_parts(alias)),
             PlanNode::Scan(s) => match &s.source {
                 ReadSource::Table { name, .. } => Some(name.clone()),
-                ReadSource::Files { .. } => Some(Vec::new()),
+                // Neither a file read nor a local relation has a table name.
+                ReadSource::Files { .. } | ReadSource::Local(_) => Some(Vec::new()),
             },
             PlanNode::CteRef(r) => Some(vec![r.name.clone()]),
             PlanNode::JoinHint {
@@ -171,7 +177,7 @@ impl Hints {
                     PlanNode::SubqueryAlias { alias, .. } => Some(alias_parts(alias)),
                     PlanNode::Scan(s) => match &s.source {
                         ReadSource::Table { name, .. } => Some(name.clone()),
-                        ReadSource::Files { .. } => None,
+                        ReadSource::Files { .. } | ReadSource::Local(_) => None,
                     },
                     PlanNode::CteRef(r) => Some(vec![r.name.clone()]),
                     _ => None,

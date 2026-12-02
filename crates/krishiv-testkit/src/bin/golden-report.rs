@@ -109,9 +109,16 @@ fn run_cli() -> Result<(), String> {
     let mut manifest = ExclusionManifest::load(&manifest_path).map_err(|e| e.to_string())?;
     let dir = GoldenSet::tag_dir(&tag);
     let mut set = GoldenSet::scan_for(&dir, jdk).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if tag != krishiv_testkit::golden::DEFAULT_TAG {
+        manifest = manifest.restricted_to(&set);
+    }
     if let Some(name) = &only {
         set.pairs.retain(|p| p.name.contains(name.as_str()));
         manifest = ExclusionManifest::default();
+    }
+    if tag == DEFAULT_TAG {
+        // The manifest is written against the default tag; an older tag may lack a listed file.
+        manifest.validate(&set).map_err(|e| e.to_string())?;
     }
     let result = match engine_name.as_str() {
         "sql-parse" => run_with(
@@ -121,7 +128,7 @@ fn run_cli() -> Result<(), String> {
             &in_dql_scope,
         ),
         "session" => {
-            let mut engine = SessionEngine::new().map_err(|e| e.message)?;
+            let mut engine = SessionEngine::new().map_err(|e| e.message)?.with_tag(&tag);
             run_with(&mut engine as &mut dyn Engine, &set, &manifest, &|_| true)
         }
         _ => run_with(&mut RejectAllEngine, &set, &manifest, &|_| true),

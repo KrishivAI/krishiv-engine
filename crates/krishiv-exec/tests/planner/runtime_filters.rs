@@ -25,7 +25,7 @@ use proptest::prelude::*;
 use super::tpch::{Tpch, answers, expected_rows, parquet_files, parquet_tables, rows, sql};
 
 /// Configurations compared: off, the defaults, and forced forms.
-const MODES: [(&str, &[(&str, &str)]); 6] = [
+const MODES: [(&str, &[(&str, &str)]); 7] = [
     ("off", &[("krishiv.runtimeFilter.enabled", "false")]),
     ("default", &[]),
     (
@@ -52,6 +52,10 @@ const MODES: [(&str, &[(&str, &str)]); 6] = [
             ("spark.sql.optimizer.runtime.bloomFilter.enabled", "false"),
             ("krishiv.runtimeFilter.adaptive.maxPassPercent", "100"),
         ],
+    ),
+    (
+        "no-equated",
+        &[("krishiv.runtimeFilter.equatedSites", "false")],
     ),
     (
         "adaptive-off",
@@ -102,9 +106,9 @@ fn limited(bytes: usize) -> MemoryConfig {
 
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Counters {
-    rows_dropped: u64,
-    units_pruned: u64,
-    splits_skipped: u64,
+    pub(super) rows_dropped: u64,
+    pub(super) units_pruned: u64,
+    pub(super) splits_skipped: u64,
 }
 
 /// All 22 TPC-H queries return Spark's answers in every mode.
@@ -279,7 +283,7 @@ const JOINS: [&str; 14] = [
     "SELECT b.v, s.v FROM big b JOIN small s ON b.k32 = s.k32 AND b.s = s.s",
 ];
 
-fn sorted(batches: &[RecordBatch]) -> Vec<String> {
+pub(super) fn sorted(batches: &[RecordBatch]) -> Vec<String> {
     let mut r = rows(batches);
     r.sort_unstable();
     r
@@ -688,6 +692,247 @@ fn a_selective_build_estimated_large_still_filters_by_its_keys() {
     assert!(!plan.to_string().contains("(bloom)"), "{plan}");
 }
 
+/// TPC-H q18's shape: a fact table joined to a dimension, and the
+/// dimension's key cut by a `HAVING` subquery. The subquery's filter on the
+/// dimension key also reaches the fact table's scan through the inner
+/// join's `b.k64 = m.k64` (`krishiv.runtimeFilter.equatedSites`), so the
+/// fact rows of keys the subquery drops never reach the join; results do
+/// not change, and with the key off the fact scan gets only the
+/// dimension build's own filter. `v` is the row number: the subquery
+/// keeps about the keys of `small`'s first 400 rows, a few dozen of them
+/// in `big`'s and `mid`'s domain.
+#[test]
+fn a_filter_reaches_scans_through_join_key_equalities() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = 29;
+    write(
+        dir.path(),
+        "big.parquet",
+        &table(&mut rng, 60_000, 4_000, 0),
+    );
+    write(dir.path(), "mid.parquet", &table(&mut rng, 3_000, 4_000, 0));
+    write(
+        dir.path(),
+        "small.parquet",
+        &table(&mut rng, 20_000, 40_000, 0),
+    );
+    let sources = [
+        ("big", vec!["big.parquet".to_owned()]),
+        ("mid", vec!["mid.parquet".to_owned()]),
+        ("small", vec!["small.parquet".to_owned()]),
+    ];
+    let mut t = parquet_files(dir.path(), &sources, true, &rt);
+    let q = "SELECT b.v, m.v FROM big b JOIN mid m ON b.k64 = m.k64 WHERE m.k64 IN \
+             (SELECT k64 FROM small GROUP BY k64 HAVING sum(v) < 400)";
+    configured(&mut t, MODES[0].1);
+    let want = sorted(&run(&t.plan_sql(q).unwrap()).0);
+    // As in `a_selective_build_estimated_large_still_filters_by_its_keys`:
+    // no IN list or exact set, and a Bloom filter of at most 1,000 keys, so
+    // `mid`'s build (3,000 rows, estimated from its table) publishes a
+    // range only and the subquery's build (a `HAVING` guess, ~400 keys)
+    // its Bloom filter.
+    let base: &[(&str, &str)] = &[
+        ("krishiv.runtimeFilter.bloom.minApplicationRows", "0"),
+        ("krishiv.runtimeFilter.inList.maxValues", "0"),
+        ("krishiv.runtimeFilter.exactSet.maxValues", "0"),
+        ("krishiv.runtimeFilter.bloom.maxItems", "1000"),
+        ("krishiv.runtimeFilter.adaptive.maxPassPercent", "100"),
+    ];
+    let mut counts = Vec::new();
+    for on in ["true", "false"] {
+        let mut mode = base.to_vec();
+        mode.push(("krishiv.runtimeFilter.equatedSites", on));
+        configured(&mut t, &mode);
+        let plan = t.plan_sql(q).unwrap();
+        let (got, c) = run(&plan);
+        assert_eq!(sorted(&got), want, "equatedSites={on}\n{plan}");
+        let text = plan.to_string();
+        let to_big = text.matches(".default.big.k64").count();
+        counts.push((to_big, c.rows_dropped));
+    }
+    let ((on_big, on_dropped), (off_big, off_dropped)) = (counts[0], counts[1]);
+    // The subquery's filter is one more filter on the fact scan.
+    assert_eq!(on_big, off_big + 1, "{counts:?}");
+    assert!(on_dropped > off_dropped, "{counts:?}");
+}
+
+/// TPC-H q20's shape: a build cut by a `LIKE` the estimator does not model
+/// (it guesses a fifth of the rows) is estimated past `bloom.maxItems`
+/// while it holds few keys. Its Bloom form is planned and the build's
+/// actual keys decide; the same join cut by a modelled predicate with a
+/// large estimate plans none. Limits are scaled down: a Bloom filter of at
+/// most 400 keys, a probe of 4,000 rows, a build of 10,000 rows, keys in
+/// `-2000..2000`.
+#[test]
+fn a_build_cut_by_a_guessed_predicate_plans_its_bloom() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = 41;
+    write(dir.path(), "big.parquet", &table(&mut rng, 4000, 4000, 0));
+    write(
+        dir.path(),
+        "small.parquet",
+        &table(&mut rng, 10_000, 4000, 0),
+    );
+    let sources = [
+        ("big", vec!["big.parquet".to_owned()]),
+        ("small", vec!["small.parquet".to_owned()]),
+    ];
+    let mut t = parquet_files(dir.path(), &sources, true, &rt);
+    // `key-1%7-` keeps the 111 keys 17, 107, ..., 1997 (about 280 rows),
+    // estimated at 2,000 (0.2 of 10,000).
+    let q = "SELECT b.v FROM big b JOIN small s ON b.k64 = s.k64 WHERE s.s LIKE 'key-1%7-%'";
+    configured(&mut t, MODES[0].1);
+    let want = sorted(&run(&t.plan_sql(q).unwrap()).0);
+    let scaled: &[(&str, &str)] = &[
+        ("krishiv.runtimeFilter.bloom.minApplicationRows", "0"),
+        ("krishiv.runtimeFilter.inList.maxValues", "0"),
+        ("krishiv.runtimeFilter.exactSet.maxValues", "0"),
+        ("krishiv.runtimeFilter.bloom.maxItems", "400"),
+        ("krishiv.runtimeFilter.adaptive.maxPassPercent", "100"),
+    ];
+    let mut no_bloom = scaled.to_vec();
+    no_bloom.push(("spark.sql.optimizer.runtime.bloomFilter.enabled", "false"));
+    configured(&mut t, &no_bloom);
+    let (_, c_off) = run(&t.plan_sql(q).unwrap());
+    configured(&mut t, scaled);
+    let plan = t.plan_sql(q).unwrap();
+    assert!(
+        plan.to_string()
+            .contains("-> spark_catalog.default.big.k64 (bloom)"),
+        "{plan}"
+    );
+    let (got, c) = run(&plan);
+    assert_eq!(sorted(&got), want);
+    // The keys span [17, 1997], half the domain: min/max keeps that half
+    // of `big`, the Bloom filter about 3% of it.
+    assert!(
+        c.rows_dropped > c_off.rows_dropped,
+        "{c:?} {c_off:?}\n{plan}"
+    );
+    // A modelled range estimated at 3,000 rows keeps the estimate's
+    // decision: over the 400-key cap, so no Bloom is planned.
+    let q = "SELECT b.v FROM big b JOIN small s ON b.k64 = s.k64 WHERE s.v < 3000";
+    let plan = t.plan_sql(q).unwrap();
+    assert!(plan.to_string().contains("RuntimeFilter #"), "{plan}");
+    assert!(!plan.to_string().contains("(bloom)"), "{plan}");
+    let q = "SELECT b.v FROM big b JOIN small s ON b.k64 = s.k64 WHERE s.s <> 'key-1'";
+    let plan = t.plan_sql(q).unwrap();
+    assert!(plan.to_string().contains("RuntimeFilter #"), "{plan}");
+    assert!(!plan.to_string().contains("(bloom)"), "{plan}");
+}
+
+/// The fixed Bloom size of every runtime filter a join in `node` publishes.
+fn spill_bloom_sizes(node: &krishiv_exec::physical::PhysNode, out: &mut Vec<Option<u32>>) {
+    if let krishiv_exec::physical::PhysNode::HashJoin(j) = node {
+        out.extend(
+            j.runtime_filters
+                .iter()
+                .map(|f| f.options.bloom_spill_bytes),
+        );
+    }
+    for c in node.children() {
+        spill_bloom_sizes(c, out);
+    }
+}
+
+/// TPC-H q09's shape at SF1000, scaled down: a build cut by a `LIKE` holds
+/// far more keys than `bloom.maxItems` (2,800 rows against a cap of 400).
+/// Under `bloom.memoryTier` it gets a fixed Bloom sized for a quarter of the
+/// scan's 40,000 rows (well under the tier, 1/64 of the memory limit) and
+/// keeps the Bloom form past the cap, so it drops more probe rows than the
+/// range alone does without the tier; results match.
+#[test]
+fn a_guessed_build_past_the_cap_keeps_a_fixed_bloom() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = 43;
+    write(dir.path(), "big.parquet", &table(&mut rng, 40_000, 4000, 0));
+    write(
+        dir.path(),
+        "small.parquet",
+        &table(&mut rng, 10_000, 4000, 0),
+    );
+    let sources = [
+        ("big", vec!["big.parquet".to_owned()]),
+        ("small", vec!["small.parquet".to_owned()]),
+    ];
+    let mut t = parquet_files(dir.path(), &sources, true, &rt);
+    // `key-1%` keeps the keys 1, 10-19, 100-199 and 1000-1999 (about 2,800
+    // rows), estimated at 2,000 (0.2 of 10,000) and capped at 400.
+    let q = "SELECT b.v FROM big b JOIN small s ON b.k64 = s.k64 WHERE s.s LIKE 'key-1%'";
+    configured(&mut t, MODES[0].1);
+    let want = sorted(&run(&t.plan_sql(q).unwrap()).0);
+    let scaled: Vec<(&str, &str)> = vec![
+        ("krishiv.memory.limit", "256m"),
+        ("krishiv.runtimeFilter.bloom.minApplicationRows", "0"),
+        ("krishiv.runtimeFilter.inList.maxValues", "0"),
+        ("krishiv.runtimeFilter.exactSet.maxValues", "0"),
+        ("krishiv.runtimeFilter.bloom.maxItems", "400"),
+        ("krishiv.runtimeFilter.adaptive.maxPassPercent", "100"),
+    ];
+    let mut no_tier = scaled.clone();
+    no_tier.push(("krishiv.runtimeFilter.bloom.memoryTier", "false"));
+    configured(&mut t, &no_tier);
+    let plan = t.plan_sql(q).unwrap();
+    let mut sizes = Vec::new();
+    spill_bloom_sizes(plan.plan.root(), &mut sizes);
+    assert!(sizes.iter().all(Option::is_none), "{sizes:?}");
+    let (got, c_off) = run(&plan);
+    assert_eq!(sorted(&got), want);
+    configured(&mut t, &scaled);
+    let plan = t.plan_sql(q).unwrap();
+    let mut sizes = Vec::new();
+    spill_bloom_sizes(plan.plan.root(), &mut sizes);
+    // 10,000 keys at 1%: about 12 KiB, not the 4 MiB tier.
+    assert!(
+        sizes
+            .iter()
+            .any(|s| s.is_some_and(|b| b > 4096 && b < 64 << 10)),
+        "{sizes:?}\n{plan}"
+    );
+    let (got, c) = run(&plan);
+    assert_eq!(sorted(&got), want);
+    // The range keeps [1, 1999], half of `big`; the Bloom about 28% of it.
+    assert!(
+        c.rows_dropped > c_off.rows_dropped,
+        "{c:?} {c_off:?}\n{plan}"
+    );
+    // TPC-H q09's own shape: the join is shuffled (hash partitioned on the
+    // key), not broadcast. On one worker it is still one build, so it keeps
+    // the fixed Bloom too; a cut plan has none (`krishiv-scheduler`
+    // `tpch_stages.rs` `a_cut_plan_keeps_no_fixed_bloom`).
+    let mut shuffled = scaled.clone();
+    shuffled.push(("spark.sql.autoBroadcastJoinThreshold", "-1"));
+    configured(&mut t, &shuffled);
+    let plan = t.plan_sql(q).unwrap();
+    assert!(plan.to_string().contains("hashpartitioning"), "{plan}");
+    let mut sizes = Vec::new();
+    spill_bloom_sizes(plan.plan.root(), &mut sizes);
+    assert!(
+        sizes
+            .iter()
+            .any(|s| s.is_some_and(|b| b > 4096 && b < 64 << 10)),
+        "a shuffled guessed build plans no fixed Bloom: {sizes:?}\n{plan}"
+    );
+    let (got, c) = run(&plan);
+    assert_eq!(sorted(&got), want);
+    assert!(
+        c.rows_dropped > c_off.rows_dropped,
+        "{c:?} {c_off:?}\n{plan}"
+    );
+}
+
 /// The `scan_waits` of every runtime filter a join in `node` publishes.
 fn scan_waits(node: &krishiv_exec::physical::PhysNode, out: &mut Vec<bool>) {
     if let krishiv_exec::physical::PhysNode::HashJoin(j) = node {
@@ -733,8 +978,9 @@ fn a_scan_waits_only_for_a_filter_from_another_table() {
 /// `ORDER BY ... LIMIT` queries whose rows have one right answer: `v` breaks
 /// every tie. The first key is what a top-N bounds: NULLs on either side,
 /// NaN and signed zeros, decimals, strings, an `OFFSET`, a filter, and more
-/// rows than the table has.
-const TOP_N: [&str; 12] = [
+/// rows than the table has; and a first key that is not selected, which puts
+/// a column-only projection between the top-N and the scan (ClickBench q27).
+const TOP_N: [&str; 14] = [
     "SELECT k32, v FROM big ORDER BY k32, v LIMIT 5",
     "SELECT k32, v FROM big ORDER BY k32 NULLS LAST, v LIMIT 5",
     "SELECT k32, v FROM big ORDER BY k32 DESC, v LIMIT 5",
@@ -747,6 +993,8 @@ const TOP_N: [&str; 12] = [
     "SELECT k64, v FROM big ORDER BY k64, v LIMIT 5 OFFSET 3",
     "SELECT k64, v FROM big WHERE v > 10 ORDER BY k64 DESC, v LIMIT 5",
     "SELECT k32, v FROM big ORDER BY k32, v LIMIT 5000",
+    "SELECT v FROM big ORDER BY k32 DESC, v LIMIT 5",
+    "SELECT s FROM big WHERE v > 10 ORDER BY k64, s, v LIMIT 7",
 ];
 
 proptest! {
@@ -858,6 +1106,13 @@ fn a_top_n_bound_prunes_and_stays_away_from_what_it_could_change() {
     let plan = t
         .plan_sql("SELECT k32, v FROM big ORDER BY k32 NULLS LAST LIMIT 3")
         .unwrap();
+    let (_, c) = run(&plan);
+    assert!(c.units_pruned + c.rows_dropped > 0, "{c:?}\n{plan}");
+    // The key not selected: a column-only projection sits below the top-N.
+    let plan = t
+        .plan_sql("SELECT v FROM big ORDER BY k32 NULLS LAST LIMIT 3")
+        .unwrap();
+    assert!(plan.to_string().contains("bound #"), "{plan}");
     let (_, c) = run(&plan);
     assert!(c.units_pruned + c.rows_dropped > 0, "{c:?}\n{plan}");
     for q in [
@@ -1030,4 +1285,70 @@ fn a_partitioned_build_plans_its_bloom_size() {
         results.push((sorted(&got), c.rows_dropped));
     }
     assert_eq!(results[0], results[1]);
+}
+
+/// `krishiv.runtimeFilter.bloom.atScale` (gap ledger §4 item 13):
+/// a scan estimated at least 20x the build plans its Bloom filter past a
+/// lower `bloom.maxItems`; a scan below that ratio keeps the cap; results
+/// never change; left on by default, an explicitly set cap still binds.
+/// Caps are scaled down: a 100-key cap, builds of 150 (probe 4,000 rows:
+/// 26x) and 600 rows (6.7x).
+#[test]
+fn bloom_at_scale_raises_the_cap_only_for_a_large_probe() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = 31;
+    write(dir.path(), "big.parquet", &table(&mut rng, 4000, 40_000, 0));
+    write(dir.path(), "few.parquet", &table(&mut rng, 150, 40_000, 0));
+    write(dir.path(), "many.parquet", &table(&mut rng, 600, 40_000, 0));
+    let sources = [
+        ("big", vec!["big.parquet".to_owned()]),
+        ("few", vec!["few.parquet".to_owned()]),
+        ("many", vec!["many.parquet".to_owned()]),
+    ];
+    let mut t = parquet_files(dir.path(), &sources, true, &rt);
+    let base: &[(&str, &str)] = &[
+        ("krishiv.runtimeFilter.bloom.minApplicationRows", "0"),
+        ("krishiv.runtimeFilter.inList.maxValues", "0"),
+        ("krishiv.runtimeFilter.exactSet.maxValues", "0"),
+        ("krishiv.runtimeFilter.bloom.maxItems", "100"),
+        ("krishiv.runtimeFilter.adaptive.maxPassPercent", "100"),
+        // On by default; the "off" plans turn it off.
+        ("krishiv.runtimeFilter.bloom.atScale", "false"),
+    ];
+    let on = ("krishiv.runtimeFilter.bloom.atScale", "true");
+    for (build, at_scale) in [("few", true), ("many", false)] {
+        let q = format!("SELECT b.v FROM big b JOIN {build} s ON b.k64 = s.k64");
+        configured(&mut t, MODES[0].1);
+        let want = sorted(&run(&t.plan_sql(&q).unwrap()).0);
+        configured(&mut t, base);
+        let off = t.plan_sql(&q).unwrap();
+        assert!(!off.to_string().contains("(bloom)"), "{off}");
+        let mut mode = base.to_vec();
+        mode.push(on);
+        configured(&mut t, &mode);
+        let plan = t.plan_sql(&q).unwrap();
+        assert_eq!(
+            plan.to_string().contains("(bloom)"),
+            at_scale,
+            "{build}\n{plan}"
+        );
+        let (got, c) = run(&plan);
+        assert_eq!(sorted(&got), want, "{build}");
+        if at_scale {
+            // The Bloom filter holds the build's keys: it drops rows the
+            // range keeps.
+            let (_, c_off) = run(&off);
+            assert!(c.rows_dropped > c_off.rows_dropped, "{c:?} {c_off:?}");
+        }
+    }
+    // On by default (not set): the explicitly set 100-key cap still binds.
+    let defaulted: Vec<_> = base.iter().copied().filter(|(k, _)| *k != on.0).collect();
+    configured(&mut t, &defaulted);
+    let q = "SELECT b.v FROM big b JOIN few s ON b.k64 = s.k64";
+    let plan = t.plan_sql(q).unwrap();
+    assert!(!plan.to_string().contains("(bloom)"), "{plan}");
 }

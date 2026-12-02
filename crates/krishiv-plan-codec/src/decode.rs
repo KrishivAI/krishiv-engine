@@ -20,9 +20,11 @@ use krishiv_exec::physical::{
 };
 use krishiv_exec::physical::{
     ExchangeFilterPlan, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage, ProbeSelect,
-    SharedId, SharedPlan,
+    SharedId, SharedPlan, TableWriteRequest,
 };
-use krishiv_exec::planner::ExplainNode;
+use krishiv_exec::planner::{
+    ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest,
+};
 use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
     WindowFunctionPlan, WindowPlan,
@@ -37,10 +39,12 @@ use krishiv_plan::{
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
+use crate::decode_sketch::ThetaKind;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
 use crate::{EPOCH, FORMAT_VERSION, Limits};
+use krishiv_exec::aggregate::KllType;
 
 /// Decodes `krishiv.plan.v1` bytes under the default [`Limits`], with every
 /// feature this build implements.
@@ -312,6 +316,14 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
     {
         return Err(corrupt("an unknown binary output style"));
     }
+    // Likewise the version: absent means Spark 4.2 (every plan written before the feature), so
+    // an encoder never sends "4.2". The lines are `krishiv_kernels::SparkVersion::ALL` but 4.2
+    // (`spark_version_lines_match_the_kernels` keeps them equal).
+    if let Some(line) = env.spark_version.as_deref()
+        && !matches!(line, "4.0" | "4.1" | "4.3")
+    {
+        return Err(corrupt("an unknown Spark version"));
+    }
     let env = ExprEnv {
         ansi: env.ansi,
         // The wire carries the flag for the `legacy_statistical_aggregate`
@@ -328,7 +340,15 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         legacy_java_charsets: env.legacy_java_charsets.unwrap_or(false),
         legacy_coding_error_action: env.legacy_coding_error_action.unwrap_or(false),
         legacy_time_parser: env.legacy_time_parser.unwrap_or(false),
+        // Absent: a plan written before the field, whose calls dropped an offset's seconds (or a
+        // plan without the calls, where the flag changes nothing and false round-trips).
+        no_second_offsets: !env.second_offsets.unwrap_or_else(|| {
+            !crate::features::formats_offsets(
+                std::iter::once(&root).chain(shared.iter().map(|s| &s.plan)),
+            )
+        }),
         binary_output_style: env.binary_output_style.as_deref().map(std::sync::Arc::from),
+        spark_version: env.spark_version.as_deref().map(std::sync::Arc::from),
     };
     if !env.zone_name_matches_zone() {
         return Err(corrupt("a session zone name that is not its offset"));
@@ -389,18 +409,16 @@ fn expr_children(m: &pb::Expr) -> impl Iterator<Item = u32> + '_ {
 /// `i` as an index into a table of `len` entries.
 fn slot(i: u32, len: usize) -> Result<usize> {
     let at = usize::try_from(i).map_err(|_| corrupt("an index out of range"))?;
-    if at < len {
-        Ok(at)
-    } else {
-        Err(corrupt("a reference to a later or missing entry"))
-    }
+    (at < len)
+        .then_some(at)
+        .ok_or_else(|| corrupt("a reference to a later or missing entry"))
 }
 
-fn usize_of(v: u64) -> Result<usize> {
+pub(crate) fn usize_of(v: u64) -> Result<usize> {
     usize::try_from(v).map_err(|_| corrupt("a count or index out of range"))
 }
 
-fn usizes(v: &[u64]) -> Result<Vec<usize>> {
+pub(crate) fn usizes(v: &[u64]) -> Result<Vec<usize>> {
     v.iter().map(|i| usize_of(*i)).collect()
 }
 
@@ -532,6 +550,35 @@ impl Decoder {
                 offset: l.offset,
                 limit: l.limit,
             },
+            Kind::Tail(t) => crate::decode_tail::tail(self.boxed(t.input)?, t),
+            Kind::Sample(s) => {
+                // The planner writes finite bounds with `0 <= lower <= upper`,
+                // or `lower = 0` over a negative `upper`: a fraction within
+                // Spark's rounding epsilon below zero, an empty range of draws.
+                if !(s.lower.is_finite()
+                    && s.upper.is_finite()
+                    && 0.0 <= s.lower
+                    && (s.lower <= s.upper || s.lower == 0.0))
+                {
+                    return Err(CodecError::Corrupt(format!(
+                        "a sample's bounds [{}, {}) are not a range of draws",
+                        s.lower, s.upper
+                    )));
+                }
+                PhysNode::Sample {
+                    input: self.boxed(s.input)?,
+                    lower: s.lower,
+                    upper: s.upper,
+                    seed: s.seed,
+                }
+            }
+            Kind::CollectMetrics(m) => PhysNode::CollectMetrics {
+                input: self.boxed(m.input)?,
+                name: m.name.clone(),
+                measure: self.boxed(m.measure)?,
+                instance: m.instance,
+                limit: m.limit,
+            },
             Kind::ReplicateRows(r) => PhysNode::ReplicateRows {
                 input: self.boxed(r.input)?,
                 layout: layout(&r.layout),
@@ -552,6 +599,72 @@ impl Decoder {
                     })
                     .collect::<Result<_>>()?,
             },
+            Kind::PythonMap(p) => PhysNode::PythonMap {
+                input: self.boxed(p.input)?,
+                udf: python_relation(required(&p.udf, "a Python relation UDF")?)?,
+            },
+            Kind::PythonUdtf(p) => PhysNode::PythonUdtf {
+                input: self.boxed(p.input)?,
+                udf: python_relation(required(&p.udf, "a Python relation UDF")?)?,
+                call: krishiv_exec::physical::PythonUdtfPlan {
+                    arg_names: p.arg_names.iter().map(|n| n.name.clone()).collect(),
+                    table: p
+                        .table
+                        .as_ref()
+                        .map(|t| {
+                            let table = krishiv_exec::physical::PythonUdtfTable {
+                                position: usize_of(t.position)?,
+                                columns: usizes(&t.columns)?,
+                                names: t.names.clone(),
+                                partition_child_indexes: usizes(&t.partition_child_indexes)?,
+                            };
+                            // One struct of named input columns, at an argument's place.
+                            if table.names.len() != table.columns.len()
+                                || table.position >= p.arg_names.len()
+                                || table
+                                    .partition_child_indexes
+                                    .iter()
+                                    .any(|&i| i >= table.columns.len())
+                            {
+                                return Err(corrupt(
+                                    "a Python UDTF TABLE argument of uneven shape",
+                                ));
+                            }
+                            Ok(table)
+                        })
+                        .transpose()?,
+                    carried: usizes(&p.carried)?,
+                    analyzed: p.analyzed.clone(),
+                },
+            },
+            Kind::PythonGroupMap(p) => PhysNode::PythonGroupMap {
+                input: self.boxed(p.input)?,
+                keys: usizes(&p.keys)?,
+                udf: python_relation(required(&p.udf, "a Python relation UDF")?)?,
+            },
+            Kind::PythonCoGroupMap(p) => PhysNode::PythonCoGroupMap {
+                input: self.boxed(p.input)?,
+                keys: usizes(&p.keys)?,
+                side: usize_of(p.side)?,
+                udf: python_relation(required(&p.udf, "a Python relation UDF")?)?,
+            },
+            Kind::PythonAggregate(p) => PhysNode::PythonAggregate {
+                input: self.boxed(p.input)?,
+                layout: layout(&p.layout),
+                keys: usizes(&p.keys)?,
+                key_values: usizes(&p.key_values)?,
+                window: p.window.as_ref().map(|w| w.bounded.clone()),
+                calls: p
+                    .calls
+                    .iter()
+                    .map(|c| {
+                        Ok(PythonCallPlan {
+                            call: self.expr_ref(c.call)?,
+                            output: AttrId(c.output),
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            },
             Kind::Generate(g) => PhysNode::Generate {
                 input: self.boxed(g.input)?,
                 layout: layout(&g.layout),
@@ -560,6 +673,7 @@ impl Decoder {
                     PosExplode => krishiv_plan::GeneratorKind::PosExplode,
                     Inline => krishiv_plan::GeneratorKind::Inline,
                     VariantExplode => krishiv_plan::GeneratorKind::VariantExplode,
+                    PythonUdtf => krishiv_plan::GeneratorKind::PythonUdtf,
                 })?,
                 outer: g.outer,
                 arg: self.expr_ref(g.arg)?,
@@ -628,6 +742,69 @@ impl Decoder {
                 write: w.write.as_ref().map(write_plan).transpose()?,
             },
             Kind::Exchange(e) => PhysNode::Exchange(self.exchange(e)?),
+            Kind::TableWrite(t) => self.table_write(t)?,
+        })
+    }
+
+    fn table_write(&mut self, t: &pb::TableWriteNode) -> Result<PhysNode> {
+        use pb::table_write_node::Request;
+        let table = required(&t.table, "a written table")?;
+        let options = |entries: &[pb::MapLiteralEntry]| {
+            entries
+                .iter()
+                .map(|e| (e.key.clone(), e.value.clone()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let request = match required(&t.request, "a write request")? {
+            Request::Write(w) => {
+                let filter = w.filter.map(|i| self.expr_ref(i)).transpose()?;
+                let mode = enum_map!(pb::TableWriteMode, w.mode, "write mode", {
+                    Append => WriteMode::Append,
+                    Truncate => WriteMode::Truncate,
+                    OverwriteByFilter => WriteMode::OverwriteByFilter(
+                        filter.clone().ok_or_else(|| corrupt("an overwrite by filter without its filter"))?,
+                    ),
+                    OverwriteDynamic => WriteMode::OverwriteDynamic,
+                })?;
+                if filter.is_some() && !matches!(mode, WriteMode::OverwriteByFilter(_)) {
+                    return Err(corrupt("a write filter on a mode that takes none"));
+                }
+                let mut request =
+                    WriteRequest::new(mode, w.table_name.clone(), schema_from(&w.input_schema)?);
+                request.options = options(&w.options);
+                request.write_id.clone_from(&w.write_id);
+                TableWriteRequest::Write(request)
+            }
+            Request::RowLevel(r) => {
+                let op = enum_map!(pb::RowLevelOperation, r.op, "row-level operation", {
+                    Delete => RowLevelOperation::Delete,
+                    Update => RowLevelOperation::Update,
+                    Merge => RowLevelOperation::Merge,
+                })?;
+                let mut request = RowLevelWrite::new(
+                    op,
+                    r.table_name.clone(),
+                    schema_from(&r.input_schema)?,
+                    r.touched.clone(),
+                    r.read_filter.map(|i| self.expr_ref(i)).transpose()?,
+                );
+                request.options = options(&r.options);
+                request.write_id.clone_from(&r.write_id);
+                TableWriteRequest::RowLevel(request)
+            }
+        };
+        Ok(PhysNode::TableWrite {
+            input: self.boxed(t.input)?,
+            table: Scan {
+                source: read_source(required(&table.source, "a written table's source")?)?,
+                output: table
+                    .output
+                    .iter()
+                    .map(bound_column)
+                    .collect::<Result<_>>()?,
+                version: table.version.map(TableVersion),
+            },
+            request,
         })
     }
 
@@ -793,6 +970,13 @@ impl Decoder {
             null_safe: j.null_safe.clone(),
             residual: self.residual(j.residual.as_ref())?,
             single_match: j.single_match,
+            as_of: match &j.as_of {
+                None => None,
+                Some(a) => Some(krishiv_exec::AsOfMergeSpec {
+                    distance: self.residual(a.distance.as_ref())?,
+                    ..crate::decode_asof::as_of_merge(a)?
+                }),
+            },
         })
     }
 
@@ -809,6 +993,7 @@ impl Decoder {
                         id: f.id,
                         key: 0,
                         options: f.options,
+                        bound_column: None,
                     })?
                     .options;
                     Ok(ExchangeFilterPlan {
@@ -867,6 +1052,7 @@ impl Decoder {
                 max_pass_rate: row_stage.max_pass_rate,
             },
             row_id: s.row_id,
+            decided: None,
         })
     }
 
@@ -1085,6 +1271,11 @@ fn window_function(f: &pb::WindowFunctionPlan) -> Result<WindowFunctionPlan> {
                 data_type: type_from(&o.data_type)?,
             }
         }
+        Function::CounterDiff(o) => WindowFunction::CounterDiff {
+            counter: usize_of(o.counter)?,
+            start_time: o.start_time.map(usize_of).transpose()?,
+            data_type: type_from(&o.data_type)?,
+        },
     };
     let frame = required(&f.frame, "a window frame")?;
     let bound = |b: i32, offset: i64, range: &[u8]| {
@@ -1169,6 +1360,28 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         AnyValue => AggregateFunction::AnyValue { ignore_nulls: ignore },
         MaxBy => AggregateFunction::MaxBy,
         MinBy => AggregateFunction::MinBy,
+        MaxByKeyFirst => AggregateFunction::MaxByKeyFirst,
+        MinByKeyFirst => AggregateFunction::MinByKeyFirst,
+        BitmapConstructAgg => AggregateFunction::BitmapConstructAgg,
+        BitmapOrAgg => AggregateFunction::BitmapOrAgg,
+        BitmapAndAgg => AggregateFunction::BitmapAndAgg,
+        HllSketchAgg => crate::decode_sketch::hll_sketch_function(a, true)?,
+        HllUnionAgg => crate::decode_sketch::hll_sketch_function(a, false)?,
+        ThetaSketchAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Sketch)?,
+        ThetaUnionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Union)?,
+        ThetaIntersectionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Intersection)?,
+        TupleSketchAggDouble => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Sketch, false)?,
+        TupleSketchAggInteger => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Sketch, true)?,
+        TupleUnionAggDouble => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Union, false)?,
+        TupleUnionAggInteger => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Union, true)?,
+        TupleIntersectionAggDouble => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Intersection, false)?,
+        TupleIntersectionAggInteger => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Intersection, true)?,
+        KllSketchAggBigint => crate::decode_sketch::kll_sketch_function(a, KllType::Bigint, true)?,
+        KllSketchAggFloat => crate::decode_sketch::kll_sketch_function(a, KllType::Float, true)?,
+        KllSketchAggDouble => crate::decode_sketch::kll_sketch_function(a, KllType::Double, true)?,
+        KllMergeAggBigint => crate::decode_sketch::kll_sketch_function(a, KllType::Bigint, false)?,
+        KllMergeAggFloat => crate::decode_sketch::kll_sketch_function(a, KllType::Float, false)?,
+        KllMergeAggDouble => crate::decode_sketch::kll_sketch_function(a, KllType::Double, false)?,
         Listagg => if a.listagg_desc.len() != a.listagg_nulls_first.len() {
             return Err(corrupt("a listagg state of another shape than its orders"));
         } else {
@@ -1182,10 +1395,11 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
                     .collect(),
             }
         },
-        Percentile => percentile_function(a)?,
-        PercentileApprox => percentile_approx_function(a)?,
-        PercentileDisc => percentile_disc_function(a)?,
-        ApproxCountDistinct => hll_function(a)?,
+        Percentile => crate::decode_aggregate::percentile_function(a)?,
+        PercentileApprox => crate::decode_aggregate::percentile_approx_function(a)?,
+        PercentileDisc => crate::decode_aggregate::percentile_disc_function(a)?,
+        ApproxCountDistinct => crate::decode_aggregate::hll_function(a)?,
+        HistogramNumeric => crate::decode_aggregate::histogram_function(a)?,
         Udf => AggregateFunction::Udf(Box::new(udaf_call(a.udaf.as_deref())?)),
     })?;
     if a.udaf.is_some() && !matches!(function, AggregateFunction::Udf(_)) {
@@ -1279,85 +1493,6 @@ fn udaf_call(u: Option<&pb::UdafCall>) -> Result<UdafCall> {
     })
 }
 
-/// A `percentile` function from its wire form: the percentages must be
-/// present, finite and in `[0.0, 1.0]` (the analyzer folds them), and no
-/// parameter of another variant may be set.
-fn percentile_function(a: &pb::AggregateExpr) -> Result<AggregateFunction> {
-    let bad = || corrupt("a `percentile` of bad parameters");
-    if a.percentile_accuracy != 0 || a.percentile_legacy || a.hll_precision != 0 {
-        return Err(bad());
-    }
-    if (a.percentages.is_empty() && !a.percentile_array)
-        || a.percentages
-            .iter()
-            .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
-    {
-        return Err(bad());
-    }
-    Ok(AggregateFunction::Percentile {
-        percentages: a.percentages.clone(),
-        array: a.percentile_array,
-        reverse: a.percentile_reverse,
-    })
-}
-
-/// A `percentile_approx` function from its wire form.
-fn percentile_approx_function(a: &pb::AggregateExpr) -> Result<AggregateFunction> {
-    let bad = || corrupt("a `percentile_approx` of bad parameters");
-    if a.percentile_reverse || a.percentile_legacy || a.hll_precision != 0 {
-        return Err(bad());
-    }
-    if a.percentile_accuracy <= 0
-        || (a.percentages.is_empty() && !a.percentile_array)
-        || a.percentages
-            .iter()
-            .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
-    {
-        return Err(bad());
-    }
-    Ok(AggregateFunction::PercentileApprox {
-        percentages: a.percentages.clone(),
-        array: a.percentile_array,
-        accuracy: a.percentile_accuracy,
-    })
-}
-
-/// A `percentile_disc` function from its wire form: one percentage.
-fn percentile_disc_function(a: &pb::AggregateExpr) -> Result<AggregateFunction> {
-    let bad = || corrupt("a `percentile_disc` of bad parameters");
-    if a.percentile_accuracy != 0 || a.hll_precision != 0 {
-        return Err(bad());
-    }
-    if (a.percentages.is_empty() && !a.percentile_array)
-        || a.percentages
-            .iter()
-            .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
-    {
-        return Err(bad());
-    }
-    Ok(AggregateFunction::PercentileDisc {
-        percentages: a.percentages.clone(),
-        array: a.percentile_array,
-        reverse: a.percentile_reverse,
-        legacy: a.percentile_legacy,
-    })
-}
-
-/// An `approx_count_distinct` function from its wire form.
-fn hll_function(a: &pb::AggregateExpr) -> Result<AggregateFunction> {
-    let bad = || corrupt("an `approx_count_distinct` of bad parameters");
-    if !a.percentages.is_empty()
-        || a.percentile_array
-        || a.percentile_reverse
-        || a.percentile_accuracy != 0
-        || a.percentile_legacy
-        || !(4..=30).contains(&a.hll_precision)
-    {
-        return Err(bad());
-    }
-    Ok(AggregateFunction::ApproxCountDistinct { p: a.hll_precision })
-}
-
 fn join_type(t: i32) -> Result<JoinType> {
     enum_map!(pb::JoinType, t, "join type", {
         Inner => JoinType::Inner,
@@ -1409,6 +1544,11 @@ fn partitioning(p: &pb::Partitioning) -> Result<Partitioning> {
 
 fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
     let o = required(&f.options, "filter options")?;
+    // A bound column is one side of a residual's comparison: a two-sided
+    // range over it would drop probe rows the residual keeps.
+    if f.bound_column.is_some() && o.side == pb::RangeSide::Both as i32 {
+        return Err(corrupt("a bound column on a two-sided range"));
+    }
     Ok(JoinFilterPlan {
         id: FilterId(f.id),
         key: usize_of(f.key)?,
@@ -1422,7 +1562,15 @@ fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
             bloom_fpp: o.bloom_fpp,
             bloom_max_fpp: o.bloom_max_fpp,
             bloom_bytes: o.bloom_bytes,
+            bloom_spill_bytes: o.bloom_spill_bytes,
+            side: match pb::RangeSide::try_from(o.side) {
+                Ok(pb::RangeSide::Both) => krishiv_io::RangeSide::Both,
+                Ok(pb::RangeSide::Upper) => krishiv_io::RangeSide::Upper,
+                Ok(pb::RangeSide::Lower) => krishiv_io::RangeSide::Lower,
+                Err(_) => return Err(corrupt("an unknown range side")),
+            },
         },
+        column: f.bound_column.map(usize_of).transpose()?,
     })
 }
 
@@ -1447,11 +1595,34 @@ fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
             name: t.name.clone(),
             options: options(&t.options)?,
         },
-        Kind::Files(f) => ReadSource::Files {
-            format: f.format.clone(),
-            paths: f.paths.iter().map(option).collect::<Result<_>>()?,
-            options: options(&f.options)?,
-        },
+        Kind::Files(f) => {
+            let files = ReadSource::files(
+                f.format.clone(),
+                f.paths.iter().map(option).collect::<Result<_>>()?,
+                options(&f.options)?,
+            );
+            match f.schema.as_ref().map(spark_type).transpose()? {
+                None => files,
+                Some(DataType::Struct(schema)) => files.with_schema(schema),
+                Some(_) => return Err(corrupt("a declared file schema that is not a struct")),
+            }
+        }
+        Kind::Local(l) => {
+            let hash: [u8; 32] = l
+                .hash
+                .as_slice()
+                .try_into()
+                .map_err(|_| corrupt("a local relation hash that is not 32 bytes"))?;
+            let batches = usize::try_from(l.batches)
+                .map_err(|_| corrupt("a local relation batch count that does not fit"))?;
+            ReadSource::Local(krishiv_plan::LocalRelation::from_decoded(
+                schema_from(&l.schema)?,
+                hash,
+                batches,
+                l.rows,
+                l.bytes,
+            ))
+        }
     })
 }
 
@@ -1499,7 +1670,17 @@ fn write_plan(m: &pb::WritePlan) -> Result<WritePlan> {
                 Ok((usize_of(c.column)?, spark_type(t)?))
             })
             .collect::<Result<_>>()?,
+        bucket: crate::decode_bucket::bucket_of(m.bucket.as_ref())?,
     })
+}
+
+/// The precision of a nanosecond timestamp kind: 7 to 9 (a lower one is the
+/// microsecond kind, so it never travels as these).
+fn nanos_precision(p: u32) -> Result<u8> {
+    match u8::try_from(p) {
+        Ok(p @ 7..=9) => Ok(p),
+        _ => Err(corrupt("an invalid nanosecond timestamp type")),
+    }
 }
 
 fn spark_type(t: &pb::DataType) -> Result<DataType> {
@@ -1521,6 +1702,12 @@ fn spark_type(t: &pb::DataType) -> Result<DataType> {
         TimestampNtz => DataType::TimestampNtz,
         Nested => nested(t)?,
         Time => DataType::time(t.precision).map_err(|_| corrupt("an invalid time type"))?,
+        TimestampNanos => DataType::TimestampNanos {
+            precision: nanos_precision(t.precision)?,
+        },
+        TimestampNtzNanos => DataType::TimestampNtzNanos {
+            precision: nanos_precision(t.precision)?,
+        },
         Geometry => DataType::geometry(Srid::from_i32(t.srid))
             .map_err(|_| corrupt("an invalid geometry type"))?,
         Geography => DataType::geography(Srid::from_i32(t.srid))
@@ -1530,10 +1717,13 @@ fn spark_type(t: &pb::DataType) -> Result<DataType> {
         CalendarInterval => DataType::CalendarInterval,
         CollatedString => collated_string(t)?,
         Variant => DataType::Variant,
+        Udt => crate::decode_udt::udt(t)?,
     })?;
     let (precision, scale, srid) = match data_type {
         DataType::Decimal(_) => (true, true, false),
-        DataType::Time { .. } => (true, false, false),
+        DataType::Time { .. }
+        | DataType::TimestampNanos { .. }
+        | DataType::TimestampNtzNanos { .. } => (true, false, false),
         DataType::Geometry { .. } | DataType::Geography { .. } => (false, false, true),
         _ => (false, false, false),
     };
@@ -1550,7 +1740,7 @@ fn spark_type(t: &pb::DataType) -> Result<DataType> {
     {
         return Err(corrupt("a type parameter on a type that has none"));
     }
-    if !data_type.is_nested() && !t.json.is_empty() {
+    if !data_type.is_nested() && !matches!(data_type, DataType::Udt(_)) && !t.json.is_empty() {
         return Err(corrupt("a JSON form on a type that is not nested"));
     }
     if !matches!(data_type, DataType::CollatedString(_)) && !t.collation.is_empty() {
@@ -1562,8 +1752,12 @@ fn spark_type(t: &pb::DataType) -> Result<DataType> {
 }
 
 /// A collated string type from its collation's canonical name: only the
-/// form the encoder writes, so the plan encodes to the same bytes.
+/// form the encoder writes, so the plan encodes to the same bytes. The
+/// INDETERMINATE collation is `null`.
 fn collated_string(t: &pb::DataType) -> Result<DataType> {
+    if t.collation == Collation::INDETERMINATE.name() {
+        return Ok(DataType::CollatedString(Collation::INDETERMINATE));
+    }
     match Collation::parse(&t.collation) {
         Ok(c) if !c.is_utf8_binary() && !c.is_indeterminate() && c.name() == t.collation => {
             Ok(DataType::CollatedString(c))
@@ -1585,8 +1779,9 @@ fn interval_day_time(t: &pb::DataType) -> Result<DataType> {
 /// A nested type from its Spark JSON (depth-bounded by `from_json`).
 fn nested(t: &pb::DataType) -> Result<DataType> {
     // Only the canonical form the encoder writes: bytes decode to a plan
-    // that encodes to the same bytes.
-    match DataType::from_json(&t.json) {
+    // that encodes to the same bytes. The canonical reading also takes the
+    // INDETERMINATE collation (`string collate null`), which `from_json` refuses.
+    match DataType::from_canonical_json(&t.json) {
         Ok(d) if d.is_nested() && d.json() == t.json => Ok(d),
         _ => Err(corrupt("an invalid nested type")),
     }
@@ -1601,7 +1796,24 @@ fn narrow<T: TryFrom<i32>>(v: i32) -> Result<T> {
 }
 
 fn literal(l: &pb::Literal) -> Result<Literal> {
+    literal_at(l, 0)
+}
+
+/// `l`, `depth` literals inside a nested literal: the type bounds the depth of
+/// a valid one, and the bound keeps a hostile chain from recursing further.
+fn literal_at(l: &pb::Literal, depth: usize) -> Result<Literal> {
     use pb::literal::Kind;
+    if depth > DataType::MAX_NESTING_DEPTH {
+        return Err(corrupt("a nested literal deeper than a type may be"));
+    }
+    let member = |m: &pb::Literal| {
+        // The options map is its own feature and never a member (the encoder
+        // refuses it).
+        if matches!(m.kind, Some(Kind::Map(_))) {
+            return Err(corrupt("an options map inside a nested literal"));
+        }
+        literal_at(m, depth + 1)
+    };
     Ok(match required(&l.kind, "a literal kind")? {
         Kind::Null(n) => Literal::Null(n.data_type.as_ref().map(spark_type).transpose()?),
         Kind::Boolean(v) => Literal::Boolean(*v),
@@ -1665,6 +1877,43 @@ fn literal(l: &pb::Literal) -> Result<Literal> {
                 .map(|e| (e.key.clone(), e.value.clone()))
                 .collect(),
         ),
+        Kind::Array(v) => {
+            let DataType::Array(t) = spark_type(required(&v.data_type, "an array literal type")?)?
+            else {
+                return Err(corrupt("an array literal whose type is not an array"));
+            };
+            Literal::array(
+                (*t).clone(),
+                v.elements.iter().map(member).collect::<Result<_>>()?,
+            )
+            .map_err(|_| corrupt("an array literal that does not fit its type"))?
+        }
+        Kind::KeyValueMap(v) => {
+            let DataType::Map(t) = spark_type(required(&v.data_type, "a map literal type")?)?
+            else {
+                return Err(corrupt("a map literal whose type is not a map"));
+            };
+            let entries = v
+                .entries
+                .iter()
+                .map(|e| {
+                    Ok((
+                        member(required(&e.key, "a map literal key")?)?,
+                        member(required(&e.value, "a map literal value")?)?,
+                    ))
+                })
+                .collect::<Result<_>>()?;
+            Literal::key_value_map((*t).clone(), entries)
+                .map_err(|_| corrupt("a map literal that does not fit its type"))?
+        }
+        Kind::Struct(v) => {
+            let DataType::Struct(t) = spark_type(required(&v.data_type, "a struct literal type")?)?
+            else {
+                return Err(corrupt("a struct literal whose type is not a struct"));
+            };
+            Literal::struct_value(t, v.fields.iter().map(member).collect::<Result<_>>()?)
+                .map_err(|_| corrupt("a struct literal that does not fit its type"))?
+        }
     })
 }
 
@@ -1682,4 +1931,44 @@ fn day_time_field(v: i32) -> Result<DayTimeField> {
         Minute => DayTimeField::Minute,
         Second => DayTimeField::Second,
     })
+}
+
+/// A Python relation node's UDF, frame sides and declared result.
+fn python_relation(p: &pb::PythonRelation) -> Result<krishiv_exec::physical::PythonRelationPlan> {
+    let u = required(&p.udf, "a Python relation UDF identity")?;
+    let udf = krishiv_plan::PythonUdfRef {
+        name: u.name.clone(),
+        version: u32::try_from(u.version)
+            .map_err(|_| corrupt("a Python UDF version out of range"))?,
+        eval_type: PythonEvalType::from_code(u.eval_type)
+            .ok_or_else(|| corrupt("an unknown Python UDF eval type"))?,
+        thread_safe: u.thread_safe,
+        deterministic: p.deterministic,
+    };
+    let sides = p
+        .sides
+        .iter()
+        .map(|s| {
+            if s.names.len() != s.columns.len() || s.types.len() != s.columns.len() {
+                return Err(corrupt("a Python frame side of uneven lengths"));
+            }
+            Ok(krishiv_exec::physical::PythonFrameSide {
+                columns: usizes(&s.columns)?,
+                names: s.names.clone(),
+                types: s.types.iter().map(spark_type).collect::<Result<_>>()?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let output = p
+        .output
+        .iter()
+        .map(|c| {
+            Ok(krishiv_exec::physical::PythonOutputColumn {
+                name: c.name.clone(),
+                data_type: spark_type(required(&c.data_type, "a Python result type")?)?,
+                nullable: c.nullable,
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(krishiv_exec::physical::PythonRelationPlan { udf, sides, output })
 }

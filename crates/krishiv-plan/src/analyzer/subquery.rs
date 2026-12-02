@@ -41,7 +41,7 @@ use krishiv_types::DataType;
 
 use super::bind::{addr, unsupported};
 use super::catalog::{FunctionLookup, FunctionRegistry};
-use super::exprs::{builtin_name, literal_type, pretty};
+use super::exprs::{builtin_name, has_key, literal_type, pretty};
 use super::ops::{MAX_ID, col_expr};
 use super::subquery_shapes::{
     Bounded, aggregates_below, bounded, check_in, constant_side, fold_one_row_bounds,
@@ -422,7 +422,17 @@ pub(super) fn typed(e: &Expr) -> (Option<DataType>, bool) {
         ) => (Some(c.data_type.clone()), c.nullable),
         ExprNode::Resolved(ResolvedExpr::Function(f)) => (Some(f.data_type.clone()), f.nullable),
         ExprNode::Literal(v) => (literal_type(v), matches!(v, Literal::Null(_))),
-        ExprNode::Cast { expr, to, .. } => (Some(to.clone()), typed(expr).1),
+        ExprNode::Cast { expr, to, mode } => {
+            let (from, nullable) = typed(expr);
+            let adds = from.is_some_and(|from| {
+                if *mode == crate::CastMode::Try {
+                    super::coerce::try_nullable(&from, to)
+                } else {
+                    super::coerce::force_nullable(&from, to)
+                }
+            });
+            (Some(to.clone()), nullable || adds)
+        }
         ExprNode::Window(w) => typed(&w.function),
         _ => (None, true),
     }
@@ -443,6 +453,40 @@ fn call(op: Builtin, args: Vec<Arc<Expr>>, data_type: DataType, nullable: bool) 
             deterministic: true,
         },
     ))))
+}
+
+/// `a <=> b` (or `=`) over the comparison keys when the values are collated strings (the plain
+/// operator is what the analyzer's guard refuses), else over the values.
+pub(super) fn keyed_eq(op: Builtin, a: Arc<Expr>, b: Arc<Expr>) -> Arc<Expr> {
+    let keyed = |e: Arc<Expr>| -> Arc<Expr> {
+        let Some(t) = typed(&e).0.filter(|t| t.is_collated_string() && has_key(t)) else {
+            return e;
+        };
+        let profile = SparkProfile::ALL.into_iter().max().unwrap_or_default();
+        let krishiv_functions::registry::Lookup::Found(def) =
+            krishiv_functions::registry::builtins().lookup("__collation_key", profile)
+        else {
+            return e;
+        };
+        let name = Arc::new(Expr::new(ExprNode::Literal(Literal::String(t.sql()))));
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+            ResolvedFunction {
+                id: FunctionId::Registry {
+                    name: def.name.to_owned(),
+                    id: def.id,
+                },
+                kind: FunctionKind::Scalar,
+                args: vec![e, name],
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type: t.collation_key_type(),
+                nullable: true,
+                deterministic: true,
+            },
+        ))))
+    };
+    boolean(op, vec![keyed(a), keyed(b)])
 }
 
 pub(super) fn boolean(op: Builtin, args: Vec<Arc<Expr>>) -> Arc<Expr> {
@@ -686,7 +730,7 @@ impl Rewriter {
             SubqueryKind::Exists => (JoinKind::LeftSemi, Vec::new(), false),
             SubqueryKind::In(values) if negated => (JoinKind::LeftAnti, values.clone(), true),
             SubqueryKind::In(values) => (JoinKind::LeftSemi, values.clone(), false),
-            SubqueryKind::Scalar => return None,
+            SubqueryKind::Scalar | SubqueryKind::Table(_) => return None,
         };
         Some(Pred {
             kind,
@@ -969,7 +1013,7 @@ impl Rewriter {
             let corr = inner_keys
                 .into_iter()
                 .zip(outer_keys)
-                .map(|(i, o)| boolean(Builtin::EqNullSafe, vec![i, o]))
+                .map(|(i, o)| keyed_eq(Builtin::EqNullSafe, i, o))
                 .collect();
             (inner, corr)
         } else {
@@ -1201,7 +1245,7 @@ impl Rewriter {
                         check_in(values, sub.origin)?;
                         true
                     }
-                    SubqueryKind::Scalar => false,
+                    SubqueryKind::Scalar | SubqueryKind::Table(_) => false,
                 };
                 if wanted && seen.insert((addr(&*sub), null_aware)) {
                     out.push((Arc::clone(&sub), null_aware));
@@ -1225,7 +1269,7 @@ impl Rewriter {
             let corr = inner_keys
                 .into_iter()
                 .zip(outer_keys)
-                .map(|(i, o)| boolean(Builtin::EqNullSafe, vec![i, o]))
+                .map(|(i, o)| keyed_eq(Builtin::EqNullSafe, i, o))
                 .collect();
             (inner, corr)
         } else {

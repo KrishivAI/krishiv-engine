@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Per-query spill scopes and the target of a write.
+//! Per-query spill scopes, the column check of a write's schema, the target of a write and its job id
+//! (the worker context a query's plans run with is `session/env.rs`).
 
 use super::*;
 
@@ -10,11 +11,42 @@ use super::*;
 /// query's operators and streams are dropped (cancellation included).
 pub(super) struct QuerySpill {
     pub(super) state: Arc<SessionState>,
+    /// Where this query's spill set-up failure is kept for its memory error (PY-078).
+    pub(super) failure: Arc<Mutex<Option<KrishivError>>>,
 }
 
 impl fmt::Debug for QuerySpill {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QuerySpill").finish_non_exhaustive()
+    }
+}
+
+impl QuerySpill {
+    /// Keeps the I/O failure of the spill directory, named for the user, as this query's recorded
+    /// error (the memory error that follows is replaced by it).
+    fn record(&self, e: &krishiv_memory::SpillError) {
+        let failure: KrishivError = match e {
+            krishiv_memory::SpillError::Io {
+                operation,
+                path,
+                source,
+            } => krishiv_common::error::KrishivSpillIoError {
+                operation: (*operation).to_owned(),
+                path: path.display().to_string(),
+                reason: if source.kind() == std::io::ErrorKind::StorageFull {
+                    format!(
+                        "the spill disk is full ({source}); set `krishiv.spill.dir` to a directory with free space"
+                    )
+                } else {
+                    format!(
+                        "{source}; set `krishiv.spill.dir` to a writable local directory"
+                    )
+                },
+            }
+            .into(),
+            other => KrishivError::from(other),
+        };
+        *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(failure);
     }
 }
 
@@ -27,16 +59,29 @@ impl SpillScopes for QuerySpill {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if slot.is_none() {
-            let manager = SpillManager::open(&SpillConfig::from_config(&self.state.runtime.config))
-                .map_err(|e| internal(format!("cannot set up the spill directory: {e}")))?;
+            let config = SpillConfig::from_config(&self.state.runtime.config);
+            let manager = SpillManager::open(&config).map_err(|e| {
+                self.record(&e);
+                internal(format!(
+                    "cannot set up the spill directory (set `krishiv.spill.dir` to a writable local directory): {e}"
+                ))
+            })?;
             *slot = Some(manager);
         }
         slot.as_ref().map_or_else(
             || Err(internal("the spill directory is not open".to_owned())),
-            |m| {
-                m.scope().map_err(|e| {
-                    internal(format!("cannot create the query's spill directory: {e}"))
-                })
+            |m| match m.scope() {
+                Ok(scope) => {
+                    // The directory works: a failure an earlier run of this statement recorded is stale.
+                    *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                    Ok(scope)
+                }
+                Err(e) => {
+                    self.record(&e);
+                    Err(internal(format!(
+                        "cannot create the query's spill directory: {e}"
+                    )))
+                }
             },
         )
     }
@@ -51,12 +96,61 @@ pub(super) fn unique_columns(schema: &SchemaRef, case_sensitive: bool) -> Result
     )
 }
 
+/// The name of the column `bucketBy` appends to the rows written: each row's bucket id.
+pub(crate) const BUCKET_ID_COLUMN: &str = "__krishiv_bucket_id";
+
+/// A bucketed write (Spark's `BucketSpec`): the rows go to `buckets` buckets by `pmod(hash(columns), buckets)`
+/// (Murmur3, seed 42), and each bucket is sorted by `sort_by`.
+#[derive(Debug, Clone)]
+pub(crate) struct BucketTarget {
+    pub(crate) buckets: u32,
+    pub(crate) columns: Vec<String>,
+    pub(crate) sort_by: Vec<String>,
+}
+
+impl BucketTarget {
+    /// `df` with each row's bucket id appended as its last column, named so that no column of `df`
+    /// (in any letter case) has the same name: [`BUCKET_ID_COLUMN`], with underscores added until free.
+    pub(crate) async fn with_bucket_id(
+        &self,
+        df: &crate::DataFrame,
+    ) -> Result<crate::DataFrame, KrishivError> {
+        let schema = df.schema().await?;
+        let mut name = BUCKET_ID_COLUMN.to_owned();
+        while schema
+            .fields()
+            .iter()
+            .any(|f| f.name().eq_ignore_ascii_case(&name))
+        {
+            name.push('_');
+        }
+        let quoted: Vec<String> = self
+            .columns
+            .iter()
+            .map(|c| format!("`{}`", c.replace('`', "``")))
+            .collect();
+        df.select_expr([
+            "*".to_owned(),
+            format!(
+                "pmod(hash({}), {}) AS `{name}`",
+                quoted.join(", "),
+                self.buckets
+            ),
+        ])
+    }
+}
+
 /// Where and how `df.write` writes.
 pub(crate) struct WriteTarget {
+    /// The bucketing of a write into a bucketed table.
+    pub(crate) bucket: Option<BucketTarget>,
     pub(crate) format: String,
     pub(crate) mode: String,
     pub(crate) path: OptionValue,
     pub(crate) options: BTreeMap<String, OptionValue>,
+    /// The stored options of the table written (`INSERT`), already authorized when they were
+    /// stored: an option equal to one of them is not asked about again (P3-T067b).
+    pub(crate) table_options: BTreeMap<String, OptionValue>,
     pub(crate) partition_by: Vec<String>,
 }
 
@@ -91,4 +185,71 @@ pub(crate) fn job_uuid() -> String {
         lo >> 48,
         lo & 0xFFFF_FFFF_FFFF
     )
+}
+
+impl Session {
+    /// `error`, when it is a memory error of a query whose spill directory could not be set up,
+    /// as that failure (the memory error stays its cause): the query may have needed to spill
+    /// (PY-078). A refused reservation and an arbitration abort are both such errors: which
+    /// one ends a query that cannot spill depends on timing. Applied below the metrics fold,
+    /// so `system.queries` and the caller agree.
+    pub(super) fn name_spill_failure(
+        error: KrishivError,
+        failure: &std::sync::Mutex<Option<KrishivError>>,
+    ) -> KrishivError {
+        use krishiv_common::error::ErrorClass;
+        if !matches!(
+            error.error_class(),
+            ErrorClass::UnableToAcquireMemory | ErrorClass::KrishivQueryAbortedOutOfMemory
+        ) {
+            return error;
+        }
+        let found = failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match found {
+            Some(f) => f.with_cause(error),
+            None => error,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failure an earlier run of the statement recorded is cleared once the directory opens
+    /// (PY-078): a later memory error of the statement must not name a directory that works.
+    #[test]
+    fn a_usable_spill_directory_clears_a_recorded_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session = Session::builder()
+            .config(
+                "krishiv.spill.dir",
+                tmp.path().join("spill").to_str().unwrap(),
+            )
+            .build()
+            .unwrap();
+        let stale: KrishivError = InternalError {
+            message: "stale".to_owned(),
+        }
+        .into();
+        let failure = Arc::new(Mutex::new(Some(stale)));
+        let spill = QuerySpill {
+            state: Arc::clone(&session.state),
+            failure: Arc::clone(&failure),
+        };
+        spill.scope().unwrap();
+        assert!(failure.lock().unwrap().is_none());
+        // and again, with the directory already open
+        *failure.lock().unwrap() = Some(
+            InternalError {
+                message: "stale".to_owned(),
+            }
+            .into(),
+        );
+        spill.scope().unwrap();
+        assert!(failure.lock().unwrap().is_none());
+    }
 }

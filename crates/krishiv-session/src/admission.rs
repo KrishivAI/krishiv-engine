@@ -33,6 +33,11 @@ pub struct QueryRequest {
     pub tags: Vec<(String, String)>,
     /// The workload class (every session path runs `Interactive` today).
     pub class: WorkloadClass,
+    /// Who the client says it is (Connect `client_type`, a Flight SQL `user-agent`, or
+    /// `SessionBuilder::source`); `None` when unknown. Client-asserted: a routing hint only.
+    pub source: Option<String>,
+    /// The statement's class, when the caller has classified it (`None` otherwise).
+    pub statement_class: Option<krishiv_sql::StatementClass>,
     /// What the query is expected to cost (ADR 0041), from the optimized plan the query runs.
     /// Computed only when the installed controller's [`AdmissionController::uses_estimate`] is
     /// `true` (the default controller does not), and `None` means unknown: no estimate was
@@ -48,7 +53,15 @@ pub struct QueryRequest {
 #[must_use]
 pub struct Permit {
     memory_budget: Option<usize>,
-    slot: Option<Box<dyn Send + Sync>>,
+    slot: Option<Box<dyn std::any::Any + Send + Sync>>,
+    group: Option<String>,
+    priority: Option<u8>,
+    class: Option<WorkloadClass>,
+    /// The query counted as running from admission until the permit drops
+    /// (after its tasks ended): the last one to end lets the executor
+    /// return freed memory (`krishiv_exec::idle`). Set by the session, never
+    /// by a controller; placeholders and controller-built permits hold none.
+    run: Option<krishiv_exec::QueryRun>,
 }
 
 impl Permit {
@@ -57,6 +70,10 @@ impl Permit {
         Self {
             memory_budget: None,
             slot: None,
+            group: None,
+            priority: None,
+            class: None,
+            run: None,
         }
     }
 
@@ -66,6 +83,10 @@ impl Permit {
         Self {
             memory_budget: None,
             slot: Some(Box::new(slot)),
+            group: None,
+            priority: None,
+            class: None,
+            run: None,
         }
     }
 
@@ -73,6 +94,57 @@ impl Permit {
     /// is created with it, so the query spills or fails at the limit.
     pub fn with_memory_budget(mut self, bytes: usize) -> Self {
         self.memory_budget = Some(bytes);
+        self
+    }
+
+    /// This permit naming the resource group the controller placed the query in
+    /// (`system.queries.resource_group`).
+    pub fn with_group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// This permit with an abort priority (0 to 100): when the memory pool is exhausted the lowest
+    /// priority query is aborted first (`MemoryPool::child_with_priority`).
+    pub fn with_priority(mut self, priority: u8) -> Self {
+        self.priority = Some(priority);
+        self
+    }
+
+    /// This permit with the workload class the query runs as.
+    pub fn with_class(mut self, class: WorkloadClass) -> Self {
+        self.class = Some(class);
+        self
+    }
+
+    /// The abort priority the controller set, if any.
+    #[must_use]
+    pub fn priority(&self) -> Option<u8> {
+        self.priority
+    }
+
+    /// The workload class the controller set, if any.
+    #[must_use]
+    pub fn class(&self) -> Option<WorkloadClass> {
+        self.class
+    }
+
+    /// The resource group the controller placed the query in, if it named one.
+    #[must_use]
+    pub fn group(&self) -> Option<&str> {
+        self.group.as_deref()
+    }
+
+    /// The slot guard this permit holds, if it is a `T` (how a session reaches its controller's
+    /// guard to report scanned bytes or reserved memory).
+    #[must_use]
+    pub fn slot<T: 'static>(&self) -> Option<&T> {
+        self.slot.as_deref().and_then(|s| s.downcast_ref::<T>())
+    }
+
+    /// This permit counting its query as running until it drops.
+    pub(crate) fn with_run(mut self, run: krishiv_exec::QueryRun) -> Self {
+        self.run = Some(run);
         self
     }
 
@@ -108,6 +180,13 @@ pub trait AdmissionController: Send + Sync + fmt::Debug {
     /// is `true`; [`Unlimited`] returns `false`.
     fn uses_estimate(&self) -> bool {
         true
+    }
+
+    /// The group this controller would queue `request` in, shown in `system.queries.resource_group`
+    /// while the query waits (a visibility rule of `system.resource_groups` needs it). `None`
+    /// (the default) leaves the column empty until the query starts.
+    fn queued_group(&self, _request: &QueryRequest) -> Option<String> {
+        None
     }
 }
 

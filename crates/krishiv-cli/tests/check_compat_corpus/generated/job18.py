@@ -2,8 +2,8 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.legacy_fn_36("a"), F.col("b"))
-df = df.select(F.try_subtract("a"), F.col("b"))
-df = spark.sql("SELECT kll_sketch_merge_double(a) FROM t18")
-df = df.select(F.kll_sketch_to_string_float("a"), F.col("b"))
-df = df.select(F.legacy_fn_37("a"), F.col("b"))
+df = spark.sql("SELECT array_union(a) FROM t18")
+df = df.select(F.acos("a"), F.col("b"))
+df = spark.sql("SELECT tuple_intersection_theta_integer(a) FROM t18")
+df = df.select(F.minute("a"), F.col("b"))
+df = spark.sql("SELECT approx_top_k_accumulate(a) FROM t18")

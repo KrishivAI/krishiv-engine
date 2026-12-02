@@ -157,6 +157,8 @@ fn needs_zone(from: &ArrowType, to: &ArrowType) -> bool {
     (zoned(from) && !matches!(to, ArrowType::Int64 | ArrowType::Timestamp(_, Some(_))))
         || (zoned(to) && !matches!(from, ArrowType::Int64 | ArrowType::Timestamp(_, Some(_))))
         || (wall_clock(from) && zoned(to))
+        // A time of day cast to `TIMESTAMP_NTZ` takes today's date in the session zone.
+        || (matches!(from, ArrowType::Time64(_)) && wall_clock(to))
 }
 
 /// Whether `t` is, or holds at any depth, a timestamp with a zone.
@@ -186,13 +188,21 @@ pub(super) struct CastParts {
     /// day cast to `TIMESTAMP` takes its date from.
     pub(super) query_start: i64,
     /// Where the `time(p)` targets are: a time cast to `time(p)` drops the
-    /// digits below `p` (a string cast keeps them, as Spark does:
+    /// digits below `p` (a string cast keeps six, as Spark 4.2 does:
     /// `time_to_micros(cast('09:08:01.987654' as time(1)))` is
     /// 32881987654). Arrow's
     /// `Time64` does not carry `p`, so a nested target's precisions travel
     /// here.
     pub(super) precision: Precision,
+    /// Whether a cast to `time(p)` from a non-time source cuts to `p` digits (Spark 4.3 on); before
+    /// 4.3 it keeps six whatever `p`. The non-time sources are a string and (Spark 4.3 only, the
+    /// analyzer refuses it before) a timestamp, which `Cast.castToTime` cuts to `p` too.
+    pub(super) non_time_cut_to_p: bool,
 }
+
+/// Nanoseconds per microsecond: the `TIME(6)` unit a Spark 4.2 string cast
+/// keeps.
+const MICROS_UNIT: i64 = 1_000;
 
 /// The `time(p)` precisions of a cast target, in the shape of the type.
 #[derive(Debug, Clone, Default)]
@@ -202,6 +212,10 @@ pub(super) enum Precision {
     None,
     /// A `time(p)`: nanoseconds per unit (`10^(9-p)`).
     Time(i64),
+    /// A nanosecond `timestamp_ltz(p)` / `timestamp_ntz(p)`, `7 <= p <= 9`: nanoseconds per unit
+    /// (`10^(9-p)`). Spark keeps `p` digits of the value, the floor (its nanoseconds within the
+    /// microsecond are never negative).
+    Stamp(i64),
     /// The element of an array.
     List(Box<Precision>),
     /// The key and value of a map.
@@ -217,6 +231,9 @@ impl Precision {
             DataType::Time { precision } => {
                 Self::Time(10_i64.pow(9 - u32::from(*precision).min(9)))
             }
+            DataType::TimestampNanos { precision } | DataType::TimestampNtzNanos { precision } => {
+                Self::Stamp(10_i64.pow(9 - u32::from(*precision).min(9)))
+            }
             DataType::Array(a) => Self::List(Box::new(Self::of(a.element_type()))),
             DataType::Map(m) => Self::Map(
                 Box::new(Self::of(m.key_type())),
@@ -230,12 +247,12 @@ impl Precision {
         if p.is_empty() { Self::None } else { p }
     }
 
-    /// Whether no `time(p)` target needs truncating (none, or only `time(6)` and wider: a time is whole
-    /// microseconds already).
+    /// Whether no `time(p)` target needs truncating (none, or only `time(9)`: since Spark 4.3 a time may
+    /// hold nanoseconds, so `time(6)` truncates too).
     pub(super) fn is_empty(&self) -> bool {
         match self {
             Self::None => true,
-            Self::Time(unit) => *unit <= 1_000,
+            Self::Time(unit) | Self::Stamp(unit) => *unit <= 1,
             Self::List(e) => e.is_empty(),
             Self::Map(k, v) => k.is_empty() && v.is_empty(),
             Self::Struct(f) => f.iter().all(Self::is_empty),
@@ -246,6 +263,14 @@ impl Precision {
     fn unit(&self) -> i64 {
         match self {
             Self::Time(unit) => *unit,
+            _ => 1,
+        }
+    }
+
+    /// Nanoseconds per unit of a nanosecond `timestamp(p)` target; 1 where there is none.
+    fn stamp_unit(&self) -> i64 {
+        match self {
+            Self::Stamp(unit) => *unit,
             _ => 1,
         }
     }
@@ -305,6 +330,7 @@ pub(super) fn parts(
         zone,
         query_start: env.query_start_micros,
         precision: Precision::None,
+        non_time_cut_to_p: env.kernels.spark_version() >= krishiv_kernels::SparkVersion::V4_3,
     })
 }
 
@@ -324,6 +350,7 @@ impl CastParts {
             zone: self.zone.clone(),
             query_start: self.query_start,
             precision,
+            non_time_cut_to_p: self.non_time_cut_to_p,
         }
     }
 }
@@ -377,13 +404,47 @@ pub(super) fn apply(p: &CastParts, a: &ArrayRef) -> Result<ArrayRef> {
         time_zone: &zone,
     };
     let out = cast(input.as_ref(), &p.kernel_to, &opts)?;
+    // A `time(q)` cast to `time(p)` keeps `p` digits, and so does a string
+    // cast from Spark 4.3 on (explicit, implicit or nested alike). Spark 4.2's
+    // string cast keeps six digits whatever `p`: `cast('12:00:00.123456789'
+    // as time(1))` is `12:00:00.123456`. The kernel reads nine.
     let out = match (input.data_type(), out.data_type()) {
-        (ArrowType::Time64(_), ArrowType::Time64(_)) if p.precision.unit() > 1 => {
+        (from, ArrowType::Time64(_)) if p.precision.unit() > 1 => {
             use arrow_array::types::Time64NanosecondType;
-            let unit = p.precision.unit();
+            let unit = if p.non_time_cut_to_p || matches!(from, ArrowType::Time64(_)) {
+                p.precision.unit()
+            } else {
+                MICROS_UNIT
+            };
             Arc::new(
                 out.as_primitive::<Time64NanosecondType>()
                     .unary::<_, Time64NanosecondType>(|v| v - v % unit),
+            ) as ArrayRef
+        }
+        (_, ArrowType::Timestamp(arrow_schema::TimeUnit::Nanosecond, zone))
+            if p.precision.stamp_unit() > 1 =>
+        {
+            use arrow_array::types::TimestampNanosecondType;
+            let unit = p.precision.stamp_unit();
+            // Flooring `i64::MIN` (or near it) leaves the carrier: `DATETIME_OVERFLOW`, NULL under `try_cast`.
+            let src = out.as_primitive::<TimestampNanosecondType>();
+            let mut floored = Vec::with_capacity(src.len());
+            for (i, v) in src.iter().enumerate() {
+                match v.map(|v| v.checked_sub(v.rem_euclid(unit))) {
+                    None => floored.push(None),
+                    Some(Some(f)) => floored.push(Some(f)),
+                    Some(None) if p.mode == KernelMode::Try => floored.push(None),
+                    Some(None) => {
+                        return Err(krishiv_common::error::DatetimeOverflow {
+                            operation: format!("cast to a nanosecond timestamp (row {i})"),
+                        }
+                        .into());
+                    }
+                }
+            }
+            Arc::new(
+                arrow_array::PrimitiveArray::<TimestampNanosecondType>::from(floored)
+                    .with_timezone_opt(zone.clone()),
             ) as ArrayRef
         }
         _ => out,
@@ -925,8 +986,10 @@ mod tests {
     use krishiv_common::config::Config;
 
     use super::super::{EvalEnv, PhysExpr, Value};
-    use super::{canonical_carrier, coerce_to, unify};
+    use super::{Precision, apply, canonical_carrier, coerce_to, parts, unify};
     use crate::error::Result;
+    use krishiv_plan::CastMode;
+    use krishiv_types::DataType;
 
     /// An input column.
     #[derive(Debug)]
@@ -1000,6 +1063,41 @@ mod tests {
             (T::Dictionary(Box::new(T::Int32), Box::new(T::Utf8)), None),
         ] {
             assert_eq!(canonical_carrier(&t), want, "{t}");
+        }
+    }
+
+    /// A cast to `timestamp_ntz(p)` / `timestamp_ltz(p)`, `p` in 7..=9, keeps `p` digits of the value,
+    /// the floor (Spark 4.3: `unix_nanos(cast('...123456789' as timestamp_ntz(7)))` ends in `700`;
+    /// `1960-01-01 00:00:00.000000001` as `timestamp_ntz(7)` is `1960-01-01 00:00:00`), from a string
+    /// and from a wider nanosecond timestamp alike.
+    #[test]
+    fn nanosecond_timestamp_targets_keep_p_digits() {
+        use arrow_array::Array as _;
+        use arrow_array::types::TimestampNanosecondType;
+        let env = env();
+        let strings: ArrayRef = Arc::new(arrow_array::StringArray::from(vec![
+            Some("2020-01-01 13:24:35.123456789"),
+            Some("1960-01-01 00:00:00.000000001"),
+            None,
+        ]));
+        let ntz = ArrowType::Timestamp(arrow_schema::TimeUnit::Nanosecond, None);
+        let mut nines = parts(&ArrowType::Utf8, ntz.clone(), CastMode::Ansi, &env).unwrap();
+        nines.precision = Precision::of(&DataType::TimestampNtzNanos { precision: 9 });
+        let full = apply(&nines, &strings).unwrap();
+        for (p, want) in [
+            (7, [1_577_885_075_123_456_700_i64, -315_619_200_000_000_000]),
+            (8, [1_577_885_075_123_456_780, -315_619_200_000_000_000]),
+            (9, [1_577_885_075_123_456_789, -315_619_199_999_999_999]),
+        ] {
+            let to = DataType::TimestampNtzNanos { precision: p };
+            for (from, input) in [(ArrowType::Utf8, &strings), (ntz.clone(), &full)] {
+                let mut cast = parts(&from, ntz.clone(), CastMode::Ansi, &env).unwrap();
+                cast.precision = Precision::of(&to);
+                let got = apply(&cast, input).unwrap();
+                let got = got.as_primitive::<TimestampNanosecondType>();
+                assert_eq!(&got.values()[..2], &want, "p {p} from {from}");
+                assert!(got.is_null(2));
+            }
         }
     }
 

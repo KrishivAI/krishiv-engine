@@ -7,7 +7,7 @@ use super::*;
 fn every_definition_is_in_sparks_catalog() {
     let r = builtins();
     assert!(r.unlisted().is_empty(), "{:?}", r.unlisted());
-    assert_eq!(r.spark_function_count(), 574);
+    assert_eq!(r.spark_function_count(), 590);
     assert_eq!(r.version(), 0);
     let names: Vec<&str> = r.functions().iter().map(|d| d.name).collect();
     assert!(names.windows(2).all(|w| w[0] < w[1]));
@@ -25,6 +25,37 @@ fn every_definition_is_in_sparks_catalog() {
         if d.name == "raise_error" {
             assert!(s.deterministic.is_none() && s.kind.is_none());
             assert!(!d.deterministic);
+        } else if matches!(
+            d.name,
+            "from_avro" | "to_avro" | "from_protobuf" | "to_protobuf"
+        ) {
+            // The `spark-avro` and `spark-protobuf` modules are not on the probe image's classpath, so Spark rejected every probe of these: the
+            // catalog has their arity and first release but not their determinism or kind. Both are deterministic in Spark
+            // (a golden runs `count(from_avro(..))`), so the registry says so.
+            assert!(s.deterministic.is_none() && s.kind.is_none(), "{}", d.name);
+            assert!(d.deterministic, "{}", d.name);
+        } else if d.name == "measure" {
+            // Spark's `Measure` is unevaluable outside a metric view, so every probe failed: the catalog has its
+            // arity and first release only. An aggregate to the analyzer.
+            assert!(s.deterministic.is_none() && s.kind.is_none());
+            assert_eq!(d.kind, FunctionKind::Aggregate);
+        } else if d.name.starts_with("kll_sketch_") && !d.name.starts_with("kll_sketch_agg_")
+            || d.name.starts_with("tuple_") && !d.name.contains("_agg_")
+            || matches!(
+                d.name,
+                "hll_sketch_estimate"
+                    | "hll_union"
+                    | "theta_difference"
+                    | "theta_intersection"
+                    | "theta_sketch_estimate"
+                    | "theta_union"
+            )
+        {
+            // The probe records the sketch scalars as aggregates (a generator artifact: Spark's
+            // `ExpressionDescription` group of both is `sketch_funcs`, and the probe's arguments are
+            // sketch aggregates); they are plain expressions in Spark. Regenerate with a Spark run to fix.
+            assert_eq!(Some(d.deterministic), s.deterministic, "{}", d.name);
+            assert_eq!(d.kind, FunctionKind::Scalar);
         } else {
             assert_eq!(Some(d.deterministic), s.deterministic, "{}", d.name);
             assert_eq!(s.kind, Some(d.kind), "{}", d.name);
@@ -592,14 +623,6 @@ fn calendar_signatures() {
         assert!(def(name).deterministic, "{name}");
         assert_eq!(def(name).execution, Execution::Scalar, "{name}");
     }
-    // What stays unregistered is known to Spark, so it is not "not found".
-    assert!(
-        matches!(
-            builtins().lookup("hll_sketch_agg", SparkProfile::V4_2),
-            Lookup::KnownUnsupported
-        ),
-        "hll_sketch_agg"
-    );
 }
 
 #[test]
@@ -667,6 +690,9 @@ fn misc_aggregates() {
         ("string_agg", Aggregate::ListAgg),
         ("try_sum", Aggregate::TrySum),
         ("try_avg", Aggregate::TryAvg),
+        ("bitmap_construct_agg", Aggregate::BitmapConstructAgg),
+        ("bitmap_or_agg", Aggregate::BitmapOrAgg),
+        ("bitmap_and_agg", Aggregate::BitmapAndAgg),
     ] {
         let d = def(name);
         assert_eq!(d.kind, FunctionKind::Aggregate, "{name}");
@@ -785,6 +811,18 @@ fn misc_aggregates() {
         result("try_avg", &[ty(DataType::Integer)], &[]).unwrap(),
         ArgType::new(DataType::Double, true)
     );
+    // The bitmap aggregates are a never-NULL `binary`.
+    for (name, input) in [
+        ("bitmap_construct_agg", DataType::Long),
+        ("bitmap_or_agg", DataType::Binary),
+        ("bitmap_and_agg", DataType::Binary),
+    ] {
+        assert_eq!(
+            result(name, &[ty(input)], &[]).unwrap(),
+            ArgType::new(DataType::Binary, false),
+            "{name}"
+        );
+    }
 }
 
 #[test]

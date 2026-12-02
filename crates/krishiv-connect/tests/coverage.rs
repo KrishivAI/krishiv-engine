@@ -3,7 +3,7 @@
 //! `Relation`, `Expression`, `Command`, `Expression.Literal` and `DataType`, an empty message of that
 //! arm answers `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` exactly when its row says the arm is not translated;
 //! every field name and number matches the vendored descriptor; the table holds one row per arm.
-//! (`Catalog.cat_type` is reached only through `Relation.catalog`, a missing arm.)
+//! (`Catalog.cat_type` is reached only through `Relation.catalog`, which the host answers: see `translate/catalog` and the server's `tests/catalog.rs`.)
 #![forbid(unsafe_code)]
 
 use krishiv_common::error::ErrorClass;
@@ -12,7 +12,7 @@ use krishiv_connect::coverage::{
     all,
 };
 use krishiv_connect::translate::{
-    TranslateConf, expression_from_bytes, relation_from_bytes, translate_plan,
+    TranslateConf, expression_from_bytes, relation_from_bytes, translate_command, translate_plan,
 };
 use prost_reflect::DescriptorPool;
 
@@ -83,11 +83,23 @@ fn coverage_matches_translator() {
             row,
         );
     }
-    // Plan.command is field 2; a Command holds the arm.
+    // Plan.command is field 2; a Command holds the arm. The server runs commands through
+    // `translate_command`.
     for row in COMMAND_ROWS {
         let plan = field(2, &field(row.number, &[]));
         let decoded = krishiv_connect::wire::decode_plan(&plan).expect("a plan");
-        refused(&translate_plan(&decoded, &conf).map(|_| ()), row);
+        let Some(krishiv_connect::proto::v4_3::plan::OpType::Command(command)) = &decoded.op_type
+        else {
+            panic!("a command");
+        };
+        // A `sql_command` is answered as the relation it names (`translate_plan`); the others go
+        // through `translate_command`.
+        let answer = if row.field == "sql_command" {
+            translate_plan(&decoded, &conf).map(|_| ())
+        } else {
+            translate_command(command).map(|_| ())
+        };
+        refused(&answer, row);
     }
     // Expression.literal is field 1.
     for row in LITERAL_ROWS {
@@ -217,4 +229,31 @@ fn status_words() {
     .map(Status::word)
     .collect();
     assert_eq!(words, ["done", "partial", "missing", "out of scope"]);
+}
+
+/// T089: the inventory has no unowned row: every arm that is not translated names the task that
+/// will translate it, or is out of scope with a reason, and a task is a plan id (`P3-T…`, `P2-T…`).
+#[test]
+fn the_inventory_has_no_unowned_row() {
+    for row in all() {
+        match row.status {
+            Status::Done | Status::Partial | Status::Missing => {
+                assert!(
+                    row.task.starts_with("P2-T") || row.task.starts_with("P3-T"),
+                    "{} {} ({}) is `{}` with owner {:?}",
+                    row.oneof,
+                    row.field,
+                    row.number,
+                    row.status.word(),
+                    row.task
+                );
+            }
+            Status::OutOfScope => assert!(
+                !row.target.is_empty(),
+                "{} {} is out of scope without a reason",
+                row.oneof,
+                row.field
+            ),
+        }
+    }
 }

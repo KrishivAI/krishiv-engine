@@ -18,6 +18,7 @@ use crate::metrics::{
     Metric, OperatorEntry, OperatorMetrics, OperatorRole, PipelineMetrics, QueryMetrics,
 };
 use crate::physical::{ExprEnv, PhysNode};
+use krishiv_plan::{Expr, ExprNode};
 
 fn env() -> ExprEnv {
     ExprEnv {
@@ -31,7 +32,9 @@ fn env() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        no_second_offsets: false,
         binary_output_style: None,
+        spark_version: None,
     }
 }
 
@@ -563,7 +566,7 @@ fn the_mean_reads_in_flight_is_reported() {
 fn a_later_minor_is_read() {
     let p = QueryProfile::new(&plan(matching()), metrics(), true);
     let mut v = p.to_json_value();
-    v["minor"] = 7.into();
+    v["minor"] = (PROFILE_MINOR + 1).into();
     v["tasks"] = serde_json::json!([{"fragment": 3}]);
     v["query"]["new_counter"] = 5.into();
     v["operators"][2]["extra"][0]["kind"] = "avg".into();
@@ -692,7 +695,14 @@ fn schema_matches_the_writer() {
     );
     let schema: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_default())
         .unwrap_or_default();
-    let mut profile = QueryProfile::new(&plan(matching()), metrics(), true);
+    let mut profile = QueryProfile::new(&plan(with_facts()), metrics(), true);
+    profile.hints = vec![Hint {
+        code: HintCode::Spill,
+        node: Some(0),
+        operator: Some(OperatorId(1)),
+        message: "m".to_owned(),
+        evidence: vec![("n".to_owned(), 1)],
+    }];
     profile.planning = Some(
         serde_json::json!({"parsed": "p", "analyzed": "a", "steps": [],
         "optimized": "o", "physical": "x"}),
@@ -702,6 +712,15 @@ fn schema_matches_the_writer() {
         principal: "user:a".into(),
         tags: [("team".to_owned(), "x".to_owned())].into(),
     });
+    profile.scans = vec![ProfileScan {
+        table: "c.s.t".to_owned(),
+        rows: Some(10),
+        equality: vec![ScanColumn {
+            name: "d".to_owned(),
+            distinct: Some(3),
+        }],
+    }];
+    profile.planning_ns = Some(1_500);
     let doc = profile.to_json_value();
     let keys = |v: &Value| -> Vec<String> {
         let mut k: Vec<String> = v
@@ -751,6 +770,8 @@ fn schema_matches_the_writer() {
     );
     check(&schema["$defs"]["planning"], &doc["planning"]);
     check(&props["trace"], &doc["trace"]);
+    check(&schema["$defs"]["facts"], &doc["plan"][0]["facts"]);
+    check(&schema["$defs"]["hint"], &doc["hints"][0]);
     check(&props["environment"], &doc["environment"]);
     check(&props["usage"], &doc["usage"]);
     check(
@@ -891,4 +912,358 @@ fn a_profile_without_usage_still_reads_with_no_identity() {
     v.as_object_mut().expect("object").remove("usage");
     let back = QueryProfile::from_json(&v.to_string()).expect("an older document reads");
     assert!(back.identity.is_none());
+}
+
+/// A resolved call of a canonical operator.
+fn call(b: krishiv_plan::Builtin, args: Vec<Expr>) -> Expr {
+    use krishiv_plan::{FunctionId, FunctionKind, ResolvedExpr, ResolvedFunction};
+    Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            id: FunctionId::Builtin(b),
+            kind: FunctionKind::Scalar,
+            args: args.into_iter().map(Arc::new).collect(),
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: krishiv_types::DataType::Boolean,
+            nullable: true,
+            deterministic: true,
+        },
+    )))
+}
+
+fn col(id: u64, name: &str) -> krishiv_plan::BoundColumn {
+    krishiv_plan::BoundColumn {
+        id: krishiv_plan::AttrId(id),
+        name: name.to_owned(),
+        data_type: krishiv_types::DataType::Long,
+        nullable: true,
+    }
+}
+
+fn col_expr(id: u64, name: &str) -> Expr {
+    Expr::new(ExprNode::Resolved(krishiv_plan::ResolvedExpr::Column(col(
+        id, name,
+    ))))
+}
+
+fn lit(v: i64) -> Expr {
+    Expr::literal(krishiv_plan::Literal::Long(v))
+}
+
+fn scan_of(table: &str, cols: &[(u64, &str)], filter: Option<Expr>) -> PhysNode {
+    use crate::physical::{ScanFilter, ScanId, ScanNode};
+    PhysNode::Scan(ScanNode {
+        decided: None,
+        id: ScanId(0),
+        scan: krishiv_plan::Scan {
+            source: krishiv_plan::ReadSource::Table {
+                name: table.split('.').map(str::to_owned).collect(),
+                options: std::collections::BTreeMap::new(),
+            },
+            output: cols.iter().map(|(i, n)| col(*i, n)).collect(),
+            version: None,
+        },
+        projection: Vec::new(),
+        filter: filter.map(|p| ScanFilter {
+            layout: cols.iter().map(|(i, _)| krishiv_plan::AttrId(*i)).collect(),
+            predicate: Arc::new(p),
+            exact: false,
+        }),
+        runtime_filters: Vec::new(),
+        row_stage: crate::operators::RowStageSettings::default(),
+        row_id: false,
+    })
+}
+
+fn plan_of(root: PhysNode) -> PhysicalPlan {
+    PhysicalPlan::new(
+        root,
+        Arc::new(Schema::empty()),
+        ExplainNode::leaf("Scan", ""),
+        env(),
+    )
+}
+
+#[test]
+fn scans_name_the_tables_and_the_columns_compared_with_values() {
+    use krishiv_plan::Builtin;
+    // `d = 1 AND c IN (1, 2) AND e > 3 AND f = d` over `t`, the first two in a Filter node, `e = 5` pushed into the scan.
+    let cols = [(1, "d"), (2, "c"), (3, "e"), (4, "f"), (5, "g")];
+    let pushed = call(Builtin::Eq, vec![col_expr(5, "g"), lit(5)]);
+    let filter = PhysNode::Filter {
+        input: Box::new(scan_of("cat.db.t", &cols, Some(pushed))),
+        layout: Vec::new(),
+        predicate: Arc::new(call(
+            Builtin::And,
+            vec![
+                call(Builtin::Eq, vec![lit(1), col_expr(1, "d")]),
+                call(
+                    Builtin::And,
+                    vec![
+                        call(Builtin::In, vec![col_expr(2, "c"), lit(1), lit(2)]),
+                        call(
+                            Builtin::And,
+                            vec![
+                                call(Builtin::Gt, vec![col_expr(3, "e"), lit(3)]),
+                                call(Builtin::Eq, vec![col_expr(4, "f"), col_expr(1, "d")]),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        )),
+        subqueries: Vec::new(),
+    };
+    let stats = |_: &krishiv_plan::Scan| {
+        Some(krishiv_optimizer::TableStats {
+            rows: 1000,
+            columns: [(
+                "d".to_owned(),
+                krishiv_optimizer::ColumnStats {
+                    distinct: Some(365),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        })
+    };
+    let scans = profile_scans(&plan_of(filter), &stats);
+    assert_eq!(
+        scans,
+        vec![ProfileScan {
+            table: "cat.db.t".to_owned(),
+            rows: Some(1000),
+            equality: vec![
+                ScanColumn {
+                    name: "c".to_owned(),
+                    distinct: None
+                },
+                ScanColumn {
+                    name: "d".to_owned(),
+                    distinct: Some(365)
+                },
+                ScanColumn {
+                    name: "g".to_owned(),
+                    distinct: None
+                },
+            ],
+        }]
+    );
+}
+
+#[test]
+fn scans_round_trip_and_an_older_document_has_none() {
+    let mut profile = QueryProfile::new(&plan(matching()), metrics(), false);
+    assert!(profile.to_json_value().get("scans").is_none());
+    profile.scans = vec![ProfileScan {
+        table: "a.b".to_owned(),
+        rows: None,
+        equality: vec![ScanColumn {
+            name: "d".to_owned(),
+            distinct: Some(7),
+        }],
+    }];
+    let back = QueryProfile::from_json(&profile.to_json()).unwrap();
+    assert_eq!(back.scans, profile.scans);
+    // A document of minor 5 has no `scans`.
+    let mut v = profile.to_json_value();
+    v.as_object_mut().unwrap().remove("scans");
+    v["minor"] = 5.into();
+    assert!(
+        QueryProfile::from_json(&v.to_string())
+            .unwrap()
+            .scans
+            .is_empty()
+    );
+}
+
+/// A mistyped or negative `distinct` or `rows` of a scan is a malformed document, not an unknown count; a missing
+/// one is unknown.
+#[test]
+fn a_malformed_scan_count_is_rejected_and_a_missing_one_is_none() {
+    let mut profile = QueryProfile::new(&plan(matching()), metrics(), false);
+    profile.scans = vec![ProfileScan {
+        table: "c.s.t".to_owned(),
+        rows: Some(10),
+        equality: vec![ScanColumn {
+            name: "d".to_owned(),
+            distinct: Some(3),
+        }],
+    }];
+    let v = profile.to_json_value();
+    for bad in [serde_json::Value::from("bad"), serde_json::Value::from(-1)] {
+        let mut d = v.clone();
+        d["scans"][0]["equality"][0]["distinct"] = bad.clone();
+        assert!(
+            QueryProfile::from_json(&d.to_string()).is_err(),
+            "distinct {bad}"
+        );
+        let mut r = v.clone();
+        r["scans"][0]["rows"] = bad.clone();
+        assert!(
+            QueryProfile::from_json(&r.to_string()).is_err(),
+            "rows {bad}"
+        );
+    }
+    let mut missing = v;
+    missing["scans"][0].as_object_mut().unwrap().remove("rows");
+    missing["scans"][0]["equality"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("distinct");
+    let back = QueryProfile::from_json(&missing.to_string()).unwrap();
+    assert_eq!(
+        back.scans,
+        vec![ProfileScan {
+            table: "c.s.t".to_owned(),
+            rows: None,
+            equality: vec![ScanColumn {
+                name: "d".to_owned(),
+                distinct: None,
+            }],
+        }]
+    );
+}
+
+/// A table is named by its components, each backquoted when it is not a plain identifier, so `cat.db.a.b` split
+/// two ways names two tables.
+#[test]
+fn a_scanned_table_keeps_the_boundaries_of_its_name() {
+    let named = |parts: &[&str]| {
+        let PhysNode::Scan(mut s) = scan_of("x", &[(1, "d")], None) else {
+            unreachable!()
+        };
+        s.scan.source = krishiv_plan::ReadSource::Table {
+            name: parts.iter().map(|p| (*p).to_owned()).collect(),
+            options: std::collections::BTreeMap::new(),
+        };
+        profile_scans(&plan_of(PhysNode::Scan(s)), &|_| None)
+            .into_iter()
+            .map(|s| s.table)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(named(&["cat", "db", "a.b"]), ["cat.db.`a.b`"]);
+    assert_eq!(named(&["cat", "db.a", "b"]), ["cat.`db.a`.b"]);
+    assert_eq!(named(&["c", "s", "a`b"]), ["c.s.`a``b`"]);
+    assert_eq!(named(&["c", "s", "\u{c4}"]), ["c.s.`\u{c4}`"]);
+    assert_eq!(
+        named(&["spark_catalog", "default", "Ev_1"]),
+        ["spark_catalog.default.Ev_1"]
+    );
+}
+
+fn with_facts() -> ExplainNode {
+    use crate::planner::{FilterGap, FilterGapReason, InputFacts, NodeFacts};
+    let mut e = matching();
+    e.facts = Some(Arc::new(NodeFacts {
+        estimated_rows: Some(12.5),
+        inputs: vec![InputFacts {
+            estimated_rows: 1.0e6,
+            statistics: false,
+            tables_without_stats: vec!["t".to_owned()],
+        }],
+        filter_gaps: vec![FilterGap {
+            key: 0,
+            probe_key: "(a#1 + 0)".to_owned(),
+            reason: FilterGapReason::NoScanColumn,
+        }],
+        tables_without_stats: vec!["t".to_owned()],
+    }));
+    e
+}
+
+/// Facts and hints round trip; equality and `merge` ignore facts, so a worker's profile from the plan codec
+/// (no facts) merges with the coordinator's; a minor-5 document (neither member) still loads.
+#[test]
+fn facts_and_hints_round_trip_and_do_not_affect_equality() {
+    let mut p = QueryProfile::new(&plan(with_facts()), metrics(), true);
+    assert!(p.plan.facts.is_some());
+    p.hints = vec![Hint {
+        code: HintCode::Skew,
+        node: Some(0),
+        operator: Some(OperatorId(2)),
+        message: "m".to_owned(),
+        evidence: vec![("drivers".to_owned(), 4)],
+    }];
+    let text = p.to_json();
+    let back = QueryProfile::from_json(&text).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(back.plan.facts, p.plan.facts);
+    assert_eq!(back.hints, p.hints);
+    assert_eq!(back.to_json(), text);
+    // Equality ignores facts.
+    let bare = QueryProfile::new(&plan(matching()), metrics(), true);
+    assert_eq!(bare.plan, p.plan);
+    let mut merged = QueryProfile::new(&plan(with_facts()), metrics(), true);
+    merged.merge(&bare).unwrap_or_else(|e| panic!("{e}"));
+    // A minor-5 document has neither member.
+    let mut v = p.to_json_value();
+    v["minor"] = 5.into();
+    v.as_object_mut().expect("object").remove("hints");
+    v["plan"][0]
+        .as_object_mut()
+        .expect("object")
+        .remove("facts");
+    let old = QueryProfile::from_json(&v.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(old.hints.is_empty());
+    assert!(old.plan.facts.is_none());
+}
+
+#[test]
+fn text_lists_hints_only_when_there_are_some() {
+    let mut p = QueryProfile::new(&plan(matching()), metrics(), true);
+    assert!(!p.to_text(TextOptions::masked()).contains("== Hints =="));
+    p.hints = vec![Hint {
+        code: HintCode::Spill,
+        node: Some(0),
+        operator: None,
+        message: "Limit spilled".to_owned(),
+        evidence: Vec::new(),
+    }];
+    let text = p.to_text(TextOptions::masked());
+    assert!(
+        text.contains("== Hints ==\n[SPILL] node 0 Limit: Limit spilled\n"),
+        "{text}"
+    );
+}
+
+/// Join inputs are positional (probe, build): one malformed element drops them all instead of shifting the rest,
+/// which would attribute the build input's facts to the probe.
+#[test]
+fn a_malformed_join_input_drops_all_inputs_rather_than_shifting_them() {
+    let good = serde_json::json!({"estimated_rows": 10, "statistics": false, "tables_without_stats": ["t"]});
+    let bad = serde_json::json!({"estimated_rows": "x", "statistics": true});
+    let both = serde_json::json!({"inputs": [good, good]});
+    let facts = super::facts_json::facts_of(&both).expect("facts");
+    assert_eq!(facts.inputs.len(), 2);
+    assert_eq!(facts.inputs[1].tables_without_stats, vec!["t".to_owned()]);
+    let mixed = serde_json::json!({"inputs": [bad, good]});
+    let facts = super::facts_json::facts_of(&mixed).expect("facts");
+    assert!(facts.inputs.is_empty());
+}
+
+#[test]
+fn planning_ns_round_trips_and_is_absent_when_unknown() {
+    let mut profile = QueryProfile::new(&plan(with_facts()), metrics(), false);
+    let doc = profile.to_json_value();
+    assert!(doc["usage"].get("planning_ns").is_none());
+    assert_eq!(
+        QueryProfile::from_json(&profile.to_json())
+            .unwrap()
+            .planning_ns,
+        None
+    );
+    profile.planning_ns = Some(35_100_000);
+    let doc = profile.to_json_value();
+    assert_eq!(doc["usage"]["planning_ns"], 35_100_000);
+    assert_eq!(
+        QueryProfile::from_json(&profile.to_json())
+            .unwrap()
+            .planning_ns,
+        Some(35_100_000)
+    );
+    // A mistyped member is refused, as for the other usage members a reader knows.
+    let mut bad = doc;
+    bad["usage"]["planning_ns"] = "x".into();
+    assert!(QueryProfile::from_json(&bad.to_string()).is_err());
 }

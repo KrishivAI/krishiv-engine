@@ -39,25 +39,32 @@
 //! evaluates them while parsing (`INVALID_INLINE_TABLE.FAILED_SQL_EXPRESSION_EVALUATION`),
 //! which needs expression evaluation.
 
+mod analyze;
 pub(crate) mod interval;
 mod keys;
 pub(crate) mod literal;
+mod metric_view;
 mod pipe;
+mod pipeline;
 mod relation;
 mod sample;
 mod script;
+mod spans;
 mod transform;
 mod types;
 
 use std::collections::HashSet;
 
+use self::analyze::analyze_option;
 use self::keys::{duplicate_key, key_text, misvalued_keys, reserved_namespace_properties};
+use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
     CreateTableColumnDescriptorDuplicate, DescribeJsonNotExtended, DuplicateClauses,
     DuplicatedCteNames, FeatureNotEnabled, IdentityColumnsDuplicatedSequenceGeneratorOption,
-    IdentityColumnsIllegalStep, IncompatibleJoinTypes, InsertReplaceWhereTableAliasNotAllowed,
-    InvalidBucketCount, InvalidInlineTableNumColumnsMismatch, InvalidParameterValueDatetimeUnit,
-    InvalidSetSyntax, InvalidSqlSyntaxCreateFuncWithColumnConstraints,
+    IdentityColumnsIllegalStep, IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
+    InsertReplaceWhereTableAliasNotAllowed, InvalidBucketCount,
+    InvalidInlineTableNumColumnsMismatch, InvalidParameterValueDatetimeUnit, InvalidSetSyntax,
+    InvalidSqlSyntaxCreateFuncWithColumnConstraints,
     InvalidSqlSyntaxCreateFuncWithGeneratedColumnsAsParameters, InvalidSqlSyntaxEmptyInPredicate,
     InvalidSqlSyntaxEmptyPartitionValue, InvalidSqlSyntaxInvalidWindowReference,
     InvalidSqlSyntaxRepetitiveWindowDefinition, InvalidSqlSyntaxShowFunctionsInvalidPattern,
@@ -83,11 +90,11 @@ use crate::ast::{
     PartitionFieldKind, PartitionSpec, Query, RefreshKind, Relation, RelationExt, RowFormat,
     RowFormatKind, SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind,
     Show, ShowKind, SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind,
-    TableElement, TableFactor, TableFactorKind, TableOption, TemporalClause, Truncate, Update,
-    UpdateAssignment, WindowRef, WindowSpec, With,
+    TableElement, TableFactor, TableFactorKind, TableOption, TemporalClause, TemporalFault,
+    Truncate, Update, UpdateAssignment, WindowRef, WindowSpec, With,
 };
 use crate::error::{self, ParseError};
-use crate::lexer::{Sym, TokenKind, tokenize};
+use crate::lexer::tokenize;
 
 type R = Result<(), ParseError>;
 
@@ -118,12 +125,23 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::Reset(_)
             | Statement::DropView(_)
             | Statement::DropFunction(_)
+            | Statement::CreatePersistedFunction(_)
             | Statement::DropTable(_)
             | Statement::DropNamespace(_)
             | Statement::Use(_)
             | Statement::DropVariable(_)
             | Statement::AddResource(_)
-            | Statement::ListResource(_) => return Ok(()),
+            | Statement::ListResource(_)
+            | Statement::AccessControl(_) => return Ok(()),
+            // A procedure's name, and each argument as the expression it is.
+            Statement::Call(c) => {
+                let checker = Checker { sql, opts };
+                checker.ddl_name(&c.name)?;
+                for arg in &c.args {
+                    checker.expr(&arg.expr)?;
+                }
+                return Ok(());
+            }
             Statement::CreateNamespace(n) => return Checker { sql, opts }.create_namespace(n),
             Statement::DropPermanentView(v) => return Checker { sql, opts }.ddl_name(&v.name),
             Statement::AlterNamespace(a) => {
@@ -157,6 +175,9 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             Statement::CreatePermanentView(v) => {
                 return Checker { sql, opts }.create_permanent_view(v);
             }
+            Statement::CreateMetricView(v) => {
+                return Checker { sql, opts }.create_metric_view(v);
+            }
             Statement::AlterTable(a) => return Checker { sql, opts }.alter_table(a),
             Statement::AlterView(a) => return Checker { sql, opts }.alter_view(a),
             Statement::Insert(i) => return Checker { sql, opts }.insert(i),
@@ -188,15 +209,32 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
                 _ => return Ok(()),
             },
             Statement::Analyze(a) => {
+                analyze_option(a.unexpected.as_ref(), a.span)?;
                 let checker = Checker { sql, opts };
                 checker.ddl_name(&a.table)?;
                 checker.partition_values(a.partition.as_ref())?;
                 return Ok(());
             }
+            Statement::AnalyzeTables(a) => {
+                analyze_option(a.unexpected.as_ref(), a.span)?;
+                let checker = Checker { sql, opts };
+                return a.namespace.as_ref().map_or(Ok(()), |n| checker.ddl_name(n));
+            }
             Statement::CreateTableLike(t) => return Checker { sql, opts }.create_table_like(t),
             Statement::CreateView(v) => return query(&v.query, sql, opts),
             Statement::CreateFunction(f) => return Checker { sql, opts }.create_function(f),
             Statement::CreateTable(t) => return Checker { sql, opts }.create_table(t),
+            Statement::CreatePipelineDataset(c) => {
+                return Checker { sql, opts }.pipeline_dataset(c);
+            }
+            Statement::CreateFlow(f) => return Checker { sql, opts }.create_flow(f),
+            Statement::InsertDirectory(d) => return Checker { sql, opts }.insert_directory(d),
+            Statement::LoadData(l) => {
+                let checker = Checker { sql, opts };
+                checker.ddl_name(&l.table)?;
+                checker.partition_values(l.partition.as_ref())?;
+                return Ok(());
+            }
             Statement::DeclareVariable(v) => {
                 // Neither a type nor a default: Spark rejects the declaration
                 // after parsing, with `INVALID_SQL_SYNTAX` at the statement.
@@ -204,7 +242,7 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
                     return Err(at(InvalidSqlSyntaxVariableTypeOrDefaultRequired {}, v.span));
                 }
                 if let Some(t) = &v.data_type {
-                    data_type(t)?;
+                    data_type(t, opts)?;
                 }
                 if let Some(e) = &v.default {
                     Checker { sql, opts }.expr(e)?;
@@ -250,8 +288,10 @@ pub(crate) fn query(q: &Query, sql: &str, opts: ParserOptions) -> R {
 }
 
 /// Checks the column types of a table schema.
-pub(crate) fn columns(columns: &[StructField]) -> R {
-    columns.iter().try_for_each(|c| data_type(&c.data_type))
+pub(crate) fn columns(columns: &[StructField], opts: ParserOptions) -> R {
+    columns
+        .iter()
+        .try_for_each(|c| data_type(&c.data_type, opts))
 }
 
 /// Checks one named-expression string (`F.expr`, `selectExpr` once per
@@ -300,9 +340,11 @@ impl Checker<'_> {
             }
         }
         match f.returns.as_ref().map(|r| &r.kind) {
-            Some(FunctionReturnsKind::Type(t)) => data_type(t)?,
+            Some(FunctionReturnsKind::Type(t)) => data_type(t, self.opts)?,
             Some(FunctionReturnsKind::Table(Some(columns))) => {
-                columns.iter().try_for_each(|c| data_type(&c.data_type))?;
+                columns
+                    .iter()
+                    .try_for_each(|c| data_type(&c.data_type, self.opts))?;
             }
             _ => {}
         }
@@ -357,7 +399,7 @@ impl Checker<'_> {
             match &field.kind {
                 PartitionFieldKind::Column(c) => {
                     self.column_name(&c.name)?;
-                    data_type(&c.data_type)?;
+                    data_type(&c.data_type, self.opts)?;
                 }
                 PartitionFieldKind::Transform(f) => {
                     self.ddl_name(&f.name)?;
@@ -621,7 +663,7 @@ impl Checker<'_> {
         for c in &v.columns {
             self.column_name(&c.name)?;
             if let Some(t) = &c.data_type {
-                data_type(t)?;
+                data_type(t, self.opts)?;
             }
         }
         if v.query.is_none() {
@@ -700,7 +742,7 @@ impl Checker<'_> {
             AlterTableAction::ChangeColumn { name, action, .. } => {
                 self.column_name(name)?;
                 match action {
-                    ChangeColumnAction::Type(t) => data_type(t),
+                    ChangeColumnAction::Type(t) => data_type(t, self.opts),
                     ChangeColumnAction::After(c) => self.column_name(c),
                     _ => Ok(()),
                 }
@@ -752,6 +794,9 @@ impl Checker<'_> {
             AlterTableAction::SetPartitionLocation { partition, .. } => {
                 self.partition_values(Some(partition))?;
                 non_optional(partition)
+            }
+            AlterTableAction::CommentOnColumns { columns, .. } => {
+                columns.iter().try_for_each(|(c, _)| self.column_name(c))
             }
             AlterTableAction::SetLocation(_)
             | AlterTableAction::SetComment(_)
@@ -839,6 +884,13 @@ impl Checker<'_> {
                     c.head_span,
                 ));
             }
+        }
+        // Only `REPLACE WHERE` takes a column list; `REPLACE ON` shares its grammar rule.
+        if c.replace_on.is_some() && !c.columns.is_empty() {
+            return Err(at(
+                InsertReplaceOnColumnListNotAllowed {},
+                c.columns_span.unwrap_or(c.head_span),
+            ));
         }
         // Spark rejects a `REPLACE WHERE` alias before it reads the options.
         if c.replace_where.is_some() && c.target_alias.is_some() {
@@ -1139,7 +1191,7 @@ impl Checker<'_> {
     /// its default, generation and constraint expressions.
     fn column_def(&self, c: &ColumnDef, statement: Span) -> R {
         self.column_name(&c.name)?;
-        data_type(&c.data_type)?;
+        data_type(&c.data_type, self.opts)?;
         if let Some(option) = c.duplicate_descriptor {
             return Err(at(
                 CreateTableColumnDescriptorDuplicate {
@@ -1369,6 +1421,9 @@ impl Checker<'_> {
     }
 
     fn join(&self, j: &Join) -> R {
+        if let JoinConstraint::AsOf(c) = &j.constraint {
+            return self.asof_join(j, c);
+        }
         if let JoinConstraint::NearestBy(n) = &j.constraint {
             self.nearest_by(j, n)?;
         }
@@ -1407,6 +1462,21 @@ impl Checker<'_> {
     ) -> R {
         if let Some(t) = temporal {
             self.expr(&t.value)?;
+            match &t.fault {
+                Some(TemporalFault::AtSyntaxDisabled(span)) => {
+                    return Err(error::time_travel_at_syntax(*span));
+                }
+                Some(TemporalFault::InvalidAtTimestamp(digits, span)) => {
+                    return Err(error::invalid_time_travel_timestamp_format(
+                        digits.clone(),
+                        *span,
+                    ));
+                }
+                Some(TemporalFault::Multiple(span)) => {
+                    return Err(error::multiple_time_travel_spec(*span));
+                }
+                None => {}
+            }
         }
         self.property_keys(options)?;
         let missing = misvalued_keys(options, true);
@@ -1449,6 +1519,7 @@ impl Checker<'_> {
             TableFactorKind::Subquery(q) => self.query(q),
             TableFactorKind::Nested(r) => self.relation(r),
             TableFactorKind::Values(rows) => self.inline_table(rows, f.alias.as_ref(), f.span),
+            TableFactorKind::Unnest { args, .. } => args.iter().try_for_each(|a| self.expr(a)),
             TableFactorKind::TableFunction {
                 dynamic_name, args, ..
             } => {
@@ -1456,6 +1527,16 @@ impl Checker<'_> {
                     self.expr(&d.expr)?;
                 }
                 args.iter().try_for_each(|a| self.expr(&a.expr))
+            }
+            TableFactorKind::JsonTable(t) => {
+                self.expr(&t.input)?;
+                t.columns.iter().try_for_each(|c| match &c.kind {
+                    crate::ast::JsonTableColumnKind::Ordinality => Ok(()),
+                    crate::ast::JsonTableColumnKind::Value { data_type: ty, .. }
+                    | crate::ast::JsonTableColumnKind::Exists { data_type: ty, .. } => {
+                        data_type(ty, self.opts)
+                    }
+                })
             }
         }
     }
@@ -1728,7 +1809,7 @@ impl Checker<'_> {
             ExprKind::Cast {
                 expr, data_type: t, ..
             } => {
-                data_type(t)?;
+                data_type(t, self.opts)?;
                 self.expr(expr)
             }
             ExprKind::Case {
@@ -1797,58 +1878,6 @@ fn foldable(e: &Expr) -> bool {
     }
 }
 
-/// The clause at `span` as Spark's `validateRowFormatFileFormat` prints a context: its children's
-/// `getText` joined by spaces. The first `tokens` tokens are children of their own, as is each
-/// token after them outside brackets (`ROW FORMAT SERDE 'x'`, `FIELDS TERMINATED BY ','`); a
-/// bracketed list (`SERDEPROPERTIES (...)`'s), or with `tokens` set everything after the first
-/// `tokens` (a `STORED BY` storage handler), is one child whose text drops the whitespace.
-fn context_children_text(sql: &str, span: Span, tokens: usize) -> String {
-    let text = span.text(sql);
-    let mut children: Vec<String> = Vec::new();
-    let mut depth = 0_usize;
-    for (i, t) in tokenize(text)
-        .iter()
-        .filter(|t| !t.kind.is_trivia())
-        .enumerate()
-    {
-        let token = t.span.text(text);
-        let glued = i > tokens || depth > 0;
-        match t.kind {
-            TokenKind::Sym(Sym::LParen) => depth += 1,
-            TokenKind::Sym(Sym::RParen) => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        match children.last_mut() {
-            Some(last) if glued => last.push_str(token),
-            _ => children.push(token.to_owned()),
-        }
-    }
-    children.join(" ")
-}
-
-/// The parenthesized list from `first` to `last` (the first and last options of a property list):
-/// the `(` before the first through the `)` after the last, where Spark reports an error raised
-/// inside `visitPropertyList`. The options themselves when a comment hides a parenthesis.
-fn property_list_span(sql: &str, first: Span, last: Span) -> Span {
-    let paren = |t: &crate::lexer::Token, sym| t.kind == TokenKind::Sym(sym);
-    let start = sql
-        .get(..first.start)
-        .and_then(|before| {
-            tokenize(before)
-                .into_iter()
-                .rev()
-                .find(|t| !t.kind.is_trivia())
-        })
-        .filter(|t| paren(t, Sym::LParen))
-        .map_or(first.start, |t| t.span.start);
-    let end = sql
-        .get(last.end..)
-        .and_then(|after| tokenize(after).into_iter().find(|t| !t.kind.is_trivia()))
-        .filter(|t| paren(t, Sym::RParen))
-        .map_or(last.end, |t| last.end + t.span.end);
-    Span::new(start, end)
-}
-
 /// Spark's `visitNonOptionalPartitionSpec` (`ALTER TABLE` ADD, DROP, RENAME and SET LOCATION of a partition):
 /// a key without a value is `INVALID_SQL_SYNTAX.EMPTY_PARTITION_VALUE`, the first in the spec map's order.
 fn non_optional(spec: &PartitionSpec) -> R {
@@ -1905,7 +1934,7 @@ fn script(c: &crate::ast::Compound, sql: &str, opts: ParserOptions) -> R {
                     return Err(at(InvalidSqlSyntaxVariableTypeOrDefaultRequired {}, d.span));
                 }
                 if let Some(t) = &d.data_type {
-                    data_type(t)?;
+                    data_type(t, opts)?;
                 }
                 d.default.as_ref().map_or(Ok(()), |e| checker.expr(e))
             }

@@ -2,11 +2,13 @@
 //! `DESCRIBE` and `SHOW` on the catalog through `Session::sql`; the expected rows are Spark 4.2.0's.
 #![cfg(test)]
 
+mod literal_path;
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
 use krishiv_session::Session;
+use literal_path::sql_path;
 
 fn session(dir: &std::path::Path) -> Session {
     let s = Session::new().unwrap();
@@ -183,6 +185,37 @@ fn show_create_table() {
     );
 }
 
+/// Spark 4.2.0's `DescribeTableCommand` (`tables.scala:615`, `:687-690`): a column or partition column
+/// without a comment has a NULL comment, one with a comment its text; the section header and the
+/// `# col_name` row are literal strings, empty where Spark writes `""`.
+#[test]
+fn describe_comments_are_null_when_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(
+        &s,
+        "CREATE TABLE p (a INT COMMENT 'ca', b STRING, k INT COMMENT 'ck', j INT) USING parquet \
+         PARTITIONED BY (k, j)",
+    );
+    assert_eq!(
+        rows(&s, "DESCRIBE p"),
+        [
+            ["a", "int", "ca"],
+            ["b", "string", "NULL"],
+            ["k", "int", "ck"],
+            ["j", "int", "NULL"],
+            ["# Partition Information", "", ""],
+            ["# col_name", "data_type", "comment"],
+            ["k", "int", "ck"],
+            ["j", "int", "NULL"],
+        ]
+    );
+    // The `system` tables have no comments.
+    let sys = rows(&s, "DESCRIBE system.memory");
+    assert!(!sys.is_empty());
+    assert!(sys.iter().all(|r| r[2] == "NULL"), "{sys:?}");
+}
+
 #[test]
 fn describe_table_query_namespace_and_column() {
     let dir = tempfile::tempdir().unwrap();
@@ -190,7 +223,8 @@ fn describe_table_query_namespace_and_column() {
     setup(&s);
     let (names, d) = table(&s, "DESCRIBE t");
     assert_eq!(names, ["col_name", "data_type", "comment"]);
-    assert_eq!(d, [["a", "int", "ca"], ["b", "string", ""]]);
+    // A column without a comment has a NULL comment (`describeSchema`: `getComment().orNull`).
+    assert_eq!(d, [["a", "int", "ca"], ["b", "string", "NULL"]]);
     let ext = rows(&s, "DESCRIBE TABLE EXTENDED t");
     assert_eq!(ext[2], ["", "", ""]);
     assert_eq!(ext[3][0], "# Detailed Table Information");
@@ -233,7 +267,7 @@ fn describe_table_query_namespace_and_column() {
     assert_eq!(ns[2], ["Comment", "dc"]);
     // Spark 4.2.0 prints nothing for no properties (`schema-collation/probe1.out`).
     assert_eq!(ns[5], ["Properties", ""]);
-    assert_eq!(rows(&s, "DESCRIBE tv"), [["x", "int", ""]]);
+    assert_eq!(rows(&s, "DESCRIBE tv"), [["x", "int", "NULL"]]);
     assert_eq!(class(&s, "DESCRIBE missing"), "TABLE_OR_VIEW_NOT_FOUND");
 }
 
@@ -243,7 +277,7 @@ fn temporary_views_and_unsupported_layouts() {
     let s = session(dir.path());
     setup(&s);
     // A temporary view has columns only, and no properties.
-    assert_eq!(rows(&s, "DESCRIBE EXTENDED tv"), [["x", "int", ""]]);
+    assert_eq!(rows(&s, "DESCRIBE EXTENDED tv"), [["x", "int", "NULL"]]);
     assert!(rows(&s, "SHOW TBLPROPERTIES tv").is_empty());
     assert_eq!(
         class(&s, "SHOW CREATE TABLE tv"),
@@ -339,7 +373,7 @@ fn describe_modes_secrets_and_quoting() {
         &s,
         &format!(
             "CREATE TABLE e (x INT) USING parquet LOCATION '{}'",
-            odd.display().to_string().replace('\'', "\\'")
+            sql_path(&odd).replace('\'', "\\'")
         ),
     );
     let text = table(&s, "SHOW CREATE TABLE e").1[0][0].clone();
@@ -440,8 +474,8 @@ fn column_comments_follow_columns_through_queries() {
     run(&s, "CREATE TABLE ct AS SELECT a, b AS bb, c FROM t");
     assert_eq!(
         desc("ct"),
-        // DESC prints an empty comment for a table column without one.
-        pairs(&[("a", "ca"), ("bb", "cb"), ("c", "")])
+        // DESC prints a NULL comment for a table column without one (`getComment().orNull`).
+        pairs(&[("a", "ca"), ("bb", "cb"), ("c", "NULL")])
     );
     run(&s, "CREATE VIEW v1 AS SELECT a, b FROM t");
     assert_eq!(desc("v1"), pairs(&[("a", "ca"), ("b", "cb")]));
@@ -628,7 +662,7 @@ fn column_metadata_follows_renames_keys_and_repeated_columns() {
         (
             "x1",
             "SELECT k, sum(v) s FROM c GROUP BY ROLLUP(k)",
-            &[("k", "char(3)", "ck"), ("s", "bigint", "")][..],
+            &[("k", "char(3)", "ck"), ("s", "bigint", "NULL")][..],
         ),
         (
             "x2",
@@ -636,7 +670,7 @@ fn column_metadata_follows_renames_keys_and_repeated_columns() {
             &[
                 ("k", "char(3)", "ck"),
                 ("n", "varchar(4)", "cn"),
-                ("s", "bigint", ""),
+                ("s", "bigint", "NULL"),
             ],
         ),
         (
@@ -768,4 +802,92 @@ fn show_table_extended_of_a_temporary_view_prints_its_text() {
         assert!(info.contains(want), "{want} not in {info}");
     }
     assert_eq!(shown[0][2], "true");
+}
+
+/// `SHOW NAMESPACES IN <name>` resolves `<name>` as Spark 4.2.0's `CatalogAndNamespace` does (a
+/// first part naming a catalog is that catalog, else the name is a namespace of the current one),
+/// and the session catalog lists as `V2SessionCatalog.listNamespaces`: all at the top, none under
+/// an existing database, `SCHEMA_NOT_FOUND` for anything else (`v1/ShowNamespacesSuite` "IN
+/// namespace doesn't exist"). `system` has none. Review 58b2 F1.
+#[test]
+fn show_namespaces_in_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "CREATE DATABASE d1");
+    assert_eq!(
+        rows(&s, "SHOW NAMESPACES IN spark_catalog"),
+        [["d1"], ["default"]]
+    );
+    assert_eq!(
+        rows(&s, "SHOW DATABASES FROM SPARK_CATALOG LIKE 'd1'"),
+        [["d1"]]
+    );
+    assert!(rows(&s, "SHOW NAMESPACES IN default").is_empty());
+    assert!(rows(&s, "SHOW NAMESPACES IN spark_catalog.D1").is_empty());
+    assert!(rows(&s, "SHOW NAMESPACES IN system").is_empty());
+    for (sql, name) in [
+        ("SHOW NAMESPACES IN dummy", "`spark_catalog`.`dummy`"),
+        (
+            "SHOW NAMESPACES IN spark_catalog.dummy",
+            "`spark_catalog`.`dummy`",
+        ),
+        (
+            "SHOW NAMESPACES IN default.x",
+            "`spark_catalog`.`default`.`x`",
+        ),
+        ("SHOW NAMESPACES IN system.x", "`system`.`x`"),
+    ] {
+        let e = block_on(async { s.sql(sql).await?.collect().await }).unwrap_err();
+        assert_eq!(e.error_class().name(), "SCHEMA_NOT_FOUND", "{sql}: {e}");
+        assert!(e.to_string().contains(name), "{sql}: {e}");
+    }
+    // With `system` current, a name of the session catalog still lists it.
+    run(&s, "USE system");
+    assert!(rows(&s, "SHOW NAMESPACES").is_empty());
+    assert_eq!(
+        rows(&s, "SHOW NAMESPACES IN spark_catalog"),
+        [["d1"], ["default"]]
+    );
+}
+
+/// `Created By` names the release of the reading session's profile (a Spark 4.3.0 run prints
+/// `Created By Spark 4.3.0`; 4.2.0 prints `Spark 4.2.0`).
+#[test]
+fn created_by_names_the_profile_release() {
+    for (profile, want) in [
+        (krishiv_plan::analyzer::SparkProfile::V4_3, "Spark 4.3.0"),
+        (krishiv_plan::analyzer::SparkProfile::V4_2, "Spark 4.2.0"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Session::builder().profile(profile).build().unwrap();
+        s.conf()
+            .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+            .unwrap();
+        run(&s, "CREATE TABLE c (a INT) USING parquet");
+        let ext = rows(&s, "DESCRIBE TABLE EXTENDED c");
+        let created = ext
+            .iter()
+            .find(|r| r[0] == "Created By")
+            .unwrap_or_else(|| panic!("no Created By row: {ext:?}"));
+        assert_eq!(created[1], want, "{profile:?}");
+    }
+}
+
+/// Spark 4.3.0 (lane probe of 2026-11-24): `SHOW CREATE TABLE` of a `STRING` column prints its
+/// `UTF8_BINARY` collation, as 4.2 does.
+#[test]
+fn show_create_table_names_the_string_collation_under_spark_4_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V4_3)
+        .build()
+        .unwrap();
+    s.conf()
+        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .unwrap();
+    run(&s, "CREATE TABLE t (s STRING, i INT) USING parquet");
+    assert_eq!(
+        rows(&s, "SHOW CREATE TABLE t")[0][0],
+        "CREATE TABLE spark_catalog.default.t (\n  s STRING COLLATE UTF8_BINARY,\n  i INT)\nUSING parquet\n"
+    );
 }

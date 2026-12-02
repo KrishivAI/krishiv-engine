@@ -17,9 +17,11 @@ use krishiv_exec::physical::{
     JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProbeColumn, ProbeFilter,
     ProbeFilterColumn, ProbeRowStage, ProbeSelect, ProjectItemPlan, Residual, ScanFilter, ScanId,
     ScanNode, ScanRuntimeFilter, SortMergeJoinPlan, SubqueryId, SubqueryPlan, SubqueryValueKind,
-    WritePlan,
+    TableWriteRequest, WritePlan,
 };
-use krishiv_exec::planner::ExplainNode;
+use krishiv_exec::planner::{
+    ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest,
+};
 use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
     WindowFunctionPlan, WindowPlan,
@@ -45,7 +47,9 @@ pub(crate) fn env() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        no_second_offsets: false,
         binary_output_style: None,
+        spark_version: None,
     }
 }
 
@@ -135,6 +139,7 @@ pub(crate) fn write_plan() -> krishiv_exec::physical::WritePlan {
         target_file_bytes: 1 << 20,
         partition_by: Vec::new(),
         column_types: std::collections::BTreeMap::new(),
+        bucket: None,
     }
 }
 
@@ -148,6 +153,7 @@ pub(crate) fn table_scan() -> ScanNode {
         ),
     ]);
     ScanNode {
+        decided: None,
         id: ScanId(7),
         scan: Scan {
             source: ReadSource::Table {
@@ -179,16 +185,17 @@ pub(crate) fn table_scan() -> ScanNode {
 /// A scan of files, without a version or a filter.
 pub(crate) fn file_scan() -> ScanNode {
     ScanNode {
+        decided: None,
         id: ScanId(8),
         scan: Scan {
-            source: ReadSource::Files {
-                format: "parquet".to_owned(),
-                paths: vec![
+            source: ReadSource::files(
+                "parquet".to_owned(),
+                vec![
                     OptionValue::Plain("s3://bucket/a/*.parquet".to_owned()),
                     OptionValue::reference("prod", "signed-path"),
                 ],
-                options: BTreeMap::new(),
-            },
+                BTreeMap::new(),
+            ),
             output: scan_columns(),
             version: None,
         },
@@ -213,6 +220,14 @@ pub(crate) fn partial_aggregate() -> PhysNode {
     }
 }
 
+/// The rows a [`PhysNode::TableWrite`] of the inventory sends its table.
+fn written_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("a", ArrowType::Int64, true),
+        Field::new("s", ArrowType::Utf8, false),
+    ]))
+}
+
 pub(crate) fn scan() -> PhysNode {
     PhysNode::Scan(table_scan())
 }
@@ -232,6 +247,193 @@ pub(crate) fn subquery() -> SubqueryPlan {
             limit: 1,
         },
     }
+}
+
+/// One aggregate of each bitmap aggregate (a position column, then bitmaps).
+pub(crate) fn bitmap_aggregate_exprs() -> Vec<AggregateExpr> {
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        a(AggregateFunction::BitmapConstructAgg, ArrowType::Int64),
+        a(AggregateFunction::BitmapOrAgg, ArrowType::Binary),
+        a(AggregateFunction::BitmapAndAgg, ArrowType::Binary),
+    ]
+}
+
+/// One aggregate of each HLL sketch aggregate (values at lgConfigK 14, then sketches allowing mixed lgConfigK).
+pub(crate) fn hll_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        a(
+            AggregateFunction::HllSketchAgg { lg_k: 14 },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::HllUnionAgg {
+                allow_different: true,
+            },
+            ArrowType::Binary,
+        ),
+    ]
+}
+
+/// One aggregate of each Theta sketch aggregate (values at lgNomEntries 14, sketches at 20, then an intersection).
+pub(crate) fn theta_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        a(
+            AggregateFunction::ThetaSketchAgg { lg_nom: 14 },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::ThetaUnionAgg { lg_nom: 20 },
+            ArrowType::Binary,
+        ),
+        a(AggregateFunction::ThetaIntersectionAgg, ArrowType::Binary),
+    ]
+}
+
+/// The KLL aggregates, one of each element type, with and without a folded `k`.
+pub(crate) fn kll_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
+    use krishiv_exec::aggregate::KllType;
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        a(
+            AggregateFunction::KllSketchAgg {
+                ty: KllType::Bigint,
+                k: 200,
+            },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::KllSketchAgg {
+                ty: KllType::Float,
+                k: 8,
+            },
+            ArrowType::Float32,
+        ),
+        a(
+            AggregateFunction::KllSketchAgg {
+                ty: KllType::Double,
+                k: 65_535,
+            },
+            ArrowType::Float64,
+        ),
+        a(
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Bigint,
+                k: None,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Float,
+                k: Some(400),
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Double,
+                k: None,
+            },
+            ArrowType::Binary,
+        ),
+    ]
+}
+
+/// The Tuple aggregates: both summary types, each mode, with and without lgNomEntries.
+pub(crate) fn tuple_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
+    use krishiv_exec::aggregate::TupleMode as M;
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        a(
+            AggregateFunction::TupleSketchAgg {
+                integer: false,
+                lg_nom: 12,
+                mode: M::Sum,
+            },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::TupleSketchAgg {
+                integer: true,
+                lg_nom: 4,
+                mode: M::Min,
+            },
+            ArrowType::Utf8,
+        ),
+        a(
+            AggregateFunction::TupleUnionAgg {
+                integer: false,
+                lg_nom: 26,
+                mode: M::Max,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::TupleUnionAgg {
+                integer: true,
+                lg_nom: 12,
+                mode: M::AlwaysOne,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::TupleIntersectionAgg {
+                integer: false,
+                mode: M::Sum,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::TupleIntersectionAgg {
+                integer: true,
+                mode: M::Max,
+            },
+            ArrowType::Binary,
+        ),
+    ]
 }
 
 /// One aggregate of each new variant of this change: the exact and
@@ -456,6 +658,23 @@ pub(crate) fn max_min_by_exprs() -> Vec<AggregateExpr> {
     vec![by(AggregateFunction::MaxBy), by(AggregateFunction::MinBy)]
 }
 
+/// `max` and `min` of a collated string: the value and its collation key, the
+/// first of equal keys kept (a struct argument, so `nested_types` too).
+pub(crate) fn collated_min_max_exprs() -> Vec<AggregateExpr> {
+    let by = |function| {
+        AggregateExpr::by(
+            function,
+            (0, 1),
+            (ArrowType::Utf8View, ArrowType::Binary),
+            "x",
+        )
+    };
+    vec![
+        by(AggregateFunction::MaxByKeyFirst),
+        by(AggregateFunction::MinByKeyFirst),
+    ]
+}
+
 fn window_function(function: WindowFunction, frame: WindowFrame, name: &str) -> WindowFunctionPlan {
     WindowFunctionPlan {
         function,
@@ -592,6 +811,39 @@ pub(crate) fn window_offset_values() -> WindowPlan {
     }
 }
 
+/// `counter_diff` with and without a start time, over its running frame.
+pub(crate) fn window_counter_diff() -> WindowPlan {
+    let running = WindowFrame {
+        units: FrameUnits::Rows,
+        lower: FrameBound::UnboundedPreceding,
+        upper: FrameBound::CurrentRow,
+    };
+    WindowPlan {
+        partition_by: vec![1],
+        order_by: vec![SortKey::asc(0)],
+        functions: vec![
+            window_function(
+                WindowFunction::CounterDiff {
+                    counter: 2,
+                    start_time: None,
+                    data_type: arrow_schema::DataType::Int64,
+                },
+                running,
+                "diff",
+            ),
+            window_function(
+                WindowFunction::CounterDiff {
+                    counter: 2,
+                    start_time: Some(3),
+                    data_type: arrow_schema::DataType::Decimal128(10, 2),
+                },
+                running,
+                "diff_started",
+            ),
+        ],
+    }
+}
+
 /// `RANGE` frames over a date or timestamp key with year-month interval bounds (calendar months).
 pub(crate) fn window_range_months() -> WindowPlan {
     let aggs = aggregate_exprs();
@@ -717,7 +969,10 @@ pub(crate) fn join_plan(join_type: JoinType) -> HashJoinPlan {
                 bloom_fpp: 0.01,
                 bloom_max_fpp: 0.05,
                 bloom_bytes: None,
+                bloom_spill_bytes: None,
+                side: krishiv_io::RangeSide::Both,
             },
+            column: None,
         }],
         distribution: JoinDistribution::Broadcast,
         select: None,
@@ -1045,6 +1300,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "window_counter_diff",
+            PhysNode::Window {
+                input: boxed(scan()),
+                window: window_counter_diff(),
+            },
+        ),
+        (
             "window_range_values",
             PhysNode::Window {
                 input: boxed(scan()),
@@ -1073,6 +1335,62 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     keys: vec![SortKey::asc(0), SortKey::desc(1)],
                 }),
                 window: window_aggregates(),
+            },
+        ),
+        (
+            "table_write",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::Write({
+                    let mut w =
+                        WriteRequest::new(WriteMode::Append, "`c`.`db`.`t`", written_schema());
+                    w.options = BTreeMap::from([("mergeSchema".to_owned(), "true".to_owned())]);
+                    w.write_id = Some("0b7f3a6e-5c1d-4e2a-9f8b-1a2b3c4d5e6f".to_owned());
+                    w
+                }),
+            },
+        ),
+        (
+            "table_write_by_filter",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::Write(WriteRequest::new(
+                    WriteMode::OverwriteByFilter(predicate()),
+                    "`t`",
+                    written_schema(),
+                )),
+            },
+        ),
+        (
+            "table_write_row_level",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::RowLevel(RowLevelWrite::new(
+                    RowLevelOperation::Delete,
+                    "`t`",
+                    written_schema(),
+                    vec![b"part-0.parquet".to_vec()],
+                    Some(predicate()),
+                )),
+            },
+        ),
+        (
+            "sample",
+            PhysNode::Sample {
+                input: boxed(scan()),
+                lower: 0.0,
+                upper: 0.1,
+                seed: 7,
+            },
+        ),
+        (
+            "tail",
+            PhysNode::Tail {
+                input: boxed(scan()),
+                limit: 5,
             },
         ),
         (
@@ -1232,7 +1550,98 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 },
             },
         ),
+        (
+            "aggregate_histogram_numeric",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: vec![AggregateExpr {
+                        function: AggregateFunction::HistogramNumeric { nb: 5 },
+                        args: vec![0],
+                        input: AggInput::Raw,
+                        arg_type: ArrowType::Int32,
+                        name: "x".to_owned(),
+                        mask: None,
+                        element: None,
+                    }],
+                    distinct: vec![false],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
+        (
+            "aggregate_bitmaps",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: bitmap_aggregate_exprs(),
+                    distinct: vec![false; 3],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
+        (
+            "aggregate_hll_sketches",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: hll_sketch_aggregate_exprs(),
+                    distinct: vec![false; 2],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
+        (
+            "aggregate_theta_sketches",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: theta_sketch_aggregate_exprs(),
+                    distinct: vec![false; 3],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
+        (
+            "aggregate_kll_sketches",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: kll_sketch_aggregate_exprs(),
+                    distinct: vec![false; 6],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
+        (
+            "aggregate_tuple_sketches",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: tuple_sketch_aggregate_exprs(),
+                    distinct: vec![false; 6],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
         ("hash_join", PhysNode::HashJoin(join_plan(JoinType::Inner))),
+        (
+            // A guessed build's fixed Bloom (field 10, ignorable).
+            "hash_join_spill_bloom",
+            PhysNode::HashJoin({
+                let mut j = join_plan(JoinType::Inner);
+                for f in &mut j.runtime_filters {
+                    f.options.bloom_spill_bytes = Some(320 << 20);
+                }
+                j
+            }),
+        ),
         (
             "sort_merge_join",
             PhysNode::SortMergeJoin({
@@ -1246,6 +1655,57 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     null_safe: j.null_safe,
                     residual: j.residual,
                     single_match: false,
+                    as_of: None,
+                }
+            }),
+        ),
+        (
+            "as_of_join",
+            PhysNode::SortMergeJoin({
+                let j = join_plan(JoinType::LeftOuter);
+                SortMergeJoinPlan {
+                    probe: j.probe,
+                    build: j.build,
+                    join_type: j.join_type,
+                    probe_keys: j.probe_keys,
+                    build_keys: j.build_keys,
+                    null_safe: j.null_safe,
+                    residual: j.residual,
+                    single_match: false,
+                    as_of: Some(krishiv_exec::AsOfMergeSpec {
+                        left_column: 0,
+                        right_column: 0,
+                        direction: krishiv_exec::AsOfMergeDirection::Forward,
+                        allow_exact: true,
+                        distance: Some(residual()),
+                        distance_on_every_pair: false,
+                    }),
+                }
+            }),
+        ),
+        (
+            // The Connect form: the distance is checked on every passing pair, so the flag must
+            // reach the wire (the proto default is `false`).
+            "as_of_join_every_pair",
+            PhysNode::SortMergeJoin({
+                let j = join_plan(JoinType::Inner);
+                SortMergeJoinPlan {
+                    probe: j.probe,
+                    build: j.build,
+                    join_type: j.join_type,
+                    probe_keys: j.probe_keys,
+                    build_keys: j.build_keys,
+                    null_safe: j.null_safe,
+                    residual: None,
+                    single_match: false,
+                    as_of: Some(krishiv_exec::AsOfMergeSpec {
+                        left_column: 0,
+                        right_column: 0,
+                        direction: krishiv_exec::AsOfMergeDirection::Backward,
+                        allow_exact: false,
+                        distance: Some(residual()),
+                        distance_on_every_pair: true,
+                    }),
                 }
             }),
         ),
@@ -1340,6 +1800,27 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             }),
         ),
         (
+            // A bound from the residual's `a < b` (design P3-0.3.1 D2): the
+            // build's column 1, the upper end only.
+            "join_filter_bound",
+            PhysNode::HashJoin({
+                let mut j = join_plan(JoinType::Inner);
+                j.runtime_filters.push(JoinFilterPlan {
+                    id: FilterId(4),
+                    key: 0,
+                    options: KeyFilterOptions {
+                        max_values: 0,
+                        exact_max_values: 0,
+                        bloom: false,
+                        side: krishiv_io::RangeSide::Upper,
+                        ..KeyFilterOptions::default()
+                    },
+                    column: Some(1),
+                });
+                j
+            }),
+        ),
+        (
             "hash_join_single_match",
             PhysNode::HashJoin(HashJoinPlan {
                 single_match: true,
@@ -1406,6 +1887,19 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                             end: krishiv_types::DayTimeField::Hour,
                         },
                     )]),
+                    ..write_plan()
+                }),
+            },
+        ),
+        (
+            "write_files_bucketed",
+            PhysNode::WriteFiles {
+                input: boxed(scan()),
+                write: Some(WritePlan {
+                    bucket: Some(krishiv_exec::physical::BucketWrite {
+                        column: 1,
+                        sort_by: vec![0],
+                    }),
                     ..write_plan()
                 }),
             },
@@ -1676,6 +2170,36 @@ pub(crate) fn udf_call() -> PhysNode {
     }
 }
 
+/// `Dataset.observe` (`observe`): a scan whose rows pass through a
+/// `CollectMetrics` whose measure is `Project(Aggregate(OneRow))`.
+pub(crate) fn collect_metrics() -> PhysNode {
+    let aggregates = vec![aggregate_exprs().remove(0)];
+    PhysNode::CollectMetrics {
+        input: boxed(scan()),
+        name: "obs".to_owned(),
+        instance: 1,
+        limit: Some(5),
+        measure: boxed(PhysNode::Project {
+            input: boxed(PhysNode::Aggregate {
+                input: boxed(PhysNode::OneRow),
+                aggregate: AggregatePlan {
+                    group_by: Vec::new(),
+                    distinct: vec![false],
+                    aggregates,
+                    output: AggregateOutput::Final,
+                },
+            }),
+            layout: vec![AttrId(9)],
+            items: vec![ProjectItemPlan::Column {
+                index: 0,
+                name: Some("n".to_owned()),
+            }],
+            nullable: None,
+            subqueries: Vec::new(),
+        }),
+    }
+}
+
 /// A Python UDF call (`python_udf`): a `PythonEval` appending the call's
 /// column, read by the projection above it. The call references the UDF by
 /// name and registration version only.
@@ -1714,6 +2238,208 @@ pub(crate) fn python_eval() -> PhysNode {
         }],
         nullable: None,
         subqueries: Vec::new(),
+    }
+}
+
+/// A Python UDF reference of a relation node (`python_udf_relations`).
+fn python_udf_ref(eval_type: krishiv_plan::PythonEvalType) -> krishiv_plan::PythonUdfRef {
+    krishiv_plan::PythonUdfRef {
+        name: "py_rel".to_owned(),
+        version: 4,
+        eval_type,
+        thread_safe: true,
+        deterministic: true,
+    }
+}
+
+/// A relation node's UDF: frames of columns 0 and 1 per side, a declared
+/// `n BIGINT, tags ARRAY<STRING>` result.
+fn python_relation(
+    eval_type: krishiv_plan::PythonEvalType,
+    sides: usize,
+) -> krishiv_exec::physical::PythonRelationPlan {
+    use krishiv_exec::physical::{PythonFrameSide, PythonOutputColumn, PythonRelationPlan};
+    PythonRelationPlan {
+        udf: python_udf_ref(eval_type),
+        sides: (0..sides)
+            .map(|s| PythonFrameSide {
+                columns: vec![2 * s, 2 * s + 1],
+                names: vec!["a".to_owned(), "b".to_owned()],
+                types: vec![DataType::Integer, DataType::Long],
+            })
+            .collect(),
+        output: vec![
+            PythonOutputColumn {
+                name: "n".to_owned(),
+                data_type: DataType::Long,
+                nullable: false,
+            },
+            PythonOutputColumn {
+                name: "tags".to_owned(),
+                data_type: DataType::Array(
+                    krishiv_types::ArrayType::new(DataType::String, true).into(),
+                ),
+                nullable: true,
+            },
+        ],
+    }
+}
+
+/// The Python UDF relation nodes (`python_udf_relations`, design P3-T085
+/// §3.1), each over a scan.
+pub(crate) fn python_relations() -> Vec<(&'static str, PhysNode)> {
+    use krishiv_plan::PythonEvalType as T;
+    let call = |eval_type: T| {
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+            ResolvedFunction {
+                within_group: Vec::new(),
+                id: python_udf_ref(eval_type).function_id(),
+                kind: FunctionKind::Aggregate,
+                args: vec![col(2, "b", DataType::Long)],
+                distinct: false,
+                filter: None,
+                data_type: DataType::Double,
+                nullable: true,
+                deterministic: true,
+            },
+        ))))
+    };
+    vec![
+        (
+            "python_map",
+            PhysNode::PythonMap {
+                input: boxed(scan()),
+                udf: python_relation(T::MapArrowIter, 1),
+            },
+        ),
+        (
+            "python_udtf",
+            PhysNode::PythonUdtf {
+                input: boxed(scan()),
+                udf: python_relation(T::TableUdf, 1),
+                call: krishiv_exec::physical::PythonUdtfPlan {
+                    arg_names: vec![None, Some("n".to_owned())],
+                    table: Some(krishiv_exec::physical::PythonUdtfTable {
+                        position: 0,
+                        columns: vec![0, 1],
+                        names: vec!["a".to_owned(), "partition_by_0".to_owned()],
+                        partition_child_indexes: vec![1],
+                    }),
+                    carried: vec![0],
+                    analyzed: Some(b"pickled".to_vec()),
+                },
+            },
+        ),
+        (
+            "python_group_map",
+            PhysNode::PythonGroupMap {
+                input: boxed(scan()),
+                keys: vec![0],
+                udf: python_relation(T::GroupedMapPandasIter, 1),
+            },
+        ),
+        (
+            "python_cogroup_map",
+            PhysNode::PythonCoGroupMap {
+                input: boxed(scan()),
+                keys: vec![0],
+                side: 1,
+                udf: python_relation(T::CogroupedMapPandas, 2),
+            },
+        ),
+        (
+            "python_aggregate",
+            PhysNode::PythonAggregate {
+                input: boxed(scan()),
+                layout: vec![AttrId(1), AttrId(2)],
+                keys: vec![0],
+                key_values: vec![1],
+                calls: vec![
+                    krishiv_exec::physical::PythonCallPlan {
+                        call: call(T::GroupedAggArrow),
+                        output: AttrId(9),
+                    },
+                    krishiv_exec::physical::PythonCallPlan {
+                        call: call(T::GroupedAggPandasIter),
+                        output: AttrId(10),
+                    },
+                ],
+                window: None,
+            },
+        ),
+        (
+            "python_window",
+            PhysNode::PythonAggregate {
+                input: boxed(scan()),
+                layout: vec![AttrId(1), AttrId(2)],
+                keys: vec![0],
+                key_values: Vec::new(),
+                calls: vec![
+                    krishiv_exec::physical::PythonCallPlan {
+                        call: call(T::WindowAggArrow),
+                        output: AttrId(9),
+                    },
+                    krishiv_exec::physical::PythonCallPlan {
+                        call: call(T::WindowAggPandas),
+                        output: AttrId(10),
+                    },
+                ],
+                window: Some(vec![true, false]),
+            },
+        ),
+        (
+            "python_udtf_generate",
+            PhysNode::Generate {
+                input: boxed(scan()),
+                layout: vec![AttrId(1), AttrId(2)],
+                kind: krishiv_plan::GeneratorKind::PythonUdtf,
+                outer: false,
+                arg: Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+                    ResolvedFunction {
+                        within_group: Vec::new(),
+                        id: python_udf_ref(T::ArrowUdtf).function_id(),
+                        kind: FunctionKind::Generator,
+                        args: vec![col(1, "a", DataType::Integer)],
+                        distinct: false,
+                        filter: None,
+                        data_type: DataType::Long,
+                        nullable: true,
+                        deterministic: true,
+                    },
+                )))),
+                subqueries: Vec::new(),
+            },
+        ),
+    ]
+}
+
+/// Every eval type, each in a `PythonEval` call: the scalar ones need only
+/// `python_udf`, every other one `python_udf_relations` too.
+pub(crate) fn python_eval_types() -> PhysNode {
+    let calls = krishiv_plan::PythonEvalType::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, t)| krishiv_exec::physical::PythonCallPlan {
+            call: Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+                ResolvedFunction {
+                    within_group: Vec::new(),
+                    id: python_udf_ref(*t).function_id(),
+                    kind: FunctionKind::Scalar,
+                    args: vec![col(1, "a", DataType::Integer)],
+                    distinct: false,
+                    filter: None,
+                    data_type: DataType::Long,
+                    nullable: true,
+                    deterministic: true,
+                },
+            )))),
+            output: AttrId(100 + i as u64),
+        })
+        .collect();
+    PhysNode::PythonEval {
+        input: boxed(scan()),
+        layout: vec![AttrId(1), AttrId(2)],
+        calls,
     }
 }
 
@@ -1899,6 +2625,13 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
     out.push(("expressions".to_owned(), plan_of(expressions())));
     out.push(("rust_udf".to_owned(), plan_of(udf_call())));
     out.push(("python_udf".to_owned(), plan_of(python_eval())));
+    out.push(("observe".to_owned(), plan_of(collect_metrics())));
+    out.extend(
+        python_relations()
+            .into_iter()
+            .map(|(name, node)| (name.to_owned(), plan_of(node))),
+    );
+    out.push(("python_eval_types".to_owned(), plan_of(python_eval_types())));
     out.push(("rust_udaf".to_owned(), plan_of(udaf_call())));
     // The expression environment flag the `legacy_statistical_aggregate`
     // feature is about: the same root as `one_row`, under a session with
@@ -1945,6 +2678,9 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
     ));
     out.push(("legacy_time_parser".to_owned(), legacy_time_parser()));
     out.push(("binary_output_style".to_owned(), binary_output_style()));
+    out.push(("no_second_offsets".to_owned(), no_second_offsets()));
+    out.push(("second_offsets".to_owned(), plan_of(second_offsets())));
+    out.push(("spark_version".to_owned(), spark_version()));
     out.push(("session_zone_name".to_owned(), session_zone_name()));
     out.push(("shared_subplan".to_owned(), shared_subplan()));
     out.extend(
@@ -2016,7 +2752,9 @@ fn legacy_charset_switches() -> PhysicalPlan {
         legacy_java_charsets: true,
         legacy_coding_error_action: true,
         legacy_time_parser: false,
+        no_second_offsets: false,
         binary_output_style: None,
+        spark_version: None,
         ..env()
     };
     let explain = ExplainNode::new("Root", "details", vec![]);
@@ -2028,6 +2766,50 @@ fn legacy_time_parser() -> PhysicalPlan {
     let env = ExprEnv {
         legacy_time_parser: true,
         binary_output_style: None,
+        spark_version: None,
+        ..env()
+    };
+    let explain = ExplainNode::new("Root", "details", vec![]);
+    PhysicalPlan::new(PhysNode::OneRow, schema(), explain, env)
+}
+
+/// A `to_json` call under the Spark 4 default, which keeps an offset's seconds in the default
+/// write pattern (`second_offsets`).
+pub(crate) fn second_offsets() -> PhysNode {
+    let to_json = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            // The codec passes ids through; this is not the registry's.
+            id: FunctionId::Registry {
+                name: "to_json".to_owned(),
+                id: 0,
+            },
+            kind: FunctionKind::Scalar,
+            args: vec![col(1, "a", DataType::Long)],
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: DataType::String,
+            nullable: true,
+            deterministic: true,
+        },
+    ))));
+    PhysNode::Project {
+        input: boxed(scan()),
+        layout: vec![AttrId(1), AttrId(2)],
+        items: vec![ProjectItemPlan::Expr {
+            name: "json".to_owned(),
+            expr: to_json,
+        }],
+        nullable: None,
+        subqueries: Vec::new(),
+    }
+}
+
+/// A plan whose environment drops an offset's seconds from the default write pattern. It calls
+/// none of the functions the setting changes, so it lists no feature.
+fn no_second_offsets() -> PhysicalPlan {
+    let env = ExprEnv {
+        no_second_offsets: true,
         ..env()
     };
     let explain = ExplainNode::new("Root", "details", vec![]);
@@ -2038,6 +2820,17 @@ fn legacy_time_parser() -> PhysicalPlan {
 fn binary_output_style() -> PhysicalPlan {
     let env = ExprEnv {
         binary_output_style: Some(Arc::from("HEX")),
+        spark_version: None,
+        ..env()
+    };
+    let explain = ExplainNode::new("Root", "details", vec![]);
+    PhysicalPlan::new(PhysNode::OneRow, schema(), explain, env)
+}
+
+/// A plan whose environment reproduces Spark 4.3 (`spark_version` set; absent is 4.2).
+fn spark_version() -> PhysicalPlan {
+    let env = ExprEnv {
+        spark_version: Some(Arc::from("4.3")),
         ..env()
     };
     let explain = ExplainNode::new("Root", "details", vec![]);
@@ -2155,6 +2948,38 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
     ];
     let mut variants = file_scan();
     variants.scan.output = vec![column(3, "v", DataType::Variant, true)];
+    let mut udts = file_scan();
+    let point_storage = DataType::Array(std::sync::Arc::new(krishiv_types::ArrayType::new(
+        DataType::Double,
+        false,
+    )));
+    udts.scan.output = vec![column(
+        3,
+        "p",
+        DataType::Udt(std::sync::Arc::new(krishiv_types::UdtType::jvm(
+            point_storage,
+            "org.apache.spark.sql.test.ExamplePointUDT".to_owned(),
+            Some("pyspark.testing.objects.ExamplePointUDT".to_owned()),
+        ))),
+        true,
+    )];
+    // A UDT over a collated string, inside a struct: the collation is written inline in the UDT's storage type
+    // (Spark 4.2.0), so it has to survive the codec.
+    let mut udt_collated = file_scan();
+    let lcase = DataType::collated_string(krishiv_types::Collation::parse("UTF8_LCASE").unwrap());
+    let text_udt = DataType::Udt(std::sync::Arc::new(krishiv_types::UdtType::python(
+        lcase,
+        "__main__.TextUDT".to_owned(),
+        "gAWV".to_owned(),
+    )));
+    udt_collated.scan.output = vec![column(
+        3,
+        "s",
+        DataType::Struct(krishiv_types::StructType::new(vec![
+            krishiv_types::StructField::new("p", text_udt, true),
+        ])),
+        true,
+    )];
     let geometry = col(
         5,
         "g3857",
@@ -2183,6 +3008,48 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                 krishiv_types::ArrayType::new(time3, true).into(),
             )))),
         }],
+        nullable: None,
+        subqueries: Vec::new(),
+    };
+    // Spark 4.3's nanosecond TIME, alone and inside an array: `time_precision_nanos`.
+    let time9 = DataType::Time { precision: 9 };
+    let nanos_times = PhysNode::Project {
+        input: boxed(scan()),
+        layout: vec![AttrId(1), AttrId(2)],
+        items: vec![
+            ProjectItemPlan::Expr {
+                name: "time9".to_owned(),
+                expr: lit(Literal::Null(Some(time9.clone()))),
+            },
+            ProjectItemPlan::Expr {
+                name: "times9".to_owned(),
+                expr: lit(Literal::Null(Some(DataType::Array(
+                    krishiv_types::ArrayType::new(time9, true).into(),
+                )))),
+            },
+        ],
+        nullable: None,
+        subqueries: Vec::new(),
+    };
+    // Spark 4.3's nanosecond timestamps, alone and inside an array: `timestamp_nanos_types`.
+    let ntz9 = DataType::TimestampNtzNanos { precision: 9 };
+    let nanos_timestamps = PhysNode::Project {
+        input: boxed(scan()),
+        layout: vec![AttrId(1), AttrId(2)],
+        items: vec![
+            ProjectItemPlan::Expr {
+                name: "ltz7".to_owned(),
+                expr: lit(Literal::Null(Some(DataType::TimestampNanos {
+                    precision: 7,
+                }))),
+            },
+            ProjectItemPlan::Expr {
+                name: "ntz9s".to_owned(),
+                expr: lit(Literal::Null(Some(DataType::Array(
+                    krishiv_types::ArrayType::new(ntz9, true).into(),
+                )))),
+            },
+        ],
         nullable: None,
         subqueries: Vec::new(),
     };
@@ -2224,6 +3091,50 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
         nullable: None,
         subqueries: Vec::new(),
     };
+    // Nested values: an array with a null element, an empty one, a map with
+    // a struct value and a bare struct.
+    let nested_literals = {
+        use krishiv_types::{ArrayType, MapType, StructField, StructType};
+        let array_type = ArrayType::new(DataType::Integer, true);
+        let struct_type = StructType::new([
+            StructField::new("a", DataType::Integer, false),
+            StructField::new("s", DataType::String, true),
+        ]);
+        let a_struct = |v: i32| {
+            Literal::struct_value(
+                struct_type.clone(),
+                vec![Literal::Integer(v), Literal::Null(Some(DataType::String))],
+            )
+            .unwrap()
+        };
+        PhysNode::Project {
+            input: boxed(scan()),
+            layout: vec![AttrId(1), AttrId(2)],
+            items: [
+                Literal::array(
+                    array_type.clone(),
+                    vec![Literal::Integer(1), Literal::Null(Some(DataType::Integer))],
+                )
+                .unwrap(),
+                Literal::array(array_type, Vec::new()).unwrap(),
+                Literal::key_value_map(
+                    MapType::new(DataType::String, struct_type.clone().into(), true),
+                    vec![(Literal::String("k".to_owned()), a_struct(1))],
+                )
+                .unwrap(),
+                a_struct(2),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| ProjectItemPlan::Expr {
+                name: format!("n{i}"),
+                expr: lit(l),
+            })
+            .collect(),
+            nullable: None,
+            subqueries: Vec::new(),
+        }
+    };
     let mut interval_columns = file_scan();
     interval_columns.scan.output = vec![
         column(
@@ -2256,6 +3167,14 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
         column(3, "lcase", collated("utf8_lcase"), true),
         column(4, "icu", collated("UNICODE_CI_RTRIM"), false),
     ];
+    // The INDETERMINATE collation of a mixed expression (`string collate null`).
+    let mut indeterminate_columns = file_scan();
+    indeterminate_columns.scan.output = vec![column(
+        3,
+        "mixed",
+        DataType::collated_string(Collation::INDETERMINATE),
+        true,
+    )];
     let collated_nested = PhysNode::Project {
         input: boxed(scan()),
         layout: vec![AttrId(1), AttrId(2)],
@@ -2271,9 +3190,42 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
         nullable: None,
         subqueries: Vec::new(),
     };
+    // A file read with a declared schema (a nested field too).
+    let file_source_schema = {
+        use krishiv_types::{ArrayType, StructField, StructType};
+        let mut scan = file_scan();
+        scan.scan.source = scan.scan.source.with_schema(StructType::new([
+            StructField::new("a", DataType::Integer, false),
+            StructField::new(
+                "tags",
+                DataType::Array(std::sync::Arc::new(ArrayType::new(DataType::String, true))),
+                true,
+            ),
+        ]));
+        PhysNode::Scan(scan)
+    };
+    // A scan of a local relation, named by hash (no data in the plan).
+    let local_relation_source = {
+        use arrow_schema::{Field, Schema};
+        let mut scan = file_scan();
+        scan.scan.source = ReadSource::Local(krishiv_plan::LocalRelation::from_decoded(
+            std::sync::Arc::new(Schema::new(vec![
+                Field::new("a", arrow_schema::DataType::Int32, false),
+                Field::new("b", arrow_schema::DataType::Utf8, true),
+            ])),
+            [0x5a; 32],
+            2,
+            1_000,
+            4_096,
+        ));
+        PhysNode::Scan(scan)
+    };
     vec![
+        ("local_relation_source", local_relation_source),
+        ("file_source_schema", file_source_schema),
         ("interval_literals", interval_literals),
         ("options_map_literal", options_map),
+        ("nested_literals", nested_literals),
         ("interval_scan", PhysNode::Scan(interval_columns)),
         ("interval_nested", nested_intervals),
         (
@@ -2310,13 +3262,59 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                 },
             },
         ),
+        (
+            // A vector column on the `FixedSizeList` carrier (design P3-T075): the argument type of a count.
+            // Hand-built: the planner types an aggregate argument from its Spark type, so it only ever emits a
+            // plain list. The case keeps the defensive feature (header, refusal, bytes) tested.
+            "vector_carrier_aggregate",
+            PhysNode::Aggregate {
+                input: Box::new(PhysNode::Scan(file_scan())),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: vec![AggregateExpr {
+                        function: AggregateFunction::Count,
+                        args: vec![1],
+                        input: AggInput::Raw,
+                        arg_type: ArrowType::FixedSizeList(
+                            std::sync::Arc::new(Field::new("item", ArrowType::Float32, true)),
+                            768,
+                        ),
+                        name: "vec".to_owned(),
+                        mask: None,
+                        element: None,
+                    }],
+                    distinct: vec![false],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
         ("time_nested", nested_times),
         ("time_project", times),
+        ("time_nanos", nanos_times),
+        ("timestamp_nanos", nanos_timestamps),
         ("geo_scan", PhysNode::Scan(spatial)),
         ("geo_join_residual", residual_join),
+        ("udt_scan", PhysNode::Scan(udts)),
+        ("udt_collated_scan", PhysNode::Scan(udt_collated)),
         ("variant_scan", PhysNode::Scan(variants)),
         ("collated_scan", PhysNode::Scan(collated_columns)),
         ("collated_nested", collated_nested),
+        (
+            "collated_indeterminate_scan",
+            PhysNode::Scan(indeterminate_columns),
+        ),
+        (
+            "collated_min_max",
+            PhysNode::Aggregate {
+                input: Box::new(PhysNode::Scan(file_scan())),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: collated_min_max_exprs(),
+                    distinct: vec![false; 2],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
     ]
 }
 

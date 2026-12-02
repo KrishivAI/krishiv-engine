@@ -27,10 +27,12 @@ Spark-compatible function library: scalar, aggregate, window and generator funct
   version), session zone, the query start instant (`current_date`, `current_timestamp`, `localtimestamp`), the session user (`current_user`, `user`, `session_user`; family `session`), `decimalOperations.allowPrecisionLoss` and `spark.sql.mapKeyDedupPolicy` (the map family). `round`/`ceil`/`floor` bind
   their scale from a `BindArg::Literal`. Operators, `CAST` and aggregates are not bound here.
 
+- `from_protobuf` / `to_protobuf` (P3-T087): `registry/protobuf.rs` (Spark's argument rules and result types: the descriptor and options are constants, read through `Constant::Binary`/`StringMap`; a string path's `Constant::Binary` is the file the analyzer read under the access policy, `DescriptorArg::File`, and its `Constant::Error` the read failure, raised after the argument checks) and `scalar/protobuf.rs` (the binding), both on `krishiv_io::protobuf::Call`. A call with no descriptor is Spark's Java-class form (`CANNOT_LOAD_PROTOBUF_CLASS`); a first argument that is not binary is a type mismatch where Spark raises `INTERNAL_ERROR`. Goldens: `krishiv-session/tests/protobuf_goldens.rs`.
+
 - `python_wrappers`: generates `python/krishiv/sql/_generated_functions.py` and `.pyi` (PySpark names and parameters) from the
   registry. Test-only code (not in the library): `the_checked_in_wrappers_match_the_registry` fails when they are stale and
   `KRISHIV_REGENERATE_PYTHON=1 cargo test -p krishiv-functions python_wrappers` rewrites them. `python_wrappers/table.rs` is the PySpark
-  signature table (data). Every registered function must have a row, or be listed as not exported / hand-written there, or
+  signature table (data) and `table_catalog.rs` its second half: functions added later, including the ones only Spark's catalog lists (sketches, bitmaps, `xpath`, ...), whose wrapper raises the unsupported-feature error when called (listed in `_ENGINE_UNSUPPORTED`). Generators and the lambda functions are hand-written in `python/krishiv/sql/functions.py` (`HANDWRITTEN`). Every registered function must have a row, or be listed as not exported / hand-written there, or
   generation fails (and with it the crate's tests). Never edit the generated files by hand.
 
 ## Key files
@@ -40,8 +42,16 @@ Paths are relative to this crate.
 - `src/registry/defs.rs` string, datetime and aggregate signatures; `src/registry/math.rs` math and `try_*` signatures
 - `src/registry/conditional.rs` conditional evaluators; `src/registry/hashing.rs` hash signatures
 - `src/registry/catalog.rs` catalog rows loaded from `vendored/spark-functions.tsv`
+- `src/registry/groups.rs` `spark_function_groups()`: Spark's math/string/datetime/misc doc groups from
+  `vendored/spark-function-groups.tsv` (derived from `vendored/spark-function-docs.jsonl`; a test keeps them equal), for
+  Flight SQL's `GetSqlInfo` function lists
 - `src/scalar/mod.rs` `bind_scalar`; `src/scalar/args.rs` argument handling shared by bindings
-- `src/scalar/{string,chars,codec,datetime,math,arith,hash,map,session,regex}.rs` family bindings (`NAMES` and `bind`); `src/scalar/regex/java.rs` Java-to-`fancy_regex` translation
+- `src/scalar/{string,chars,codec,datetime,math,arith,hash,map,session,regex}.rs` family bindings (`NAMES` and `bind`); `src/scalar/regex/java.rs` Java-to-`fancy_regex` translation; `src/scalar/regex/memo.rs` a batch's results by input value (constant pattern); `src/scalar/regex/cut.rs` capture groups without walking a pattern's capture-free tail (the pattern split after its last group; the full capture search is the fallback, and tests compare every cut search with the engine's)
+- Spark 4.3 (`unix_nanos` and `timestamp_nanos` are catalog rows "since 4.3", kept by the generator's `HAND_ADDED` table until it probes a 4.3 image; the earlier ones are registered "since 4.2"): `scalar/text43.rs` (`to_base32`, `from_base32`, `jaro_winkler_similarity`), the VARIANT
+  edit functions in `scalar/variant.rs` (`variant_insert`/`variant_set`/`variant_delete`/`variant_array_append`/`variant_strip_nulls` and the
+  `try_` forms; `registry/variant.rs` checks the value is castable to variant and the flags are foldable booleans), and `collect_union`,
+  an aggregate definition the analyzer rewrites to `array_distinct(array_compact(flatten(collect_list(x))))` (no executor, no codec
+  change). `JSON_TABLE` lowers to the internal `__json_table_rows` / `__json_table_value` / `__json_table_exists` (`scalar/json.rs`).
 - `vendored/spark-functions.tsv` generated from Spark runs; never edit by hand
 
 ## Extension points
@@ -53,7 +63,8 @@ Paths are relative to this crate.
   `unix_date`, `add_months`, `last_day`, `next_day`, `trunc`, `date_trunc`, `months_between`, `make_date`, `from_utc_timestamp`/
   `to_utc_timestamp` and `convert_timezone`, plus the pattern-driven functions `date_format`, `to_date`/`try_to_date`,
   `to_timestamp`/`try_to_timestamp`/`to_timestamp_ltz`/`to_timestamp_ntz`, `unix_timestamp`/`to_unix_timestamp`,
-  `from_unixtime` and `current_timezone`. Zones resolve through the kernels' `resolve_zone` (fixed offsets without the
+  `from_unixtime` and `current_timezone`; `scalar/datetime/time_format.rs` is `date_format` of a `TIME` (Spark 4.3:
+  `TimeFormatter` over the nanoseconds, `Purpose::FormatTime`, a date or zone field `INVALID_PARAMETER_VALUE.PATTERN`). Zones resolve through the kernels' `resolve_zone` (fixed offsets without the
   database, region and short ids against `jiff`'s bundled TZDB); anything else (`xx`, `abc`,
   `etc/utc`, `Etc/GMT+05`) is `INVALID_TIMEZONE`. Region zones work as function arguments, in patterns and as the session zone (`spark.sql.session.timeZone`, whose
   default is the machine's zone, as in Spark: `krishiv-session/src/conf.rs`). The
@@ -65,7 +76,7 @@ Paths are relative to this crate.
   a column pattern compiles per distinct value behind a small bounded cache. Parse failures are `CANNOT_PARSE_TIMESTAMP`
   with ANSI on and NULL with it off (pattern errors always raise); a `timestamp_ntz`
   argument of `date_trunc`, `months_between`, `from_utc_timestamp` and `to_utc_timestamp` (and a `timestamp` of `convert_timezone`)
-  is read in the session zone, as the implicit cast does. `timestampadd`/`timestampdiff` (and the keyword-unit forms of `dateadd`/`date_add`/`datediff`/`date_diff`, which the lowering renames to them) are registered through a grammar-only catalog row (`registry::is_grammar_only`): Spark has no function by that name, so the analyzer (`krishiv-plan` `bind.rs`) refuses a user-spelled call (a unit that is not a string literal) with `UNRESOLVED_ROUTINE`; `__subscript` (the lowering of `base[index]`) is the same, and is kept out of CLI completion. `make_timestamp`, `make_timestamp_ltz`/`_ntz` and the `try_` forms are registered for the six/seven numeric-field forms only (the date/time forms need `TIME`; `make_timestamp` is always `TIMESTAMP`, not `spark.sql.timestampType`). `make_ym_interval`, `make_dt_interval`, `make_interval` and `try_make_interval` are `scalar/interval.rs`; the analyzer fills their defaults, so they bind at full arity.
+  is read in the session zone, as the implicit cast does. `timestampadd`/`timestampdiff` (and the keyword-unit forms of `dateadd`/`date_add`/`datediff`/`date_diff`, which the lowering renames to them) are registered through a grammar-only catalog row (`registry::is_grammar_only`): Spark has no function by that name, so the analyzer (`krishiv-plan` `bind.rs`) refuses a user-spelled call (a unit that is not a string literal) with `UNRESOLVED_ROUTINE`; `__subscript` (the lowering of `base[index]`) is the same, and is kept out of CLI completion. `make_timestamp`, `make_timestamp_ltz`/`_ntz` and the `try_` forms are registered for the six/seven numeric-field forms only (the date/time forms need `TIME`; the numeric `make_timestamp` forms follow `spark.sql.timestampType`). `make_ym_interval`, `make_dt_interval`, `make_interval` and `try_make_interval` are `scalar/interval.rs`; the analyzer fills their defaults, so they bind at full arity.
 - `scalar/regex` (`regexp`, `regexp_like`, `regexp_extract`, `regexp_count`,
   `regexp_instr`, `regexp_substr`, `regexp_replace`): Java patterns are
   translated to `fancy_regex` by `regex/java.rs` (ASCII `\d\w\s`, Java's
@@ -85,6 +96,8 @@ Paths are relative to this crate.
   to this family.
 
 - `spark.sql.binaryOutputStyle` (`BindOptions::binary_style`, `krishiv_kernels::binary_style::BinaryStyle`; plan data through the `binary_output_style` codec feature, only when it differs from the unset default `HEX_DISCRETE`) sets how `to_csv` and `to_xml` print `BINARY` fields; `from_xml` reads a binary field back with Spark 4.1+'s `getBinaryParser` (`BinaryStyle::parse`, lenient as Java's decoders are: optional brackets, `Byte.parseByte`, odd-length hex, unpadded base64; SOURCE-DERIVED, no Spark run yet). A text the style's decoder refuses is a miss like any other leaf (NULL under PERMISSIVE, `MALFORMED_RECORD_IN_PARSING` under FAILFAST), there is no UTF-8 fallback; an empty element is NULL; Spark 4.0.x has no BINARY read-back, so every non-empty text misses there. `from_csv` reads the field text's UTF-8 bytes; `cast(binary as string)` ignores the setting (Spark 4.2.0 run). Goldens: `krishiv-session/tests/binary_output_style.rs`.
+
+- `sketch` (P3-T086): the DataSketches layer over the `datasketches` crate (pinned `=0.6.0`). `sketch/hll.rs` has the lgConfigK check, per-type update encodings, serialize/deserialize with Spark's error classes and the union rules; `registry/hll.rs` + `scalar/hll.rs` are `hll_sketch_estimate` and `hll_union`; `hll_sketch_agg` and `hll_union_agg` are registry aggregates run by `krishiv-exec`. Bytes are the compact form, Spark writes the updatable one (`length`/`hex` differ; both read both). The catalog TSV lists `hll_sketch_estimate`/`hll_union` as aggregates (a generator artifact), which `every_definition_is_in_sparks_catalog` exempts.
 
 ## Invariants
 - Behaviour keyed by Spark version (3.5, 4.0, 4.1, 4.2), never ad-hoc flags.
@@ -127,3 +140,4 @@ text as Spark's do; the key argument prints as `***` in plans, errors and derive
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
 - `registry/defs/aggregates.rs` (aggregate result types and specs); `registry/tests/signatures{1,2,3}.rs` (signature tests; helpers stay in `registry/tests.rs`).
+- Theta sketches (P3 PR-49 part 2): `sketch/theta.rs` (a sketch trimmed after each batch to the entries Spark's `rebuild` keeps; update encodings as `hll.rs`), `registry/theta.rs`, `scalar/theta.rs` (`theta_sketch_estimate`, `theta_union`, `theta_intersection`, `theta_difference`) and the aggregates `theta_sketch_agg`, `theta_union_agg`, `theta_intersection_agg` (`lgNomEntries` 12 when omitted); a collated string input is refused.

@@ -223,12 +223,51 @@ fn subqueries(plan: &LogicalPlan) -> Vec<&LogicalPlan> {
     out
 }
 
+/// A relation node's Python UDF: `name#version(eval type)`.
+struct UdfRef<'a>(&'a crate::PythonUdfRef);
+
+impl Display for UdfRef<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let name = crate::function::shown_call_name("", &self.0.name);
+        write!(f, "{name}#{}({})", self.0.version, self.0.eval_type.code())
+    }
+}
+
+/// `[name#id, ...]`.
+fn columns(f: &mut Formatter<'_>, output: &[crate::BoundColumn]) -> fmt::Result {
+    f.write_str("[")?;
+    for (i, c) in output.iter().enumerate() {
+        write!(f, "{}{}#{}", sep(i), c.name, c.id.0)?;
+    }
+    f.write_str("]")
+}
+
 /// One node's line, without its children.
 struct NodeLine<'a>(&'a LogicalPlan);
 
 impl Display for NodeLine<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match &self.0.node {
+            // Spark's `LocalRelation [a#1, b#2]`; the row count is Krishiv's
+            // own, as for an inline table.
+            PlanNode::Read(ReadSource::Local(l)) => {
+                f.write_str("LocalRelation [")?;
+                for (i, field) in l.schema().fields().iter().enumerate() {
+                    write!(f, "{}{}", sep(i), field.name())?;
+                }
+                write!(f, "] ({} rows)", l.rows())
+            }
+            PlanNode::Scan(scan) if matches!(scan.source, ReadSource::Local(_)) => {
+                f.write_str("LocalRelation [")?;
+                for (i, c) in scan.output.iter().enumerate() {
+                    write!(f, "{}{}#{}", sep(i), c.name, c.id.0)?;
+                }
+                f.write_str("]")?;
+                if let ReadSource::Local(l) = &scan.source {
+                    write!(f, " ({} rows)", l.rows())?;
+                }
+                Ok(())
+            }
             PlanNode::Read(source) => write!(f, "Read {}", SourceText(source)),
             PlanNode::OneRowRelation => f.write_str("OneRowRelation"),
             PlanNode::Sql { query, args } => {
@@ -307,6 +346,29 @@ impl Display for NodeLine<'_> {
                     JoinCondition::Natural => write!(f, ", NATURAL"),
                 }
             }
+            PlanNode::AsOfJoin {
+                kind,
+                condition,
+                as_of,
+                ..
+            } => {
+                write!(f, "AsOfJoin {kind:?}, {} ", Text(&as_of.left))?;
+                match as_of.direction.sql_operator(as_of.allow_exact) {
+                    Some(op) => f.write_str(op)?,
+                    None if as_of.allow_exact => f.write_str("nearest")?,
+                    None => f.write_str("nearest exclusive")?,
+                }
+                write!(f, " {}", Text(&as_of.right))?;
+                if let Some(t) = &as_of.tolerance {
+                    write!(f, ", tolerance {}", Text(t))?;
+                }
+                match condition {
+                    JoinCondition::None => Ok(()),
+                    JoinCondition::On(e) => write!(f, ", {}", Text(e)),
+                    JoinCondition::Using(cols) => write!(f, ", USING ({})", cols.join(", ")),
+                    JoinCondition::Natural => write!(f, ", NATURAL"),
+                }
+            }
             PlanNode::Sort { order, global, .. } => {
                 f.write_str("Sort [")?;
                 for (i, o) in order.iter().enumerate() {
@@ -328,6 +390,7 @@ impl Display for NodeLine<'_> {
             }
             PlanNode::Limit { limit, .. } => write!(f, "Limit {}", Text(limit)),
             PlanNode::Offset { offset, .. } => write!(f, "Offset {}", Text(offset)),
+            PlanNode::Tail { limit, .. } => write!(f, "Tail {}", Text(limit)),
             PlanNode::SubqueryAlias { alias, columns, .. } => {
                 let parts: Vec<String> = alias
                     .split(crate::plan::ALIAS_PART_SEP)
@@ -355,9 +418,92 @@ impl Display for NodeLine<'_> {
                 write!(f, " ({})", List(params))
             }
             PlanNode::PipeOperator { .. } => f.write_str("PipeOperator"),
+            PlanNode::ColumnNames { op, .. } => match op {
+                crate::ColumnNamesOp::ToDf(names) => write!(f, "ToDF {}", Names(names)),
+                crate::ColumnNamesOp::Rename(pairs) => {
+                    f.write_str("RenameColumns ")?;
+                    for (i, (a, b)) in pairs.iter().enumerate() {
+                        if i > 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(
+                            f,
+                            "{} -> {}",
+                            Name(std::slice::from_ref(a)),
+                            Name(std::slice::from_ref(b))
+                        )?;
+                    }
+                    Ok(())
+                }
+                crate::ColumnNamesOp::Drop { names, columns } => {
+                    write!(f, "DropColumns {}", Names(names))?;
+                    if !columns.is_empty() {
+                        write!(f, " (resolved: {})", Names(columns))?;
+                    }
+                    Ok(())
+                }
+                crate::ColumnNamesOp::Deduplicate { subset } => {
+                    write!(f, "Deduplicate {}", Names(subset))
+                }
+                crate::ColumnNamesOp::DropNa {
+                    subset,
+                    min_non_nulls,
+                } => {
+                    f.write_str("DropNa")?;
+                    if let Some(n) = min_non_nulls {
+                        write!(f, " min {n}")?;
+                    }
+                    if !subset.is_empty() {
+                        write!(f, " {}", Names(subset))?;
+                    }
+                    Ok(())
+                }
+                crate::ColumnNamesOp::Replace { cols, pairs } => {
+                    write!(f, "Replace ({})", List(pairs))?;
+                    if !cols.is_empty() {
+                        write!(f, " {}", Names(cols))?;
+                    }
+                    Ok(())
+                }
+                crate::ColumnNamesOp::FillNa { cols, values } => {
+                    write!(f, "FillNa ({})", List(values))?;
+                    if !cols.is_empty() {
+                        write!(f, " {}", Names(cols))?;
+                    }
+                    Ok(())
+                }
+            },
             PlanNode::Repartition { exprs, .. } => write!(f, "Repartition ({})", List(exprs)),
+            PlanNode::CollectMetrics { name, metrics, .. } => {
+                write!(
+                    f,
+                    "CollectMetrics {} ({})",
+                    Name(std::slice::from_ref(name)),
+                    List(metrics)
+                )
+            }
+            PlanNode::MetricViewRead {
+                name,
+                dimensions,
+                measures,
+                output,
+                ..
+            } => {
+                write!(f, "MetricViewRead {} [", Name(name))?;
+                for (i, c) in dimensions.iter().chain(measures).enumerate() {
+                    write!(f, "{}{} = {}", sep(i), c.name, Text(&c.expr))?;
+                }
+                f.write_str("], [")?;
+                for (i, c) in output.iter().enumerate() {
+                    write!(f, "{}{}#{}", sep(i), c.name, c.id.0)?;
+                }
+                f.write_str("]")
+            }
             PlanNode::JoinHint { strategy, .. } => {
                 write!(f, "JoinHint (strategy={})", strategy.name())
+            }
+            PlanNode::SecurityBarrier { policy, .. } => {
+                write!(f, "SecurityBarrier [{}]", policy.securable)
             }
             PlanNode::Union {
                 by_name,
@@ -381,8 +527,17 @@ impl Display for NodeLine<'_> {
                 (crate::SetOperation::Except, false) => f.write_str("Except false"),
                 (crate::SetOperation::Except, true) => f.write_str("Except All true"),
             },
+            PlanNode::Zip { .. } => f.write_str("Zip"),
             PlanNode::ReplicateRows { count, .. } => {
                 write!(f, "Generate replicaterows({})", Text(count))
+            }
+            // Spark's `Sample 0.0, 0.1, false, 7` (no seed when unseeded).
+            PlanNode::Sample { bounds, seed, .. } => {
+                write!(f, "Sample {:?}, {:?}, false", bounds.lower, bounds.upper)?;
+                match seed {
+                    Some(s) => write!(f, ", {s}"),
+                    None => Ok(()),
+                }
             }
             // Spark's `UnionLoop 0, [n#1]`.
             PlanNode::UnionLoop { id, output, .. } => {
@@ -512,6 +667,71 @@ impl Display for NodeLine<'_> {
             PlanNode::TableFunction { name, args } => {
                 write!(f, "TableFunction {name} [{}]", List(args))
             }
+            // Spark's `MapInPandas f(a#1, b#2)#3, [x#4], false`, shortened.
+            PlanNode::MapPartitions {
+                udf,
+                output,
+                barrier,
+                ..
+            } => {
+                write!(f, "MapPartitions {}, ", UdfRef(udf))?;
+                columns(f, output)?;
+                write!(f, ", barrier={barrier}")
+            }
+            PlanNode::GroupMap {
+                keys, udf, output, ..
+            } => {
+                write!(f, "GroupMap [{}], {}, ", List(keys), UdfRef(udf))?;
+                columns(f, output)
+            }
+            PlanNode::CoGroupMap {
+                left_keys,
+                right_keys,
+                udf,
+                output,
+                ..
+            } => {
+                write!(
+                    f,
+                    "CoGroupMap [{}], [{}], {}, ",
+                    List(left_keys),
+                    List(right_keys),
+                    UdfRef(udf)
+                )?;
+                columns(f, output)
+            }
+            PlanNode::PythonTableFunction {
+                args,
+                table_arg,
+                udf,
+                output,
+                lateral,
+                analyzed,
+            } => {
+                write!(f, "PythonTableFunction {}({}), ", UdfRef(udf), List(args))?;
+                columns(f, output)?;
+                if lateral.is_some() {
+                    write!(f, ", lateral")?;
+                }
+                if let Some(a) = analyzed {
+                    write!(f, ", analyzed ({} bytes)", a.len())?;
+                }
+                if let Some(t) = table_arg {
+                    write!(
+                        f,
+                        ", TABLE PARTITION BY [{}] ORDER BY [",
+                        List(&t.partition_by)
+                    )?;
+                    for (i, o) in t.order_by.iter().enumerate() {
+                        write!(f, "{}{o}", sep(i))?;
+                    }
+                    write!(f, "], single={}", t.single_partition)?;
+                    if !t.select.is_empty() {
+                        write!(f, ", SELECT [{}]", List(&t.select))?;
+                    }
+                }
+                Ok(())
+            }
             PlanNode::Range {
                 start,
                 end,
@@ -539,13 +759,28 @@ impl Display for SourceText<'_> {
                 format,
                 paths,
                 options,
+                schema,
             } => {
                 write!(f, "{format} [")?;
                 for (i, p) in paths.iter().enumerate() {
                     write!(f, "{}{p}", sep(i))?;
                 }
                 f.write_str("]")?;
+                if let Some(schema) = schema {
+                    f.write_str(" schema=")?;
+                    for (i, field) in schema.fields().iter().enumerate() {
+                        write!(f, "{}{} {}", sep(i), field.name(), field.data_type().sql())?;
+                        if !field.nullable() {
+                            f.write_str(" NOT NULL")?;
+                        }
+                    }
+                }
                 options
+            }
+            // Printed by the node line, which has the columns.
+            ReadSource::Local(l) => {
+                write!(f, "LocalRelation ({} rows)", l.rows())?;
+                return Ok(());
             }
         };
         if !options.is_empty() {
@@ -578,6 +813,21 @@ impl Display for List<'_> {
 
 /// A multi-part name, back-quoting parts that are not plain identifiers.
 struct Name<'a>(&'a [String]);
+
+/// Several one-part names, each quoted on its own, comma separated.
+struct Names<'a>(&'a [String]);
+
+impl Display for Names<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        for (i, n) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}", Name(std::slice::from_ref(n)))?;
+        }
+        Ok(())
+    }
+}
 
 impl Display for Name<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -919,6 +1169,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 list(values, out);
                 out.push(Piece::Str(") IN (list-query))"));
             }
+            SubqueryKind::Table(_) => out.push(Piece::Str("table-argument")),
         },
         ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::LambdaVar(c)) => {
             out.push(Piece::Owned(format!("{}#{}", c.name, c.id.0)));
@@ -1269,6 +1520,58 @@ impl Display for Literal {
                 "INTERVAL '{}'",
                 krishiv_types::interval::calendar_string(*months, *days, *micros)
             ),
+            // Nested values print as the constructor call that builds them;
+            // Spark's own text is golden-pending (design P3-T012a note, 5).
+            Self::Array {
+                data_type,
+                elements,
+            } => {
+                // Arrays of other element types (or nullability) are different values, empty or
+                // not: identity text carries the whole type (the Spark-facing text stays `ARRAY(`).
+                if IDENTITY.with(std::cell::Cell::get) {
+                    write!(f, "ARRAY<{data_type:?}>(")?;
+                } else {
+                    f.write_str("ARRAY(")?;
+                }
+                for (i, e) in elements.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{e}")?;
+                }
+                f.write_str(")")
+            }
+            Self::KeyValueMap { data_type, entries } => {
+                // As for arrays: identity text names the map type, so two empty maps of other
+                // types never compare equal (the Spark-facing text stays `MAP(`).
+                if IDENTITY.with(std::cell::Cell::get) {
+                    write!(f, "MAP<{data_type:?}>(")?;
+                } else {
+                    f.write_str("MAP(")?;
+                }
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{k}, {v}")?;
+                }
+                f.write_str(")")
+            }
+            Self::Struct { data_type, fields } => {
+                // As for arrays: identity text names the struct type, nullability included.
+                if IDENTITY.with(std::cell::Cell::get) {
+                    write!(f, "NAMED_STRUCT<{data_type:?}>(")?;
+                } else {
+                    f.write_str("NAMED_STRUCT(")?;
+                }
+                for (i, (field, v)) in data_type.fields().iter().zip(fields).enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "'{}', {v}", Escaped(field.name()))?;
+                }
+                f.write_str(")")
+            }
         }
     }
 }

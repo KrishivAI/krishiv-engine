@@ -61,6 +61,11 @@ pub struct PushedFilter {
     /// filter may raise, only the conjuncts written before it
     /// ([`RowLevel::Prefix`]).
     pub rows: RowLevel,
+    /// The typed form of the filter's top-level conjuncts that cannot raise: what static partition pruning
+    /// drops a file by. Spark evaluates a filter on partition columns on each partition value before any other
+    /// conjunct runs, so the conjuncts that cannot raise prune whatever their order; one that may raise is
+    /// evaluated by the filter above on the rows of every file it could raise on (`None`: none prunes).
+    pub partitions: Option<PushdownExpr>,
 }
 
 impl PushedFilter {
@@ -71,14 +76,16 @@ impl PushedFilter {
             predicate,
             expr: None,
             rows: RowLevel::Full,
+            partitions: None,
         }
     }
 
-    /// A filter with its typed form.
+    /// A filter with its typed form, none of whose conjuncts may raise.
     #[must_use]
     pub fn typed(predicate: Arc<dyn Predicate>, expr: PushdownExpr) -> Self {
         Self {
             predicate,
+            partitions: Some(expr.clone()),
             expr: Some(expr),
             rows: RowLevel::Full,
         }
@@ -124,6 +131,12 @@ pub struct ScanPushdowns {
     /// [`ScanPushdown::take`] reads the row back by. Only for a scan that
     /// [`supports_take`](ScanPushdown::supports_take).
     pub row_id: bool,
+    /// Read each input partition whole, by one driver, in order, and tag
+    /// its batches with the partition's index ([`Batch::split`]): a
+    /// `TABLESAMPLE` above draws partition `i`'s rows from its own stream
+    /// in row order, however many drivers run. File scans honour it; an
+    /// in-memory scan's morsels are already read so.
+    pub partition_order: bool,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
@@ -151,6 +164,14 @@ pub trait ScanPushdown: Send + Sync {
     /// How far a scan built with `filter` honours it. The planner keeps the
     /// `Filter` above the scan unless this is [`FilterPushdown::Exact`].
     fn filter_pushdown(&self, filter: &PushedFilter) -> FilterPushdown;
+    /// Whether a query that references exactly the table columns `referenced` (the columns the plan
+    /// above the scan reads, not the one a scan keeps only to count rows) reads nothing but the
+    /// JSON/CSV corrupt-record column, which Spark refuses (`QUERY_ONLY_CORRUPT_RECORD_COLUMN`).
+    /// The default is false: only JSON and CSV file scans have such a column.
+    fn only_reads_corrupt_record(&self, referenced: &[&str]) -> bool {
+        let _ = referenced;
+        false
+    }
     /// Whether [`ScanPushdowns::selection`] is honoured.
     fn supports_selection(&self) -> bool {
         false
@@ -161,6 +182,25 @@ pub trait ScanPushdown: Send + Sync {
     /// `INTERNAL_ERROR` for a projection path that does not exist or a
     /// selection the scan cannot honour.
     fn build(&self, pushdowns: ScanPushdowns) -> Result<Arc<dyn Source>>;
+    /// Whether the planner must use [`Self::decide`] instead of [`Self::filter_pushdown`]: the scan sees
+    /// every conjunct at once, once per physical plan. Default false.
+    fn decides_once(&self) -> bool {
+        false
+    }
+    /// Decides every conjunct at once, once per physical plan, and only when the query has a filter over the scan (the planner
+    /// does not call it otherwise: Spark's `explain()` of an unfiltered scan calls nothing).
+    /// May run user code; never reads rows.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` by default; whatever the scan's planning raises.
+    fn decide(
+        &self,
+        conjuncts: &[super::OfferedConjunct],
+        projection: &[ColumnPath],
+    ) -> Result<super::ScanDecision> {
+        let _ = (conjuncts, projection);
+        Err(internal("this scan does not decide once".to_owned()))
+    }
     /// The same scan reading exactly `files` in `partitions` (split file
     /// indexes refer to the files), as a distributed task does. The default
     /// refuses: only file scans honour it.
@@ -207,6 +247,13 @@ pub trait ScanPushdown: Send + Sync {
             "this scan can't read rows by position".to_owned(),
         ))))
     }
+    /// What `EXPLAIN` adds to the scan's line for a scan built with
+    /// `pushdowns` (for example a table format's snapshot and file counts),
+    /// after its columns and pushed filters. The default adds nothing.
+    fn explain(&self, pushdowns: &ScanPushdowns) -> Option<String> {
+        let _ = pushdowns;
+        None
+    }
     /// The schema of the batches a source built with `pushdowns` returns,
     /// without building it (planning reads it; the source is built when the
     /// plan is instantiated). The default builds the source.
@@ -243,6 +290,9 @@ pub struct MemoryScan {
     output: SchemaRef,
     rows_read: AtomicU64,
     runtime: super::RuntimeFilters,
+    /// Something that lives as long as the batches do (a memory reservation); shared by every scan
+    /// derived from this one.
+    guard: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 pub(super) struct ScanGlobal {
@@ -268,6 +318,10 @@ pub(super) struct ScanLocal {
     /// The claimed morsel's split (the driver's partition before the first
     /// claim): pushed filters evaluate stateful functions in it (see [`Predicate::evaluate_in`]).
     pub(super) partition: u32,
+    /// `(lane, lanes)` and the claims made, for a logical-partition driver
+    /// (T094 G1).
+    pub(super) lane: Option<(usize, usize)>,
+    pub(super) taken: usize,
     /// The first partition id of the scan's group member.
     pub(super) base: u32,
 }
@@ -299,7 +353,16 @@ impl MemoryScan {
             limit: None,
             rows_read: AtomicU64::new(0),
             runtime: super::RuntimeFilters::default(),
+            guard: None,
         })
+    }
+
+    /// This scan, keeping `guard` alive for as long as it (or a scan derived from it) lives: the
+    /// way a memory reservation follows the batches it counts.
+    #[must_use]
+    pub fn with_guard(mut self, guard: Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        self.guard = Some(guard);
+        self
     }
 
     /// A scan of the same batches reading `pushdowns` (which replace this
@@ -324,6 +387,7 @@ impl MemoryScan {
             output,
             rows_read: AtomicU64::new(0),
             runtime: pushdowns.dynamic,
+            guard: self.guard.clone(),
         })
     }
 
@@ -381,7 +445,9 @@ impl MemoryScan {
             if piece.num_rows() == 0 {
                 break;
             }
-            let mask = filter.evaluate_in(piece.data(), partition)?;
+            // Spark's index of the morsel's partition: a `UNION ALL` branch
+            // numbers its own from 0, as a `Filter` above the scan does.
+            let mask = filter.evaluate_in(piece.data(), partition.wrapping_sub(local.base))?;
             piece = piece.filter(&mask)?;
         }
         // After the pushed filters, as Spark evaluates a runtime filter
@@ -416,7 +482,7 @@ impl MemoryScan {
             return Ok(None);
         }
         if local.batches.is_empty() {
-            let Some((ordinal, m)) = g.cursor.claim_ordered() else {
+            let Some((ordinal, m)) = g.cursor.claim_for(local.lane, &mut local.taken) else {
                 return Ok(None);
             };
             local.position = Some(ordinal);
@@ -477,6 +543,7 @@ impl ScanPushdown for MemoryScan {
             output: Arc::clone(&self.output),
             rows_read: AtomicU64::new(0),
             runtime: self.runtime.clone(),
+            guard: None,
         }))
     }
 
@@ -537,8 +604,21 @@ impl Source for MemoryScan {
                 .runtime
                 .scan_stage(&g.runtime, &self.table, ctx.partition()),
             partition: ctx.partition(),
+            lane: ctx.lane(),
+            taken: 0,
             base: ctx.partition_base(),
         }))
+    }
+
+    fn deterministic_split(&self, global: &GlobalState) -> Option<usize> {
+        // A pushed-down LIMIT stops all drivers at a shared row count, which
+        // depends on timing.
+        if self.limit.is_some() {
+            return None;
+        }
+        global_ref::<ScanGlobal>(global, "MemoryScan")
+            .ok()
+            .map(|g| g.morsels.len().max(1))
     }
 
     fn get_data<'a>(

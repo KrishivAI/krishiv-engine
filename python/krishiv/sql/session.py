@@ -3,32 +3,44 @@
 
 from __future__ import annotations
 
-import datetime
 import sys
 import threading
 import warnings
-from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
 from krishiv.errors import (
     AnalysisException,
+    PySparkRuntimeError,
+    PySparkTypeError,
     PySparkValueError,
     not_expected_type,
     not_implemented,
+    not_implemented_attribute,
+    unsupported_attribute,
     unsupported_feature,
 )
-from krishiv.sql.conf import RuntimeConfig
+from krishiv.sql import _rowconv
+from krishiv.sql.catalog import CatalogMetadata, Column, Database, Function, Table
+from krishiv.sql.conf import RuntimeConfig, _warn_if_cluster_setting
 from krishiv.sql.dataframe import DataFrame
 from krishiv.sql.readwriter import DataFrameReader
-from krishiv.sql.types import DataType, StructType
+from krishiv.sql.types import DataType, StructField, StructType, TimestampNTZType, TimestampType, _parse_datatype_string
 from krishiv.storagelevel import StorageLevel
 
+# The class's `_native` property hides the module in annotations written inside it.
+_NativeSession = _native.Session
+
 if TYPE_CHECKING:
+    from datetime import tzinfo
+
+    from krishiv._console import Console
+    from krishiv._udf.profiler import Profile
+    from krishiv.sql.datasource import DataSourceRegistration
     from krishiv.sql.udf import UDFRegistration
 
 #: The Spark version this engine is compatible with.
-SPARK_VERSION = "4.2.0"
+SPARK_VERSION = "4.3.0"
 
 
 _lock = threading.Lock()
@@ -52,16 +64,28 @@ class SparkSession:
         ) -> SparkSession.Builder:
             if map is not None:
                 for k, v in map.items():
-                    self.config(k, v)
+                    self._put(k, v)
             if key is not None:
-                self._config[key] = ("true" if value else "false") if isinstance(value, bool) else str(value)
+                self._put(key, value)
             return self
 
+        def _put(self, key: str, value: Any) -> None:
+            """Stores one option. Every public setter calls this directly, so the cluster-setting
+            warning is raised at the same depth (the user's line) for each of them."""
+            self._config[key] = ("true" if value else "false") if isinstance(value, bool) else str(value)
+            _warn_if_cluster_setting(key, self._config[key], stacklevel=3)
+
         def appName(self, name: str) -> SparkSession.Builder:
-            return self.config("spark.app.name", name)
+            self._put("spark.app.name", name)
+            return self
 
         def master(self, master: str) -> SparkSession.Builder:
-            return self.config("spark.master", master)
+            self._put("spark.master", master)
+            return self
+
+        def enableHiveSupport(self) -> SparkSession.Builder:
+            """Not supported: there is no Hive metastore in Krishiv (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+            raise unsupported_feature("SparkSession.Builder.enableHiveSupport (there is no Hive metastore)")
 
         def remote(self, url: str) -> SparkSession.Builder:
             raise not_implemented("remote sessions")
@@ -83,7 +107,7 @@ class SparkSession:
                         )
                     for k, v in self._config.items():
                         if k not in skipped:
-                            _active.conf.set(k, v)
+                            _active.conf._set(k, v)  # the builder warned when the option was given
                 return _active
 
         def create(self) -> SparkSession:
@@ -99,23 +123,126 @@ class SparkSession:
     # Typed as Builder (what attribute access gives); the descriptor below provides it.
     builder: Builder = _BuilderProperty()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
 
-    def __init__(self, native: _native.Session, config: list[tuple[str, str]] | None = None) -> None:
-        self._native = native
-        self._conf = RuntimeConfig(native)
+    def __init__(self, native: _NativeSession, config: list[tuple[str, str]] | None = None) -> None:
+        self._base_native = native
+        # `addTag`'s tags are per thread, as in Spark: each thread's frames carry its own.
+        self._tag_state = threading.local()
+        self._conf = RuntimeConfig(native, self)
+        from krishiv._udf.profiler import Registry
+
+        self._profile_registry = Registry()
         # The options the session was built with: `newSession` starts from them.
         self._config = list(config or [])
+        # The session's web console once `krishiv.ui()` has started one; `stop` stops it.
+        self._console: Console | None = None
+        # Held to read and to change `_console`, here and by `krishiv.ui()`.
+        self._console_lock = threading.Lock()
+
+    @property
+    def _native(self) -> _NativeSession:
+        """The engine session: a handle carrying this thread's tags (``addTag``) when it has any."""
+        tags = self.getTags()
+        if not tags:
+            return self._base_native
+        key = tuple(sorted(tags))
+        cached = getattr(self._tag_state, "handle", None)
+        if cached is None or cached[0] != key:
+            cached = (key, self._base_native.tagged(list(key)))
+            self._tag_state.handle = cached
+        return cached[1]
 
     @property
     def version(self) -> str:
         return SPARK_VERSION
+
+    def interruptAll(self) -> list[str]:
+        """Cancels every running query of this session; the operation ids it cancelled."""
+        return self._base_native.interrupt_all()
+
+    def interruptTag(self, tag: str) -> list[str]:
+        """Cancels the running queries that carry ``tag`` (see :meth:`addTag`); their operation ids."""
+        # As Spark Connect: a tag no query carries (an invalid one included) cancels nothing.
+        return self._base_native.interrupt_tag(tag) if isinstance(tag, str) else []
+
+    def interruptOperation(self, op_id: str) -> list[str]:
+        """Cancels the running query with operation id ``op_id``; its id in a list, or an empty list."""
+        if not isinstance(op_id, str):
+            raise not_expected_type("op_id", "str", op_id)
+        return self._base_native.interrupt_operation(op_id)
+
+    def addTag(self, tag: str) -> None:
+        """Tags the queries this thread starts from now on, until :meth:`removeTag`; :meth:`interruptTag` cancels them.
+
+        A frame keeps the tags it was made with: tag before the ``spark.sql``, ``spark.table``, ``spark.read``
+        or ``spark.range`` call, not before the action.
+        """
+        self._check_tag(tag)
+        self._tags().add(tag)
+
+    def removeTag(self, tag: str) -> None:
+        """Stops tagging with ``tag`` (no error when this thread has not added it)."""
+        self._check_tag(tag)
+        self._tags().discard(tag)
+
+    def getTags(self) -> set[str]:
+        """This thread's tags."""
+        return self._tags()
+
+    def clearTags(self) -> None:
+        """Removes every tag of this thread."""
+        self._tags().clear()
+
+    def _tags(self) -> set[str]:
+        tags = getattr(self._tag_state, "tags", None)
+        if tags is None:
+            tags = self._tag_state.tags = set()
+        return tags
+
+    @staticmethod
+    def _check_tag(tag: str) -> None:
+        if tag is None:
+            raise PySparkValueError(errorClass="CANNOT_BE_NONE", messageParameters={"arg_name": "Spark Connect tag"})
+        if not isinstance(tag, str):
+            raise not_expected_type("tag", "str", tag)
+        if "," in tag:
+            raise PySparkValueError(
+                errorClass="VALUE_ALLOWED",
+                messageParameters={"arg_name": "Spark Connect tag", "disallowed_value": ","},
+            )
+        if not tag:
+            raise PySparkValueError(
+                errorClass="VALUE_NOT_NON_EMPTY_STR",
+                messageParameters={"arg_name": "Spark Connect tag", "arg_value": tag},
+            )
+
+    @property
+    def sparkContext(self) -> Any:
+        """Not supported: Krishiv has no SparkContext or RDDs; use the DataFrame API."""
+        raise unsupported_attribute("SparkSession.sparkContext (SparkContext and RDDs; use the DataFrame API)")
 
     @property
     def conf(self) -> RuntimeConfig:
         return self._conf
 
     @property
+    def profile(self) -> Profile:
+        """The UDF profiles of this session (``spark.sql.pyspark.udf.profiler`` = ``perf`` or ``memory``):
+        ``show``, ``dump`` and ``clear``, as ``pyspark.sql.profiler.Profile``."""
+        from krishiv._udf.profiler import Profile
+
+        return Profile(self._profile_registry)
+
+    @property
     def read(self) -> DataFrameReader:
         return DataFrameReader(self)
+
+    @property
+    def dataSource(self) -> DataSourceRegistration:
+        """``spark.dataSource.register(cls)``: registers a Python data source class (see
+        :mod:`krishiv.sql.datasource`)."""
+        from krishiv.sql.datasource import DataSourceRegistration
+
+        return DataSourceRegistration(self)
 
     @property
     def udf(self) -> UDFRegistration:
@@ -205,7 +332,7 @@ class SparkSession:
     ) -> DataFrame:
         """A DataFrame of ``data``: an object with ``__arrow_c_stream__`` or
         ``__arrow_c_array__`` (a pyarrow Table, a Polars or DuckDB result, ...),
-        a pandas DataFrame, or rows (tuples, lists, dicts, :class:`Row`) with
+        a pandas DataFrame, a one- or two-dimensional NumPy array, or rows (tuples, lists, dicts, :class:`Row`) with
         an explicit ``schema``.
 
         ``schema`` is a :class:`StructType`, a DDL string (``"a int, b string"``),
@@ -245,49 +372,219 @@ class SparkSession:
 
         if isinstance(data, DataFrame):
             raise TypeError("createDataFrame does not take a DataFrame")
+        if _is_numpy(data):
+            return self._from_numpy(data, schema)
         if _is_pandas(data):
             # pandas also speaks the Arrow capsule protocol: check it first so
             # an explicit schema applies, as in PySpark.
             return self._from_pandas(data, schema)
         if hasattr(data, "__arrow_c_stream__") or hasattr(data, "__arrow_c_array__"):
-            if schema is not None:
-                raise not_implemented("createDataFrame with a schema (for Arrow-producing objects)")
-            return DataFrame(self._native.create_dataframe(data), self)
+            from krishiv.sql import _convert
+
+            pa = _convert.require_pyarrow("createDataFrame")
+            # PySpark casts a ``pyarrow.Table`` to a struct schema before it renames anything, so the names
+            # must be the table's. Other Arrow producers are matched by position.
+            by_name = isinstance(data, pa.Table) and _is_struct_schema(schema)
+            return self._from_arrow(pa.table(data), schema, pa, by_position=not by_name)
         rows = list(data)
         if schema is None or isinstance(schema, list | tuple):
             return self._create_from_rows(rows, schema, verifySchema)
-        return self._from_rows(rows, schema, verifySchema, Row)
+        return self._from_rows(rows, schema, verifySchema, Row, null_on_error=not verifySchema)
 
     def _from_pandas(self, data: Any, schema: Any) -> DataFrame:
         from krishiv.sql import _convert
 
         pa = _convert.require_pyarrow("createDataFrame")
-        table = pa.Table.from_pandas(data, preserve_index=False)
+        explicit = schema is not None and not isinstance(schema, list | tuple)
+        if (data.shape[0] == 0 and not explicit) or data.shape[1] == 0:
+            raise PySparkValueError(errorClass="CANNOT_INFER_EMPTY_SCHEMA")
+        if explicit and isinstance(schema, str):
+            schema = _parse_datatype_string(schema, self._prefers_ntz())
+        if isinstance(schema, DataType) and not isinstance(schema, StructType):
+            raise _atomic_pandas_schema(schema)
+        struct = self._explicit_schema(schema) if explicit else None
+        if struct is not None and data.shape[0] == 0:
+            return self.createDataFrame([], struct)  # no values to convert, whatever the columns hold
+        table = self._pandas_table(data, struct, pa)
+        # Column labels that are not strings (``0``, ``1``) are named by their text.
+        table = table.rename_columns([str(n) for n in table.column_names])
+        if explicit:
+            return self._from_arrow(table, struct, pa, ambiguous="latest")
+        # An inferred schema reads a datetime column as ``timestamp`` whatever the session prefers, and nested
+        # naive datetimes as ``timestamp_ntz``.
+        instants = frozenset(i for i, t in enumerate(data.dtypes) if getattr(t, "kind", None) == "M")
+        return self._from_arrow(table, schema, pa, infer_ntz=True, instants=instants, ambiguous="latest")
+
+    def _pandas_table(self, data: Any, struct: StructType | None, pa: Any) -> Any:
+        """``data`` as an Arrow table. With an explicit schema ``struct``, each column is converted to its field's
+        type as PySpark's Connect client converts it, and columns past the last field are dropped. A map, or a
+        ``timestamp`` inside a container, is converted value by value: Arrow would take the dicts of a map for a
+        struct and would not read a nested naive datetime in the session zone."""
+        from krishiv.sql import _convert
+
+        if struct is None:
+            return pa.Table.from_pandas(data, preserve_index=False)
+
+        def zone() -> tzinfo:
+            return _convert.session_zone(_session_zone(self))
+
+        safe = (self._conf.get(_SAFE_CONVERSION, "false") or "").strip().lower() == "true"
+        columns, names = [], []
+        for i, field in zip(range(data.shape[1]), struct.fields, strict=False):
+            series = data.iloc[:, i]
+            if getattr(series.dtype, "categories", None) is not None:
+                series = series.astype(series.dtype.categories.dtype)
+            data_type = field.dataType
+            names.append(field.name)
+            if _rowconv.converts_by_value(data_type):
+                objects = series.astype(object)
+                values = [_rowconv.pandas_value(v, data_type, zone) for v in objects.where(objects.notna(), None)]
+                column = _pandas_array(values, _rowconv.pa_type(data_type, pa), data.columns[i], "object", safe, pa)
+            elif isinstance(data_type, TimestampType | TimestampNTZType) and series.dtype.kind == "M":
+                # Localized (or not) with the other naive timestamps, in :meth:`_from_arrow`.
+                column = pa.array(series, from_pandas=True)
+            else:
+                arrow_type = _rowconv.pa_type(data_type, pa)
+                column = _pandas_array(series, arrow_type, data.columns[i], series.dtype, safe, pa)
+            columns.append(column)
+        return pa.table(columns, names=names)
+
+    def _from_numpy(self, data: Any, schema: Any) -> DataFrame:
+        """A DataFrame of a one- or two-dimensional NumPy array, as PySpark's Connect client builds it: one
+        column is ``value``, several are ``_1``, ``_2``, ..., unless ``schema`` names them. Datetimes are
+        ``timestamp_ntz``, and a struct or atomic ``schema`` casts the columns as :meth:`DataFrame.to` does (the
+        client sends the array as it is and the server applies the schema)."""
+        from krishiv.sql import _convert
+
+        pa = _convert.require_pyarrow("createDataFrame")
+        if data.ndim not in (1, 2):
+            raise PySparkValueError(errorClass="INVALID_NDARRAY_DIMENSION", messageParameters={"dimensions": "1 or 2"})
+        names = list(schema) if isinstance(schema, list | tuple) else None
+        struct = self._explicit_schema(schema) if schema is not None and names is None else None
+        if len(data) == 0:
+            if schema is None or names is not None:
+                raise PySparkValueError(errorClass="CANNOT_INFER_EMPTY_SCHEMA")
+            return self.createDataFrame([], schema)
+        width = 1 if data.ndim == 1 else data.shape[1]
+        if names is not None:
+            if not all(isinstance(n, str) for n in names):
+                raise not_expected_type("schema", "list of str", schema)
+            if len(names) != width:
+                raise _axis_length_mismatch(len(names), width)
+        elif struct is not None and len(struct.fields) != width:
+            raise _axis_length_mismatch(len(struct.fields), width)
+        elif width == 1:
+            names = ["value"]
+        else:
+            names = [f"_{i + 1}" for i in range(width)]
+        vectors = [data] if data.ndim == 1 else [data[:, i] for i in range(width)]
+        table = pa.table([pa.array(v) for v in vectors], names=names)
+        inferred = self._from_arrow(table, None, pa, infer_ntz=True)
+        if struct is None:
+            return inferred
+        finals = [f.name for f in struct.fields]
+        # Cast under the array's own column names, then rename: ``to`` matches columns by name, ignoring case.
+        target = StructType(
+            [StructField(n, f.dataType, f.nullable, f.metadata) for n, f in zip(names, struct.fields, strict=True)]
+        )
+        return inferred.to(target).toDF(*finals)
+
+    def _from_arrow(
+        self,
+        table: Any,
+        schema: Any,
+        pa: Any,
+        by_position: bool = True,
+        infer_ntz: bool = False,
+        instants: frozenset[int] = frozenset(),
+        ambiguous: str = "earliest",
+    ) -> DataFrame:
+        """A DataFrame of an Arrow table: its columns taken as Spark types (see
+        :func:`krishiv.sql._rowconv.normalize_arrow_table`), then renamed by a list of
+        names or cast to an explicit schema, whose fields name the columns by position unless
+        ``by_position`` is off (then pyarrow refuses names that differ). Naive timestamps are inferred as
+        ``timestamp_ntz`` with ``infer_ntz`` (except in the columns at ``instants``) or with
+        ``spark.sql.timestampType=TIMESTAMP_NTZ``. A naive wall time that occurs twice in the session zone is the
+        ``ambiguous`` one (``earliest`` or ``latest``)."""
+        ntz = infer_ntz or self._prefers_ntz()
+        targets: list[DataType | None] = [TimestampType() if i in instants else None for i in range(table.num_columns)]
+        if schema is not None and not isinstance(schema, list | tuple):
+            struct = self._explicit_schema(schema)
+            _refuse_duplicate_names([f.name for f in struct.fields])
+            if len(struct.fields) == table.num_columns:
+                targets = [f.dataType for f in struct.fields]
+                # An explicit target is applied to an unsigned source column first (Spark casts to the target's
+                # Arrow type without inferring the source); with no target an unsigned column is refused.
+                target = _pa_schema(struct, pa)
+                table = pa.table(
+                    [
+                        c.cast(target.field(i).type) if pa.types.is_unsigned_integer(c.type) else c
+                        for i, c in enumerate(table.columns)
+                    ],
+                    names=table.column_names,
+                )
+        table = _rowconv.normalize_arrow_table(table, pa, _session_zone(self), targets, ntz, ambiguous)
+        if isinstance(schema, list | tuple):
+            _refuse_duplicate_names([str(n) for n in schema])
+        elif schema is None:
+            _refuse_duplicate_names(table.column_names)
         if schema is None:
             return DataFrame(self._native.create_dataframe(table), self)
         if isinstance(schema, list | tuple):
             if len(schema) != table.num_columns or not all(isinstance(n, str) for n in schema):
                 raise not_expected_type("schema", "list of str", schema)
             return DataFrame(self._native.create_dataframe(table.rename_columns(list(schema))), self)
-        target = _pa_schema(self._explicit_schema(schema), pa)
-        return DataFrame(self._native.create_dataframe(table.cast(target)), self)
+        struct = self._explicit_schema(schema)
+        if by_position and len(struct.fields) == table.num_columns:
+            table = table.rename_columns([f.name for f in struct.fields])
+        try:
+            return DataFrame(self._native.create_dataframe(table.cast(_pa_schema(struct, pa))), self)
+        except pa.ArrowNotImplementedError:
+            # e.g. a column of dicts for a ``map`` (Arrow reads them as structs): through Python values.
+            from krishiv.sql.row import Row
 
-    def _from_rows(self, rows: list[Any], schema: Any, verify: bool, Row: Any) -> DataFrame:
+            columns = [[_arrow_map_to_dict(v, column.type, pa) for v in column.to_pylist()] for column in table.columns]
+            rows = list(zip(*columns, strict=True)) if columns else [() for _ in range(table.num_rows)]
+            return self._from_rows(rows, struct, False, Row)
+
+    def _from_rows(
+        self, rows: list[Any], schema: Any, verify: bool, Row: Any, null_on_error: bool = False
+    ) -> DataFrame:
         from krishiv.sql import _convert
 
         pa = _convert.require_pyarrow("createDataFrame")
         struct = self._explicit_schema(schema)
+        if not _is_struct_schema(schema):
+            rows = [(row,) for row in rows]  # an atomic schema: one ``value`` column, one value per row
+        elif verify:
+            for row in rows:
+                if not isinstance(row, dict | list | tuple):
+                    raise _rowconv.unacceptable(None, struct, row)
         named = [f.name for f in struct.fields]
+        _refuse_duplicate_names(named)
         width = len(named)
-        valued = [_row_values(row, named, width, Row) for row in rows]
+        valued = [_row_values(row, named, Row) for row in rows]
         if verify:
             for values in valued:
-                _verify_row(struct, values)
+                _rowconv.verify(values, struct)
+        for values in valued:
+            if len(values) != width:
+                raise _axis_length_mismatch(width, len(values))
+        zone = lambda: _convert.session_zone(_session_zone(self))  # noqa: E731
         columns = []
         for i, field in enumerate(struct.fields):
-            arrow_type = _pa_type(field.dataType, pa)
-            values = [_cell(v[i], field.dataType, self) for v in valued]
-            columns.append(pa.array(values, type=arrow_type))
+            arrow_type = _rowconv.pa_type(field.dataType, pa)
+            values = []
+            for v in valued:
+                try:
+                    values.append(_rowconv.convert(v[i], field.dataType, zone))
+                except (TypeError, ValueError, OverflowError):
+                    # An unexpected container (``42`` for an array) is NULL when verification is off, as the
+                    # JVM conversion of classic PySpark leaves it.
+                    if not null_on_error:
+                        raise
+                    values.append(None)
+            columns.append(_rowconv.arrow_array(values, arrow_type, pa, null_on_error))
         table = pa.table(columns, schema=_pa_schema(struct, pa))
         return DataFrame(self._native.create_dataframe(table), self)
 
@@ -295,13 +592,17 @@ class SparkSession:
         if isinstance(schema, StructType):
             return schema
         if isinstance(schema, str):
-            parsed = DataType.fromDDL(schema)
+            parsed = _parse_datatype_string(schema, self._prefers_ntz())
             if isinstance(parsed, StructType):
                 return parsed
             return StructType().add("value", parsed)
         if isinstance(schema, DataType):
             return StructType().add("value", schema)
         raise not_expected_type("schema", "StructType, str, list of str or DataType", schema)
+
+    def _prefers_ntz(self) -> bool:
+        """Whether ``spark.sql.timestampType`` makes ``timestamp`` mean ``timestamp_ntz``."""
+        return (self._conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "").strip().upper() == "TIMESTAMP_NTZ"
 
     def emptyDataFrame(self, schema: StructType | str) -> DataFrame:
         """An empty :class:`DataFrame` with ``schema`` (a :class:`StructType`
@@ -313,7 +614,8 @@ class SparkSession:
         >>> df.printSchema()
         root
          |-- name: string (nullable = true)
-         |-- age: int (nullable = true)
+         |-- age: integer (nullable = true)
+        <BLANKLINE>
         >>> df.count()
         0
         """
@@ -333,7 +635,9 @@ class SparkSession:
         """A DataFrame of Python rows with column names, or none: names come from ``schema``,
         else the first ``Row`` or dict, else ``_1``, ``_2``, ...; the types are PySpark's
         inference over every row (see :mod:`krishiv.sql._infer`), converted like an explicit schema."""
-        from krishiv.sql._infer import infer_schema
+        from functools import reduce
+
+        from krishiv.sql._infer import has_nulltype, infer_row, merge_type
         from krishiv.sql.row import Row
 
         names: list[str] | None = None
@@ -344,36 +648,100 @@ class SparkSession:
                     raise not_expected_type("schema", "list of str", name)
         for row in data:
             if not isinstance(row, Row | tuple | list | dict):
-                raise not_expected_type("data", "list of Row, tuple, list or dict", row)
+                raise PySparkTypeError(
+                    errorClass="CANNOT_INFER_SCHEMA_FOR_TYPE",
+                    messageParameters={"data_type": type(row).__name__},
+                    sqlState="42K09",
+                )
         if not data:
             raise PySparkValueError(errorClass="CANNOT_INFER_EMPTY_SCHEMA")
-        first = data[0]
-        if isinstance(first, Row) and hasattr(first, "__fields__"):
-            inferred_names = list(first.__fields__)
-        elif isinstance(first, dict):
-            inferred_names = list(names if names is not None else first)
-        else:
-            inferred_names = [f"_{i + 1}" for i in range(len(first))]
-        width = len(inferred_names)
-        # Spark infers the row type first, then renames its fields by position:
-        # fewer names keep the inferred ones for the rest, more names fail.
-        if names is None:
-            names = inferred_names
-        elif len(names) > width:
-            raise _axis_length_mismatch(len(names), width)
-        else:
-            names = names + inferred_names[len(names) :]
+        timestamp_ntz = self._prefers_ntz()
+        # PySpark's ``_infer_schema`` per row (a dict by its sorted keys, a ``Row`` or named tuple by its
+        # fields, any other tuple by ``names`` then ``_1``, ``_2``, ...), the rows merged as ``_merge_type``.
+        inferred: list[DataType] = []
+        for row in data:
+            if isinstance(row, dict):
+                row_names = sorted(row)
+                values = [row[k] for k in row_names]
+            else:
+                values = list(row)
+                row_names = list(getattr(row, "__fields__", None) or getattr(row, "_fields", None) or [])
+                if not row_names:
+                    given = (names or [])[: len(values)]
+                    row_names = given + [f"_{i + 1}" for i in range(len(given), len(values))]
+            inferred.append(infer_row(values, row_names, timestamp_ntz))
+        merged = reduce(merge_type, inferred)
+        if not isinstance(merged, StructType) or has_nulltype(merged):
+            raise PySparkValueError(errorClass="CANNOT_DETERMINE_TYPE")
+        # The merged row type is renamed by position: fewer names keep the inferred ones for the rest,
+        # more names fail.
+        pre = [f.name for f in merged.fields]
+        width = len(pre)
+        final = pre
+        if names is not None:
+            if len(names) > width:
+                raise _axis_length_mismatch(len(names), width)
+            final = names + pre[len(names) :]
         valued: list[list[Any]] = []
         for row in data:
             if isinstance(row, dict):
-                valued.append([row.get(name) for name in names])
-            else:
-                if len(row) != width:
-                    raise _axis_length_mismatch(width, len(row))
-                valued.append(list(row))
-        timestamp_type = self._conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "TIMESTAMP_LTZ"
-        timestamp_ntz = timestamp_type.strip().upper() == "TIMESTAMP_NTZ"
-        return self._from_rows(valued, infer_schema(valued, names, timestamp_ntz), verify, Row)
+                valued.append([row.get(name) for name in pre])
+                continue
+            if len(row) != width:
+                if hasattr(row, "__fields__"):
+                    raise PySparkValueError(
+                        errorClass="STRUCT_ARRAY_LENGTH_MISMATCH",
+                        messageParameters={"expected": str(width), "actual": str(len(row))},
+                        sqlState="2201E",
+                    )
+                raise _axis_length_mismatch(width, len(row))
+            valued.append(list(row))
+        struct = StructType([StructField(n, f.dataType, f.nullable) for n, f in zip(final, merged.fields, strict=True)])
+        return self._from_rows(valued, struct, False, Row, null_on_error=not verify)
+
+    @classmethod
+    def getActiveSession(cls) -> SparkSession | None:
+        """The session ``getOrCreate`` made and ``stop`` has not ended, or ``None``."""
+        with _lock:
+            return _active
+
+    @classmethod
+    def active(cls) -> SparkSession:
+        """The active session; fails with ``NO_ACTIVE_OR_DEFAULT_SESSION`` when there is none, as PySpark."""
+        session = cls.getActiveSession()
+        if session is None:
+            raise PySparkRuntimeError(errorClass="NO_ACTIVE_OR_DEFAULT_SESSION", messageParameters={})
+        return session
+
+    @property
+    def readStream(self) -> Any:
+        """Not available: streaming reads are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        raise not_implemented_attribute("SparkSession.readStream (streaming)")
+
+    @property
+    def streams(self) -> Any:
+        """Not available: streaming queries are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        raise not_implemented_attribute("SparkSession.streams (streaming)")
+
+    @property
+    def tvf(self) -> Any:
+        """Not available: the ``TableValuedFunction`` namespace (``NOT_IMPLEMENTED``)."""
+        raise not_implemented_attribute("SparkSession.tvf")
+
+    @property
+    def udtf(self) -> Any:
+        """Not available: user-defined table functions (``NOT_IMPLEMENTED``)."""
+        raise not_implemented_attribute("SparkSession.udtf")
+
+    def addArtifacts(self, *path: str, pyfile: bool = False, archive: bool = False, file: bool = False) -> None:
+        """Not available: artifacts belong to Spark Connect sessions (``NOT_IMPLEMENTED``)."""
+        raise not_implemented("SparkSession.addArtifacts")
+
+    addArtifact = addArtifacts
+
+    def copyFromLocalToFs(self, local_path: str, dest_path: str) -> None:
+        """Not available: artifacts belong to Spark Connect sessions (``NOT_IMPLEMENTED``)."""
+        raise not_implemented("SparkSession.copyFromLocalToFs")
 
     def stop(self) -> None:
         """Ends this session; the next ``getOrCreate`` makes a new one."""
@@ -381,6 +749,16 @@ class SparkSession:
         with _lock:
             if _active is self:
                 _active = None
+        with self._console_lock:
+            console, self._console = self._console, None
+        if console is not None:
+            console.stop()
+
+
+def _is_numpy(data: Any) -> bool:
+    # As for pandas: an array means NumPy is already imported.
+    np = sys.modules.get("numpy")
+    return np is not None and isinstance(data, np.ndarray)
 
 
 def _is_pandas(data: Any) -> bool:
@@ -389,80 +767,91 @@ def _is_pandas(data: Any) -> bool:
     return pd is not None and isinstance(data, pd.DataFrame)
 
 
-def _pa_type(data_type: DataType, pa: Any) -> Any:
-    """The Arrow type holding ``data_type`` values when ``createDataFrame`` converts rows."""
-    from krishiv.sql.types import (
-        BinaryType,
-        BooleanType,
-        ByteType,
-        DateType,
-        DecimalType,
-        DoubleType,
-        FloatType,
-        IntegerType,
-        LongType,
-        NullType,
-        ShortType,
-        StringType,
-        TimestampNTZType,
-        TimestampType,
-    )
+_pa_type = _rowconv.pa_type
 
-    if isinstance(data_type, NullType):
-        return pa.null()
-    if isinstance(data_type, BooleanType):
-        return pa.bool_()
-    if isinstance(data_type, ByteType):
-        return pa.int8()
-    if isinstance(data_type, ShortType):
-        return pa.int16()
-    if isinstance(data_type, IntegerType):
-        return pa.int32()
-    if isinstance(data_type, LongType):
-        return pa.int64()
-    if isinstance(data_type, FloatType):
-        return pa.float32()
-    if isinstance(data_type, DoubleType):
-        return pa.float64()
-    if isinstance(data_type, StringType):
-        if data_type._collated():
-            raise unsupported_feature(f"createDataFrame with {data_type.simpleString()} columns")
-        return pa.string()
-    if isinstance(data_type, BinaryType):
-        return pa.binary()
-    if isinstance(data_type, DecimalType):
-        return pa.decimal128(data_type.precision, data_type.scale)
-    if isinstance(data_type, DateType):
-        return pa.date32()
-    if isinstance(data_type, TimestampType):
-        return pa.timestamp("us", tz="UTC")
-    if isinstance(data_type, TimestampNTZType):
-        return pa.timestamp("us")
-    raise unsupported_feature(f"createDataFrame with {data_type.simpleString()} columns")
+
+def _arrow_map_to_dict(value: Any, arrow_type: Any, pa: Any) -> Any:
+    """``value`` (from ``to_pylist``) with each Arrow map, which Python reads as a list of key/value pairs, turned
+    into a ``dict``, at any depth; nulls stay ``None``."""
+    if value is None:
+        return None
+    if pa.types.is_map(arrow_type):
+        return {
+            _arrow_map_to_dict(k, arrow_type.key_type, pa): _arrow_map_to_dict(v, arrow_type.item_type, pa)
+            for k, v in value
+        }
+    if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type):
+        return [_arrow_map_to_dict(v, arrow_type.value_type, pa) for v in value]
+    if pa.types.is_struct(arrow_type):
+        return {f.name: _arrow_map_to_dict(value[f.name], f.type, pa) for f in arrow_type}
+    return value
 
 
 def _pa_schema(struct: StructType, pa: Any) -> Any:
-    import pyarrow as _pa
-
-    return _pa.schema([_pa.field(f.name, _pa_type(f.dataType, pa), nullable=f.nullable) for f in struct.fields])
+    return _rowconv.pa_schema(struct, pa)
 
 
-def _row_values(row: Any, names: list[str] | None, width: int, Row: Any) -> list[Any]:
-    """One row of ``createDataFrame`` data as ``width`` values: a tuple, list
-    or ``Row`` (named or not) in order, as PySpark converts rows against an
-    explicit schema; a dict by field name (missing keys are NULL); any other
-    value is a single-column row."""
+def _refuse_duplicate_names(names: list[str]) -> None:
+    """The engine reads a registered table's columns by name, so duplicate names (which Spark
+    allows) are refused up front instead of failing at the first action."""
+    seen: set[str] = set()
+    for name in names:
+        if name.lower() in seen:
+            raise unsupported_feature(f"createDataFrame with the duplicate column name `{name}`")
+        seen.add(name.lower())
+
+
+def _is_struct_schema(schema: Any) -> bool:
+    """Whether ``schema`` (a ``StructType`` or a DDL string) describes rows rather than one value."""
+    if isinstance(schema, StructType):
+        return True
+    if isinstance(schema, str):
+        return isinstance(DataType.fromDDL(schema), StructType)
+    return False
+
+
+def _row_values(row: Any, names: list[str] | None, Row: Any) -> list[Any]:
+    """One row of ``createDataFrame`` data as its values: a tuple, list or ``Row`` (named or
+    not) in order, as PySpark converts rows against an explicit schema; a dict by field name
+    (missing keys are NULL); any other value is a single-column row."""
     if isinstance(row, Row):
-        values = list(row)
-    elif isinstance(row, dict):
-        values = list(row.values()) if names is None else [row.get(n) for n in names]
-    elif isinstance(row, list | tuple):
-        values = list(row)
-    else:
-        values = [row]
-    if len(values) != width:
-        raise ValueError(f"Row has {len(values)} values, schema has {width} fields")
-    return values
+        return list(row)
+    if isinstance(row, dict):
+        return list(row.values()) if names is None else [row.get(n) for n in names]
+    if isinstance(row, list | tuple):
+        return list(row)
+    return [row]
+
+
+_SAFE_CONVERSION = "spark.sql.execution.pandas.convertToArrowArraySafely"
+
+
+def _pandas_array(values: Any, arrow_type: Any, name: Any, dtype: Any, safe: bool, pa: Any) -> Any:
+    """``values`` (the pandas column ``name`` of ``dtype``, or its converted values) as Arrow, as PySpark's Connect
+    client converts them, with its errors: unless ``safe``, a float into an integer is truncated."""
+    # An Arrow-backed pandas array carries its own nulls, and Arrow takes no mask with it.
+    series = getattr(values, "array", None)
+    mask = None if series is None or hasattr(series, "__arrow_array__") else values.isnull()
+    try:
+        return pa.array(values, mask=mask, type=arrow_type, from_pandas=True, safe=safe)
+    except (TypeError, ValueError) as e:
+        error = PySparkTypeError if isinstance(e, TypeError) else PySparkValueError
+        advice = ""
+        if safe and error is PySparkValueError:
+            advice = (
+                " It can be caused by overflows or other unsafe conversions warned by Arrow. Arrow safe type "
+                f"check can be disabled by using SQL config `{_SAFE_CONVERSION}`."
+            )
+        raise error(
+            f"Exception thrown when converting pandas.Series ({dtype}) with name '{name}' to Arrow Array "
+            f"({arrow_type}).{advice} {e}"
+        ) from e
+
+
+def _atomic_pandas_schema(data_type: DataType) -> PySparkTypeError:
+    return PySparkTypeError(
+        errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW", messageParameters={"data_type": str(data_type)}
+    )
 
 
 def _axis_length_mismatch(expected: int, actual: int) -> PySparkValueError:
@@ -473,125 +862,226 @@ def _axis_length_mismatch(expected: int, actual: int) -> PySparkValueError:
     )
 
 
-def _cell(value: Any, data_type: DataType, session: SparkSession) -> Any:
-    """One ``createDataFrame`` value as pyarrow takes it: a naive datetime for a
-    ``timestamp`` column is read in the Python process's local time zone, as
-    PySpark reads it."""
-    from krishiv.sql import _convert
-    from krishiv.sql.types import TimestampNTZType, TimestampType
-
-    if isinstance(value, datetime.datetime):
-        if isinstance(data_type, TimestampType):
-            if value.tzinfo is None:
-                return value.astimezone(datetime.UTC)
-            return value
-        if isinstance(data_type, TimestampNTZType):
-            zone = _convert.session_zone(_session_zone(session))
-            return value.astimezone(zone).replace(tzinfo=None) if value.tzinfo is not None else value
-    if isinstance(value, datetime.date) and not isinstance(value, datetime.datetime):
-        return value
-    return value
-
-
 def _session_zone(session: SparkSession) -> str:
     return session.conf.get("spark.sql.session.timeZone", "UTC") or "UTC"
 
 
-def _verify_row(struct: StructType, values: list[Any]) -> None:
-    """Checks one row against ``struct``, as ``verifySchema`` does."""
-    from krishiv.errors import PySparkTypeError
-    from krishiv.sql.types import (
-        BinaryType,
-        BooleanType,
-        DateType,
-        DecimalType,
-        FractionalType,
-        IntegralType,
-        StringType,
-        TimestampNTZType,
-        TimestampType,
-    )
-
-    for field, value in zip(struct.fields, values, strict=True):
-        if value is None:
-            if not field.nullable:
-                raise PySparkTypeError(f"field {field.name}: This field is not nullable, but got None")
-            continue
-        ok = False
-        t = field.dataType
-        if isinstance(t, BooleanType):
-            ok = isinstance(value, bool)
-        elif isinstance(t, IntegralType):
-            ok = isinstance(value, int) and not isinstance(value, bool)
-        elif isinstance(t, DecimalType):
-            ok = isinstance(value, Decimal)
-        elif isinstance(t, FractionalType):
-            ok = isinstance(value, float)
-        elif isinstance(t, StringType):
-            ok = isinstance(value, str)
-        elif isinstance(t, BinaryType):
-            ok = isinstance(value, bytes | bytearray)
-        elif isinstance(t, DateType):
-            ok = isinstance(value, datetime.date)
-        elif isinstance(t, TimestampType | TimestampNTZType):
-            ok = isinstance(value, datetime.datetime)
-        else:
-            ok = True  # nested and other types: the Arrow conversion reports them
-        if not ok:
-            raise PySparkTypeError(
-                f"field {field.name}: {t.simpleString()} can not accept object {value!r} in type {type(value).__name__}"
-            )
+def _qualified(name: str, db: str | None) -> str:
+    """``db.name`` when a database is given, as PySpark joins ``dbName`` and ``tableName``."""
+    return name if db is None else f"{db}.{name}"
 
 
 class Catalog:
-    """The catalog of temporary views, as ``pyspark.sql.catalog.Catalog``.
+    """The catalog API, as ``pyspark.sql.catalog.Catalog``; the lists are Python lists of named tuples.
 
-    The embedded engine has no databases or persistent tables: every table
-    is a temporary view in the ``default`` database.
+    ``spark_catalog`` is the only catalog this API lists or accepts; its ``default`` database holds the
+    temporary views and the tables ``CREATE TABLE`` made.
     """
 
     def __init__(self, session: SparkSession) -> None:
         self._session = session
 
-    def _user_tables(self) -> list[str]:
-        """The temporary tables and views, without those holding ``createDataFrame`` data."""
-        return [n for n in self._session._native.temp_table_names() if not _native.Session.is_dataframe_table(n)]
+    @property
+    def _n(self) -> Any:
+        return self._session._native
+
+    def currentCatalog(self) -> str:
+        """The current catalog's name."""
+        return str(self._n.catalog_current_catalog())
+
+    def setCurrentCatalog(self, catalogName: str) -> None:
+        """Makes ``catalogName`` the current catalog; only ``spark_catalog`` is accepted.
+
+        SQL ``USE system`` still reaches the system tables.
+        """
+        if not isinstance(catalogName, str):
+            raise not_expected_type("catalogName", "str", catalogName)
+        self._n.catalog_set_current_catalog(catalogName)
+
+    def listCatalogs(self, pattern: str | None = None) -> list[CatalogMetadata]:
+        """The catalogs, filtered by the ``|``-separated glob ``pattern``.
+
+        Only ``spark_catalog`` is listed; the system tables stay reachable through SQL ``USE system``.
+        """
+        if pattern is not None and not isinstance(pattern, str):
+            raise not_expected_type("pattern", "str", pattern)
+        names = [str(n) for n in self._n.catalog_list_catalogs()]
+        if pattern is not None:
+            names = [n for n in names if _glob_match(pattern, n)]
+        return [CatalogMetadata(name=n, description=None) for n in names]
 
     def currentDatabase(self) -> str:
-        """The current database: always ``default`` (there is no other)."""
-        return "default"
+        """The current database's name."""
+        return str(self._n.catalog_current_database())
 
-    def listDatabases(self) -> DataFrame:
-        """The databases: just ``default``."""
-        return self._session.createDataFrame([("default",)], ["name"])
+    def setCurrentDatabase(self, dbName: str) -> None:
+        """Makes ``dbName`` the current database."""
+        if not isinstance(dbName, str):
+            raise not_expected_type("dbName", "str", dbName)
+        self._n.catalog_set_current_database(dbName)
 
-    def tableExists(self, tableName: str, dbName: str | None = None) -> bool:
-        """Whether the temporary view ``tableName`` exists."""
-        if not isinstance(tableName, str):
-            raise not_expected_type("tableName", "str", tableName)
-        names = self._user_tables()
-        return any(n.lower() == tableName.lower() for n in names)
+    def listDatabases(self, pattern: str | None = None) -> list[Database]:
+        """The databases, filtered by the ``|``-separated glob ``pattern``."""
+        if pattern is not None and not isinstance(pattern, str):
+            raise not_expected_type("pattern", "str", pattern)
+        return [Database(*row) for row in self._n.catalog_list_databases(pattern)]
 
-    def listTables(self, dbName: str | None = None) -> DataFrame:
-        """The temporary views as a DataFrame of ``(name, database,
-        description, tableType, isTemporary)`` rows.
+    def getDatabase(self, dbName: str) -> Database:
+        """The database ``dbName``; ``SCHEMA_NOT_FOUND`` when there is none."""
+        if not isinstance(dbName, str):
+            raise not_expected_type("dbName", "str", dbName)
+        return Database(*self._n.catalog_get_database(dbName))
 
-        .. note:: The engine has no catalogs or namespaces, so this is the
-            classic five-column shape rather than Spark 4.x's namespaced one.
+    def databaseExists(self, dbName: str) -> bool:
+        """Whether the database ``dbName`` exists."""
+        if not isinstance(dbName, str):
+            raise not_expected_type("dbName", "str", dbName)
+        return bool(self._n.catalog_database_exists(dbName))
+
+    def listTables(self, dbName: str | None = None, pattern: str | None = None) -> list[Table]:
+        """The tables and views of ``dbName`` (default: the current database), filtered by ``pattern``.
+
+        Local temporary views are included in the current database, as in Spark; the tables that hold
+        ``createDataFrame`` data are not.
         """
         if dbName is not None and not isinstance(dbName, str):
             raise not_expected_type("dbName", "str", dbName)
-        rows = [(n, "default", None, "TEMPORARY", True) for n in self._user_tables()]
-        return self._session.createDataFrame(
-            rows,
-            "name string, database string, description string, tableType string, isTemporary boolean",
-        )
+        if pattern is not None and not isinstance(pattern, str):
+            raise not_expected_type("pattern", "str", pattern)
+        rows = self._n.catalog_list_tables(dbName, pattern)
+        return [Table(*row) for row in rows if not _native.Session.is_dataframe_table(row[0])]
+
+    def getTable(self, tableName: str) -> Table:
+        """The table or view ``tableName``; ``TABLE_OR_VIEW_NOT_FOUND`` when there is none."""
+        if not isinstance(tableName, str):
+            raise not_expected_type("tableName", "str", tableName)
+        _refuse_hidden_table(tableName)
+        return Table(*self._n.catalog_get_table(tableName))
+
+    def tableExists(self, tableName: str, dbName: str | None = None) -> bool:
+        """Whether the table or view ``tableName`` exists (in ``dbName`` when given)."""
+        if not isinstance(tableName, str):
+            raise not_expected_type("tableName", "str", tableName)
+        if dbName is not None and not isinstance(dbName, str):
+            raise not_expected_type("dbName", "str", dbName)
+        if _is_hidden_table(tableName):
+            return False
+        return bool(self._n.catalog_table_exists(_qualified(tableName, dbName)))
+
+    def listColumns(self, tableName: str, dbName: str | None = None) -> list[Column]:
+        """The columns of ``tableName`` (in ``dbName`` when given)."""
+        if not isinstance(tableName, str):
+            raise not_expected_type("tableName", "str", tableName)
+        if dbName is not None and not isinstance(dbName, str):
+            raise not_expected_type("dbName", "str", dbName)
+        _refuse_hidden_table(tableName)
+        return [Column(*row) for row in self._n.catalog_list_columns(_qualified(tableName, dbName))]
+
+    def listFunctions(self, dbName: str | None = None, pattern: str | None = None) -> list[Function]:
+        """The functions, filtered by ``pattern``.
+
+        .. note:: Functions live in no database here; a ``dbName`` must name an existing database and
+            does not narrow the list.
+        """
+        if dbName is not None:
+            if not isinstance(dbName, str):
+                raise not_expected_type("dbName", "str", dbName)
+            self._n.catalog_get_database(dbName)
+        if pattern is not None and not isinstance(pattern, str):
+            raise not_expected_type("pattern", "str", pattern)
+        return [Function(*row) for row in self._n.catalog_list_functions(pattern)]
+
+    def getFunction(self, functionName: str) -> Function:
+        """The function ``functionName``; ``UNRESOLVED_ROUTINE`` when there is none."""
+        if not isinstance(functionName, str):
+            raise not_expected_type("functionName", "str", functionName)
+        return Function(*self._n.catalog_get_function(functionName))
+
+    def functionExists(self, functionName: str, dbName: str | None = None) -> bool:
+        """Whether the function ``functionName`` exists."""
+        if not isinstance(functionName, str):
+            raise not_expected_type("functionName", "str", functionName)
+        if dbName is not None and not isinstance(dbName, str):
+            raise not_expected_type("dbName", "str", dbName)
+        return bool(self._n.catalog_function_exists(_qualified(functionName, dbName)))
 
     def dropTempView(self, viewName: str) -> bool:
         """Drops the temporary view ``viewName``; whether it existed."""
         if not isinstance(viewName, str):
             raise not_expected_type("viewName", "str", viewName)
         return self._session._native.drop_temp_view(viewName)
+
+    def dropGlobalTempView(self, viewName: str) -> bool:
+        """Drops the global temporary view ``viewName`` (of ``global_temp``); whether it existed."""
+        if not isinstance(viewName, str):
+            raise not_expected_type("viewName", "str", viewName)
+        qualified = f"global_temp.{viewName}"
+        if not self._session.catalog.tableExists(qualified):
+            return False
+        self._session.sql(f"DROP VIEW {qualified}")
+        return True
+
+    def createTable(
+        self,
+        tableName: str,
+        path: str | None = None,
+        source: str | None = None,
+        schema: StructType | None = None,
+        description: str | None = None,
+        **options: str,
+    ) -> DataFrame:
+        """Creates a table over the data at ``path`` (an external table) or, with no ``path``, an empty managed
+        one, and returns it as a DataFrame. ``source`` defaults to ``spark.sql.sources.default``; ``schema``
+        gives the columns, else the source infers them. An existing table fails as ``CREATE TABLE`` does."""
+        if not isinstance(tableName, str):
+            raise not_expected_type("tableName", "str", tableName)
+        if path is not None and not isinstance(path, str):
+            raise not_expected_type("path", "str", path)
+        if source is not None and not isinstance(source, str):
+            raise not_expected_type("source", "str", source)
+        if schema is not None and not isinstance(schema, StructType):
+            raise not_expected_type("schema", "StructType", schema)
+        if description is not None and not isinstance(description, str):
+            raise not_expected_type("description", "str", description)
+
+        def quote(text: str) -> str:
+            return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+        fmt = source or self._session.conf.get("spark.sql.sources.default", "parquet")
+        columns = ""
+        if schema is not None:
+            cols = ", ".join(
+                "`" + f.name.replace("`", "``") + "` " + f.dataType.simpleString() + ("" if f.nullable else " NOT NULL")
+                for f in schema.fields
+            )
+            columns = f" ({cols})"
+        opts = ""
+        if options:
+            opts = " OPTIONS (" + ", ".join(f"{quote(str(k))} {quote(str(v))}" for k, v in options.items()) + ")"
+        location = f" LOCATION {quote(path)}" if path is not None else ""
+        comment = f" COMMENT {quote(description)}" if description is not None else ""
+        self._session.sql(f"CREATE TABLE {tableName}{columns} USING {fmt}{opts}{comment}{location}")
+        return self._session.table(tableName)
+
+    def createExternalTable(
+        self,
+        tableName: str,
+        path: str | None = None,
+        source: str | None = None,
+        schema: StructType | None = None,
+        **options: str,
+    ) -> DataFrame:
+        """Deprecated alias of :meth:`createTable` (deprecated since Spark 2.2)."""
+        warnings.warn(
+            "createExternalTable is deprecated since Spark 2.2, use createTable instead.", FutureWarning, stacklevel=2
+        )
+        return self.createTable(tableName, path, source, schema, None, **options)
+
+    def recoverPartitions(self, tableName: str) -> None:
+        """Recovers all the partitions of the table found in its location (``MSCK REPAIR TABLE``)."""
+        if not isinstance(tableName, str):
+            raise not_expected_type("tableName", "str", tableName)
+        self._session.sql(f"MSCK REPAIR TABLE {tableName}")
 
     def registerFunction(self, name: str, f: Any, returnType: Any = None) -> Any:
         """An alias for ``spark.udf.register`` (deprecated since 2.3.0, ``pyspark/sql/catalog.py:1272``)."""
@@ -641,3 +1131,49 @@ class Catalog:
         if not isinstance(level, StorageLevel):
             raise not_expected_type("storageLevel", "StorageLevel", storageLevel)
         self._session.table(tableName).persist(level).count()
+
+
+def _is_hidden_table(name: str) -> bool:
+    """Whether ``name`` is one of the tables that hold ``createDataFrame`` data (listed nowhere)."""
+    return bool(_native.Session.is_dataframe_table(_last_part(name)))
+
+
+def _last_part(name: str) -> str:
+    """The last dot-separated part of ``name``; a backquoted part may hold dots (a doubled backquote is one)."""
+    parts: list[str] = []
+    cur: list[str] = []
+    quoted = False
+    i = 0
+    while i < len(name):
+        ch = name[i]
+        if ch == "`":
+            if quoted and name[i + 1 : i + 2] == "`":
+                cur.append("`")
+                i += 1
+            else:
+                quoted = not quoted
+        elif ch == "." and not quoted:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur))
+    return parts[-1]
+
+
+def _refuse_hidden_table(name: str) -> None:
+    """``TABLE_OR_VIEW_NOT_FOUND`` for a ``createDataFrame`` table, as for any table the catalog does not show."""
+    if _is_hidden_table(name):
+        raise AnalysisException(
+            errorClass="TABLE_OR_VIEW_NOT_FOUND",
+            messageParameters={"relationName": f"`{name}`"},
+            sqlState="42P01",
+        )
+
+
+def _glob_match(pattern: str, name: str) -> bool:
+    """Spark's ``|``-separated, ``*``-wildcard, case-insensitive name pattern."""
+    import fnmatch
+
+    return any(fnmatch.fnmatchcase(name.lower(), p.strip().lower()) for p in pattern.split("|"))

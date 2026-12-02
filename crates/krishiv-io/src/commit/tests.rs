@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Save modes and the directory commit, on an in-memory store and on the
-//! local file system (which has empty directories and files in the way).
+//! Save modes and the directory commit, on an in-memory store and on the local file system.
 
 use std::sync::Arc;
 
+use super::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
+use crate::parquet::ParquetFormat;
+use crate::{
+    FileFormat, FileWriter, FormatOptions, IoConfig, IoContext, IoScheduler, LocalDirsAsMissing,
+    StoreId, WrittenFileInfo,
+};
 use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use bytes::Bytes;
@@ -13,14 +18,14 @@ use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 
-use super::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
-use crate::parquet::ParquetFormat;
-use crate::{
-    FileFormat, FileWriter, FormatOptions, IoConfig, IoContext, IoScheduler, StoreId,
-    WrittenFileInfo,
-};
+mod escaped;
+mod logged_writes;
+mod pressure;
 
 const STORE: &str = "memory://commit";
+
+#[cfg(unix)]
+mod dead_writers;
 
 struct Env {
     rt: tokio::runtime::Runtime,
@@ -578,13 +583,18 @@ impl Drop for TempDir {
     }
 }
 
+impl Env {
+    /// The local file system rooted at `tmp`, with directories read as missing objects.
+    fn local(tmp: &TempDir) -> Self {
+        let fs = LocalFileSystem::new_with_prefix(&tmp.0).unwrap();
+        Self::new(Arc::new(LocalDirsAsMissing::new(fs)), "file://")
+    }
+}
+
 #[test]
 fn local_directories_and_files_follow_spark() {
     let tmp = TempDir::new("local");
-    let env = Env::new(
-        Arc::new(LocalFileSystem::new_with_prefix(&tmp.0).unwrap()),
-        "file://",
-    );
+    let env = Env::local(&tmp);
     // An empty directory exists for error and ignore.
     std::fs::create_dir(tmp.0.join("empty")).unwrap();
     let e = env
@@ -780,14 +790,13 @@ fn listing_and_head_requests_are_retried_then_fail_as_store_failures() {
     assert_eq!(e.error_class(), ErrorClass::KrishivObjectStoreRequestFailed);
 }
 
+// Unix only: Windows answers a path under a file as "not found", so no request fails.
+#[cfg(unix)]
 #[test]
 fn a_failing_store_request_is_not_retried() {
     let tmp = TempDir::new("fail");
     std::fs::write(tmp.0.join("afile"), b"hi").unwrap();
-    let env = Env::new(
-        Arc::new(LocalFileSystem::new_with_prefix(&tmp.0).unwrap()),
-        "file://",
-    );
+    let env = Env::local(&tmp);
     // A path under a file: the file system refuses it outright.
     let r = env
         .rt
@@ -831,6 +840,8 @@ fn listings_and_deletes_are_retried() {
         .block_on(env.io.delete(&env.store, &Path::from("t/_SUCCESS")))
         .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed);
+    // The reason is the cause, not lost (PY-075).
+    assert!(e.cause().is_some_and(|c| !c.to_string().is_empty()));
     fault.fail_next_deletes(0);
     // The failed delete left the object in place.
     assert!(env.names("t").contains(&"t/_SUCCESS".to_owned()));
@@ -844,10 +855,7 @@ fn listings_and_deletes_are_retried() {
 fn a_store_refusing_a_listing_or_delete_is_not_retried() {
     let tmp = TempDir::new("refuse");
     std::fs::write(tmp.0.join("afile"), b"hi").unwrap();
-    let env = Env::new(
-        Arc::new(LocalFileSystem::new_with_prefix(&tmp.0).unwrap()),
-        "file://",
-    );
+    let env = Env::local(&tmp);
     let e = env
         .rt
         .block_on(env.io.list(&env.store, &Path::from("afile/x")));
@@ -866,10 +874,7 @@ fn a_store_refusing_a_listing_or_delete_is_not_retried() {
 fn partitioned_writes_follow_sparks_layout() {
     let memory = Env::memory();
     let tmp = TempDir::new("partitioned");
-    let local = Env::new(
-        Arc::new(LocalFileSystem::new_with_prefix(&tmp.0).unwrap()),
-        "file://",
-    );
+    let local = Env::local(&tmp);
     for env in [&memory, &local] {
         let files = env
             .write_partitioned(
@@ -909,6 +914,93 @@ fn partitioned_writes_follow_sparks_layout() {
             );
         }
     }
+}
+
+#[test]
+fn bucketed_writes_name_files_by_bucket_and_drop_the_bucket_column() {
+    let env = Env::memory();
+    let schema: SchemaRef = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("p", DataType::Utf8, false),
+        Field::new("__bucket", DataType::Int32, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5])),
+            Arc::new(arrow_array::StringArray::from(vec![
+                "a", "a", "a", "b", "b",
+            ])),
+            Arc::new(Int32Array::from(vec![0, 0, 3, 1, 1])),
+        ],
+    )
+    .unwrap();
+    let w = env
+        .begin_dynamic("t", SaveMode::ErrorIfExists, "u", false)
+        .unwrap()
+        .unwrap()
+        .partitioned(true);
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    let format: Arc<dyn FileFormat> = Arc::new(ParquetFormat);
+    let files = env
+        .rt
+        .block_on(async {
+            let pool: Arc<dyn krishiv_memory::MemoryPool> =
+                krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+            let id = pool.register("write", None);
+            let mut options = w.write_options(0);
+            options.partition_by = vec![1];
+            options.partition_names = vec!["p".to_owned()];
+            let mut writer = FileWriter::new(
+                &env.io,
+                Arc::clone(&format),
+                &schema,
+                o.clone(),
+                options,
+                krishiv_memory::Reservation::new(pool, id),
+            )?
+            .bucketed_by(&schema, 2)?;
+            writer.write(&batch).await?;
+            let files = writer.finish().await?;
+            w.commit(&env.io, format.as_ref(), schema, &o, files).await
+        })
+        .unwrap();
+    let paths: Vec<String> = files.iter().map(|f| f.path.to_string()).collect();
+    assert_eq!(
+        paths,
+        [
+            "t/p=a/part-00000-u_00000.c000.snappy.parquet",
+            "t/p=a/part-00000-u_00003.c001.snappy.parquet",
+            "t/p=b/part-00000-u_00001.c002.snappy.parquet",
+        ]
+    );
+    let ids: Vec<_> = files.iter().map(|f| env.read_ids(&f.path)).collect();
+    assert_eq!(ids, [vec![1, 2], vec![3], vec![4, 5]]);
+    for f in &files {
+        assert_eq!(env.read_fields(&f.path), ["id"]);
+    }
+    let names: Vec<_> = paths
+        .iter()
+        .map(|p| crate::bucket_id_of_file_name(p.rsplit('/').next().unwrap()))
+        .collect();
+    assert_eq!(names, [Some(0), Some(3), Some(1)]);
+}
+
+#[test]
+fn the_bucket_id_is_read_from_a_file_name_as_spark_reads_it() {
+    use crate::bucket_id_of_file_name as id;
+    assert_eq!(
+        id("part-00000-2dd664f9-d2c4-4ffe-878f-c6c70c1fb0cb_00003.gz.parquet"),
+        Some(3)
+    );
+    assert_eq!(
+        id("part-r-00000-2dd664f9-d2c4-4ffe-878f-431234567891.gz.parquet"),
+        None
+    );
+    assert_eq!(id("x_7"), Some(7));
+    assert_eq!(id("x_7a.parquet"), None);
+    assert_eq!(id("a_1_22.c000"), Some(22));
+    assert_eq!(id("a_1.b_22x"), Some(1));
 }
 
 #[test]
@@ -1198,6 +1290,8 @@ fn the_orphan_sweep_matches_partitioned_and_unpartitioned_file_names() {
         "part-00003-job_2-c000.snappy.parquet",
         "part-00000-job.c000.snappy.parquet",
         "part-00003-job_2.c012.snappy.parquet",
+        "part-00000-job_1_00003.c000.snappy.parquet",
+        "part-00000-job_00003.c000.snappy.parquet",
     ] {
         assert!(is_job_file(name, "job"), "{name}");
     }
@@ -1205,6 +1299,7 @@ fn the_orphan_sweep_matches_partitioned_and_unpartitioned_file_names() {
         "part-00000-xjob.c000.parquet",
         "part-00000-job_.c000.parquet",
         "part-00000-job.cx.parquet",
+        "part-00000-job_1_2_3.c000.parquet",
         "part-00000-job.parquet",
         "_SUCCESS",
         "other-00000-job.c000.parquet",
@@ -1584,105 +1679,4 @@ impl Env {
             .into_keys()
             .collect()
     }
-}
-
-/// A writer killed between its data files and its commit (append or
-/// overwrite) leaves the committed state exactly as it was: the log has no
-/// entry, so readers never see its files, and the old files of an overwrite
-/// are still there.
-#[test]
-fn a_logged_write_killed_before_its_commit_leaves_the_old_state_visible() {
-    let env = Env::memory();
-    env.write_logged("t", SaveMode::Append, "job-1", 4, true);
-    let committed = env.visible("t");
-    assert_eq!(committed.len(), 1);
-    env.write_logged("t", SaveMode::Append, "job-2", 3, false);
-    env.write_logged("t", SaveMode::Overwrite, "job-3", 2, false);
-    assert_eq!(env.visible("t"), committed);
-    // The killed writers' files are on the store, but outside the log.
-    let on_store = env.names("t");
-    assert!(on_store.iter().any(|n| n.contains("job-2")), "{on_store:?}");
-    assert!(on_store.iter().any(|n| n.contains("job-1")), "{on_store:?}");
-    // The next write commits normally on top of the committed version.
-    env.write_logged("t", SaveMode::Append, "job-4", 1, true);
-    assert_eq!(env.visible("t").len(), 2);
-}
-
-/// A concurrent overwrite replaces only the files its base snapshot shows: the task files of an append that
-/// has not committed yet are never in it, so they survive (and the append can still commit).
-#[test]
-fn a_logged_overwrite_leaves_the_uncommitted_files_of_a_concurrent_append() {
-    let env = Env::memory();
-    env.write_logged("t", SaveMode::Append, "job-1", 4, true);
-    // The append has written its files and not committed.
-    let w = env.begin("t", SaveMode::Append, "job-2").unwrap().unwrap();
-    let w = env.rt.block_on(w.logged(&env.io)).unwrap();
-    let pending = env.names("t");
-    drop(w);
-    env.write_logged("t", SaveMode::Append, "job-2", 3, false);
-    // The overwrite lists everything, the pending files included, and commits first.
-    env.write_logged("t", SaveMode::Overwrite, "job-3", 2, true);
-    let on_store = env.names("t");
-    assert!(
-        on_store.iter().any(|n| n.contains("job-2")),
-        "{on_store:?} (before: {pending:?})"
-    );
-    assert!(
-        !on_store.iter().any(|n| n.contains("job-1")),
-        "{on_store:?}"
-    );
-    assert_eq!(env.visible("t").len(), 1);
-}
-
-/// Adoption uses the reads' hidden-name rule: a copy in progress is not data.
-#[test]
-fn adoption_skips_copy_in_progress_files() {
-    let env = Env::memory();
-    env.put("t/part-00000.parquet._COPYING_");
-    env.put("t/_hidden");
-    env.put("t/part-00001.parquet");
-    env.write_logged("t", SaveMode::Append, "job-1", 1, true);
-    let visible = env.visible("t");
-    assert!(
-        visible.contains(&"part-00001.parquet".to_owned()),
-        "{visible:?}"
-    );
-    assert!(
-        !visible
-            .iter()
-            .any(|n| n.contains("_COPYING_") || n.contains("_hidden")),
-        "{visible:?}"
-    );
-}
-
-/// Once a logged write's entry is published its rows are visible: a failed deletion of the files
-/// it replaced is maintenance, so the write still succeeds and the next write sees the new state.
-#[test]
-fn a_logged_overwrite_succeeds_when_the_deletion_of_replaced_files_fails() {
-    let inner = Arc::new(InMemory::new());
-    let fault = crate::io::FaultStore::new(Arc::clone(&inner) as Arc<dyn ObjectStore>);
-    let env = Env::new(Arc::clone(&fault) as Arc<dyn ObjectStore>, STORE);
-    env.write_logged("t", SaveMode::Append, "job-1", 4, true);
-    let old = env.visible("t");
-    fault.fail_next_deletes(1000);
-    env.write_logged("t", SaveMode::Overwrite, "job-2", 2, true);
-    fault.fail_next_deletes(0);
-    let now = env.visible("t");
-    assert_eq!(now.len(), 1);
-    assert_ne!(now, old);
-    // The replaced file is still on the store, outside the log.
-    assert!(env.names("t").iter().any(|n| n.contains("job-1")));
-}
-
-#[test]
-fn a_step_after_the_commit_point_fails_the_write_only_without_a_log() {
-    let failure = || -> crate::error::Result<()> {
-        Err(krishiv_common::error::PathNotFound {
-            path: "x".to_owned(),
-        }
-        .into())
-    };
-    super::after_publish(true, "step", failure()).unwrap();
-    super::after_publish(false, "step", failure()).unwrap_err();
-    super::after_publish(false, "step", Ok(())).unwrap();
 }

@@ -67,10 +67,13 @@ TIE_BREAK: dict[str, list[str]] = {
     "q39": ["URL"],
     "q40": ["TraficSourceID", "SearchEngineID", "AdvEngineID", "Src", "Dst"],
     "q41": ["URLHash", "EventDate"],
+    "q42": ["WindowClientWidth", "WindowClientHeight"],
 }
 
 # Engines that read SQL string literals and regular expressions as Spark does.
-SPARK_DIALECT: frozenset[str] = frozenset({"krishiv", "spark-connect", "spark-local", "sail"})
+SPARK_DIALECT: frozenset[str] = frozenset(
+    {"krishiv", "krishiv-connect", "krishiv-flightsql", "krishiv-python", "spark-connect", "spark-local", "sail"}
+)
 # q29's domain extraction: the upstream (DuckDB, RE2) text, and its rewrite per dialect.
 REGEX_Q29_UPSTREAM = r"REGEXP_REPLACE(Referer, '^https?://(?:www\.)?([^/]+)/.*$', '\1')"
 REGEX_Q29: dict[str, str] = {

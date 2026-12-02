@@ -1,11 +1,14 @@
 [package]
 name = "krishiv-functions"
 description = "Spark-compatible function library"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 publish = true
 
 [dependencies]
@@ -14,6 +17,7 @@ arrow-buffer.workspace = true
 arrow-schema.workspace = true
 arrow-select.workspace = true
 fancy-regex = { workspace = true, features = ["std"] }
+foldhash.workspace = true
 # Feature selection for the engine fancy-regex delegates to, instead of fancy-regex's all-in
 # `unicode`/`perf` (which add the age and segment tables and aho-corasick). Java needs
 # `\p{..}` categories, scripts and binary properties, `(?u)` case folding and Unicode `\b`.
@@ -26,21 +30,20 @@ regex-automata = { workspace = true, features = [
     "unicode-word-boundary",
 ] }
 regex-syntax = { workspace = true, features = ["unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script"] }
-krishiv-common = { path = "../krishiv-common", version = "=0.2.0" }
-krishiv-kernels = { path = "../krishiv-kernels", version = "=0.2.0" }
-krishiv-types = { path = "../krishiv-types", version = "=0.2.0" }
-krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.2.0" }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
+krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
+krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
 quick-xml.workspace = true
 aes.workspace = true
 cbc = { workspace = true, features = ["alloc", "block-padding"] }
 aes-gcm.workspace = true
 getrandom.workspace = true
+datasketches = { workspace = true, features = ["hll", "theta", "tuple", "kll"] }
 
 [dev-dependencies]
 arrow-buffer.workspace = true
-
-[package.metadata.cargo-machete]
-ignored = ["regex-automata", "regex-syntax"]
 
 [lints]
 workspace = true

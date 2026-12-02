@@ -5,7 +5,7 @@ description = "Krishiv benchmark harness (P0-T19): runs query suites against eng
 requires-python = ">=3.11"
 classifiers = ["Private :: Do Not Upload"]
 dependencies = [
-  "duckdb==2.0.0",
+  "duckdb==2.0.1",
   "pyarrow>=17",
   "numpy>=2",
   "psutil>=6",
@@ -14,10 +14,11 @@ dependencies = [
   "grpcio-status",
   "protobuf",
   "pandas<3",
-  "polars==2.0.0",
+  "polars[rt64]==2.2.0",
   "datafusion==55.0.0",
-  "pysail==0.7.2",
-  "chdb==4.4.0",
+  "pysail==0.7.3",
+  # chdb-core has no Windows wheel; the release smoke runs this project on Windows.
+  "chdb==4.4.0; sys_platform != 'win32'",
 ]
 
 [dependency-groups]

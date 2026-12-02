@@ -23,31 +23,32 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_schema::{Schema, SchemaRef};
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivUnsupportedFeature,
+    UnsupportedFeatureQueryOnlyCorruptRecordColumn,
+};
 use krishiv_io::{ColumnPath, FilterId, MetadataCols};
 use krishiv_optimizer::PlanStats;
 use krishiv_plan::{
-    AttrId, BoundColumn, CastMode, Expr, ExprNode, Literal, LogicalPlan, NullOrdering, Plan,
-    PlanNode, ResolvedExpr, SortDirection, SortOrder,
+    AttrId, BoundColumn, CastMode, Expr, ExprNode, Literal, LogicalPlan, NullOrdering, PlanNode,
+    ResolvedExpr, SortDirection, SortOrder,
 };
 
+use super::PlanningContext;
 use super::eval::{self, EvalEnv, PhysExpr};
 use super::explain::ExplainNode;
-use super::probe_select::attach_runtime_filters;
 use super::properties::{Distribution, Placement, range_keys};
 use super::python_udf::has_python_udf;
 use super::runtime_filter::{Settings, Site, column_type, kept, key_source, renamed};
 pub(crate) use super::subquery::has_subquery;
 use super::subquery::{ByPlan, SubqueryValue, subqueries, with_subquery_columns};
-use super::{PhysicalPlanner, PlanningContext};
 use crate::error::Result;
 use crate::operator::{Operator, Source};
 use crate::operators::{FilterPushdown, Limit, Project, ProjectItem, ScanPushdowns, SortKey, TopN};
 use crate::physical::{
-    LoopLimits, PhysNode, PhysicalPlan, ProjectItemPlan, ScanFilter, ScanId, ScanNode,
-    ScanRuntimeFilter, SharedId, SharedPlan, SubqueryId, SubqueryPlan, SubqueryValueKind, ValueId,
-    Values, expand_op, filter_op, generate_op, project_op, replicate_op, scan_filter, sort_op,
-    top_n_op,
+    LoopLimits, PhysNode, ProjectItemPlan, ScanFilter, ScanId, ScanNode, ScanRuntimeFilter,
+    SharedId, SharedPlan, SubqueryId, SubqueryPlan, SubqueryValueKind, ValueId, Values, expand_op,
+    filter_op, generate_op, project_op, replicate_op, scan_filter, sort_op, top_n_op,
 };
 use crate::values::{LocalValues, ValueService};
 
@@ -55,83 +56,6 @@ use crate::values::{LocalValues, ValueService};
 /// subquery values are read as attributes of these numbers, so they must
 /// never meet an attribute of the plan or one the planner adds.
 const SUBQUERY_GAP: u64 = 1 << 62;
-
-/// The embedded physical planner.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DefaultPlanner;
-
-impl PhysicalPlanner for DefaultPlanner {
-    fn plan(&self, plan: &Plan, cx: &PlanningContext) -> Result<PhysicalPlan> {
-        let root = plan.root();
-        if !root.is_resolved() {
-            return Err(internal("the physical planner needs a resolved plan"));
-        }
-        let output = root
-            .resolved_output()
-            .ok_or_else(|| internal("the plan has no resolved output"))?;
-        // Planning recurses once per relation; plans nest up to
-        // `krishiv_plan::MAX_DEPTH` levels.
-        let run = || {
-            // First as a plan with its deterministic shared definitions
-            // inlined per reference (as before); the groups no runtime
-            // filter reaches are then planned shared (design P2-T198 3.1).
-            let (plan, shareable) = plan_once(cx, root, &output, None)?;
-            if shareable.is_empty() {
-                return Ok::<_, KrishivError>(plan);
-            }
-            Ok(plan_once(cx, root, &output, Some(shareable))?.0)
-        };
-        krishiv_common::stack::on_big_stack(run)
-            .ok_or_else(|| internal("cannot start a planner thread"))?
-    }
-}
-
-/// One planning pass; the definitions of `share` are shared. Also returns the
-/// deterministic groups a second pass may share: two or more references whose
-/// copies no runtime filter reaches.
-fn plan_once(
-    cx: &PlanningContext,
-    root: &Arc<LogicalPlan>,
-    output: &[BoundColumn],
-    share: Option<HashSet<Vec<AttrId>>>,
-) -> Result<(PhysicalPlan, HashSet<Vec<AttrId>>)> {
-    let mut planner = Planner::new(cx, root);
-    planner.share_groups = share;
-    let planned = planner.plan(root)?;
-    let mut planned = select(planned, output, "Project")?;
-    // A group is shareable when no copy's scan receives a filter from outside the copy: a join inside the body
-    // keeps filtering the body's own scans when the body is shared (design 3.1, 6.1).
-    let reached = |copy: &Copy| {
-        planner.scan_filters.iter().any(|(scan, filters)| {
-            copy.scans.contains(&scan.0) && filters.iter().any(|f| !copy.filters.contains(&f.id.0))
-        })
-    };
-    let shareable: HashSet<Vec<AttrId>> = planner
-        .copies
-        .iter()
-        .filter(|(_, copies)| copies.len() >= 2 && !copies.iter().any(reached))
-        .map(|(key, _)| key.clone())
-        .collect();
-    let mut shared = std::mem::take(&mut planner.shared);
-    let fuse = planner.fuse_probe_select();
-    attach_runtime_filters(
-        &mut planner.scan_filters,
-        fuse,
-        shared
-            .iter_mut()
-            .map(|s| &mut s.plan)
-            .chain(std::iter::once(&mut planned.node)),
-    );
-    let plan = PhysicalPlan::new(
-        planned.node,
-        planned.schema,
-        planned.explain,
-        planner.env.to_plan(),
-    )
-    .with_shared(shared)?
-    .with_warnings(planner.warnings);
-    Ok((plan, shareable))
-}
 
 /// Whether `n` produces its rows in an order a reader must keep: a sort or top-N, possibly under row-wise
 /// projections and filters.
@@ -143,6 +67,7 @@ fn ends_in_sort(n: &PhysNode) -> bool {
             PhysNode::Project { input, .. }
             | PhysNode::Filter { input, .. }
             | PhysNode::LateFetch { input, .. }
+            | PhysNode::Sample { input, .. }
             | PhysNode::Limit { input, .. } => n = input,
             _ => return false,
         }
@@ -188,6 +113,8 @@ fn kept_order(node: &PhysNode, order: &[OrderKey], layout: &[AttrId]) -> Vec<Ord
         PhysNode::Project { .. }
         | PhysNode::Filter { .. }
         | PhysNode::Limit { .. }
+        | PhysNode::Sample { .. }
+        | PhysNode::CollectMetrics { .. }
         | PhysNode::Window { .. }
         | PhysNode::WindowGroupLimit { .. } => order
             .iter()
@@ -224,7 +151,7 @@ impl Planned {
     }
 
     /// The Arrow type column `index` is stored in.
-    fn stored(&self, index: usize) -> Result<&arrow_schema::DataType> {
+    pub(crate) fn stored(&self, index: usize) -> Result<&arrow_schema::DataType> {
         self.schema
             .fields()
             .get(index)
@@ -285,6 +212,10 @@ pub(crate) struct Planner<'a> {
     /// The deterministic definitions to share (design P2-T198 kind 2); `None` shares none of them, which is how
     /// the first pass plans.
     share_groups: Option<HashSet<Vec<AttrId>>>,
+    /// Whether this pass lets a deciding source decide (the pass whose plan is kept).
+    decide: bool,
+    /// A deciding source was left undecided by a pass that does not decide.
+    deferred: bool,
     /// The scans and runtime filters of each unshared deterministic reference's copy, by definition.
     copies: HashMap<Vec<AttrId>, Vec<Copy>>,
     /// The join hints a join read, by address.
@@ -295,7 +226,18 @@ pub(crate) struct Planner<'a> {
     /// The next runtime filter's id.
     pub(crate) next_filter: u64,
     /// The next scan's id.
-    next_scan: u64,
+    pub(super) next_scan: u64,
+    /// The scans planned under a security barrier.
+    pub(super) guarded: HashSet<ScanId>,
+    /// Per shared plan, every scan it reads (its own and those of the shared plans it reads), so
+    /// a barrier that reads a shared plan planned earlier from outside still guards them.
+    pub(super) shared_scans: HashMap<SharedId, Vec<ScanId>>,
+    /// One entry per barrier or shared plan being planned: the scans of already planned shared
+    /// plans read inside it (scans numbered inside it are its id range).
+    pub(super) scan_reads: Vec<Vec<ScanId>>,
+    /// How many security barriers enclose the plan being planned: under one, a scan that decides
+    /// once is not asked (its user code would take the policy's conjuncts out of the plan).
+    pub(super) barriers: usize,
     /// The next subquery's id.
     next_subquery: u64,
     /// The next exchange's id.
@@ -308,12 +250,34 @@ pub(crate) struct Planner<'a> {
     loops: HashMap<u32, SchemaRef>,
     /// Build-side projections requested and applied (`build_project`).
     pub(crate) moves: super::build_project::Moves,
+    /// The unseeded samples planned so far (each draws its own seed).
+    unseeded_samples: u64,
+    /// Nesting depth of the relations whose rows are never read (under a
+    /// `LIMIT 0`): `observe` plans no node there.
+    pub(super) unobserved: u32,
+    /// The rank the next observing node takes (`PhysNode::CollectMetrics::instance`), in plan
+    /// order.
+    pub(super) observers: u32,
+    /// Which shared plans each read of one is under (live, or a `LIMIT 0`'s).
+    shared_reads: super::observe::SharedReads,
+    /// The attributes the whole plan reads (`util::referenced_attrs`), for the corrupt-record-only check.
+    referenced: HashSet<AttrId>,
+    /// The columns the parent of the relation planned next reads from it, when that parent
+    /// says (a projection or an aggregate, through filters, aliases and self-join shifts):
+    /// a scan reached that way reads only these. [`Self::plan`] takes it on entry, so every
+    /// other node plans its children without one. A table read several times shares one
+    /// logical scan whose columns are the union over its readers (`krishiv_optimizer`'s
+    /// pruning); each instance is planned once per parent, so each can read only its own.
+    pub(super) demand: Option<HashSet<AttrId>>,
+    /// `krishiv.exec.scan.instanceProjection`: whether a scan reads only its `demand`.
+    instance_projection: bool,
 }
 
 impl<'a> Planner<'a> {
     fn new(cx: &'a PlanningContext, root: &Arc<LogicalPlan>) -> Self {
         let next_id = max_id(root).saturating_add(1).max(1 << 62);
         let mut env = EvalEnv::new(&cx.config, Arc::clone(&cx.user));
+        env.kernels = env.kernels.with_spark_version(cx.spark_version);
         if let Some(micros) = cx.query_start_micros {
             env.set_query_start_micros(micros);
         }
@@ -331,17 +295,34 @@ impl<'a> Planner<'a> {
             shared_ids: HashMap::new(),
             shared_schemas: HashMap::new(),
             share_groups: None,
+            decide: cx.decisions,
+            deferred: false,
             copies: HashMap::new(),
             consumed_hints: HashSet::new(),
             next_id,
             rf: Settings::new(&cx.config),
             next_filter: 1,
             next_scan: 0,
+            guarded: HashSet::new(),
+            shared_scans: HashMap::new(),
+            scan_reads: Vec::new(),
+            barriers: 0,
             next_subquery: next_id.saturating_add(SUBQUERY_GAP),
             next_exchange: 0,
             scan_filters: HashMap::new(),
             loops: HashMap::new(),
             moves: super::build_project::Moves::default(),
+            unseeded_samples: 0,
+            unobserved: 0,
+            observers: 0,
+            shared_reads: super::observe::SharedReads::default(),
+            referenced: referenced_attrs(root),
+            demand: None,
+            instance_projection: cx
+                .config
+                .get(&krishiv_common::config::EXEC_SCAN_INSTANCE_PROJECTION)
+                .and_then(krishiv_common::config::ConfigValue::as_bool)
+                .unwrap_or(true),
         }
     }
 
@@ -380,8 +361,9 @@ impl<'a> Planner<'a> {
     }
 
     pub(crate) fn plan(&mut self, p: &Arc<LogicalPlan>) -> Result<Planned> {
+        let demand = self.demand.take();
         match &p.node {
-            PlanNode::Scan(scan) => self.scan(p, scan, None),
+            PlanNode::Scan(scan) => self.scan(p, scan, None, demand.as_ref()),
             PlanNode::Filter { input, predicate } if has_python_udf(predicate) => {
                 self.python_filter(input, predicate)
             }
@@ -391,7 +373,8 @@ impl<'a> Planner<'a> {
                     // The scan evaluates pushed filters over the table's columns.
                     && scan.metadata_column().is_none()
                 {
-                    return self.scan(p, scan, Some(predicate));
+                    let demand = with_columns_of(demand, predicate);
+                    return self.scan(p, scan, Some(predicate), demand.as_ref());
                 }
                 if let PlanNode::Window {
                     input: below,
@@ -407,9 +390,11 @@ impl<'a> Planner<'a> {
                         self.window_group_limit_threshold(),
                     );
                     let below = self.plan(below)?;
-                    let window = self.window(below, exprs, partition_by, order_by, limit)?;
+                    let window =
+                        self.window_relation(below, exprs, partition_by, order_by, limit)?;
                     return self.filter(window, predicate);
                 }
+                self.demand = with_columns_of(demand, predicate);
                 let mut input = self.plan(input)?;
                 if matches!(input.node, PhysNode::Scan(_)) {
                     self.no_runtime_filters_before(&mut input, predicate);
@@ -436,10 +421,26 @@ impl<'a> Planner<'a> {
                 right,
                 kind,
                 condition,
-            } => self.join(left, right, *kind, condition),
-            PlanNode::SubqueryAlias { input, .. } => self.plan(input),
+            } => self.join(left, right, *kind, condition, demand),
+            PlanNode::AsOfJoin {
+                left,
+                right,
+                kind,
+                condition,
+                as_of,
+            } => self.as_of_join(left, right, *kind, condition, as_of, demand),
+            PlanNode::SubqueryAlias { input, .. } => {
+                self.demand = demand;
+                self.plan(input)
+            }
             PlanNode::Repartition { input, exprs } => self.repartition(input, exprs),
             PlanNode::Shift { input, offset } => {
+                // Every id above is an id below plus `offset`.
+                self.demand = demand.map(|d| {
+                    d.iter()
+                        .filter_map(|id| id.0.checked_sub(*offset).map(AttrId))
+                        .collect()
+                });
                 let mut planned = self.plan(input)?;
                 for id in &mut planned.layout {
                     id.0 =
@@ -482,7 +483,10 @@ impl<'a> Planner<'a> {
                     .ok_or_else(|| internal(&format!("CTE {} is not in scope", r.name)))?;
                 // A deterministic definition is shared only where the first pass found no runtime filter
                 // reaching a reference; a nondeterministic one always is (design P2-T198).
+                // A definition over several literals (`ShareLiteralInstances`) always is:
+                // each copy would compute every literal's groups.
                 let share = !krishiv_optimizer::plan_is_deterministic(&def)
+                    || krishiv_optimizer::is_literal_shared(&r.name)
                     || self
                         .share_groups
                         .as_ref()
@@ -492,10 +496,14 @@ impl<'a> Planner<'a> {
                 }
                 let (scans_from, filters_from) = (self.next_scan, self.next_filter);
                 let planned = self.plan(&def)?;
-                self.copies.entry(r.source.clone()).or_default().push(Copy {
-                    scans: scans_from..self.next_scan,
-                    filters: filters_from..self.next_filter,
-                });
+                // An unseeded sample is never shared: as Spark inlines the
+                // definition, each reference samples with its own seed.
+                if !krishiv_optimizer::plan_has_unseeded_sample(&def) {
+                    self.copies.entry(r.source.clone()).or_default().push(Copy {
+                        scans: scans_from..self.next_scan,
+                        filters: filters_from..self.next_filter,
+                    });
+                }
                 // Exactly the definition's columns, under this reference's
                 // attributes.
                 let source: Vec<BoundColumn> = r
@@ -523,15 +531,26 @@ impl<'a> Planner<'a> {
             }
             PlanNode::Limit { input, limit } => {
                 let n = limit_value(limit)?;
+                // Spark replaces what a `LIMIT 0` reads with an empty
+                // relation, so an `observe` under it reports nothing.
+                self.unobserved += u32::from(n == 0);
                 // `LIMIT n OFFSET m` is the limit over the offset: skip, then keep.
-                match &input.node {
+                let planned = match &input.node {
                     PlanNode::Offset { input, offset } => {
                         self.limit(input, limit_value(offset)?, n)
                     }
                     _ => self.limit(input, 0, n),
-                }
+                };
+                self.unobserved -= u32::from(n == 0);
+                planned
             }
+            PlanNode::CollectMetrics {
+                input,
+                name,
+                metrics,
+            } => self.collect_metrics(input, name, metrics),
             PlanNode::Offset { input, offset } => self.limit(input, limit_value(offset)?, u64::MAX),
+            PlanNode::Tail { input, limit } => self.tail(input, limit_value(limit)?),
             PlanNode::Sort {
                 input,
                 order,
@@ -540,6 +559,7 @@ impl<'a> Planner<'a> {
                 let input = self.plan(input)?;
                 self.sort(input, order, *global)
             }
+            PlanNode::SecurityBarrier { input, .. } => self.barrier(input),
             PlanNode::JoinHint { input, strategy } => {
                 if !self.consumed_hints.contains(&(Arc::as_ptr(p) as usize)) {
                     self.warnings.push(format!(
@@ -554,6 +574,21 @@ impl<'a> Planner<'a> {
                 let input = self.plan(input)?;
                 self.replicate(input, count)
             }
+            PlanNode::Sample {
+                input,
+                bounds,
+                seed,
+            } => {
+                let input = self.plan(input)?;
+                let seed = match seed {
+                    Some(seed) => *seed,
+                    None => {
+                        self.unseeded_samples += 1;
+                        unseeded_sample_seed(self.cx.sample_salt, self.unseeded_samples)
+                    }
+                };
+                Ok(sample(input, bounds.lower, bounds.upper, seed))
+            }
             PlanNode::Generate {
                 input,
                 kind,
@@ -562,6 +597,11 @@ impl<'a> Planner<'a> {
                 output,
                 ..
             } => {
+                if *kind == krishiv_plan::GeneratorKind::PythonUdtf {
+                    return Err(super::python_relation::later_kind(
+                        "a lateral Python table function",
+                    ));
+                }
                 let input = self.plan(input)?;
                 self.generate(input, *kind, *outer, arg, output)
             }
@@ -580,7 +620,7 @@ impl<'a> Planner<'a> {
                 order_by,
             } => {
                 let input = self.plan(input)?;
-                self.window(input, exprs, partition_by, order_by, None)
+                self.window_relation(input, exprs, partition_by, order_by, None)
             }
             PlanNode::UnionLoop {
                 id,
@@ -599,6 +639,47 @@ impl<'a> Planner<'a> {
                 num_slices,
                 output,
             } => Ok(range_node(*start, *end, *step, *num_slices, output)),
+            PlanNode::MapPartitions {
+                input,
+                udf,
+                output,
+                barrier,
+            } => self.map_partitions(input, udf, output, *barrier),
+            PlanNode::GroupMap {
+                input,
+                keys,
+                udf,
+                output,
+            } => {
+                krishiv_plan::check_python_relation_determinism(&p.node)?;
+                self.group_map(input, keys, udf, output)
+            }
+            PlanNode::CoGroupMap {
+                left,
+                right,
+                left_keys,
+                right_keys,
+                udf,
+                output,
+            } => {
+                krishiv_plan::check_python_relation_determinism(&p.node)?;
+                self.cogroup_map(left, right, left_keys, right_keys, udf, output)
+            }
+            PlanNode::PythonTableFunction {
+                args,
+                table_arg,
+                udf,
+                output,
+                lateral,
+                analyzed,
+            } => self.python_table_function(
+                args,
+                table_arg.as_ref(),
+                udf,
+                output,
+                lateral.as_ref(),
+                analyzed.as_ref(),
+            ),
             _ => {
                 let text = p.to_string();
                 let name = text.split_whitespace().next().unwrap_or_default();
@@ -697,6 +778,9 @@ impl<'a> Planner<'a> {
     /// A reference read from the definition's shared plan.
     fn shared_read(&mut self, r: &krishiv_plan::CteRef) -> Result<Planned> {
         let (id, schema) = self.shared_plan(&r.source, &r.name)?;
+        // Read live unless under a `LIMIT 0` (Spark prunes that read, so nothing it alone reads
+        // is observed).
+        self.shared_reads.read(id, self.unobserved == 0);
         let layout: Vec<AttrId> = r.output.iter().map(|c| c.id).collect();
         let explain = ExplainNode::leaf(
             "SharedRead",
@@ -721,6 +805,11 @@ impl<'a> Planner<'a> {
     /// planned on first use (so inner shared plans come first).
     fn shared_plan(&mut self, source: &[AttrId], name: &str) -> Result<(SharedId, SchemaRef)> {
         if let Some(&id) = self.shared_ids.get(source) {
+            if let (Some(top), Some(scans)) =
+                (self.scan_reads.last_mut(), self.shared_scans.get(&id))
+            {
+                top.extend(scans.iter().copied());
+            }
             let schema = self
                 .shared
                 .iter()
@@ -738,7 +827,15 @@ impl<'a> Planner<'a> {
         let output = def
             .resolved_output()
             .ok_or_else(|| internal("a CTE without output"))?;
-        let planned = self.plan(&def)?;
+        // Planned once, with its observed nodes, whichever reference reads it first: a read under
+        // a `LIMIT 0` is not a second copy of the body (the body would run twice). Where only
+        // such reads reach it, the nodes are stripped afterwards (`SharedReads::strip_dead`).
+        let outer = std::mem::take(&mut self.unobserved);
+        self.shared_reads.begin();
+        let (planned, scans) = self.planned_with_scans(&def);
+        self.unobserved = outer;
+        let reads = self.shared_reads.finish();
+        let planned = planned?;
         // Exactly the definition's columns, in its order.
         let planned = select(planned, &output, "CteRef")?;
         let ordered = ends_in_sort(&planned.node);
@@ -753,6 +850,8 @@ impl<'a> Planner<'a> {
             deterministic: krishiv_optimizer::plan_is_deterministic(&def),
             ordered,
         });
+        self.shared_reads.record(id, reads);
+        self.shared_scans.insert(id, scans);
         self.shared_ids.insert(source.to_vec(), id);
         self.shared_schemas.insert(id, Arc::clone(&schema));
         Ok((id, schema))
@@ -781,7 +880,11 @@ impl<'a> Planner<'a> {
             }
             return Ok(Self::skip_rows(top, skip, n));
         }
-        let input = self.plan(input)?;
+        let mut input = self.plan(input)?;
+        // Spark counts the rows an observed relation was pulled for: the rows a limit above takes.
+        if let Some(total) = skip.checked_add(n) {
+            super::observe::cap_observed(&mut input.node, total);
+        }
         // Each partition keeps at most `skip + n` rows before the gather;
         // the skip applies only after it.
         let input = if input.placement.satisfies(Distribution::Single) {
@@ -793,6 +896,24 @@ impl<'a> Planner<'a> {
         };
         let input = self.require(input, Distribution::Single)?;
         Ok(Self::skip_rows(input, skip, n))
+    }
+
+    /// The last `n` rows of `input` in plan order (`Dataset.tail`): one
+    /// partition, one driver, the rows kept by [`Tail`](crate::operators::Tail).
+    fn tail(&mut self, input: &Arc<LogicalPlan>, n: u64) -> Result<Planned> {
+        let input = self.plan(input)?;
+        let input = self.require(input, Distribution::Single)?;
+        let schema = Arc::clone(&input.schema);
+        let layout = input.layout.clone();
+        let mut planned = input.wrap(
+            |input| PhysNode::Tail { input, limit: n },
+            schema,
+            layout,
+            ("Tail", n.to_string()),
+        );
+        // A filter above a tail would change which rows it keeps.
+        planned.sites.clear();
+        Ok(planned)
     }
 
     /// The `Limit` operator over `input`.
@@ -909,7 +1030,7 @@ impl<'a> Planner<'a> {
             );
             match &schema {
                 None => schema = Some(Arc::clone(&planned.schema)),
-                Some(s) if s.fields() != planned.schema.fields() => {
+                Some(s) if !crate::physical::same_columns(s, &planned.schema) => {
                     return Err(internal("union inputs of different physical types"));
                 }
                 Some(_) => {}
@@ -1080,18 +1201,21 @@ impl<'a> Planner<'a> {
         plan: &Arc<LogicalPlan>,
         scan: &krishiv_plan::Scan,
         filter: Option<&Arc<Expr>>,
+        demand: Option<&HashSet<AttrId>>,
     ) -> Result<Planned> {
-        self.scan_reading(plan, scan, filter, false)
+        self.scan_reading(plan, scan, filter, false, demand)
     }
 
     /// A scan; with `row_id`, its output ends in the row id, in two columns
-    /// the plan above doesn't name.
+    /// the plan above doesn't name. With `demand`, it reads only the columns in
+    /// it (and those of `filter`, which the caller adds), when that leaves at least one.
     pub(super) fn scan_reading(
         &mut self,
         plan: &Arc<LogicalPlan>,
         scan: &krishiv_plan::Scan,
         filter: Option<&Arc<Expr>>,
         row_id: bool,
+        demand: Option<&HashSet<AttrId>>,
     ) -> Result<Planned> {
         // Table metadata only: the scan itself is built when the plan is
         // instantiated.
@@ -1100,6 +1224,30 @@ impl<'a> Planner<'a> {
         let table = factory.table_schema();
         let metadata = crate::operators::scan_metadata(scan);
         let hidden = usize::from(metadata != MetadataCols::default());
+        // Spark refuses a JSON/CSV read of only the corrupt-record column when it plans the scan. A
+        // column the scan keeps only to count rows is not referenced by the plan above it.
+        let referenced: Vec<&str> = scan.output[..scan.output.len() - hidden]
+            .iter()
+            .filter(|c| self.referenced.contains(&c.id))
+            .map(|c| c.name.as_str())
+            .collect();
+        if !self.cx.inspect && factory.only_reads_corrupt_record(&referenced) {
+            return Err(UnsupportedFeatureQueryOnlyCorruptRecordColumn {}.into());
+        }
+        // Narrowed after the check above, which keeps judging the shared scan.
+        let narrowed = if row_id || hidden > 0 || !self.instance_projection {
+            None
+        } else {
+            demand
+                .and_then(|d| narrow_scan(scan, d))
+                // A JSON/CSV instance left with only the corrupt-record column would parse
+                // nothing else; it keeps the shared scan's columns.
+                .filter(|n| {
+                    let names: Vec<&str> = n.output.iter().map(|c| c.name.as_str()).collect();
+                    !factory.only_reads_corrupt_record(&names)
+                })
+        };
+        let scan = narrowed.as_ref().unwrap_or(scan);
         let mut projection = Vec::with_capacity(scan.output.len());
         for c in &scan.output[..scan.output.len() - hidden] {
             let field = table
@@ -1112,7 +1260,24 @@ impl<'a> Planner<'a> {
         let mut pushed = Vec::new();
         let mut scan_filter_plan = None;
         let mut detail = format!("{} [{}]", source_name(scan), columns(&scan.output));
-        if let Some(predicate) = filter {
+        // A scan that decides once (a Python data source) sees every conjunct at once; a plan that
+        // is only looked at, or a row-level probe, keeps the whole filter above the scan instead.
+        let deciding = filter.is_some() && factory.decides_once();
+        // Under a security barrier the filter over the scan is the policy's (design E14 §6): it is
+        // not offered to the source's code, which could take it out of the plan, and the scan reads
+        // with no filter pushed, so it needs no decision (fail closed).
+        let withheld = deciding && self.barriers > 0;
+        let mut decision = None;
+        if deciding {
+            if let (false, Some(predicate)) = (withheld, filter) {
+                if self.decide && !row_id {
+                    decision =
+                        Some(self.decide_scan(&*factory, &table, scan, predicate, &projection)?);
+                } else if self.cx.decisions && !row_id {
+                    self.deferred = true;
+                }
+            }
+        } else if let Some(predicate) = filter {
             // The scan evaluates pushed filters over its table schema.
             let layout: Vec<AttrId> = table
                 .fields()
@@ -1132,13 +1297,31 @@ impl<'a> Planner<'a> {
                 exact,
             });
         }
-        let schema = factory.output_schema(&ScanPushdowns {
+        let pushdowns = ScanPushdowns {
             projection: Some(projection.clone()),
             filters: pushed,
             row_id,
             metadata,
             ..ScanPushdowns::default()
-        })?;
+        };
+        let bound = decision.as_ref().map(|d| Arc::clone(&d.bound));
+        if let Some(d) = &decision
+            && !d.shown.is_empty()
+        {
+            detail.push_str(&format!(", PushedFilters: [{}]", d.shown.join(", ")));
+        }
+        let more = match &bound {
+            Some(b) => b.explain(&pushdowns),
+            None => factory.explain(&pushdowns),
+        };
+        if let Some(more) = more {
+            detail.push_str(", ");
+            detail.push_str(&more);
+        }
+        let schema = match &bound {
+            Some(b) => b.output_schema(&pushdowns)?,
+            None => factory.output_schema(&pushdowns)?,
+        };
         let id = self.next_scan_id()?;
         let sites = if self.rf.enabled() {
             let scan_rows = self.estimated_rows(plan);
@@ -1175,30 +1358,33 @@ impl<'a> Planner<'a> {
                 runtime_filters: Vec::new(),
                 row_stage: self.rf.row_stage(),
                 row_id,
+                decided: match &decision {
+                    Some(d) => Some(Box::new(d.decided.clone())),
+                    None if deciding && !withheld && !self.decide => {
+                        Some(Box::new(crate::operators::DecidedScan::undecided()))
+                    }
+                    None => None,
+                },
             }),
             layout,
-            explain: ExplainNode::leaf("Scan", detail),
+            explain: ExplainNode::leaf("Scan", detail).with_facts(super::scan_facts::of(
+                scan,
+                self.has_statistics(plan),
+                self.estimated_rows(plan),
+            )),
             sites,
             placement: Placement::Unknown,
         };
         if let Some(predicate) = filter {
             self.no_runtime_filters_before(&mut planned, predicate);
         }
-        match filter {
-            Some(predicate) if !exact => self.filter(planned, predicate),
+        match (decision, filter) {
+            (Some(d), _) => match d.residual {
+                Some(residual) => self.filter(planned, &residual),
+                None => Ok(planned),
+            },
+            (None, Some(predicate)) if !exact => self.filter(planned, predicate),
             _ => Ok(planned),
-        }
-    }
-
-    /// A scan whose filter has a conjunct that may raise gets no runtime
-    /// filter: Spark evaluates its runtime filter as the last conjunct of
-    /// the filter over the scan, so it never keeps that conjunct from
-    /// seeing a row (it raises on a row whose key matches nothing, even
-    /// alone in its file). Dropping the scan's sites keeps joins above from
-    /// targeting it.
-    fn no_runtime_filters_before(&self, scan: &mut Planned, predicate: &Expr) {
-        if krishiv_plan::may_raise(predicate, self.env.ansi) {
-            scan.sites.clear();
         }
     }
 
@@ -1224,34 +1410,6 @@ impl<'a> Planner<'a> {
                 subqueries,
             },
         ))
-    }
-
-    /// Each row `count` times (`INTERSECT ALL` / `EXCEPT ALL`).
-    fn replicate(&mut self, input: Planned, count: &Expr) -> Result<Planned> {
-        let prepared = self.prepare(&[count])?;
-        let e = prepared
-            .exprs
-            .first()
-            .cloned()
-            .ok_or_else(|| internal("a replication without a count"))?;
-        let op = replicate_op(&input.schema, &input.layout, &e, &self.values(&prepared))?;
-        let layout = input.layout.clone();
-        let mut planned = Self::attach(
-            input,
-            prepared,
-            op.schema(),
-            layout,
-            ("ReplicateRows", count.to_string()),
-            |input, layout, subqueries| PhysNode::ReplicateRows {
-                input,
-                layout,
-                count: e,
-                subqueries,
-            },
-        );
-        // The replication count is computed over groups the filter cuts.
-        planned.sites.clear();
-        Ok(planned)
     }
 
     /// Each row once per element of `arg` (`explode`, `posexplode`,
@@ -1488,7 +1646,7 @@ impl<'a> Planner<'a> {
 
     /// `input` with a column for each sort key that is not one already, and
     /// the keys.
-    fn sort_keys(
+    pub(crate) fn sort_keys(
         &mut self,
         input: Planned,
         order: &[SortOrder],
@@ -1516,9 +1674,20 @@ impl<'a> Planner<'a> {
         input: Planned,
         exprs: &[Arc<Expr>],
     ) -> Result<(Planned, Vec<usize>)> {
+        // A vector carrier (design P3-T075) is never handed to an aggregate, window or key as it is stored: it goes
+        // through a computed column, where the expression input guard turns it into Spark's plain list.
+        let plain = |c: &usize| {
+            input
+                .stored(*c)
+                .is_ok_and(|t| !krishiv_types::arrow::is_vector_carrier(t))
+        };
         let computed: Vec<&Expr> = exprs
             .iter()
-            .filter(|e| column_of(e).is_none_or(|id| input.column(id).is_err()))
+            .filter(|e| {
+                column_of(e)
+                    .and_then(|id| input.column(id).ok())
+                    .is_none_or(|c| !plain(&c))
+            })
             .map(AsRef::as_ref)
             .collect();
         if computed.is_empty() {
@@ -1536,7 +1705,10 @@ impl<'a> Planner<'a> {
         let mut columns = Vec::with_capacity(exprs.len());
         let mut values = prepared.exprs.iter();
         for e in exprs {
-            match column_of(e).and_then(|id| input.column(id).ok()) {
+            match column_of(e)
+                .and_then(|id| input.column(id).ok())
+                .filter(plain)
+            {
                 Some(c) => columns.push(c),
                 None => {
                     let value = values.next().ok_or_else(|| internal("key arity"))?;
@@ -1666,6 +1838,26 @@ impl<'a> Planner<'a> {
             match node {
                 PhysNode::Scan(s) => Some(s),
                 PhysNode::Filter { input, .. } => scan_below(input),
+                // Column pruning puts a column-only projection between the
+                // top-N and its filter (ClickBench q25-q27: the sort key is
+                // not selected). It evaluates nothing, so it raises on no
+                // row the bound drops; the site below still checks that the
+                // key is the scan's own column. A computed item may raise.
+                PhysNode::Project {
+                    input,
+                    items,
+                    subqueries,
+                    ..
+                } if subqueries.is_empty()
+                    && items.iter().all(|i| {
+                        matches!(
+                            i,
+                            ProjectItemPlan::Column { .. } | ProjectItemPlan::NullOf { .. }
+                        )
+                    }) =>
+                {
+                    scan_below(input)
+                }
                 _ => None,
             }
         }
@@ -1741,6 +1933,8 @@ impl<'a> Planner<'a> {
 
 #[cfg(test)]
 mod attach_tests;
+mod passes;
+pub use passes::DefaultPlanner;
 
-mod util;
+pub(super) mod util;
 pub(crate) use util::*;

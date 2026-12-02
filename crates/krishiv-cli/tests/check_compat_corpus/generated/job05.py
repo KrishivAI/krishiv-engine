@@ -2,8 +2,9 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.legacy_fn_9("a"), F.col("b"))
-df = df.select(F.tuple_sketch_agg_double("a"), F.col("b"))
-df = df.select(F.legacy_fn_15("a"), F.col("b"))
-df = spark.sql("SELECT second(a) FROM t5")
-df = df.select(F.date_trunc("a"), F.col("b"))
+df = spark.sql("SELECT approx_top_k(a) FROM t5")
+df = spark.sql("SELECT xpath_float(a) FROM t5")
+df = df.select(F.count_min_sketch("a"), F.col("b"))
+df = df.select(F.regexp_extract("a"), F.col("b"))
+df = df.select(F.st_asbinary("a"), F.col("b"))
+df = df.select(F.reflect("a"), F.col("b"))

@@ -25,7 +25,9 @@ fn env() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        no_second_offsets: false,
         binary_output_style: None,
+        spark_version: None,
     }
 }
 
@@ -143,6 +145,7 @@ fn a_write_keeps_the_shared_plans() {
             target_file_bytes: 1,
             partition_by: Vec::new(),
             column_types: std::collections::BTreeMap::new(),
+            bucket: None,
         })
         .unwrap();
     assert_eq!(p.shared().len(), 1);
@@ -151,6 +154,7 @@ fn a_write_keeps_the_shared_plans() {
 /// A scan declaring runtime filter `id` to the worker's values.
 fn filtered_scan(id: u64) -> PhysNode {
     PhysNode::Scan(ScanNode {
+        decided: None,
         id: ScanId(0),
         scan: Scan {
             source: ReadSource::Table {

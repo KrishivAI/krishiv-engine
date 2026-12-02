@@ -112,6 +112,9 @@ pub enum Statement {
     CreateFunction(Box<CreateFunction>),
     /// `DROP [TEMPORARY] FUNCTION [IF EXISTS] name`.
     DropFunction(DropFunction),
+    /// `CREATE [OR REPLACE] FUNCTION name AS 'python' USING PYTHON 'registered'`: keeps a
+    /// Python UDF the session registered (P3-T072d, a Krishiv extension).
+    CreatePersistedFunction(CreatePersistedFunction),
     /// `CREATE [OR REPLACE] [TEMPORARY] [EXTERNAL] TABLE ...`.
     CreateTable(Box<CreateTable>),
     /// `CREATE TABLE ... LIKE ...`.
@@ -141,6 +144,9 @@ pub enum Statement {
     /// view, or a temporary view with a qualified or computed name, a
     /// datasource provider, or the `GLOBAL` qualifier).
     CreatePermanentView(Box<CreatePermanentView>),
+    /// `CREATE [OR REPLACE] VIEW ... WITH METRICS LANGUAGE YAML AS $$...$$`
+    /// (Spark 4.2 `createMetricView`).
+    CreateMetricView(Box<CreateMetricView>),
     /// `DROP VIEW [IF EXISTS] name` with a qualified or computed name.
     DropPermanentView(DropPermanentView),
     /// `ALTER TABLE name ...`.
@@ -168,14 +174,28 @@ pub enum Statement {
     Cache(Cache),
     /// `REFRESH ...`.
     Refresh(Refresh),
+    /// `CALL name(args)`: a catalog procedure.
+    Call(Call),
     /// `ANALYZE TABLE ... COMPUTE STATISTICS ...`.
     Analyze(Analyze),
+    /// `ANALYZE TABLES [(FROM | IN) schema] COMPUTE STATISTICS [NOSCAN]`.
+    AnalyzeTables(AnalyzeTables),
     /// `MSCK REPAIR TABLE ...` or `REPAIR TABLE ...`.
     Repair(Repair),
     /// `ADD JAR|FILE|ARCHIVE ...`.
     AddResource(AddResource),
     /// `LIST JAR|FILE|ARCHIVE [...]`.
     ListResource(ListResource),
+    /// `CREATE MATERIALIZED VIEW` or `CREATE STREAMING TABLE`.
+    CreatePipelineDataset(Box<CreatePipelineDataset>),
+    /// `CREATE FLOW name AS INSERT ...`.
+    CreateFlow(Box<CreateFlow>),
+    /// `LOAD DATA ... INTO TABLE ...`.
+    LoadData(Box<LoadData>),
+    /// `INSERT OVERWRITE [LOCAL] DIRECTORY ...`.
+    InsertDirectory(Box<InsertDirectory>),
+    /// `GRANT`, `REVOKE`, `SHOW GRANTS` and the role statements (P3-T062; a Krishiv extension).
+    AccessControl(Box<AccessControl>),
 }
 
 impl Statement {
@@ -191,6 +211,7 @@ impl Statement {
             Self::DropView(v) => v.span,
             Self::CreateFunction(f) => f.span,
             Self::DropFunction(f) => f.span,
+            Self::CreatePersistedFunction(f) => f.span,
             Self::CreateTable(t) => t.span,
             Self::CreateTableLike(t) => t.span,
             Self::DropTable(t) => t.span,
@@ -203,6 +224,7 @@ impl Statement {
             Self::ExecuteImmediate(e) => e.span,
             Self::Script(c) => c.span,
             Self::CreatePermanentView(v) => v.span,
+            Self::CreateMetricView(v) => v.span,
             Self::DropPermanentView(v) => v.span,
             Self::AlterTable(a) => a.span,
             Self::AlterView(a) => a.span,
@@ -216,11 +238,36 @@ impl Statement {
             Self::Describe(d) => d.span,
             Self::Cache(c) => c.span,
             Self::Refresh(r) => r.span,
+            Self::Call(c) => c.span,
             Self::Analyze(a) => a.span,
+            Self::AnalyzeTables(a) => a.span,
             Self::Repair(r) => r.span,
             Self::AddResource(r) => r.span,
             Self::ListResource(r) => r.span,
+            Self::CreatePipelineDataset(c) => c.span,
+            Self::CreateFlow(c) => c.span,
+            Self::LoadData(l) => l.span,
+            Self::InsertDirectory(i) => i.span,
+            Self::AccessControl(a) => a.span,
         }
+    }
+}
+
+/// An access-control statement (P3-T062): the command as the session runs it, and its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessControl {
+    /// The command, names as written.
+    pub command: krishiv_plan::analyzer::access_control::AccessCommand,
+    /// Source text.
+    pub span: Span,
+}
+
+impl std::hash::Hash for AccessControl {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // The command's `Debug` form is a function of its value (paths print redacted, which
+        // only merges hashes, never splits equal values).
+        format!("{:?}", self.command).hash(state);
+        self.span.hash(state);
     }
 }
 
@@ -255,6 +302,10 @@ pub enum ExplainMode {
     /// `VERBOSE` (a Krishiv extension): the logical plan after each
     /// optimizer rule that changed it, then the physical plan.
     Verbose,
+    /// `FORMAT JSON` (a Krishiv extension; a syntax error in Spark): the
+    /// statement's analyze document (`krishiv.analyze.v1`), without running
+    /// it.
+    Json,
 }
 
 /// `SET`, `SET -v`, `SET key`, `SET key = value` or `SET TIME ZONE ...`:
@@ -500,6 +551,22 @@ pub enum FunctionBodyKind {
     /// `RETURN query`: a table function's body (a scalar function's is a
     /// scalar subquery).
     Query(Box<Query>),
+}
+
+/// `CREATE [OR REPLACE] FUNCTION [IF NOT EXISTS] name AS 'python' USING PYTHON 'registered'`:
+/// the persisted form of a Python UDF the session registered under `registered`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CreatePersistedFunction {
+    /// `OR REPLACE`.
+    pub or_replace: bool,
+    /// `IF NOT EXISTS`.
+    pub if_not_exists: bool,
+    /// The stored function's name.
+    pub name: ObjectName,
+    /// The name the session registered the Python UDF under.
+    pub registered: String,
+    /// Source text, from `CREATE` to the end of the statement.
+    pub span: Span,
 }
 
 /// `DROP [TEMPORARY] FUNCTION [IF EXISTS] name`.
@@ -766,3 +833,6 @@ pub use query_nodes::*;
 
 mod ddl_nodes;
 pub use ddl_nodes::*;
+
+mod pipeline_nodes;
+pub use pipeline_nodes::*;

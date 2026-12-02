@@ -300,7 +300,7 @@ impl DataFrame {
                 // One plan for the trace and the run: the one with cached
                 // subplans substituted, which is what executes.
                 let a = df.action_analysis().await?;
-                let substituted = df.cache_substituted(&a)?;
+                let (substituted, _lease) = df.cache_substituted(&a)?;
                 let analyzed = substituted.as_ref().unwrap_or(&a.analyzed);
                 let (verbose, physical) = df.verbose_of(&a, analyzed).await?;
                 let (_, mut profile) = df.run_profiled_plan(&a, &physical, false).await?;
@@ -329,7 +329,13 @@ impl DataFrame {
         keep: bool,
     ) -> Result<(Vec<RecordBatch>, QueryProfile), KrishivError> {
         let a = self.action_analysis().await?;
-        let (physical, _) = self.physical_cached(&a).await?;
+        // A profile shows the queries of its definer views: SQL `EXPLAIN ANALYZE` and every
+        // DataFrame profile ask here (P3-T062 §2.4, review r2 R3).
+        self.session
+            .authorize_shown_definer_reads(&a.analyzed)
+            .await?;
+        let (physical, fill) = self.physical_cached(&a).await?;
+        let _lease = fill.into_lease();
         self.run_profiled_plan(&a, &physical, keep).await
     }
 
@@ -342,7 +348,7 @@ impl DataFrame {
     ) -> Result<(Vec<RecordBatch>, QueryProfile), KrishivError> {
         // Snapshot who runs the query now: `set_trace_context` and `set_tag` apply to the
         // queries started after them, not to this one.
-        let who = crate::telemetry::Who::of(&self.session.state);
+        let who = crate::telemetry::Who::of(&self.session);
         let mut trace = serde_json::json!({ "session_id": who.session_id });
         if let (Some(t), Some(o)) = (&who.trace_id, trace.as_object_mut()) {
             o.insert("trace_id".to_owned(), t.clone().into());
@@ -351,7 +357,7 @@ impl DataFrame {
             principal: self.session.state.principal.name.clone(),
             tags: self.session.state.queries.tags().into_iter().collect(),
         };
-        let (mut stream, query) = self.session.run_profiled(physical, &a.env).await?;
+        let (mut stream, query, log_id) = self.session.run_profiled(physical, &a.env).await?;
         let mut out = Vec::new();
         while let Some(batch) = stream.next().await {
             let batch = batch?;
@@ -365,6 +371,11 @@ impl DataFrame {
         let mut profile = QueryProfile::new(physical, query.metrics(), true);
         profile.trace = Some(trace);
         profile.identity = Some(identity);
+        profile.planning_ns = self.session.state.queries.row_planning_ns(&log_id);
+        // The same plan, metrics and thresholds the query's `system.queries` row was computed from.
+        let profile = profile.with_hints(&krishiv_exec::profile::HintSettings::from_config(
+            &a.env.config,
+        ));
         Ok((out, profile))
     }
 
@@ -468,6 +479,21 @@ impl DataFrame {
                 diff: String::new(),
             })
             .collect();
+        // The key counts taken before the last optimization (design P2b A5
+        // (d)): one step per count, with no plan change.
+        steps.extend(
+            a.env
+                .catalog
+                .key_notes(true)
+                .into_iter()
+                .map(|note| OptimizerStep {
+                    batch: "Statistics".to_owned(),
+                    round: 1,
+                    rule: format!("discoverKeys: {note}"),
+                    plan: analyzed_text.clone(),
+                    diff: String::new(),
+                }),
+        );
         for r in rules {
             let plan = r.plan.to_string();
             if plan == before && r.note.is_empty() {

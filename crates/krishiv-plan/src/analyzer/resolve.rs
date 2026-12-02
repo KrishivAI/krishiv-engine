@@ -10,7 +10,7 @@ use krishiv_common::stack::on_big_stack;
 use super::bind::{Bindings, BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
 use super::exprs::{Bound, Cx};
-use super::ops::col_expr;
+use super::ops::{LimitKind, col_expr};
 use super::{AnalysisContext, AnalysisError, SecurableUse};
 use crate::{
     AttrId, BoundColumn, Cte, Expr, ExprNode, LogicalPlan, Origin, Plan, PlanId, PlanNode,
@@ -69,6 +69,9 @@ pub(super) struct AggInfo {
     /// output, one row per distinct set, so an aggregate added to it later (a `HAVING` or `ORDER BY`
     /// call the select list does not hold) would run over those rows, not the query's.
     pub(super) distinct_rewritten: bool,
+    /// The aggregate of a metric-view read whose select list holds no aggregate yet: Spark rewrites
+    /// it only once it does, so an `ORDER BY` or `HAVING` over it still reads the view's measures.
+    pub(super) metric: Option<Arc<super::metric_view::Deferred>>,
 }
 
 impl AggInfo {
@@ -159,7 +162,7 @@ pub(super) struct Level {
 
 /// A scope environment: the CTEs visible and the enclosing queries.
 pub(super) struct Env {
-    id: usize,
+    pub(super) id: usize,
     pub(super) ctes: Vec<(String, Rel)>,
     /// Identifies `ctes`: environments with one CTE scope resolve a
     /// relation without outer references alike.
@@ -181,15 +184,29 @@ pub(super) struct Resolver<'a> {
     /// The recursive CTEs being resolved, innermost last: each loop's id
     /// and the attributes its recursive term reads (see `recursive`).
     pub(super) loops: Vec<(u32, Vec<Attr>)>,
-    memo: HashMap<(usize, usize), Rel>,
+    pub(super) memo: HashMap<(usize, usize), Rel>,
     /// Relations without outer references, by (relation, CTE scope): they
     /// resolve alike in every environment with that CTE scope, so a plan
     /// reached both as a child and inside a subquery is resolved once.
-    closed: HashMap<(usize, usize), Rel>,
+    pub(super) closed: HashMap<(usize, usize), Rel>,
     /// Each relation's representative among the relations equal to it
     /// (`encode::identity_keys`): resolution does not depend on how the
     /// input shares subtrees, so equal input keys give equal plans.
-    canon: HashMap<usize, Arc<LogicalPlan>>,
+    pub(super) canon: HashMap<usize, Arc<LogicalPlan>>,
+    /// The relation (canonical address) that first used each observation name (`observe`).
+    pub(super) observed: HashMap<String, usize>,
+    /// The identity key of every relation of the input, kept from the first `canonicalize` (the root's).
+    pub(super) keys: HashMap<usize, u128>,
+    /// The input holds a node the prefix cache does not serve (a resolved scan, SQL text, a read by path).
+    pub(super) uncacheable: bool,
+    /// This resolution started from a prefix entry.
+    pub(super) warm_started: bool,
+    /// The names of the tables the input reads, as written.
+    pub(super) read_tables: Vec<Vec<String>>,
+    /// One shared expression per column id, used wherever a projection passes that column through
+    /// unchanged. A chain of `withColumn` steps then holds one expression per column instead of one per
+    /// column per step, and passes that skip an expression already seen skip it.
+    pub(super) pass_exprs: HashMap<AttrId, Arc<crate::Expr>>,
     pub(super) columns: Vec<BTreeSet<String>>,
     /// The lambda scopes pushed by the higher-order calls whose bodies
     /// bind now, innermost last (see `hof`).
@@ -199,6 +216,9 @@ pub(super) struct Resolver<'a> {
     /// `exprs::expr_in`): every [`RESOLVE_STEP`] levels run on a fresh
     /// stack.
     pub(super) expr_depth: usize,
+    /// How many implicit casts binding has inserted (`implicit_cast_as`): a metric-view `ORDER BY`
+    /// or `HAVING` whose expressions need one fails as Spark's does (`metric_view.rs`).
+    pub(super) implicit_casts: std::cell::Cell<usize>,
     /// Nodes under the key argument of an AES call (ADR 0042), shared by
     /// every nested `expr_in` (lambda bodies, subqueries) so the secret
     /// context is inherited on all analysis paths; cleared when the
@@ -206,8 +226,10 @@ pub(super) struct Resolver<'a> {
     /// node's children are bound, so a nested pass marks its root.
     pub(super) secret: std::collections::HashSet<usize>,
     pub(super) secret_scope: bool,
+    /// The expression being bound sits under a conditional (see `Ctx::cond`).
+    pub(super) in_cond: bool,
     op_outer: Option<usize>,
-    root_env: Option<Arc<Env>>,
+    pub(super) root_env: Option<Arc<Env>>,
     /// Constant folding's values over this pass (see `fold::Memo`).
     pub(super) folds: std::cell::RefCell<super::fold::Memo>,
     /// The SQL function whose body is being resolved: what its parameters
@@ -215,16 +237,36 @@ pub(super) struct Resolver<'a> {
     pub(super) frame: Option<Arc<super::sqlfn::Frame>>,
     /// The SQL functions open, outermost first, to catch recursion.
     pub(super) fn_path: Vec<String>,
+    /// The relations (by address, each with its representative) of the permanent views' texts
+    /// ([`AnalysisContext::stored_view_texts`]); gathered only when the query has variables.
+    pub(super) view_nodes: HashSet<usize>,
+    /// The relation being resolved, or one around it, is in a permanent view's text: no session
+    /// variable resolves (review r5 Z2).
+    pub(super) in_stored_view: bool,
     /// SQL function calls inlined so far in this analysis (a budget).
     pub(super) sql_calls: usize,
+    /// The inlined SQL function calls in the order they were inlined (an inner call before the
+    /// call around it): each call's own node, kept alive here, its function's qualified name
+    /// and its arguments. Spark checks the arguments as the call's children
+    /// (`SQLFunctionExpression`) and compares the whole call with the grouping expressions
+    /// (`Resolver::call_keys`).
+    pub(super) inlined_calls: Vec<(Arc<Expr>, String, Vec<Arc<Expr>>)>,
     /// The first aggregate over a nondeterministic argument: Spark checks
     /// it after the operators' other rules, so any other error wins.
     pub(super) pending_nondeterministic: Option<AnalysisError>,
+    /// Binding the metrics of an `observe` (Spark checks them in `CheckAnalysis`, not as an aggregate).
+    pub(super) observing: bool,
+    /// The ids front ends chose that this analysis kept so far (the Python relations'
+    /// declared columns): a later one with the same id gets a fresh one (`built_id`).
+    pub(super) built_ids: std::collections::HashSet<AttrId>,
     /// The attributes that hold a `CHAR(n)` / `VARCHAR(n)` column, by id, with the catalog string they were
     /// declared with (see `char_varchar`).
     pub(super) declared: HashMap<AttrId, Arc<str>>,
     /// The attributes that carry a column comment, by id (Spark's `comment` field metadata; see `comments`).
     pub(super) comments: HashMap<AttrId, Arc<str>>,
+    /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
+    /// the hint passes have something to do; without one they skip their walks of the whole plan.
+    pub(super) saw_hint: bool,
 }
 
 type Resolved = (
@@ -234,12 +276,17 @@ type Resolved = (
     Vec<String>,
     Vec<Option<String>>,
     Vec<Option<String>>,
+    Option<super::prefix::PrefixEntry>,
+    bool,
+    (std::collections::HashSet<u64>, bool),
 );
 
 pub(super) fn resolve(
     plan: &Plan,
     ctx: &AnalysisContext,
     b: &Bindings,
+    warm: Option<&super::prefix::PrefixEntry>,
+    caching: bool,
 ) -> Result<Resolved, AnalysisError> {
     let mut other = ctx.clone();
     other.conf.ansi = !ctx.conf.ansi;
@@ -253,33 +300,72 @@ pub(super) fn resolve(
         memo: HashMap::new(),
         closed: HashMap::new(),
         canon: HashMap::new(),
+        observed: HashMap::new(),
+        observing: false,
+        keys: HashMap::new(),
+        uncacheable: false,
+        warm_started: false,
+        read_tables: Vec::new(),
+        pass_exprs: HashMap::new(),
         columns: vec![BTreeSet::new(); b.securables.len()],
         depth: 0,
         expr_depth: 0,
+        implicit_casts: std::cell::Cell::new(0),
         secret: std::collections::HashSet::new(),
         secret_scope: false,
+        in_cond: false,
         op_outer: None,
         root_env: None,
         folds: std::cell::RefCell::default(),
         lambdas: Vec::new(),
         frame: None,
         fn_path: Vec::new(),
+        view_nodes: HashSet::new(),
+        in_stored_view: false,
         sql_calls: 0,
+        inlined_calls: Vec::new(),
         pending_nondeterministic: None,
+        built_ids: std::collections::HashSet::new(),
         declared: HashMap::new(),
         comments: HashMap::new(),
+        saw_hint: false,
     };
     // Fresh ids start past every id the input already holds (a plan that
     // is resolved in part, or re-analysed).
     r.next_id = first_free_id(plan.root())?;
+    let start_id = r.next_id;
     let env = r.env(Vec::new(), 0, Vec::new());
     r.root_env = Some(Arc::clone(&env));
+    r.canonicalize(plan.root());
+    r.gather_view_nodes();
+    if let Some(entry) = warm {
+        r.seed_prefix(entry, plan.root(), &env);
+    }
     let rel = r.rel(plan.root(), &env)?;
     if let Some(error) = r.pending_nondeterministic.take() {
         return Err(error);
     }
-    // Hints name relations of their resolved subtree.
-    let (root, warnings) = super::hints::resolve(&rel.plan, ctx.conf.case_sensitive)?;
+    // Only a caching analyzer keeps the entry; the plain one skips the copies.
+    let entry = if caching {
+        r.export_prefix(plan.root(), start_id)
+    } else {
+        None
+    };
+    // What the hints read, before they are dropped (P3-T062 review r-m1).
+    // Both passes walk the whole plan, so a plan that resolved no hint skips them (a debug build checks
+    // that the flag agrees with the walk).
+    let (hinted, root, warnings) = if r.saw_hint {
+        let hinted = super::reads::hint_reads(&rel.plan);
+        // Hints name relations of their resolved subtree.
+        let (root, warnings) = super::hints::resolve(&rel.plan, ctx.conf.case_sensitive)?;
+        (hinted, root, warnings)
+    } else {
+        debug_assert!(
+            !super::hints::has_hint(&rel.plan),
+            "a Hint relation reached the plan without the resolver seeing it"
+        );
+        (Default::default(), Arc::clone(&rel.plan), Vec::new())
+    };
     // Subqueries to joins, after everything resolved (P2-T071c).
     let root = super::subquery::rewrite(
         &root,
@@ -313,12 +399,22 @@ pub(super) fn resolve(
             columns,
         })
         .collect();
-    Ok((root, output, uses, warnings, declared, comments))
+    Ok((
+        root,
+        output,
+        uses,
+        warnings,
+        declared,
+        comments,
+        entry,
+        r.warm_started,
+        hinted,
+    ))
 }
 
 /// One past the largest attribute id in `root` (a `Shift` counted at its
 /// offset).
-fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
+pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
     use crate::walk::{Node, visit_distinct};
     use crate::{ExprNode, ResolvedExpr};
     let mut top = 0_u64;
@@ -328,6 +424,12 @@ fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         match node {
             Node::Plan(p) => match &p.node {
                 PlanNode::Scan(s) => s.output.iter().for_each(&mut bump),
+                PlanNode::Range { output, .. } => bump(output),
+                PlanNode::MapPartitions { output, .. }
+                | PlanNode::GroupMap { output, .. }
+                | PlanNode::CoGroupMap { output, .. }
+                | PlanNode::PythonTableFunction { output, .. }
+                | PlanNode::MetricViewRead { output, .. } => output.iter().for_each(&mut bump),
                 PlanNode::CteRef(r) => r.output.iter().for_each(&mut bump),
                 PlanNode::Shift { offset, .. } => shifts = shifts.saturating_add(*offset),
                 // The `exists` column is defined by the join alone: an
@@ -365,6 +467,14 @@ fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         return Err(AnalysisError::new(FailedToParseTooComplex {}, root.origin));
     }
     Ok(next)
+}
+
+/// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
+fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
+    if let Some(id) = id {
+        Arc::make_mut(&mut r.carriers).insert(id, vec![Arc::clone(&r.out)]);
+    }
+    r
 }
 
 pub(super) fn hull(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
@@ -411,11 +521,12 @@ impl Resolver<'_> {
     }
 
     /// Records the representative of every relation under `root`.
-    fn canonicalize(&mut self, root: &Arc<LogicalPlan>) {
+    pub(super) fn canonicalize(&mut self, root: &Arc<LogicalPlan>) {
         if self.canon.contains_key(&addr(&**root)) {
             return;
         }
         let keys = crate::encode::identity_keys(root);
+        let first_call = self.keys.is_empty();
         let mut first: HashMap<u128, Arc<LogicalPlan>> = HashMap::new();
         let mut stack = vec![Arc::clone(root)];
         let mut exprs: Vec<Arc<crate::Expr>> = Vec::new();
@@ -430,6 +541,19 @@ impl Resolver<'_> {
                 None => Arc::clone(&p),
             };
             self.canon.insert(addr(&*p), rep);
+            if first_call {
+                match &p.node {
+                    PlanNode::Scan(_)
+                    | PlanNode::Sql { .. }
+                    | PlanNode::Read(ReadSource::Files { .. }) => self.uncacheable = true,
+                    // `Read(Local)` is cacheable on purpose (content-addressed,
+                    // so a kept analysis of it stays valid): it falls to the wildcard.
+                    PlanNode::Read(ReadSource::Table { name, .. }) => {
+                        self.read_tables.push(name.clone());
+                    }
+                    _ => {}
+                }
+            }
             p.for_each_child(&mut |c| stack.push(Arc::clone(c)));
             p.for_each_expr(&mut |e| exprs.push(Arc::clone(e)));
             while let Some(e) = exprs.pop() {
@@ -442,9 +566,51 @@ impl Resolver<'_> {
                 e.for_each_child(&mut |c| exprs.push(Arc::clone(c)));
             }
         }
+        if first_call {
+            self.keys = keys.into_iter().map(|(p, k)| (p as usize, k)).collect();
+        }
     }
 
-    fn rep(&self, p: &Arc<LogicalPlan>) -> Arc<LogicalPlan> {
+    /// The shared expression that passes `col` through a projection (see `pass_exprs`).
+    pub(super) fn pass_expr(&mut self, col: &BoundColumn) -> Arc<Expr> {
+        let shared = self
+            .pass_exprs
+            .entry(col.id)
+            .or_insert_with(|| col_expr(col, Origin::UNKNOWN));
+        // The same id names the same column; a different shape builds its own expression.
+        match &shared.node {
+            ExprNode::Resolved(crate::ResolvedExpr::Column(c)) if c == col => Arc::clone(shared),
+            _ => col_expr(col, Origin::UNKNOWN),
+        }
+    }
+
+    /// Fills [`Self::view_nodes`] when anything a permanent view's text must not read is there to
+    /// read (a session variable or script local): every relation under one of the texts, and its
+    /// representative, so a relation equal to one of them is resolved as view text too (which only
+    /// ever hides a variable).
+    fn gather_view_nodes(&mut self) {
+        let vars = &self.ctx.variables;
+        if self.ctx.stored_view_texts.is_empty()
+            || (vars.variables.is_empty() && vars.locals.is_empty())
+        {
+            return;
+        }
+        let mut nodes = Vec::new();
+        for root in self.ctx.stored_view_texts.roots() {
+            let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(root), |node| {
+                if let crate::walk::Node::Plan(p) = node {
+                    nodes.push(addr(p));
+                    if let Some(rep) = self.canon.get(&addr(p)) {
+                        nodes.push(addr(&**rep));
+                    }
+                }
+                std::ops::ControlFlow::<()>::Continue(())
+            });
+        }
+        self.view_nodes.extend(nodes);
+    }
+
+    pub(super) fn rep(&self, p: &Arc<LogicalPlan>) -> Arc<LogicalPlan> {
         self.canon
             .get(&addr(&**p))
             .cloned()
@@ -519,7 +685,15 @@ impl Resolver<'_> {
                 continue;
             }
             let (lo, saved) = (self.next_id, self.op_outer.take());
-            let mut r = match self.node(&p, env) {
+            // A view text's relation, and everything resolved while it is (its expressions'
+            // subqueries, the plans it is rewritten to), reads no session variable.
+            let outside_view = !self.in_stored_view;
+            self.in_stored_view |= self.view_nodes.contains(&key.0);
+            let resolved = self.node(&p, env);
+            if outside_view {
+                self.in_stored_view = false;
+            }
+            let mut r = match resolved {
                 Ok(r) => r,
                 // A select-list generator runs below its projection: see
                 // `generator_over_lateral_alias`.
@@ -595,7 +769,10 @@ impl Resolver<'_> {
                 | PlanNode::Sort { .. }
                 | PlanNode::Limit { .. }
                 | PlanNode::Offset { .. }
+                | PlanNode::Tail { .. }
                 | PlanNode::Repartition { .. }
+                | PlanNode::Sample { .. }
+                | PlanNode::CollectMetrics { .. }
         );
         let plan = Arc::new(LogicalPlan::new(node).with_origin(origin));
         let mut r = self.wrap(plan, origin.plan_id, out, kids);
@@ -794,13 +971,20 @@ impl Resolver<'_> {
                 input,
                 grouping,
                 aggregates,
-            } => self.aggregate(p, input, grouping, aggregates, env),
+            } => self.aggregate_node(p, input, grouping, aggregates, env),
             PlanNode::Join {
                 left,
                 right,
                 kind,
                 condition,
             } => self.join(p, left, right, *kind, condition, env),
+            PlanNode::AsOfJoin {
+                left,
+                right,
+                kind,
+                condition,
+                as_of,
+            } => self.join_with(p, left, right, *kind, condition, Some(as_of), env),
             PlanNode::Sort {
                 input,
                 order,
@@ -824,8 +1008,16 @@ impl Resolver<'_> {
             } => self.set_op(p, left, right, *op, *all, env),
             PlanNode::InlineTable { rows, columns } => self.inline_table(p, rows, columns, env),
             PlanNode::WithColumns { input, columns } => self.with_columns(p, input, columns, env),
-            PlanNode::Limit { input, limit } => self.limit_node(p, input, limit, false, env),
-            PlanNode::Offset { input, offset } => self.limit_node(p, input, offset, true, env),
+            PlanNode::Zip { left, right } => self.zip_relations(p, left, right, env),
+            PlanNode::Limit { input, limit } => {
+                self.limit_node(p, input, limit, LimitKind::Limit, env)
+            }
+            PlanNode::Offset { input, offset } => {
+                self.limit_node(p, input, offset, LimitKind::Offset, env)
+            }
+            PlanNode::Tail { input, limit } => {
+                self.limit_node(p, input, limit, LimitKind::Tail, env)
+            }
             PlanNode::WithCte { input, ctes } => self.with_cte(p, input, ctes, env),
             PlanNode::UnionLoop {
                 id,
@@ -870,20 +1062,57 @@ impl Resolver<'_> {
                 params,
             } => self.hint(p, input, name, params, env),
             PlanNode::PipeOperator { input } => self.pipe_operator(input, env),
+            PlanNode::ColumnNames { input, op } => self.column_names_node(p, input, op, env),
             PlanNode::Repartition { input, exprs } => self.repartition(p, input, exprs, env),
+            PlanNode::CollectMetrics {
+                input,
+                name,
+                metrics,
+            } => self.collect_metrics(p, input, name, metrics, env),
             PlanNode::TableFunction { name, args } => self.table_function(p, name, args, env),
+            PlanNode::MetricViewRead {
+                input,
+                name,
+                dimensions,
+                measures,
+                output,
+                ansi,
+            } => self.metric_view_read(p, input, name, dimensions, measures, output, *ansi, env),
             // Listed, not wildcarded: a new `PlanNode` variant must be
             // placed here or in `leaf_node` to compile.
-            PlanNode::Read(ReadSource::Files { .. })
+            PlanNode::Read(ReadSource::Files { .. } | ReadSource::Local(_))
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
             | PlanNode::CteRef(_)
             | PlanNode::PartialAggregate { .. }
             | PlanNode::Shift { .. }
             | PlanNode::ReplicateRows { .. }
+            | PlanNode::Sample { .. }
             | PlanNode::Expand { .. }
             | PlanNode::Range { .. }
+            | PlanNode::PythonTableFunction { .. }
+            | PlanNode::SecurityBarrier { .. }
             | PlanNode::JoinHint { .. } => self.leaf_node(p, env),
+            PlanNode::MapPartitions {
+                input,
+                udf,
+                output,
+                barrier,
+            } => self.map_partitions(o, input, udf, output, *barrier, env),
+            PlanNode::GroupMap {
+                input,
+                keys,
+                udf,
+                output,
+            } => self.group_map(o, input, keys, udf, output, env),
+            PlanNode::CoGroupMap {
+                left,
+                right,
+                left_keys,
+                right_keys,
+                udf,
+                output,
+            } => self.cogroup_map(o, left, right, left_keys, right_keys, udf, output, env),
         }
     }
 
@@ -897,18 +1126,21 @@ impl Resolver<'_> {
                     None => Err(unsupported("reading files by path", o)),
                 }
             }
+            PlanNode::Read(ReadSource::Local(l)) => self.local(p, l),
             PlanNode::Sql { .. } => {
                 let root = self.b.sql.get(&addr(&**p)).cloned();
                 let env0 = self.root_env.clone();
                 match (root, env0) {
-                    (Some(root), Some(env0)) => self.rel(&root, &env0),
+                    // The `SQL` relation's `plan_id` names its query's columns: a client's
+                    // `df["k"]` on `spark.sql(..)` carries it.
+                    (Some(root), Some(env0)) => Ok(carrying(self.rel(&root, &env0)?, o.plan_id)),
                     _ => Err(unsupported("SQL text", o)),
                 }
             }
             PlanNode::Scan(s) => {
                 let name = match &s.source {
                     ReadSource::Table { name, .. } => name.clone(),
-                    ReadSource::Files { .. } => Vec::new(),
+                    ReadSource::Files { .. } | ReadSource::Local(_) => Vec::new(),
                 };
                 let source = self.b.scans.get(&name).copied();
                 // Bind checked every scan of a table; one it did not bind
@@ -993,6 +1225,33 @@ impl Resolver<'_> {
                 projections,
                 output,
             } => self.expand_node(o, input, projections, output, env),
+            // Spark's `Sample`: the input's output, columns pass through.
+            PlanNode::Sample {
+                input,
+                bounds,
+                seed,
+            } => {
+                let c = self.child(input, env)?;
+                let node = PlanNode::Sample {
+                    input: Arc::clone(&c.plan),
+                    bounds: *bounds,
+                    seed: *seed,
+                };
+                let mut r = self.make(o, node, c.out.to_vec(), &[&c]);
+                r.widen = Some(Arc::new(Widen::Through { child: c }));
+                Ok(r)
+            }
+            PlanNode::SecurityBarrier { input, policy } => {
+                let c = self.child(input, env)?;
+                let node = PlanNode::SecurityBarrier {
+                    input: Arc::clone(&c.plan),
+                    policy: policy.clone(),
+                };
+                // No widen: a parent sees only the barrier's output, never a
+                // column its input's projection dropped (sorting by a hidden
+                // column would reveal it through the row order).
+                Ok(self.make(o, node, c.out.to_vec(), &[&c]))
+            }
             PlanNode::JoinHint { input, strategy } => {
                 let c = self.child(input, env)?;
                 let node = PlanNode::JoinHint {
@@ -1010,11 +1269,13 @@ impl Resolver<'_> {
                 num_slices,
                 output,
             } => {
-                // A built `Range` (the DataFrame API, Spark Connect) carries
-                // an id of its builder's choosing, which two ranges of one
-                // plan share; the leaf gets this analysis's own fresh id.
+                // The leaf keeps its id: a plan analysed before and stored (a temporary view's) names
+                // it above the leaf (SQL-25), and two such views over ranges both hold the id the
+                // analysis that built them gave first (BLOG1-16). Two built ranges of one plan share
+                // an id too; a join or set operation whose sides overlap renumbers one side.
+                let id = output.id;
                 let col = BoundColumn {
-                    id: self.fresh(),
+                    id,
                     ..output.clone()
                 };
                 let node = PlanNode::Range {
@@ -1043,25 +1304,40 @@ impl Resolver<'_> {
             | PlanNode::Aggregate { .. }
             | PlanNode::PartialAggregate { .. }
             | PlanNode::Join { .. }
+            | PlanNode::AsOfJoin { .. }
             | PlanNode::Sort { .. }
             | PlanNode::Limit { .. }
             | PlanNode::Offset { .. }
+            | PlanNode::Tail { .. }
             | PlanNode::SubqueryAlias { .. }
             | PlanNode::WithCte { .. }
             | PlanNode::Hint { .. }
+            | PlanNode::ColumnNames { .. }
             | PlanNode::PipeOperator { .. }
             | PlanNode::Repartition { .. }
+            | PlanNode::CollectMetrics { .. }
+            | PlanNode::MetricViewRead { .. }
             | PlanNode::Union { .. }
             | PlanNode::Distinct { .. }
             | PlanNode::Pivot { .. }
             | PlanNode::Unpivot { .. }
             | PlanNode::SetOp { .. }
+            | PlanNode::Zip { .. }
             | PlanNode::TableFunction { .. }
             | PlanNode::InlineTable { .. }
             | PlanNode::Generate { .. }
             | PlanNode::UnionLoop { .. }
             | PlanNode::UnionLoopRef { .. }
-            | PlanNode::Window { .. } => Err(unsupported("a plan shape", o)),
+            | PlanNode::Window { .. }
+            // `python_relations`.
+            | PlanNode::MapPartitions { .. }
+            | PlanNode::GroupMap { .. }
+            | PlanNode::CoGroupMap { .. } => Err(unsupported("a plan shape", o)),
+            // Built by no front end yet (UDTFs, P3-T014).
+            PlanNode::PythonTableFunction { .. } => Err(unsupported(
+                "a Python UDF relation in an unresolved plan",
+                o,
+            )),
         }
     }
 
@@ -1096,7 +1372,7 @@ impl Resolver<'_> {
                         name: news[i].0.clone(),
                     })));
                 }
-                None => exprs.push(col_expr(&a.col, Origin::UNKNOWN)),
+                None => exprs.push(self.pass_expr(&a.col)),
             }
         }
         for (i, (name, b)) in news.iter().enumerate() {
@@ -1142,6 +1418,21 @@ impl Resolver<'_> {
                 // are: a missing relation fails the query even though no
                 // column error of the definition does.
                 self.check_unused_cte(c)?;
+                // Spark names a scalar subquery after its outer references,
+                // an unused definition's included (`scalarsubquery(id)` for
+                // `(WITH u AS (SELECT id) SELECT 1)`): keep such a
+                // definition in the plan when it resolves and reads one.
+                if !env.outer.is_empty() {
+                    let e = self.env(visible.clone(), scope, env.outer.clone());
+                    if let Ok(r) = self.rel(&c.plan, &e)
+                        && !super::exprs::outer_names(&r.plan).is_empty()
+                    {
+                        defs.push(Cte {
+                            name: c.name.clone(),
+                            plan: Arc::clone(&r.plan),
+                        });
+                    }
+                }
                 continue;
             }
             let e = self.env(visible.clone(), scope, env.outer.clone());
@@ -1155,7 +1446,7 @@ impl Resolver<'_> {
             rels.push(r);
         }
         if defs.is_empty() {
-            return self.rel(input, env);
+            return Ok(carrying(self.rel(input, env)?, o.plan_id));
         }
         let e = self.env(visible, scope, env.outer.clone());
         let i = self.rel(input, &e)?;
@@ -1167,7 +1458,7 @@ impl Resolver<'_> {
         kids.push(&i);
         let mut r = self.make(o, node, i.out.to_vec(), &kids);
         r.carriers = Arc::clone(&i.carriers);
-        Ok(r)
+        Ok(carrying(r, o.plan_id))
     }
 
     /// The tables of an unused CTE definition, checked as Spark checks
@@ -1362,5 +1653,22 @@ impl Resolver<'_> {
             }
         }
         out
+    }
+}
+
+impl<'a> Resolver<'a> {
+    /// The session variables a name may read where resolution is: none in a permanent view's text.
+    pub(super) fn variables(&self) -> &'a super::VariableSnapshot {
+        static NONE: super::VariableSnapshot = super::VariableSnapshot {
+            variables: BTreeMap::new(),
+            version: 0,
+            locals: Vec::new(),
+        };
+        let ctx: &'a AnalysisContext = self.ctx;
+        if self.in_stored_view {
+            &NONE
+        } else {
+            &ctx.variables
+        }
     }
 }

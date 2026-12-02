@@ -7,6 +7,10 @@
 /// A PR may change at most this many counted lines (additions + deletions).
 pub const MAX_CHANGED_LINES: u64 = 10000;
 
+/// A PR above this many counted lines (70% of the cap) gets a warning
+/// annotation, so that an author splits it before the cap fails the gate.
+pub const WARN_CHANGED_LINES: u64 = MAX_CHANGED_LINES / 10 * 7;
+
 /// Test code counts at half weight: it is cheaper to review than library
 /// code, and full weight rewards trimming tests to fit under the cap.
 pub const TEST_LINE_DIVISOR: u64 = 2;
@@ -42,12 +46,16 @@ const EXCLUDED_PREFIXES: &[&str] = &[
     "python/krishiv/_udf/pandas_types.py",
     "python/krishiv/_udf/pandas_utils.py",
     "python/krishiv/_udf/typehints.py",
-    // The API reference pages written by `cargo xtask docs-sql | docs-python | docs-rust` and the
-    // configuration page of `docs-config`; a nightly job diffs them against the generators.
+    // The reference pages written by `cargo xtask docs-sql | docs-python | docs-rust | docs-errors` and
+    // the configuration page of `docs-config`; a CI job diffs them against the generators.
     "docs/reference/sql/",
     "docs/reference/python/",
     "docs/reference/rust/",
     "docs/reference/config/index.md",
+    "docs/reference/errors/",
+    // The LLVM profile `cargo xtask pgo train` writes (N1); every release PR regenerates it. The large-file
+    // check (`.github/large-files-allow.txt`) still sees it.
+    "pgo/krishiv-",
 ];
 /// Suffixes of machine-written files. Kept specific: a loose suffix such as
 /// `.out` or `.map` would also exclude hand-written files.
@@ -108,6 +116,12 @@ impl SizeReport {
     #[must_use]
     pub fn within_cap(&self) -> bool {
         self.counted <= MAX_CHANGED_LINES
+    }
+
+    /// Whether the diff is over [`WARN_CHANGED_LINES`] but still within the cap.
+    #[must_use]
+    pub fn near_cap(&self) -> bool {
+        self.counted > WARN_CHANGED_LINES && self.within_cap()
     }
 
     /// Counts a binary file of `bytes` bytes as

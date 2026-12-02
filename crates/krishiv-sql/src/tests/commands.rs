@@ -9,12 +9,21 @@
 use super::*;
 use krishiv_common::error::ErrorClass;
 
+mod analyze;
 mod namespace_and_row_format;
 mod property_keys;
 
+/// The options of a Spark 4.3 session (the grammar of `UNNEST` in `FROM` and `REPLACE` column lists).
+fn v43() -> ParserOptions {
+    ParserOptions {
+        spark_4_3_grammar: true,
+        ..ParserOptions::default()
+    }
+}
+
 /// The tree of `sql`, without Spark's post-parse checks (tree shapes).
 fn tree(sql: &str) -> ast::Statement {
-    match crate::parser::parse_statement_unchecked(sql, ParserOptions::default()) {
+    match crate::parser::parse_statement_unchecked(sql, v43()) {
         Ok(s) => s,
         Err(e) => panic!("{sql}: {}", e.error),
     }
@@ -22,10 +31,48 @@ fn tree(sql: &str) -> ast::Statement {
 
 /// The tree of `sql`, with Spark's post-parse checks.
 fn checked(sql: &str) -> ast::Statement {
-    match parse_statement(sql, &ParserOptions::default()) {
+    match parse_statement(sql, &v43()) {
         Ok(s) => s,
         Err(e) => panic!("{sql}: {}", e.error),
     }
+}
+
+/// The written column names of an `INSERT` column list.
+fn column_texts(sql: &str, columns: &[ast::ColumnName]) -> Vec<String> {
+    columns
+        .iter()
+        .map(|c| match c {
+            ast::ColumnName::Ident(i) => i.span.text(sql).to_owned(),
+            other => panic!("{sql}: not a plain column: {other:?}"),
+        })
+        .collect()
+}
+
+/// The written `key = value` pairs of table options.
+fn option_texts(sql: &str, options: &[ast::TableOption]) -> Vec<(String, String)> {
+    options
+        .iter()
+        .map(|o| {
+            (
+                o.key.span.text(sql).to_owned(),
+                o.value
+                    .as_ref()
+                    .map(|v| v.span.text(sql).to_owned())
+                    .unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+fn s(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|t| (*t).to_owned()).collect()
+}
+
+fn pairs(texts: &[(&str, &str)]) -> Vec<(String, String)> {
+    texts
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
 }
 
 fn err(sql: &str) -> ParseError {
@@ -281,6 +328,38 @@ fn alter_view_and_namespace_statements() {
     assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError);
 }
 
+/// `ALTER VIEW v AS? query` (Spark's `alterViewQuery`): without `AS` a query still follows, so
+/// `WITH METRICS` starts a CTE and fails at `LANGUAGE` (metric-view golden
+/// `parse_alter_view_with_metrics`).
+#[test]
+fn alter_view_query_without_as() {
+    for sql in [
+        "ALTER VIEW v SELECT 1",
+        "ALTER VIEW v WITH c AS (SELECT 1) SELECT * FROM c",
+        // A CTE named `SCHEMA`, and `TABLE t` (Spark 4.2.1, 2026-11-21).
+        "ALTER VIEW v WITH SCHEMA AS (SELECT 2 AS x) SELECT x FROM SCHEMA",
+        "ALTER VIEW v TABLE t",
+    ] {
+        let ast::Statement::AlterView(a) = checked(sql) else {
+            panic!("{sql}: not an ALTER VIEW");
+        };
+        assert!(
+            matches!(a.action, ast::AlterViewAction::SetQuery { .. }),
+            "{sql}"
+        );
+    }
+    let ast::Statement::AlterView(a) = checked("ALTER VIEW v WITH SCHEMA EVOLUTION") else {
+        panic!("not an ALTER VIEW");
+    };
+    assert!(matches!(
+        a.action,
+        ast::AlterViewAction::SetSchemaBinding(_)
+    ));
+    let e = err("ALTER VIEW mv WITH METRICS LANGUAGE YAML AS $$version: 0.1$$");
+    assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError);
+    assert!(e.error.to_string().contains("'LANGUAGE'"), "{}", e.error);
+}
+
 /// The full `CREATE VIEW` grammar: permanent views, and the temporary
 /// views the legacy node cannot express.
 #[test]
@@ -325,6 +404,42 @@ fn create_full_view_statements() {
         panic!("not a full view")
     };
     assert!(v.or_replace && v.temporary && v.global);
+}
+
+/// `SQL SECURITY INVOKER | DEFINER` on a permanent view (Krishiv's extension, P3-T062 §2.4):
+/// among the other clauses in any order; absent (as in every statement Spark parses: the
+/// snapshot above has `security: None` throughout) it is `None`. A temporary view has no such
+/// clause: there `SQL` is the syntax error it is in Spark.
+#[test]
+fn view_sql_security() {
+    let security = |sql: &str| {
+        let ast::Statement::CreatePermanentView(v) = checked(sql) else {
+            panic!("not a full view: {sql}")
+        };
+        v.security
+    };
+    assert_eq!(security("CREATE VIEW v AS SELECT 1"), None);
+    assert_eq!(
+        security("CREATE VIEW v SQL SECURITY DEFINER AS SELECT 1"),
+        Some(ast::SqlSecurity::Definer)
+    );
+    assert_eq!(
+        security("CREATE OR REPLACE VIEW v (a) COMMENT 'c' SQL SECURITY INVOKER AS SELECT 1"),
+        Some(ast::SqlSecurity::Invoker)
+    );
+    assert_eq!(
+        security("CREATE VIEW v sql security definer WITH SCHEMA BINDING AS SELECT 1"),
+        Some(ast::SqlSecurity::Definer)
+    );
+    for sql in [
+        "CREATE TEMPORARY VIEW v SQL SECURITY DEFINER AS SELECT 1",
+        "CREATE GLOBAL TEMPORARY VIEW v SQL SECURITY INVOKER AS SELECT 1",
+        "CREATE VIEW v SQL SECURITY OWNER AS SELECT 1",
+        "CREATE VIEW v SQL AS SELECT 1",
+    ] {
+        let e = err(sql);
+        assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError, "{sql}");
+    }
 }
 
 /// Full `CREATE VIEW` errors as Spark 4.2.0 raises them (positions and
@@ -832,11 +947,6 @@ fn insert_errors() {
             "'REPLACE'",
             30..37,
         ),
-        (
-            "INSERT INTO t (a) REPLACE WHERE a = 1 SELECT 1",
-            "'REPLACE'",
-            18..25,
-        ),
         ("FROM s SELECT * FROM s", "'FROM'", 16..20),
         (
             "FROM s INSERT INTO t SELECT a FROM x INSERT INTO u SELECT b",
@@ -984,6 +1094,38 @@ fn delete_update_merge_truncate_errors() {
     let e = err(sql);
     assert_eq!(e.error.error_class(), ErrorClass::MergeWithoutWhen);
     assert_eq!(e.span.range(), 0..sql.len());
+    // An `INSERT` whose value count differs from its column count (Spark 4.2.0 + delta-spark
+    // 4.4.1 run: `MERGE_INSERT_VALUE_COUNT_MISMATCH`, 21S01, over the statement).
+    for (sql, actual, expected) in [
+        (
+            "MERGE INTO t USING s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id)",
+            "1",
+            "2",
+        ),
+        (
+            "MERGE INTO t USING s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id, s.v)",
+            "2",
+            "1",
+        ),
+    ] {
+        let e = err(sql);
+        assert_eq!(
+            e.error.error_class(),
+            ErrorClass::MergeInsertValueCountMismatch,
+            "{sql}"
+        );
+        assert_eq!(e.error.sql_state(), Some("21S01"));
+        assert_eq!(
+            e.error.to_string(),
+            format!(
+                "[MERGE_INSERT_VALUE_COUNT_MISMATCH] The number of provided values ({actual}) must \
+                 match the number of expected columns ({expected}) in the INSERT clause of MERGE. \
+                 SQLSTATE: 21S01"
+            ),
+            "{sql}"
+        );
+        assert_eq!(e.span.range(), 0..sql.len(), "{sql}");
+    }
     // Syntax errors at Spark 4.2.0's positions, with its "missing" hints.
     for (sql, near, hint, at) in [
         (
@@ -1681,4 +1823,141 @@ fn describe_checks_follow_sparks_order() {
             "{sql}"
         );
     }
+}
+
+/// Spark 4.3 takes a column list before `REPLACE` (Spark 4.2 stopped at the `REPLACE`, so the
+/// 4.2 probe above no longer lists it); the 4.3 coverage fixture has it raise `TABLE_OPERATION`.
+#[test]
+fn insert_replace_takes_a_column_list() {
+    for (sql, columns) in [
+        ("INSERT INTO t (a) REPLACE WHERE a = 1 SELECT 1", &["a"][..]),
+        (
+            "INSERT INTO t (a, b) REPLACE ON t.a = s.a SELECT 1, 2",
+            &["a", "b"],
+        ),
+        (
+            "INSERT INTO t WITH ('k' = 'v') (a, b) REPLACE WHERE a = 1 SELECT 1, 2",
+            &["a", "b"],
+        ),
+        (
+            "INSERT INTO t AS x (a, b) REPLACE ON x.a = 1 SELECT 1, 2",
+            &["a", "b"],
+        ),
+    ] {
+        // The tree only: `REPLACE ON` with a column list is a post-parse error in Spark.
+        let ast::Statement::Insert(insert) = tree(sql) else {
+            panic!("{sql}: not an insert");
+        };
+        assert_eq!(
+            column_texts(sql, &insert.clauses[0].columns),
+            s(columns),
+            "{sql}"
+        );
+    }
+}
+
+/// A column list is not taken before `REPLACE USING`, nor after `BY NAME`.
+#[test]
+fn insert_replace_using_takes_no_column_list() {
+    for sql in [
+        "INSERT INTO t (a) REPLACE USING (a) SELECT 1",
+        "INSERT INTO t BY NAME (a) REPLACE WHERE a = 1 SELECT 1",
+    ] {
+        assert_eq!(
+            err(sql).error.error_class(),
+            ErrorClass::ParseSyntaxError,
+            "{sql}"
+        );
+    }
+}
+
+/// `WITH (...)` after the target of `DELETE`, `UPDATE` and `MERGE` (Spark 4.3) is kept in the tree.
+#[test]
+fn dml_targets_keep_their_options() {
+    let ast::Statement::Delete(d) = checked("DELETE FROM t WITH ('k' = 'v') WHERE a = 1") else {
+        panic!("not a delete");
+    };
+    let sql = "DELETE FROM t WITH ('k' = 'v') WHERE a = 1";
+    assert_eq!(option_texts(sql, &d.options), pairs(&[("'k'", "'v'")]));
+    let sql = "UPDATE t WITH ('k' = 'v') SET a = 1";
+    let ast::Statement::Update(u) = checked(sql) else {
+        panic!("not an update");
+    };
+    assert_eq!(option_texts(sql, &u.options), pairs(&[("'k'", "'v'")]));
+    let sql = "MERGE INTO t WITH ('k' = 'v') USING s ON t.a = s.a WHEN MATCHED THEN DELETE";
+    let ast::Statement::Merge(m) = checked(sql) else {
+        panic!("not a merge");
+    };
+    assert_eq!(option_texts(sql, &m.options), pairs(&[("'k'", "'v'")]));
+}
+
+/// The alias comes before the options (Spark: `tableAlias optionsClause?`), and `MERGE`'s source
+/// takes options before its alias.
+#[test]
+fn dml_option_clauses_follow_the_alias() {
+    let sql = "DELETE FROM t AS x WITH ('k' = 'v') WHERE x.a = 1";
+    let ast::Statement::Delete(d) = checked(sql) else {
+        panic!("not a delete");
+    };
+    assert_eq!(d.alias.as_ref().map(|a| a.value.as_str()), Some("x"));
+    assert_eq!(option_texts(sql, &d.options), pairs(&[("'k'", "'v'")]));
+    let sql = "UPDATE t x WITH ('k' = 'v') SET a = 1";
+    let ast::Statement::Update(u) = checked(sql) else {
+        panic!("not an update");
+    };
+    assert_eq!(u.alias.as_ref().map(|a| a.value.as_str()), Some("x"));
+    assert_eq!(option_texts(sql, &u.options), pairs(&[("'k'", "'v'")]));
+    let sql = "MERGE INTO t x WITH ('k' = 'v') USING s WITH ('j' = 'w') y ON x.a = y.a WHEN MATCHED THEN DELETE";
+    let ast::Statement::Merge(m) = checked(sql) else {
+        panic!("not a merge");
+    };
+    assert_eq!(m.target_alias.as_ref().map(|a| a.value.as_str()), Some("x"));
+    assert_eq!(option_texts(sql, &m.options), pairs(&[("'k'", "'v'")]));
+    let ast::MergeSource::Table { options, alias, .. } = &m.source else {
+        panic!("not a table source");
+    };
+    assert_eq!(alias.as_ref().map(|a| a.value.as_str()), Some("y"));
+    assert_eq!(option_texts(sql, options), pairs(&[("'j'", "'w'")]));
+    for sql in [
+        "UPDATE t WITH ('k' = 'v') x SET a = 1",
+        "DELETE FROM t WITH ('k' = 'v') AS x",
+    ] {
+        assert_eq!(
+            err(sql).error.error_class(),
+            ErrorClass::ParseSyntaxError,
+            "{sql}"
+        );
+    }
+}
+
+/// The query context of the `@` suffix errors is Spark's (`PlanParserSuite`): the clause alone for
+/// `MULTIPLE_TIME_TRAVEL_SPEC`, the name and the suffix for the other two.
+#[test]
+fn time_travel_suffix_errors_point_at_spark_s_fragments() {
+    let e = err("SELECT * FROM t@20190129003758000 VERSION AS OF 2");
+    assert_eq!(e.error.error_class(), ErrorClass::MultipleTimeTravelSpec);
+    assert_eq!((e.span.start, e.span.end), (34, 49));
+    let e = err("SELECT * FROM t@123");
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::InvalidTimeTravelTimestampFormat
+    );
+    assert_eq!(
+        e.error.message_parameters(),
+        [
+            ("timestamp", "123".to_owned()),
+            ("format", "yyyyMMddHHmmssSSS".to_owned())
+        ]
+    );
+    assert_eq!((e.span.start, e.span.end), (14, 19));
+    let off = ParserOptions {
+        time_travel_at_syntax: false,
+        ..ParserOptions::default()
+    };
+    let e = parse_statement("SELECT * FROM t@v1", &off).unwrap_err();
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::UnsupportedFeatureTimeTravelAtSyntax
+    );
+    assert_eq!((e.span.start, e.span.end), (14, 18));
 }

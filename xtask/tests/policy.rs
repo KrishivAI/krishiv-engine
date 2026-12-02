@@ -83,6 +83,7 @@ fn notice_skeleton_exists() {
 }
 
 #[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn pre_push_hook_refuses_main_and_force_pushes() {
     let script = root().join(".githooks/test-pre-push.sh");
     let out = Command::new("sh").arg(&script).output().unwrap();
@@ -95,6 +96,7 @@ fn pre_push_hook_refuses_main_and_force_pushes() {
 }
 
 #[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn commit_msg_hook_adds_the_sign_off_and_still_refuses_ai_attribution() {
     let script = root().join(".githooks/test-commit-msg.sh");
     let out = Command::new("sh").arg(&script).output().unwrap();
@@ -135,6 +137,27 @@ fn job<'a>(workflow: &'a str, name: &str) -> &'a str {
         })
         .unwrap_or(rest.len());
     &rest[..end]
+}
+
+/// The entries of the first `build-args: |` block of a job: the lines indented
+/// deeper than its key, trimmed; empty when the job has none.
+fn build_args_list(job: &str) -> Vec<&str> {
+    let mut lines = job.lines();
+    let Some(key) = lines.find(|l| l.trim() == "build-args: |") else {
+        return Vec::new();
+    };
+    let indent = key.len() - key.trim_start().len();
+    lines
+        .take_while(|l| l.len() - l.trim_start().len() > indent && !l.trim().is_empty())
+        .map(str::trim)
+        .collect()
+}
+
+#[test]
+fn build_args_list_reads_only_its_block() {
+    let job = "      - uses: x\n        with:\n          build-args: |\n            A=1\n            B=2\n          push: true\n      - run: |\n          C=3\n";
+    assert_eq!(build_args_list(job), ["A=1", "B=2"]);
+    assert!(build_args_list("      - run: |\n          A=1\n").is_empty());
 }
 
 #[test]
@@ -199,7 +222,12 @@ fn ci_policy_wiring() {
             "{name} must not run in the merge queue"
         );
     }
-    for name in ["miri-kernels", "wheels"] {
+    for name in [
+        "miri-kernels",
+        "miri-kernels-tests",
+        "miri-bridges",
+        "wheels",
+    ] {
         let body = job(&ci, name);
         assert!(
             body.contains("github.event_name != 'merge_group'"),
@@ -224,14 +252,11 @@ fn ci_policy_wiring() {
         "the failure notice must run after a failed dependency, on the schedule only"
     );
     assert!(job(&ci, "nightly-failure-notice").contains("issues: write"));
-    // A release or a published binary needs the latest nightly run green on its commit.
-    for wf in ["publish-testpypi.yml", "binaries.yml"] {
-        let text = read(&format!(".github/workflows/{wf}"));
-        assert!(
-            text.contains(".github/scripts/require-green-nightly.sh"),
-            "{wf} must require a green nightly run"
-        );
-    }
+    // A published binary needs the latest nightly run green on its commit.
+    assert!(
+        read(".github/workflows/binaries.yml").contains(".github/scripts/require-green-nightly.sh"),
+        "binaries.yml must require a green nightly run"
+    );
     // Diff coverage tests only the packages the PR touches and their dependents.
     let coverage = read(".github/workflows/coverage.yml");
     for needle in [
@@ -289,7 +314,7 @@ fn ci_policy_wiring() {
     // Main measurement: every commit, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
     for needle in [
-        "branches: [main]",
+        "cron: \"0 23 * * *\"",
         "group: main-measure-${{ github.sha }}",
         "cancel-in-progress: false",
         "cargo xtask budgets --build-time --measure-only",
@@ -361,7 +386,6 @@ fn ci_policy_wiring() {
     for needle in [
         "TARGET_SHA_FILE",
         "git show \"$BASE_SHA:$fallback_path\"",
-        "--event push",
         "--branch \"$branch\"",
     ] {
         assert!(select.contains(needle), "main-baseline.sh lacks {needle:?}");
@@ -437,14 +461,14 @@ fn ci_policy_wiring() {
     for needle in [
         "cargo xtask wheel-sizes dist --measure-only",
         "'wheel-sizes-main' || 'wheel-sizes'",
-        "retention-days: ${{ github.event_name == 'push' && 90 || 14 }}",
+        "retention-days: ${{ (github.event_name == 'push' || inputs.main_measure) && 90 || 14 }}",
         "git rev-parse HEAD^1 > \"$RUNNER_TEMP/wheel-sizes/measured-base-sha\"",
         "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}",
         // Nightly and manual runs are gated on main's measurement; a push
         // only reports the drift.
         "WORKFLOW: main-measure.yml",
         "git merge-base HEAD origin/main",
-        "continue-on-error: ${{ github.event_name == 'push' }}",
+        "continue-on-error: ${{ (github.event_name == 'push' || inputs.main_measure) }}",
         "actions: read",
     ] {
         assert!(wheels.contains(needle), "wheels.yml lacks {needle:?}");
@@ -496,6 +520,7 @@ fn ci_policy_wiring() {
 }
 
 #[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn budgets_measurement_script_waits_and_fetches() {
     let script = root().join(".github/scripts/test-budgets-measurement.sh");
     let out = Command::new("bash").arg(&script).output().unwrap();
@@ -508,6 +533,7 @@ fn budgets_measurement_script_waits_and_fetches() {
 }
 
 #[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn main_baseline_script_selects_the_merge_base_measurement() {
     let script = root().join(".github/scripts/test-main-baseline.sh");
     let out = Command::new("bash").arg(&script).output().unwrap();
@@ -522,6 +548,7 @@ fn main_baseline_script_selects_the_merge_base_measurement() {
 /// An approval label stays valid across pushes while the measured value stays within the margin
 /// recorded when it was applied; the shell test covers the rule, this the wiring.
 #[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn approval_labels_survive_pushes_within_the_recorded_margin() {
     let script = root().join(".github/scripts/test-approval-label.sh");
     let out = Command::new("bash").arg(&script).output().unwrap();
@@ -576,6 +603,7 @@ fn approval_labels_survive_pushes_within_the_recorded_margin() {
 }
 
 #[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn large_file_guard_rejects_new_large_files() {
     let script = root().join(".github/scripts/test-check-large-files.sh");
     let out = Command::new("bash").arg(&script).output().unwrap();
@@ -591,6 +619,7 @@ fn large_file_guard_rejects_new_large_files() {
 }
 
 #[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn ai_attribution_guard_passes_its_tests_and_is_wired() {
     let script = root().join(".github/scripts/test-check-ai-attribution.sh");
     let out = Command::new("bash").arg(&script).output().unwrap();
@@ -726,13 +755,25 @@ fn security_workflows_are_wired() {
         .skip(1)
         .filter_map(|l| l.split('"').next())
         .collect();
+    // A third, named category: crates whose license field uses a legacy string GitHub
+    // cannot parse ("A/B") although every license in it is on deny.toml's allow list,
+    // so cargo-deny needs no exception for them. Each must really be in Cargo.lock.
+    const UNPARSABLE_LICENSE_STRING: &[&str] = &["brotli-decompressor"];
+    let lock = read("Cargo.lock");
+    for name in UNPARSABLE_LICENSE_STRING {
+        assert!(
+            lock.contains(&format!("name = \"{name}\"\n")),
+            "{name} is listed as a license-string exception but is not in Cargo.lock"
+        );
+    }
     let cargo: Vec<&str> = purls
         .iter()
         .filter_map(|p| p.strip_prefix("pkg:cargo/"))
+        .filter(|c| !UNPARSABLE_LICENSE_STRING.contains(c))
         .collect();
     assert_eq!(
         cargo, exception_crates,
-        "pkg:cargo purls must be deny.toml's exceptions"
+        "pkg:cargo purls must be deny.toml's exceptions (plus the license-string list)"
     );
     let workflows: String = std::fs::read_dir(root().join(".github/workflows"))
         .unwrap()
@@ -782,7 +823,8 @@ fn security_workflows_are_wired() {
 }
 
 /// Commands and actions that publish or release something.
-const PUBLISH_MARKERS: [&str; 10] = [
+const PUBLISH_MARKERS: [&str; 11] = [
+    "docker/login-action",
     "gh-action-pypi-publish",
     "twine",
     "maturin publish",
@@ -841,10 +883,12 @@ fn release_publishing_is_manual_and_gated() {
         publishers,
         [
             "publish-crates.yml",
+            "publish-docker.yml",
             "publish-pypi.yml",
+            "publish-release-assets.yml",
             "publish-testpypi.yml"
         ],
-        "only the three gated publishing workflows may publish"
+        "only the five gated publishing workflows may publish"
     );
 
     for (file, env) in [
@@ -885,6 +929,20 @@ fn release_publishing_is_manual_and_gated() {
         assert!(
             wf.contains("github.ref == 'refs/heads/main'") && wf.contains("refs/tags/v"),
             "{file}: only main or a v* tag may publish"
+        );
+        // Publishing needs every gate of ci.yml green on the exact ref being published: a `ci` job calls the
+        // reusable workflow (as nightly.yml does) and the publish job needs it; no earlier nightly is trusted.
+        assert!(
+            job(&wf, "ci").contains("    uses: $/.github/workflows/ci.yml\n"),
+            "{file}: the `ci` job must call ci.yml on this ref"
+        );
+        assert!(
+            publish.contains("    needs: ci\n"),
+            "{file}: the publish job must need the `ci` job"
+        );
+        assert!(
+            !wf.contains("require-green-nightly.sh"),
+            "{file}: a scheduled run is not evidence about this ref"
         );
         // Each upload goes where its file says, and only the crates.io job holds a token.
         match file {
@@ -932,6 +990,94 @@ fn release_publishing_is_manual_and_gated() {
         }
     }
 
+    // The image (owner 2026-11-23): manual dispatch, a `v*` tag only, the `ghcr` environment, after ci.yml.
+    let docker = read(".github/workflows/publish-docker.yml");
+    let triggers: Vec<&str> = docker
+        .lines()
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch:"],
+        "publish-docker.yml must run on manual dispatch only"
+    );
+    assert!(
+        docker.contains("startsWith(github.ref, 'refs/tags/v')")
+            && !docker.contains("refs/heads/main"),
+        "publish-docker.yml: only a v* tag may publish"
+    );
+    assert!(
+        job(&docker, "ci").contains("    uses: $/.github/workflows/ci.yml\n"),
+        "publish-docker.yml: the `ci` job must call ci.yml on this ref"
+    );
+    for build in ["build-amd64", "build-arm64"] {
+        let body = job(&docker, build);
+        assert!(
+            body.contains("    needs: ci\n"),
+            "publish-docker.yml: {build} must need the `ci` job"
+        );
+        // The digest is kept under the runner's temp dir and uploaded from the same place.
+        assert!(
+            body.contains("mkdir -p \"$RUNNER_TEMP/digests\"")
+                && body.contains("touch \"$RUNNER_TEMP/digests/${DIGEST#sha256:}\"")
+                && body.contains("path: ${{ runner.temp }}/digests/*"),
+            "publish-docker.yml: {build} must keep and upload its digest under RUNNER_TEMP/digests"
+        );
+        // The image reports the release commit, and the arm64 fat-LTO link needs swap (docker.yml's image-arm64).
+        assert!(
+            // One line, or one entry of a `build-args: |` list (build-amd64 adds KRISHIV_PGO_CHECK).
+            body.contains("build-args: KRISHIV_GIT_SHA=${{ github.sha }}\n")
+                || build_args_list(body).contains(&"KRISHIV_GIT_SHA=${{ github.sha }}"),
+            "publish-docker.yml: {build} passes KRISHIV_GIT_SHA"
+        );
+        assert!(
+            build != "build-arm64" || body.contains("sudo swapon /swap-link"),
+            "publish-docker.yml: build-arm64 provisions swap before the link"
+        );
+        // Attestation permissions belong to the publish job only.
+        assert!(
+            !body.contains("id-token:") && !body.contains("attestations:"),
+            "publish-docker.yml: {build} needs no attestation permissions"
+        );
+    }
+    assert!(
+        docker.matches("environment:\n      name: ghcr\n").count() == 3
+            && !docker.contains("secrets."),
+        "publish-docker.yml: every pushing job declares the ghcr environment; the run token is the only credential"
+    );
+
+    // The CLI binaries on the GitHub Release (owner 2026-11-23): manual dispatch, a `v*` tag only, the `release`
+    // environment, after ci.yml, no secret.
+    let assets = read(".github/workflows/publish-release-assets.yml");
+    let triggers: Vec<&str> = assets
+        .lines()
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch:"],
+        "publish-release-assets.yml must run on manual dispatch only"
+    );
+    assert!(
+        assets.contains("startsWith(github.ref, 'refs/tags/v')")
+            && !assets.contains("refs/heads/main"),
+        "publish-release-assets.yml: only a v* tag may publish"
+    );
+    assert!(
+        assets.contains("    uses: $/.github/workflows/ci.yml\n")
+            && assets.contains("    needs: ci\n")
+    );
+    assert!(
+        assets.contains("environment:\n      name: release\n") && !assets.contains("secrets."),
+        "publish-release-assets.yml: the publish job declares the release environment and holds no secret"
+    );
+
     // release-plz stays a dry run until the owner changes it.
     let plz = read("release-plz.toml");
     let code: Vec<&str> = plz
@@ -971,7 +1117,13 @@ fn release_publishing_is_manual_and_gated() {
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect();
-    assert_eq!(listed.len(), 20, "the 0.2 release publishes 20 crates");
+    // 0.2 published 22; P3-T014 adds krishiv-udf-sandbox and krishiv-udf-pool; P3-T067 adds
+    // krishiv-catalogs (the binary's declared catalogs); the Delta connector is published
+    // because krishiv-session depends on it (owner 2026-11-17); P3-T101 adds krishiv-flight-sql
+    // (krishiv-cli depends on it); P3-T067 PR-58b adds krishiv-connectors-iceberg and
+    // krishiv-arrow-bridge (krishiv-catalogs' declared-table reads depend on them); R1 (G5/G6)
+    // adds krishiv-access-proto (krishiv-server's external access provider depends on it).
+    assert_eq!(listed.len(), 30, "the release publishes 30 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));

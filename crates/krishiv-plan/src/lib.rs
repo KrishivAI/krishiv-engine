@@ -70,21 +70,29 @@
 //! | `PlanNode::Aggregate` | U, R | Q1, Q3-Q5, Q7-Q13, Q15, Q16, Q18, Q21, Q22 | `groupBy.agg`, `rollup.agg`, `cube.agg` |
 //! | `PlanNode::PartialAggregate` | R | - | - |
 //! | `PlanNode::Join` | U, R | Q2, Q3, Q5, Q7-Q21 | `join` |
+//! | `PlanNode::AsOfJoin` | U, R | - | - |
 //! | `PlanNode::Sort` | U, R | Q1-Q5, Q7-Q13, Q15, Q16, Q18, Q20-Q22 | `orderBy`, `sort` |
 //! | `PlanNode::Limit` | U, R | Q2, Q3, Q10, Q18, Q21 | `limit` |
 //! | `PlanNode::Offset` | U, R | - | `offset` |
+//! | `PlanNode::Tail` | U, R | - | - |
 //! | `PlanNode::SubqueryAlias` | U, R | Q7-Q9, Q13, Q21, Q22 | `df.alias` |
 //! | `PlanNode::WithCte` | U, R | Q15 | - |
 //! | `PlanNode::CteRef` | R | - | - |
 //! | `PlanNode::Shift` | R | - | - |
 //! | `PlanNode::Hint` | U | - | - |
 //! | `PlanNode::PipeOperator` | U | - | - |
+//! | `PlanNode::ColumnNames` | U | - | - |
 //! | `PlanNode::Repartition` | U, R | - | - |
+//! | `PlanNode::CollectMetrics` | U, R | - | `observe` |
+//! | `PlanNode::MetricViewRead` | U, R | - | - |
 //! | `PlanNode::JoinHint` | R | - | - |
+//! | `PlanNode::SecurityBarrier` | R | - | - |
 //! | `PlanNode::Union` | U, R | - | - |
 //! | `PlanNode::Distinct` | U | - | - |
 //! | `PlanNode::SetOp` | U | - | - |
+//! | `PlanNode::Zip` | U | - | `zip` |
 //! | `PlanNode::ReplicateRows` | R | - | - |
+//! | `PlanNode::Sample` | U, R | - | - |
 //! | `PlanNode::Pivot` | U | - | - |
 //! | `PlanNode::Unpivot` | U | - | - |
 //! | `PlanNode::Expand` | R | - | - |
@@ -113,14 +121,19 @@
 //! | `ResolvedExpr::StateInput` | R | - | - |
 //! | `ResolvedExpr::EvalMode` | R | - | - |
 //!
+//! `ReadSource::Local` (Spark's `LocalRelation`, see [`LocalRelation`]) is a
+//! `PlanNode::Read` of data held in the session's relation store; it resolves
+//! to a `PlanNode::Scan` and is not a node of its own.
+//!
 //! Not in v1 (spec 13 §9; added with the features that need them):
 //! `Generate`, `Hint`, `Pivot`, `Command`,
-//! `Extension`, `ToDF`, `Offset`, `Deduplicate`, `LocalRelation` and `Range`
+//! `Extension`, `ToDF`, `Offset`, `Deduplicate` and `Range`
 //! relations; lambda, extract-value and extension expressions.
 
 #![forbid(unsafe_code)]
 
 pub mod analyzer;
+mod barrier;
 pub mod cache;
 mod dag;
 mod display;
@@ -128,16 +141,32 @@ mod encode;
 mod expr;
 pub mod function;
 mod literal;
+mod local;
 mod origin;
 mod partial;
+mod pivot_build;
 mod plan;
+pub mod procedure;
+mod python;
 mod raises;
+mod select_generators;
 pub(crate) mod spark_fmt;
 #[cfg(test)]
 mod tests;
+pub mod udtf;
 mod walk;
 
-pub use cache::{CacheKey, normalized_plan_hash, normalized_subtree_hash};
+/// The helper column a `NEAREST BY` join's lowering gives each left row (its id); the analyzer finds the
+/// join's ranking window by it.
+pub const NEAREST_BY_ID_COLUMN: &str = "__nearest_qid__";
+
+/// The option key under which a table reference's time-travel clause (`VERSION AS OF`, `@v1`, ...)
+/// rides on its read: no table reads an older version yet, so the session refuses it when the
+/// relation resolves.
+pub const TIME_TRAVEL_OPTION: &str = "__krishiv.timeTravel";
+
+pub use barrier::PolicyRef;
+pub use cache::{CacheKey, normalized_plan_hash, normalized_subtree_hash, semantic_plan_hash};
 pub use display::Annotated;
 #[doc(hidden)]
 pub use display::identity_string;
@@ -145,13 +174,23 @@ pub use encode::{ENCODING_VERSION, StructuralHash};
 pub use expr::{
     AttrId, BoundColumn, CastMode, ColumnRef, Expr, ExprNode, FieldOp, FrameBound, FrameUnits,
     FunctionCall, NullOrdering, PipeClause, ResolvedExpr, ResolvedFunction, SortDirection,
-    SortOrder, Star, SubqueryKind, TypedLiteralKind, WindowExpr, WindowFrame, WindowSpec,
-    WindowSpecRef,
+    SortOrder, Star, SubqueryKind, TableArgSpec, TypedLiteralKind, WindowExpr, WindowFrame,
+    WindowSpec, WindowSpecRef,
 };
-pub use function::{Builtin, FunctionId, FunctionKind, PythonEvalType, QuantifiedLike};
+pub use function::{
+    Builtin, FunctionId, FunctionKind, PythonEvalType, PythonUdfKind, PythonUdfRef, QuantifiedLike,
+};
 pub use literal::{DayTimeField, Literal, YearMonthField};
+pub use local::LocalRelation;
 pub use origin::{Origin, PlanId, SourceId, Span};
 pub use partial::partial_state_columns;
+pub use pivot_build::grouped_pivot;
+pub use select_generators::{select_with_generators, with_column_generator};
+/// The call lowering gives a generator for `UNNEST(arrays)` in `FROM`; the analyzer expands it
+/// into `inline` over an array of structs (as it does `stack`). Not a function a query can name.
+pub const UNNEST_FUNCTION: &str = "__krishiv_unnest";
+/// As [`UNNEST_FUNCTION`], for `UNNEST(arrays) WITH ORDINALITY`.
+pub const UNNEST_ORDINALITY_FUNCTION: &str = "__krishiv_unnest_ordinality";
 /// The qualifier prefix of the columns a select-list generator adds: an
 /// unqualified `*` skips them (the generator's own star reads them).
 pub const GENERATE_QUALIFIER_PREFIX: &str = "__krishiv_generate_";
@@ -168,10 +207,17 @@ pub fn generate_qualifier(index: usize, aliased: bool) -> String {
 }
 
 pub use plan::{
-    ALIAS_PART_SEP, Cte, CteRef, GeneratorKind, Grouping, IR_VERSION, JoinCondition, JoinKind,
-    JoinStrategy, LogicalPlan, PivotValue, Plan, PlanNode, ReadSource, Scan, SetOperation, SqlArgs,
-    TABLE_FUNCTION_NAME_SEP, TableVersion, UnpivotColumnSet, generator_arg,
-    without_generated_marker,
+    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, ColumnNamesOp, Cte, CteRef, GeneratorKind, Grouping,
+    IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, PivotValue, Plan,
+    PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, TABLE_FUNCTION_NAME_SEP,
+    TableArg, TableVersion, UnpivotColumnSet, generator_arg, without_generated_marker,
 };
-pub use raises::{conjuncts, exact_decimal, is_deterministic, may_raise, runs_on_any_row};
+pub use python::{
+    check_python_aggregates, check_python_relation_determinism, is_python_udaf,
+    plan_is_deterministic, python_relation_is_deterministic,
+};
+pub use raises::{
+    conjuncts, decimal_never_raises, exact_decimal, has_subquery, is_deterministic, leakproof,
+    may_raise, runs_on_any_row,
+};
 pub use walk::{MAX_DEPTH, check_depth};

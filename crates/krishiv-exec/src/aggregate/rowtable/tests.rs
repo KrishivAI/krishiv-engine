@@ -155,6 +155,59 @@ fn a_large_merge_table_takes_the_salted_index() {
     }
 }
 
+/// Row pages and accumulators presized for each partition's groups take
+/// every merged group without growing, within their projection, and give
+/// the same groups and states as an unpresized merge; a one-partition table
+/// takes the sum.
+#[test]
+fn presized_pages_merge_without_growing() {
+    let core = core();
+    let seed = HashSeed::new(Some(5));
+    let input = |keys: Range<i64>| {
+        let mut t = RowTable::new(&core, &seed, Mode::Append, true, RADIX_BITS).unwrap();
+        for s in keys.clone().step_by(4096) {
+            apply(&mut t, &batch(&core, s..(s + 4096).min(keys.end)));
+        }
+        t
+    };
+    let inputs = [input(0..30_000), input(20_000..40_000)];
+    let plain = merged(&core, &seed, &inputs, 40_000);
+    let groups: Vec<usize> = (0..PARTS).map(|p| plain.part_len(p)).collect();
+    assert_eq!(groups.iter().sum::<usize>(), 40_000);
+
+    let mut out = RowTable::new(&core, &seed, Mode::Grow, false, RADIX_BITS).unwrap();
+    let want = out.projected_presize(40_000) + out.projected_parts(&groups, 1024);
+    out.presize(40_000).unwrap();
+    out.presize_parts(0, &groups, 1024);
+    assert!(out.memory_size() <= want, "{} > {want}", out.memory_size());
+    let caps: Vec<usize> = out.parts.iter().map(|p| p.rows.capacity()).collect();
+    for t in &inputs {
+        for p in 0..PARTS {
+            for start in (0..t.part_len(p)).step_by(1024) {
+                let end = (start + 1024).min(t.part_len(p));
+                let c = t.merge_chunk(p, start..end).unwrap();
+                out.apply_merge(t, &c).unwrap();
+            }
+        }
+    }
+    let after: Vec<usize> = out.parts.iter().map(|p| p.rows.capacity()).collect();
+    assert_eq!(after, caps, "a presized row page grew");
+    assert!(out.memory_size() <= want, "{} > {want}", out.memory_size());
+    let want_rows = plain.output_batch(&plain.ids(0..plain.len())).unwrap();
+    assert_eq!(out.output_batch(&out.ids(0..out.len())).unwrap(), want_rows);
+
+    // One partition: the sum, whatever the start.
+    let mut one = RowTable::new(&core, &seed, Mode::Grow, false, 0).unwrap();
+    let (before, add) = (one.memory_size(), one.projected_parts(&[10, 20], 1024));
+    one.presize_parts(3, &[10, 20], 1024);
+    assert!(one.parts[0].rows.capacity() >= 60 * one.stride);
+    assert!(
+        one.memory_size() <= before + add,
+        "{} > {before} + {add}",
+        one.memory_size()
+    );
+}
+
 /// A detailed profile counts the salted merge's lookups and key compares.
 #[test]
 fn a_salted_merge_counts_its_probes() {
@@ -319,7 +372,7 @@ fn modes_and_partial_duplicates() {
     assert_eq!(all.len(), 40);
     // Spilling from a position skips exactly the rows before it.
     for from in [0, 1, 17, 39, 40, 41] {
-        let mut got: Vec<u32> = append.ids_by_partition(0, from).concat();
+        let mut got: Vec<u32> = append.ids_by_partition(0, 3, from).concat();
         let mut want = append.ids(from..append.len());
         got.sort_unstable();
         want.sort_unstable();
@@ -355,7 +408,7 @@ fn modes_and_partial_duplicates() {
     assert!(e.to_string().contains("not growing"), "{e}");
 }
 
-/// After `ADAPT_ROWS` rows, unique keys switch a fixed index to
+/// By `ADAPT_ROWS` rows, unique keys switch a fixed index to
 /// append-only; keys that repeat beyond its capacity grow it to their
 /// count as soon as it has filled with enough partial duplicates, long
 /// before `ADAPT_ROWS`.
@@ -393,6 +446,47 @@ fn fixed_index_adapts() {
     let groups = repeat.groups;
     apply(&mut repeat, &batch(&core, (0..8192).map(|i| i % 10_000)));
     assert_eq!(repeat.groups, groups);
+}
+
+/// The first append decision comes after `FIRST_ADAPT_ROWS` input rows,
+/// not `ADAPT_ROWS`; keys that repeat by then keep the index, and a table
+/// that turned append-only still counts every key once the final phase
+/// merges its rows (append is permanent, so later repeats become rows).
+#[test]
+fn the_first_append_decision_comes_early() {
+    let core = core();
+    let seed = HashSeed::new(Some(2));
+    let fixed =
+        || RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, RADIX_BITS).unwrap();
+    let (mut unique, mut repeat) = (fixed(), fixed());
+    let step = 8192;
+    let mut decided_at = None;
+    for start in (0..FIRST_ADAPT_ROWS + step).step_by(step) {
+        let s = i64::try_from(start).unwrap();
+        apply(&mut unique, &batch(&core, s..s + 8192));
+        apply(
+            &mut repeat,
+            &batch(&core, (s..s + 8192).map(|i| i % 50_000)),
+        );
+        if decided_at.is_none() && unique.mode == Mode::Append {
+            decided_at = Some(start + step);
+        }
+    }
+    assert_eq!(decided_at, Some(FIRST_ADAPT_ROWS + step));
+    assert_ne!(repeat.mode, Mode::Append);
+    // Unique for the first rows, then the same keys again: the final
+    // phase's merge still makes one group per key.
+    let n = i64::try_from(FIRST_ADAPT_ROWS + step).unwrap();
+    for s in (0..n).step_by(step) {
+        apply(&mut unique, &batch(&core, s..s + 8192));
+    }
+    let mut merged = RowTable::new(&core, &seed, Mode::Grow, true, RADIX_BITS).unwrap();
+    let parts = unique.parts.len();
+    for p in 0..parts {
+        let c = unique.merge_chunk(p, 0..unique.part_len(p)).unwrap();
+        merged.apply_merge(&unique, &c).unwrap();
+    }
+    assert_eq!(merged.groups, FIRST_ADAPT_ROWS + step);
 }
 
 /// A full fixed index grows (DuckDB 2.0's rule) only once its partial
@@ -998,4 +1092,666 @@ fn split_and_release_parts() {
         s.release_part(p);
     }
     assert_eq!((s.len(), s.memory_size()), (0, 0));
+}
+
+/// A batch of nullable keys for [`core`] (`v` = 1 in every row).
+fn opt_batch(core: &AggCore, keys: &[Option<i64>]) -> Batch {
+    let v = Int64Array::from(vec![1; keys.len()]);
+    let cols: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(keys.to_vec())), Arc::new(v)];
+    Batch::new(RecordBatch::try_new(Arc::clone(&core.spec.input), cols).unwrap())
+}
+
+/// Each key's total count over a table's partial rows (count and sum agree).
+fn totals(t: &RowTable) -> std::collections::BTreeMap<Option<i64>, i64> {
+    let mut m = std::collections::BTreeMap::new();
+    for (k, c, s) in sorted(&t.output_batch(&t.ids(0..t.len())).unwrap()) {
+        assert_eq!(c, s);
+        *m.entry(k).or_insert(0) += c.unwrap();
+    }
+    m
+}
+
+/// Input clustered by the key (runs of equal keys, NULL runs among them):
+/// a row equal to the one before takes its row without a lookup, so the
+/// per-row probe looks up each run once, and every key's count is its
+/// rows, in a growing and in a fixed index that clears inside the runs.
+#[test]
+fn runs_of_equal_keys_are_looked_up_once() {
+    let core = core();
+    let seed = HashSeed::new(Some(7));
+    // 1,000 runs of 1-4 rows; every seventh run is a NULL key, and a key
+    // comes back after other runs (k % 300).
+    let mut keys = Vec::new();
+    let mut runs = 0;
+    for r in 0..1_000_i64 {
+        let k = (r % 7 != 3).then_some(r % 300);
+        let len = usize::try_from(r % 4 + 1).unwrap();
+        keys.extend(std::iter::repeat_n(k, len));
+        runs += 1;
+    }
+    // Two NULL runs never touch, so each run starts a new key.
+    let mut want = std::collections::BTreeMap::new();
+    for k in &keys {
+        *want.entry(*k).or_insert(0) += 1;
+    }
+    for mode in [Mode::Grow, Mode::Fixed { limit: 50 }] {
+        let probes = Arc::new(ProbeTotals::default());
+        let mut t = RowTable::new(&core, &seed, mode, false, RADIX_BITS)
+            .unwrap()
+            .with_probes(Some(Arc::clone(&probes)));
+        // The per-row probe, not the batch-local key map.
+        t.local_skip = 1;
+        apply(&mut t, &opt_batch(&core, &keys));
+        assert_eq!(totals(&t), want, "{mode:?}");
+        assert_eq!(probes.get().lookups, runs, "{mode:?}");
+    }
+}
+
+/// An append-only table pushes one row per row of a batch with no two
+/// equal neighbours (the path without the run check), and one row per
+/// run of a batch with runs (NULL runs among them); every key counts its
+/// rows.
+#[test]
+fn append_pushes_a_row_per_run_and_per_row_without_runs() {
+    let core = core();
+    let seed = HashSeed::new(Some(9));
+    let mut t = RowTable::new(&core, &seed, Mode::Append, true, RADIX_BITS).unwrap();
+    t.local_skip = 1;
+    // No runs: keys repeat, but never next to each other.
+    let plain: Vec<Option<i64>> = (0..500_i64).map(|i| Some(i % 250)).collect();
+    apply(&mut t, &opt_batch(&core, &plain));
+    assert_eq!(t.len(), 500);
+    // Runs of 1-3 rows, every fifth a NULL run: one row per run.
+    let mut runs = Vec::new();
+    let mut starts = 0;
+    for r in 0..300_i64 {
+        let k = (r % 5 != 2).then_some(r);
+        runs.extend(std::iter::repeat_n(k, usize::try_from(r % 3 + 1).unwrap()));
+        starts += 1;
+    }
+    apply(&mut t, &opt_batch(&core, &runs));
+    assert_eq!(t.len(), 500 + starts);
+    let mut want = std::collections::BTreeMap::new();
+    for k in plain.iter().chain(&runs) {
+        *want.entry(*k).or_insert(0) += 1;
+    }
+    assert_eq!(totals(&t), want);
+}
+
+/// Long (heap) string keys in runs: equal values sit at different heap
+/// offsets, so their encoded rows differ and each row is looked up; long
+/// values sharing a prefix stay apart; short (inline) values in runs take
+/// the run path. Every key's count is its rows.
+#[test]
+fn runs_of_string_keys_keep_their_groups() {
+    let core = core_str();
+    let seed = HashSeed::new(Some(8));
+    let long = |i: i64| format!("{i:0>200}");
+    let mut keys: Vec<Option<String>> = Vec::new();
+    for i in 0..600_i64 {
+        let k = match i % 3 {
+            0 => Some(long(i % 40)),
+            1 => Some(format!("s{}", i % 40)),
+            _ => None,
+        };
+        keys.extend(std::iter::repeat_n(k, 3));
+    }
+    let mut want = std::collections::BTreeMap::new();
+    for k in &keys {
+        *want.entry(k.clone()).or_insert(0_i64) += 1;
+    }
+    let v = Int64Array::from(vec![1; keys.len()]);
+    let cols: Vec<ArrayRef> = vec![Arc::new(StringArray::from(keys.clone())), Arc::new(v)];
+    let b = Batch::new(RecordBatch::try_new(Arc::clone(&core.spec.input), cols).unwrap());
+    for mode in [Mode::Grow, Mode::Fixed { limit: 30 }] {
+        let mut t = RowTable::new(&core, &seed, mode, false, RADIX_BITS).unwrap();
+        t.local_skip = 1;
+        apply(&mut t, &b);
+        let out = t.output_batch(&t.ids(0..t.len())).unwrap();
+        let ks = out
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        let cs = out.column(1).as_any().downcast_ref::<Int64Array>().unwrap();
+        let mut got = std::collections::BTreeMap::new();
+        for i in 0..out.num_rows() {
+            let k = ks.is_valid(i).then(|| ks.value(i).to_string());
+            *got.entry(k).or_insert(0_i64) += cs.value(i);
+        }
+        assert_eq!(got, want, "{mode:?}");
+    }
+}
+
+/// An input clustered by the key whose runs are nearly all new keys (TPC-H
+/// q18: four rows an order) turns append-only at the first decision, as
+/// a unique input does: the decision counts run starts, not rows. Runs
+/// make one row each, a run across two batches two (merged later), and
+/// the merged groups count every row. Keys repeating far apart (the same
+/// run lengths, keys cycling) keep the index.
+#[test]
+fn clustered_new_keys_turn_append_only() {
+    let core = core();
+    let seed = HashSeed::new(Some(3));
+    let fixed =
+        || RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, RADIX_BITS).unwrap();
+    let (mut runs, mut cycling) = (fixed(), fixed());
+    // Batches of 8,190 rows: runs of 4 cross the batch boundaries.
+    let step = 8190_usize;
+    let rows = 4 * FIRST_ADAPT_ROWS;
+    let mut start = 0;
+    while start < rows {
+        let s = i64::try_from(start).unwrap();
+        let e = i64::try_from((start + step).min(rows)).unwrap();
+        apply(&mut runs, &batch(&core, (s..e).map(|i| i / 4)));
+        apply(
+            &mut cycling,
+            &batch(&core, (s..e).map(|i| (i / 4) % 20_000)),
+        );
+        start += step;
+    }
+    assert_eq!(runs.mode, Mode::Append);
+    assert_ne!(cycling.mode, Mode::Append);
+    let groups = FIRST_ADAPT_ROWS;
+    // One row per run, plus one per batch whose first run continues
+    // the batch before, and the rows made before the decision.
+    assert!(runs.groups <= groups + rows / step + 1, "{}", runs.groups);
+    let mut merged = RowTable::new(&core, &seed, Mode::Grow, true, RADIX_BITS).unwrap();
+    for p in 0..runs.parts.len() {
+        let c = runs.merge_chunk(p, 0..runs.part_len(p)).unwrap();
+        merged.apply_merge(&runs, &c).unwrap();
+    }
+    assert_eq!(merged.groups, groups);
+    let t = totals(&merged);
+    assert!(t.values().all(|&c| c == 4), "{t:?}");
+}
+
+/// Feeds `rows` rows of `key(i)` in batches of 8,190.
+fn feed(t: &mut RowTable, core: &AggCore, rows: usize, key: impl Fn(i64) -> i64) {
+    let step = 8190_usize;
+    let mut start = 0;
+    while start < rows {
+        let s = i64::try_from(start).unwrap();
+        let e = i64::try_from((start + step).min(rows)).unwrap();
+        apply(t, &batch(core, (s..e).map(&key)));
+        start += step;
+    }
+}
+
+/// An input clustered by the key whose runs are all new at the first
+/// decision but whose keys then come back (TPC-DS q22: inventory by item
+/// within a week, the same items every week) turns append-only, then
+/// returns to its fixed index at the next decision: its rows stay about
+/// the runs before that decision, not one per run to the end.
+#[test]
+fn recurring_clustered_keys_return_to_the_index() {
+    let core = core();
+    let seed = HashSeed::new(Some(3));
+    let mut t = RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, RADIX_BITS).unwrap();
+    // 50,000 keys in runs of 4: a cycle (200,000 rows) outlasts the first
+    // decision's FIRST_ADAPT_ROWS.
+    let keys = 50_000_i64;
+    // The decision is taken by the first apply past FIRST_ADAPT_ROWS.
+    let first = FIRST_ADAPT_ROWS + 2 * 8190;
+    feed(&mut t, &core, first, |i| (i / 4) % keys);
+    assert_eq!(t.mode, Mode::Append);
+    let rows = 3 * ADAPT_ROWS;
+    let off = i64::try_from(first).unwrap();
+    feed(&mut t, &core, rows - first, |i| ((i + off) / 4) % keys);
+    assert!(matches!(t.mode, Mode::Fixed { .. }), "{:?}", t.mode);
+    // Append-only until the decision at ADAPT_ROWS: at most a row per run
+    // of those rows (plus batch-crossing runs), then the index.
+    assert!(
+        t.groups < ADAPT_ROWS / 4 + 2 * usize::try_from(keys).unwrap(),
+        "{}",
+        t.groups
+    );
+    let mut merged = RowTable::new(&core, &seed, Mode::Grow, true, RADIX_BITS).unwrap();
+    for p in 0..t.parts.len() {
+        let c = t.merge_chunk(p, 0..t.part_len(p)).unwrap();
+        merged.apply_merge(&t, &c).unwrap();
+    }
+    assert_eq!(merged.groups, usize::try_from(keys).unwrap());
+    let total: i64 = totals(&merged).values().sum();
+    assert_eq!(total, i64::try_from(rows).unwrap());
+}
+
+/// Runs of keys that never come back (TPC-H q18's `l_orderkey`) stay
+/// append-only through every later decision.
+#[test]
+fn clustered_new_keys_stay_append_only() {
+    let core = core();
+    let seed = HashSeed::new(Some(3));
+    let mut t = RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, RADIX_BITS).unwrap();
+    feed(&mut t, &core, 3 * ADAPT_ROWS, |i| i / 4);
+    assert_eq!(t.mode, Mode::Append);
+}
+
+/// Review 91d3ef56f finding 2: a driver whose first ~260K run starts are
+/// keys that never come back (they fill the set), then 50,000 keys that
+/// recur: the set samples more sparsely and learns them, and the table
+/// returns to its index instead of a row per run to the end.
+#[test]
+fn recurring_keys_after_a_unique_prefix_return_to_the_index() {
+    let core = core();
+    let seed = HashSeed::new(Some(3));
+    let mut t = RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, RADIX_BITS).unwrap();
+    let prefix = 1 << 20;
+    feed(&mut t, &core, prefix, |i| i / 4);
+    assert_eq!(t.mode, Mode::Append);
+    let keys = 50_000_i64;
+    let rows = 3 << 20;
+    feed(&mut t, &core, rows, |i| (1 << 40) | ((i / 4) % keys));
+    // The restored index is sized for the recurring keys (131,072 slots at load 2/3, the first
+    // size that holds 50,000), not the starting limit: an index that returned at 1,024 and grew
+    // from there would end at another limit (349,525).
+    assert_eq!(t.mode, Mode::Fixed { limit: 87_381 });
+    let (_, _, _, level, _) = t.adapt.as_ref().unwrap().recur.state();
+    assert!(level > 0, "the full set never sampled more sparsely");
+    // The prefix's runs, then at most two decisions' worth of runs
+    // appended before the index returned: not a row per run to the end.
+    assert!(
+        t.groups < (prefix + 2 * ADAPT_ROWS) / 4 + 2 * usize::try_from(keys).unwrap(),
+        "{}",
+        t.groups
+    );
+}
+
+/// Keys that recur but are more than the largest index holds (TPC-H q13 at
+/// SF100: ~10M keys) stay append-only: an index over them would clear all
+/// the time.
+#[test]
+fn recurring_keys_beyond_the_largest_index_stay_append_only() {
+    let core = core();
+    let seed = HashSeed::new(Some(3));
+    let mut t = RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, RADIX_BITS).unwrap();
+    let keys = 600_000_i64;
+    feed(&mut t, &core, 3 * ADAPT_ROWS, |i| i % keys);
+    assert_eq!(t.mode, Mode::Append);
+    let r = &t.adapt.as_ref().unwrap().recur;
+    assert!(r.interval_keys() > RECUR_KEYS, "{}", r.interval_keys());
+}
+
+/// A full set keeps learning: after its first keys stop coming, keys that
+/// repeat are found again (hits) at a sparser rate.
+#[test]
+fn a_full_set_learns_new_keys() {
+    // splitmix64: hash bits as random as the table's.
+    let h = |k: u64| {
+        let mut z = k.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let mut r = Recur::new();
+    r.start();
+    // About 15,600 sampled keys at level 0: the set fills several times.
+    for k in 0..1_000_000 {
+        r.add(h(k));
+    }
+    let (_, _, _, level, _) = r.state();
+    assert!(level >= 2, "{level}");
+    r.next_interval();
+    // New keys, three times over: misses the first time, hits after.
+    for _ in 0..3 {
+        for k in 2_000_000..2_200_000 {
+            r.add(h(k));
+        }
+    }
+    assert!(r.recurs(), "{:?}", (r.sampled, r.hits));
+}
+
+/// Review 1c5fc2e2c finding 1: a long unique prefix (26M run starts, a
+/// million an interval) leaves the rate where the last two intervals' keys
+/// fit, not where the whole history would, so later recurring keys in 4-row
+/// runs are still sampled often enough to be found.
+#[test]
+fn a_long_unique_prefix_still_learns_recurring_keys() {
+    let h = |k: u64| {
+        let mut z = k.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let mut r = Recur::new();
+    r.start();
+    for k in 0..26_000_000_u64 {
+        r.add(h(k));
+        if k % 1_000_000 == 999_999 {
+            r.next_interval();
+        }
+    }
+    let (_, _, _, level, _) = r.state();
+    assert!(level <= 5, "{level}");
+    let hashes: Vec<u64> = (0..1_000_000_u64)
+        .map(|i| h((1 << 40) | ((i / 4) % 50_000)))
+        .collect();
+    for _ in 0..2 {
+        r.next_interval();
+        r.add_runs(&hashes, None);
+    }
+    assert!(r.recurs(), "{:?}", (r.sampled, r.hits, r.state().3));
+}
+
+/// Review 91d3ef56f finding 3: a small table allocates no set, and its
+/// projection covers the set's start.
+#[test]
+fn a_small_table_has_no_run_start_set() {
+    let core = core();
+    let seed = HashSeed::new(Some(3));
+    let mut t = RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, RADIX_BITS).unwrap();
+    feed(&mut t, &core, 100, |i| i);
+    assert_eq!(t.adapt.as_ref().unwrap().recur.bytes(), 0);
+    let before = t.projected_sketch_bytes(SKETCH_ROWS, true);
+    // A batch without one hash per row (the direct path) never starts the set: none is charged.
+    assert_eq!(
+        before - t.projected_sketch_bytes(SKETCH_ROWS, false),
+        Recur::BYTES
+    );
+    feed(&mut t, &core, SKETCH_ROWS, |i| i);
+    assert_eq!(t.adapt.as_ref().unwrap().recur.bytes(), Recur::BYTES);
+    assert!(
+        before >= t.sketch_bytes(),
+        "{before} < {}",
+        t.sketch_bytes()
+    );
+}
+
+/// Review 91d3ef56f nit: once back on its index, a table whose run starts
+/// recur does not turn append-only again even where the whole input's
+/// distinct keys per run still look unique (a long unique prefix); without
+/// recurring run starts it would.
+#[test]
+fn a_returned_table_stays_fixed_while_keys_recur() {
+    let core = core();
+    let seed = HashSeed::new(Some(3));
+    let mut t = RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, RADIX_BITS).unwrap();
+    let keys = 50_000_i64;
+    feed(&mut t, &core, 3 * ADAPT_ROWS, |i| (i / 4) % keys);
+    assert!(matches!(t.mode, Mode::Fixed { .. }), "{:?}", t.mode);
+    // A decision is due, and the whole input looks unique per run.
+    let a = t.adapt.as_mut().unwrap();
+    a.next = a.rows;
+    a.runs = 1;
+    assert!(a.recur.recurs());
+    assert!(matches!(t.next_mode(), Mode::Fixed { .. }));
+    t.adapt.as_mut().unwrap().recur.next_interval();
+    assert_eq!(t.next_mode(), Mode::Append);
+}
+
+/// The row-at-a-time sampling `Recur::add_runs` replaced: every hash that
+/// starts a run and has its sample bits clear at the set's level.
+fn add_runs_reference(r: &mut Recur, hashes: &[u64], mut last: Option<u64>) {
+    for &h in hashes {
+        if last != Some(h) && (h >> 16) & r.mask() == 0 {
+            r.add(h);
+        }
+        last = Some(h);
+    }
+}
+
+proptest::proptest! {
+    /// The chunked sampling samples the run starts the row-at-a-time loop
+    /// does: runs across chunks of 8 and across batches, sampled or not.
+    #[test]
+    fn chunked_run_sampling_matches_rows(
+        rows in proptest::collection::vec((0_u64..6, proptest::bool::ANY), 0..300),
+        cuts in proptest::collection::vec(0_usize..300, 0..4),
+    ) {
+        // A few keys, so runs and repeats are common; a key is sampled
+        // when its bits 16..22 are clear.
+        let hashes: Vec<u64> = rows
+            .iter()
+            .map(|&(k, sampled)| ((k + 1) << 32) | if sampled { 0 } else { 1 << 16 })
+            .collect();
+        let mut cuts: Vec<usize> = cuts.into_iter().map(|c| c.min(hashes.len())).collect();
+        cuts.push(0);
+        cuts.push(hashes.len());
+        cuts.sort_unstable();
+        let (mut a, mut b) = (Recur::new(), Recur::new());
+        a.start();
+        b.start();
+        let mut last = None;
+        for w in cuts.windows(2) {
+            let batch = &hashes[w[0]..w[1]];
+            a.add_runs(batch, last);
+            add_runs_reference(&mut b, batch, last);
+            last = batch.last().copied().or(last);
+        }
+        proptest::prop_assert_eq!(a.state(), b.state());
+    }
+}
+
+/// A table grouping by `k` with `hll_sketch_agg(v)` at lgK 12, raw or final.
+fn hll_core(output: AggregateOutput) -> Arc<AggCore> {
+    let s = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int64, true),
+        Field::new("v", DataType::Int64, true),
+    ]));
+    let spec = AggregateSpec {
+        input: Arc::clone(&s),
+        group_by: vec![0],
+        aggregates: vec![AggregateExpr::new(
+            AggregateFunction::HllSketchAgg { lg_k: 12 },
+            1,
+            DataType::Binary,
+            "h",
+        )],
+        output,
+        ansi: true,
+        spill: None,
+        require_unit_weights: false,
+        legacy_statistical: false,
+        udafs: None,
+    };
+    Arc::new(AggCore::new(spec).unwrap())
+}
+
+/// `groups` keys with `per_group` distinct values each.
+fn hll_batch(core: &AggCore, groups: i64, per_group: i64) -> Batch {
+    let (mut k, mut v) = (Vec::new(), Vec::new());
+    for d in 0..per_group {
+        for g in 0..groups {
+            k.push(g);
+            v.push(d);
+        }
+    }
+    let cols: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(k)), Arc::new(Int64Array::from(v))];
+    Batch::new(RecordBatch::try_new(Arc::clone(&core.spec.input), cols).unwrap())
+}
+
+/// Review 5e55d3e29 finding 1: over several radix partitions, the projection before a batch of new groups is at
+/// least the table's size after it, whether every group's sketch reaches the registers in this batch (raw values)
+/// or arrives there already (partial states). Partition 0's groups alone, which is all the old bound saw, would
+/// not do: the table is empty.
+#[test]
+fn hll_sketches_are_projected_over_every_partition_of_a_new_batch() {
+    let seed = HashSeed::new(Some(4));
+    // Raw: 1,024 new groups, 500 distinct values each, so each reaches the registers.
+    let raw = hll_core(AggregateOutput::Partial);
+    let mut partial = RowTable::new(&raw, &seed, Mode::Grow, false, RADIX_BITS).unwrap();
+    assert_eq!(partial.part_count(), PARTS);
+    apply(&mut partial, &hll_batch(&raw, 1_024, 500));
+    assert!(
+        partial.memory_size() >= 1_024 * 4_096,
+        "{}",
+        partial.memory_size()
+    );
+    // States: the partial's sketches, all in registers, into an empty final table.
+    let refs = partial.ids(0..partial.len());
+    let states = Batch::new(partial.state_batch(&refs).unwrap());
+    let fin = hll_core(AggregateOutput::Final);
+    let mut table = RowTable::new(&fin, &seed, Mode::Grow, false, RADIX_BITS).unwrap();
+    let p = table.prepare(&states, true).unwrap();
+    let want = table.projected(&p);
+    table.apply(&p).unwrap();
+    assert!(
+        table.memory_size() <= want,
+        "{} > {want}",
+        table.memory_size()
+    );
+    assert!(table.memory_size() >= 1_024 * 4_096);
+}
+
+/// Review 023ffd9ab: a low-cardinality `GROUP BY` whose sketches are all at the registers reserves little for a
+/// further raw batch: the groups have no room to grow, and the fresh-group terms are per row, not per sketch.
+#[test]
+fn full_sketches_project_little_for_a_further_batch() {
+    let seed = HashSeed::new(Some(4));
+    let core = hll_core(AggregateOutput::Partial);
+    let mut t = RowTable::new(&core, &seed, Mode::Grow, false, RADIX_BITS).unwrap();
+    apply(&mut t, &hll_batch(&core, 10, 3_000));
+    assert!(t.memory_size() >= 10 * 4_096, "{}", t.memory_size());
+    let again = t.prepare(&hll_batch(&core, 10, 820), false).unwrap();
+    let (before, projected) = (t.memory_size(), t.projected(&again));
+    // 8,200 rows over 10 groups: the real growth is none. The old bound was rows * the registers (34 MB).
+    assert!(
+        projected - before < 3 << 20,
+        "{} bytes over {before}",
+        projected - before
+    );
+    t.apply(&again).unwrap();
+    assert!(t.memory_size() <= projected);
+}
+
+/// An append-only table returns to an index that holds the interval's recurring keys at load
+/// 2/3, never a smaller one than it had, and never past the largest index.
+#[test]
+fn a_restored_index_holds_the_recurring_working_set() {
+    assert_eq!(RowTable::restored_limit(21_845, 1_000), 21_845);
+    let limit = RowTable::restored_limit(21_845, 50_000);
+    assert!(limit >= 50_000, "{limit}");
+    assert_eq!(limit, (1 << 17) * 2 / 3);
+    assert_eq!(RowTable::restored_limit(21_845, RECUR_KEYS), RECUR_KEYS);
+    assert_eq!(RowTable::restored_limit(1, usize::MAX / 2), RECUR_KEYS);
+}
+
+/// The append loop specialized by stride (E2) gives the rows and refs of
+/// the general loop, for strides 24 and 32, with and without runs and
+/// NULL keys.
+#[test]
+fn the_fixed_stride_append_loop_matches_the_general_one() {
+    let shape = |fields: Vec<Field>| {
+        let n = fields.len();
+        let spec = AggregateSpec {
+            input: Arc::new(Schema::new(fields)),
+            group_by: (0..n).collect(),
+            aggregates: vec![AggregateExpr::count_star("c")],
+            ..core().spec.clone()
+        };
+        Arc::new(AggCore::new(spec).unwrap())
+    };
+    let cores = [
+        shape(vec![Field::new("a", DataType::Int64, true)]),
+        shape(vec![
+            Field::new("a", DataType::Int64, true),
+            Field::new("b", DataType::Int64, true),
+        ]),
+    ];
+    let seed = HashSeed::new(Some(5));
+    let mut strides = Vec::new();
+    for core in &cores {
+        let n = core.spec.input.fields().len();
+        let nullable = core.spec.input.field(0).is_nullable();
+        // Runs of 1-3 equal keys; the second batch has no runs.
+        let runs: Vec<i64> = (0..3000_i64).map(|i| i / (1 + i % 3)).collect();
+        let plain: Vec<i64> = (0..3000_i64).map(|i| i * 7).collect();
+        for keys in [runs, plain] {
+            let col = |shift: i64| -> ArrayRef {
+                Arc::new(Int64Array::from_iter(
+                    keys.iter()
+                        .map(|&k| (!nullable || k % 11 != 5).then_some(k + shift)),
+                ))
+            };
+            let cols: Vec<ArrayRef> = (0..n).map(|c| col(c as i64)).collect();
+            let encoded = layout(core).unwrap().encode(&cols).unwrap();
+            let mut fast = RowTable::new(core, &seed, Mode::Append, true, RADIX_BITS).unwrap();
+            let mut general = RowTable::new(core, &seed, Mode::Append, true, RADIX_BITS).unwrap();
+            strides.push(fast.stride);
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            fast.lookup(&encoded, &mut a).unwrap();
+            general.append_rows(&encoded, &mut b).unwrap();
+            assert_eq!(a, b);
+            assert_eq!(fast.len(), general.len());
+            assert!(fast.len() < keys.len() || keys.windows(2).all(|w| w[0] != w[1]));
+            for (i, &r) in a.iter().enumerate() {
+                let row = row_at(&fast.parts, fast.stride, fast.refs, r);
+                assert_eq!(row, encoded.row(i), "row {i}");
+            }
+        }
+    }
+    strides.dedup();
+    assert_eq!(strides, [24, 32]);
+}
+
+/// The first decision sets the early-widening rate from the input sample's
+/// new distinct keys since `FIRST_ADAPT_ROWS / 2`: an input still bringing
+/// new keys (half its rows) is due to widen at `FIRST_ADAPT_ROWS`, one whose
+/// keys were all seen by then (TPC-DS q22's) is not, though its cleared
+/// index made rows of them.
+#[test]
+fn the_first_decision_widens_an_input_of_new_keys_early() {
+    let core = core();
+    let seed = HashSeed::new(Some(2));
+    let fixed = || {
+        RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, 0)
+            .unwrap()
+            .widening(RADIX_BITS, WIDEN_GROUPS)
+    };
+    let (mut fresh, mut seen) = (fixed(), fixed());
+    let step = 8192;
+    for start in (0..FIRST_ADAPT_ROWS + step).step_by(step) {
+        let s = i64::try_from(start).unwrap();
+        // Every other row a new key, the rows between from 1,000 keys.
+        apply(
+            &mut fresh,
+            &batch(
+                &core,
+                (s..s + 8192).map(|i| {
+                    if i % 2 == 0 {
+                        i
+                    } else {
+                        -i64::try_from(mix(i.unsigned_abs()) % 1000).unwrap() - 1
+                    }
+                }),
+            ),
+        );
+        apply(&mut seen, &batch(&core, (s..s + 8192).map(|i| i % 50_000)));
+    }
+    let early = |t: &RowTable| t.adapt.as_ref().is_some_and(|a| a.early);
+    assert!(
+        early(&fresh),
+        "{:?}",
+        fresh.adapt.as_ref().map(|a| (a.half, a.rows))
+    );
+    assert!(fresh.wants_widen_early());
+    assert!(!early(&seen));
+}
+
+/// Batches larger than `FIRST_ADAPT_ROWS / 2` still decide early: the half
+/// sample is taken before the batch that crosses it, so a batch that crosses
+/// both marks at once leaves the first decision a window of one batch, not of
+/// none (which gave a rate of 0).
+#[test]
+fn the_first_decision_widens_early_after_batches_past_half_its_rows() {
+    let core = core();
+    let seed = HashSeed::new(Some(2));
+    let step = FIRST_ADAPT_ROWS * 3 / 4;
+    for batches in [1, 2] {
+        let mut t = RowTable::new(&core, &seed, Mode::Fixed { limit: 1024 }, true, 0)
+            .unwrap()
+            .widening(RADIX_BITS, WIDEN_GROUPS);
+        // One batch of 1.5 * FIRST_ADAPT_ROWS crosses both marks; two of 0.75 * cross one each.
+        let len = if batches == 1 { step * 2 } else { step };
+        for b in 0..batches {
+            let s = i64::try_from(b * len).unwrap();
+            let n = i64::try_from(len).unwrap();
+            apply(&mut t, &batch(&core, s..s + n));
+        }
+        // The decision runs when the next batch comes in.
+        let s = i64::try_from(batches * len).unwrap();
+        apply(&mut t, &batch(&core, s..s + 1024));
+        let a = t.adapt.as_ref().unwrap();
+        assert!(a.early, "{batches} batch(es): {:?}", (a.half, a.rows));
+    }
 }

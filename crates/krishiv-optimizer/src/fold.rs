@@ -245,6 +245,10 @@ pub(crate) fn compare_values(x: &Literal, y: &Literal) -> Option<Ordering> {
                 |v: i128, from: u8| v.checked_mul(10_i128.checked_pow(u32::from(scale - from))?);
             up(*a, s.scale())?.cmp(&up(*b, t.scale())?)
         }
+        // Not foldable: nested values are not ordered here, nor are mixed types.
+        (Literal::Array { .. } | Literal::KeyValueMap { .. } | Literal::Struct { .. }, _) => {
+            return None;
+        }
         _ => return None,
     })
 }
@@ -363,6 +367,9 @@ pub(crate) fn literal_type(l: &Literal) -> Option<DataType> {
         Literal::Date(_) => DataType::Date,
         Literal::Timestamp(_) => DataType::Timestamp,
         Literal::TimestampNtz(_) => DataType::TimestampNtz,
+        Literal::Array { .. } | Literal::KeyValueMap { .. } | Literal::Struct { .. } => {
+            return l.data_type();
+        }
         _ => return None,
     })
 }
@@ -401,6 +408,11 @@ fn to_array(l: &Literal) -> Option<ArrayRef> {
         Literal::String(v) => Arc::new(StringArray::from(vec![v.as_str()])),
         Literal::Date(v) => Arc::new(Date32Array::from(vec![*v])),
         Literal::TimestampNtz(v) => Arc::new(TimestampMicrosecondArray::from(vec![*v])),
+        // Not foldable: nested values have no one-row form here, so a cast or
+        // call over one stays as written.
+        Literal::Array { .. } | Literal::KeyValueMap { .. } | Literal::Struct { .. } => {
+            return None;
+        }
         _ => return None,
     })
 }
@@ -499,6 +511,54 @@ pub(crate) fn fold_plan(p: Arc<LogicalPlan>, ctx: &UdfFoldCtx<'_>) -> Arc<Logica
     }
 }
 
+/// A `vector_*` call whose argument is `array(l1, l2, ...)` over literals reads one array literal instead. Left as a
+/// call, the constructor broadcasts every element to the batch's rows, which copies a written-out query vector once per
+/// row before the kernel reads it (P3-T077 section 8.4). Only vector calls are rewritten: the percentile aggregates
+/// and the interval code read `array(...)` as written.
+fn fold_vector_arguments(e: &Arc<Expr>, f: &ResolvedFunction) -> Arc<Expr> {
+    let args: Vec<Arc<Expr>> = f.args.iter().map(fold_array_constructor).collect();
+    if args.iter().zip(&f.args).all(|(a, b)| Arc::ptr_eq(a, b)) {
+        return Arc::clone(e);
+    }
+    let mut folded = f.clone();
+    folded.args = args;
+    Arc::new(Expr {
+        node: ExprNode::Resolved(ResolvedExpr::Function(folded)),
+        ..(**e).clone()
+    })
+}
+
+/// `array(l1, l2, ...)` over literals as one array literal; anything else unchanged.
+fn fold_array_constructor(e: &Arc<Expr>) -> Arc<Expr> {
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node else {
+        return Arc::clone(e);
+    };
+    if !matches!(f.id, FunctionId::Registry { .. }) || !f.id.name().eq_ignore_ascii_case("array") {
+        return Arc::clone(e);
+    }
+    let DataType::Array(array_type) = &f.data_type else {
+        return Arc::clone(e);
+    };
+    if f.kind != FunctionKind::Scalar || f.distinct || f.filter.is_some() || f.args.is_empty() {
+        return Arc::clone(e);
+    }
+    let elements = f
+        .args
+        .iter()
+        .map(|a| match &a.node {
+            ExprNode::Literal(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(elements) = elements else {
+        return Arc::clone(e);
+    };
+    match Literal::array((**array_type).clone(), elements) {
+        Ok(l) => lit(l),
+        Err(_) => Arc::clone(e),
+    }
+}
+
 /// Whether `e` holds an `EvalMode` pinned to an ANSI mode other than `ansi`.
 fn pins_other_mode(e: &Expr, ansi: bool) -> bool {
     if let ExprNode::Resolved(ResolvedExpr::EvalMode { ansi: pinned, .. }) = &e.node
@@ -522,6 +582,9 @@ fn fold_udf(e: &Arc<Expr>, ctx: &UdfFoldCtx<'_>) -> Arc<Expr> {
         && f.id.name().eq_ignore_ascii_case("aes_encrypt")
     {
         return fold_aes_encrypt(e, f, ctx);
+    }
+    if matches!(f.id, FunctionId::Registry { .. }) && f.id.name().starts_with("vector_") {
+        return fold_vector_arguments(e, f);
     }
     let FunctionId::Udf { name, version } = &f.id else {
         return Arc::clone(e);
@@ -723,6 +786,8 @@ mod tests {
     use krishiv_plan::{Builtin, CastMode, Literal};
     use krishiv_types::{DataType, DecimalType};
 
+    use std::sync::Arc;
+
     use super::{arith, compare_values, fold_cast, lit, negate};
 
     fn dec(unscaled: i128, p: u32, s: u32) -> Literal {
@@ -730,6 +795,38 @@ mod tests {
             unscaled,
             data_type: DecimalType::try_new(p, s).unwrap(),
         }
+    }
+
+    #[test]
+    fn nested_literals_are_left_intact() {
+        use krishiv_plan::Expr;
+        use krishiv_types::ArrayType;
+
+        let array = |v: i32| {
+            Literal::array(
+                ArrayType::new(DataType::Integer, true),
+                vec![Literal::Integer(v)],
+            )
+            .unwrap()
+        };
+        // They have no ordering and no one-row form here, so nothing over
+        // them folds, but their type is known.
+        assert_eq!(compare_values(&array(1), &array(1)), None);
+        assert_eq!(
+            fold_cast(&array(1), &DataType::String, CastMode::Ansi),
+            None
+        );
+        assert_eq!(
+            super::literal_type(&array(1)),
+            Some(ArrayType::new(DataType::Integer, true).into())
+        );
+        // `array(1) = array(1)` stays a call; the literals are not touched.
+        let eq = Arc::new(Expr::builtin(
+            Builtin::Eq,
+            vec![Expr::from(array(1)), Expr::from(array(1))],
+        ));
+        let folded = super::fold(&eq);
+        assert!(Arc::ptr_eq(&eq, &folded) || *folded == *eq);
     }
 
     #[test]

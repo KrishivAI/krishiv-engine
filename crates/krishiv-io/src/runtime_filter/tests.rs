@@ -46,6 +46,64 @@ mod unit {
             .collect()
     }
 
+    /// A Bloom filter past the caches probes in batches with prefetches
+    /// (study 18 §R4), for fixed-width and string keys alike: every key
+    /// added passes, NULLs and keys outside the range do not, and few
+    /// others do.
+    #[test]
+    fn large_bloom_filters_probe_in_batches_without_false_negatives() {
+        let opts = KeyFilterOptions {
+            max_values: 0,
+            exact_max_values: 0,
+            bloom: true,
+            bloom_max_items: u64::MAX,
+            bloom_max_bytes: 64 << 20,
+            ..KeyFilterOptions::default()
+        };
+        // Past `PREFETCH_ABOVE_BYTES`, so `check_batch` takes the batched,
+        // prefetching path (smaller filters probe row by row).
+        let n = 1_000_000i64;
+        let ints = Int64Array::from_iter_values((0..n).map(|i| i * 2));
+        let strings = StringViewArray::from_iter_values((0..n).map(|i| format!("k{:08}", i * 2)));
+        for keys in [&ints as &dyn Array, &strings] {
+            let mut b = KeyFilterBuilder::new(keys.data_type().clone(), opts)
+                .unwrap_or_else(|| panic!("{}", keys.data_type()));
+            b.add(keys, None).unwrap_or_else(|e| panic!("{e}"));
+            let f = b.finish();
+            assert!(
+                matches!(f.form(), FilterForm::Bloom(_))
+                    && f.bloom_bytes()
+                        .is_some_and(|b| b > crate::runtime_filter::bloom::PREFETCH_ABOVE_BYTES),
+                "{:?} {:?}",
+                f.form(),
+                f.bloom_bytes()
+            );
+            assert!(pass(&f, keys).iter().all(|&p| p), "no false negative");
+        }
+        let ints_f = {
+            let mut b =
+                KeyFilterBuilder::new(DataType::Int64, opts).unwrap_or_else(|| panic!("int"));
+            b.add(&ints, None).unwrap_or_else(|e| panic!("{e}"));
+            b.finish()
+        };
+        let odd = Int64Array::from_iter_values((0..20_000i64).map(|i| i * 2 + 1));
+        let passed = pass(&ints_f, &odd).iter().filter(|&&p| p).count();
+        assert!(passed < 1_000, "{passed} of 20000 absent keys pass");
+        let strings_f = {
+            let mut b =
+                KeyFilterBuilder::new(DataType::Utf8View, opts).unwrap_or_else(|| panic!("str"));
+            b.add(&strings, None).unwrap_or_else(|e| panic!("{e}"));
+            b.finish()
+        };
+        let probe =
+            StringViewArray::from(vec![Some("k00000002"), None, Some("zz"), Some("k00000004")]);
+        assert_eq!(pass(&strings_f, &probe), [true, false, false, true]);
+        let absent =
+            StringViewArray::from_iter_values((0..20_000i64).map(|i| format!("k{:08}", i * 2 + 1)));
+        let passed = pass(&strings_f, &absent).iter().filter(|&&p| p).count();
+        assert!(passed < 1_000, "{passed} of 20000 absent strings pass");
+    }
+
     #[test]
     fn widenings_are_exactly_the_lossless_ones() {
         use DataType as D;
@@ -62,8 +120,8 @@ mod unit {
             (D::LargeUtf8, D::Utf8),
             (D::BinaryView, D::Binary),
             (
-                D::Timestamp(TimeUnit::Microsecond, None),
                 D::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+                D::Timestamp(TimeUnit::Microsecond, Some("Asia/Kolkata".into())),
             ),
             (D::Date32, D::Date32),
         ];
@@ -86,6 +144,15 @@ mod unit {
             ),
             (D::Int64, D::Utf8),
             (D::Null, D::Null),
+            // NTZ <-> TIMESTAMP shifts by the session zone's offset.
+            (
+                D::Timestamp(TimeUnit::Microsecond, None),
+                D::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            ),
+            (
+                D::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+                D::Timestamp(TimeUnit::Microsecond, None),
+            ),
         ];
         for (f, t) in &no {
             assert!(!widens_to(f, t), "{f} -> {t}");
@@ -253,8 +320,12 @@ mod unit {
         assert_eq!(pass(&d, &Date32Array::from(vec![15, 20])), [false, true]);
         let ts = TimestampMicrosecondArray::from(vec![7]).with_timezone("UTC");
         let t = build(&ts, 0);
-        let probe = TimestampMicrosecondArray::from(vec![7, 8]);
+        let probe = TimestampMicrosecondArray::from(vec![7, 8]).with_timezone("UTC");
         assert_eq!(pass(&t, &probe), [true, false]);
+        // A `TIMESTAMP_NTZ` column is not the zoned key's values (the cast
+        // between them shifts by the session zone): it is not filtered.
+        let ntz = TimestampMicrosecondArray::from(vec![7, 8]);
+        assert!(t.evaluate(&ntz).is_none());
         assert_eq!(
             t.range_scalars().map(|r| r.0),
             Some(ScalarValue::TimestampMicros(7))
@@ -374,6 +445,108 @@ mod unit {
         assert_eq!(
             s1.finish().range_scalars(),
             Some((ScalarValue::Utf8("a".into()), ScalarValue::Utf8("z".into())))
+        );
+    }
+
+    /// A producer that can no longer hold its hashes drains them into a
+    /// fixed Bloom (`bloom_spill_bytes`, q09 SF1000): past `bloom_max_items`
+    /// the drained builder keeps collecting, partials merge past the cap,
+    /// and the published Bloom passes every key added; drained hashes with
+    /// no filter, or a partial that lost its hashes, publish no Bloom.
+    #[test]
+    fn drained_hashes_publish_a_fixed_bloom_past_the_cap() {
+        let opts = KeyFilterOptions {
+            max_values: 0,
+            exact_max_values: 0,
+            bloom_max_items: 1000,
+            bloom_spill_bytes: Some(64 << 10),
+            ..KeyFilterOptions::default()
+        };
+        let keys = |from: i64| Int64Array::from_iter_values((from..from + 4000).map(|i| i * 7919));
+        let new = || KeyFilterBuilder::new(DataType::Int64, opts).unwrap_or_else(|| panic!());
+        let mut fixed = RuntimeBloom::with_bytes(64 << 10);
+        let drain = |b: &mut KeyFilterBuilder, fixed: &mut RuntimeBloom| {
+            for h in b.drain_hashes().unwrap_or_else(|| panic!("no hashes")) {
+                fixed.insert_hash(h);
+            }
+        };
+        // Without a fixed filter, past the cap the hashes go; with one,
+        // they stay for the owner to drain or drop.
+        let mut plain = KeyFilterBuilder::new(
+            DataType::Int64,
+            KeyFilterOptions {
+                bloom_spill_bytes: None,
+                ..opts
+            },
+        )
+        .unwrap_or_else(|| panic!());
+        plain.add(&keys(0), None).unwrap_or_else(|e| panic!("{e}"));
+        assert!(plain.past_bloom_cap() && !plain.has_hashes());
+        // With the option but no owner keeping the filter (an exchange's
+        // collected filter), the hashes still go past the cap, and in a
+        // merge past it.
+        let mut unowned = new();
+        unowned
+            .add(&keys(0), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!unowned.has_hashes(), "an unowned builder kept its hashes");
+        let (mut m1, mut m2) = (new(), new());
+        m1.add(&keys(0).slice(0, 600), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        m2.add(&keys(0).slice(600, 600), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        m1.merge(m2);
+        assert!(!m1.has_hashes(), "an unowned merge kept its hashes");
+        let mut owned = new();
+        owned.keep_hashes_past_cap();
+        owned.add(&keys(0), None).unwrap_or_else(|e| panic!("{e}"));
+        assert!(owned.past_bloom_cap() && owned.has_hashes() && !owned.is_drained());
+        assert_eq!(owned.rows(), 4000);
+        // Drained before the cap: hashes are kept past it.
+        let (mut a, mut b) = (new(), new());
+        a.add(&keys(0).slice(0, 500), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        drain(&mut a, &mut fixed);
+        a.add(&keys(0).slice(500, 3500), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(a.is_drained() && a.has_hashes() && a.past_bloom_cap());
+        drain(&mut a, &mut fixed);
+        b.add(&keys(4000).slice(0, 800), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let lost = b.clone();
+        a.merge(b);
+        assert!(
+            a.has_hashes(),
+            "a merge past the cap dropped drained hashes"
+        );
+        let all = keys(0);
+        let more = keys(4000).slice(0, 800);
+        // Without the fixed filter: no Bloom (its hashes alone miss keys).
+        assert_eq!(a.clone().finish().bloom_bytes(), None);
+        let f = a.finish_with(Some(fixed.clone()));
+        assert_eq!(f.bloom_bytes(), Some(64 << 10));
+        assert!(pass(&f, &all).iter().all(|&p| p), "a drained key fails");
+        assert!(pass(&f, &more).iter().all(|&p| p), "a merged key fails");
+        let outside = Int64Array::from_iter_values((0..4000).map(|i| i * 7919 + 1));
+        let fp = pass(&f, &outside).iter().filter(|&&p| p).count();
+        assert!(fp < 400, "{fp} false positives of 4000");
+        // A partial that lost its hashes: the merged filter has none.
+        let mut c = new();
+        c.add(&keys(0).slice(0, 10), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        drain(&mut c, &mut fixed);
+        let mut dropped = lost;
+        dropped.drop_hashes();
+        c.merge(dropped);
+        assert_eq!(c.finish_with(Some(fixed)).bloom_bytes(), None);
+        // Too small a fixed filter for the rows: no Bloom.
+        let mut d = new();
+        drain(&mut d, &mut RuntimeBloom::with_bytes(32));
+        d.add(&keys(0), None).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            d.finish_with(Some(RuntimeBloom::with_bytes(32)))
+                .bloom_bytes(),
+            None
         );
     }
 

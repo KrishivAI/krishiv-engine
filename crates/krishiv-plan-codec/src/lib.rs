@@ -66,7 +66,15 @@
 
 mod arrow;
 mod decode;
+mod decode_aggregate;
+mod decode_asof;
+mod decode_bucket;
+mod decode_sketch;
+mod decode_tail;
+mod decode_udt;
 mod encode;
+mod encode_filter;
+mod encode_sketch;
 mod error;
 pub mod features;
 /// The generated protobuf types of `krishiv.plan.v1`.

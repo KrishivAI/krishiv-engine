@@ -467,6 +467,7 @@ fn no_relation_bypasses_the_policy() {
             format: "parquet".to_owned(),
             paths,
             options: std::collections::BTreeMap::new(),
+            schema: None,
         }))
     };
     let key = [("l_orderkey", DataType::Long)];
@@ -512,6 +513,7 @@ fn no_relation_bypasses_the_policy() {
             format: "parquet".to_owned(),
             paths: path(),
             options: std::collections::BTreeMap::new(),
+            schema: None,
         },
         output: Vec::new(),
         version: None,
@@ -585,6 +587,167 @@ fn catalog_failures_hide_the_provider_text() {
     assert!(!format!("{e} {e:?}").contains("Canary"));
 }
 
+/// A catalog that refuses for want of a delegated user token (P3-T067 §3.3).
+struct NoUserToken;
+
+impl crate::analyzer::Catalog for NoUserToken {
+    fn name(&self) -> &str {
+        "spark_catalog"
+    }
+
+    fn epoch(&self) -> u64 {
+        0
+    }
+
+    fn load_table<'a>(
+        &'a self,
+        _: &'a crate::analyzer::TableIdent,
+        _: Option<TableVersion>,
+        _: crate::analyzer::NameForm,
+    ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
+        let e = krishiv_common::error::KrishivCatalogDelegationUnavailable {
+            catalog: "`lake`".to_owned(),
+            reason: "this session authenticated with `token`".to_owned(),
+        };
+        Box::pin(std::future::ready(Err(e.into())))
+    }
+}
+
+/// A catalog whose delegated exchanges reached their limit (P3-T067 §3.3).
+struct ExchangeLimit;
+
+impl crate::analyzer::Catalog for ExchangeLimit {
+    fn name(&self) -> &str {
+        "spark_catalog"
+    }
+
+    fn epoch(&self) -> u64 {
+        0
+    }
+
+    fn load_table<'a>(
+        &'a self,
+        _: &'a crate::analyzer::TableIdent,
+        _: Option<TableVersion>,
+        _: crate::analyzer::NameForm,
+    ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
+        let e = krishiv_common::error::KrishivCatalogLimitExceeded {
+            source: "Delegated access to the catalog `lake` for this user".to_owned(),
+            limit: "token exchanges in a minute".to_owned(),
+            value: "60".to_owned(),
+            config: "a higher `krishiv.catalog.delegation.maxExchangesPerMinute`".to_owned(),
+        };
+        Box::pin(std::future::ready(Err(e.into())))
+    }
+}
+
+/// A catalog whose every table load fails with the error `make` builds.
+struct Raises(fn() -> KrishivError);
+
+impl crate::analyzer::Catalog for Raises {
+    fn name(&self) -> &str {
+        "spark_catalog"
+    }
+
+    fn epoch(&self) -> u64 {
+        0
+    }
+
+    fn load_table<'a>(
+        &'a self,
+        _: &'a crate::analyzer::TableIdent,
+        _: Option<TableVersion>,
+        _: crate::analyzer::NameForm,
+    ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
+        Box::pin(std::future::ready(Err((self.0)())))
+    }
+}
+
+fn raised_by(make: fn() -> KrishivError) -> crate::analyzer::AnalysisError {
+    let mut ctx = ctx();
+    ctx.catalogs = Arc::new(crate::analyzer::testing::OneCatalog(
+        Arc::new(Raises(make)),
+        vec!["default".to_owned()],
+    ));
+    run(LogicalPlan::table(["t"]), &ctx).unwrap_err()
+}
+
+#[test]
+fn a_catalogs_own_failure_keeps_its_reason() {
+    let e = raised_by(|| {
+        krishiv_common::error::KrishivCatalogFailure {
+            catalog: "`lake`".to_owned(),
+            relation_name: "`t`".to_owned(),
+            reason: "the catalog answered HTTP 503".to_owned(),
+        }
+        .into()
+    });
+    assert_eq!(e.error.error_class(), ErrorClass::KrishivCatalogFailure);
+    assert!(
+        e.to_string().contains("the catalog answered HTTP 503"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_refused_location_keeps_its_class() {
+    let e = raised_by(|| {
+        krishiv_common::error::KrishivCatalogLocationRefused {
+            catalog: "`lake`".to_owned(),
+            relation_name: "`t`".to_owned(),
+            rule: "a `file:` location is not allowed".to_owned(),
+        }
+        .into()
+    });
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused
+    );
+}
+
+#[test]
+fn any_other_failure_names_only_its_class() {
+    let e = raised_by(|| {
+        krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "Canary secret text".to_owned(),
+        }
+        .into()
+    });
+    assert_eq!(e.error.error_class(), ErrorClass::KrishivCatalogFailure);
+    let text = format!("{e} {e:?}");
+    assert!(text.contains("KRISHIV_UNSUPPORTED_FEATURE"), "{text}");
+    assert!(!text.contains("Canary"), "{text}");
+}
+
+#[test]
+fn a_catalog_limit_is_not_hidden_as_a_catalog_failure() {
+    let mut ctx = ctx();
+    ctx.catalogs = Arc::new(crate::analyzer::testing::OneCatalog(
+        Arc::new(ExchangeLimit),
+        vec!["default".to_owned()],
+    ));
+    let e = run(LogicalPlan::table(["t"]), &ctx).unwrap_err();
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::KrishivCatalogLimitExceeded
+    );
+    assert!(e.to_string().contains("maxExchangesPerMinute"), "{e}");
+}
+
+#[test]
+fn a_delegation_refusal_is_not_hidden_as_a_catalog_failure() {
+    let mut ctx = ctx();
+    ctx.catalogs = Arc::new(crate::analyzer::testing::OneCatalog(
+        Arc::new(NoUserToken),
+        vec!["default".to_owned()],
+    ));
+    let e = run(LogicalPlan::table(["t"]), &ctx).unwrap_err();
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::KrishivCatalogDelegationUnavailable
+    );
+}
+
 #[test]
 fn already_resolved_plans_are_checked_too() {
     let resolved = run(QUERIES[5](), &ctx()).unwrap().plan;
@@ -622,8 +785,13 @@ fn pins_securables_and_fingerprint() {
         used["table `spark_catalog`.`default`.`supplier`"],
         ["s_name", "s_nationkey", "s_suppkey"]
     );
-    // `EXISTS (SELECT * FROM lineitem ...)` references every column.
-    assert_eq!(used["table `spark_catalog`.`default`.`lineitem`"].len(), 16);
+    // The columns the final plan reads (P3-T062 review B1): `EXISTS (SELECT * FROM lineitem
+    // ...)` becomes a semi join that reads only its keys and predicate columns, and the three
+    // uses of lineitem (instances of one scan) count together.
+    assert_eq!(
+        used["table `spark_catalog`.`default`.`lineitem`"],
+        ["l_commitdate", "l_orderkey", "l_receiptdate", "l_suppkey"]
+    );
     let q6 = run(QUERIES[5](), &ctx()).unwrap();
     assert_eq!(
         q6.securables[0].columns.iter().collect::<Vec<_>>(),
@@ -667,6 +835,9 @@ fn every_context_input_changes_the_key() {
     v("groupByAliases", &|c| c.conf.group_by_aliases ^= true);
     v("groupByOrdinal", &|c| c.conf.group_by_ordinal ^= true);
     v("orderByOrdinal", &|c| c.conf.order_by_ordinal ^= true);
+    v("prioritizeOrdinalInSort", &|c| {
+        c.conf.prioritize_ordinal_in_sort ^= true;
+    });
     v("lateralColumnAlias", &|c| {
         c.conf.lateral_column_alias ^= true;
     });
@@ -814,6 +985,7 @@ fn unsupported_inputs_fail_explicitly() {
         format: "parquet".to_owned(),
         paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
         options: std::collections::BTreeMap::new(),
+        schema: None,
     }));
     let sha = LogicalPlan::table(["t"]).project(vec![Expr::function("sentences", vec![c("b")])]);
     for plan in [files, sha] {
@@ -839,8 +1011,7 @@ fn unsupported_inputs_fail_explicitly() {
         krishiv_types::DataType::DEFAULT_YEAR_MONTH_INTERVAL
     );
     assert!(!out[0].nullable);
-    // `spark.sql.legacy.interval.enabled` makes Spark's literals calendar
-    // intervals, which is refused rather than answered differently.
+    // `spark.sql.legacy.interval.enabled` makes Spark's literals calendar intervals.
     let legacy = context(
         catalog(),
         ResolutionConf {
@@ -848,10 +1019,8 @@ fn unsupported_inputs_fail_explicitly() {
             ..ResolutionConf::default()
         },
     );
-    assert_eq!(
-        class(&run(interval, &legacy)),
-        "KRISHIV_UNSUPPORTED_FEATURE"
-    );
+    let out = run(interval, &legacy).unwrap().output;
+    assert_eq!(out[0].data_type, krishiv_types::DataType::CalendarInterval);
     // With ordinals off, an integer key is a constant.
     let off = context(
         catalog(),
@@ -874,6 +1043,7 @@ fn unsupported_inputs_fail_explicitly() {
             format: "parquet".to_owned(),
             paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
             options: std::collections::BTreeMap::new(),
+            schema: None,
         },
         output: Vec::new(),
         version: None,
@@ -1137,4 +1307,46 @@ fn missing_references_reach_grouping_attributes() {
     );
     let again = block_on(DefaultAnalyzer.analyze(&a.plan, &ctx)).unwrap();
     assert!(again.plan.structurally_eq(&a.plan));
+}
+
+/// A table a catalog serves in a form Krishiv refuses (P3-T067 §4.1): Krishiv's own text, kept.
+struct TableUnsupported;
+
+impl crate::analyzer::Catalog for TableUnsupported {
+    fn name(&self) -> &str {
+        "spark_catalog"
+    }
+
+    fn epoch(&self) -> u64 {
+        0
+    }
+
+    fn load_table<'a>(
+        &'a self,
+        _: &'a crate::analyzer::TableIdent,
+        _: Option<TableVersion>,
+        _: crate::analyzer::NameForm,
+    ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
+        let e = krishiv_common::error::KrishivCatalogTableUnsupported {
+            catalog: "`lake`".to_owned(),
+            relation_name: "`db`.`t`".to_owned(),
+            feature: "Iceberg REST read restrictions".to_owned(),
+        };
+        Box::pin(std::future::ready(Err(e.into())))
+    }
+}
+
+#[test]
+fn catalog_table_unsupported_is_kept() {
+    let mut ctx = ctx();
+    ctx.catalogs = Arc::new(crate::analyzer::testing::OneCatalog(
+        Arc::new(TableUnsupported),
+        vec!["default".to_owned()],
+    ));
+    let e = run(LogicalPlan::table(["t"]), &ctx).unwrap_err();
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::KrishivCatalogTableUnsupported
+    );
+    assert!(format!("{e}").contains("read restrictions"), "{e}");
 }

@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use bytes::Bytes;
 
-use super::codec::{Codec, Decompressor};
+use super::codec::{Codec, Decompressor, MAX_PUSH_OUTPUT};
 use super::{CHUNK_BYTES, LineSep};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::io::ByteRange;
@@ -35,6 +35,15 @@ struct Feed {
     cursor: usize,
     /// Decompresses pushed bytes (then `size` and `fetched` count compressed bytes).
     dec: Option<Decompressor>,
+    /// The error that ended a compressed stream early. The plain bytes decoded
+    /// before it stay in `buf` (Hadoop's line reader returns the lines read
+    /// before its codec throws), and the feed counts as fully fetched.
+    broken: Option<FormatError>,
+    /// Plain bytes decoded from the last pushed range so far.
+    burst: usize,
+    /// The separator of the records a line reader cuts the bytes into; `None`
+    /// when the buffer is one record (a file read whole).
+    records: Option<LineSep>,
 }
 
 impl Feed {
@@ -46,11 +55,24 @@ impl Feed {
             buf_pos: start,
             cursor: 0,
             dec: None,
+            broken: None,
+            burst: 0,
+            records: None,
         }
     }
 
     fn eof(&self) -> bool {
-        self.fetched >= self.size
+        self.fetched >= self.size && !self.pending()
+    }
+
+    /// Whether pushed bytes are still to be decompressed.
+    fn pending(&self) -> bool {
+        self.dec.as_ref().is_some_and(Decompressor::pending)
+    }
+
+    /// Bytes held: the plain buffer and the decoder's.
+    fn buffered(&self) -> usize {
+        self.buf.capacity() + self.dec.as_ref().map_or(0, Decompressor::buffered)
     }
 
     fn rest(&self) -> &[u8] {
@@ -64,7 +86,7 @@ impl Feed {
         } else {
             CHUNK_BYTES
         };
-        (!self.eof()).then(|| self.fetched..(self.fetched + chunk).min(self.size))
+        (self.fetched < self.size).then(|| self.fetched..(self.fetched + chunk).min(self.size))
     }
 
     /// Hands over the bytes of a range asked for.
@@ -79,19 +101,67 @@ impl Feed {
                 self.fetched
             ))));
         }
+        self.compact();
+        self.fetched = range.end;
+        self.burst = 0;
+        if self.dec.is_some() {
+            return self.decode(|d, buf| d.push(bytes, buf));
+        }
+        self.buf.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Decompresses the next piece of the bytes pushed, if any are left:
+    /// whether there was one.
+    fn resume(&mut self) -> FormatResult<bool> {
+        if !self.pending() {
+            return Ok(false);
+        }
+        self.compact();
+        self.decode(Decompressor::resume)?;
+        Ok(true)
+    }
+
+    /// Drops the bytes read from the buffer.
+    fn compact(&mut self) {
         self.buf.drain(..self.cursor);
         self.buf_pos += self.cursor as u64;
         self.cursor = 0;
-        match self.dec.as_mut() {
-            Some(d) => {
-                d.push(bytes, &mut self.buf)?;
-                if range.end >= self.size {
-                    d.finish(&mut self.buf)?;
-                }
+    }
+
+    /// Runs one step of the decompressor, ending the stream after the last.
+    fn decode(
+        &mut self,
+        step: impl FnOnce(&mut Decompressor, &mut Vec<u8>) -> FormatResult<()>,
+    ) -> FormatResult<()> {
+        let Some(d) = self.dec.as_mut() else {
+            return Ok(());
+        };
+        let before = self.buf.len();
+        let mut res = step(d, &mut self.buf);
+        self.burst += self.buf.len() - before;
+        if res.is_ok() {
+            // One range that inflates to one record past the limit, or to a
+            // whole file past it: a bomb is an error, not an allocation. The
+            // buffer starts at a record (it was compacted), and the lines
+            // decoded behind that record do not count towards it.
+            let record = self.records.as_ref().map_or(self.buf.len(), |sep| {
+                terminator(&self.buf, sep, false).map_or(self.buf.len(), |(len, _)| len)
+            });
+            if self.burst.min(record) > MAX_PUSH_OUTPUT {
+                res = Err(d.too_large());
+            } else if self.fetched >= self.size && !d.pending() {
+                res = d.finish(&mut self.buf);
             }
-            None => self.buf.extend_from_slice(bytes),
         }
-        self.fetched = range.end;
+        if let Err(e) = res {
+            if !matches!(e, FormatError::Corrupt(_)) {
+                return Err(e);
+            }
+            self.dec = None;
+            self.broken = Some(e);
+            self.fetched = self.size;
+        }
         Ok(())
     }
 }
@@ -107,6 +177,9 @@ pub(crate) struct LineReader {
     /// Lines starting at or before this offset belong to the previous split.
     skip_to: Option<u64>,
     finished: bool,
+    /// A broken compressed stream ends the file after its complete lines
+    /// instead of failing (schema inference under `ignoreCorruptFiles`).
+    lenient: bool,
 }
 
 /// Where a line ends in `rest`: its length and its terminator's length, or
@@ -150,11 +223,38 @@ impl LineReader {
             start.saturating_sub(overlap)
         };
         Self {
-            feed: Feed::new(size, begin),
+            feed: Feed {
+                records: Some(sep.clone()),
+                ..Feed::new(size, begin)
+            },
             end,
             sep,
             skip_to: (start != 0).then_some(start),
             finished,
+            lenient: false,
+        }
+    }
+
+    /// With `lenient`, a compressed stream that breaks ends the file after the
+    /// lines decoded before the break, as if it ended there; otherwise the break
+    /// is raised once those lines are read.
+    #[must_use]
+    pub(crate) fn lenient(mut self, lenient: bool) -> Self {
+        self.lenient = lenient;
+        self
+    }
+
+    /// The end of the lines: [`ReadChunk::End`], or the error that broke the
+    /// stream. The partial line after the last terminator is dropped with it.
+    fn end(&mut self) -> FormatResult<ReadChunk> {
+        self.finished = true;
+        match self.feed.broken.take() {
+            Some(e) if self.lenient => {
+                tracing::warn!(error = %e, "a compressed file ends early; kept the lines read before the break");
+                Ok(ReadChunk::End)
+            }
+            Some(e) => Err(e),
+            None => Ok(ReadChunk::End),
         }
     }
 
@@ -182,14 +282,17 @@ impl LineReader {
                 return Ok(ReadChunk::End);
             }
             let eof = self.feed.eof();
-            let (len, term) = match terminator(self.feed.rest(), &self.sep, eof) {
+            // After a break the bytes end mid-stream: a lone `\r` there is
+            // not known to end its line.
+            let clean_eof = eof && self.feed.broken.is_none();
+            let (len, term) = match terminator(self.feed.rest(), &self.sep, clean_eof) {
                 Some(found) => found,
-                None if eof && self.feed.rest().is_empty() => {
-                    self.finished = true;
-                    return Ok(ReadChunk::End);
-                }
+                None if eof && (self.feed.rest().is_empty() || !clean_eof) => return self.end(),
                 None if eof => (self.feed.rest().len(), 0),
                 None => {
+                    if self.feed.resume()? {
+                        continue;
+                    }
                     return match self.feed.want() {
                         Some(r) => Ok(ReadChunk::NeedData(r)),
                         None => Err(FormatError::Other(internal("text reader stalled"))),
@@ -228,7 +331,7 @@ impl LineReader {
 
     /// Bytes held.
     pub(crate) fn buffered_bytes(&self) -> usize {
-        self.feed.buf.capacity()
+        self.feed.buffered()
     }
 }
 
@@ -268,7 +371,13 @@ impl WholeReader {
     /// # Errors
     /// An internal error for bytes that do not continue the file.
     pub(crate) fn push(&mut self, range: &Range<u64>, bytes: &Bytes) -> FormatResult<()> {
-        self.feed.push(range, bytes)
+        self.feed.push(range, bytes)?;
+        while self.feed.resume()? {}
+        // A record may span the rest of the file: a broken stream fails it.
+        match self.feed.broken.take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// The file's bytes once all are pushed (once; later calls `None`).
@@ -291,6 +400,6 @@ impl WholeReader {
 
     /// Bytes held.
     pub(crate) fn buffered_bytes(&self) -> usize {
-        self.feed.buf.capacity()
+        self.feed.buffered()
     }
 }

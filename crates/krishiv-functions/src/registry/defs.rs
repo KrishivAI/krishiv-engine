@@ -17,7 +17,7 @@ use super::collection::collect_set;
 use super::math::is_ansi_interval;
 use super::{Aggregate, Execution};
 use crate::signature::{
-    ArgType, CallTypes, Constant, FunctionKind, InputBuilder, InputType, Inputs,
+    ArgType, CallTypes, Constant, FunctionKind, InputBuilder, InputType, Inputs, SparkProfile,
 };
 
 /// A function's signature before the catalog adds arity, determinism and
@@ -203,19 +203,28 @@ fn always_null_date(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(ArgType::new(DataType::Date, true))
 }
 
-fn always_null_timestamp(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
-    Ok(ArgType::new(DataType::Timestamp, true))
-}
-
-/// The `TIME` types a time function takes: the first is what an untyped
-/// `NULL` becomes.
-fn any_time() -> InputType {
+/// The `TIME` types a time function takes: `TIME(6)` first (what an untyped `NULL` becomes),
+/// then every other precision of the profile's `TIME` (`[0, 6]` before Spark 4.3, `[0, 9]` from it).
+fn any_time(c: &CallTypes<'_>) -> InputType {
+    let max = if c.profile() >= SparkProfile::V4_3 {
+        DataType::TIME_MAX_PRECISION
+    } else {
+        6
+    };
     InputType::StrictOneOf(
-        [6, 0, 1, 2, 3, 4, 5]
-            .into_iter()
+        std::iter::once(6)
+            .chain((0..=max).filter(|p| *p != 6))
             .map(|precision| DataType::Time { precision })
             .collect(),
     )
+}
+
+fn one_time_input(c: &CallTypes<'_>) -> Vec<InputType> {
+    vec![any_time(c)]
+}
+
+fn time_diff_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
+    vec![exact(DataType::String), any_time(c), any_time(c)]
 }
 
 /// A `TIME(6)` that is NULL for any row that does not parse.
@@ -223,6 +232,7 @@ fn time6_nullable(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(ArgType::new(DataType::Time { precision: 6 }, true))
 }
 
+/// The cast-named `time(x)`: a `CAST`, nullable as its argument.
 fn time6(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     typed(DataType::Time { precision: 6 }, c)
 }
@@ -236,8 +246,26 @@ fn time_seconds_input() -> InputType {
     exact(time_decimal())
 }
 
-fn time_seconds_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
-    typed(time_decimal(), c)
+// Spark's `TIME` functions are `RuntimeReplaceable` by a `StaticInvoke` or `Invoke` whose
+// `returnNullable` is the default `true`, so their results are nullable whatever the
+// arguments (4.2.0 and 4.3.0 `timeExpressions.scala`); only `current_time` is not.
+
+fn time_seconds_result(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    Ok(ArgType::new(time_decimal(), true))
+}
+
+/// `time_to_millis`, `time_to_micros` and `time_diff`: a nullable `BIGINT`.
+fn time_long(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    Ok(ArgType::new(DataType::Long, true))
+}
+
+/// `hour`, `minute`, `second`: an `INT`, nullable whatever the argument when it is a `TIME`
+/// (Spark's `HoursOfTime` and siblings), else as the argument (`Hour` of a timestamp).
+fn time_field(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    if matches!(c.data_type(0), Some(DataType::Time { .. })) {
+        return Ok(ArgType::new(DataType::Integer, true));
+    }
+    int(c)
 }
 
 /// `time_trunc(unit, time)`: the time's own type.
@@ -247,10 +275,10 @@ fn time_trunc_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
         .get(1)
         .and_then(|a| a.data_type.clone())
         .unwrap_or(DataType::Time { precision: 6 });
-    typed(t, c)
+    Ok(ArgType::new(t, true))
 }
 
-fn double(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+pub(super) fn double(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     typed(DataType::Double, c)
 }
 
@@ -277,17 +305,22 @@ fn clock_timestamp_ntz(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(ArgType::new(DataType::TimestampNtz, false))
 }
 
-/// `current_time([p])`: `TIME(p)`, `p` a foldable integer in `[0, 6]`
-/// (`TIME(6)` without it); never NULL.
+/// `current_time([p])`: `TIME(p)`, `p` a foldable integer in `[0, 6]` before Spark 4.3 and
+/// `[0, 9]` from it (`TimeType.MAX_PRECISION`; `TIME(6)` without it); never NULL.
 fn clock_time(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    let max: i64 = if c.profile() >= SparkProfile::V4_3 {
+        9
+    } else {
+        6
+    };
     let precision = match c.constant(0) {
         None if c.args().is_empty() => 6,
-        Some(Constant::Integral(n)) if (0..=6).contains(n) => u8::try_from(*n).unwrap_or(6),
+        Some(Constant::Integral(n)) if (0..=max).contains(n) => u8::try_from(*n).unwrap_or(6),
         Some(Constant::Integral(n)) => {
             return Err(DatatypeMismatchValueOutOfRange {
                 sql_expr: format!("\"current_time({n})\""),
-                expr_name: "precision".to_owned(),
-                value_range: "[0, 6]".to_owned(),
+                expr_name: "`precision`".to_owned(),
+                value_range: format!("[0, {max}]"),
                 current_value: n.to_string(),
             }
             .into());
@@ -541,12 +574,9 @@ fn extract_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
         return vec![exact(DataType::String), InputType::Any];
     }
     let source = match extract_field(c) {
-        Ok(Some(part)) if is_time_field(part) => InputType::OneOf(
-            [DataType::Timestamp, DataType::TimestampNtz]
-                .into_iter()
-                .chain((0..=6).map(|precision| DataType::Time { precision }))
-                .collect(),
-        ),
+        Ok(Some(part)) if is_time_field(part) => {
+            nanos_arg(c, 1).unwrap_or_else(any_timestamp_or_time)
+        }
         Ok(Some(_)) => exact(DataType::Date),
         // The result rule reports the field.
         Ok(None) | Err(_) => InputType::Any,
@@ -558,13 +588,35 @@ fn extract_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     if let Some(t) = c.data_type(1).filter(|t| is_interval(t)) {
         return interval_extract_result(c, t);
     }
-    let nullable = c.args().get(1).is_some_and(|a| a.nullable);
+    // A field of a `TIME` is nullable whatever the argument (Spark's `HoursOfTime` and
+    // siblings, `SecondsOfTimeWithFraction`).
+    let nullable = c
+        .args()
+        .get(1)
+        .is_some_and(|a| a.nullable || matches!(a.data_type, Some(DataType::Time { .. })));
     Ok(match extract_field(c)? {
         // `date_part(NULL, x)` is a NULL `double`.
         None => ArgType::new(DataType::Double, true),
-        Some(DatePart::Second) => {
-            ArgType::new(DataType::Decimal(DecimalType::try_new(8, 6)?), nullable)
-        }
+        // Spark 4.3: the seconds of a `time(p)` are a `decimal(p + 2, p)` (SPARK-57850);
+        // Spark 4.2: a `decimal(8, 6)` (its `time(p)` has `p <= 6`).
+        Some(DatePart::Second) => match c.data_type(1) {
+            Some(DataType::Time { precision })
+                if *precision > 6 || c.profile() >= SparkProfile::V4_3 =>
+            {
+                ArgType::new(
+                    DataType::Decimal(DecimalType::try_new(
+                        u32::from(*precision) + 2,
+                        u32::from(*precision),
+                    )?),
+                    nullable,
+                )
+            }
+            // A nanosecond timestamp's seconds keep nine digits, whatever its precision.
+            Some(t) if is_timestamp_nanos(t) => {
+                ArgType::new(DataType::Decimal(DecimalType::try_new(11, 9)?), nullable)
+            }
+            _ => ArgType::new(DataType::Decimal(DecimalType::try_new(8, 6)?), nullable),
+        },
         Some(_) => ArgType::new(DataType::Integer, nullable),
     })
 }
@@ -581,8 +633,76 @@ fn instant_input(c: &CallTypes<'_>, i: usize) -> InputType {
     }
 }
 
+/// Whether `t` is a nanosecond timestamp (`TIMESTAMP_LTZ(7..=9)` / `TIMESTAMP_NTZ(7..=9)`).
+pub(crate) const fn is_timestamp_nanos(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::TimestampNanos { .. } | DataType::TimestampNtzNanos { .. }
+    )
+}
+
+/// Argument `i` when it is a nanosecond timestamp (`TIMESTAMP_LTZ(7..=9)` / `TIMESTAMP_NTZ(7..=9)`, Spark
+/// 4.3): the datetime functions that read one take it as it is (`AnyTimestampType`), so the required type is
+/// the argument's own. Other arguments keep the function's own rule, and so its error messages.
+fn nanos_arg(c: &CallTypes<'_>, i: usize) -> Option<InputType> {
+    c.data_type(i)
+        .filter(|t| is_timestamp_nanos(t))
+        .map(|t| InputType::Strict(t.clone()))
+}
+
+/// `unix_nanos`: a `DECIMAL(21, 0)`, which holds the nanoseconds of years 1 to 9999.
+fn unix_nanos_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    typed(DataType::Decimal(DecimalType::try_new(21, 0)?), c)
+}
+
+/// `timestamp_nanos`: a `TIMESTAMP_LTZ(9)`.
+fn timestamp_nanos_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    typed(DataType::TimestampNanos { precision: 9 }, c)
+}
+
 fn date_trunc_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
-    vec![exact(DataType::String), instant_input(c, 1)]
+    vec![
+        exact(DataType::String),
+        nanos_arg(c, 1).unwrap_or_else(|| instant_input(c, 1)),
+    ]
+}
+
+/// `date_trunc`: a `TIMESTAMP`, or a nanosecond timestamp as it came (Spark 4.3:
+/// `date_trunc('DAY', ts :: timestamp_ntz(7))` is a `timestamp_ntz(7)`); NULL for an unknown unit.
+fn date_trunc_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    Ok(match c.data_type(1) {
+        Some(t) if is_timestamp_nanos(t) => ArgType::new(t.clone(), true),
+        _ => ArgType::new(DataType::Timestamp, true),
+    })
+}
+
+/// `hour`, `minute`, `second`: a timestamp of either kind, a nanosecond timestamp or a `TIME`.
+fn time_field_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
+    vec![nanos_arg(c, 0).unwrap_or_else(any_timestamp_or_time)]
+}
+
+/// Spark's `AnyTimestampType` with the `TIME` types, as the time fields take them; a date is cast to a
+/// timestamp.
+fn any_timestamp_or_time() -> InputType {
+    InputType::OneOf(
+        [DataType::Timestamp, DataType::TimestampNtz]
+            .into_iter()
+            .chain((0..=DataType::TIME_MAX_PRECISION).map(|precision| DataType::Time { precision }))
+            .collect(),
+    )
+}
+
+/// `unix_seconds`, `unix_millis` and `unix_micros`: a `TIMESTAMP` before Spark 4.3; from 4.3 any timestamp,
+/// a `TIMESTAMP_NTZ` read as its wall clock in UTC (Spark 4.3.0 run: `unix_micros(TIMESTAMP_NTZ'2020-01-02
+/// 03:04:05.123456')` is 1577934245123456 in any session zone; 4.2.0 and 4.2.1 refuse it).
+fn unix_part_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
+    vec![
+        nanos_arg(c, 0).unwrap_or(if c.profile() >= SparkProfile::V4_3 {
+            InputType::StrictAnyTimestamp
+        } else {
+            InputType::Strict(DataType::Timestamp)
+        }),
+    ]
 }
 
 fn timestampadd_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
@@ -621,7 +741,7 @@ fn seconds_input() -> InputType {
 /// The `(date[, time[, zone]])` forms of `make_timestamp`.
 fn make_timestamp_date_inputs(n: usize) -> Vec<InputType> {
     let time = InputType::OneOf(
-        (0..=6)
+        (0..=DataType::TIME_MAX_PRECISION)
             .map(|precision| DataType::Time { precision })
             .collect(),
     );
@@ -672,11 +792,24 @@ fn try_make_timestamp_ltz(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(make_timestamp_result(c, DataType::Timestamp, true))
 }
 
+/// `make_timestamp_ntz(date, time)` is Spark's `MakeTimestampNTZ`, a `StaticInvoke` with the default
+/// `returnNullable = true` (the `try_` form a `TryEval` of it): nullable whatever the arguments. The
+/// `make_timestamp[_ltz](date, time)` forms are `MakeTimestampFromDateTime`, nullable with their arguments.
+fn ntz_date_form(c: &CallTypes<'_>) -> bool {
+    c.args().len() == 2
+}
+
 fn make_timestamp_ntz(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    if ntz_date_form(c) {
+        return Ok(ArgType::new(DataType::TimestampNtz, true));
+    }
     Ok(make_timestamp_result(c, DataType::TimestampNtz, false))
 }
 
 fn try_make_timestamp_ntz(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    if ntz_date_form(c) {
+        return Ok(ArgType::new(DataType::TimestampNtz, true));
+    }
     Ok(make_timestamp_result(c, DataType::TimestampNtz, true))
 }
 
@@ -854,7 +987,7 @@ fn to_timestamp_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
 fn unix_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
     let mut out = Vec::new();
     if !c.args().is_empty() {
-        out.push(strict_date_like());
+        out.push(nanos_arg(c, 0).unwrap_or_else(strict_date_like));
     }
     if c.args().len() > 1 {
         out.push(InputType::Strict(DataType::String));
@@ -966,9 +1099,25 @@ fn unix_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(ArgType::new(DataType::Long, !c.ansi() || c.any_nullable()))
 }
 
+/// `date_format`: a date-like value and a pattern; under the Spark 4.3 profile also a `TIME`,
+/// formatted as it is. Before 4.3 a `TIME` takes Spark's declared `TIMESTAMP` parameter
+/// (`DateFormatClass.inputTypes`), whose implicit cast the analyzer reports as refused.
+fn date_format_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
+    let first = match c.data_type(0) {
+        Some(t @ DataType::Time { .. }) if c.profile() >= SparkProfile::V4_3 => exact(t.clone()),
+        Some(DataType::Time { .. }) => exact(DataType::Timestamp),
+        _ => nanos_arg(c, 0).unwrap_or_else(strict_date_like),
+    };
+    vec![first, exact(DataType::String)]
+}
+
 /// `date_format`: NULL when an argument may be, or when the value's
 /// implicit cast to `TIMESTAMP` may yield NULL.
 fn date_format_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    // Spark 4.3 formats a `TIME` as it is (no cast): nullable as the arguments.
+    if matches!(c.data_type(0), Some(DataType::Time { .. })) {
+        return Ok(ArgType::new(DataType::String, c.any_nullable()));
+    }
     let nullable = c.any_nullable()
         || match c.data_type(0) {
             Some(DataType::Boolean | DataType::Binary) => {
@@ -986,7 +1135,7 @@ fn current_timezone_result(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
 
 fn datetime() -> Vec<Spec> {
     let days = InputType::OneOf(vec![DataType::Integer, DataType::Short, DataType::Byte]);
-    let day_inputs = Inputs::Expects(vec![exact(DataType::Date), days]);
+    let day_inputs = Inputs::Expects(vec![InputType::StartDate, days]);
     let mut out = scalar(&["date_add", "dateadd"], &day_inputs, date_add);
     out.extend(scalar(&["date_sub"], &day_inputs, date_sub));
     out.extend(scalar(
@@ -1031,8 +1180,20 @@ fn datetime() -> Vec<Spec> {
     ));
     out.extend(scalar(
         &["unix_seconds", "unix_millis", "unix_micros"],
-        &Inputs::Expects(vec![InputType::Strict(DataType::Timestamp)]),
+        &Inputs::Built(InputBuilder(unix_part_inputs)),
         long,
+    ));
+    // Spark 4.3: `unix_nanos` reads a nanosecond timestamp only; `timestamp_nanos` takes an integral or a
+    // decimal count (a decimal is floored) and is a `TIMESTAMP_LTZ(9)`.
+    out.extend(scalar(
+        &["unix_nanos"],
+        &Inputs::Expects(vec![InputType::StrictTimestampNanos]),
+        unix_nanos_result,
+    ));
+    out.extend(scalar(
+        &["timestamp_nanos"],
+        &Inputs::Expects(vec![InputType::StrictIntegralOrDecimal]),
+        timestamp_nanos_result,
     ));
     out.extend(scalar(
         &["date_from_unix_date"],
@@ -1046,16 +1207,10 @@ fn datetime() -> Vec<Spec> {
     ));
     // The time fields read a timestamp of either kind; a date is cast to
     // one.
-    let any_timestamp = InputType::OneOf(
-        [DataType::Timestamp, DataType::TimestampNtz]
-            .into_iter()
-            .chain((0..=6).map(|precision| DataType::Time { precision }))
-            .collect(),
-    );
     out.extend(scalar(
         &["hour", "minute", "second"],
-        &Inputs::Expects(vec![any_timestamp]),
-        int,
+        &Inputs::Built(InputBuilder(time_field_inputs)),
+        time_field,
     ));
     out.extend(scalar(&["monthname", "dayname"], &date_only, string));
     out.extend(scalar(
@@ -1074,7 +1229,7 @@ fn datetime() -> Vec<Spec> {
     out.extend(scalar(
         &["date_trunc"],
         &Inputs::Built(InputBuilder(date_trunc_inputs)),
-        always_null_timestamp,
+        date_trunc_result,
     ));
     out.extend(scalar(
         &["time_trunc"],
@@ -1088,32 +1243,32 @@ fn datetime() -> Vec<Spec> {
             exact(DataType::Integer),
             seconds_input(),
         ]),
-        time6,
+        time6_nullable,
     ));
     out.extend(scalar(
         &["time_from_seconds"],
         &Inputs::Expects(vec![time_seconds_input()]),
-        time6,
+        time6_nullable,
     ));
     out.extend(scalar(
         &["time_from_millis", "time_from_micros"],
         &Inputs::Expects(vec![exact(DataType::Long)]),
-        time6,
+        time6_nullable,
     ));
     out.extend(scalar(
         &["time_to_seconds"],
-        &Inputs::Expects(vec![any_time()]),
+        &Inputs::Built(InputBuilder(one_time_input)),
         time_seconds_result,
     ));
     out.extend(scalar(
         &["time_to_millis", "time_to_micros"],
-        &Inputs::Expects(vec![any_time()]),
-        long,
+        &Inputs::Built(InputBuilder(one_time_input)),
+        time_long,
     ));
     out.extend(scalar(
         &["to_time"],
         &Inputs::Expects(vec![InputType::Strict(DataType::String)]),
-        time6,
+        time6_nullable,
     ));
     out.extend(scalar(
         &["try_to_time"],
@@ -1122,8 +1277,8 @@ fn datetime() -> Vec<Spec> {
     ));
     out.extend(scalar(
         &["time_diff"],
-        &Inputs::Expects(vec![exact(DataType::String), any_time(), any_time()]),
-        long,
+        &Inputs::Built(InputBuilder(time_diff_inputs)),
+        time_long,
     ));
     out.extend(scalar(
         &["timestampadd"],
@@ -1197,7 +1352,7 @@ fn datetime() -> Vec<Spec> {
     ));
     out.extend(scalar(
         &["date_format"],
-        &Inputs::Expects(vec![strict_date_like(), exact(DataType::String)]),
+        &Inputs::Built(InputBuilder(date_format_inputs)),
         date_format_result,
     ));
     out.extend(scalar(
@@ -1427,8 +1582,25 @@ fn nth_value(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     ))
 }
 
+/// `counter_diff(value[, start_time])` (Spark 4.3, `CounterDiff` / `CounterDiffWithStartTime`): the counter's
+/// type (a decimal is not widened), NULL on a counter's first row, after a reset and on NULL counters. The
+/// counter is `NumericType` and the start time `TIMESTAMP` or `TIMESTAMP_NTZ`, nothing implicit; an untyped
+/// `NULL` counter reads as `DOUBLE`, an untyped `NULL` start time as `TIMESTAMP`.
+fn counter_diff(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    Ok(ArgType::new(
+        c.data_type(0).cloned().unwrap_or(DataType::Double),
+        true,
+    ))
+}
+
 fn windows() -> Vec<Spec> {
+    let mut counter = window("counter_diff", counter_diff);
+    counter.inputs = Inputs::Expects(vec![
+        InputType::StrictNumeric,
+        InputType::StrictOneOf(vec![DataType::Timestamp, DataType::TimestampNtz]),
+    ]);
     vec![
+        counter,
         window("lag", lag),
         window("lead", lead),
         window("nth_value", nth_value),
@@ -1450,10 +1622,17 @@ pub(super) fn specs() -> Vec<Spec> {
     out.extend(super::conditional::specs());
     out.extend(super::generator::specs());
     out.extend(super::json::specs());
+    out.extend(super::avro::specs());
+    out.extend(super::protobuf::specs());
     out.extend(super::map::specs());
     out.extend(super::math::specs());
     out.extend(super::hashing::specs());
     out.extend(super::crypto::specs());
+    out.extend(super::bitmap::specs());
+    out.extend(super::hll::specs());
+    out.extend(super::theta::specs());
+    out.extend(super::kll::specs());
+    out.extend(super::tuple::specs());
     out.extend(super::bitwise::specs());
     out.extend(super::predicate::specs());
     out.extend(super::number::specs());
@@ -1464,6 +1643,7 @@ pub(super) fn specs() -> Vec<Spec> {
     out.extend(super::xml::specs());
     out.extend(super::vector::specs());
     out.extend(super::element::specs());
+    out.extend(super::time_window::specs());
     out.extend(super::array_edit::specs());
     out.extend(super::array_scan::specs());
     out.extend(super::array_set::specs());

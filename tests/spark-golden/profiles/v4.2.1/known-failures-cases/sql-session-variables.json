@@ -1,0 +1,10 @@
+{
+  "cases": {
+    "sql-commands": [
+      214,
+      215
+    ]
+  },
+  "file": "sql-session-variables",
+  "format_version": 1
+}

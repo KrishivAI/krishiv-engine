@@ -455,6 +455,8 @@ fn a_parquet_row_group_holding_a_match_is_kept() {
     );
 }
 
+/// Without `collations-icu` (with it, the keys exist: `collation_analysis.rs`).
+#[cfg(not(feature = "collations-icu"))]
 #[test]
 fn icu_collations_stay_refused_in_every_key_position() {
     let c = "(SELECT 'a' COLLATE unicode_ci AS c, 1 AS x)";
@@ -473,6 +475,25 @@ fn icu_collations_stay_refused_in_every_key_position() {
         format!("SELECT c FROM {c} INTERSECT SELECT c FROM {c}"),
         format!("SELECT c FROM {c} EXCEPT SELECT c FROM {c}"),
     ] {
+        assert_eq!(
+            rows_in(&s, &sql).unwrap_err().error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{sql}"
+        );
+    }
+}
+
+/// `hll_sketch_agg` hashes the collation's sort key in Spark (`HllSketchAgg.update`), so a non-binary collation is
+/// refused rather than run on the raw bytes (the `hll.sql` goldens 11 and 12 count 7, not 10). The refusal is
+/// `KRISHIV_UNSUPPORTED_FEATURE` (`DEPENDS`), not a type mismatch: Spark accepts the type. Hashing the collation key
+/// would lift it.
+#[test]
+fn hll_sketch_agg_of_a_non_binary_collation_is_refused() {
+    let s = Session::new().unwrap();
+    for c in ["utf8_lcase", "unicode"] {
+        let sql = format!(
+            "SELECT hll_sketch_estimate(hll_sketch_agg(c COLLATE {c})) FROM VALUES ('a'),('A'),('b') t(c)"
+        );
         assert_eq!(
             rows_in(&s, &sql).unwrap_err().error_class(),
             ErrorClass::KrishivUnsupportedFeature,
@@ -575,4 +596,33 @@ fn greatest_and_least_under_an_explicit_binary_collation_compare_bytes() {
     };
     assert_eq!(rows(&q("greatest")), ["a"]);
     assert_eq!(rows(&q("least")), ["B"]);
+}
+
+/// The collation rewrites keep Spark's nullability: `instr`, `locate`, `=` and the `StringPredicate`s
+/// (`contains`, `startswith`, `endswith`) are `BinaryExpression`s in Spark, NOT NULL over NOT NULL
+/// operands, whatever the collation (Spark 4.2.0/4.3.0 `instr_collated` schemas in
+/// `time-precision-goldens.json`; `stringExpressions.scala` `StringPredicate`).
+#[test]
+fn collated_string_searches_keep_their_operands_nullability() {
+    let s = Session::new().unwrap();
+    let nullable = |e: &str, from: &str| {
+        let sql = format!("SELECT {e} FROM {from}");
+        let a = block_on(s.analyze(&sql)).unwrap_or_else(|err| panic!("{sql}: {err}"));
+        a.output_schema[0].nullable
+    };
+    let not_null = "VALUES ('apple') t(name)";
+    let maybe_null = "VALUES ('apple'), (NULL) t(name)";
+    for e in [
+        "instr(name COLLATE UTF8_LCASE, 'PL')",
+        "instr(name, 'pl' COLLATE UTF8_LCASE)",
+        "locate('PL', name COLLATE UTF8_LCASE)",
+        "name COLLATE UTF8_LCASE = 'APPLE'",
+        "contains(name COLLATE UTF8_LCASE, 'PL')",
+        "startswith(name COLLATE UTF8_LCASE, 'AP')",
+        "endswith(name COLLATE UTF8_LCASE, 'LE')",
+        "contains(name COLLATE UTF8_LCASE, name)",
+    ] {
+        assert!(!nullable(e, not_null), "{e} over a NOT NULL column");
+        assert!(nullable(e, maybe_null), "{e} over a nullable column");
+    }
 }

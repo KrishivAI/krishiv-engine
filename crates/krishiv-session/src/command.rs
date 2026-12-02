@@ -20,8 +20,8 @@ use krishiv_common::error::{
     DuplicateRoutineReturnsColumns, DuplicateVariableNameInsideDeclare, ErrorClass,
     ErrorQueryContext, InvalidDefaultValueSubqueryExpression, InvalidSqlFunctionDataAccess,
     KrishivError, KrishivUnsupportedFeature, RoutineAlreadyExists, RoutineNotFound,
-    RowSubqueryTooManyRows, SchemaNotFound, TableOrViewNotFound, TempTableOrViewAlreadyExists,
-    UnresolvedVariable, UnsupportedCharOrVarcharAsString, UnsupportedFeatureSetPathWhenDisabled,
+    RowSubqueryTooManyRows, TableOrViewNotFound, TempTableOrViewAlreadyExists, UnresolvedVariable,
+    UnsupportedCharOrVarcharAsString, UnsupportedFeatureSetPathWhenDisabled,
     UnsupportedFeatureSetVariableUsingSet, UserDefinedFunctionsCannotReplaceNonSqlUdfWithSqlUdf,
     UserDefinedFunctionsNotAValidDefaultExpression,
     UserDefinedFunctionsNotAValidDefaultParameterPosition,
@@ -29,7 +29,7 @@ use krishiv_common::error::{
     UserDefinedFunctionsSqlTableUdfBodyMustBeAQuery, VariableAlreadyExists, VariableNotFound,
 };
 use krishiv_common::names::check_column_name_duplication;
-use krishiv_common::redact::RedactedSql;
+use krishiv_common::redact::{REDACTED, RedactedSql, is_redacted_setting};
 use krishiv_plan::analyzer::{
     FunctionLookup, SqlFunction, SqlParam, TableColumn, VariableValue, variable_name,
 };
@@ -38,24 +38,25 @@ use krishiv_plan::{
 };
 use krishiv_sql::ast::{
     Cache, CacheKind, ColumnDef, ColumnName, CreateFunction, CreateView, DataTypeSpec, DdlName,
-    DeclareVariable, DropFunction, DropVariable, DropView, Expr, ExprKind, FunctionBodyKind,
-    FunctionReturnsKind, Ident, ObjectName, Query, Refresh, RefreshKind, Reset, Set, SetExprKind,
-    SetKind, SetVariable, SetVariableKind, Span, SqlDataAccess, TimeZone,
+    DeclareVariable, DropFunction, DropVariable, Expr, ExprKind, FunctionBodyKind,
+    FunctionReturnsKind, Ident, ObjectName, Refresh, RefreshKind, Reset, Set, SetKind, SetVariable,
+    SetVariableKind, Span, SqlDataAccess, TimeZone,
 };
 use krishiv_types::DataType;
 
+use self::default_row::{default_row_query, row_query_has_embedded_default};
+use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
-use crate::catalog::{CATALOG, NAMESPACE, TempTable};
-use crate::catalog::{is_global_key, is_reserved_view_name, reserved_temp_view_name};
+use crate::catalog::TempTable;
+use crate::catalog::{is_reserved_view_name, reserved_temp_view_name};
 use crate::column::Column;
+use crate::conf::shown;
 use crate::dataframe::DataFrame;
-use crate::functions::{col, lit, lit_null};
 use crate::session::{QueryEnv, Session};
-use crate::sql_functions::{Entry, one_row_project};
+use crate::sql_functions::Entry;
 use crate::store::{CatalogStore, StoredFunction};
 use crate::variables::{
-    DECLARE_SEARCH_PATH, RESOLVE_SEARCH_PATH, StoredVariable, quote_name, quote_normalized,
-    variable_key,
+    DECLARE_SEARCH_PATH, StoredVariable, quote_name, quote_normalized, variable_key,
 };
 
 /// What `SET key` shows for a key with no value, as in Spark.
@@ -80,9 +81,12 @@ impl Session {
                 // Every explicitly set key (the frame sorts by key).
                 let rows = self.state.conf.explicit_entries();
                 self.string_frame(
-                    &["key", "value"],
+                    cols::SET,
                     rows.into_iter()
-                        .map(|(key, value)| vec![Some(key), Some(value)])
+                        .map(|(key, value)| {
+                            let value = shown(&key, value);
+                            vec![Some(key), Some(value)]
+                        })
                         .collect(),
                 )
                 .await
@@ -98,6 +102,15 @@ impl Session {
                             .state
                             .conf
                             .value(entry.key)
+                            .map(|v| {
+                                // Spark's `SET -v` hides nothing; a registered key that holds
+                                // a secret (`krishiv.access.external.token`) is hidden here.
+                                if is_redacted_setting(entry.key, Some(&v)) {
+                                    REDACTED.to_owned()
+                                } else {
+                                    v
+                                }
+                            })
                             .unwrap_or_else(|| UNDEFINED.to_owned());
                         vec![
                             Some(entry.key.to_owned()),
@@ -107,8 +120,7 @@ impl Session {
                         ]
                     })
                     .collect();
-                self.string_frame(&["key", "value", "meaning", "Since version"], rows)
-                    .await
+                self.string_frame(cols::SET_VERBOSE, rows).await
             }
             SetKind::Show { key, .. } => {
                 let value = self
@@ -116,11 +128,9 @@ impl Session {
                     .conf
                     .value(key)
                     .unwrap_or_else(|| UNDEFINED.to_owned());
-                self.string_frame(
-                    &["key", "value"],
-                    vec![vec![Some(key.clone()), Some(value)]],
-                )
-                .await
+                let value = shown(key, value);
+                self.string_frame(cols::SET, vec![vec![Some(key.clone()), Some(value)]])
+                    .await
             }
             SetKind::Assign {
                 key,
@@ -145,12 +155,13 @@ impl Session {
                     }
                     .into());
                 }
+                self.authorize_set_key(key).await?;
                 // The assignment sets through the session configuration,
                 // so validation and error classes are its own; the row
                 // shows the value as written, as in Spark.
                 self.conf().set(key, value)?;
                 self.string_frame(
-                    &["key", "value"],
+                    cols::SET,
                     vec![vec![Some(key.clone()), Some(value.clone())]],
                 )
                 .await
@@ -169,7 +180,7 @@ impl Session {
                 };
                 self.conf().set(TIME_ZONE_KEY, &value)?;
                 self.string_frame(
-                    &["key", "value"],
+                    cols::SET,
                     vec![vec![Some(TIME_ZONE_KEY.to_owned()), Some(value)]],
                 )
                 .await
@@ -209,8 +220,8 @@ impl Session {
     /// Spark.
     pub(crate) async fn exec_reset(&self, r: &Reset) -> Result<DataFrame, KrishivError> {
         match &r.key {
-            None => self.state.conf.reset(),
-            Some(key) => self.conf().unset(key)?,
+            None => self.state.conf.reset(), // every key it set passed `SET`'s check
+            Some(key) => self.unset_key(key).await?,
         }
         self.empty_frame().await
     }
@@ -276,7 +287,7 @@ impl Session {
                 .exists(&key, env.analysis.conf.case_sensitive)
         {
             return Err(TempTableOrViewAlreadyExists {
-                relation_name: shown,
+                relation_name: shown.clone(),
             }
             .into());
         }
@@ -290,7 +301,9 @@ impl Session {
         )?;
         let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
         let case_sensitive = env.analysis.conf.case_sensitive;
-        let analysis = df.analyzed_in(env).await?;
+        let analysis = df.analyzed_in(env.clone()).await?;
+        env.catalog
+            .check_reference_options(analysis.analyzed.plan.root())?;
         let output: Vec<String> =
             crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?
                 .output
@@ -360,45 +373,33 @@ impl Session {
         } else {
             Arc::clone(&df.plan)
         };
-        self.state.catalog.put(
-            &key,
-            TempTable::View {
-                plan,
-                columns,
-                pins: Vec::new(),
-                text: original
-                    .and_then(|o| o.get(v.query.span.start..v.query.span.end))
-                    .map(str::to_owned),
-            },
+        let table = TempTable::sql_view(
+            plan,
+            columns,
+            original
+                .and_then(|o| o.get(v.query.span.start..v.query.span.end))
+                .map(str::to_owned),
         );
-        self.state.cache.invalidate_table(&v.name.value);
-        self.empty_frame().await
-    }
-
-    /// Runs `DROP VIEW [IF EXISTS] name` over the temporary views,
-    /// returning an empty frame as in Spark.
-    pub(crate) async fn exec_drop_view(
-        &self,
-        v: &DropView,
-        env: &crate::session::QueryEnv,
-    ) -> Result<DataFrame, KrishivError> {
-        if !is_global_key(&v.name.value)
-            && self
-                .state
-                .catalog
-                .exists(&v.name.value, env.analysis.conf.case_sensitive)
-        {
-            self.state.catalog.drop_table(&v.name.value);
-            self.state.cache.invalidate_table(&v.name.value);
-        } else {
-            self.drop_bare_stored_view(&v.name.value, v.if_exists, env)?;
+        if v.or_replace {
+            self.state.catalog.put(&key, table);
+        } else if !self.state.catalog.put_new(&key, table, case_sensitive) {
+            // Another statement created the name while this one analyzed its query.
+            return Err(TempTableOrViewAlreadyExists {
+                relation_name: shown,
+            }
+            .into());
         }
+        self.state.cache.forget_table(&v.name.value);
         self.empty_frame().await
     }
 
     /// The name the cache knows the table `parts` by: a temporary view or table by its name, a
     /// permanent table as `namespace.name`. `None` when there is no such relation.
-    fn cache_key(&self, parts: &[String]) -> Option<String> {
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a permanent table's name while a declared catalog is
+    /// current ([`Session::refuse_declared_current`]); [`Session::refuse_nested_name`]'s.
+    fn cache_key(&self, parts: &[String]) -> Result<Option<String>, KrishivError> {
         let env = self.query_env();
         let case_sensitive = env.analysis.conf.case_sensitive;
         let fold = |s: &str| {
@@ -409,15 +410,19 @@ impl Session {
             }
         };
         let store = &self.state.catalog.store;
+        self.refuse_nested_name(parts)?;
         match parts {
             [only] => {
                 if self.state.catalog.exists(only, case_sensitive) {
-                    return Some(only.clone());
+                    return Ok(Some(only.clone()));
                 }
-                let namespace = self.stored_namespace().ok()?;
-                store
+                self.refuse_declared_current()?;
+                let Ok(namespace) = self.stored_namespace() else {
+                    return Ok(None);
+                };
+                Ok(store
                     .table(&namespace, &fold(only))
-                    .map(|_| format!("{namespace}.{}", fold(only)))
+                    .map(|_| format!("{namespace}.{}", fold(only))))
             }
             [namespace, name]
                 if namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
@@ -427,18 +432,32 @@ impl Session {
                         .exists(&crate::catalog::global_key(name), case_sensitive) =>
             {
                 // The cache records a view by the last part of the name it was read by.
-                Some(name.clone())
+                Ok(Some(name.clone()))
             }
-            [namespace, name] if self.stored_namespace().is_ok() => store
-                .table(&fold(namespace), &fold(name))
-                .map(|_| format!("{}.{}", fold(namespace), fold(name))),
-            _ => None,
+            [namespace, name] => {
+                if !namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE) {
+                    self.refuse_declared_current()?;
+                }
+                if self.stored_namespace().is_err() {
+                    return Ok(None);
+                }
+                Ok(store
+                    .table(&fold(namespace), &fold(name))
+                    .map(|_| format!("{}.{}", fold(namespace), fold(name))))
+            }
+            // `spark_catalog.ns.t`: the embedded table, whatever catalog is current.
+            [catalog, namespace, name] if catalog.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
+                Ok(store
+                    .table(&fold(namespace), &fold(name))
+                    .map(|_| format!("{}.{}", fold(namespace), fold(name))))
+            }
+            _ => Ok(None),
         }
     }
 
     /// Runs `CACHE [LAZY] TABLE name [AS query]`, `CLEAR CACHE` and `UNCACHE TABLE [IF EXISTS] name`,
-    /// all returning an empty frame as in Spark. `CACHE TABLE` reads the relation once into the
-    /// cache (`LAZY` and `OPTIONS` change nothing observable here); with `AS query` it first creates
+    /// all returning an empty frame as in Spark. `CACHE TABLE` registers the relation and reads it once into the
+    /// cache (`LAZY` only registers; `OPTIONS` change nothing observable here); with `AS query` it first creates
     /// the temporary view `name`.
     ///
     /// # Errors
@@ -463,13 +482,14 @@ impl Session {
                     }
                     .into());
                 };
-                if let Some(key) = self.cache_key(&parts) {
+                if let Some(key) = self.cache_key(&parts)? {
                     self.uncache_table(&key);
                 } else if !if_exists {
-                    return Err(table_not_found(&parts));
+                    return Err(table_not_found(&parts, self.search_path()));
                 }
             }
             CacheKind::Cache {
+                lazy,
                 name,
                 query,
                 options,
@@ -486,7 +506,7 @@ impl Session {
                 // `CACHE TABLE t AS query` first makes the temporary view `t`.
                 if let Some(q) = query {
                     let [view] = parts.as_slice() else {
-                        return Err(table_not_found(&parts));
+                        return Err(table_not_found(&parts, self.search_path()));
                     };
                     let body = original.get(q.span.start..q.span.end).unwrap_or_default();
                     let prefix = format!("CREATE TEMPORARY VIEW `{}` AS ", view.replace('`', "``"));
@@ -498,8 +518,8 @@ impl Session {
                     let create = format!("{prefix}{body}");
                     Box::pin(self.sql_here_spanned(&create, spans)).await?;
                 }
-                // The relation is cached by reading it once: `LAZY` is the same here, since a
-                // snapshot is taken the first time anything reads it either way.
+                // Registered at once (`is_cached` answers from the call on); `LAZY` stops there,
+                // else one `count()` reads every batch into the cache without keeping the rows.
                 let frame = self
                     .table(
                         &parts
@@ -509,8 +529,30 @@ impl Session {
                             .join("."),
                     )
                     .cache();
-                // Counting reads every batch into the cache without keeping the rows.
-                frame.count().await?;
+                let filled = if *lazy {
+                    frame.is_cached().await.map(drop)
+                } else {
+                    // Spark plans the relation itself: a metric-view read no aggregate rewrote fails
+                    // there (the count's own aggregate would rewrite it).
+                    match frame.analysis().await {
+                        Ok(a) => {
+                            match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root())
+                            {
+                                Ok(()) => frame.count().await.map(drop),
+                                Err(e) => Err(e),
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
+                };
+                if let Err(error) = filled {
+                    // A failed `CACHE TABLE` leaves nothing cached, nor the view `AS query` made.
+                    let _ = frame.unpersist().await;
+                    if let (Some(_), [view]) = (query, parts.as_slice()) {
+                        let _ = self.drop_temp_view(view);
+                    }
+                    return Err(error);
+                }
             }
             _ => {
                 return Err(crate::session::internal("unknown CACHE form".to_owned()));
@@ -537,14 +579,36 @@ impl Session {
                     }
                     .into());
                 };
-                let Some(key) = self.cache_key(&parts) else {
-                    return Err(table_not_found(&parts));
+                // A declared catalog's table (design P3-T067 §3.5): its metadata cache entry goes
+                // and the catalog's epoch moves, so frames and plans reading it analyze again.
+                if let [catalog, _, _, ..] = parts.as_slice()
+                    && let Some(built) = self.declared_catalogs().built(catalog)
+                {
+                    let (built, caller) = built?;
+                    let id = krishiv_plan::analyzer::TableIdent {
+                        catalog: catalog.clone(),
+                        namespace: parts[1..parts.len() - 1].to_vec(),
+                        name: parts[parts.len() - 1].clone(),
+                    };
+                    if !built.refresh(&caller, &id).await? {
+                        return Err(table_not_found(&parts, self.search_path()));
+                    }
+                    return self.empty_frame().await;
+                }
+                let Some(key) = self.cache_key(&parts)? else {
+                    return Err(table_not_found(&parts, self.search_path()));
                 };
                 self.refresh_table(&key);
             }
-            RefreshKind::Function { .. } => {}
+            RefreshKind::Function { name, .. } => {
+                if let Some(parts) = ddl_table_parts(name) {
+                    self.refuse_nested_name(&parts)?;
+                }
+            }
             RefreshKind::Path { .. } => {
                 self.refresh_files();
+                // As REFRESH TABLE: the key counts' answers are counted again.
+                self.state.io.key_facts().clear();
             }
             _ => {
                 return Err(crate::session::internal("unknown REFRESH form".to_owned()));
@@ -661,7 +725,7 @@ impl Session {
                 let mut keys = Vec::with_capacity(assignments.len());
                 for a in assignments {
                     let Some(key) = variable_key(&a.name) else {
-                        return Err(unresolved_variable(&a.name, RESOLVE_SEARCH_PATH, text));
+                        return Err(unresolved_variable(&a.name, &self.search_path(), text));
                     };
                     keys.push(key);
                 }
@@ -724,7 +788,7 @@ impl Session {
                 let mut keys = Vec::with_capacity(targets.len());
                 for name in targets {
                     let Some(key) = variable_key(name) else {
-                        return Err(unresolved_variable(name, RESOLVE_SEARCH_PATH, text));
+                        return Err(unresolved_variable(name, &self.search_path(), text));
                     };
                     keys.push(key);
                 }
@@ -749,10 +813,18 @@ impl Session {
                 // A bare `DEFAULT` that is no column of the query reads the target's default.
                 if let Err(e) = &first
                     && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
-                    && let Some(rewritten) = default_row_query(query, inner, &stored)
                 {
-                    inner_sql = padded_select("", &rewritten, query.span.start, "");
-                    first = self.analyze_variable_query(&inner_sql).await;
+                    // An embedded `DEFAULT` is invalid even beside a bare one (which would read the default).
+                    if row_query_has_embedded_default(query, keys.len())
+                        && !self.star_row_is_wider(query, inner, keys.len()).await
+                        && self.default_is_unresolved(query, inner).await
+                    {
+                        return Err(DefaultPlacementInvalid {}.into());
+                    }
+                    if let Some(rewritten) = default_row_query(query, inner, &stored) {
+                        inner_sql = padded_select("", &rewritten, query.span.start, "");
+                        first = self.analyze_variable_query(&inner_sql).await;
+                    }
                 }
                 let inner_analysis =
                     first.map_err(|e| map_variable_error(e, text, v.span, query.span))?;
@@ -764,29 +836,14 @@ impl Session {
                     }
                     .into());
                 }
-                let batches = self
-                    .run_analyzed_variable_query(&inner_analysis)
-                    .await
-                    .map_err(|e| map_variable_error(e, text, v.span, query.span))?;
-                let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
-                if rows > 1 {
-                    return Err(RowSubqueryTooManyRows {}.into());
-                }
-                if rows == 0 {
-                    for (key, var) in keys.iter().zip(&stored) {
-                        self.state.variables.put(
-                            key.clone(),
-                            StoredVariable {
-                                data_type: var.data_type.clone(),
-                                value: Literal::Null(Some(var.data_type.clone())).into(),
-                                default_query: var.default_query.clone(),
-                            },
-                        );
-                    }
-                    return self.empty_frame().await;
-                }
-                // One row: assign through casts, so values keep Spark's
-                // store-assignment semantics and error classes.
+                // Spark's shape (`ResolveSetVariable`): the casts to the targets' types are part of the
+                // analyzed plan, over the row query and under `LIMIT 2`. A cast that does not analyze
+                // fails whatever the row count; one that fails on a row that is read fails before the
+                // row count is looked at. The assignment is one listed run.
+                // Known divergence: only the rows under the limit are cast here. Spark 4.2 folds the
+                // casts into a local relation before the limit (`ConvertToLocalRelation`), so an
+                // unsorted `VALUES ('1'), ('2'), ('x')` is `CAST_INVALID_INPUT` there and
+                // `ROW_SUBQUERY_TOO_MANY_ROWS` here.
                 let prefix = format!(
                     "SELECT {} FROM (",
                     stored
@@ -803,18 +860,31 @@ impl Session {
                     .map(|i| format!("_c{i}"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let wrapper = format!("{prefix}{inner_sql}) AS q({aliases})");
-                let wrapper_analysis = self
+                let wrapper = format!("{prefix}{inner_sql}) AS q({aliases}) LIMIT 2");
+                let analysis = self
                     .analyze_variable_query(&wrapper)
                     .await
                     .map_err(|e| map_variable_error(e, text, v.span, query.span))?;
                 let values = self
-                    .run_analyzed_variable_query(&wrapper_analysis)
+                    .run_analyzed_variable_query(&analysis)
                     .await
                     .map_err(|e| map_variable_error(e, text, v.span, query.span))?;
                 let total: usize = values.iter().map(RecordBatch::num_rows).sum();
-                if total != 1 {
+                if total > 1 {
                     return Err(RowSubqueryTooManyRows {}.into());
+                }
+                if total == 0 {
+                    for (key, var) in keys.iter().zip(&stored) {
+                        self.state.variables.put(
+                            key.clone(),
+                            StoredVariable {
+                                data_type: var.data_type.clone(),
+                                value: Literal::Null(Some(var.data_type.clone())).into(),
+                                default_query: var.default_query.clone(),
+                            },
+                        );
+                    }
+                    return self.empty_frame().await;
                 }
                 let batch = values.iter().find(|b| b.num_rows() > 0).ok_or_else(|| {
                     crate::session::internal("a row assignment returned no batches".to_owned())
@@ -854,7 +924,7 @@ impl Session {
         text: &RedactedSql,
     ) -> Result<DataFrame, KrishivError> {
         let Some(key) = variable_key(&v.name) else {
-            return Err(unresolved_variable(&v.name, RESOLVE_SEARCH_PATH, text));
+            return Err(unresolved_variable(&v.name, &self.search_path(), text));
         };
         if self.state.variables.remove(&key).is_none() && !v.if_exists {
             return Err(VariableNotFound {
@@ -1180,41 +1250,23 @@ impl Session {
     /// Resolves `SELECT name(NULL, ...)` in `env`, calling `def` with a
     /// typed `NULL` for each parameter it needs (defaults fill the rest):
     /// the type of the result.
-    async fn probe(
+    pub(crate) async fn probe(
         &self,
         def: &SqlFunction,
         qualifier: &[String],
         env: QueryEnv,
         redacted: &RedactedSql,
     ) -> Result<DataType, KrishivError> {
-        let args: Vec<PlanExpr> = def.params[..def.required()]
-            .iter()
-            .map(|p| PlanExpr::literal(Literal::Null(Some(p.data_type.clone()))))
-            .collect();
-        // A table function is probed by reading its rows; only the check
-        // matters, its columns are declared.
-        if def.returns_table.is_some() {
-            let name: Vec<&str> = qualifier
-                .iter()
-                .map(String::as_str)
-                .chain(std::iter::once(def.name.as_str()))
-                .collect();
-            let plan = Arc::new(LogicalPlan::new(PlanNode::TableFunction {
-                name: name.join(&krishiv_plan::TABLE_FUNCTION_NAME_SEP.to_string()),
-                args: args.into_iter().map(Arc::new).collect(),
-            }));
-            DataFrame::new(self.clone(), plan)
-                .analyzed_in_with_text(env, Some(redacted))
-                .await?;
+        let plan = crate::sql_functions::null_call(def, qualifier);
+        let table = def.returns_table.is_some();
+        let analysis = DataFrame::new(self.clone(), plan)
+            .analyzed_in_with_text(env, Some(redacted))
+            .await?;
+        // A table function is probed by reading its rows; only the check matters, its columns
+        // are declared.
+        if table {
             return Ok(DataType::Null);
         }
-        let mut call = PlanExpr::function(def.name.clone(), args);
-        if let ExprNode::Function(function) = &mut call.node {
-            function.qualifier = qualifier.to_vec();
-        }
-        let plan = one_row_project(vec![Arc::new(call)]);
-        let df = DataFrame::new(self.clone(), plan);
-        let analysis = df.analyzed_in_with_text(env, Some(redacted)).await?;
         analysis
             .analyzed
             .output
@@ -1241,6 +1293,8 @@ impl Session {
                 (ns.value.clone(), part)
             }
             _ => {
+                let written: Vec<String> = parts.iter().map(|p| p.value.clone()).collect();
+                self.refuse_nested_name(&written)?;
                 return Err(unsupported(
                     "functions of catalogs other than spark_catalog",
                 ));
@@ -1252,16 +1306,13 @@ impl Session {
             namespace.to_lowercase()
         };
         if !self.state.catalog.store.has_namespace(&namespace) {
-            return Err(SchemaNotFound {
-                schema_name: quote(&namespace),
-            }
-            .into());
+            return Err(crate::catalog::schema_not_found(&namespace));
         }
         Ok((namespace, part))
     }
 
-    /// The first temporary SQL function the body or a default of `def`
-    /// calls by a bare or session-qualified name (built-ins rank first).
+    /// The first temporary SQL function or session UDF (Spark: a temporary function too) the body
+    /// or a default of `def` calls by a bare or session-qualified name (built-ins rank first).
     fn reads_temporary_function(&self, def: &SqlFunction) -> Option<String> {
         let temporary = self.state.sql_functions.snapshot();
         let mut stack: Vec<&PlanExpr> = std::iter::once(&*def.body)
@@ -1273,14 +1324,27 @@ impl Session {
                 let session = matches!(call.qualifier.as_slice(), [q] if q.eq_ignore_ascii_case("session"))
                     || matches!(call.qualifier.as_slice(), [s, q]
                         if s.eq_ignore_ascii_case("system") && q.eq_ignore_ascii_case("session"));
+                // A built-in by its own name (a bare lookup would find a session UDF too).
                 let builtin = bare
-                    && !matches!(
-                        self.state
-                            .functions
-                            .lookup(std::slice::from_ref(&call.name), self.state.profile),
+                    && (krishiv_plan::function::Builtin::from_name(&call.name).is_some()
+                        || !matches!(
+                            self.state.functions.lookup(
+                                &["system".to_owned(), "builtin".to_owned(), call.name.clone()],
+                                self.state.profile
+                            ),
+                            FunctionLookup::NotFound
+                        ));
+                // A session UDF (review r8 item 2), as Spark's `isTemporaryFunction` counts one.
+                let udf = || {
+                    !matches!(
+                        self.state.functions.lookup(
+                            &["session".to_owned(), call.name.clone()],
+                            self.state.profile
+                        ),
                         FunctionLookup::NotFound
-                    );
-                if (bare || session) && !builtin && temporary.get(&call.name).is_some() {
+                    )
+                };
+                if (bare || session) && !builtin && (temporary.get(&call.name).is_some() || udf()) {
                     return Some(call.name.to_lowercase());
                 }
             }
@@ -1420,10 +1484,7 @@ impl Session {
             // A namespace dropped while the body was checked is not one to
             // store into.
             if !store.has_namespace(namespace) {
-                return Err(SchemaNotFound {
-                    schema_name: quote(namespace),
-                }
-                .into());
+                return Err(crate::catalog::schema_not_found(namespace));
             }
             let current = store.functions();
             if !f.or_replace && current.get(namespace, &entry.def.name).is_some() {
@@ -1437,17 +1498,23 @@ impl Session {
             let stored = StoredFunction {
                 namespace: namespace.to_owned(),
                 entry: entry.clone(),
+                revision: 0,
+                author: self.state.principal.name.clone(),
             };
             let mut env = self.query_env();
             let candidate = Arc::new(
                 env.sql_functions
-                    .over_stored(Arc::new(current.with(stored))),
+                    .over_stored(Arc::new(current.with(stored)))
+                    .defining(namespace, &entry.def.name),
             );
             env.analysis.functions = Arc::clone(&candidate) as _;
             env.sql_functions = Arc::clone(&candidate);
             env.functions_version = krishiv_plan::analyzer::FunctionRegistry::version(&*candidate);
+            let unvaried = env.clone();
             let output = self
                 .probe(&entry.def, &entry.def.qualifier, env, redacted)
+                .await?;
+            self.refuse_session_variables(&object, &entry.def, unvaried, redacted)
                 .await?;
             let mut entry = entry.clone();
             if entry.def.returns.is_none() {
@@ -1459,6 +1526,8 @@ impl Session {
             let stored = StoredFunction {
                 namespace: namespace.to_owned(),
                 entry,
+                revision: 0,
+                author: self.state.principal.name.clone(),
             };
             if store.define_function(stored, current.version()) {
                 return self.empty_frame().await;
@@ -1490,10 +1559,23 @@ impl Session {
             }
         } else {
             let (namespace, part) = self.stored_function_name(&f.name.parts)?;
-            self.state
+            let in_catalog = self
+                .state
                 .catalog
                 .store
-                .drop_function(&namespace, &part.value)
+                .drop_function(&namespace, &part.value);
+            // Not a SQL function of the catalog: a persisted Python UDF of the same name.
+            if in_catalog {
+                true
+            } else if f.name.parts.len() == 1
+                && let Some(hook) = self.persisted_functions()
+                && hook.exists(self, &part.value).await?
+            {
+                hook.remove(self, &part.value).await?;
+                true
+            } else {
+                false
+            }
         };
         if !dropped && !f.if_exists {
             let parts: Vec<String> = f.name.parts.iter().map(|p| quote(&p.value)).collect();
@@ -1528,84 +1610,22 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         match &s.kind {
             krishiv_sql::ast::ShowKind::CurrentNamespace { .. } => {
-                // `system` has no namespace: after `USE system` the row says so rather than
-                // naming the default database of another catalog.
-                let row = if crate::system::is_system(&self.state.catalog.current_catalog()) {
-                    vec![Some(crate::system::SYSTEM.to_owned()), Some(String::new())]
-                } else {
-                    vec![
-                        Some(CATALOG.to_owned()),
-                        Some(self.state.catalog.current_namespace()),
-                    ]
-                };
-                self.string_frame(&["catalog", "namespace"], vec![row])
+                // `system` (and a declared catalog) has no namespace here: after `USE system` the
+                // row says so rather than naming the default database of another catalog.
+                let row = self.current_namespace_row();
+                self.string_frame(cols::SHOW_CURRENT_NAMESPACE, vec![row])
                     .await
             }
             krishiv_sql::ast::ShowKind::Catalogs { pattern, .. } => {
-                let rows = [CATALOG, crate::system::SYSTEM]
-                    .into_iter()
+                // The declared catalogs this principal sees join them (design P3-T067 §2.4).
+                let rows = (self.catalog_names().into_iter())
                     .filter(|n| crate::introspection::keep(pattern.as_ref(), n))
-                    .map(|n| vec![Some(n.to_owned())])
+                    .map(|n| vec![Some(n)])
                     .collect();
-                self.ordered_frame(&["catalog"], &[], rows).await
+                self.ordered_frame(cols::SHOW_CATALOGS, &[], rows).await
             }
             _ => self.exec_show_catalog(s, original).await,
         }
-    }
-
-    /// A frame of the string columns `columns` with `rows` (`None` is
-    /// NULL), as Spark's `SET` commands return. Rows come out ordered by
-    /// `key`, as in Spark.
-    pub(crate) async fn string_frame(
-        &self,
-        columns: &[&str],
-        rows: Vec<Vec<Option<String>>>,
-    ) -> Result<DataFrame, KrishivError> {
-        let one = || {
-            DataFrame::new(
-                self.clone(),
-                Arc::new(LogicalPlan::new(PlanNode::OneRowRelation)),
-            )
-        };
-        let row = |values: &[Option<String>]| {
-            one().select(
-                columns
-                    .iter()
-                    .zip(values.iter())
-                    .map(|(&name, value)| match value {
-                        Some(value) => lit(value.as_str()).alias(name),
-                        None => lit_null().cast(DataType::String).alias(name),
-                    }),
-            )
-        };
-        let df = if rows.is_empty() {
-            // No rows: one placeholder row with the schema, limited to
-            // nothing, so the columns read as non-nullable strings.
-            row(&vec![Some(String::new()); columns.len()]).limit(0)
-        } else if rows.len() == 1 {
-            row(&rows[0])
-        } else {
-            let inputs: Vec<Arc<LogicalPlan>> =
-                rows.iter().map(|r| Arc::clone(&row(r).plan)).collect();
-            DataFrame::new(
-                self.clone(),
-                Arc::new(LogicalPlan::new(PlanNode::Union {
-                    inputs,
-                    by_name: false,
-                    allow_missing_columns: false,
-                })),
-            )
-        };
-        // Rows come out ordered by key: unions read in any order, so the
-        // frame sorts.
-        let df = if columns.contains(&"key") {
-            df.order_by([col("key")])
-        } else {
-            df // callers without a `key` column pass at most one row
-        };
-        let env = self.query_env();
-        df.analyzed_in(env).await?;
-        Ok(df)
     }
 }
 
@@ -1682,10 +1702,10 @@ fn ddl_table_parts(name: &DdlName) -> Option<Vec<String>> {
 }
 
 /// `TABLE_OR_VIEW_NOT_FOUND` quoting the whole multipart name, as Spark does.
-fn table_not_found(parts: &[String]) -> KrishivError {
+fn table_not_found(parts: &[String], search_path: String) -> KrishivError {
     TableOrViewNotFound {
         relation_name: parts.iter().map(|p| quote(p)).collect::<Vec<_>>().join("."),
-        search_path: search_path(),
+        search_path,
     }
     .into()
 }
@@ -1703,11 +1723,6 @@ fn list(names: &[String]) -> String {
 /// (`check_column_name_duplication`).
 fn unique_view_columns(columns: &[TableColumn], case_sensitive: bool) -> Result<(), KrishivError> {
     check_column_name_duplication(columns.iter().map(|c| c.name.as_str()), case_sensitive)
-}
-
-/// Spark's search path, as analysis reports it for a missing table.
-fn search_path() -> String {
-    format!("[`system`.`builtin`, `system`.`session`, `{CATALOG}`.`{NAMESPACE}`]")
 }
 
 /// `name` on `search_path`, which it is not shaped like, as Spark reports
@@ -1793,13 +1808,19 @@ impl Session {
         &self,
         analysis: &Arc<crate::dataframe::Analysis>,
     ) -> Result<Vec<RecordBatch>, KrishivError> {
-        let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-        let mut stream = self.run(&physical, &analysis.env).await?;
-        let mut out = Vec::new();
-        while let Some(batch) = stream.next().await {
-            out.push(batch?);
-        }
-        Ok(out)
+        // The query is listed under the command it is evaluated for, when there is one.
+        let run = async {
+            let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
+            let mut stream = self.run(&physical, &analysis.env).await?;
+            let mut out = Vec::new();
+            while let Some(batch) = stream.next().await {
+                out.push(batch?);
+            }
+            Ok(out)
+        };
+        crate::session::as_evaluation(run)
+            .await
+            .inspect_err(|_| crate::session::evaluation_failed(&analysis.env.row))
     }
 
     /// The value of `sql` (a synthesized one-row `SELECT`): its single
@@ -1909,46 +1930,7 @@ fn map_variable_error(
 }
 /// Whether `e` is exactly the bare `DEFAULT` keyword (through
 /// parentheses): `SET var = DEFAULT` reads the variable's default.
-/// The text of the row query `query` (`inner`) with each bare `DEFAULT` of its select list replaced by
-/// the default of the variable it is assigned to; `None` unless the query is a plain `SELECT` with one
-/// item per target and at least one bare `DEFAULT`.
-fn default_row_query(query: &Query, inner: &str, stored: &[StoredVariable]) -> Option<String> {
-    let SetExprKind::Select(select) = &query.body.kind else {
-        return None;
-    };
-    if select.projection.len() != stored.len()
-        || !select.projection.iter().any(|i| is_bare_default(&i.expr))
-    {
-        return None;
-    }
-    let mut text = inner.to_owned();
-    for (item, var) in select.projection.iter().zip(stored).rev() {
-        if !is_bare_default(&item.expr) {
-            continue;
-        }
-        let replacement = match &var.default_query {
-            Some(q) => format!("({q})"),
-            None => format!("CAST(NULL AS {})", var.data_type.simple_string()),
-        };
-        let start = item.expr.span.start.checked_sub(query.span.start)?;
-        let end = item.expr.span.end.checked_sub(query.span.start)?;
-        if !text.is_char_boundary(start) || !text.is_char_boundary(end) || start > end {
-            return None;
-        }
-        text.replace_range(start..end, &replacement);
-    }
-    Some(text)
-}
-
-pub(crate) fn is_bare_default(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Nested(inner) => is_bare_default(inner),
-        ExprKind::Column(parts) => {
-            matches!(&parts[..], [p] if !p.quoted && p.value.eq_ignore_ascii_case("default"))
-        }
-        _ => false,
-    }
-}
+pub(crate) use krishiv_sql::is_bare_default;
 
 /// Whether any node of the top-level expression tree `e` (windows
 /// included) matches `pred`. Subquery plans are not crossed: a `Query` is
@@ -1982,6 +1964,11 @@ pub(crate) fn contains_subquery(e: &Expr) -> bool {
         )
     })
 }
+
+mod default_row;
+mod drop_view;
+mod frames;
+mod persisted_function;
 
 #[cfg(test)]
 mod tests;

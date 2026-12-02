@@ -1,0 +1,21 @@
+{
+  "cases": {
+    "fn-aggregate": [
+      80
+    ],
+    "parser-pipe-collate": [
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87
+    ],
+    "sql-commands": [
+      17
+    ]
+  },
+  "file": "thetasketch",
+  "format_version": 1
+}

@@ -27,17 +27,25 @@ def _status_kb(text: str, key: str) -> int:
 @dataclass(frozen=True)
 class IoCounters:
     """Cumulative ``/proc/<pid>/io`` counters: ``rchar`` bytes asked of read-like syscalls (page cache included),
-    ``read_bytes`` bytes fetched from the storage layer (a page-cache hit adds nothing), ``syscr`` read syscalls."""
+    ``read_bytes`` bytes fetched from the storage layer (a page-cache hit adds nothing), ``syscr`` read syscalls,
+    ``write_bytes`` bytes the process caused to be sent to the storage layer: for the engines under test this is almost
+    all spill (Krishiv's adapter also writes its small result files), a file deleted before writeback still counts,
+    and writes to tmpfs never count (``worker_env`` keeps spill off tmpfs). 0 when the kernel has no I/O accounting."""
 
     rchar: int = 0
     read_bytes: int = 0
     syscr: int = 0
+    write_bytes: int = 0
 
     def __add__(self, o: IoCounters) -> IoCounters:
-        return IoCounters(self.rchar + o.rchar, self.read_bytes + o.read_bytes, self.syscr + o.syscr)
+        return IoCounters(
+            self.rchar + o.rchar, self.read_bytes + o.read_bytes, self.syscr + o.syscr, self.write_bytes + o.write_bytes
+        )
 
     def __sub__(self, o: IoCounters) -> IoCounters:
-        return IoCounters(self.rchar - o.rchar, self.read_bytes - o.read_bytes, self.syscr - o.syscr)
+        return IoCounters(
+            self.rchar - o.rchar, self.read_bytes - o.read_bytes, self.syscr - o.syscr, self.write_bytes - o.write_bytes
+        )
 
 
 def parse_io(text: str) -> IoCounters:
@@ -50,7 +58,7 @@ def parse_io(text: str) -> IoCounters:
     missing = {"rchar", "read_bytes", "syscr"} - vals.keys()
     if missing:
         raise RuntimeError(f"{sorted(missing)} not found in /proc io")
-    return IoCounters(vals["rchar"], vals["read_bytes"], vals["syscr"])
+    return IoCounters(vals["rchar"], vals["read_bytes"], vals["syscr"], vals.get("write_bytes", 0))
 
 
 class LocalProc:
@@ -197,6 +205,7 @@ class TreeProc:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._peak = 0
+        self.baseline: int | None = None  # the tree's summed RSS right after ``start``'s VmHWM reset
         self._cpu0: dict[int, float] = {}
         self._io0: dict[int, IoCounters] = {}
         self._cpu: dict[int, float] = {}
@@ -240,6 +249,7 @@ class TreeProc:
                 LocalProc(str(pid)).reset()
         self._cpu, self._io, self._ppid = {}, {}, {}
         self._peak = self._sample()
+        self.baseline = self._peak
         self._cpu0, self._io0 = dict(self._cpu), dict(self._io)
         self._cpu_fresh = False  # set again by the first successful CPU read after the baseline
         self.cpu_seconds, self.io = None, None
@@ -275,17 +285,20 @@ class TreeProc:
 
 
 def tree_measure(tree: TreeProc | None) -> Measure:
-    """The ``Measure`` of a stopped window (peak RSS, CPU seconds, I/O); empty when there was no window."""
+    """The ``Measure`` of a stopped window (peak RSS, the tree's RSS at ``start`` as the baseline, CPU seconds, I/O);
+    empty when there was no window."""
     if tree is None:
         return Measure()
     peak = tree.stop()
     io = tree.io
     return Measure(
         peak_rss_bytes=peak,
+        baseline_rss_bytes=tree.baseline,
         cpu_seconds=tree.cpu_seconds,
         rchar=io.rchar if io else None,
         read_bytes=io.read_bytes if io else None,
         syscr=io.syscr if io else None,
+        write_bytes=io.write_bytes if io else None,
     )
 
 

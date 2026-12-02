@@ -25,9 +25,9 @@ steps below.
 Enabling a release is therefore always a reviewed change that edits those
 guards, made by the maintainer.
 
-## Current state: `0.2.0`
+## Current state: `0.3.0`
 
-- The version is `[workspace.package] version = "0.2.0"` in `Cargo.toml`,
+- The version is `[workspace.package] version = "0.3.0"` in `Cargo.toml`,
   inherited by every crate. Python gets the same version from
   maturin.
 - `CHANGELOG.md` holds the notes. Later entries come from
@@ -54,8 +54,13 @@ guards, made by the maintainer.
 
 ## TestPyPI (manual, owner's go required)
 
-`publish-testpypi.yml` builds all wheels (via `wheels.yml`) and uploads them to
-TestPyPI. It is gated twice:
+`publish-testpypi.yml` runs every job of `ci.yml` on the ref being published (a `ci` job calls the reusable
+workflow, as `nightly.yml` does; the wheel matrix is part of it) and uploads those wheels to TestPyPI once that run
+is green. `publish-pypi.yml` and `publish-crates.yml` have the same `ci` job: a publish never relies on an earlier
+scheduled nightly, so dispatch on the exact tag or `main` commit and expect the full CI time before the approval
+prompt. The `ci` job holds `id-token: write` (ci.yml's jobs declare it), so the trusted publishers on pypi.org
+(`krishiv`, `krishiv-compat`) and test.pypi.org must name the `pypi` / `testpypi` environment: the environment is
+what keeps a build step from minting an upload token. The upload is gated twice:
 
 1. It runs only when dispatched by hand, on `main` or a `v*` tag.
 2. Its upload job targets the `testpypi` GitHub environment. The maintainer
@@ -71,7 +76,7 @@ To publish after the owner's go: confirm `CHANGELOG.md` and the version, then
 Actions, "Publish to TestPyPI", "Run workflow" on `main` (or the tag), and
 approve the `testpypi` deployment. Verify the install from TestPyPI in a clean
 venv: `pip install --index-url https://test.pypi.org/simple/ --extra-index-url
-https://pypi.org/simple/ "krishiv[pyarrow]==0.2.0"`.
+https://pypi.org/simple/ "krishiv[pyarrow]==0.2.1"`.
 
 ## Release artifacts (manual, publishes nothing)
 
@@ -89,7 +94,7 @@ Connect work. Every channel stays a hard stop: tag and publish only on the owner
 |---|---|---|
 | PyPI `krishiv` | abi3 (cp311+) and free-threaded cp314t wheels: manylinux x86_64/aarch64, musllinux, macOS arm64 | `wheels.yml` builds and tests every wheel; `publish-testpypi.yml` (manual) uploads them to TestPyPI |
 | crates.io `krishiv` | the facade plus the internal crates at the same version (ADR 0026) | `publish-dry-run` job of `ci.yml` (`.github/scripts/publish-dry-run.sh`) |
-| GitHub Release `v0.2.0` | changelog, quickstart, `krishiv` CLI binaries for Linux x86_64, Linux aarch64 and macOS arm64, SBOM, signatures | `binaries.yml` builds and smoke-tests the three binaries (and the `krishiv-compat` x86-64 baseline); the SBOM, the signatures and the release upload are **not wired yet** |
+| GitHub Release `v0.2.0` | changelog, quickstart, `krishiv` CLI binaries for Linux x86_64, Linux aarch64 and macOS arm64, SBOM, checksums, build attestations | `binaries.yml` builds and smoke-tests the three binaries (and the `krishiv-compat` x86-64 baseline); `release.yml` (manual, inert) bundles wheels, binaries, `SHA256SUMS` and CycloneDX SBOMs and attests every file; the GitHub Release upload itself is **not wired yet** |
 
 Not wired yet (each is a reviewed change by the maintainer, because it edits the guards in
 `release_publishing_is_manual_and_gated`):
@@ -97,11 +102,31 @@ Not wired yet (each is a reviewed change by the maintainer, because it edits the
 - dropping `publish = false` and adding versions to the path dependencies of the crates that ship (what
   `publish-dry-run.sh` simulates), and the PyPI and crates.io credentials (a PyPI trusted publisher over OIDC and a
   scoped crates.io token) behind `environment:` gates with required reviewers;
-- a gated release workflow (`workflow_dispatch` only) that downloads the `binaries.yml` artifacts, writes checksums
-  and an SBOM, signs them and drafts the GitHub Release. Its dry-run mode must stop before any upload or tag.
+- drafting the GitHub Release and uploading the `release.yml` bundle to it (signing included). The workflow's
+  dry-run mode must stop before any upload or tag.
 
 Owner actions before the gate are listed in `ops/needs-owner.md` ("Release 0.2.0 channels and pre-publish setup"):
 crates.io keywords and description (drop `datafusion`), the PyPI classifier, the credentials, and the go/no-go.
+
+## Docker image (manual, owner's go required)
+
+`publish-docker.yml` pushes `ghcr.io/krishivai/krishiv:<version>`, `:<major.minor>` and `:latest` (a pre-release tag
+pushes only `:<version>`) as one linux/amd64 + linux/arm64 manifest built from `docker/Dockerfile`, with a BuildKit SBOM,
+max-mode provenance and a GitHub build-provenance attestation. Dispatch it from the `v*` tag (Actions tab, "Run workflow",
+choose the tag) after the tag exists; it refuses any other ref, runs `ci.yml` on the tag first and waits for the `ghcr`
+environment's approval (create the environment with required reviewers and `v*` tags only before the first run). After the
+first push, make the package public in its settings on GitHub. Verify:
+`gh attestation verify oci://ghcr.io/krishivai/krishiv:<version> --repo KrishivAI/krishiv-engine`.
+
+## CLI binaries on the GitHub Release (manual, owner's go required)
+
+0.2.0's release had no assets. After the tag exists and the owner has created the GitHub Release for it, dispatch
+`publish-release-assets.yml` from the `v*` tag (it refuses any other ref, runs `ci.yml` on the tag, then builds the binaries
+through `binaries.yml`, waits for the `release` environment's approval: create it with required reviewers and `v*` tags
+only). It attaches `krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krishiv-linux-aarch64`, `krishiv-macos-arm64`
+(plus `krishiv-macos-x86_64` and `krishiv-windows-x86_64.exe` when their jobs passed), one `.sha256` per binary,
+`SHA256SUMS`, the CycloneDX SBOMs, and checks the build-provenance attestation of every file before uploading
+(`gh attestation verify <file> --repo KrishivAI/krishiv-engine`). musl CLI binaries are not built yet.
 
 ## Release integrity
 
@@ -110,6 +135,16 @@ crates.io keywords and description (drop `datafusion`), the PyPI classifier, the
   check a downloaded file: `gh attestation verify <file> --repo KrishivAI/krishiv-engine`.
 - **SBOMs:** one CycloneDX file per shipped package (facade, CLI, Python extension) sits in the bundle; attach them to
   the GitHub Release with the binaries and `SHA256SUMS`.
+- **Third-party notices:** every artifact that links third-party crates carries their license and notice texts,
+  written by `.github/scripts/third_party_notices.py` from `cargo metadata` for the artifact's package, features and
+  targets: each wheel holds `krishiv/THIRD-PARTY-NOTICES.txt` (the `notices` job in `wheels.yml`), each CLI binary
+  ships beside `<binary>.THIRD-PARTY-NOTICES.txt` (`binaries.yml`), each npm engine package
+  `@krishivai/engine-<platform>` holds `THIRD-PARTY-NOTICES.txt` beside `krishiv.node` (`node-addon-build.sh`; the pack
+  script refuses a package without it), and the image has
+  `/usr/share/doc/krishiv/{LICENSE,NOTICE,THIRD-PARTY-NOTICES.txt}`. A project that publishes its crates without a
+  license file gets its own license file vendored in `.github/notices/` (napi-rs). The bundle step of `release.yml` fails without
+  them, and `cargo xtask release-check` checks that each workflow writes them. Attach the binaries' notices to the
+  GitHub Release with the binaries.
 - **PyPI:** trusted publishing over OIDC, no token (`publish-pypi.yml`, `publish-testpypi.yml`).
 - **crates.io:** still a scoped token in the `crates-io` environment. crates.io supports trusted publishing
   (`rust-lang/crates-io-auth-action`); moving to it means registering the workflow on each crate and editing the
@@ -117,16 +152,40 @@ crates.io keywords and description (drop `datafusion`), the PyPI classifier, the
 - **Signed tags:** the owner creates the release tag signed, `git tag -s v0.2.0 -m "krishiv 0.2.0"`, and checks it with
   `git verify-tag v0.2.0` before pushing it. Agents never tag.
 
-## The 0.2.0 release, step by step (owner only)
+## The 0.2.1 release, step by step (owner only)
 
 Each step is a hard stop for agents; the maintainer runs it and approves its environment.
 
-1. **Merge** the release PR on a green main, after the P2b gate is approved. Then tag `v0.2.0` on that commit and push the tag.
-2. **TestPyPI:** in Actions, run "Publish to TestPyPI" on the tag. Approve the `testpypi` environment, then install from TestPyPI in a clean virtualenv: `pip install -i https://test.pypi.org/simple/ krishiv==0.2.0` (and `krishiv-compat`), and run the quickstart.
-3. **PyPI:** run "Publish to PyPI" (`publish-pypi.yml`) on the tag and approve the `pypi` environment. Check <https://pypi.org/p/krishiv> and `pip install krishiv==0.2.0`.
-4. **crates.io:** run "Publish to crates.io" (`publish-crates.yml`) on the tag and approve the `crates-io` environment. It publishes the 20 crates of `.github/scripts/publish-crates.txt` in that order. A crate already at 0.2.0 is skipped, so a failed run can be dispatched again. Check `cargo add krishiv@0.2.0` in a scratch project.
-5. **Yank the old 0.1 releases** once 0.2.0 is verified: PyPI `krishiv` 0.1.0; crates.io `krishiv` 0.1.0-nightly.202607030148 and `krishiv-common` 0.1.0 (`cargo yank --version <v> <crate>`). See below.
-6. **GitHub Release** for `v0.2.0`, with the CHANGELOG 0.2.0 section as its notes.
+1. **Merge** the release PR on a green main, after the P2b gate is approved. Then tag `v0.2.1` on that commit and push the tag.
+2. **TestPyPI:** in Actions, run "Publish to TestPyPI" on the tag. Approve the `testpypi` environment, then install from TestPyPI in a clean virtualenv: `pip install -i https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ krishiv==0.2.1` (dependencies such as pyarrow come from PyPI) (and `krishiv-compat`), and run the quickstart.
+3. **PyPI:** run "Publish to PyPI" (`publish-pypi.yml`) on the tag and approve the `pypi` environment. Check <https://pypi.org/p/krishiv> and `pip install krishiv==0.2.1`.
+4. **crates.io:** run "Publish to crates.io" (`publish-crates.yml`) on the tag and approve the `crates-io` environment. It publishes the 25 crates of `.github/scripts/publish-crates.txt` in that order. A crate already at 0.2.1 is skipped, so a failed run can be dispatched again. Check `cargo add krishiv@0.2.1` in a scratch project.
+5. **Yank the old 0.1 releases** once 0.2.1 is verified: PyPI `krishiv` 0.1.0; crates.io `krishiv` 0.1.0-nightly.202607030148 and `krishiv-common` 0.1.0 (`cargo yank --version <v> <crate>`). See below.
+6. **GitHub Release** for `v0.2.1`, with the CHANGELOG 0.2.1 section as its notes.
+
+## Publish tag (a `.github`-only fix after tagging)
+
+A release commit sometimes needs a fix under `.github/` only (a workflow, a script) after it is tagged. **Never move
+or delete the release tag** (`v0.2.0`): a published tag is permanent.
+
+1. Make one commit that changes only files under `.github/`, on the release commit (not on `main`). The script accepts any parent that the green run covers, and counts the old
+   name of a renamed file as a path outside `.github/`.
+2. Tag it `vX.Y.Z-publishN` (for 0.2.0: `v0.2.0-publish`, `-publish2`, `-publish3`) and push the tag.
+3. Dispatch the publish workflows (`publish-pypi.yml`, `publish-crates.yml`, and `publish-testpypi.yml` for a
+   rehearsal) on that tag. `.github/scripts/require-green-nightly.sh` (called by `release.yml` and `binaries.yml`, the
+   artifact workflows; `publish-crates.yml` runs `ci.yml` on the ref instead and does not call it) first accepts a
+   completed Nightly (heavy) run on exactly the commit (scheduled or dispatched; a release branch has no schedule) whose
+   `ci /` jobs are green, else the latest scheduled run on main; the fallback accepts exactly one
+   `.github`-only commit whose parent a green scheduled nightly covers; any second commit, a commit that touches
+   other paths, or a file list too long to check (300 files) is refused.
+
+Two things learned from 0.2.0:
+
+- **crates.io rate-limits new crate names** (HTTP 429, "try again after <date>"). `publish-crates.yml` waits until
+  the stated time and retries each crate (up to 40 attempts, a 330-minute job limit); a crate already published is
+  skipped, so a failed run can also be dispatched again.
+- **0.2.0's bare `pip install krishiv` had no pyarrow**, and `collect()` needs it. From 0.2.1 pyarrow is a
+  required dependency; `krishiv[pyarrow]` stays as an alias.
 
 ## Yanking a bad release (owner only)
 
@@ -147,17 +206,58 @@ deletes nothing, so exact pins keep working.
 
 Owner decision 2026-11-07 (default adopted): a minor release every **6 weeks**.
 
-- **Cut:** one week before the release date, branch `release-X.Y` from `main`. That starts the one-week
+- **Cut:** one week before the release date, branch `release/X.Y.0` from `main`. That starts the one-week
   **RC freeze**: only fixes for regressions, doc corrections and version bumps go onto the branch (cherry-picked
   from `main`, or fixed there and merged back). `main` stays open for the next minor.
 - **RC:** tag `vX.Y.0-rc.N` from the branch; it publishes nowhere until the owner says go (see above).
-- **Release:** on the date, tag `vX.Y.0` from `release-X.Y`. Patch releases (`X.Y.Z`) are cut from the same branch.
+- **Release:** on the date, tag `vX.Y.0` from `release/X.Y.0`. Patch releases (`X.Y.Z`) are cut from the same branch.
+- **Merge back:** right after the tag, merge the release branch into `main` with one PR (`git merge --no-ff origin/release/X.Y.0`;
+  conflicts in workflows, the changelog and baselines resolve to `main`'s later form, and a changelog fragment already assembled
+  into the release section is deleted). Without it a patch cut from `main` carries the old version and no release changelog entry.
+  Check with `git merge-base --is-ancestor vX.Y.0 origin/main`.
   Support covers the latest minor only while the major is 0.
 - **Dates:** every date is 6 weeks (42 days) after the previous minor's release date. 0.3 is planned as
   *0.2 release date + 42 days*, its branch cut 7 days before that; the 0.2 date is set by the owner's publish go, so
   record the 0.3 dates in `STATUS.md` the day 0.2 ships. A slipped release does not move the next one: the train
   keeps its dates and the next minor takes what is ready.
 - Breaking changes (docs/concepts/stability.md) go into a minor only, with the changelog "Breaking" heading.
+
+## Docs (every minor release)
+
+Owner decision 2026-11-14: the live docs of each minor version are read from a branch `docs/0.X`, not from a tag, so a
+docs fix for a released version needs no new release. After the tag `v0.X.0` is pushed and the release is verified:
+
+1. **Cut the branch** `docs/0.X` from the tag `v0.X.0` and protect it like `main` (PRs only, docs CI runs on it).
+   Docs-only fixes for that version are PRs to `docs/0.X`; patch releases (`v0.X.Z`) are merged into it.
+2. **Register the version** in krishiv-internal `site/docs-plugin.json`: add
+   `engine/0.X = Krishiv Engine 0.X | docs @ docs/0.X`, mark it latest, and leave `engine/next` on `main` (staging only).
+3. **Deploy** with `site/deploy.sh`.
+4. **Check** the version switcher lists the new version as latest and that the previous version still serves its own
+   pages.
+
+## Release checklist
+
+Run `cargo xtask release-check [VERSION]` first. It is read-only and prints `ok` or `FAIL` per line: the version, that
+every crate inherits it, that the release workflows and `docs/concepts/stability.md` exist, that
+`.github/scripts/publish-crates.txt` has no duplicates, names real crates and lists each after its dependencies,
+that the changelog has the section (or `changelog.d` has fragments for `cargo xtask changelog assemble`), and that
+the tag is free in the local checkout (fetch tags first: `git fetch --tags`; the remote is not queried). To measure
+a CI change, save `gh run list --workflow ci.yml --event pull_request --status success --limit 50 --json
+databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and the same command with
+`> after.json` afterwards, then run `cargo xtask ci-time --compare before.json after.json` (median and p90 of the
+PR gate). Then, in order (each step after the check is the owner's):
+
+1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`; the latest scheduled nightly is green on the commit.
+2. After step 1, with its changes committed (the version and the lockfile are part of every crate id the profile is keyed by, so a profile trained before them applies to nothing; training on an uncommitted tree records the previous commit with `+dirty`, which does not name the source trained), on an x86-64 Linux machine with `rustup component add llvm-tools`, `zstd` and the bench harness (`uv`), regenerate the PGO profile: `cargo xtask pgo train` (SF1 TPC-H and TPC-DS and ClickBench from `$KRISHIV_DATA/clickbench/`, under the three kernel targets; it refuses unless every query ran) and commit `pgo/krishiv-x86_64.profdata.zst` and `pgo/krishiv-x86_64.provenance.toml` in the release PR. Training builds `krishiv-cli` (with the release features) and the bench runner in one cargo invocation for `--target x86_64-unknown-linux-gnu`, so the CLI's crates get the ids of the CLI built alone that way. The x86-64-v3 and compat CLI binaries in `binaries.yml` and the amd64 image in `docker/Dockerfile` build that way with the flags `cargo xtask pgo use` prints (`-Cprofile-use=` and `-C llvm-args=-pgso=false`) and then fail unless their crate ids are the profile's (`cargo xtask pgo check-ids`; a mismatched build would get no profile data and no warning; a pull request that does not touch `pgo/` or `xtask/src/pgo.rs` only warns); the bench runner builds with `cargo xtask pgo runner`. An old profile of the same version only costs speed (rustc builds the changed functions unprofiled). The wheels, aarch64 and macOS builds have no profile yet (maturin builds `krishiv-python`, whose crates have other ids; none is trained for the other targets). No dependency, version or feature change may merge between training and the "Release artifacts" run (step 4): it changes crate ids, and the profiled builds then fail at `check-ids`.
+3. `cargo xtask changelog assemble X.Y.Z`, review the section, merge the release PR.
+4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`.
+5. Sign and push the tag (`git tag -s`, `git verify-tag`).
+6. TestPyPI rehearsal, PyPI, crates.io, then the GitHub Release (see the step-by-step above).
+7. `cargo-semver-checks` (nightly job `semver-checks`) is blocking against the last release tag. For a minor release
+   it runs as a major one and lists the breaks in the job summary: copy them, each with a migration line, into the
+   changelog's "Breaking" section (fragment type `breaking`); a patch release must show none. While a `*.breaking.md` fragment is pending the job checks as a minor
+   and cannot fail on a break, so after `changelog assemble` (the fragment is gone) run the nightly workflow on the
+   release commit (`gh workflow run nightly.yml --ref <branch>`) and tag only when `semver-checks` is green there.
 
 ## Before any release
 

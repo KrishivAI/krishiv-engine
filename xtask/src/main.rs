@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use xtask::budgets::{self, Budgets};
+use xtask::ci_time;
 use xtask::codeql_proxy;
 use xtask::compat;
 use xtask::coverage;
@@ -22,14 +23,17 @@ use xtask::format_neutral;
 use xtask::layering;
 use xtask::map;
 use xtask::metrics_gate;
+use xtask::pgo;
 use xtask::policy::{self, DiffArgs};
 use xtask::precheck;
 use xtask::profile;
 use xtask::qerror;
 use xtask::quarantine;
 use xtask::registry_coverage;
+use xtask::release_bump;
+use xtask::release_check;
 
-const USAGE: &str = "usage: cargo xtask <layering | qerror [--data DIR] [--scale N] [--suite tpch|tpcds]... | metrics-gate | docs-config [PATH] | docs-errors [PATH] | docs-metrics [PATH] | docs-sql [--check] | docs-examples [--check] | docs-python [--check] | docs-rust [--check] | docs-compat [--report FILE] [--data FILE] [PATH] | budgets [--build-time] [--measure-only | --write-baseline] | budgets --compare FILE [--baseline FILE] | budgets --precheck [--base REF] [--repo DIR] | budgets --cache-main [--repo DIR] | wheel-sizes DIR [--budgets FILE] [--write | --measure-only FILE] | wheel-sizes --compare FILE [--budgets FILE | --baseline FILE] | setup [--install] | doctor | stack up|down|status [--kafka] | coverage [--no-branch] [--all-features] [--html] [-p PKG]... | coverage-summary [--markdown] [--json] [--check FLOORS [--previous SUMMARY]] [PATH] | coverage-scope --base REF [--head REF] [--repo DIR] | diff-coverage --base REF [--head REF] [--lcov PATH[:PREFIX]]... [--fail-under PCT] | pr-size|pr-size-value|changes|dco --base REF [--head REF] [--repo DIR] | workflow-lint [DIR] | spdx [ROOT] | source-guard [ROOT] | registry-coverage | connect-coverage [--check] | quarantine [--list] | file-size [--write-baseline [--base REF] [--only PATH]...] | map CRATE | maps-check [--report] | tokio-console-check | check-format-neutral [ROOT] | profile <QUERY | -f FILE> [--table NAME=PATH]... [--conf KEY=VALUE]... [--tool auto|perf|samply] [--out DIR] [--no-flamegraph] | precheck [--base REF] [--fast] [--full] [--allow-stale] [--coverage-dependents] [--memory-cap SIZE] | codeql-proxy [--base REF] | golden [--tag T] [--jdk 17|21] [--manifest F] [--out F] [--engine reject-all|sql-parse|session] [--cases F] [--ratchet check|update] [--reclassify CATEGORY] [--known-failures F]>";
+const USAGE: &str = "usage: cargo xtask <layering | admin-api [--write] [--base REF] [--allow-breaking-before-release] | qerror [--data DIR] [--scale N] [--suite tpch|tpcds]... [--ndv exact|theta] | metrics-gate | docs-config [PATH] | docs-errors [--check | PATH] | docs-metrics [PATH] | docs-analyze [--check [--base REF]] | docs-sql [--check] | docs-examples [--check] | docs-python [--check] | docs-rust [--check] | docs-compat [--report FILE] [--data FILE] [PATH] | budgets [--build-time] [--measure-only | --write-baseline] | budgets --compare FILE [--baseline FILE] | budgets --precheck [--base REF] [--repo DIR] | budgets --cache-main [--repo DIR] | wheel-sizes DIR [--budgets FILE] [--write | --measure-only FILE] | wheel-sizes --compare FILE [--budgets FILE | --baseline FILE] | setup [--install] | doctor | stack up|down|status [--kafka] | coverage [--no-branch] [--all-features] [--html] [-p PKG]... | coverage-summary [--markdown] [--json] [--check FLOORS [--previous SUMMARY]] [PATH] | coverage-scope --base REF [--head REF] [--repo DIR] | diff-coverage --base REF [--head REF] [--lcov PATH[:PREFIX]]... [--fail-under PCT] | pr-size|pr-size-value|changes|dco --base REF [--head REF] [--repo DIR] | changelog check --base REF [--head REF] [--labels a,b] | changelog pending | changelog assemble VERSION [--highlights FILE] | workflow-lint [DIR] | spdx [ROOT] | source-guard [ROOT] | registry-coverage | connect-coverage [--check] | quarantine [--list | --flaky LOG] | release-check [VERSION] | release-bump VERSION [--check] | ci-time [--workflow F] [--limit N] [--event E] [--file FILE] [--compare BEFORE AFTER] | file-size [--write-baseline [--base REF] [--only PATH]...] | map CRATE | maps-check [--report] | tokio-console-check | check-format-neutral [ROOT] | pgo train [--sf N] | pgo use | pgo runner | pgo check-ids DIR | profile <QUERY | -f FILE> [--table NAME=PATH]... [--conf KEY=VALUE]... [--tool auto|perf|samply] [--out DIR] [--no-flamegraph] | precheck [--base REF] [--fast] [--full] [--allow-stale] [--coverage-dependents] [--memory-cap SIZE] | codeql-proxy [--base REF] | golden [--tag T] [--jdk 17|21] [--manifest F] [--out F] [--engine reject-all|sql-parse|session] [--cases F] [--ratchet check|update] [--reclassify CATEGORY] [--known-failures F]>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,10 +50,14 @@ fn main() -> ExitCode {
         ["precheck", flags @ ..] => precheck::run_precheck(&workspace_root(), flags),
         ["codeql-proxy", flags @ ..] => codeql_proxy::run(&workspace_root(), flags),
         ["registry-coverage"] => registry_coverage::run(&workspace_root()),
+        ["admin-api", flags @ ..] => xtask::admin_api::run(&workspace_root(), flags),
         ["connect-coverage"] => xtask::connect_coverage::run(&workspace_root(), false),
         ["connect-coverage", "--check"] => xtask::connect_coverage::run(&workspace_root(), true),
         ["docs-compat", flags @ ..] => compat::run(&workspace_root(), flags),
         ["quarantine", flags @ ..] => quarantine::run(&workspace_root(), flags),
+        ["release-bump", flags @ ..] => release_bump::run(&workspace_root(), flags),
+        ["release-check", flags @ ..] => release_check::run(&workspace_root(), flags),
+        ["ci-time", flags @ ..] => ci_time::run(flags),
         ["file-size", flags @ ..] => file_size::run(&workspace_root(), flags),
         ["map", flags @ ..] => map::run_map(&workspace_root(), flags),
         ["maps-check", flags @ ..] => map::run_maps_check(&workspace_root(), flags),
@@ -64,6 +72,7 @@ fn main() -> ExitCode {
         ["stack", action] => dev::run_stack(&workspace_root(), action, false),
         ["stack", action, "--kafka"] => dev::run_stack(&workspace_root(), action, true),
         ["coverage", flags @ ..] => coverage::run_coverage(&workspace_root(), flags),
+        ["pgo", flags @ ..] => pgo::run(&workspace_root(), flags),
         ["profile", flags @ ..] => profile::run_profile(&workspace_root(), flags),
         ["qerror", flags @ ..] => qerror::run_qerror(&workspace_root(), flags),
         ["coverage-summary", flags @ ..] => coverage::run_summary(&workspace_root(), flags),
@@ -81,6 +90,16 @@ fn main() -> ExitCode {
         ["dco", flags @ ..] => {
             DiffArgs::parse(flags, &workspace_root()).and_then(|a| policy::run_dco(&a))
         }
+        ["changelog", "pending"] => xtask::changelog::run_pending(&workspace_root()),
+        ["changelog", "assemble", version] => {
+            xtask::changelog::run_assemble(&workspace_root(), version, None)
+        }
+        ["changelog", "assemble", version, "--highlights", file] => {
+            xtask::changelog::run_assemble(&workspace_root(), version, Some(Path::new(file)))
+        }
+        ["changelog", "check", flags @ ..] => {
+            xtask::changelog::run_check_flags(&workspace_root(), flags)
+        }
         ["workflow-lint"] => policy::run_workflow_lint(&workspace_root().join(".github/workflows")),
         ["workflow-lint", dir] => policy::run_workflow_lint(Path::new(dir)),
         ["spdx"] => policy::run_spdx(&workspace_root()),
@@ -93,8 +112,18 @@ fn main() -> ExitCode {
         ["docs-python", "--check"] => xtask::docs_ext::run_python(&workspace_root(), true),
         ["docs-rust"] => xtask::docs_ext::run_rust(&workspace_root(), false),
         ["docs-rust", "--check"] => xtask::docs_ext::run_rust(&workspace_root(), true),
+        // With a PATH, `docs-errors` still writes the one-table form (the generic arm below).
+        ["docs-errors"] => xtask::docs_errors::run(&workspace_root(), false),
+        ["docs-errors", "--check"] => xtask::docs_errors::run(&workspace_root(), true),
         ["docs-examples"] => xtask::docs_examples::run(&workspace_root(), false),
         ["docs-examples", "--check"] => xtask::docs_examples::run(&workspace_root(), true),
+        ["docs-analyze"] => xtask::docs_analyze::run(&workspace_root(), false, "origin/main"),
+        ["docs-analyze", "--check"] => {
+            xtask::docs_analyze::run(&workspace_root(), true, "origin/main")
+        }
+        ["docs-analyze", "--check", "--base", base] => {
+            xtask::docs_analyze::run(&workspace_root(), true, base)
+        }
         ["docs-sql"] => xtask::docs_sql::run(&workspace_root(), false),
         ["docs-sql", "--check"] => xtask::docs_sql::run(&workspace_root(), true),
         [cmd] | [cmd, _] if Doc::from_command(cmd).is_some() => run_docs(&args),
@@ -147,6 +176,12 @@ fn run_docs(args: &[String]) -> Result<(), String> {
         .first()
         .and_then(|cmd| Doc::from_command(cmd))
         .ok_or_else(|| USAGE.to_owned())?;
+    if let Some(flag) = args.get(1).filter(|a| a.starts_with('-')) {
+        return Err(format!(
+            "{} takes an output PATH, not the option {flag}; run it with no argument to print to stdout",
+            args[0]
+        ));
+    }
     let path = args.get(1).map(Path::new);
     docs::emit(&doc.markdown(), path, &mut std::io::stdout().lock())
 }
@@ -201,6 +236,17 @@ fn cargo_cmd() -> Command {
 fn run_budgets(flags: &[&str]) -> Result<(), String> {
     let mode = budgets::parse_flags(flags).ok_or_else(|| USAGE.to_owned())?;
     let root = workspace_root();
+    // `--repo DIR` names the tree being checked: its assets are the ones measured, not the workspace's.
+    let assets_root = match &mode {
+        budgets::Mode::Precheck { repo: Some(r), .. }
+        | budgets::Mode::CacheMain { repo: Some(r) } => r.clone(),
+        _ => root.clone(),
+    };
+    eprintln!(
+        "budgets: UI assets {} bytes (limit {})",
+        budgets::check_ui_assets(&assets_root)?,
+        budgets::UI_ASSET_BUDGET_BYTES
+    );
     if let budgets::Mode::Precheck { base, repo } = &mode {
         return run_budgets_precheck(repo.as_deref().unwrap_or(&root), base);
     }

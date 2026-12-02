@@ -4,7 +4,7 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 15] = [
+pub(super) const PARSER_KEYS: [&str; 21] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
@@ -12,6 +12,7 @@ pub(super) const PARSER_KEYS: [&str; 15] = [
     "spark.sql.parser.escapedStringLiterals",
     "spark.sql.legacy.bangEqualsNot",
     "spark.sql.legacy.identifierClause",
+    "spark.sql.legacy.interval.enabled",
     "spark.sql.legacy.consecutiveStringLiterals.enabled",
     "spark.sql.sources.bucketing.maxBuckets",
     "spark.sql.parser.singleCharacterPipeOperator.enabled",
@@ -20,6 +21,11 @@ pub(super) const PARSER_KEYS: [&str; 15] = [
     "spark.sql.parser.quotedRegexColumnNames",
     "spark.sql.legacy.parser.havingWithoutGroupByAsWhere",
     "spark.sql.collation.schemaLevel.enabled",
+    "spark.sql.timestampNanosTypes.enabled",
+    "spark.sql.timestampType",
+    "spark.sql.join.asofJoin.enabled",
+    "spark.sql.timeTravel.atSyntax.enabled",
+    "spark.sql.crossJoin.enabled",
 ];
 
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a statement `Session::sql` cannot run yet.
@@ -66,10 +72,16 @@ pub(super) fn attach_analysis(e: AnalysisError, text: Option<&RedactedSql>) -> K
     }
 }
 
-/// The parser options `config` sets.
-pub(super) fn parser_options(config: &Config) -> ParserOptions {
+/// The parser options `config` sets, with the grammar of `profile`: from Spark 4.3 on, its type grammar
+/// ([`ParserOptions::spark_4_3`]) and its query and command grammar ([`ParserOptions::spark_4_3_grammar`]).
+pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
     let values = conf_values(config, &PARSER_KEYS);
-    ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
+    let spark_4_3 = profile >= SparkProfile::V4_3;
+    ParserOptions {
+        spark_4_3,
+        spark_4_3_grammar: spark_4_3,
+        ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
+    }
 }
 
 /// The values of `keys` that are set or have a default.
@@ -83,6 +95,8 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
 #[derive(Clone)]
 pub(crate) struct QueryEnv {
     pub(crate) config: Arc<Config>,
+    /// Set by a file write, whose profile is recorded after its commit: see [`crate::profile_history::HistoryHold`].
+    pub(crate) history_hold: Option<Arc<crate::profile_history::HistoryHold>>,
     /// The query's I/O context: every read, scan and write of the query goes
     /// through it, so its counters are the query's own.
     pub(crate) io: krishiv_io::IoContext,
@@ -123,6 +137,137 @@ pub(crate) struct QueryEnv {
     pub(crate) identifier_spans: Arc<[krishiv_sql::ast::Span]>,
     /// The `IDENTIFIER(..)` text each of `identifier_spans` replaced (empty for `CACHE TABLE`).
     pub(crate) identifier_written: Arc<[String]>,
+    /// The salt of the statement's unseeded `TABLESAMPLE` seeds
+    /// ([`PlanningContext::sample_salt`](krishiv_exec::planner::PlanningContext::sample_salt)):
+    /// drawn once per DataFrame and kept when it is analyzed again, so its
+    /// actions sample the same rows.
+    pub(crate) sample_salt: u64,
+    /// The observations and sinks of the frame the query runs (`Dataset.observe`): every run of
+    /// the query, whatever the action, completes them (`run_on_query_logged`).
+    pub(crate) observers: Arc<crate::dataframe::Observers>,
+    /// Set by `analyze_in` when the plan inlines a `SQL SECURITY DEFINER` view whose query the
+    /// principal may not see as an invoker (review M2, the rule `EXPLAIN` follows): the query's
+    /// operators (names, text metrics, row counts of the definer's plan) are kept out of
+    /// `system.operators` and its profile out of the persisted history.
+    pub(crate) withhold_profile: Arc<std::sync::atomic::AtomicBool>,
+    /// A trial analysis (P3 PR-14d): its read denials are answers, not refusals, so they write no
+    /// `krishiv::audit` record ([`crate::access::audit_read`]) and the policy is not told of them.
+    /// Built [`QuietDenials::default`] (off); only [`Self::set_quiet_denials`] turns it on, together
+    /// with the quiet `analysis.policy`, and only a caller that falls back to an analysis of its own,
+    /// which is audited, calls it (T063 review R2-1 Q1).
+    pub(crate) quiet: QuietDenials,
+    /// The session's table functions, as `analysis.table_functions` holds them: asking the analysis's
+    /// policy ([`Self::set_quiet_denials`]), so a trial's `Usage` check before a Python UDTF's `analyze`
+    /// tells the policy nothing either.
+    pub(crate) udtfs: Arc<crate::python_udfs::SessionTableFunctions>,
+    /// Why this query's spill directory could not be set up, if it could not (PY-078): the query
+    /// then reports its memory error as that failure. Shared by the clones of one statement's env.
+    pub(crate) spill_failure: Arc<std::sync::Mutex<Option<KrishivError>>>,
+    /// How long the query took to plan (MODES-2): shared by the clones of one statement's env, so the
+    /// parse, the analysis and an action's physical planning add to one clock that the run reads
+    /// into `system.queries.planning_ns`.
+    pub(crate) planning: Arc<PlanningClock>,
+}
+
+/// The planning time of one statement's query: from the start of its parse (or of its analysis, for
+/// a query no SQL text started) to the end of its analysis, plus the optimization and physical
+/// planning of each run (file listing and footers included). A run takes what has accumulated
+/// since the previous run ([`Self::take`]): the analysis counts once, in the first run that uses it.
+#[derive(Debug, Default)]
+pub(crate) struct PlanningClock {
+    /// When the statement's text began to parse; unset for a query no SQL text started.
+    parse_started: std::sync::OnceLock<std::time::Instant>,
+    /// Nanoseconds planned and not yet taken by a run.
+    pending_ns: std::sync::atomic::AtomicU64,
+}
+
+impl PlanningClock {
+    /// Marks the start of the statement's parse; a later call (a statement the first one runs)
+    /// leaves the first start.
+    pub(crate) fn parse_started(&self, at: std::time::Instant) {
+        let _ = self.parse_started.set(at);
+    }
+
+    /// Adds the analysis that began at `began` and ends now: from the statement's parse when it had
+    /// one (the parse and the access checks before the analysis count too), else from `began`.
+    pub(crate) fn analysis_done(&self, began: std::time::Instant) {
+        let from = self.parse_started.get().copied().unwrap_or(began);
+        self.add(from.elapsed());
+    }
+
+    /// Adds `spent` (one physical planning of a run).
+    pub(crate) fn add(&self, spent: std::time::Duration) {
+        let ns = u64::try_from(spent.as_nanos()).unwrap_or(u64::MAX);
+        self.pending_ns
+            .fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The planning time accumulated since the previous run, as `system.queries.planning_ns`.
+    pub(crate) fn take(&self) -> i64 {
+        let ns = self
+            .pending_ns
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        i64::try_from(ns).unwrap_or(i64::MAX)
+    }
+}
+
+/// Whether a [`QueryEnv`] is a trial analysis; its flag is private to this module, so it is set only
+/// through [`QueryEnv::set_quiet_denials`], with the policy to match.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct QuietDenials(bool);
+
+impl QueryEnv {
+    /// Whether this is a trial analysis ([`Self::set_quiet_denials`]).
+    pub(crate) fn quiet_denials(&self) -> bool {
+        self.quiet.0
+    }
+
+    /// Whether this analysis is an ordinary one that asks `policy` itself (the session's): what a kept
+    /// analysis must be, so the checks made with it later are audited and told to the policy.
+    pub(crate) fn asks_policy(
+        &self,
+        policy: &Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+    ) -> bool {
+        !self.quiet.0 && std::ptr::addr_eq(Arc::as_ptr(&self.analysis.policy), Arc::as_ptr(policy))
+    }
+
+    /// Makes this analysis a trial (`quiet`, P3 PR-14d) or an ordinary one: [`Self::quiet_denials`],
+    /// and the policy every read check of the analysis asks (`analysis.policy`, Bind's and the
+    /// session's alike): `policy` itself, or for a trial `policy` behind
+    /// [`crate::access::QuietPolicy`], which decides as `policy` does but is never told of a refusal
+    /// (T063 review R2-1), so the provider counts and audits nothing for a trial either.
+    pub(crate) fn set_quiet_denials(
+        &mut self,
+        quiet: bool,
+        policy: &Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+    ) {
+        self.quiet = QuietDenials(quiet);
+        self.analysis.policy = if quiet {
+            Arc::new(crate::access::QuietPolicy::new(Arc::clone(policy)))
+        } else {
+            Arc::clone(policy)
+        };
+        let udtfs = Arc::new(self.udtfs.with_policy(&self.analysis.policy));
+        self.analysis.table_functions = Arc::clone(&udtfs) as _;
+        self.udtfs = udtfs;
+    }
+}
+
+impl QueryEnv {
+    /// Whether every catalog in `epochs` (an analysis's [`ContextFingerprint::catalog_epochs`],
+    /// the catalogs it consulted) is still visible to this query and at the epoch it was read at.
+    /// `catalog_epoch` covers only the session's own catalog; a declared catalog's table changes
+    /// with that catalog's epoch, and a catalog no longer visible is absent here.
+    ///
+    /// [`ContextFingerprint::catalog_epochs`]: krishiv_plan::analyzer::ContextFingerprint::catalog_epochs
+    pub(crate) fn catalogs_at(&self, epochs: &BTreeMap<String, u64>) -> bool {
+        epochs.iter().all(|(name, &epoch)| {
+            self.analysis
+                .catalogs
+                .catalog(name)
+                .is_some_and(|c| c.epoch() == epoch)
+        })
+    }
 }
 
 /// A batch query's result rows: insert-only, so a weight other than 1 is a
@@ -153,9 +298,161 @@ pub(crate) fn read_files(
     paths: Vec<OptionValue>,
     options: BTreeMap<String, OptionValue>,
 ) -> LogicalPlan {
-    LogicalPlan::new(PlanNode::Read(ReadSource::Files {
-        format: format.to_owned(),
+    LogicalPlan::new(PlanNode::Read(ReadSource::files(
+        format.to_owned(),
         paths,
         options,
-    }))
+    )))
+}
+
+impl Session {
+    /// What a query's plans are instantiated with in this process: the
+    /// query's tables, its UDFs, and its spill scope under the session's
+    /// spill directory (created at instantiation). Writes build their sink
+    /// from the plan with the query's I/O context, formats and configuration;
+    /// batch splits resolve through the session's relation store.
+    pub(super) fn worker(&self, env: &QueryEnv) -> WorkerContext {
+        let worker = WorkerContext::new(
+            Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
+        )
+        .with_udfs(Arc::clone(&self.state.udfs))
+        .with_relations(Arc::clone(&self.state.relations))
+        .with_spill_scopes(Arc::new(QuerySpill {
+            state: Arc::clone(&self.state),
+            failure: Arc::clone(&env.spill_failure),
+        }))
+        .with_io(env.io.clone())
+        .with_formats(Arc::clone(&self.state.runtime.formats))
+        .with_config(Arc::clone(&env.config))
+        .with_execution_reads(Arc::default());
+        self.with_python_runtime(worker)
+    }
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use std::sync::{Arc, Mutex};
+
+    use futures::executor::block_on;
+    use krishiv_common::error::{ErrorClass, KrishivError};
+    use krishiv_common::secret::OptionValue;
+    use krishiv_plan::analyzer::{
+        AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
+    };
+    use krishiv_plan::{LogicalPlan, PlanNode, ReadSource};
+
+    /// Denies `USAGE` on every secret scope; records each refusal it is told of.
+    #[derive(Default)]
+    struct NoSecrets(Mutex<Vec<String>>);
+
+    impl AccessPolicy for NoSecrets {
+        fn version(&self) -> PolicyVersion {
+            PolicyVersion(1)
+        }
+
+        fn check<'a>(
+            &'a self,
+            _: &'a Principal,
+            securable: &'a Securable,
+            privilege: Privilege,
+        ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+            let d =
+                if matches!(securable, Securable::Secret { .. }) && privilege == Privilege::Usage {
+                    AccessDecision::Deny {
+                        reason: "private".to_owned(),
+                    }
+                } else {
+                    AccessDecision::Allow
+                };
+            Box::pin(std::future::ready(Ok(d)))
+        }
+
+        fn denied(&self, _: &Principal, securable: &Securable, privilege: Privilege) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{privilege} {securable}"));
+        }
+    }
+
+    /// Review Q3: a trial analysis refused by a secret's `USAGE` (asked by Bind, through the
+    /// analysis' policy) tells the policy nothing; the ordinary analysis of the same frame does.
+    #[test]
+    fn a_trials_secret_usage_refusal_is_not_told() {
+        let policy = Arc::new(NoSecrets::default());
+        let s = crate::Session::builder()
+            .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+            .build()
+            .unwrap();
+        let read = LogicalPlan::new(PlanNode::Read(ReadSource::files(
+            "parquet",
+            vec![OptionValue::from_user("path", "/data/x")],
+            [("token".to_owned(), OptionValue::reference("prod", "key"))]
+                .into_iter()
+                .collect(),
+        )));
+        let df = crate::DataFrame::new(s, Arc::new(read));
+        let denied = |r: Result<_, KrishivError>| matches!(r, Err(e) if e.error_class() == ErrorClass::KrishivInsufficientPermissions);
+        assert!(denied(block_on(df.trial_analysis())));
+        assert!(policy.0.lock().unwrap().is_empty());
+        assert!(denied(block_on(df.analysis())));
+        assert_eq!(policy.0.lock().unwrap().len(), 1);
+    }
+
+    /// T063 review R2-1 Q2: a trial analysis that passes is kept as the frame's ordinary one, which
+    /// asks the session's own policy again (not the trial's `QuietPolicy`), so a later check made
+    /// with it is told to the policy.
+    #[test]
+    fn a_kept_trial_analysis_asks_the_sessions_policy() {
+        let s = crate::Session::new().unwrap();
+        let policy = &s.state.policy;
+        // A fresh env is ordinary and asks the session's policy; made a trial, it is quiet and asks a
+        // `QuietPolicy` instead.
+        let mut env = s.query_env();
+        assert!(env.asks_policy(policy) && !env.quiet_denials());
+        env.set_quiet_denials(true, policy);
+        assert!(env.quiet_denials() && !env.asks_policy(policy));
+        // A frame never analyzed, analyzed as a trial, keeps an ordinary analysis.
+        let df = s.range(0, 3, 1, None);
+        let kept = block_on(df.trial_analysis()).unwrap();
+        assert!(kept.env.asks_policy(policy));
+        assert!(block_on(df.analysis()).unwrap().env.asks_policy(policy));
+    }
+}
+
+#[cfg(test)]
+mod planning_clock_tests {
+    use super::PlanningClock;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_run_takes_what_was_planned_since_the_previous_run() {
+        let clock = PlanningClock::default();
+        clock.add(Duration::from_nanos(7));
+        clock.add(Duration::from_nanos(5));
+        assert_eq!(clock.take(), 12);
+        // A second run of the same analysis planned nothing more.
+        assert_eq!(clock.take(), 0);
+    }
+
+    #[test]
+    fn the_analysis_counts_from_the_start_of_the_parse() {
+        let clock = PlanningClock::default();
+        let parsed = Instant::now();
+        clock.parse_started(parsed);
+        // A nested statement's start leaves the outer one.
+        clock.parse_started(parsed + Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(2));
+        clock.analysis_done(Instant::now());
+        assert!(clock.take() >= 2_000_000);
+    }
+
+    #[test]
+    fn without_a_parse_the_analysis_counts_from_its_own_start() {
+        let clock = PlanningClock::default();
+        let began = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        clock.analysis_done(began);
+        assert!(clock.take() >= 2_000_000);
+    }
 }

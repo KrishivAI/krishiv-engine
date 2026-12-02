@@ -36,16 +36,39 @@ impl QueryCatalog {
     /// Listing errors (`PATH_NOT_FOUND` once a view's files are gone, ...)
     /// and errors reading the files' footers.
     pub(crate) async fn open_files(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
+        self.open_files_with(plan, true).await
+    }
+
+    /// As [`Self::open_files`], taking no distinct-value samples: they read column values, which a
+    /// plan shown without `Select` must not depend on (P3 PR-14d).
+    pub(crate) async fn open_files_unsampled(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<(), KrishivError> {
+        self.open_files_with(plan, false).await
+    }
+
+    async fn open_files_with(&self, plan: &LogicalPlan, sample: bool) -> Result<(), KrishivError> {
         self.check_reference_options(plan)?;
         let scans = self.file_scans(plan);
         for (key, source, table, _, partitions) in &scans {
             if self.opened(key).is_some() {
                 continue;
             }
+            #[cfg(feature = "delta")]
+            if crate::delta::is_delta(source) {
+                // The table's log is read once per query, never listed as files.
+                self.delta
+                    .open_scanned(source, self.delta_name(key), table)
+                    .await?;
+                continue;
+            }
             let ReadSource::Files {
                 format,
                 paths,
                 options,
+                schema,
+                ..
             } = source
             else {
                 continue;
@@ -64,7 +87,36 @@ impl QueryCatalog {
                         .listing_known(format, paths, options, Arc::clone(table), partitions)
                         .await?
                 }
-                _ => self.files.listing(format, paths, options).await?,
+                // A user schema: its columns, then the partition columns under
+                // the paths (Spark 4.2.0's `userSpecifiedSchema`); nothing is
+                // inferred from the files' contents.
+                _ if schema.is_some() => {
+                    self.files
+                        .listing_with_schema(format, paths, options, schema.as_ref())
+                        .await?
+                }
+                _ => match self.files.listing(format, paths, options).await {
+                    Ok(listing) => listing,
+                    // A view with declared columns over a directory with no file to infer from reads no
+                    // rows, as an empty table of those columns does (not the inference error).
+                    Err(e)
+                        if e.error_class()
+                            == krishiv_common::error::ErrorClass::UnableToInferSchema
+                            && matches!(key, FilesKey::View(_))
+                            && !table.fields().is_empty() =>
+                    {
+                        self.files
+                            .listing_known(
+                                format,
+                                paths,
+                                options,
+                                Arc::clone(table),
+                                &krishiv_exec::files::KnownPartitions::default(),
+                            )
+                            .await?
+                    }
+                    Err(e) => return Err(e),
+                },
             };
             let opened = open_table(
                 Arc::clone(&listing.format),
@@ -74,28 +126,63 @@ impl QueryCatalog {
                 listing.options.clone(),
             )
             .await?
-            .with_partition_columns(listing.partition_columns.to_vec());
+            .with_partition_columns(listing.partition_columns.to_vec())
+            .with_path_roots(listing.path_roots.clone());
             self.opened
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((key.clone(), Arc::new(opened)));
         }
+        // The declared catalogs' tables, on the I/O runtime (design P3-T067 PR-58b).
+        Box::pin(self.open_declared(plan)).await?;
         // Boxed: the sample's future would otherwise nest inside every
         // caller's state machine (the MCP server's overflows the layout depth).
-        Box::pin(self.sample_distinct(plan, &scans)).await;
+        if sample {
+            Box::pin(self.sample_distinct(plan, &scans)).await;
+        }
         Ok(())
     }
 
     /// Refuses a reference whose option has the key (any case) of one the catalog table stores
     /// with another value, as Spark's `DataSourceUtils.generateDatasourceOptions` does
     /// (`_LEGACY_ERROR_TEMP_1151`); the same value is accepted and the table's own is kept.
-    fn check_reference_options(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
+    pub(crate) fn check_reference_options(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         for scan in scans {
             let ReadSource::Table { name, options } = &scan.source else {
                 continue;
             };
+            // Analysis-only calls (`df.schema`, `DESCRIBE QUERY`, Connect `AnalyzePlan`) never
+            // open the table, so a declared table's snapshot options are refused here too.
+            if self.is_declared_scan(name, scan.version) {
+                super::declared::refuse_snapshot_options(name, options)?;
+            }
+            if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) {
+                // The relation resolved (a missing one failed in analysis): Spark's
+                // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
+                // (a declared catalog's table) is named as written, never as `spark_catalog`'s.
+                if name.len() >= 3 && !name[0].eq_ignore_ascii_case("spark_catalog") {
+                    return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
+                        relation_id: super::declared::relation_id(name),
+                    }
+                    .into());
+                }
+                let (namespace, table) = match &name[..] {
+                    [table] => (
+                        self.namespace()
+                            .first()
+                            .map_or_else(|| "default".to_owned(), |n| n.to_lowercase()),
+                        table.to_lowercase(),
+                    ),
+                    [.., namespace, table] => (namespace.to_lowercase(), table.to_lowercase()),
+                    [] => continue,
+                };
+                return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
+                    relation_id: format!("`spark_catalog`.`{namespace}`.`{table}`"),
+                }
+                .into());
+            }
             let Some((_, table)) = self.entry_of(name) else {
                 continue;
             };
@@ -132,6 +219,29 @@ impl QueryCatalog {
             }
         }
         Ok(())
+    }
+
+    /// How Delta errors name the table a scan of `key` reads: a permanent table by its
+    /// `namespace.table` (delta-spark's catalog form); a path or a temporary view by the path,
+    /// a back-quoted view name holding a `.` included. Decided by the entry's kind, never by
+    /// the spelling of the key.
+    #[cfg(feature = "delta")]
+    fn delta_name(&self, key: &FilesKey) -> Option<String> {
+        let (FilesKey::View(k) | FilesKey::Table(k) | FilesKey::Reference { key: k, .. }) = key
+        else {
+            return None;
+        };
+        self.loaded(k)
+            .is_some_and(|t| {
+                matches!(
+                    &*t,
+                    TempTable::Files {
+                        permanent: true,
+                        ..
+                    }
+                )
+            })
+            .then(|| k.clone())
     }
 
     /// The scans of files in `plan`: what each reads, and the columns the

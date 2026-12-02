@@ -1,0 +1,10 @@
+{
+  "cases": {
+    "divergence-avro-not-loaded": [
+      6,
+      7
+    ]
+  },
+  "file": "to_from_avro",
+  "format_version": 1
+}

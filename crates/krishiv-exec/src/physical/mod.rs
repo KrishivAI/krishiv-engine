@@ -63,6 +63,9 @@ pub use data::{PlanData, assert_plan_data};
 #[cfg(test)]
 mod shared_tests;
 
+mod union_columns;
+pub(crate) use union_columns::same_columns;
+
 #[cfg(test)]
 pub(crate) use instantiate::node_ids;
 pub(crate) use instantiate::{
@@ -84,7 +87,7 @@ use crate::aggregate::{AggregateExpr, AggregateOutput};
 use crate::error::Result;
 use crate::join::JoinType;
 use crate::operators::{FetchSlot, RowStageSettings, SortKey};
-use crate::planner::ExplainNode;
+use crate::planner::{ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest};
 use crate::window::{GroupLimitPlan, WindowPlan};
 
 /// A scan of a plan, numbered by the planner.
@@ -345,10 +348,20 @@ pub struct ExprEnv {
     /// functions use the `SimpleDateFormat` parser. A plan that sets it
     /// needs the `legacy_time_parser` codec feature.
     pub legacy_time_parser: bool,
+    /// `spark.sql.files.supportSecondOffsetFormat = false` (`krishiv.io.text.secondOffsets`, off
+    /// under the 3.5 profile): the default `timestampFormat` of `to_json`, `to_csv` and `to_xml`
+    /// drops the seconds of a zone offset. A plan that leaves it off and calls one of them needs
+    /// the `second_offsets` codec feature (a reader without it drops the seconds).
+    pub no_second_offsets: bool,
     /// `spark.sql.binaryOutputStyle` when it is not `HEX_DISCRETE` (what an unset config
     /// prints): `to_csv` and `to_xml` print binary fields in that style. A plan that sets it
     /// needs the `binary_output_style` codec feature.
     pub binary_output_style: Option<Arc<str>>,
+    /// The Spark release line (`"4.3"`) whose behaviour the kernels and function bindings
+    /// reproduce. `None` is Spark 4.2: what every plan written before the field existed ran,
+    /// so such a plan keeps its meaning. A plan that sets it needs the `spark_version` codec
+    /// feature.
+    pub spark_version: Option<Arc<str>>,
 }
 
 impl ExprEnv {
@@ -408,6 +421,14 @@ pub enum PhysNode {
         /// The row count.
         limit: u64,
     },
+    /// The last `limit` rows of `input` in its row order (Spark's
+    /// `Dataset.tail`, `CollectTailExec`); the input is read by one driver.
+    Tail {
+        /// The input.
+        input: Box<PhysNode>,
+        /// The number of trailing rows to keep.
+        limit: u64,
+    },
     /// The rows of `input`, then one column per Python UDF call evaluated
     /// over **every** row (design P2-T059 §2.2, Spark's `ExtractPythonUDFs`):
     /// the nodes above read each call's column by its attribute. Calls of
@@ -420,6 +441,120 @@ pub enum PhysNode {
         layout: Vec<AttrId>,
         /// The calls, in output column order.
         calls: Vec<PythonCallPlan>,
+    },
+    /// `mapInPandas` / `mapInArrow` (design P3-T085 §3.1): each partition
+    /// of `input` sent to a Python UDF task; the rows are what it yields.
+    PythonMap {
+        /// The input.
+        input: Box<PhysNode>,
+        /// The UDF and its declared result.
+        udf: PythonRelationPlan,
+    },
+    /// `applyInPandas` / `applyInArrow` over groups: `input` is clustered by
+    /// the key columns and sorted by them (one partition without keys), so
+    /// a driver sees a key's rows together.
+    PythonGroupMap {
+        /// The input.
+        input: Box<PhysNode>,
+        /// The key columns of `input`.
+        keys: Vec<usize>,
+        /// The UDF and its declared result.
+        udf: PythonRelationPlan,
+    },
+    /// A cogrouped `applyInPandas` / `applyInArrow`: `input` is both
+    /// relations in one stream (each row's columns of the other relation
+    /// null), clustered by the key columns and sorted by them then `side`.
+    PythonCoGroupMap {
+        /// The input.
+        input: Box<PhysNode>,
+        /// The key columns of `input`.
+        keys: Vec<usize>,
+        /// The column (`INT`, 0 left, 1 right) naming each row's relation.
+        side: usize,
+        /// The UDF and its declared result; two frame sides.
+        udf: PythonRelationPlan,
+    },
+    /// A Python table function (UDTF, eval types 300-302; Spark's
+    /// `BatchEvalPythonUDTFExec` / `ArrowEvalPythonUDTFExec`): each
+    /// partition of `input` sent to one UDTF task, `eval` per row (per batch
+    /// for 302) and `terminate` at the end and at each `PARTITION BY`
+    /// boundary. The planner puts a `TABLE` argument's partitioning and
+    /// ordering below it.
+    PythonUdtf {
+        /// The input.
+        input: Box<PhysNode>,
+        /// The UDTF, its scalar argument columns (one side) and its result:
+        /// the carried input columns, then the UDTF's own columns.
+        udf: PythonRelationPlan,
+        /// The call's arguments, `TABLE` argument and carried columns.
+        call: PythonUdtfPlan,
+    },
+    /// An aggregate whose calls are all grouped-aggregate Python UDFs, over
+    /// `input` clustered by the key columns and sorted by them: per group,
+    /// the values of `key_values` in its first row, then one value per call.
+    ///
+    /// With `window`, a window aggregate of Python UDFs (Spark's
+    /// `ArrowWindowPythonExec`): `keys` are the window's partitioning, the
+    /// input is sorted by them then the window's ordering, `key_values` is
+    /// empty, and the output is every input column, then one value per row
+    /// per call.
+    PythonAggregate {
+        /// The input.
+        input: Box<PhysNode>,
+        /// The attribute of each input column.
+        layout: Vec<AttrId>,
+        /// The columns of `input` groups are compared by: the keys, or a
+        /// collated key's comparison key.
+        keys: Vec<usize>,
+        /// The key columns of `input` the output shows, as many as `keys`.
+        key_values: Vec<usize>,
+        /// The calls, in output column order after the keys.
+        calls: Vec<PythonCallPlan>,
+        /// `Some` for a window aggregate: per call, whether its frame is
+        /// bounded (not the whole partition), so its first two arguments
+        /// are each row's frame start and end (`INT` row indexes within the
+        /// partition, the end exclusive), as Spark's
+        /// `wrap_bounded_window_agg_pandas_udf` takes them.
+        window: Option<Vec<bool>>,
+    },
+    /// `TABLESAMPLE`: each row of `input` kept when its draw of input
+    /// partition `i`'s `XORShiftRandom(seed + i)` is in `[lower, upper)`
+    /// (Spark's `SampleExec` without replacement). An unseeded sample's seed
+    /// is drawn when the node is planned.
+    Sample {
+        /// The input.
+        input: Box<PhysNode>,
+        /// Inclusive lower bound of the kept draws.
+        lower: f64,
+        /// Exclusive upper bound of the kept draws.
+        upper: f64,
+        /// The seed of partition 0.
+        seed: i64,
+    },
+    /// `Dataset.observe`: the rows of `input` pass through unchanged while
+    /// each partition folds them into the metrics' aggregate states, which
+    /// the query's result reports under `name`. `measure` is plain data,
+    /// not a child: `Project(Aggregate(Project(OneRow)))` with `OneRow`
+    /// standing for the input's rows, as the planner lowers the metrics
+    /// as a global aggregate (the first projection computes the aggregates'
+    /// arguments, the aggregate is the partial phase's plan, the last
+    /// projection computes the metrics from its results).
+    CollectMetrics {
+        /// The input.
+        input: Box<PhysNode>,
+        /// The observation's name.
+        name: String,
+        /// The metrics' computation over the input's columns.
+        measure: Box<PhysNode>,
+        /// The planner's rank of this node among the plan's observing
+        /// nodes, in plan order (Spark's `CollectMetricsExec.collect` lets
+        /// the last of a name win). Plan data, so every worker numbers the
+        /// instances alike.
+        instance: u32,
+        /// At most this many rows are folded: a `LIMIT` above (through
+        /// row-for-row operators only) takes no more, and Spark counts the
+        /// rows its consumer pulled.
+        limit: Option<u64>,
     },
     /// Each row of `input` `count` times (`INTERSECT ALL`, `EXCEPT ALL`).
     ReplicateRows {
@@ -551,6 +686,22 @@ pub enum PhysNode {
         /// in plans that predate the `write_plan` feature.
         write: Option<WritePlan>,
     },
+    /// The rows of `input` written into a table provider's sink (design
+    /// `P3-PR-DML-row-level.md` §7): `table` names the provider as a scan
+    /// does, and is resolved when the plan is instantiated, through the
+    /// worker's [`TableProviderResolver`](crate::planner::TableProviderResolver),
+    /// into [`TableProvider::writer`](crate::planner::TableProvider::writer)
+    /// or the [`rewriter`](crate::planner::RowLevelTable::rewriter) of its
+    /// row-level table. The sink commits when it finalizes; the node
+    /// returns no rows.
+    TableWrite {
+        /// The rows to write.
+        input: Box<PhysNode>,
+        /// The table, as the provider resolver names it.
+        table: Scan,
+        /// What the write asks of the table.
+        request: TableWriteRequest,
+    },
     /// Moves rows between partitions.
     Exchange(ExchangePlan),
     /// The rows a task reads from the exchange `id`, written by the tasks
@@ -639,6 +790,9 @@ pub struct ScanNode {
     /// Whether the output ends in the row id (file, then position) that a
     /// [`PhysNode::LateFetch`] above reads.
     pub row_id: bool,
+    /// The scan's decision, when it decides once (a Python data source): the plan holds the id of the
+    /// bound scan in the query's resolver, never the scan.
+    pub decided: Option<Box<crate::operators::DecidedScan>>,
 }
 
 /// A range source: `range(start, end, step, numSlices)` (Spark's `Range`).
@@ -690,6 +844,12 @@ pub struct JoinFilterPlan {
     pub key: usize,
     /// What the build collects.
     pub options: KeyFilterOptions,
+    /// A build column (an index into the build input) the filter is
+    /// collected from instead of a key: a bound from a comparison conjunct
+    /// of the residual (`probe_col < build_col`, design P3-0.3.1 D2), whose
+    /// [`KeyFilterOptions::side`] keeps one end. `key` is then unused (0).
+    /// Codec feature `join_filter_bound`.
+    pub column: Option<usize>,
 }
 
 /// One output column of a [`PhysNode::Project`].
@@ -900,6 +1060,9 @@ pub struct SortMergeJoinPlan {
     pub residual: Option<Residual>,
     /// A left outer join that fails when a left row matches more than once.
     pub single_match: bool,
+    /// An as-of join (Spark 4.3): each left row with the nearest right row of its keys by
+    /// these columns (codec feature `as_of_join`).
+    pub as_of: Option<crate::join::AsOfMergeSpec>,
 }
 
 /// A nested-loop join over every pair of rows.
@@ -946,6 +1109,18 @@ pub struct WritePlan {
     /// The input columns whose Spark type their Arrow type doesn't say (an
     /// interval's fields), for the writer's footers and text forms.
     pub column_types: BTreeMap<usize, krishiv_types::DataType>,
+    /// Bucketed output (Spark's `bucketBy`), or `None`.
+    pub bucket: Option<BucketWrite>,
+}
+
+/// The bucketing of a write: Spark's `BucketSpec` after the planner computed each row's bucket id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BucketWrite {
+    /// The input column (an `Int32`) holding each row's bucket id, `pmod(hash(bucket columns), n)`. It is not written
+    /// to the files; a file holds one bucket and its name carries the id.
+    pub column: usize,
+    /// The input columns each bucket's rows are sorted by (`sortBy`), ascending.
+    pub sort_by: Vec<usize>,
 }
 
 impl WritePlan {
@@ -968,6 +1143,9 @@ impl WritePlan {
 }
 
 plan_data!(tuple ScanId(id));
+use crate::operators::{BoundScanId, DecidedScan};
+plan_data!(tuple BoundScanId(id));
+plan_data!(struct DecidedScan { id, pushed });
 plan_data!(tuple SubqueryId(id));
 plan_data!(tuple ExchangeId(id));
 plan_data!(tuple SharedId(id));
@@ -1012,8 +1190,64 @@ plan_data!(struct ExprEnv {
     legacy_java_charsets,
     legacy_coding_error_action,
     legacy_time_parser,
-    binary_output_style
+    no_second_offsets,
+    binary_output_style,
+    spark_version
 });
+/// What a [`PhysNode::TableWrite`] asks of its table.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TableWriteRequest {
+    /// A write: [`TableProvider::writer`](crate::planner::TableProvider::writer).
+    Write(WriteRequest),
+    /// A copy-on-write rewrite: the [`rewriter`](crate::planner::RowLevelTable::rewriter)
+    /// of the table's row-level table for the statement.
+    RowLevel(RowLevelWrite),
+}
+
+impl TableWriteRequest {
+    /// The schema of the rows the sink receives.
+    #[must_use]
+    pub fn input_schema(&self) -> &SchemaRef {
+        match self {
+            Self::Write(w) => &w.input_schema,
+            Self::RowLevel(r) => &r.input_schema,
+        }
+    }
+
+    /// The target as Spark's errors print it.
+    #[must_use]
+    pub fn table_name(&self) -> &str {
+        match self {
+            Self::Write(w) => &w.table_name,
+            Self::RowLevel(r) => &r.table_name,
+        }
+    }
+}
+
+plan_data!(
+    enum TableWriteRequest {
+        Write(w),
+        RowLevel(r),
+    }
+);
+plan_data!(
+    enum WriteMode {
+        Append,
+        Truncate,
+        OverwriteByFilter(filter),
+        OverwriteDynamic,
+    }
+);
+plan_data!(struct WriteRequest { mode, table_name, input_schema, options, write_id });
+plan_data!(
+    enum RowLevelOperation {
+        Delete,
+        Update,
+        Merge,
+    }
+);
+plan_data!(struct RowLevelWrite { op, table_name, input_schema, touched, read_filter, options, write_id });
+
 plan_data!(enum PhysNode {
     Scan(scan),
     OneRow,
@@ -1021,8 +1255,16 @@ plan_data!(enum PhysNode {
     Filter { input, layout, predicate, subqueries },
     Project { input, layout, items, nullable, subqueries },
     Limit { input, offset, limit },
+    Tail { input, limit },
+    CollectMetrics { input, name, measure, instance, limit },
     ReplicateRows { input, layout, count, subqueries },
+    Sample { input, lower, upper, seed },
     PythonEval { input, layout, calls },
+    PythonMap { input, udf },
+    PythonGroupMap { input, keys, udf },
+    PythonCoGroupMap { input, keys, side, udf },
+    PythonUdtf { input, udf, call },
+    PythonAggregate { input, layout, keys, key_values, calls, window },
     Generate { input, layout, kind, outer, arg, subqueries },
     Expand { input, layout, projections, nullable, subqueries },
     Sort { input, keys },
@@ -1036,6 +1278,7 @@ plan_data!(enum PhysNode {
     NestedLoopJoin(join),
     Union { inputs },
     WriteFiles { input, write },
+    TableWrite { input, table, request },
     Exchange(exchange),
     ExchangeSource { id, partitioning, schema },
     SharedRead { id, layout },
@@ -1043,6 +1286,11 @@ plan_data!(enum PhysNode {
     LoopRef { id, layout },
 });
 plan_data!(struct PythonCallPlan { call, output });
+plan_data!(struct PythonRelationPlan { udf, sides, output });
+plan_data!(struct PythonFrameSide { columns, names, types });
+plan_data!(struct PythonOutputColumn { name, data_type, nullable });
+plan_data!(struct PythonUdtfPlan { arg_names, table, carried, analyzed });
+plan_data!(struct PythonUdtfTable { position, columns, names, partition_child_indexes });
 plan_data!(struct LoopLimits { level, rows, pushed_limit });
 plan_data!(struct WritePlan {
     format,
@@ -1053,9 +1301,11 @@ plan_data!(struct WritePlan {
     max_records_per_file,
     target_file_bytes,
     partition_by,
-    column_types
+    column_types,
+    bucket
 });
-plan_data!(struct ScanNode { id, scan, projection, filter, runtime_filters, row_stage, row_id });
+plan_data!(struct BucketWrite { column, sort_by });
+plan_data!(struct ScanNode { id, scan, projection, filter, runtime_filters, row_stage, row_id, decided });
 plan_data!(
     enum FetchSlot {
         Input(index),
@@ -1065,7 +1315,7 @@ plan_data!(
 plan_data!(struct RangeNode { start, end, step, num_slices, output });
 plan_data!(struct ScanFilter { layout, predicate, exact });
 plan_data!(struct ScanRuntimeFilter { id, column, key_type });
-plan_data!(struct JoinFilterPlan { id, key, options });
+plan_data!(struct JoinFilterPlan { id, key, options, column });
 plan_data!(enum ProjectItemPlan { Column { index, name }, Expr { name, expr }, NullOf { index, name } });
 plan_data!(
     enum SubqueryValueKind {
@@ -1086,10 +1336,10 @@ plan_data!(struct ProbeColumn { index, name });
 plan_data!(struct ProbeRowStage { scan, columns });
 plan_data!(struct ProbeFilterColumn { id, column });
 plan_data!(struct SortMergeJoinPlan {
-    probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match
+    probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match, as_of
 });
 plan_data!(struct NestedLoopPlan { probe, build, join_type, residual });
-plan_data!(struct PhysicalPlan { root, shared, schema, explain, warnings, env });
+plan_data!(struct PhysicalPlan { root, shared, schema, explain, warnings, env, guarded });
 
 impl PhysNode {
     /// The plans this node reads: its inputs, then the subqueries it runs
@@ -1120,6 +1370,8 @@ impl PhysNode {
                 .chain(subqueries.iter().map(|s| &s.plan))
                 .collect(),
             Self::Limit { input, .. }
+            | Self::Tail { input, .. }
+            | Self::Sample { input, .. }
             | Self::Sort { input, .. }
             | Self::TopN { input, .. }
             | Self::LateFetch { input, .. }
@@ -1127,7 +1379,14 @@ impl PhysNode {
             | Self::WindowGroupLimit { input, .. }
             | Self::Aggregate { input, .. }
             | Self::PythonEval { input, .. }
-            | Self::WriteFiles { input, .. } => vec![input.as_ref()],
+            | Self::CollectMetrics { input, .. }
+            | Self::PythonMap { input, .. }
+            | Self::PythonGroupMap { input, .. }
+            | Self::PythonCoGroupMap { input, .. }
+            | Self::PythonUdtf { input, .. }
+            | Self::PythonAggregate { input, .. }
+            | Self::WriteFiles { input, .. }
+            | Self::TableWrite { input, .. } => vec![input.as_ref()],
             Self::Exchange(e) => vec![e.input.as_ref()],
             Self::HashJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
             Self::SortMergeJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
@@ -1136,6 +1395,18 @@ impl PhysNode {
             Self::UnionLoop {
                 anchor, recursive, ..
             } => vec![anchor.as_ref(), recursive.as_ref()],
+        }
+    }
+
+    /// The plan of an observation's metrics (`CollectMetrics`): plain data
+    /// that is not a child (it reads no relation), listed for the codec and
+    /// the feature scan.
+    #[must_use]
+    #[doc(hidden)]
+    pub fn measure(&self) -> Option<&PhysNode> {
+        match self {
+            Self::CollectMetrics { measure, .. } => Some(measure),
+            _ => None,
         }
     }
 
@@ -1166,6 +1437,8 @@ impl PhysNode {
                 .chain(subqueries.iter_mut().map(|s| &mut s.plan))
                 .collect(),
             Self::Limit { input, .. }
+            | Self::Tail { input, .. }
+            | Self::Sample { input, .. }
             | Self::Sort { input, .. }
             | Self::TopN { input, .. }
             | Self::LateFetch { input, .. }
@@ -1173,7 +1446,14 @@ impl PhysNode {
             | Self::WindowGroupLimit { input, .. }
             | Self::Aggregate { input, .. }
             | Self::PythonEval { input, .. }
-            | Self::WriteFiles { input, .. } => vec![input.as_mut()],
+            | Self::CollectMetrics { input, .. }
+            | Self::PythonMap { input, .. }
+            | Self::PythonGroupMap { input, .. }
+            | Self::PythonCoGroupMap { input, .. }
+            | Self::PythonUdtf { input, .. }
+            | Self::PythonAggregate { input, .. }
+            | Self::WriteFiles { input, .. }
+            | Self::TableWrite { input, .. } => vec![input.as_mut()],
             Self::Exchange(e) => vec![e.input.as_mut()],
             Self::HashJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
             Self::SortMergeJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
@@ -1197,6 +1477,78 @@ pub struct PythonCallPlan {
     pub output: AttrId,
 }
 
+/// The Python UDF of a relation node (design P3-T085 §3.1): a reference by
+/// name and version (never the callable), the columns of its frames and its
+/// declared result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PythonRelationPlan {
+    /// The UDF.
+    pub udf: krishiv_plan::PythonUdfRef,
+    /// The frame columns of each side: one, two for a cogroup.
+    pub sides: Vec<PythonFrameSide>,
+    /// The declared result columns.
+    pub output: Vec<PythonOutputColumn>,
+}
+
+/// The columns of one side's frames: a grouped kind's key columns first
+/// (computed keys included, as many as the node has keys), then the side's
+/// data columns, as Spark lays them out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonFrameSide {
+    /// The input columns, in frame order.
+    pub columns: Vec<usize>,
+    /// Their names, as the UDF sees them.
+    pub names: Vec<String>,
+    /// Their Spark types.
+    pub types: Vec<krishiv_types::DataType>,
+}
+
+/// The call of a [`PhysNode::PythonUdtf`]: Spark's `ArgumentMetadata`
+/// (`EvalPythonUDTFExec`) plus the `TABLE` argument and the columns a
+/// `LATERAL` call carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonUdtfPlan {
+    /// Each argument's name, in call order (`None` for a positional one),
+    /// the `TABLE` argument included: the scalar ones read the frame side's
+    /// columns in order.
+    pub arg_names: Vec<Option<String>>,
+    /// The `TABLE` argument, if any.
+    pub table: Option<PythonUdtfTable>,
+    /// The input columns each result row leads with (a `LATERAL` call's
+    /// left side), as the declared result's first columns.
+    pub carried: Vec<usize>,
+    /// `analyze`'s pickled `AnalyzeResult`.
+    pub analyzed: Option<Vec<u8>>,
+}
+
+/// The `TABLE` argument of a [`PythonUdtfPlan`]: one struct column per row
+/// (Spark's `CreateStruct(subquery.output)`), whose fields are input
+/// columns: the table's (or `analyze`'s `select`), then the projected
+/// `PARTITION BY` values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonUdtfTable {
+    /// Its position among the arguments.
+    pub position: usize,
+    /// The struct's fields, as input columns.
+    pub columns: Vec<usize>,
+    /// The fields' names.
+    pub names: Vec<String>,
+    /// The fields that are `PARTITION BY` values (Spark's
+    /// `partitionChildIndexes`).
+    pub partition_child_indexes: Vec<usize>,
+}
+
+/// One declared result column of a Python relation node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonOutputColumn {
+    /// The name.
+    pub name: String,
+    /// The Spark type.
+    pub data_type: krishiv_types::DataType,
+    /// Whether it may hold nulls.
+    pub nullable: bool,
+}
+
 /// An executable plan as data: the root node, the schema of its result
 /// batches, the printable tree and the expression environment. Hand it to
 /// a [`Scheduler`](crate::Scheduler); [`instantiate`] builds the operators.
@@ -1208,6 +1560,9 @@ pub struct PhysicalPlan {
     explain: ExplainNode,
     warnings: Vec<String>,
     env: ExprEnv,
+    /// The scans planned under a security barrier, sorted (design `P3-E14-security-barrier.md`
+    /// §6): coordinator-side, never in the plan codec, so a decoded plan has none.
+    guarded: Vec<ScanId>,
 }
 
 impl PhysicalPlan {
@@ -1221,12 +1576,45 @@ impl PhysicalPlan {
             explain,
             warnings: Vec::new(),
             env,
+            guarded: Vec::new(),
         }
+    }
+
+    /// The scans planned under a security barrier, sorted. Read on the coordinator only (the
+    /// profile's scan entries); the plan codec does not carry them.
+    pub fn guarded(&self) -> &[ScanId] {
+        &self.guarded
+    }
+
+    /// The same plan with `guarded` as its guarded scans: the planner is the only writer.
+    pub(crate) fn with_guarded(mut self, mut guarded: Vec<ScanId>) -> Self {
+        guarded.sort_unstable();
+        guarded.dedup();
+        self.guarded = guarded;
+        self
+    }
+
+    /// The same plan with no guarded scans: what a codec round trip gives, for comparing a
+    /// decoded plan with the planned one.
+    #[must_use]
+    pub fn without_guarded(mut self) -> Self {
+        self.guarded = Vec::new();
+        self
     }
 
     /// The root node.
     pub fn root(&self) -> &PhysNode {
         &self.root
+    }
+
+    /// Whether a scan in any tree of the plan decided once (a Python data source): such a plan
+    /// holds a bound scan of its query's resolver and cannot leave the process.
+    pub fn has_decided_scan(&self) -> bool {
+        fn any(n: &PhysNode) -> bool {
+            matches!(n, PhysNode::Scan(s) if s.decided.is_some())
+                || n.children().into_iter().any(any)
+        }
+        self.roots().any(any)
     }
 
     /// The plans [`PhysNode::SharedRead`]s read, inner first.
@@ -1330,29 +1718,57 @@ impl PhysicalPlan {
             };
             names.push(field.name().as_str());
         }
-        let (root, explain) = if names.is_empty() {
+        if let Some(b) = &write.bucket {
+            for c in std::iter::once(&b.column).chain(&b.sort_by) {
+                if *c >= fields.len() {
+                    return Err(crate::error::internal(format!(
+                        "bucket column {c} is out of range"
+                    )));
+                }
+            }
+        }
+        let (root, explain) = if names.is_empty() && write.bucket.is_none() {
             (
                 Arc::unwrap_or_clone(self.root),
                 ExplainNode::new("WriteFiles", write.describe(), vec![self.explain]),
             )
         } else {
+            // Spark's required ordering: the partition columns, then the bucket id, then the `sortBy` columns.
+            let bucket_cols: Vec<usize> = write
+                .bucket
+                .iter()
+                .flat_map(|b| std::iter::once(b.column).chain(b.sort_by.iter().copied()))
+                .collect();
             let keys: Vec<SortKey> = write
                 .partition_by
                 .iter()
-                .map(|&c| SortKey::asc(c))
+                .copied()
+                .chain(bucket_cols.iter().copied())
+                .map(SortKey::asc)
                 .collect();
             let detail = format!(
                 "[{}]",
-                names
+                write
+                    .partition_by
                     .iter()
-                    .map(|n| format!("{n} ASC NULLS FIRST"))
+                    .chain(&bucket_cols)
+                    .filter_map(|&c| fields.get(c))
+                    .map(|f| format!("{} ASC NULLS FIRST", f.name()))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
             let sort = ExplainNode::new("Sort", detail, vec![self.explain]);
             let explain = ExplainNode::new(
                 "WriteFiles",
-                format!("{} partitioned by [{}]", write.describe(), names.join(", ")),
+                format!(
+                    "{} partitioned by [{}]{}",
+                    write.describe(),
+                    names.join(", "),
+                    write.bucket.as_ref().map_or_else(String::new, |b| format!(
+                        " bucketed by column {}",
+                        fields.get(b.column).map_or("?", |f| f.name().as_str())
+                    ))
+                ),
                 vec![sort],
             );
             (
@@ -1367,22 +1783,11 @@ impl PhysicalPlan {
         // gather to whoever commits (design P2-T178 §2.5): on several
         // workers each task writes its own files; on one worker the gather
         // lowers into nothing.
-        let mut next = 0_u64;
-        let mut stack: Vec<&PhysNode> = std::iter::once(&root)
-            .chain(self.shared.iter().map(|s| &s.plan))
-            .collect();
-        while let Some(n) = stack.pop() {
-            match n {
-                PhysNode::Exchange(e) => next = next.max(e.id.0.saturating_add(1)),
-                PhysNode::ExchangeSource { id, .. } => next = next.max(id.0.saturating_add(1)),
-                _ => {}
-            }
-            stack.extend(n.children());
-        }
+        let next = next_exchange_id(&root, &self.shared);
         Ok(Self {
             schema: WritePlan::result_schema(),
             root: Arc::new(PhysNode::Exchange(ExchangePlan {
-                id: ExchangeId(next),
+                id: next,
                 input: Box::new(PhysNode::WriteFiles {
                     input: Box::new(root),
                     write: Some(write),
@@ -1395,7 +1800,51 @@ impl PhysicalPlan {
             explain,
             warnings: self.warnings,
             env: self.env,
+            guarded: self.guarded,
         })
+    }
+
+    /// The plan writing this plan's rows into the table `table` names, as `request` asks
+    /// ([`PhysNode::TableWrite`]): its result has no rows and no columns. The rows are gathered
+    /// into one task first, so the table's sink commits once; on one worker the gather lowers
+    /// into nothing. One task therefore writes every row: a table whose writes should spread
+    /// over tasks (each writing files, one commit after) needs a commit step of its own.
+    #[must_use]
+    pub fn into_table_write(self, table: Scan, request: TableWriteRequest) -> Self {
+        let root = Arc::unwrap_or_clone(self.root);
+        let next = next_exchange_id(&root, &self.shared);
+        let explain = ExplainNode::new(
+            "TableWrite",
+            format!(
+                "{} ({})",
+                request.table_name(),
+                match &request {
+                    TableWriteRequest::Write(w) => w.mode.operation().to_owned(),
+                    TableWriteRequest::RowLevel(r) => r.op.name().to_owned(),
+                }
+            ),
+            vec![self.explain],
+        );
+        let input_schema = Arc::clone(&self.schema);
+        Self {
+            schema: Arc::new(Schema::empty()),
+            root: Arc::new(PhysNode::TableWrite {
+                input: Box::new(PhysNode::Exchange(ExchangePlan {
+                    id: next,
+                    input: Box::new(root),
+                    partitioning: Partitioning::Single,
+                    filters: Vec::new(),
+                    schema: Some(input_schema),
+                })),
+                table,
+                request,
+            }),
+            shared: self.shared,
+            explain,
+            warnings: self.warnings,
+            env: self.env,
+            guarded: self.guarded,
+        }
     }
 
     /// The same plan with `warnings` added.
@@ -1420,6 +1869,23 @@ impl fmt::Display for PhysicalPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.explain_all().fmt(f)
     }
+}
+
+/// An exchange id no exchange of `root` or `shared` uses.
+fn next_exchange_id(root: &PhysNode, shared: &[SharedPlan]) -> ExchangeId {
+    let mut next = 0_u64;
+    let mut stack: Vec<&PhysNode> = std::iter::once(root)
+        .chain(shared.iter().map(|s| &s.plan))
+        .collect();
+    while let Some(n) = stack.pop() {
+        match n {
+            PhysNode::Exchange(e) => next = next.max(e.id.0.saturating_add(1)),
+            PhysNode::ExchangeSource { id, .. } => next = next.max(id.0.saturating_add(1)),
+            _ => {}
+        }
+        stack.extend(n.children());
+    }
+    ExchangeId(next)
 }
 
 /// The node [`PhysicalPlan::explain_all`] prints above a plan with shared

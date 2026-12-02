@@ -59,7 +59,22 @@ impl Resolver<'_> {
             );
             return self.rel(&select, env);
         }
-        match self.ctx.table_functions.lookup(name, self.ctx.profile) {
+        let lookup = self.ctx.table_functions.lookup(name, self.ctx.profile);
+        // A built-in resolves first, then a session's Python UDTF (Spark 4.2.0's
+        // `spark.sql.functionResolution.sessionOrder` default `second`: builtin, session, persistent).
+        if lookup == TableFunctionLookup::NotFound
+            && let Some(entry) = self.ctx.table_functions.python_udtf(name)
+        {
+            return self.python_udtf_call(p, &entry, args, env);
+        }
+        // Only a Python table function takes a `TABLE(...)` argument.
+        if args
+            .iter()
+            .any(|a| super::python_udtf::is_table_argument(a))
+        {
+            return Err(super::bind::unsupported("table-valued functions", o));
+        }
+        match lookup {
             TableFunctionLookup::NotFound => {
                 // A SQL-bodied table function of the session or its catalog.
                 let parts: Vec<String> = name
@@ -172,7 +187,10 @@ impl Resolver<'_> {
         for arg in args {
             let cx = Self::cx(&[], &[], env, "Range");
             let mut cx = cx;
-            cx.outer = false;
+            // Under `LATERAL` the left side's columns resolve and then fail
+            // to fold (`NON_FOLDABLE_ARGUMENT`); anywhere else a name is
+            // unresolved, as nothing encloses the call.
+            cx.outer = env.outer.last().is_some_and(|l| l.lateral);
             bounds.push(self.bind(arg, &cx)?);
         }
         let mut values: Vec<i64> = Vec::with_capacity(n);

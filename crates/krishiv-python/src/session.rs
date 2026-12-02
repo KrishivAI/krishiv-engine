@@ -3,11 +3,13 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use krishiv_session::Session;
+use krishiv_common::error::KrishivError;
+use krishiv_exec::SourceFilter;
+use krishiv_session::{PlannedRead, Session, SourcePlanner};
 use pyo3::prelude::*;
 
 use crate::dataframe::{OwnedTable, PyDataFrame};
-use crate::errors::{block_on_sql, to_py};
+use crate::errors::{block_on, block_on_sql, to_py};
 use crate::stream::ArrowStream;
 
 /// Numbers the tables `create_dataframe` registers.
@@ -23,13 +25,134 @@ fn is_arrow_table(name: &str) -> bool {
         .is_some_and(|p| p.eq_ignore_ascii_case(ARROW_TABLE_PREFIX))
 }
 
+/// `(name, catalog, description, location_uri)`.
+type DatabaseRow = (String, String, Option<String>, String);
+/// `(name, catalog, namespace, description, table_type, is_temporary)`.
+type TableRow = (
+    String,
+    Option<String>,
+    Option<Vec<String>>,
+    Option<String>,
+    String,
+    bool,
+);
+/// `(name, description, data_type, nullable, is_partition, is_bucket, is_cluster)`.
+type ColumnRow = (String, Option<String>, String, bool, bool, bool, bool);
+/// `(name, catalog, namespace, description, class_name, is_temporary)`.
+type FunctionRow = (
+    String,
+    Option<String>,
+    Option<Vec<String>>,
+    Option<String>,
+    String,
+    bool,
+);
+
+fn database_row(d: krishiv_session::spark_catalog::Database) -> DatabaseRow {
+    (d.name, d.catalog, d.description, d.location_uri)
+}
+
+fn table_row(t: krishiv_session::spark_catalog::Table) -> TableRow {
+    (
+        t.name,
+        t.catalog,
+        t.namespace,
+        t.description,
+        t.table_type,
+        t.is_temporary,
+    )
+}
+
+fn function_row(f: krishiv_session::spark_catalog::Function) -> FunctionRow {
+    (
+        f.name,
+        f.catalog,
+        f.namespace,
+        f.description,
+        f.class_name,
+        f.is_temporary,
+    )
+}
+
+fn ids(ids: &[krishiv_session::QueryId]) -> Vec<String> {
+    ids.iter().map(ToString::to_string).collect()
+}
+
 /// A Krishiv session.
 #[pyclass(name = "Session", module = "krishiv._native", frozen)]
 #[derive(Debug)]
 pub struct PySession {
     inner: Session,
+    /// The session's state as `errors::LIVE_SESSIONS` holds it weakly, for a Ctrl-C to cancel through.
+    live: std::sync::Arc<Session>,
     /// The session's Python UDF runtime, made by the first registration.
-    udfs: std::sync::OnceLock<std::sync::Arc<crate::udf::runtime::PyUdfRuntime>>,
+    udfs: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::udf::runtime::PyUdfRuntime>>>,
+}
+
+impl PySession {
+    /// The engine session behind this handle.
+    pub(crate) fn session(&self) -> &Session {
+        &self.inner
+    }
+}
+
+/// The session of a builder's options. Catalog declarations (`krishiv.catalog.<name>.*`,
+/// `spark.sql.catalog.<name>[.*]`, `krishiv.catalog.default`) are not configuration: they go to
+/// an embedded catalog registry of the session's runtime (design P3-T067 §2), as `krishiv
+/// server` passes its own, with the `iceberg-rest` factory when the module is built with it;
+/// `spark.sql.defaultCatalog` names the default there and stays configuration under its one
+/// spelling, as `krishiv server` keeps it. `spark.sql.catalog.spark_catalog[.*]` configures the
+/// session catalog (delta-spark's `DeltaCatalog`, Iceberg's `SparkSessionCatalog`), not a declared
+/// one, so it stays configuration, listed with the unknown-key warning as before. Without a
+/// declaration the session is built as before, on a private runtime; with one it runs on a runtime
+/// of its own, so it has a result cache of its own rather than the process-wide one (ADR 0037 §6).
+fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError> {
+    use krishiv_session::catalog_decl::DeclMode;
+    use krishiv_session::catalog_registry::CatalogSetup;
+
+    let builder = Session::builder().source("krishiv-python");
+    if !config.iter().any(|(k, _)| declares(k)) {
+        return config
+            .into_iter()
+            .fold(builder, |b, (k, v)| b.config(k, v))
+            .build();
+    }
+    let mut setup = CatalogSetup::new(DeclMode::Embedded);
+    #[cfg(feature = "catalog-iceberg-rest")]
+    {
+        setup = setup.factory(std::sync::Arc::new(
+            krishiv_catalogs::declared::IcebergRestFactory,
+        ));
+    }
+    let mut runtime = krishiv_session::EngineRuntime::builder();
+    for (key, value) in config {
+        if declares(&key) {
+            setup = setup.setting(key, value);
+            continue;
+        }
+        if key.eq_ignore_ascii_case(SPARK_DEFAULT_CATALOG) {
+            setup = setup.setting(key, value.clone());
+            runtime = runtime.config(SPARK_DEFAULT_CATALOG, value);
+            continue;
+        }
+        runtime = runtime.config(key, value);
+    }
+    builder.runtime(runtime.catalogs(setup).build()?).build()
+}
+
+/// Spark's default-catalog key, the one spelling configuration keeps.
+const SPARK_DEFAULT_CATALOG: &str = "spark.sql.defaultCatalog";
+
+/// Whether `key` declares a catalog to the registry: a declaration key that does not configure
+/// the session catalog `spark_catalog`.
+fn declares(key: &str) -> bool {
+    const SESSION_CATALOG: &str = "spark.sql.catalog.spark_catalog";
+    let lower = key.to_ascii_lowercase();
+    let session_catalog = lower == SESSION_CATALOG
+        || lower
+            .strip_prefix(SESSION_CATALOG)
+            .is_some_and(|rest| rest.starts_with('.'));
+    !session_catalog && krishiv_session::catalog_decl::is_declaration_key(key)
 }
 
 #[pymethods]
@@ -38,14 +161,13 @@ impl PySession {
     #[new]
     #[pyo3(signature = (config=None))]
     fn new(py: Python<'_>, config: Option<Vec<(String, String)>>) -> PyResult<Self> {
-        let mut builder = Session::builder();
-        for (key, value) in config.unwrap_or_default() {
-            builder = builder.config(key, value);
-        }
-        let inner = builder.build().map_err(|e| to_py(py, &e))?;
+        let inner = build_session(config.unwrap_or_default()).map_err(|e| to_py(py, &e))?;
+        let live = std::sync::Arc::new(inner.clone());
+        crate::errors::register_session(&live);
         let session = Self {
             inner,
-            udfs: std::sync::OnceLock::new(),
+            live,
+            udfs: std::sync::Arc::default(),
         };
         // Every session runs unregistered UDFs (a DataFrame-side `udf(...)`
         // registers in no session), so it holds its runtime from the start;
@@ -55,10 +177,43 @@ impl PySession {
         Ok(session)
     }
 
+    /// A handle of this session whose frames carry the request tags `tags`
+    /// (`SparkSession.addTag`): it shares the session's state and UDF runtime.
+    fn tagged(&self, py: Python<'_>, tags: Vec<String>) -> PyResult<Self> {
+        let inner = self
+            .inner
+            .with_request_tags(tags)
+            .map_err(|e| to_py(py, &e))?;
+        Ok(Self {
+            inner,
+            live: std::sync::Arc::clone(&self.live),
+            udfs: std::sync::Arc::clone(&self.udfs),
+        })
+    }
+
+    /// Cancels every running query of the session; their operation ids.
+    fn interrupt_all(&self) -> Vec<String> {
+        ids(&self.inner.interrupt_all())
+    }
+
+    /// Cancels the running queries that carry the request tag `tag`; their operation ids.
+    fn interrupt_tag(&self, tag: &str) -> Vec<String> {
+        ids(&self.inner.interrupt_tag(tag))
+    }
+
+    /// Cancels the query with operation id `id`; its id in a list, or an empty list.
+    fn interrupt_operation(&self, id: &str) -> Vec<String> {
+        // As Spark Connect: an id that is no operation's (malformed included) cancels nothing.
+        match krishiv_session::QueryId::parse(id) {
+            Ok(query) if self.inner.cancel(&query) => vec![query.to_string()],
+            _ => Vec::new(),
+        }
+    }
+
     /// Runs the SQL query `query` through analysis; its DataFrame.
     fn sql(&self, py: Python<'_>, query: &str) -> PyResult<PyDataFrame> {
         let (session, owned) = (self.inner.clone(), query.to_owned());
-        let inner = block_on_sql(py, query, async move { session.sql(&owned).await })?;
+        let inner = block_on_sql(py, query, async move { session.sql_boxed(&owned).await })?;
         Ok(PyDataFrame::new(inner))
     }
 
@@ -86,7 +241,14 @@ impl PySession {
                 "unsupported Python UDF eval type {eval_type}"
             ))
         })?;
-        let return_type = krishiv_types::parse_data_type(return_type).map_err(|e| to_py(py, &e))?;
+        // A registered UDF's type string reads a bare `TIMESTAMP` as the session's timestamp type.
+        let opts = self.inner.parser_options();
+        let return_type = krishiv_types::parse_data_type_with(
+            return_type,
+            krishiv_types::TypeGrammar::new(opts.spark_4_3),
+            opts.timestamp_ntz,
+        )
+        .map_err(|e| to_py(py, &e))?;
         let runtime = self.udf_runtime(py)?;
         let entry = self
             .inner
@@ -112,19 +274,41 @@ impl PySession {
         !is_arrow_table(name) && self.inner.drop_temp_view(name)
     }
 
-    /// The DataFrame reading the files `paths` as `format`, with `options`.
-    #[pyo3(signature = (format, paths, options=None))]
+    /// The DataFrame reading the files `paths` as `format`, with `options`
+    /// and the user's schema, if any: `schema_json` a struct type's JSON form
+    /// (`StructType.json()`), or `schema_ddl` a DDL string (`"a INT"`), as
+    /// PySpark's `DataFrameReader.schema` hands either to Spark.
+    #[pyo3(signature = (format, paths, options=None, schema_json=None, schema_ddl=None))]
     fn read(
         &self,
+        py: Python<'_>,
         format: &str,
         paths: Vec<String>,
         options: Option<Vec<(String, String)>>,
-    ) -> PyDataFrame {
+        schema_json: Option<&str>,
+        schema_ddl: Option<&str>,
+    ) -> PyResult<PyDataFrame> {
         let mut reader = self.inner.read().format(format);
         for (key, value) in options.unwrap_or_default() {
             reader = reader.option(&key, &value);
         }
-        PyDataFrame::new(reader.load(paths))
+        if let Some(json) = schema_json {
+            match krishiv_types::DataType::from_json(json) {
+                Ok(krishiv_types::DataType::Struct(s)) => reader = reader.schema(s),
+                Ok(other) => {
+                    let e = krishiv_common::error::InvalidSchemaNonStructType {
+                        input_schema: format!("\"{json}\""),
+                        data_type: format!("\"{}\"", other.sql()),
+                    };
+                    return Err(to_py(py, &e.into()));
+                }
+                Err(e) => return Err(to_py(py, &e)),
+            }
+        }
+        if let Some(ddl) = schema_ddl {
+            reader = reader.schema_ddl(ddl).map_err(|e| to_py(py, &e))?;
+        }
+        Ok(PyDataFrame::new(reader.load(paths)))
     }
 
     /// A DataFrame of the Arrow data `data` (any object implementing the
@@ -139,6 +323,45 @@ impl PySession {
         );
         self.inner
             .register_batches(&name, schema, batches)
+            .map_err(|e| to_py(py, &e))?;
+        Ok(PyDataFrame {
+            inner: self.inner.table(&name),
+            owned: vec![OwnedTable::new(self.inner.clone(), name)],
+        })
+    }
+
+    /// A DataFrame over a Python data source (design P3-T040): `schema` is any Arrow
+    /// object carrying the source's schema (read now, from an empty table), `read` a
+    /// callable returning an Arrow object of that schema. The engine calls it once for
+    /// every scan of the table in a query, so a source that lists its
+    /// partitions in `read` sees new ones on the next action. A failure of `read` is `PYTHON_EXCEPTION`; a planning failure the
+    /// Python side classed as `PYTHON_DATA_SOURCE_ERROR` keeps its action and type.
+    ///
+    /// `plan`, when given, is called once per physical plan whose scan has filters the source can be
+    /// offered, with `[(kind, attribute path, value)]`; it returns `(pushed flags, read)` where `read`
+    /// is as above for that plan (design P3-T040 part 2 §4).
+    #[pyo3(signature = (label, schema, read, plan=None))]
+    fn register_python_source(
+        &self,
+        py: Python<'_>,
+        label: &str,
+        schema: &Bound<'_, PyAny>,
+        read: Py<PyAny>,
+        plan: Option<Py<PyAny>>,
+    ) -> PyResult<PyDataFrame> {
+        let (schema, _) = ArrowStream::from_arrow(schema)?.read_all()?;
+        let name = format!(
+            "{ARROW_TABLE_PREFIX}{}",
+            ARROW_TABLES.fetch_add(1, Ordering::Relaxed)
+        );
+        let source = python_batch_source(read);
+        let planner = plan.map(|plan| {
+            std::sync::Arc::new(PythonPlanner {
+                plan: std::sync::Arc::new(plan),
+            }) as std::sync::Arc<dyn SourcePlanner>
+        });
+        self.inner
+            .register_planned_source(&name, label, schema, source, planner)
             .map_err(|e| to_py(py, &e))?;
         Ok(PyDataFrame {
             inner: self.inner.table(&name),
@@ -182,6 +405,161 @@ impl PySession {
         self.inner.refresh_files();
     }
 
+    // ---- spark.catalog (`krishiv_session::Catalog`); the Python `Catalog` wraps the tuples in named tuples ----
+
+    /// The current catalog's name.
+    fn catalog_current_catalog(&self) -> String {
+        self.inner.catalog().current_catalog()
+    }
+
+    /// Makes `name` the current catalog (`CATALOG_NOT_FOUND` for any but `spark_catalog`).
+    fn catalog_set_current_catalog(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        let (session, name) = (self.inner.clone(), name.to_owned());
+        block_on(py, async move {
+            session.catalog().set_current_catalog(&name).await
+        })
+    }
+
+    /// The catalogs' names.
+    fn catalog_list_catalogs(&self) -> Vec<String> {
+        self.inner.catalog().list_catalogs()
+    }
+
+    /// The current database's name.
+    fn catalog_current_database(&self) -> String {
+        self.inner.catalog().current_database()
+    }
+
+    /// Makes `name` the current database.
+    fn catalog_set_current_database(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        let (session, name) = (self.inner.clone(), name.to_owned());
+        block_on(py, async move {
+            session.catalog().set_current_database(&name).await
+        })
+    }
+
+    /// `(name, catalog, description, location_uri)` of the databases matching `pattern`.
+    #[pyo3(signature = (pattern=None))]
+    fn catalog_list_databases(
+        &self,
+        py: Python<'_>,
+        pattern: Option<String>,
+    ) -> PyResult<Vec<DatabaseRow>> {
+        let session = self.inner.clone();
+        let rows = block_on(py, async move {
+            session.catalog().list_databases(pattern.as_deref()).await
+        })?;
+        Ok(rows.into_iter().map(database_row).collect())
+    }
+
+    /// The database `name`, as [`Self::catalog_list_databases`] rows.
+    fn catalog_get_database(&self, py: Python<'_>, name: &str) -> PyResult<DatabaseRow> {
+        let (session, name) = (self.inner.clone(), name.to_owned());
+        block_on(
+            py,
+            async move { session.catalog().get_database(&name).await },
+        )
+        .map(database_row)
+    }
+
+    /// Whether the database `name` exists.
+    fn catalog_database_exists(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        let (session, name) = (self.inner.clone(), name.to_owned());
+        block_on(
+            py,
+            async move { session.catalog().database_exists(&name).await },
+        )
+    }
+
+    /// `(name, catalog, namespace, description, table_type, is_temporary)` of the tables in `database`.
+    #[pyo3(signature = (database=None, pattern=None))]
+    fn catalog_list_tables(
+        &self,
+        py: Python<'_>,
+        database: Option<String>,
+        pattern: Option<String>,
+    ) -> PyResult<Vec<TableRow>> {
+        let session = self.inner.clone();
+        let rows = block_on(py, async move {
+            session
+                .catalog()
+                .list_tables(database.as_deref(), pattern.as_deref())
+                .await
+        })?;
+        Ok(rows.into_iter().map(table_row).collect())
+    }
+
+    /// The table or view `name`, as [`Self::catalog_list_tables`] rows.
+    fn catalog_get_table(&self, py: Python<'_>, name: &str) -> PyResult<TableRow> {
+        let (session, name) = (self.inner.clone(), name.to_owned());
+        block_on(py, async move { session.catalog().get_table(&name).await }).map(table_row)
+    }
+
+    /// Whether the table or view `name` exists.
+    fn catalog_table_exists(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        let (session, name) = (self.inner.clone(), name.to_owned());
+        block_on(
+            py,
+            async move { session.catalog().table_exists(&name).await },
+        )
+    }
+
+    /// `(name, description, data_type, nullable, is_partition, is_bucket, is_cluster)` of the columns of `name`.
+    fn catalog_list_columns(&self, py: Python<'_>, name: &str) -> PyResult<Vec<ColumnRow>> {
+        let (session, name) = (self.inner.clone(), name.to_owned());
+        let rows = block_on(
+            py,
+            async move { session.catalog().list_columns(&name).await },
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|c| {
+                (
+                    c.name,
+                    c.description,
+                    c.data_type,
+                    c.nullable,
+                    c.is_partition,
+                    c.is_bucket,
+                    c.is_cluster,
+                )
+            })
+            .collect())
+    }
+
+    /// `(name, catalog, namespace, description, class_name, is_temporary)` of the functions matching `pattern`.
+    #[pyo3(signature = (pattern=None))]
+    fn catalog_list_functions(
+        &self,
+        py: Python<'_>,
+        pattern: Option<String>,
+    ) -> PyResult<Vec<FunctionRow>> {
+        let session = self.inner.clone();
+        let rows = block_on(py, async move {
+            session.catalog().list_functions(pattern.as_deref()).await
+        })?;
+        Ok(rows.into_iter().map(function_row).collect())
+    }
+
+    /// The function `name`, as [`Self::catalog_list_functions`] rows.
+    fn catalog_get_function(&self, py: Python<'_>, name: &str) -> PyResult<FunctionRow> {
+        let (session, name) = (self.inner.clone(), name.to_owned());
+        block_on(
+            py,
+            async move { session.catalog().get_function(&name).await },
+        )
+        .map(function_row)
+    }
+
+    /// Whether the function `name` exists.
+    fn catalog_function_exists(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        let (session, name) = (self.inner.clone(), name.to_owned());
+        block_on(
+            py,
+            async move { session.catalog().function_exists(&name).await },
+        )
+    }
+
     /// Bytes the relation cache holds now.
     fn cache_reserved(&self) -> usize {
         self.inner.cache_reserved()
@@ -189,6 +567,13 @@ impl PySession {
 
     fn conf_is_modifiable(&self, key: &str) -> bool {
         self.inner.conf().is_modifiable(key)
+    }
+
+    /// Whether `key` is a registered configuration entry (by its key or a Spark alias): Spark's
+    /// `isModifiable` is false for any other key.
+    #[staticmethod]
+    fn conf_is_registered(key: &str) -> bool {
+        krishiv_common::config::lookup(krishiv_common::config::resolve_alternative(key)).is_some()
     }
 
     fn conf_get(&self, key: &str) -> Option<String> {
@@ -278,4 +663,208 @@ impl PySession {
                 as std::sync::Arc<dyn krishiv_exec::python_eval::UdfRuntime>);
         Ok(runtime)
     }
+}
+
+/// A failure of the Python side of a data source as the engine's error: a planning failure the
+/// reader's Python side already classed as `PYTHON_DATA_SOURCE_ERROR` keeps its action and type
+/// (Spark's `pythonDataSourceError` pairs); every other exception of user code is Spark's
+/// `PYTHON_EXCEPTION`, as a task of the read raises it.
+fn source_failure(py: Python<'_>, err: &PyErr) -> krishiv_common::error::KrishivError {
+    let value = err.value(py);
+    let class = value
+        .call_method0("getCondition")
+        .and_then(|c| c.extract::<String>())
+        .ok();
+    if matches!(
+        class.as_deref(),
+        Some("PYTHON_DATA_SOURCE_ERROR" | "KRISHIV_PYTHON_DATA_SOURCE_LIMIT")
+    ) {
+        let parameter = |key: &str| {
+            value
+                .call_method0("getMessageParameters")
+                .and_then(|p| p.get_item(key))
+                .and_then(|v| v.extract::<String>())
+                .unwrap_or_default()
+        };
+        if class.as_deref() == Some("KRISHIV_PYTHON_DATA_SOURCE_LIMIT") {
+            return krishiv_common::error::KrishivError::from(
+                krishiv_common::error::KrishivPythonDataSourceLimit {
+                    source: parameter("source"),
+                    bytes: parameter("bytes"),
+                    limit: parameter("limit"),
+                },
+            );
+        }
+        return krishiv_common::error::KrishivError::from(
+            krishiv_common::error::PythonDataSourceError {
+                action: parameter("action"),
+                r#type: parameter("type"),
+                msg: parameter("msg"),
+            },
+        );
+    }
+    let traceback = err
+        .traceback(py)
+        .and_then(|t| t.format().ok())
+        .unwrap_or_default();
+    krishiv_common::error::KrishivError::from(krishiv_common::error::PythonException {
+        msg: "An exception was thrown from the Python worker".to_owned(),
+        traceback: format!("{traceback}{err}"),
+    })
+}
+
+/// The batches a Python callable returns (an Arrow object), read on the calling thread.
+fn python_batch_source(read: Py<PyAny>) -> krishiv_session::BatchSource {
+    std::sync::Arc::new(move || {
+        Python::attach(|py| {
+            let table = read.call0(py).map_err(|e| source_failure(py, &e))?;
+            let (_, batches) = ArrowStream::from_arrow(table.bind(py))
+                .and_then(|s| s.read_all())
+                .map_err(|e| source_failure(py, &e))?;
+            Ok(batches)
+        })
+    })
+}
+
+/// A source's planning in Python: `reader()`, `pushFilters` and `partitions()`.
+struct PythonPlanner {
+    plan: std::sync::Arc<Py<PyAny>>,
+}
+
+impl SourcePlanner for PythonPlanner {
+    fn plan(
+        &self,
+        filters: &[SourceFilter],
+    ) -> Result<PlannedRead, krishiv_common::error::KrishivError> {
+        // User Python, on a thread of its own: no engine thread waits holding the GIL, and the
+        // statement's cancel ends the wait at once.
+        let filters = filters.to_vec();
+        // Cloned as an `Arc`: a `Py` clone needs the GIL on this thread, which a cancel could not interrupt.
+        let plan = std::sync::Arc::clone(&self.plan);
+        krishiv_session::run_python_source_call(move || {
+            Python::attach(|py| {
+                let offered = filters
+                    .iter()
+                    .map(|f| filter_spec(py, f))
+                    .collect::<PyResult<Vec<_>>>()
+                    .map_err(|e| source_failure(py, &e))?;
+                let answer = plan
+                    .call1(py, (offered,))
+                    .map_err(|e| source_failure(py, &e))?;
+                let (pushed, read): (Vec<bool>, Py<PyAny>) =
+                    answer.extract(py).map_err(|e| source_failure(py, &e))?;
+                Ok(PlannedRead {
+                    pushed,
+                    read: python_batch_source(read),
+                })
+            })
+        })
+    }
+}
+
+/// One filter as `(kind, attribute path, value)`; `Not` is `("Not", (), inner spec)`.
+fn filter_spec<'py>(py: Python<'py>, filter: &SourceFilter) -> PyResult<Bound<'py, PyAny>> {
+    use pyo3::types::PyTuple;
+    let path = |p: &krishiv_io::ColumnPath| PyTuple::new(py, p.0.iter());
+    let leaf = |kind: &str, p: &krishiv_io::ColumnPath, value: Bound<'py, PyAny>| {
+        PyTuple::new(
+            py,
+            [
+                kind.into_pyobject(py)?.into_any(),
+                path(p)?.into_any(),
+                value,
+            ],
+        )
+        .map(Bound::into_any)
+    };
+    match filter {
+        SourceFilter::EqualTo(p, v) => leaf("EqualTo", p, scalar(py, v)?),
+        SourceFilter::EqualNullSafe(p, v) => leaf("EqualNullSafe", p, scalar(py, v)?),
+        SourceFilter::GreaterThan(p, v) => leaf("GreaterThan", p, scalar(py, v)?),
+        SourceFilter::GreaterThanOrEqual(p, v) => leaf("GreaterThanOrEqual", p, scalar(py, v)?),
+        SourceFilter::LessThan(p, v) => leaf("LessThan", p, scalar(py, v)?),
+        SourceFilter::LessThanOrEqual(p, v) => leaf("LessThanOrEqual", p, scalar(py, v)?),
+        SourceFilter::In(p, vs) => {
+            let values = vs
+                .iter()
+                .map(|v| scalar(py, v))
+                .collect::<PyResult<Vec<_>>>()?;
+            leaf("In", p, pyo3::types::PyList::new(py, values)?.into_any())
+        }
+        SourceFilter::IsNull(p) => leaf("IsNull", p, py.None().into_bound(py)),
+        SourceFilter::IsNotNull(p) => leaf("IsNotNull", p, py.None().into_bound(py)),
+        SourceFilter::StringStartsWith(p, s) => {
+            leaf("StringStartsWith", p, s.into_pyobject(py)?.into_any())
+        }
+        SourceFilter::StringEndsWith(p, s) => {
+            leaf("StringEndsWith", p, s.into_pyobject(py)?.into_any())
+        }
+        SourceFilter::StringContains(p, s) => {
+            leaf("StringContains", p, s.into_pyobject(py)?.into_any())
+        }
+        SourceFilter::Not(inner) => PyTuple::new(
+            py,
+            [
+                "Not".into_pyobject(py)?.into_any(),
+                PyTuple::empty(py).into_any(),
+                filter_spec(py, inner)?,
+            ],
+        )
+        .map(Bound::into_any),
+    }
+}
+
+/// A pushed literal as the Python value `pushFilters` sees (`Decimal`, `date`, `datetime` as Spark's).
+fn scalar<'py>(py: Python<'py>, value: &krishiv_io::ScalarValue) -> PyResult<Bound<'py, PyAny>> {
+    use krishiv_io::ScalarValue as V;
+    let datetime = || py.import("datetime");
+    Ok(match value {
+        V::Null => py.None().into_bound(py),
+        V::Boolean(v) => v.into_pyobject(py)?.to_owned().into_any(),
+        V::Int8(v) => v.into_pyobject(py)?.into_any(),
+        V::Int16(v) => v.into_pyobject(py)?.into_any(),
+        V::Int32(v) => v.into_pyobject(py)?.into_any(),
+        V::Int64(v) => v.into_pyobject(py)?.into_any(),
+        V::Float32(v) => v.into_pyobject(py)?.into_any(),
+        V::Float64(v) => v.into_pyobject(py)?.into_any(),
+        V::Utf8(v) => v.into_pyobject(py)?.into_any(),
+        V::Binary(v) => pyo3::types::PyBytes::new(py, v).into_any(),
+        V::Decimal128 {
+            unscaled, scale, ..
+        } => {
+            let text = if *scale > 0 {
+                format!("{unscaled}E-{scale}")
+            } else {
+                format!("{unscaled}E{}", -i32::from(*scale))
+            };
+            py.import("decimal")?.getattr("Decimal")?.call1((text,))?
+        }
+        V::Date32(days) => datetime()?
+            .getattr("date")?
+            .call_method1("fromordinal", (i64::from(*days) + 719_163,))?,
+        // TIMESTAMP: an aware UTC `datetime`, whatever the session zone (the oracle's `timestamp_ltz.json`).
+        V::TimestampMicros(micros) => {
+            // Spark 4.3.0 hands `zoneinfo.ZoneInfo(key='UTC')`, not `datetime.timezone.utc`.
+            let utc = py
+                .import("zoneinfo")?
+                .getattr("ZoneInfo")?
+                .call1(("UTC",))?;
+            let epoch = datetime()?
+                .getattr("datetime")?
+                .call1((1970, 1, 1, 0, 0, 0, 0, utc))?;
+            let delta = datetime()?.getattr("timedelta")?.call1((0, 0, *micros))?;
+            epoch.call_method1("__add__", (delta,))?
+        }
+        // TIMESTAMP_NTZ: a naive `datetime`.
+        V::TimestampNtzMicros(micros) => {
+            let epoch = datetime()?.getattr("datetime")?.call1((1970, 1, 1))?;
+            let delta = datetime()?.getattr("timedelta")?.call1((0, 0, *micros))?;
+            epoch.call_method1("__add__", (delta,))?
+        }
+        _ => {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "a pushed value of a type with no Python form",
+            ));
+        }
+    })
 }

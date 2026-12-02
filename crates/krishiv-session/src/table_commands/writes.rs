@@ -4,21 +4,79 @@
 use super::*;
 
 impl Session {
-    /// The permanent table `name` for a command that writes it.
+    /// The permanent table `name` for a command that writes it. A Delta table is refused by name
+    /// until PR-37a.
     pub(crate) fn table_for_write(
         &self,
         name: &TableName,
         operation: &str,
         env: &QueryEnv,
     ) -> Result<Arc<CatalogTable>, KrishivError> {
+        self.stored_table_for(name, operation, env, Access::Write)
+    }
+
+    /// The permanent table `name` for a command that only reads it (`ANALYZE TABLE`): refused as
+    /// [`Self::table_for_write`] refuses, except that a Delta table is returned.
+    pub(crate) fn table_for_read_command(
+        &self,
+        name: &TableName,
+        operation: &str,
+        env: &QueryEnv,
+    ) -> Result<Arc<CatalogTable>, KrishivError> {
+        self.stored_table_for(name, operation, env, Access::Read)
+    }
+
+    fn stored_table_for(
+        &self,
+        name: &TableName,
+        operation: &str,
+        env: &QueryEnv,
+        access: Access,
+    ) -> Result<Arc<CatalogTable>, KrishivError> {
         if let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name)
             && !self.temp_entry_of(name, env)
         {
             if table.view.is_none() {
+                // INSERT writes through the Delta writer (`delta_writes.rs`), DELETE, UPDATE and
+                // MERGE through its row-level table (`row_level.rs`, `merge.rs`); the other writes
+                // are refused by name (a read command never reaches here as a write).
+                #[cfg(feature = "delta")]
+                if access == Access::Write
+                    && is_delta_table(&table)
+                    && !matches!(
+                        operation,
+                        "INSERT"
+                            | "INSERT OVERWRITE"
+                            | "DELETE"
+                            | "UPDATE TABLE"
+                            | "MERGE INTO TABLE"
+                    )
+                {
+                    return Err(delta_write_refused(name.quoted(), operation));
+                }
+                #[cfg(not(feature = "delta"))]
+                let _ = access;
                 return Ok(table);
             }
+            if table
+                .view
+                .as_ref()
+                .is_some_and(crate::store::ViewDef::is_metric)
+            {
+                // A metric view is no relation Spark can write or measure (4.2.1 goldens):
+                // `INSERT` meets its plan as an RDD-based one, `ANALYZE` the view refusal.
+                match operation {
+                    "INSERT" | "INSERT OVERWRITE" => {
+                        return Err(krishiv_common::error::UnsupportedInsertRddBased {}.into());
+                    }
+                    "ANALYZE TABLE" => {
+                        return Err(krishiv_common::error::UnsupportedFeatureAnalyzeView {}.into());
+                    }
+                    _ => {}
+                }
+            }
             return Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
-                operation: format!("`{operation}`"),
+                operation: operation.to_owned(),
                 view_name: name.quoted(),
             }
             .into());
@@ -31,13 +89,39 @@ impl Session {
                 env.analysis.conf.case_sensitive,
             );
         if self.temp_entry_of(name, env) || global {
+            // A temporary view is named as written (a global one without a catalog).
+            let view_name = name.written.clone();
             return Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
-                operation: format!("`{operation}`"),
-                view_name: name.quoted(),
+                operation: operation.to_owned(),
+                view_name,
             }
             .into());
         }
-        Err(name.not_found())
+        // ALTER TABLE resolves a table only, so its path has no `system.builtin` (Spark's goldens).
+        let path = if matches!(operation, "ALTER TABLE" | "COMMENT ON TABLE") {
+            self.table_search_path()
+        } else {
+            self.search_path()
+        };
+        Err(name.not_found(path))
+    }
+
+    /// The table an `INSERT` into `written` (resolved as `name`) writes: a Delta table by path
+    /// (`` delta.`/p` ``, with the name delta-spark's errors give it), else the permanent table
+    /// [`Self::table_for_write`] allows.
+    async fn insert_target(
+        &self,
+        written: &krishiv_sql::ast::DdlName,
+        name: &TableName,
+        env: &QueryEnv,
+    ) -> Result<(Arc<CatalogTable>, Option<String>), KrishivError> {
+        #[cfg(feature = "delta")]
+        if let Some((table, shown)) = self.delta_path_table(written, name, env).await? {
+            return Ok((table, Some(shown)));
+        }
+        #[cfg(not(feature = "delta"))]
+        let _ = written;
+        Ok((self.table_for_write(name, "INSERT", env)?, None))
     }
 
     /// `INSERT INTO|OVERWRITE [TABLE] name [(columns)] [BY NAME] query`, or the multi-table
@@ -63,38 +147,102 @@ impl Session {
             // Spark resolves every target before any clause's columns: a missing table is the
             // error even when an earlier clause names an unknown column.
             let env = self.query_env();
+            let mut targets = Vec::with_capacity(clauses.len());
             for clause in &clauses {
                 let name = self.table_name(&clause.name, &env)?;
-                self.table_for_write(&name, "INSERT", &env)?;
+                if clause.replace_where.is_some()
+                    || clause.replace_on.is_some()
+                    || clause.replace_using.is_some()
+                {
+                    self.refuse_replace_into_view(&name, &env)?;
+                }
+                targets.push(self.insert_target(&clause.name, &name, &env).await?);
             }
-            for clause in &clauses {
-                self.insert_clause(clause, original, ids, true).await?;
+            // The checks reuse those targets (one access check and one log read a clause); each
+            // write below resolves its own again, after the clauses written before it.
+            for (clause, target) in clauses.iter().zip(targets) {
+                self.insert_clause(clause, original, ids, Some(target))
+                    .await?;
             }
         }
         for clause in &clauses {
-            self.insert_clause(clause, original, ids, false).await?;
+            self.insert_clause(clause, original, ids, None).await?;
         }
         self.empty_frame().await
     }
 
-    /// `c` checked through to the rows it would write (`dry`), or written.
+    /// Spark checks the target before the capability of a `REPLACE` write: a view is not writable at all.
+    fn refuse_replace_into_view(
+        &self,
+        name: &TableName,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
+        let permanent_view = self
+            .state
+            .catalog
+            .store
+            .table(&name.namespace, &name.name)
+            .is_some_and(|t| t.view.is_some())
+            && !self.temp_entry_of(name, env);
+        if permanent_view {
+            return Err(krishiv_common::error::ViewWriteNotAllowed {
+                name: name.quoted(),
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    /// `c` checked through to the rows it would write (a dry run, given the target it resolved
+    /// to), or written (`target` `None`: resolved here).
     pub(super) async fn insert_clause(
         &self,
         c: &InsertClause,
         original: &str,
         ids: &[krishiv_sql::ast::Span],
-        dry: bool,
+        target: Option<(Arc<CatalogTable>, Option<String>)>,
     ) -> Result<(), KrishivError> {
+        let dry = target.is_some();
         let env = self.query_env();
-        if c.replace_where.is_some() || c.replace_on.is_some() || c.replace_using.is_some() {
-            return Err(unsupported("INSERT ... REPLACE"));
-        }
+        let replace =
+            c.replace_where.is_some() || c.replace_on.is_some() || c.replace_using.is_some();
         let name = self.table_name(&c.name, &env)?;
-        let table = self.table_for_write(&name, "INSERT", &env)?;
+        if replace {
+            self.refuse_replace_into_view(&name, &env)?;
+        }
+        let (table, delta_name) = match target {
+            Some(target) => target,
+            None => self.insert_target(&c.name, &name, &env).await?,
+        };
+        if replace {
+            if c.replace_where.is_some() {
+                // Spark 4.3.0 runs REPLACE WHERE on DSv2 tables only; a Parquet or Hive table (every table
+                // here) fails with this class, with or without a column list
+                // (`tests/fixtures/spark-4.3.0/write-semantics/replace_where.json`). 4.2 reaches the V1
+                // write and refuses there.
+                return Err(
+                    if self.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_3 {
+                        table_operation(&name, "INSERT INTO ... REPLACE WHERE")
+                    } else {
+                        krishiv_common::error::LegacyErrorTemp1012 {
+                            identifier: name.quoted(),
+                        }
+                        .into()
+                    },
+                );
+            }
+            // A session-catalog table has no replace-by-condition write (Spark: the table lacks the capability).
+            return Err(table_operation(&name, "INSERT INTO ... REPLACE ON/USING"));
+        }
         let statics = match &c.partition {
             None => Vec::new(),
             Some(spec) => {
-                if c.overwrite || c.if_not_exists {
+                #[cfg(feature = "delta")]
+                let delta = is_delta_table(&table);
+                #[cfg(not(feature = "delta"))]
+                let delta = false;
+                // A Delta table overwrites a static partition by filter.
+                if (c.overwrite && !delta) || c.if_not_exists {
                     return Err(unsupported("INSERT OVERWRITE ... PARTITION"));
                 }
                 self.insert_partition_values(&table, spec, original).await?
@@ -144,6 +292,9 @@ impl Session {
                 _ => Err(unsupported("IDENTIFIER() column names")),
             })
             .collect::<Result<_, _>>()?;
+        let options: Vec<(String, String)> = super::options_of(&c.target_options, original)
+            .into_iter()
+            .collect();
         self.insert_rows(
             &name,
             &table,
@@ -154,6 +305,10 @@ impl Session {
                 overwrite: c.overwrite,
                 statics: &statics,
                 dry,
+                options: None,
+                delta_name: delta_name.as_deref(),
+                delta_writer_options: false,
+                sql_options: &options,
             },
         )
         .await
@@ -175,10 +330,40 @@ impl Session {
             overwrite,
             statics,
             dry,
+            ..
         } = *target;
         let env = self.query_env();
         let analysis = source.analyzed_in(self.query_env()).await?;
+        #[cfg(feature = "delta")]
+        let delta = is_delta_table(table);
+        #[cfg(not(feature = "delta"))]
+        let delta = false;
+        let reads_target = crate::catalog::reads_stored_table(
+            analysis.analyzed.plan.root(),
+            &name.namespace,
+            &name.name,
+            crate::catalog::NAMESPACE,
+        );
+        // A Delta target is also read by any spelling of its root (`delta.`/t``, `/t/`,
+        // `file:/t`, a catalog table over it); an unresolvable root counts as a read.
+        #[cfg(feature = "delta")]
+        let reads_target = reads_target
+            || (delta
+                && analysis
+                    .env
+                    .catalog
+                    .delta
+                    .hadoop_root(&crate::catalog::table_source(table))
+                    .map_or(true, |root| {
+                        crate::catalog::reads_delta_root(
+                            analysis.analyzed.plan.root(),
+                            &root,
+                            &analysis.env.catalog,
+                        )
+                    }));
+        // delta-spark overwrites a table the query reads (it reads the snapshot it commits on).
         if overwrite
+            && !delta
             && crate::catalog::reads_stored_table(
                 analysis.analyzed.plan.root(),
                 &name.namespace,
@@ -212,12 +397,50 @@ impl Session {
                 .retain(|c| !statics.iter().any(|(k, _)| *k == c.name));
             t
         };
+        // delta-spark's arity check of an insert by position (`DeltaAnalysis`), before Spark's.
+        #[cfg(feature = "delta")]
+        if delta && listed.is_empty() && !by_name {
+            let shown = target.delta_name.map_or_else(
+                || {
+                    format!(
+                        "{}.{}.{}",
+                        crate::catalog::CATALOG,
+                        table.namespace,
+                        table.name
+                    )
+                },
+                str::to_owned,
+            );
+            // Spark adds a static partition's values to the query before delta-spark's check, so
+            // they count as data columns (`INSERT-PATH.json` `static_partition_arity*`).
+            if let Some(refusal) = super::delta_writes::delta_insert_arity(
+                &shown,
+                table.columns.len(),
+                output.len() + statics.len(),
+            ) {
+                return Err(refusal);
+            }
+        }
+        // Spark's own errors name a Delta table by path as its v2 identifier, the two parts
+        // quoted (`INSERT-PATH.json` `arity_column_list`): `delta`.`file:/p`.
+        let spark_name = target
+            .delta_name
+            .and_then(|d| d.strip_prefix("delta.`")?.strip_suffix('`'))
+            .map(|root| format!("`delta`.`{}`", root.replace('`', "``")));
+        let legacy_store = env
+            .config
+            .get(&krishiv_common::config::STORE_ASSIGNMENT_POLICY)
+            .and_then(krishiv_common::config::ConfigValue::as_str)
+            .is_some_and(|p| p.eq_ignore_ascii_case("LEGACY"));
         let assignment = assign(
             &assigned,
+            spark_name.as_deref(),
             listed,
             by_name,
             &output,
             env.analysis.conf.case_sensitive,
+            legacy_store,
+            self.state.profile,
         )?;
         let renamed: Vec<String> = (0..output.len())
             .map(|i| format!("__krishiv_c{i}"))
@@ -244,8 +467,27 @@ impl Session {
                     if output[*i].data_type == column.data_type {
                         value
                     } else {
-                        // Store assignment is ANSI whatever `spark.sql.ansi.enabled` says.
-                        value.cast_ansi(column.data_type.clone())
+                        // Store assignment is ANSI whatever `spark.sql.ansi.enabled` says, and non-ANSI under
+                        // `storeAssignmentPolicy=LEGACY`, where Spark casts each map key, map value, array
+                        // element and struct field on its own.
+                        if legacy_store {
+                            super::assign::legacy_store_cast(
+                                value,
+                                &output[*i].data_type,
+                                &column.data_type,
+                                0,
+                                by_name.then_some(env.analysis.conf.case_sensitive),
+                            )
+                        } else if by_name {
+                            super::assign::ansi_store_cast_by_name(
+                                value,
+                                &output[*i].data_type,
+                                &column.data_type,
+                                env.analysis.conf.case_sensitive,
+                            )
+                        } else {
+                            value.cast_ansi(column.data_type.clone())
+                        }
                     }
                 }
                 Source::Default => match &column.default {
@@ -268,14 +510,46 @@ impl Session {
                 .collect::<Vec<_>>(),
         );
         let mut select = Vec::with_capacity(values.len());
+        // `TableOutputResolver.requiresNullChecks`: no NOT NULL check under `storeAssignmentPolicy=LEGACY`.
+        // A Delta table's writer checks NOT NULL itself, as delta-spark does
+        // (`DELTA_NOT_NULL_CONSTRAINT_VIOLATED`, `WRITE-EDGES.json` `not_null`).
+        let null_checks = !delta
+            && !env
+                .config
+                .get(&krishiv_common::config::STORE_ASSIGNMENT_POLICY)
+                .and_then(krishiv_common::config::ConfigValue::as_str)
+                .is_some_and(|p| p.eq_ignore_ascii_case("LEGACY"));
         for ((_, column), name) in values.iter().zip(&staged) {
-            let checked = crate::char_write::checked(col(name), column, &env.analysis.conf)?;
+            let checked =
+                crate::char_write::checked(col(name), column, &env.analysis.conf, null_checks)?;
             select.push(checked.alias(&column.name));
         }
         let df = computed.select(select);
+        #[cfg(feature = "delta")]
+        if delta {
+            if dry {
+                return Ok(());
+            }
+            let written = self
+                .insert_delta(name, table, &df, target, reads_target)
+                .await;
+            self.state.catalog.store.bump();
+            self.forget_column_stats(name);
+            self.forget_cached(name);
+            return written
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
+        let _ = reads_target;
+        let key = target
+            .options
+            .and_then(|o| super::explicit_key(o, |v: &OptionValue| v.as_plain()));
+        // A key given as a secret is refused, as on a write to a path, never dropped.
+        if let Some(o) = target.options {
+            crate::session::writes::write_idempotency_key(&self.state.runtime.config, o)?;
+        }
         if dry {
             // Every check of the write, without writing.
-            return self.check_table_write(table, &df, overwrite).await;
+            return self.check_table_write(table, &df, overwrite, key).await;
         }
         let mode = if overwrite { "overwrite" } else { "append" };
         // A RENAME or DROP PARTITION waits until these rows are written and their partitions registered (it could
@@ -291,7 +565,9 @@ impl Session {
         } else {
             None
         };
-        let written = self.write_table_rows(table, &df, mode, &mut None).await;
+        let written = self
+            .write_table_rows(table, &df, mode, key, &mut None)
+            .await;
         // Data may have changed even when the write failed late.
         self.state.catalog.store.bump();
         self.forget_column_stats(name);
@@ -346,8 +622,8 @@ impl Session {
         name: &TableName,
         spec: &V2WriteSpec,
     ) -> Result<(), KrishivError> {
-        if !spec.partitioned_by.is_empty() || !spec.cluster_by.is_empty() {
-            return Err(unsupported("partitioned tables"));
+        if !spec.cluster_by.is_empty() {
+            return Err(unsupported("clustered tables"));
         }
         self.warehouse_dir()?;
         self.provider_of(spec.provider.clone())?;
@@ -374,12 +650,73 @@ impl Session {
         TableName::resolve(&parts, &self.namespace_for_stored(&parts, env)?, env)
     }
 
+    /// Whether this keyed `saveAsTable` is the retry of a write the managed file table's commit log
+    /// already holds: it then writes nothing, as a path `save` with the same key does (an overwrite
+    /// must not drop what a later write added, an `errorifexists` retry must not fail on the table the
+    /// first try created). The dedup window of a managed table ends at its next overwrite under another
+    /// key: that drop deletes the directory and its log (a path `save` overwrite keeps the log).
+    ///
+    /// What the skipped arm asks of the policy is asked first (an overwrite: `DROP TABLE`, the table
+    /// write, the options and the table's directory; a create: the same without the drop), before the
+    /// log is read or the key checked, so a denial does not depend on the table's log.
+    async fn keyed_retry_is_done(
+        &self,
+        name: &TableName,
+        spec: &V2WriteSpec,
+        mode: krishiv_io::SaveMode,
+        env: &QueryEnv,
+    ) -> Result<bool, KrishivError> {
+        let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name) else {
+            return Ok(false);
+        };
+        if !table.managed {
+            return Ok(false);
+        }
+        // A Delta table's overwrite is a data overwrite in place and its writer handles the key
+        // itself: the shortcut would ask the policy more than that arm does.
+        #[cfg(feature = "delta")]
+        if super::delta::is_delta_table(&table) {
+            return Ok(false);
+        }
+        // A write without a key never takes the shortcut: the arm it falls to asks for itself. An
+        // invalid key counts as keyed, so its error comes after the checks.
+        let keyed = crate::session::writes::write_idempotency_key(&env.config, &spec.options)
+            .map_or(true, |key| key.is_some());
+        if !keyed {
+            return Ok(false);
+        }
+        if mode == krishiv_io::SaveMode::Overwrite {
+            self.authorize_equivalent(name, "DROP TABLE {}", env)
+                .await?;
+        }
+        self.authorize_table_write(name, true, env).await?;
+        let location = managed_location(&self.warehouse_dir()?, &name.namespace, &name.name);
+        self.authorize_write_options(&spec.options, &BTreeMap::new())
+            .await?;
+        let at = self.locate_write_path(&location.display().to_string(), &spec.options, env)?;
+        self.authorize_write_path(&at).await?;
+        let checked =
+            self.locate_write_path(&table.location.display().to_string(), &spec.options, env)?;
+        // The table's own location can differ from the warehouse's (it moved), and its commit log is
+        // read below: the policy is asked of that path too.
+        self.authorize_write_path(&checked).await?;
+        crate::session::writes::key_already_committed(
+            &env.config,
+            &spec.options,
+            &env.io,
+            &checked.at.store,
+            &checked.at,
+        )
+        .await
+    }
+
     /// `DataFrameWriter.saveAsTable`: Spark's V1 save modes over a table. The
     /// table is created from the DataFrame's schema (an existing one in
     /// `errorifexists` mode fails with `TABLE_OR_VIEW_ALREADY_EXISTS`),
     /// `ignore` leaves an existing table alone, `append` adds the rows by
-    /// column name (names that do not match the table's, a format other than
-    /// its, or a `partition_by` fail with `KRISHIV_UNSUPPORTED_FEATURE`), and
+    /// column name (a view, another format, a different column count or names,
+    /// partitioning or bucketing fail with Spark's `_LEGACY_ERROR_TEMP_1158`
+    /// to `_LEGACY_ERROR_TEMP_1164`, checked in Spark's order), and
     /// `overwrite` drops the table and creates it again, after the checks that
     /// can refuse the new table and the `UNSUPPORTED_OVERWRITE.TABLE` check
     /// (a query that reads the table it replaces); a temporary view of the
@@ -399,6 +736,14 @@ impl Session {
             .store
             .table(&name.namespace, &name.name)
             .is_some();
+        // A keyed retry of a write the table's commit log already holds writes nothing.
+        if exists
+            && matches!(mode, SaveMode::Overwrite | SaveMode::ErrorIfExists)
+            && !self.temp_entry_of(&name, &env)
+            && self.keyed_retry_is_done(&name, &spec, mode, &env).await?
+        {
+            return Ok(());
+        }
         match (mode, exists) {
             (SaveMode::Ignore, true) => {
                 // A no-op create is still authorized, as the SQL path does, so a denial
@@ -409,20 +754,30 @@ impl Session {
                 // Asked first, as `insertInto` does: what is reported about a table the caller
                 // may not write must not depend on its metadata.
                 self.authorize_table_write(&name, false, &env).await?;
-                let table = self.table_for_write(&name, "INSERT", &env)?;
-                // Spark refuses an append whose format or partitioning differs
-                // from the table's.
-                if !spec.partitioned_by.is_empty() {
-                    return Err(unsupported("partitioned tables"));
-                }
-                if spec
-                    .provider
-                    .as_deref()
-                    .is_some_and(|p| !p.eq_ignore_ascii_case(&table.provider))
+                // `Saving data into a view is not allowed.`
+                if self
+                    .state
+                    .catalog
+                    .store
+                    .table(&name.namespace, &name.name)
+                    .is_some_and(|t| t.view.is_some())
+                    && !self.temp_entry_of(&name, &env)
                 {
-                    return Err(unsupported(
-                        "saveAsTable append with a format other than the table's",
-                    ));
+                    return Err(krishiv_common::error::LegacyErrorTemp1158 {}.into());
+                }
+                let table = self.table_for_write(&name, "INSERT", &env)?;
+                // Spark refuses an append whose format, schema, partitioning or bucketing differs from
+                // the table's (`PreprocessTableCreation`), in this order: 1159, 1161, 1162, 1163, 1164.
+                // The writer's source is compared always: a writer that names none uses
+                // `spark.sql.sources.default`.
+                let asked_provider = self.written_provider(spec.provider.clone());
+                if !asked_provider.eq_ignore_ascii_case(&table.provider) {
+                    return Err(krishiv_common::error::LegacyErrorTemp1159 {
+                        table_name: spark_name(&name),
+                        existing_provider: datasource_class(&table.provider),
+                        specified_provider: datasource_class(&asked_provider),
+                    }
+                    .into());
                 }
                 let schema = df.schema().await?;
                 let case_sensitive = env.analysis.conf.case_sensitive;
@@ -433,6 +788,48 @@ impl Session {
                         a.eq_ignore_ascii_case(b)
                     }
                 };
+                let list = |v: Vec<&str>| v.join(", ");
+                let same_names = |want: &[&str], have: &[String]| {
+                    want.len() == have.len() && want.iter().zip(have).all(|(w, h)| same(w, h))
+                };
+                let schema_text = |fields: Vec<(String, String)>| {
+                    format!(
+                        "struct<{}>",
+                        fields
+                            .into_iter()
+                            .map(|(n, t)| format!("{n}:{t}"))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )
+                };
+                if table.columns.len() != schema.fields().len() {
+                    return Err(krishiv_common::error::LegacyErrorTemp1161 {
+                        table_name: spark_name(&name),
+                        existing_table_schema: schema_text(
+                            table
+                                .columns
+                                .iter()
+                                .map(|c| (c.name.clone(), c.data_type.simple_string()))
+                                .collect(),
+                        ),
+                        query_schema: schema_text(
+                            schema
+                                .fields()
+                                .iter()
+                                .map(|f| {
+                                    (
+                                        f.name().clone(),
+                                        krishiv_types::DataType::from_arrow_field(f).map_or_else(
+                                            |_| f.data_type().to_string(),
+                                            |t| t.simple_string(),
+                                        ),
+                                    )
+                                })
+                                .collect(),
+                        ),
+                    }
+                    .into());
+                }
                 let mut order = Vec::with_capacity(table.columns.len());
                 for c in &table.columns {
                     let mut hits = schema
@@ -445,10 +842,79 @@ impl Session {
                         _ => break,
                     }
                 }
-                if order.len() != table.columns.len() || order.len() != schema.fields().len() {
-                    return Err(unsupported(
-                        "saveAsTable append with column names that differ from the table's",
-                    ));
+                if order.len() != table.columns.len() {
+                    // The first table column no query column carries by name.
+                    let missing = table.columns[order.len()].name.clone();
+                    return Err(krishiv_common::error::LegacyErrorTemp1162 {
+                        col: missing,
+                        input_columns: schema
+                            .fields()
+                            .iter()
+                            .map(|f| f.name().as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    }
+                    .into());
+                }
+                let asked_parts: Vec<&str> =
+                    spec.partitioned_by.iter().map(String::as_str).collect();
+                // A Delta append that names no partitioning takes the table's own.
+                #[cfg(feature = "delta")]
+                let infer_parts = asked_parts.is_empty() && is_delta_table(&table);
+                #[cfg(not(feature = "delta"))]
+                let infer_parts = false;
+                if !infer_parts && !same_names(&asked_parts, &table.layout.partition_columns) {
+                    return Err(krishiv_common::error::LegacyErrorTemp1163 {
+                        table_name: spark_name(&name),
+                        specified_part_cols: list(asked_parts),
+                        existing_part_cols: table.layout.partition_columns.join(", "),
+                    }
+                    .into());
+                }
+                // Bucketing is compared as options: an append with no `bucketBy` into a bucketed
+                // table is refused, as is a bucketed one into a plain table (`BucketSpec.toString`).
+                let asked_bucket: Option<(u64, Vec<&str>, Vec<&str>)> =
+                    spec.bucket.as_ref().map(|a| {
+                        (
+                            a.buckets,
+                            a.clustered_by.iter().map(|c| c.value.as_str()).collect(),
+                            a.sorted_by.iter().map(|c| c.name.value.as_str()).collect(),
+                        )
+                    });
+                let same_bucket = match (&asked_bucket, &table.layout.bucket) {
+                    (None, None) => true,
+                    (Some((n, cols, sorts)), Some(b)) => {
+                        *n == b.num_buckets
+                            && same_names(cols, &b.columns)
+                            && same_names(sorts, &b.sort_columns)
+                    }
+                    _ => false,
+                };
+                if !same_bucket {
+                    let text = |n: u64, c: &[&str], s: &[&str]| {
+                        let sort = if s.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", sort columns: [{}]", s.join(", "))
+                        };
+                        format!("{n} buckets, bucket columns: [{}]{sort}", c.join(", "))
+                    };
+                    return Err(krishiv_common::error::LegacyErrorTemp1164 {
+                        table_name: spark_name(&name),
+                        specified_bucket_string: asked_bucket
+                            .as_ref()
+                            .map_or_else(|| "not bucketed".to_owned(), |(n, c, s)| text(*n, c, s)),
+                        existing_bucket_string: table.layout.bucket.as_ref().map_or_else(
+                            || "not bucketed".to_owned(),
+                            |b| {
+                                let c: Vec<&str> = b.columns.iter().map(String::as_str).collect();
+                                let s: Vec<&str> =
+                                    b.sort_columns.iter().map(String::as_str).collect();
+                                text(b.num_buckets, &c, &s)
+                            },
+                        ),
+                    }
+                    .into());
                 }
                 // Built directly: a name with dots or a star is one plain column.
                 let by_name = df.select(order.iter().map(|h| {
@@ -460,6 +926,32 @@ impl Session {
                 }));
                 self.exec_write_v2(&by_name, spec, V2Mode::Append, &mut None)
                     .await
+            }
+            #[cfg(feature = "delta")]
+            (SaveMode::Overwrite, true)
+                if self
+                    .state
+                    .catalog
+                    .store
+                    .table(&name.namespace, &name.name)
+                    .is_some_and(|t| is_delta_table(&t))
+                    && !self.temp_entry_of(&name, &env) =>
+            {
+                // delta-spark's v1 overwrite of a Delta table is a data overwrite (design 4.1).
+                self.authorize_table_write(&name, false, &env).await?;
+                // A Delta table has no bucketing: refuse before the overwrite truncates it.
+                if spec.bucket.is_some() {
+                    return Err(super::delta::delta_write_refused(
+                        spark_name(&name),
+                        "bucketBy",
+                    ));
+                }
+                let table = self.table_for_write(&name, "INSERT OVERWRITE", &env)?;
+                self.delta_save_as_table_overwrite(df, &table, &spec.options)
+                    .await?;
+                self.forget_column_stats(&name);
+                self.forget_cached(&name);
+                Ok(())
             }
             (SaveMode::Overwrite, true) => {
                 // Spark drops the table and creates it again. Everything that can
@@ -488,11 +980,36 @@ impl Session {
                 self.validate_new_table(&name, &spec)?;
                 // The write refuses an indeterminate string column: not after the drop.
                 crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
+                // The requested partition and bucket columns must exist in the new output:
+                // `create_table_from` would refuse them, but only after the drop.
+                crate::partitions::table_layout(
+                    &name,
+                    &mut crate::char_write::output_columns(&analysis.analyzed, Some(true)),
+                    &spec.partitioned_by,
+                    spec.bucket.as_ref(),
+                    env.analysis.conf.case_sensitive,
+                )?;
                 // What the write itself would refuse (a format the engine does not
                 // write, duplicate output columns, options the format rejects) must
                 // not come after the drop.
                 let provider = self.provider_of(spec.provider.clone())?;
                 let schema = df.schema().await?;
+                // A bucket column the write cannot hash (a MAP, inside or not) is refused here, not
+                // after the drop.
+                if let Some(b) = &spec.bucket {
+                    for c in &b.clustered_by {
+                        let field = schema
+                            .fields()
+                            .iter()
+                            .find(|f| f.name().eq_ignore_ascii_case(&c.value));
+                        if field.is_some_and(|f| arrow_type_has_map(f.data_type())) {
+                            return Err(unsupported(&format!(
+                                "bucketing by the MAP column {}",
+                                c.value
+                            )));
+                        }
+                    }
+                }
                 self.check_write_ready(&provider, &spec.options, &schema, &env)?;
                 // The write asks the policy about the table's directory, in the form
                 // `write_files` asks it (`locate_write_path`), and the create refuses
@@ -500,9 +1017,19 @@ impl Session {
                 // both before the drop.
                 let location =
                     managed_location(&self.warehouse_dir()?, &name.namespace, &name.name);
+                self.authorize_write_options(&spec.options, &BTreeMap::new())
+                    .await?;
                 let at =
                     self.locate_write_path(&location.display().to_string(), &spec.options, &env)?;
-                self.authorize_write_path(&at, &spec.options).await?;
+                self.authorize_write_path(&at).await?;
+                // A key the new table's write would refuse (empty, secret, no commit log): not
+                // after the drop.
+                crate::session::writes::refuse_unkeyable_fresh_write(
+                    &env.config,
+                    &spec.options,
+                    &self.state.commit_log_probes,
+                    &at.at,
+                )?;
                 // A managed table's own directory goes with it; any other one in the way stays.
                 let own = self
                     .state
@@ -522,8 +1049,14 @@ impl Session {
                 // Admitted before the drop: a controller that refuses the write, or a caller that
                 // gives up while it queues, must not have lost the old table. The write takes
                 // this admission instead of asking again.
-                let mut pre = Some(self.admit_query(&analysis.env, false).await?);
+                let mut pre = Some(
+                    self.admit_query(&analysis.env, false, krishiv_sql::StatementClass::Write)
+                        .await?,
+                );
                 let done = async {
+                    // From the drop on, a cancel waits for the write's query
+                    // instead of dropping the statement half-way (`action.rs`).
+                    crate::action::commit_point();
                     self.drop_named_table(&name, &env, true).await?;
                     self.exec_write_v2(df, spec, V2Mode::Create, &mut pre).await
                 }
@@ -549,12 +1082,14 @@ impl Session {
     /// `DataFrameWriter.insertInto`: `errorifexists`, `ignore` and `append`
     /// are all `INSERT INTO` by position (Spark's `insertInto` ignores the
     /// first two); `overwrite` is `INSERT OVERWRITE` by position, as the SQL
-    /// statement runs it.
+    /// statement runs it. The writer's `options` reach a Delta table's writer, as Spark's v2
+    /// `insertInto` passes them (`maxRecordsPerFile`).
     pub(crate) async fn exec_insert_into(
         &self,
         df: &DataFrame,
         table: &str,
         mode: krishiv_io::SaveMode,
+        options: &BTreeMap<String, OptionValue>,
     ) -> Result<(), KrishivError> {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
@@ -584,6 +1119,10 @@ impl Session {
             overwrite,
             statics: &[],
             dry: false,
+            options: Some(options),
+            delta_name: None,
+            delta_writer_options: false,
+            sql_options: &[],
         };
         self.insert_rows(&name, &found, df, &target).await
     }
@@ -592,8 +1131,9 @@ impl Session {
     /// is `CREATE TABLE name AS SELECT` over `df` (one code path, a failed
     /// write leaves no table), `Append` is `INSERT INTO name` by position.
     /// `Replace` and `CreateOrReplace` fail as `REPLACE TABLE AS SELECT` does
-    /// on file-source tables; overwrites and partitioned or clustered tables
-    /// are unsupported, as in `INSERT` and `CREATE TABLE`.
+    /// on file-source tables; overwrites and clustered tables are unsupported,
+    /// as in `INSERT` and `CREATE TABLE`. A partitioned table is created as `CREATE TABLE ... PARTITIONED BY`
+    /// creates one.
     pub(crate) async fn exec_write_v2(
         &self,
         df: &DataFrame,
@@ -616,6 +1156,10 @@ impl Session {
                     overwrite: false,
                     statics: &[],
                     dry: false,
+                    options: Some(&spec.options),
+                    delta_name: None,
+                    delta_writer_options: true,
+                    sql_options: &[],
                 };
                 return self.insert_rows(&name, &table, df, &target).await;
             }
@@ -628,8 +1172,8 @@ impl Session {
             }
             V2Mode::Create => {}
         }
-        if !spec.partitioned_by.is_empty() || !spec.cluster_by.is_empty() {
-            return Err(unsupported("partitioned tables"));
+        if !spec.cluster_by.is_empty() {
+            return Err(unsupported("clustered tables"));
         }
         let warehouse = self.warehouse_dir()?;
         let provider_written = self.written_provider(spec.provider.clone());
@@ -651,6 +1195,8 @@ impl Session {
         }
         let mut options = BTreeMap::new();
         for (k, v) in &spec.options {
+            // The idempotency key travels with the creation write (`create_table_from` strips it
+            // before the table is stored: it belongs to this one write, never to the table).
             // Table metadata is stored as plain text: a secret never is.
             let Some(text) = v.as_plain() else {
                 return Err(unsupported("secret table options"));
@@ -675,26 +1221,28 @@ impl Session {
             column_stats: BTreeMap::new(),
             incarnation: 0,
             data_version: 0,
+            stamp: 0,
         };
         let layout = LayoutRequest {
-            partition_by: &[],
-            bucket: None,
+            partition_by: &spec.partitioned_by,
+            bucket: spec.bucket.as_ref(),
         };
         self.create_table_from(table, df, CreateMode::ErrorIfExists, &layout, pre)
             .await
     }
 
     /// Writes `df` to the files of `table` with the writer's save `mode`, in partition directories when the
-    /// table is partitioned, and returns the partition directories written. Bucketed files are not written:
-    /// a bucketed table refuses the write.
+    /// table is partitioned, and returns the partition directories written. A bucketed table's rows go to
+    /// one file per bucket (`table_writer`).
     pub(super) async fn write_table_rows(
         &self,
         table: &CatalogTable,
         df: &DataFrame,
         mode: &str,
+        key: Option<&str>,
         pre: &mut Option<Admitted>,
     ) -> Result<Vec<String>, KrishivError> {
-        table_writer(table, df, mode)?
+        table_writer(table, df, mode, key)?
             .save_reporting(&table.location.display().to_string(), pre.take())
             .await
     }
@@ -705,10 +1253,51 @@ impl Session {
         table: &CatalogTable,
         df: &DataFrame,
         overwrite: bool,
+        key: Option<&str>,
     ) -> Result<(), KrishivError> {
         let mode = if overwrite { "overwrite" } else { "append" };
-        table_writer(table, df, mode)?
+        table_writer(table, df, mode, key)?
             .check_save(&table.location.display().to_string())
             .await
     }
+}
+
+/// What a table command does to the stored table it names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// Only reads it (`ANALYZE TABLE`).
+    Read,
+    /// Writes or changes it.
+    Write,
+}
+
+/// Whether an Arrow type is or contains a map (which the bucket hash cannot take).
+fn arrow_type_has_map(t: &arrow_schema::DataType) -> bool {
+    use arrow_schema::DataType as T;
+    match t {
+        T::Map(..) => true,
+        T::List(f) | T::LargeList(f) | T::FixedSizeList(f, _) => arrow_type_has_map(f.data_type()),
+        T::Struct(fs) => fs.iter().any(|f| arrow_type_has_map(f.data_type())),
+        _ => false,
+    }
+}
+
+/// The class name Spark's `_LEGACY_ERROR_TEMP_1159` prints for a provider (observed on Spark 4.3.0:
+/// `ParquetDataSourceV2`, `JsonDataSourceV2`); a provider without a known class prints as written.
+fn datasource_class(provider: &str) -> String {
+    match provider.to_ascii_lowercase().as_str() {
+        "parquet" => "ParquetDataSourceV2".to_owned(),
+        "json" => "JsonDataSourceV2".to_owned(),
+        "csv" => "CSVDataSourceV2".to_owned(),
+        "orc" => "OrcDataSourceV2".to_owned(),
+        "text" => "TextDataSourceV2".to_owned(),
+        "avro" => "AvroFileFormat".to_owned(),
+        "delta" => "DeltaDataSource".to_owned(),
+        _ => provider.to_owned(),
+    }
+}
+
+/// The table's name as Spark prints it in `_LEGACY_ERROR_TEMP` parameters (`unquotedString`).
+fn spark_name(name: &TableName) -> String {
+    format!("spark_catalog.{}.{}", name.namespace, name.name)
 }

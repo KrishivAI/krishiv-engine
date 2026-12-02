@@ -167,6 +167,11 @@ impl<'a> Inputs<'a> {
         self.rows
     }
 
+    /// The number of arguments.
+    pub(super) fn arity(&self) -> usize {
+        self.args.len()
+    }
+
     /// Argument `i` as a column of `rows` values, with string and binary
     /// carriers read as `Utf8` and `Binary`.
     pub(super) fn plain_column(&self, i: usize) -> Result<ArrayRef, KrishivError> {
@@ -214,6 +219,15 @@ impl<'a> Inputs<'a> {
             Arg::Array(a) => Ok(Arc::clone(a)),
             Arg::Scalar(a) => broadcast(a, self.rows),
         }
+    }
+
+    /// Argument `i` as it is held and whether it is a literal: a literal is one row (read at row 0 by every
+    /// row), not `rows` copies. A kernel over a long value (a query vector) uses this to avoid the broadcast.
+    pub(super) fn operand(&self, i: usize) -> Result<(ArrayRef, bool), KrishivError> {
+        Ok(match self.arg(i)? {
+            Arg::Array(a) => (Arc::clone(a), false),
+            Arg::Scalar(a) => (Arc::clone(a), true),
+        })
     }
 
     /// Argument `i` as a string column of `rows` values.

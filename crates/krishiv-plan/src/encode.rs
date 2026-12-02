@@ -7,7 +7,8 @@
 //! strings, so it is the same on every platform, toolchain and process.
 //! It leaves out origins (spans, `plan_id`s). It starts with
 //! [`ENCODING_VERSION`] and [`crate::IR_VERSION`]; a change to the layout
-//! bumps the version.
+//! bumps the version. A layout change is a change to an existing node's bytes: a new node kind
+//! takes a new tag and leaves every existing plan's encoding as it was, so it does not bump it.
 //!
 //! It never holds secret plaintext (ADR 0038). A `secret('scope', 'key')`
 //! reference is encoded as its scope and key. An inline secret, given as an
@@ -71,7 +72,7 @@ use crate::{
 };
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 11;
+pub const ENCODING_VERSION: u16 = 12;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -113,6 +114,18 @@ pub(crate) fn plan_tag(node: &PlanNode) -> u8 {
         PlanNode::Generate { .. } => 33,
         PlanNode::PipeOperator { .. } => 34,
         PlanNode::Repartition { .. } => 35,
+        PlanNode::Sample { .. } => 36,
+        PlanNode::MapPartitions { .. } => 37,
+        PlanNode::GroupMap { .. } => 38,
+        PlanNode::CoGroupMap { .. } => 39,
+        PlanNode::PythonTableFunction { .. } => 40,
+        PlanNode::CollectMetrics { .. } => 41,
+        PlanNode::ColumnNames { .. } => 42,
+        PlanNode::Tail { .. } => 43,
+        PlanNode::MetricViewRead { .. } => 44,
+        PlanNode::AsOfJoin { .. } => 45,
+        PlanNode::SecurityBarrier { .. } => 46,
+        PlanNode::Zip { .. } => 47,
     }
 }
 
@@ -202,6 +215,23 @@ impl Plan {
         self.canonical_encoding() == other.canonical_encoding()
     }
 
+    /// [`structurally_eq`](Self::structurally_eq) with attribute ids
+    /// compared by position, as Spark's `sameResult` does: each id stands
+    /// for the order in which the encoding first meets it, so two
+    /// independently resolved `range(0, 3)` plans are equal.
+    #[must_use]
+    pub fn structurally_eq_modulo_attr_ids(&self, other: &Self) -> bool {
+        let encode = |p: &Self| {
+            let mut keys = Keys {
+                renumber: Some(HashMap::new()),
+                ..Keys::default()
+            };
+            let (root, _) = keys.plan(p.root(), &[], 0);
+            (keys.records, root)
+        };
+        encode(self) == encode(other)
+    }
+
     /// The structural hash of every distinct relation of the main query
     /// (not of subquery plans), in pre-order, root first; a relation shared
     /// by several parents appears once. All are computed in one bottom-up
@@ -270,6 +300,9 @@ struct Keys {
     /// Identity mode (see [`identity_keys`]): `plan_id`s are encoded as
     /// themselves, not by where their carriers are.
     absolute: bool,
+    /// Attribute ids renumbered by first appearance (see
+    /// [`Plan::structurally_eq_modulo_attr_ids`]); `None` keeps them as they are.
+    renumber: Option<HashMap<u64, u64>>,
     /// Whether a relation's subtree (subquery plans included) holds a
     /// `plan_id` reference: only then does its key depend on the enclosing
     /// operators, so a subtree without one is encoded once.
@@ -648,6 +681,13 @@ impl<'k, 'a> Encoder<'k, 'a> {
         }
     }
 
+    /// A relation node's Python UDF and its declared result columns.
+    fn python_udf(&mut self, udf: &crate::PythonUdfRef, output: &[BoundColumn]) {
+        self.function_id(&udf.function_id());
+        self.len(output.len());
+        output.iter().for_each(|c| self.bound(c));
+    }
+
     fn bytes(&mut self, b: &[u8]) {
         self.len(b.len());
         self.put(b);
@@ -664,6 +704,23 @@ impl<'k, 'a> Encoder<'k, 'a> {
             self.str(k);
             self.option_value(v);
         }
+    }
+
+    /// A barrier's policy reference: the securable (a path as its option value, so a secret
+    /// never enters in plaintext), the principal key and the version.
+    fn policy(&mut self, p: &crate::PolicyRef) {
+        match &p.securable {
+            crate::analyzer::Securable::Path(v) => {
+                self.u8(1);
+                self.option_value(v);
+            }
+            other => {
+                self.u8(0);
+                self.str(&other.to_string());
+            }
+        }
+        self.str(&p.principal.to_string());
+        self.put(&p.version.to_le_bytes());
     }
 
     /// An option value or path: a plain value as itself, a reference as its
@@ -703,8 +760,58 @@ impl<'k, 'a> Encoder<'k, 'a> {
         }
     }
 
+    /// An Arrow schema as names, Spark types and nullability (never data).
+    fn arrow_schema(&mut self, schema: &arrow_schema::Schema) {
+        self.len(schema.fields().len());
+        for f in schema.fields() {
+            self.str(f.name());
+            self.str(&crate::local::type_text(f));
+            self.bool(f.is_nullable());
+        }
+    }
+
     fn data_type(&mut self, t: &krishiv_types::DataType) {
         self.str(&t.simple_string());
+    }
+
+    /// A nested literal's type without loss: `simple_string` drops
+    /// nullability, comments and fields past the 25th, which `Literal::eq`
+    /// keeps. Bounded by `DataType::MAX_NESTING_DEPTH`.
+    fn lossless_type(&mut self, t: &krishiv_types::DataType) {
+        use krishiv_types::DataType;
+        match t {
+            DataType::Array(a) => {
+                self.u8(1);
+                self.bool(a.contains_null());
+                self.lossless_type(a.element_type());
+            }
+            DataType::Map(m) => {
+                self.u8(2);
+                self.bool(m.value_contains_null());
+                self.lossless_type(m.key_type());
+                self.lossless_type(m.value_type());
+            }
+            DataType::Struct(st) => {
+                self.u8(3);
+                self.len(st.fields().len());
+                for f in st.fields() {
+                    self.str(f.name());
+                    self.bool(f.nullable());
+                    // The map is ordered by key, so its debug text is stable.
+                    let md = f.metadata();
+                    self.str(&if md.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{:?}", md.as_map())
+                    });
+                    self.lossless_type(f.data_type());
+                }
+            }
+            leaf => {
+                self.u8(0);
+                self.data_type(leaf);
+            }
+        }
     }
 
     fn exprs(&mut self, v: &'a [Arc<Expr>]) {
@@ -831,6 +938,9 @@ impl<'k, 'a> Encoder<'k, 'a> {
             }
             PlanNode::Join {
                 kind, condition, ..
+            }
+            | PlanNode::AsOfJoin {
+                kind, condition, ..
             } => {
                 let tag: u8 = match kind {
                     JoinKind::Inner => 1,
@@ -847,7 +957,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 };
                 self.u8(tag);
                 if let JoinKind::Existence(id) = kind {
-                    self.put(&id.0.to_le_bytes());
+                    self.attr_id(id.0);
                 }
                 match condition {
                     JoinCondition::None => self.u8(0),
@@ -861,12 +971,33 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     }
                     JoinCondition::Natural => self.u8(3),
                 }
+                if let PlanNode::AsOfJoin { as_of, .. } = &p.node {
+                    self.expr(&as_of.left);
+                    self.expr(&as_of.right);
+                    self.u8(match as_of.direction {
+                        crate::AsOfDirection::Backward => 1,
+                        crate::AsOfDirection::Forward => 2,
+                        crate::AsOfDirection::Nearest => 3,
+                    });
+                    self.bool(as_of.allow_exact);
+                    self.bool(as_of.as_written);
+                    self.bool(as_of.distance_on_every_pair);
+                    for e in [&as_of.tolerance, &as_of.distance] {
+                        match e {
+                            None => self.u8(0),
+                            Some(t) => {
+                                self.u8(1);
+                                self.expr(t);
+                            }
+                        }
+                    }
+                }
             }
             PlanNode::Sort { order, global, .. } => {
                 self.bool(*global);
                 self.orders(order);
             }
-            PlanNode::Limit { limit, .. } => {
+            PlanNode::Limit { limit, .. } | PlanNode::Tail { limit, .. } => {
                 self.expr(limit);
             }
             PlanNode::SubqueryAlias { alias, columns, .. } => {
@@ -884,7 +1015,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
             }) => {
                 self.str(name);
                 self.len(source.len());
-                source.iter().for_each(|id| self.put(&id.0.to_le_bytes()));
+                source.iter().for_each(|id| self.attr_id(id.0));
                 self.len(output.len());
                 output.iter().for_each(|c| self.bound(c));
             }
@@ -898,11 +1029,97 @@ impl<'k, 'a> Encoder<'k, 'a> {
             // Only the tag.
             PlanNode::OneRowRelation
             | PlanNode::PipeOperator { .. }
+            | PlanNode::Zip { .. }
             | PlanNode::Distinct { .. } => {}
             PlanNode::Repartition { exprs, .. } => self.exprs(exprs),
+            PlanNode::ColumnNames { op, .. } => match op {
+                crate::ColumnNamesOp::ToDf(names) => {
+                    self.u8(0);
+                    self.strs(names);
+                }
+                crate::ColumnNamesOp::Rename(pairs) => {
+                    self.u8(1);
+                    self.len(pairs.len());
+                    for (from, to) in pairs {
+                        self.str(from);
+                        self.str(to);
+                    }
+                }
+                crate::ColumnNamesOp::Drop { names, columns } => {
+                    self.u8(2);
+                    self.strs(names);
+                    self.strs(columns);
+                }
+                crate::ColumnNamesOp::Deduplicate { subset } => {
+                    self.u8(6);
+                    self.strs(subset);
+                }
+                crate::ColumnNamesOp::DropNa {
+                    subset,
+                    min_non_nulls,
+                } => {
+                    self.u8(3);
+                    self.strs(subset);
+                    match min_non_nulls {
+                        Some(n) => {
+                            self.u8(1);
+                            self.u32(*n);
+                        }
+                        None => self.u8(0),
+                    }
+                }
+                crate::ColumnNamesOp::Replace { cols, pairs } => {
+                    self.u8(5);
+                    self.strs(cols);
+                    self.exprs(pairs);
+                }
+                crate::ColumnNamesOp::FillNa { cols, values } => {
+                    self.u8(4);
+                    self.strs(cols);
+                    self.exprs(values);
+                }
+            },
+            PlanNode::CollectMetrics { name, metrics, .. } => {
+                self.str(name);
+                self.exprs(metrics);
+            }
+            PlanNode::MetricViewRead {
+                name,
+                dimensions,
+                measures,
+                output,
+                ansi,
+                ..
+            } => {
+                self.strs(name);
+                for cols in [dimensions, measures] {
+                    self.len(cols.len());
+                    for c in cols {
+                        self.str(&c.name);
+                        self.expr(&c.expr);
+                        // Lossless: two reads whose column types differ only in nested
+                        // nullability, comments or fields are different plans.
+                        self.lossless_type(&c.data_type);
+                        self.u8(u8::from(c.nullable));
+                    }
+                }
+                self.len(output.len());
+                for c in output {
+                    self.put(&c.id.0.to_le_bytes());
+                    self.str(&c.name);
+                    self.lossless_type(&c.data_type);
+                    self.bool(c.nullable);
+                }
+                self.u8(match ansi {
+                    None => 0,
+                    Some(false) => 1,
+                    Some(true) => 2,
+                });
+            }
             PlanNode::JoinHint { strategy, .. } => {
                 self.str(strategy.name());
             }
+            PlanNode::SecurityBarrier { policy, .. } => self.policy(policy),
             PlanNode::Union {
                 inputs,
                 by_name,
@@ -921,6 +1138,12 @@ impl<'k, 'a> Encoder<'k, 'a> {
             }
             PlanNode::ReplicateRows { count, .. } => {
                 self.expr(count);
+            }
+            PlanNode::Sample { bounds, seed, .. } => {
+                self.i64(bounds.lower.to_bits().cast_signed());
+                self.i64(bounds.upper.to_bits().cast_signed());
+                self.bool(seed.is_some());
+                self.i64(seed.unwrap_or(0));
             }
             PlanNode::Offset { offset, .. } => {
                 self.expr(offset);
@@ -1030,6 +1253,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     crate::GeneratorKind::PosExplode => 1,
                     crate::GeneratorKind::Inline => 2,
                     crate::GeneratorKind::VariantExplode => 3,
+                    crate::GeneratorKind::PythonUdtf => 4,
                 });
                 self.u8(u8::from(*outer));
                 self.expr(arg);
@@ -1047,6 +1271,69 @@ impl<'k, 'a> Encoder<'k, 'a> {
             PlanNode::TableFunction { name, args } => {
                 self.str(name);
                 self.exprs(args);
+            }
+            PlanNode::MapPartitions {
+                udf,
+                output,
+                barrier,
+                ..
+            } => {
+                self.python_udf(udf, output);
+                self.u8(u8::from(*barrier));
+            }
+            PlanNode::GroupMap {
+                keys, udf, output, ..
+            } => {
+                self.exprs(keys);
+                self.python_udf(udf, output);
+            }
+            PlanNode::CoGroupMap {
+                left_keys,
+                right_keys,
+                udf,
+                output,
+                ..
+            } => {
+                self.exprs(left_keys);
+                self.exprs(right_keys);
+                self.python_udf(udf, output);
+            }
+            PlanNode::PythonTableFunction {
+                args,
+                table_arg,
+                udf,
+                output,
+                lateral,
+                analyzed,
+            } => {
+                self.exprs(args);
+                match table_arg {
+                    None => self.u8(0),
+                    Some(t) => {
+                        self.u8(1);
+                        self.exprs(&t.partition_by);
+                        self.orders(&t.order_by);
+                        self.u8(u8::from(t.single_partition));
+                        self.exprs(&t.select);
+                        self.len(t.position);
+                        match &t.name {
+                            None => self.u8(0),
+                            Some(n) => {
+                                self.u8(1);
+                                self.str(n);
+                            }
+                        }
+                    }
+                }
+                self.python_udf(udf, output);
+                self.u8(u8::from(lateral.is_some()));
+                match analyzed {
+                    None => self.u8(0),
+                    Some(bytes) => {
+                        self.u8(1);
+                        self.bytes(bytes);
+                    }
+                }
             }
             PlanNode::Range {
                 start,
@@ -1104,22 +1391,47 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.strs(name);
                 self.options(options);
             }
+            ReadSource::Local(l) => {
+                self.u8(3);
+                self.put(l.relation().hash.as_bytes());
+                self.arrow_schema(l.schema());
+                self.len(l.batches());
+                self.put(&l.rows().to_le_bytes());
+            }
             ReadSource::Files {
                 format,
                 paths,
                 options,
+                schema,
             } => {
-                self.u8(2);
+                // Tag 2 stays byte-identical for a read that infers; a
+                // declared schema is tag 4 (tag-2 fields, then the schema).
+                self.u8(if schema.is_some() { 4 } else { 2 });
                 self.str(format);
                 self.len(paths.len());
                 paths.iter().for_each(|p| self.option_value(p));
                 self.options(options);
+                if let Some(schema) = schema {
+                    self.lossless_type(&krishiv_types::DataType::Struct(schema.clone()));
+                }
             }
         }
     }
 
+    /// Encodes an attribute id: raw, or by order of first meeting when ids are compared by position.
+    fn attr_id(&mut self, raw: u64) {
+        let id = match &mut self.keys.renumber {
+            Some(seen) => {
+                let next = seen.len() as u64;
+                *seen.entry(raw).or_insert(next)
+            }
+            None => raw,
+        };
+        self.put(&id.to_le_bytes());
+    }
+
     fn bound(&mut self, c: &BoundColumn) {
-        self.put(&c.id.0.to_le_bytes());
+        self.attr_id(c.id.0);
         self.str(&c.name);
         self.data_type(&c.data_type);
         self.bool(c.nullable);
@@ -1310,6 +1622,12 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     SubqueryKind::In(values) => {
                         self.u8(3);
                         self.exprs(values);
+                    }
+                    SubqueryKind::Table(t) => {
+                        self.u8(4);
+                        self.exprs(&t.partition_by);
+                        self.orders(&t.order_by);
+                        self.u8(u8::from(t.single_partition));
                     }
                 }
                 let mut outer = self.op.outer.clone();
@@ -1542,6 +1860,36 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.put(&months.to_le_bytes());
                 self.put(&days.to_le_bytes());
                 self.i64(*micros);
+            }
+            // Nested values: the type, then the values (the type bounds the
+            // depth, `Literal::array` and friends check it).
+            Literal::Array {
+                data_type,
+                elements,
+            } => {
+                self.u8(20);
+                self.lossless_type(&krishiv_types::DataType::Array(Arc::clone(data_type)));
+                self.len(elements.len());
+                for e in elements {
+                    self.literal(e);
+                }
+            }
+            Literal::KeyValueMap { data_type, entries } => {
+                self.u8(21);
+                self.lossless_type(&krishiv_types::DataType::Map(Arc::clone(data_type)));
+                self.len(entries.len());
+                for (k, v) in entries {
+                    self.literal(k);
+                    self.literal(v);
+                }
+            }
+            Literal::Struct { data_type, fields } => {
+                self.u8(22);
+                self.lossless_type(&krishiv_types::DataType::Struct((**data_type).clone()));
+                self.len(fields.len());
+                for f in fields {
+                    self.literal(f);
+                }
             }
         }
     }

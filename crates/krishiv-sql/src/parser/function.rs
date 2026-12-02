@@ -5,9 +5,9 @@
 
 use super::{Close, Fail, PR, Parser, QUERY_START};
 use crate::ast::{
-    CreateFunction, DropFunction, FunctionBody, FunctionBodyKind, FunctionReturns,
-    FunctionReturnsKind, ObjectName, ReturnColumn, RoutineCharacteristics, Span, SqlDataAccess,
-    SqlSecurity, Statement,
+    CreateFunction, CreatePersistedFunction, DropFunction, FunctionBody, FunctionBodyKind,
+    FunctionReturns, FunctionReturnsKind, ObjectName, ReturnColumn, RoutineCharacteristics, Span,
+    SqlDataAccess, SqlSecurity, Statement,
 };
 use crate::error;
 use crate::lexer::Sym;
@@ -36,25 +36,57 @@ impl Parser<'_> {
             let name = p.object_name()?;
             // `AS 'class' [USING {JAR | FILE | ARCHIVE} 'path', ...]`: a
             // function implemented by a JVM class, which the engine has no
-            // runtime for.
-            if temporary && p.kw_at(0, "AS") {
+            // runtime for. Spark parses it permanent or temporary.
+            if p.kw_at(0, "AS") {
                 p.pos += 1;
-                p.string_lit().ok_or(Fail::Syntax)?;
+                let class_name = p.string_lit().ok_or(Fail::Syntax)?;
+                let mut registered = None;
                 if p.eat_kw("USING") {
-                    loop {
-                        if !(p.eat_kw("JAR") || p.eat_kw("FILE") || p.eat_kw("ARCHIVE")) {
-                            return p.fail();
-                        }
-                        p.string_lit().ok_or(Fail::Syntax)?;
-                        if !p.eat_sym(Sym::Comma) {
-                            break;
+                    // `USING PYTHON 'name'` (with the class `python`): a persisted Python UDF.
+                    if class_name.eq_ignore_ascii_case("python") && p.eat_kw("PYTHON") {
+                        registered = Some(p.string_lit().ok_or(Fail::Syntax)?);
+                    } else {
+                        loop {
+                            if !(p.eat_kw("JAR") || p.eat_kw("FILE") || p.eat_kw("ARCHIVE")) {
+                                return p.fail();
+                            }
+                            p.string_lit().ok_or(Fail::Syntax)?;
+                            if !p.eat_sym(Sym::Comma) {
+                                break;
+                            }
                         }
                     }
                 }
                 let span = p.span_from(start);
                 p.command_end()?;
-                p.temp_function_qualifier(&name, span)?;
-                return Self::fatal(error::unsupported_function_class(span));
+                if registered.is_some() && !temporary && if_not_exists && or_replace {
+                    return Self::fatal(error::create_routine_with_if_not_exists_and_replace(span));
+                }
+                if let (Some(registered), false) = (registered, temporary) {
+                    return Ok(Statement::CreatePersistedFunction(
+                        CreatePersistedFunction {
+                            or_replace,
+                            if_not_exists,
+                            name,
+                            registered,
+                            span,
+                        },
+                    ));
+                }
+                if temporary {
+                    p.temp_function_qualifier(&name, span)?;
+                }
+                let function = name
+                    .parts
+                    .iter()
+                    .map(|part| part.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                return Self::fatal(error::unsupported_function_class(
+                    function,
+                    &class_name,
+                    span,
+                ));
             }
             p.expect_sym(Sym::LParen)?;
             let params_start = p.start();

@@ -16,8 +16,8 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::{
-    PROFILE_FORMAT, PROFILE_MINOR, PROFILE_VERSION, ProfileError, ProfileNode, QueryProfile,
-    QueryUsage,
+    PROFILE_FORMAT, PROFILE_MINOR, PROFILE_VERSION, ProfileError, ProfileNode, ProfileScan,
+    QueryProfile, QueryUsage, ScanColumn,
 };
 use crate::context::OperatorId;
 use crate::metrics::{
@@ -68,8 +68,9 @@ impl QueryProfile {
                 "stalls": p.stalls,
             })).collect::<Vec<_>>(),
             "plan": plan_json(&self.plan),
+            "hints": super::facts_json::hints_json(&self.hints),
             "operators": m.operators.iter().map(|(id, e)| operator_json(*id, e)).collect::<Vec<_>>(),
-            "usage": usage_json(&QueryUsage::of(m), self.identity.as_ref()),
+            "usage": usage_json(&QueryUsage::of(m), self.identity.as_ref(), self.planning_ns),
             "environment": {
                 "krishiv_version": env!("CARGO_PKG_VERSION"),
                 "os": std::env::consts::OS,
@@ -81,6 +82,9 @@ impl QueryProfile {
         }
         if let (Some(t), Some(o)) = (&self.trace, doc.as_object_mut()) {
             o.insert("trace".to_owned(), t.clone());
+        }
+        if let (false, Some(o)) = (self.scans.is_empty(), doc.as_object_mut()) {
+            o.insert("scans".to_owned(), scans_json(&self.scans));
         }
         doc
     }
@@ -177,10 +181,22 @@ impl QueryProfile {
             }),
             _ => None,
         };
+        // Optional (minor 8): a profile the session did not plan has none.
+        let planning_ns = match usage.get("planning_ns") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .ok_or_else(|| ProfileError::new("usage.planning_ns is not a u64"))?,
+            ),
+        };
         let trace = match o.get("trace") {
             None | Some(Value::Null) => None,
             Some(t) if t.is_object() => Some(t.clone()),
             Some(_) => return Err(ProfileError::new("trace is not an object")),
+        };
+        let scans = match o.get("scans") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => scans_of(v)?,
         };
         Ok(Self {
             plan,
@@ -189,8 +205,66 @@ impl QueryProfile {
             planning,
             trace,
             identity,
+            scans,
+            // Minor 7; a document without it has none.
+            hints: o
+                .get("hints")
+                .map(super::facts_json::hints_of)
+                .unwrap_or_default(),
+            planning_ns,
         })
     }
+}
+
+fn scans_json(scans: &[ProfileScan]) -> Value {
+    Value::Array(
+        scans
+            .iter()
+            .map(|s| {
+                let mut v = json!({
+                    "table": s.table,
+                    "equality": s.equality.iter().map(|c| {
+                        let mut c_json = json!({ "name": c.name });
+                        if let (Some(d), Some(o)) = (c.distinct, c_json.as_object_mut()) {
+                            o.insert("distinct".to_owned(), d.into());
+                        }
+                        c_json
+                    }).collect::<Vec<_>>(),
+                });
+                if let (Some(rows), Some(o)) = (s.rows, v.as_object_mut()) {
+                    o.insert("rows".to_owned(), rows.into());
+                }
+                v
+            })
+            .collect(),
+    )
+}
+
+fn scans_of(v: &Value) -> R<Vec<ProfileScan>> {
+    let items = v
+        .as_array()
+        .ok_or_else(|| ProfileError::new("scans is not an array"))?;
+    items
+        .iter()
+        .map(|s| {
+            let s = obj(s, "scan")?;
+            let equality = arr(s, "equality")?
+                .iter()
+                .map(|c| {
+                    let c = obj(c, "scan column")?;
+                    Ok(ScanColumn {
+                        name: str_of(c, "name")?.to_owned(),
+                        distinct: opt_u64(c, "distinct")?,
+                    })
+                })
+                .collect::<R<Vec<_>>>()?;
+            Ok(ProfileScan {
+                table: str_of(s, "table")?.to_owned(),
+                rows: opt_u64(s, "rows")?,
+                equality,
+            })
+        })
+        .collect()
 }
 
 /// The plan as a flat list in pre-order, each node naming its inputs by
@@ -212,18 +286,26 @@ fn plan_json(root: &ProfileNode) -> Value {
         out.iter()
             .zip(children)
             .map(|(n, c)| {
-                json!({
+                let mut node = json!({
                     "id": n.id,
                     "name": n.name,
                     "detail": n.detail,
                     "children": c,
-                })
+                });
+                if let (Some(f), Some(o)) = (&n.facts, node.as_object_mut()) {
+                    o.insert("facts".to_owned(), super::facts_json::facts_json(f));
+                }
+                node
             })
             .collect(),
     )
 }
 
-fn usage_json(u: &QueryUsage, who: Option<&super::ProfileIdentity>) -> Value {
+fn usage_json(
+    u: &QueryUsage,
+    who: Option<&super::ProfileIdentity>,
+    planning_ns: Option<u64>,
+) -> Value {
     let mut v = json!({
         "fidelity": u.fidelity,
         "wall_ns": ns(u.wall),
@@ -236,6 +318,9 @@ fn usage_json(u: &QueryUsage, who: Option<&super::ProfileIdentity>) -> Value {
     if let (Some(w), Some(o)) = (who, v.as_object_mut()) {
         o.insert("principal".to_owned(), w.principal.clone().into());
         o.insert("tags".to_owned(), json!(w.tags));
+    }
+    if let (Some(p), Some(o)) = (planning_ns, v.as_object_mut()) {
+        o.insert("planning_ns".to_owned(), p.into());
     }
     v
 }
@@ -324,6 +409,10 @@ fn plan_of(v: &Value) -> R<ProfileNode> {
             name: str_of(o, "name")?.to_owned(),
             detail: str_of(o, "detail")?.to_owned(),
             children: Vec::new(),
+            facts: o
+                .get("facts")
+                .and_then(super::facts_json::facts_of)
+                .map(std::sync::Arc::new),
         }));
         inputs.push(mine);
     }

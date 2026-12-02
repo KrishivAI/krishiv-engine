@@ -7,11 +7,14 @@
 #![cfg(not(loom))]
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
+mod asof;
+mod direct;
 mod existence;
 mod fused_probe;
 mod idle;
 mod merge;
 mod payload_rows;
+mod release;
 mod runtime_filter;
 mod skew;
 mod tpch;
@@ -589,6 +592,12 @@ async fn grace_spill_with_recursion_equals_the_in_memory_join() {
         assert!(metric(&q, "HashJoinBuild", "spill_file_bytes") > 0);
         assert!(metric(&q, "HashJoinProbe", "probe_spilled_rows") > 0);
         assert!(metric(&q, "HashJoinProbe", "grace_partitions") > 0);
+        // Every repartition follows a load refused even with arbitration.
+        assert!(
+            metric(&q, "HashJoinProbe", "grace_loads_refused")
+                >= metric(&q, "HashJoinProbe", "repartitions"),
+            "{jt:?}"
+        );
         assert_eq!(metric(&q, "HashJoinBuild", "build_rows"), 30_000);
         assert_eq!(metric(&q, "HashJoinProbe", "probe_rows"), 40_000);
     }
@@ -724,6 +733,11 @@ async fn a_partition_that_fits_after_others_spill_is_not_repartitioned() {
     assert!(render(&out) == expect, "grace result differs");
     assert!(metric(&q, "HashJoinProbe", "grace_partitions") > 0);
     assert_eq!(metric(&q, "HashJoinProbe", "repartitions"), 0);
+    // The load next to the hog's memory was refused once, then retried
+    // alone with the arbitrator.
+    assert!(metric(&q, "HashJoinProbe", "grace_loads_refused") > 0);
+    // That load had read rows before it was refused.
+    assert!(metric(&q, "HashJoinProbe", "grace_refused_bytes") > 0);
     hog.abort();
     assert_eq!(spill_files(&scope), 0);
 }
@@ -979,4 +993,54 @@ async fn a_build_that_fits_with_one_partition_copy_completes() {
         "the build fits without spilling"
     );
     assert_eq!(spill_files(&scope), 0);
+}
+
+/// Partitions whose chunks hold whole arena blocks (2^14 rows) keep the
+/// copied tails beside them through the probe. A spilling build reserves
+/// those up front with the indexes, so the copy it holds for one partition
+/// at a time is never used up by kept tails: under every limit from the
+/// in-memory peak down, the build either fits or spills, and never fails.
+#[tokio::test(start_paused = true)]
+async fn a_spilling_build_with_kept_tails_fits_or_spills_under_any_limit() {
+    // Two input batches over distinct keys: each of the 8 level-0
+    // partitions gets two chunks of about 24,400 rows, a whole block and a
+    // tail of about 8,000 rows each. The two tails make one copied block,
+    // kept beside the chunks: a third of the build is kept tails.
+    let build = skewed(2 * 8 * 24_384, 1 << 30);
+    let chunk = build.len() / 2;
+    let (expect, q) = run_self_join(&build, chunk, 512 * MIB, None).await;
+    let expect = expect.unwrap();
+    let single = peak(&q);
+    for step in 0..12 {
+        let limit = single - single * step / 32;
+        let (_manager, scope) = spill();
+        let (got, _) = run_self_join(&build, chunk, limit, Some(scope)).await;
+        match got {
+            Ok(got) => assert!(got == expect, "the join result differs at {limit}"),
+            Err(e) => panic!("the build failed at limit {limit} ({single} in memory): {e}"),
+        }
+    }
+}
+
+/// A build of many small batches leaves every partition's rows in chunk
+/// tails shorter than a block, each reserved at its allocated size
+/// (builder slack). Finalize copies the tails into exact blocks and drops
+/// the chunks, so what the table keeps reserved through the probe is
+/// trued up to the arena's allocated bytes, not the chunks' (study 21
+/// §4.4: ~27 MB of such slack per build at 12 threads).
+#[tokio::test(start_paused = true)]
+async fn a_built_table_keeps_reserved_what_its_arena_holds() {
+    let build = skewed(40_000, 40_000);
+    // Batches of 256 rows: about 32 rows per level-0 partition and push.
+    let (got, q) = run_self_join(&build, 256, 512 * MIB, None).await;
+    got.unwrap();
+    let steady = metric(&q, "HashJoinBuild", "steady_reserved_bytes");
+    let arena = metric(&q, "HashJoinBuild", "arena_bytes");
+    assert!(arena > 0);
+    // Exact blocks round each buffer up to 64 bytes, nothing more; and
+    // the true-up never leaves the arena under-reserved.
+    assert!(
+        steady >= arena - arena / 20 && steady <= arena + arena / 20,
+        "steady {steady} B against an arena of {arena} B"
+    );
 }

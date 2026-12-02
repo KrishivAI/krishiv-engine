@@ -91,7 +91,7 @@ impl Planner<'_> {
             output: kept,
             ..scan.clone()
         };
-        let input = self.scan_reading(below, &narrow, filter, true)?;
+        let input = self.scan_reading(below, &narrow, filter, true, None)?;
         let width = narrow.output.len();
         let (Some(&file_attr), Some(&row_attr)) =
             (input.layout.get(width), input.layout.get(width + 1))
@@ -142,6 +142,7 @@ impl Planner<'_> {
             runtime_filters: Vec::new(),
             row_stage: self.rf.row_stage(),
             row_id: false,
+            decided: None,
         };
         let fetched = top.wrap(
             |input| PhysNode::LateFetch {

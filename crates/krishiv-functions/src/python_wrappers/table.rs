@@ -7,10 +7,6 @@
 
 use super::Row;
 
-/// The reason the lambda functions have no wrapper: the Python `Column`
-/// API cannot build lambdas yet.
-const NO_LAMBDA: &str = "takes a lambda; the Python `Column` API cannot build lambdas yet";
-
 /// Registry names that need no wrapper, with the reason.
 pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
     ("&", "operator: `Column.bitwiseAND`"),
@@ -21,10 +17,26 @@ pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
     (">>>", "operator"),
     ("if", "no PySpark function"),
     (
-        "stack",
-        "generator: rewritten by the analyzer, no PySpark function",
+        "from_avro",
+        "PySpark has it in `pyspark.sql.avro.functions`, not `pyspark.sql.functions`",
+    ),
+    (
+        "to_avro",
+        "PySpark has it in `pyspark.sql.avro.functions`, not `pyspark.sql.functions`",
+    ),
+    (
+        "from_protobuf",
+        "PySpark has it in `pyspark.sql.protobuf.functions`, not `pyspark.sql.functions`",
+    ),
+    (
+        "to_protobuf",
+        "PySpark has it in `pyspark.sql.protobuf.functions`, not `pyspark.sql.functions`",
     ),
     ("make_time", "TIME has no Python mapping yet (P2-T181)"),
+    (
+        "measure",
+        "metric views (Spark 4.2): read through SQL or `F.expr` for now",
+    ),
     ("time", "TIME has no Python mapping yet (P2-T181)"),
     ("current_time", "TIME has no Python mapping yet (P2-T181)"),
     (
@@ -78,6 +90,14 @@ pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
         "internal: array_distinct, union, intersect and except by collation keys",
     ),
     (
+        "__window_time",
+        "internal: `window_time(w)`, which the analyzer renames the calls to",
+    ),
+    (
+        "__time_windows",
+        "internal: the windows of a row, built by the analyzer for `window(ts, ...)`",
+    ),
+    (
         "__collation_key",
         "internal: the comparison key of a collated value",
     ),
@@ -120,8 +140,20 @@ pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
         "the analyzer's `find_in_set` over `UTF8_LCASE` strings",
     ),
     (
+        "__icu_case",
+        "the analyzer's upper/lower over strings of an ICU collation",
+    ),
+    (
         "__trim_collated",
         "the analyzer's trim family over `UTF8_LCASE` and `_RTRIM` strings",
+    ),
+    (
+        "__like_fold",
+        "the analyzer's `like` and `ilike` over `UTF8_LCASE` strings",
+    ),
+    (
+        "__like_fold_pattern",
+        "the analyzer's `like ... escape` pattern over `UTF8_LCASE` strings",
     ),
     (
         "__replace_lcase",
@@ -132,36 +164,24 @@ pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
         "the analyzer's `translate` over `UTF8_LCASE` strings",
     ),
     (
+        "__json_table_rows",
+        "the lowering of `JSON_TABLE`: the row texts of a document",
+    ),
+    (
+        "__json_table_value",
+        "the lowering of `JSON_TABLE`: a column's value in a row text",
+    ),
+    (
+        "__json_table_exists",
+        "the lowering of `JSON_TABLE`: whether a column's path exists in a row text",
+    ),
+    (
         "__split_part_lcase",
         "the analyzer's `split_part` over `UTF8_LCASE` strings",
     ),
     (
         "__substring_index_lcase",
         "the analyzer's `substring_index` over `UTF8_LCASE` strings",
-    ),
-    (
-        "explode",
-        "generator: a `Generate` node, not a DataFrame function yet",
-    ),
-    (
-        "explode_outer",
-        "generator: a `Generate` node, not a DataFrame function yet",
-    ),
-    (
-        "posexplode",
-        "generator: a `Generate` node, not a DataFrame function yet",
-    ),
-    (
-        "posexplode_outer",
-        "generator: a `Generate` node, not a DataFrame function yet",
-    ),
-    (
-        "inline",
-        "generator: a `Generate` node, not a DataFrame function yet",
-    ),
-    (
-        "inline_outer",
-        "generator: a `Generate` node, not a DataFrame function yet",
     ),
     (
         "variant_explode",
@@ -171,28 +191,10 @@ pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
         "variant_explode_outer",
         "generator: a `Generate` node, not a DataFrame function yet",
     ),
-    (
-        "timestampadd",
-        "parsed from `TIMESTAMPADD(unit, n, ts)`; PySpark names it `timestamp_add`",
-    ),
-    (
-        "timestampdiff",
-        "parsed from `TIMESTAMPDIFF(unit, a, b)`; PySpark names it `timestamp_diff`",
-    ),
     ("mod", "no PySpark function"),
     ("any", "no PySpark function"),
-    ("any_value", "no PySpark function"),
-    (
-        "array_agg",
-        "ANSI spelling of `collect_list`; SQL-only, like Spark's naming",
-    ),
-    ("random", "an alias of `rand`; no PySpark function"),
-    ("chr", "no PySpark function; use `char`"),
-    ("every", "no PySpark function"),
     ("len", "no PySpark function; use `length`"),
     ("luhn_check", "no PySpark function"),
-    ("max_by", "no PySpark function"),
-    ("min_by", "no PySpark function"),
     (
         "percentile_cont",
         "ordered-set aggregate: SQL-only, needs WITHIN GROUP (ORDER BY ...)",
@@ -201,12 +203,6 @@ pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
         "percentile_disc",
         "ordered-set aggregate: SQL-only, needs WITHIN GROUP (ORDER BY ...)",
     ),
-    ("some", "no PySpark function"),
-    ("vector_cosine_similarity", "no PySpark function in 4.2"),
-    ("vector_inner_product", "no PySpark function in 4.2"),
-    ("vector_l2_distance", "no PySpark function in 4.2"),
-    ("vector_norm", "no PySpark function in 4.2"),
-    ("vector_normalize", "no PySpark function in 4.2"),
     // The cast-named functions (`float(x)`, `int(x)`, ...): the analyzer
     // rewrites every call to a `CAST`, so there is no call to send.
     (
@@ -257,36 +253,6 @@ pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
         "timestamp",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
-        "string_agg",
-        "an alias of `listagg`; SQL-only, like `array_agg`",
-    ),
-    ("vector_avg", "no PySpark function; SQL only"),
-    ("vector_sum", "no PySpark function; SQL only"),
-    (
-        "schema_of_csv",
-        "PySpark's `options` map parameter has no wrapper support yet; SQL only",
-    ),
-    (
-        "from_csv",
-        "PySpark's `options` map parameter has no wrapper support yet; SQL only",
-    ),
-    (
-        "to_csv",
-        "PySpark's `options` map parameter has no wrapper support yet; SQL only",
-    ),
-    (
-        "schema_of_xml",
-        "PySpark's `options` map parameter has no wrapper support yet; SQL only",
-    ),
-    (
-        "from_xml",
-        "PySpark's `options` map parameter has no wrapper support yet; SQL only",
-    ),
-    (
-        "to_xml",
-        "PySpark's `options` map parameter has no wrapper support yet; SQL only",
-    ),
     ("space", "no PySpark function"),
     (
         "mean",
@@ -296,25 +262,78 @@ pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
         "pow",
         "an alias of `power`; the exported `pow` is a row that sends `power`",
     ),
-    ("transform", NO_LAMBDA),
-    ("filter", NO_LAMBDA),
-    ("exists", NO_LAMBDA),
-    ("forall", NO_LAMBDA),
-    ("aggregate", NO_LAMBDA),
-    ("reduce", NO_LAMBDA),
-    ("zip_with", NO_LAMBDA),
-    ("map_filter", NO_LAMBDA),
-    ("map_zip_with", NO_LAMBDA),
-    ("transform_keys", NO_LAMBDA),
-    ("transform_values", NO_LAMBDA),
-    (
-        "array_sort",
-        "takes an optional lambda; the Python `Column` API cannot build lambdas yet",
-    ),
 ];
+
+/// Catalog-only names the analyzer handles itself (`like`/`ilike`/`rlike` become the operators,
+/// `grouping`/`grouping_id` are rewritten over grouping sets), so their wrappers send the call.
+pub(super) const ANALYZER_HANDLED: &[&str] = &["like", "ilike", "rlike", "grouping", "grouping_id"];
 
 /// Registry names whose wrapper is written by hand in `functions.py`.
 pub(super) const HANDWRITTEN: &[(&str, &str)] = &[
+    ("explode", "generator: written by hand in `functions.py`"),
+    (
+        "explode_outer",
+        "generator: written by hand in `functions.py`",
+    ),
+    ("posexplode", "generator: written by hand in `functions.py`"),
+    (
+        "posexplode_outer",
+        "generator: written by hand in `functions.py`",
+    ),
+    ("inline", "generator: written by hand in `functions.py`"),
+    (
+        "inline_outer",
+        "generator: written by hand in `functions.py`",
+    ),
+    ("stack", "generator: written by hand in `functions.py`"),
+    (
+        "transform",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "filter",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "exists",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "forall",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "aggregate",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "reduce",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "zip_with",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "map_filter",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "map_zip_with",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "transform_keys",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "transform_values",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    (
+        "array_sort",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
     (
         "make_ym_interval",
         "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
@@ -348,7 +367,7 @@ const S: &str = "str: ColumnOrName";
 
 /// Every PySpark function that has a registry counterpart.
 pub(super) fn rows() -> Vec<Row> {
-    let mut rows = Vec::new();
+    let mut rows = super::table_catalog::rows();
     for name in [
         "cume_dist",
         "curdate",
@@ -469,6 +488,7 @@ pub(super) fn rows() -> Vec<Row> {
         "sum",
         "tan",
         "tanh",
+        "to_base32",
         "unbase64",
         "unhex",
         "unix_date",
@@ -692,6 +712,36 @@ pub(super) fn rows() -> Vec<Row> {
         Row::new("is_variant_null", "v: ColumnOrName"),
         Row::new("schema_of_variant", "v: ColumnOrName"),
         Row::new("to_variant_object", "col: ColumnOrName"),
+        Row::new("collect_union", "col: ColumnOrName"),
+        Row::new("variant_delete", "v: ColumnOrName, *paths: str"),
+        Row::new(
+            "variant_insert",
+            "v: ColumnOrName, path: Column | str, value: ColumnOrName",
+        ),
+        Row::new(
+            "try_variant_insert",
+            "v: ColumnOrName, path: Column | str, value: ColumnOrName",
+        ),
+        Row::new(
+            "variant_array_append",
+            "v: ColumnOrName, path: Column | str, value: ColumnOrName",
+        ),
+        Row::new(
+            "try_variant_array_append",
+            "v: ColumnOrName, path: Column | str, value: ColumnOrName",
+        ),
+        Row::new(
+            "variant_set",
+            "v: ColumnOrName, path: Column | str, value: ColumnOrName, create_if_missing: bool = True",
+        ),
+        Row::new(
+            "try_variant_set",
+            "v: ColumnOrName, path: Column | str, value: ColumnOrName, create_if_missing: bool = True",
+        ),
+        Row::new(
+            "variant_strip_nulls",
+            "v: ColumnOrName, include_arrays: bool = True",
+        ),
         Row::new(
             "variant_get",
             "v: ColumnOrName, path: Column | str, targetType: str",
@@ -706,8 +756,17 @@ pub(super) fn rows() -> Vec<Row> {
             "mask",
             "col: ColumnOrName, upperChar: ColumnOrName = None, lowerChar: ColumnOrName = None, digitChar: ColumnOrName = None, otherChar: ColumnOrName = None",
         ),
+        Row::new(
+            "hmac",
+            "key: ColumnOrName, message: ColumnOrName, algorithm: ColumnOrName = None",
+        ),
         Row::new("ntile", "n: int"),
+        Row::new(
+            "counter_diff",
+            "value: ColumnOrName, startTime: ColumnOrName = None",
+        ),
         Row::new("rand", "seed: int = None"),
+        Row::new("random", "seed: int = None"),
         Row::new("randn", "seed: int = None"),
         Row::new(
             "randstr",
@@ -765,6 +824,7 @@ pub(super) fn rows() -> Vec<Row> {
         Row::new("array_repeat", "col: ColumnOrName, count: ColumnOrName | int"),
         Row::new("cardinality", "col: ColumnOrName"),
         Row::new("flatten", "col: ColumnOrName"),
+        Row::new("from_base32", "col: ColumnOrName"),
         Row::new("sequence", "start: ColumnOrName, stop: ColumnOrName, step: ColumnOrName = None"),
         Row::new("slice", "x: ColumnOrName, start: ColumnOrName | int, length: ColumnOrName | int"),
         Row::new("sort_array", "col: ColumnOrName, asc: bool = True"),
@@ -809,8 +869,15 @@ pub(super) fn rows() -> Vec<Row> {
         Row::new("printf", "format: ColumnOrName, *cols: ColumnOrName"),
         Row::new("encode", "col: ColumnOrName, charset: str"),
         Row::new("find_in_set", "str: ColumnOrName, str_array: ColumnOrName"),
-        Row::new("instr", "str: ColumnOrName, substr: str | Column"),
+        Row::new(
+            "instr",
+            "str: ColumnOrName, substr: str | Column, start: int | Column = None, occurrence: int | Column = None",
+        ),
         Row::new("left", "str: ColumnOrName, len: ColumnOrName"),
+        Row::new(
+            "jaro_winkler_similarity",
+            "left: ColumnOrName, right: ColumnOrName",
+        ),
         Row::new(
             "levenshtein",
             "left: ColumnOrName, right: ColumnOrName, threshold: int | Column = None",
@@ -866,9 +933,21 @@ pub(super) fn rows() -> Vec<Row> {
         Row::new("timestamp_seconds", "col: ColumnOrName"),
         Row::new("timestamp_millis", "col: ColumnOrName"),
         Row::new("timestamp_micros", "col: ColumnOrName"),
+        Row::new("timestamp_nanos", "col: ColumnOrName"),
         Row::new("unix_seconds", "col: ColumnOrName"),
         Row::new("unix_millis", "col: ColumnOrName"),
         Row::new("unix_micros", "col: ColumnOrName"),
+        Row::new("unix_nanos", "col: ColumnOrName"),
+        Row::new("vector_cosine_similarity", "left: ColumnOrName, right: ColumnOrName"),
+        Row::new("vector_inner_product", "left: ColumnOrName, right: ColumnOrName"),
+        Row::new("vector_l2_distance", "left: ColumnOrName, right: ColumnOrName"),
+        Row::new("vector_norm", "vector: ColumnOrName, degree: ColumnOrName = None"),
+        Row::new(
+            "vector_normalize",
+            "vector: ColumnOrName, degree: ColumnOrName = None",
+        ),
+        Row::new("vector_avg", "col: ColumnOrName"),
+        Row::new("vector_sum", "col: ColumnOrName"),
         Row::new("date_from_unix_date", "days: ColumnOrName"),
         Row::new(
             "months_between",

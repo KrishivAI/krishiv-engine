@@ -64,19 +64,32 @@
 //! reading any metadata, so a denied principal gets
 //! `KRISHIV_INSUFFICIENT_PERMISSIONS` whether the table exists or not (no
 //! existence oracle), then again under the catalog's own identifier.
-//! Catalog failures surface as `KRISHIV_CATALOG_FAILURE`, without the
+//! Catalog failures surface as `KRISHIV_CATALOG_FAILURE`, with Krishiv's own
+//! reason (a catalog's own failure keeps it, any other names its class) and never the
 //! provider's text. Catalog functions are not policy-checked yet (no
 //! catalog functions exist before P3).
 
 mod access;
+pub mod access_control;
 mod aggregate_text;
 mod analytics;
 mod bind;
 mod builtins;
 mod catalog;
+mod catalog_write;
 mod char_varchar;
 mod coerce;
+#[cfg(any(test, feature = "testing"))]
+pub mod contract;
 mod exprs;
+mod table_change;
+mod time_window;
+
+/// Spark's `toPrettySQL` name of a resolved expression (timestamp literals
+/// in UTC): for errors raised outside the analyzer.
+pub(crate) fn pretty_sql(e: &crate::Expr) -> String {
+    exprs::pretty(e, None)
+}
 
 /// Whether `name` is an AES function, in any letter case: the key is the
 /// second argument and must not reach a name, a plan or an error (ADR 0042).
@@ -93,11 +106,19 @@ mod generate;
 mod having_subquery;
 mod hints;
 mod hof;
+mod input_file;
 mod instance;
 mod intervals;
 pub(crate) mod legacy;
+pub mod lineage;
+mod metric_view;
+mod observe;
 mod ops;
 mod pivot;
+pub(crate) mod prefix;
+mod python_relations;
+mod python_udtf;
+mod reads;
 mod recursive;
 mod repartition;
 mod resolve;
@@ -114,9 +135,14 @@ pub mod table_functions;
 pub mod testing;
 mod unexecutable;
 mod unpivot;
+mod up_cast;
 mod variables;
 mod variant;
+mod view_ctes;
+pub mod views;
 mod windows;
+mod written;
+mod zip;
 
 use krishiv_kernels::datetime::{TimeZoneRules, ZoneRef, resolve_zone};
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,9 +155,10 @@ use krishiv_common::redact::RedactedSql;
 use twox_hash::XxHash3_128;
 
 pub use access::{
-    authorize, authorize_secret_refs, insufficient_permissions, namespace_parts, secret_scopes,
-    table_ident,
+    allowed, authorize, authorize_quietly, authorize_reported, authorize_secret_refs,
+    insufficient_permissions, namespace_parts, secret_scopes, table_ident,
 };
+pub(crate) use bind::is_builtin_qualifier;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
@@ -142,9 +169,19 @@ pub use catalog::{
     TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
     TableMeta,
 };
+pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
+pub use coerce::cast_always_refused;
+pub use input_file::bind_input_files;
+pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
+pub use table_change::{
+    AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
+    TableChange, TypeWidening, apply_changes,
+};
+pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
+pub use view_ctes::{inline_view_ctes, unscoped_read};
 
 use crate::{BoundColumn, Origin, Plan, StructuralHash, TableVersion};
 
@@ -423,6 +460,13 @@ pub struct ResolutionConf {
     /// `spark.sql.legacy.charVarcharAsString`: `CHAR`/`VARCHAR` behave as `STRING` at analysis (no read-side
     /// padding, no padding rule on comparisons, no write-side length check). The declared type is still kept.
     pub char_varchar_as_string: bool,
+    /// `spark.sql.timestampNanosTypes.enabled` (internal in Spark 4.3, off): Spark builds the
+    /// nanosecond timestamp types when on (`TIMESTAMP_NTZ(7..=9)` / `TIMESTAMP_LTZ(7..=9)`, casts,
+    /// `current_timestamp(7..=9)`); off, they are `FEATURE_NOT_ENABLED`.
+    pub timestamp_nanos_types: bool,
+    /// `spark.sql.prioritizeOrdinalResolutionInSort.enabled`: off, an `ORDER BY` ordinal counts the columns
+    /// the sort's other keys added to the select list (Spark's legacy order of the two rules).
+    pub prioritize_ordinal_in_sort: bool,
 }
 
 impl Default for ResolutionConf {
@@ -463,13 +507,15 @@ impl Default for ResolutionConf {
             legacy_count_bug: false,
             decorrelate_inner_query: true,
             char_varchar_as_string: false,
+            timestamp_nanos_types: false,
+            prioritize_ordinal_in_sort: true,
         }
     }
 }
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 34] = [
+    pub const KEYS: [&'static str; 36] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -490,7 +536,7 @@ impl ResolutionConf {
         "spark.sql.legacy.javaCharsets",
         "spark.sql.legacy.codingErrorAction",
         "spark.sql.legacy.negativeIndexInArrayInsert",
-        "spark.sql.timeType.enabled",
+        krishiv_common::config::TIME_TYPE_ENABLED,
         "spark.sql.legacy.interval.enabled",
         "spark.sql.legacy.nullInEmptyListBehavior",
         "spark.sql.function.concatBinaryAsString",
@@ -504,6 +550,8 @@ impl ResolutionConf {
         "spark.sql.legacy.scalarSubqueryCountBugBehavior",
         "spark.sql.optimizer.decorrelateInnerQuery.enabled",
         "spark.sql.legacy.charVarcharAsString",
+        "spark.sql.timestampNanosTypes.enabled",
+        "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -577,6 +625,9 @@ impl ResolutionConf {
             decorrelate_inner_query: conf(Self::KEYS[32])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             char_varchar_as_string: on(Self::KEYS[33]),
+            timestamp_nanos_types: on(Self::KEYS[34]),
+            prioritize_ordinal_in_sort: conf(Self::KEYS[35])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
 
@@ -586,6 +637,35 @@ impl ResolutionConf {
     #[must_use]
     pub fn nested_count_fix(&self) -> bool {
         !self.legacy_scalar_count && !self.legacy_count_bug && self.decorrelate_inner_query
+    }
+}
+
+/// What an analysis is for, which decides the privilege its reads ask (ADR 0046 §3b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum AnalysisMode {
+    /// The plan may run: every table, view and path read asks `Select`.
+    #[default]
+    Execute,
+    /// The plan is never run (Connect `AnalyzePlan` schema, tree string, semantic hash): every
+    /// catalog table and view read asks `Browse` (their schema is stored). A read by path still asks
+    /// `Select`: inferring its schema reads file contents (CSV header names, JSON keys). Such an
+    /// analysis must never be kept where a later run could reuse it; its context fingerprint
+    /// differs from an `Execute` one, so no cache keyed by the fingerprint (the prefix cache)
+    /// serves one mode's resolution to the other.
+    Metadata,
+}
+
+impl AnalysisMode {
+    /// The privilege a catalog table or view read asks in this mode (a path always asks `Select`).
+    /// Other privileges (`Usage` on a secret scope, `Manage` for a server-scoped store option) do
+    /// not change with the mode.
+    #[must_use]
+    pub fn read_privilege(self) -> Privilege {
+        match self {
+            Self::Execute => Privilege::Select,
+            Self::Metadata => Privilege::Browse,
+        }
     }
 }
 
@@ -615,6 +695,32 @@ pub struct AnalysisContext {
     /// The session variables the query resolves, taken once per query
     /// (see [`VariableSnapshot`]).
     pub variables: Arc<VariableSnapshot>,
+    /// What the analysis is for: the privilege its reads ask.
+    pub mode: AnalysisMode,
+    /// The inlined queries of the `SQL SECURITY DEFINER` views of the plan whose reads were
+    /// authorized for the view's owner (P3-T062 §2.4), trusted by node identity: under one of
+    /// these subtrees, Bind asks the policy nothing about catalog tables and views for
+    /// [`Self::principal`], the column pass skips those reads, and they are not among
+    /// [`AnalyzedPlan::securables`]. Paths, secret scopes and server-scoped store options under
+    /// them are still asked of the principal. Only the session that inlined the views holds these
+    /// nodes, so no plan a caller writes (whatever its origins or SQL source numbers) is ever
+    /// trusted (review B1). Empty for every other analysis.
+    pub definer_texts: views::DefinerTexts,
+    /// The inlined queries of every permanent view of the plan, `INVOKER` and `DEFINER` (review
+    /// r5 Z1, Z2), by node identity as [`Self::definer_texts`]: a stored view's text resolves
+    /// nothing of the reading session. Under one of these subtrees no session variable or script
+    /// local resolves (a name no column has stays unresolved), and a call left bare that no
+    /// built-in answers, a session-qualified call (`session.f`, `system.session.f`) and such a
+    /// table function are unresolved routines: the session qualified every call a stored function
+    /// answers when it inlined the view. Spark v4.2.0: while a permanent view resolves, no
+    /// temporary function or variable answers (`SessionCatalog.scala` lines 2427-2441,
+    /// `Analyzer.scala` lines 252-254). Empty for an analysis that inlined none.
+    pub stored_view_texts: views::DefinerTexts,
+    /// The inlined queries of the temporary views of the plan (SQL, DataFrame and global ones),
+    /// by node identity as [`Self::definer_texts`]: Spark's `View` node, which ends the chain the
+    /// metric-view rule follows from an aggregate to its read, as a permanent view's text does.
+    /// Empty for an analysis that inlined none.
+    pub temp_view_texts: views::DefinerTexts,
 }
 
 /// The context inputs of a resolution: with the input key and the pins,
@@ -647,6 +753,8 @@ pub struct ContextFingerprint {
     /// [`VariableSnapshot::version`]: a resolved plan is never reused
     /// after a variable changed.
     pub variables: u64,
+    /// [`AnalysisContext::mode`]: a resolution authorized for metadata never serves a run.
+    pub mode: AnalysisMode,
 }
 
 impl ContextFingerprint {
@@ -696,6 +804,8 @@ impl ContextFingerprint {
             c.legacy_count_bug,
             c.decorrelate_inner_query,
             c.char_varchar_as_string,
+            c.timestamp_nanos_types,
+            c.prioritize_ordinal_in_sort,
         ];
         num(
             &mut b,
@@ -742,6 +852,13 @@ impl ContextFingerprint {
         text(&mut b, &self.principal);
         num(&mut b, self.policy.0);
         num(&mut b, self.variables);
+        num(
+            &mut b,
+            match self.mode {
+                AnalysisMode::Execute => 0,
+                AnalysisMode::Metadata => 1,
+            },
+        );
         XxHash3_128::oneshot(&b)
     }
 }
@@ -799,6 +916,9 @@ pub struct AnalyzedPlan {
     pub timings: AnalysisTimings,
     /// What Spark logs as warnings during analysis: hints it ignores.
     pub warnings: Vec<String>,
+    /// The view side table: the views inlined before binding, located in [`Self::plan`] (filled by the
+    /// session that inlines them; see [`views::ViewExpansion`]).
+    pub views: Vec<views::ViewExpansion>,
 }
 
 impl PartialEq for AnalyzedPlan {
@@ -812,6 +932,7 @@ impl PartialEq for AnalyzedPlan {
             && self.query_text == other.query_text
             && self.reads_files == other.reads_files
             && self.warnings == other.warnings
+            && self.views == other.views
     }
 }
 
@@ -887,6 +1008,7 @@ impl fmt::Debug for AnalysisContext {
             .field("profile", &self.profile)
             .field("conf", &self.conf)
             .field("principal", &self.principal)
+            .field("mode", &self.mode)
             .finish_non_exhaustive()
     }
 }
@@ -922,6 +1044,7 @@ pub(crate) fn fingerprint(
         policy: ctx.policy.version(),
         files: ctx.files.is_some(),
         variables: ctx.variables.version,
+        mode: ctx.mode,
     }
 }
 
@@ -945,60 +1068,195 @@ impl Analyzer for DefaultAnalyzer {
         plan: &'a Plan,
         ctx: &'a AnalysisContext,
     ) -> BoxFuture<'a, Result<AnalyzedPlan, AnalysisError>> {
-        Box::pin(async move {
-            let started = std::time::Instant::now();
-            let policy = legacy::CtePolicy {
-                precedence: ctx.conf.cte_precedence,
-                case_sensitive: ctx.conf.case_sensitive,
-            };
-            if policy.precedence == CtePrecedencePolicy::Exception
-                && let Some(conflict) = legacy::nested_conflict(plan.root(), policy)?
-            {
-                return Err(conflict);
-            }
-            let input = plan;
-            let owned;
-            let plan = if policy.precedence == CtePrecedencePolicy::Legacy {
-                let inlined = legacy::eliminate(plan.root(), policy)
-                    .map_err(|e| AnalysisError::new(e, plan.root().origin))?;
-                owned = Plan::try_new(inlined)
-                    .map_err(|e| AnalysisError::new(e, plan.root().origin))?;
-                &owned
-            } else {
-                plan
-            };
-            let bindings = bind::bind(plan, ctx).await?;
-            let metadata = started.elapsed();
-            let resolving = std::time::Instant::now();
-            let (root, output, securables, warnings, output_declared, output_comments) =
-                resolve::resolve(plan, ctx, &bindings)?;
-            unexecutable::check(&root, ctx.conf.time_type)?;
-            let resolved =
-                Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?;
-            let bind::Bindings {
-                pins,
-                epochs,
-                query_text,
-                reads_files,
-                ..
-            } = bindings;
-            Ok(AnalyzedPlan {
-                plan: resolved,
-                output,
-                output_declared,
-                output_comments,
-                pins,
-                securables,
-                input_key: input.structural_hash(),
-                context: fingerprint(ctx, epochs),
-                query_text,
-                reads_files,
-                timings: AnalysisTimings {
-                    metadata,
-                    resolve: resolving.elapsed(),
-                },
-                warnings,
-            })
-        })
+        Box::pin(analyze_with(plan, ctx, None))
     }
+}
+
+/// An analyzer that keeps the resolution of the last plan it analysed and starts the next analysis from
+/// it when that plan is the old one plus steps above it (design P3-T013a): a client that grows a plan
+/// step by step and asks for its schema after each resends the whole tree every time. One per session;
+/// results equal [`DefaultAnalyzer`]'s exactly, and Bind (metadata, versions, authorization) runs on every
+/// call.
+#[derive(Default)]
+pub struct CachingAnalyzer {
+    last: std::sync::Mutex<Option<Arc<prefix::PrefixEntry>>>,
+    warm_starts: std::sync::atomic::AtomicU64,
+}
+
+impl fmt::Debug for CachingAnalyzer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CachingAnalyzer").finish_non_exhaustive()
+    }
+}
+
+impl CachingAnalyzer {
+    /// An analyzer with nothing cached.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many analyses so far started from the kept prefix (for metrics and tests).
+    #[must_use]
+    pub fn warm_starts(&self) -> u64 {
+        self.warm_starts.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Analyzer for CachingAnalyzer {
+    fn analyze<'a>(
+        &'a self,
+        plan: &'a Plan,
+        ctx: &'a AnalysisContext,
+    ) -> BoxFuture<'a, Result<AnalyzedPlan, AnalysisError>> {
+        Box::pin(analyze_with(
+            plan,
+            ctx,
+            Some((&self.last, &self.warm_starts)),
+        ))
+    }
+}
+
+type PrefixSlot = std::sync::Mutex<Option<Arc<prefix::PrefixEntry>>>;
+
+async fn analyze_with(
+    plan: &Plan,
+    ctx: &AnalysisContext,
+    slot: Option<(&PrefixSlot, &std::sync::atomic::AtomicU64)>,
+) -> Result<AnalyzedPlan, AnalysisError> {
+    let started = std::time::Instant::now();
+    let policy = legacy::CtePolicy {
+        precedence: ctx.conf.cte_precedence,
+        case_sensitive: ctx.conf.case_sensitive,
+    };
+    if policy.precedence == CtePrecedencePolicy::Exception
+        && let Some(conflict) = legacy::nested_conflict(plan.root(), policy)?
+    {
+        return Err(conflict);
+    }
+    let input = plan;
+    let owned;
+    let plan = if policy.precedence == CtePrecedencePolicy::Legacy {
+        let inlined = legacy::eliminate(plan.root(), policy)
+            .map_err(|e| AnalysisError::new(e, plan.root().origin))?;
+        owned = Plan::try_new(inlined).map_err(|e| AnalysisError::new(e, plan.root().origin))?;
+        &owned
+    } else {
+        plan
+    };
+    // `window(..)` and `session_window(..)` calls of a plan that is not SQL text (SQL text is rewritten as
+    // Bind lowers it).
+    let windowed;
+    let plan = {
+        let root = time_window::rewrite(Arc::clone(plan.root()))?;
+        if Arc::ptr_eq(&root, plan.root()) {
+            plan
+        } else {
+            windowed =
+                Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?;
+            &windowed
+        }
+    };
+    let bindings = bind::bind(plan, ctx).await?;
+    let metadata = started.elapsed();
+    let resolving = std::time::Instant::now();
+    let context = fingerprint(ctx, bindings.epochs.clone());
+    let warm = slot
+        .and_then(|(s, _)| s.lock().ok().and_then(|g| g.clone()))
+        .filter(|e| e.fingerprint.as_ref() == Some(&context));
+    let (
+        root,
+        output,
+        mut securables,
+        warnings,
+        output_declared,
+        output_comments,
+        entry,
+        warm_started,
+        hinted,
+    ) = resolve::resolve(plan, ctx, &bindings, warm.as_deref(), slot.is_some())?;
+    // What each table read reads, from the final plan (P3-T062 review B1).
+    let reads = reads::column_reads(&root, &bindings, &hinted);
+    for (used, read) in securables.iter_mut().zip(&reads) {
+        used.columns.clone_from(&read.columns);
+    }
+    access::authorize_columns(
+        ctx,
+        &securables,
+        &reads,
+        &bindings.definer_only,
+        |securable, column| written::wrote_column(&root, plan.root(), &bindings, securable, column),
+        plan.root().origin,
+    )
+    .await?;
+    // What only a definer view's text reads is its owner's, not the principal's (P3-T062 §2.4).
+    if !bindings.definer_only.is_empty() {
+        securables = securables
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !bindings.definer_only.contains(i))
+            .map(|(_, u)| u)
+            .collect();
+    }
+    // What the analysis of the prefix this one started from already checked is not checked again.
+    let mut verified = prefix::Verified::start(
+        warm.as_deref()
+            .filter(|_| warm_started)
+            .and_then(|e| e.verified.as_ref()),
+        ctx.conf.time_type,
+    );
+    let max_time_precision = if ctx.profile >= SparkProfile::V4_3 {
+        krishiv_types::TypeGrammar::V4_3
+    } else {
+        krishiv_types::TypeGrammar::V4_2
+    }
+    .max_time_precision();
+    unexecutable::check_known(
+        &root,
+        ctx.conf.time_type,
+        max_time_precision,
+        &mut verified.unexecutable,
+    )?;
+    input_file::check(plan.root(), &bindings, ctx)?;
+    let resolved = Plan::try_new_known(Arc::clone(&root), &mut verified.heights)
+        .map_err(|e| AnalysisError::new(e, plan.root().origin))?;
+    verified.keep(root);
+    if let Some((slot, starts)) = slot {
+        if warm_started {
+            starts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        // Only a finished analysis is kept; any other leaves the slot as it was.
+        if let Ok(mut g) = slot.lock() {
+            *g = entry.map(|mut e| {
+                e.fingerprint = Some(context.clone());
+                e.verified = Some(verified);
+                Arc::new(e)
+            });
+        }
+    }
+    let bind::Bindings {
+        pins,
+        epochs: _,
+        query_text,
+        reads_files,
+        ..
+    } = bindings;
+    Ok(AnalyzedPlan {
+        plan: resolved,
+        output,
+        output_declared,
+        output_comments,
+        pins,
+        securables,
+        input_key: input.structural_hash(),
+        context,
+        query_text,
+        reads_files,
+        timings: AnalysisTimings {
+            metadata,
+            resolve: resolving.elapsed(),
+        },
+        warnings,
+        views: Vec::new(),
+    })
 }

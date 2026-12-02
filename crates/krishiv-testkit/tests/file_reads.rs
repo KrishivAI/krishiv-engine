@@ -109,6 +109,47 @@ fn class<T: std::fmt::Debug>(r: Result<T, KrishivError>) -> (ErrorClass, String)
     (e.error_class(), first)
 }
 
+/// `hf://` / `HF://` paths placed in the harness's in-memory store.
+#[derive(Debug)]
+struct HfPaths;
+
+impl PathLocator for HfPaths {
+    fn locate(&self, path: &str) -> krishiv_exec::Result<LocatedPath> {
+        let rest = path.get(5..).unwrap_or(path);
+        Ok(LocatedPath {
+            store: StoreId::new("memory://suite"),
+            path: Path::from(rest),
+            display: path.to_owned(),
+        })
+    }
+}
+
+/// KN-7: an `hf://` path that names no file is `PATH_NOT_FOUND` whatever the case of the scheme; the
+/// store has no listing, so it is never probed as a directory (here `d.parquet` is one in the store).
+#[test]
+fn an_hf_path_that_is_not_a_file_is_not_found_in_any_case() {
+    let env = Env::new(None).unwrap();
+    let fx = MockFixture::default();
+    let a = schema(&[("a", ArrowType::Int32)]);
+    env.write(&fx, "datasets/o/n/d.parquet/part-0", &a, &[ints(&a)], &[])
+        .unwrap();
+    env.write(&fx, "datasets/o/n/ok.parquet", &a, &[ints(&a)], &[])
+        .unwrap();
+    let r = reads(&env, vec![Arc::new(MockFormat)], Arc::new(HfPaths));
+    let none = BTreeMap::new();
+    for path in [
+        "hf://datasets/o/n/d.parquet",
+        "HF://datasets/o/n/d.parquet",
+        "hf://datasets/o/n/missing.parquet",
+        "HF://datasets/o/n/missing.parquet",
+    ] {
+        let got = env.block_on(r.listing("mock", &paths(&[path]), &none));
+        assert_eq!(class(got), (ErrorClass::PathNotFound, path.to_owned()));
+    }
+    let got = env.block_on(r.listing("mock", &paths(&["HF://datasets/o/n/ok.parquet"]), &none));
+    assert!(got.is_ok());
+}
+
 #[test]
 fn directories_list_like_spark() {
     let env = Env::new(None).unwrap();
@@ -161,14 +202,70 @@ fn directories_list_like_spark() {
         .block_on(r.infer("mock", &paths(&["/p"]), &none))
         .unwrap();
     assert_eq!(got.last().map(|c| c.name.as_str()), Some("k"));
-    // Any other subdirectory is refused.
+    // Any other subdirectory is skipped (Spark 4.2.0): alone it leaves no file.
     env.write(&fx, "q/plain/part-0", &a, &[ints(&a)], &[])
         .unwrap();
     let got = env.block_on(r.infer("mock", &paths(&["/q"]), &none));
-    assert_eq!(class(got).0, ErrorClass::KrishivUnsupportedFeature);
+    assert_eq!(class(got).0, ErrorClass::UnableToInferSchema);
+    // Beside a partition directory it conflicts.
+    env.write(&fx, "q/k=1/part-0", &a, &[ints(&a)], &[])
+        .unwrap();
+    let got = env.block_on(r.infer("mock", &paths(&["/q"]), &none));
+    assert_eq!(class(got).0, ErrorClass::ConflictingDirectoryStructures);
+    // Beside a file of the directory itself it is skipped.
+    env.write(&fx, "w/part-0", &a, &[ints(&a)], &[]).unwrap();
+    env.write(&fx, "w/plain/part-0", &a, &[ints(&a)], &[])
+        .unwrap();
+    let got = env.block_on(r.infer("mock", &paths(&["/w"]), &none));
+    assert!(got.is_ok());
+    let listing = env
+        .block_on(r.listing("mock", &paths(&["/w"]), &none))
+        .unwrap();
+    let names: Vec<_> = listing.files.iter().map(|f| f.path.to_string()).collect();
+    assert_eq!(names, ["w/part-0"]);
+    // A directory holding only `_metadata` is no leaf of the layout (`isDataPath`), and a
+    // `_metadata` file is not data.
+    env.write(&fx, "m/k=1/part-0", &a, &[ints(&a)], &[])
+        .unwrap();
+    env.put_raw(&Path::from("m/plain/_metadata"), b"junk".to_vec())
+        .unwrap();
+    env.put_raw(&Path::from("m/k=1/_common_metadata"), b"junk".to_vec())
+        .unwrap();
+    let listing = env
+        .block_on(r.listing("mock", &paths(&["/m"]), &none))
+        .unwrap();
+    let names: Vec<_> = listing.files.iter().map(|f| f.path.to_string()).collect();
+    assert_eq!(names, ["m/k=1/part-0"]);
+    // Partition directories below a plain one are a second base of the layout: a conflict, though
+    // the root's own file carries no partition.
+    env.write(&fx, "n/part-0", &a, &[ints(&a)], &[]).unwrap();
+    env.write(&fx, "n/plain/k=1/part-1", &a, &[ints(&a)], &[])
+        .unwrap();
+    let got = env.block_on(r.infer("mock", &paths(&["/n"]), &none));
+    assert_eq!(class(got).0, ErrorClass::ConflictingDirectoryStructures);
+    // `ignoreInvalidPartitionPaths` skips the plain directory beside partition directories.
+    let mut ignore = BTreeMap::new();
+    ignore.insert(
+        "ignoreInvalidPartitionPaths".to_owned(),
+        OptionValue::from_user("ignoreInvalidPartitionPaths", "true"),
+    );
+    let got = env.block_on(r.infer("mock", &paths(&["/q"]), &ignore));
+    assert!(got.is_ok());
+    let listing = env
+        .block_on(r.listing("mock", &paths(&["/q"]), &ignore))
+        .unwrap();
+    let names: Vec<_> = listing.files.iter().map(|f| f.path.to_string()).collect();
+    assert_eq!(names, ["q/k=1/part-0"]);
     // Credentials in paths (globs are expanded: see `partition_discovery` in krishiv-session).
     let got = env.block_on(r.infer("mock", &paths(&["s3://user:secret@bucket/k"]), &none));
     assert_eq!(class(got).0, ErrorClass::KrishivUnsupportedFeature);
+    // KN-7: `hf://` has no listing, so a directory or a glob is refused before any request.
+    for path in ["hf://datasets/o/n/dir/", "hf://datasets/o/n/dir/*.parquet"] {
+        let got = env.block_on(r.infer("json", &paths(&[path]), &none));
+        let (kind, param) = class(got);
+        assert_eq!(kind, ErrorClass::KrishivUnsupportedFeature, "{path}");
+        assert!(param.contains("only named files"), "{path}: {param}");
+    }
     // Paths come before the format: a missing path of a format without a
     // reader here is PATH_NOT_FOUND, an existing one of a Spark built-in
     // source without an implementation is unsupported.
@@ -206,11 +303,11 @@ fn directories_list_like_spark() {
     let analyzed = env.block_on(DefaultAnalyzer.analyze(&plan, &ctx)).unwrap();
     assert_eq!(analyzed.output[0].name, "a");
     // An unknown `USING` format is Spark's DATA_SOURCE_NOT_FOUND (42K02).
-    let read = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
-        format: "delta".to_owned(),
-        paths: paths(&["/d"]),
-        options: BTreeMap::new(),
-    }));
+    let read = LogicalPlan::new(PlanNode::Read(ReadSource::files(
+        "delta".to_owned(),
+        paths(&["/d"]),
+        BTreeMap::new(),
+    )));
     let e = env
         .block_on(DefaultAnalyzer.analyze(&Plan::try_new(read).unwrap(), &ctx))
         .unwrap_err();
@@ -285,11 +382,17 @@ fn parquet_types_and_options() {
     );
     // Options are parsed against the format's schema.
     let opt = |k: &str, v: &str| BTreeMap::from([(k.to_owned(), OptionValue::from_user(k, v))]);
-    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("binaryAsString", "maybe")));
+    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("pageIndex", "maybe")));
     assert_eq!(class(got).0, ErrorClass::KrishivInvalidFormatOptionValue);
-    // Merging the schemas of one file gives that file's schema.
-    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("MERGESCHEMA", " True")));
+    // Spark ignores a read option `binaryAsString` (only its session conf counts).
+    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("binaryAsString", "maybe")));
     assert_eq!(columns(got).len(), 3);
+    // Merging the schemas of one file gives that file's schema.
+    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("MERGESCHEMA", "True")));
+    assert_eq!(columns(got).len(), 3);
+    // `mergeSchema` is read with `toBoolean`: not trimmed.
+    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("mergeSchema", " true")));
+    assert_eq!(class(got).0, ErrorClass::KrishivInvalidFormatOptionValue);
     let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("mergeSchema", "false")));
     assert_eq!(columns(got).len(), 3);
     let (session, _) = Config::from_pairs([("spark.sql.parquet.mergeSchema", "true")]).unwrap();
@@ -325,11 +428,11 @@ fn the_analyzer_reads_parquet_paths() {
     let analyze = |plan: LogicalPlan| {
         env.block_on(DefaultAnalyzer.analyze(&Plan::try_new(plan).unwrap(), &ctx))
     };
-    let read = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
-        format: "parquet".to_owned(),
-        paths: paths(&["/t"]),
-        options: BTreeMap::new(),
-    }));
+    let read = LogicalPlan::new(PlanNode::Read(ReadSource::files(
+        "parquet".to_owned(),
+        paths(&["/t"]),
+        BTreeMap::new(),
+    )));
     let analyzed = analyze(read).unwrap();
     assert_eq!(analyzed.output.len(), 1);
     // Non-null in the file, nullable as Spark reads it.
@@ -356,7 +459,8 @@ fn local_files() {
     let store = StoreId::new("file");
     sched.register_store(
         store.clone(),
-        Arc::new(LocalFileSystem::new()) as Arc<dyn ObjectStore>,
+        Arc::new(krishiv_io::LocalDirsAsMissing::new(LocalFileSystem::new()))
+            as Arc<dyn ObjectStore>,
     );
     let r = FileReads::new(
         sched.context(),
@@ -375,7 +479,10 @@ fn local_files() {
     let got = rt.block_on(r.infer("parquet", &paths(&["nope"]), &none));
     assert_eq!(
         class(got),
-        (ErrorClass::PathNotFound, format!("file:{root}/nope"))
+        (
+            ErrorClass::PathNotFound,
+            format!("file:{}/nope", shown(&root))
+        )
     );
     let got = rt.block_on(r.infer("parquet", &paths(&[&format!("file://{root}/empty")]), &none));
     assert_eq!(class(got).0, ErrorClass::UnableToInferSchema);
@@ -387,6 +494,15 @@ fn write_parquet(path: &std::path::Path, batch: &RecordBatch) {
     let mut w = parquet::arrow::ArrowWriter::try_new(file, batch.schema(), None).unwrap();
     w.write(batch).unwrap();
     w.close().unwrap();
+}
+
+/// A local directory as the engine prints it in a location: as it is on Unix, `/C:/dir` for `C:\dir` on Windows.
+fn shown(root: &str) -> String {
+    if cfg!(windows) {
+        format!("/{}", root.replace('\\', "/"))
+    } else {
+        root.to_owned()
+    }
 }
 
 /// The tree `gen_file_read_probe.py` lays out under its root.
@@ -444,7 +560,8 @@ fn agrees_with_spark_on_the_file_read_probe() {
     let store = StoreId::new("file");
     sched.register_store(
         store.clone(),
-        Arc::new(LocalFileSystem::new()) as Arc<dyn ObjectStore>,
+        Arc::new(krishiv_io::LocalDirsAsMissing::new(LocalFileSystem::new()))
+            as Arc<dyn ObjectStore>,
     );
     let mut checked = 0;
     for case in fixture["cases"].as_array().unwrap() {
@@ -471,11 +588,11 @@ fn agrees_with_spark_on_the_file_read_probe() {
                 .map(|p| sub(p.as_str().unwrap()))
                 .collect();
             let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-            Plan::try_new(LogicalPlan::new(PlanNode::Read(ReadSource::Files {
-                format: "parquet".to_owned(),
-                paths: self::paths(&refs),
-                options: BTreeMap::new(),
-            })))
+            Plan::try_new(LogicalPlan::new(PlanNode::Read(ReadSource::files(
+                "parquet".to_owned(),
+                self::paths(&refs),
+                BTreeMap::new(),
+            ))))
             .unwrap()
         } else {
             let sql = sub(case["input"].as_str().unwrap());
@@ -511,7 +628,7 @@ fn agrees_with_spark_on_the_file_read_probe() {
             // Suggestions are ordered by their distance to the name, which
             // holds the root: compare them as a set.
             let normalize = |k: &str, v: &str| {
-                let v = v.replace(&root, "<root>");
+                let v = v.replace(&shown(&root), "<root>").replace(&root, "<root>");
                 if k == "proposal" {
                     let mut parts: Vec<&str> = v.split(", ").collect();
                     parts.sort_unstable();
@@ -566,5 +683,74 @@ fn concurrent_reads_keep_one_listing() {
     assert!(
         shown.contains("FileReads") && shown.contains("MemPaths"),
         "{shown}"
+    );
+}
+
+/// Cloud paths (`s3a://bucket/a/b`) placed in the harness's in-memory store, displayed as the
+/// URL parser displays them (scheme and authority as written).
+#[derive(Debug, Default)]
+struct CloudPaths;
+
+impl PathLocator for CloudPaths {
+    fn locate(&self, path: &str) -> krishiv_exec::Result<LocatedPath> {
+        let url = krishiv_io::parse_object_url(path)?;
+        Ok(LocatedPath {
+            store: StoreId::new("memory://suite"),
+            path: url.key,
+            display: url.display,
+        })
+    }
+}
+
+#[test]
+fn a_listing_keeps_the_root_each_read_path_was_written_with() {
+    let env = Env::new(None).unwrap();
+    let fx = MockFixture::default();
+    let a = schema(&[("a", ArrowType::Int32)]);
+    env.write(&fx, "d/part-0", &a, &[ints(&a)], &[]).unwrap();
+    env.write(&fx, "e/part-0", &a, &[ints(&a)], &[]).unwrap();
+    let r = reads(&env, vec![Arc::new(MockFormat)], Arc::new(CloudPaths));
+    let none = BTreeMap::new();
+    let store = StoreId::new("memory://suite");
+    // Each file prints under the spelling of the read path that listed it: a Spark 4.2.0 run
+    // keeps the scheme written (`S3A://bucket/dir` prints `s3a://bucket/dir/...`; `s3://` with
+    // `fs.s3.impl` set prints `s3://`), and a glob's directory gives its files' root.
+    for (read, want) in [
+        (&["S3A://bucket/d"][..], &[("d/part-0", "s3a://bucket")][..]),
+        (
+            &["s3a://bucket/e*"][..],
+            &[("e/part-0", "s3a://bucket")][..],
+        ),
+        (
+            &["s3://bucket/d", "s3a://bucket/e"][..],
+            &[("d/part-0", "s3://bucket"), ("e/part-0", "s3a://bucket")][..],
+        ),
+    ] {
+        let listing = env
+            .block_on(r.listing("mock", &paths(read), &none))
+            .unwrap();
+        let got: Vec<(String, Option<&str>)> = listing
+            .files
+            .iter()
+            .map(|f| (f.path.to_string(), listing.path_roots.root(&store, &f.path)))
+            .collect();
+        let want: Vec<(String, Option<&str>)> = want
+            .iter()
+            .map(|(p, r)| ((*p).to_owned(), Some(*r)))
+            .collect();
+        assert_eq!(got, want, "{read:?}");
+    }
+    // A local read has no root: its files print under the store id (`file:`).
+    let local = reads(
+        &env,
+        vec![Arc::new(MockFormat)],
+        Arc::new(MemPaths::default()),
+    );
+    let listing = env
+        .block_on(local.listing("mock", &paths(&["/d"]), &none))
+        .unwrap();
+    assert_eq!(
+        listing.path_roots.root(&store, &Path::from("d/part-0")),
+        None
     );
 }

@@ -15,7 +15,10 @@ use krishiv_kernels::KernelError;
 use krishiv_kernels::Operand;
 use krishiv_kernels::string;
 
-use super::args::{Bin, Prim, Str};
+use krishiv_common::error::KrishivError;
+
+use super::args::{Bin, Inputs, Prim, Str, to_utf8};
+use super::array_edit::{list_of, span, too_long};
 use super::string::{shape, utf8};
 use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
 
@@ -41,6 +44,9 @@ pub(super) const NAMES: &[&str] = &[
     "__locate_lcase",
     "__find_in_set_lcase",
     "__trim_collated",
+    "__icu_case",
+    "__like_fold",
+    "__like_fold_pattern",
     "__replace_lcase",
     "__translate_lcase",
     "__split_part_lcase",
@@ -58,6 +64,13 @@ pub(super) const NAMES: &[&str] = &[
 /// Binds the character function `name`.
 pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyResult {
     let listed = listed(NAMES, name)?;
+    if listed == "reverse"
+        && let Some(binding) = args
+            .first()
+            .and_then(|a| super::array_shape::reverse_binding(&a.data_type()))
+    {
+        return Some((listed, Ok(binding)));
+    }
     let shape = shape(args);
     let ansi = opts.ansi;
     let ctx = opts.kernel;
@@ -132,6 +145,17 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             let out = string::locate(sub.operand(), s.operand(), one)?;
             Ok(Arc::new(out) as ArrayRef)
         }),
+        // `instr(str, substr, pos[, occurrence])` (Spark 4.3).
+        ("instr", "SSI" | "SSII") => {
+            let with_occurrence = shape.len() == 4;
+            Binding::new(int, move |x| {
+                let (s, sub, pos) = (x.str(0)?, x.str(1)?, x.int(2)?);
+                let occurrence = with_occurrence.then(|| x.int(3)).transpose()?;
+                let occurrence = occurrence.as_ref().map_or(one, Prim::operand);
+                let out = string::instr_nth(s.operand(), sub.operand(), pos.operand(), occurrence)?;
+                Ok(Arc::new(out) as ArrayRef)
+            })
+        }
         ("__find_in_set_lcase", "SS") => Binding::new(int, |x| {
             let (w, s) = (x.str(0)?, x.str(1)?);
             Ok(Arc::new(string::find_in_set_lcase(w.operand(), s.operand())?) as ArrayRef)
@@ -178,6 +202,26 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 mode.operand(),
                 s.operand(),
                 chars.operand(),
+            )?))
+        }),
+        ("__icu_case", "IIS") => Binding::new(DataType::Utf8, |x| {
+            let (upper, id, s) = (x.int(0)?, x.int(1)?, x.str(2)?);
+            Ok(utf8(string::icu_case(
+                upper.operand(),
+                id.operand(),
+                s.operand(),
+            )?))
+        }),
+        ("__like_fold", "IS") => Binding::new(DataType::Utf8, |x| {
+            let (ilike, s) = (x.int(0)?, x.str(1)?);
+            Ok(utf8(string::like_fold(ilike.operand(), s.operand())?))
+        }),
+        ("__like_fold_pattern", "ISS") => Binding::new(DataType::Utf8, |x| {
+            let (ilike, s, esc) = (x.int(0)?, x.str(1)?, x.str(2)?);
+            Ok(utf8(string::like_fold_pattern(
+                ilike.operand(),
+                s.operand(),
+                esc.operand(),
             )?))
         }),
         ("__replace_lcase", "SSS") => Binding::new(DataType::Utf8, |x| {
@@ -283,7 +327,77 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 Ok(utf8(string::concat_ws(sep.operand(), &operands)?))
             })
         }
+        ("concat_ws", s) if s.starts_with('S') && s.chars().all(|c| c == 'S' || c == 'A') => {
+            let count = shape.len();
+            Binding::new(DataType::Utf8, move |x| concat_ws_arrays(x, count))
+        }
         _ => return Some((listed, Err(bad_types(listed, args)))),
     };
     Some((listed, Ok(binding)))
+}
+
+/// `concat_ws(sep, str | array<str>, ...)` with at least one array argument:
+/// the non-NULL strings and the non-NULL elements of the non-NULL arrays,
+/// joined by `sep`; NULL only when `sep` is.
+fn concat_ws_arrays(x: &Inputs<'_>, count: usize) -> Result<ArrayRef, KrishivError> {
+    enum Part {
+        Text(StringArray),
+        List(arrow_array::ListArray, StringArray),
+    }
+    let seps = x.strings(0)?;
+    let mut parts = Vec::with_capacity(count);
+    for i in 1..count {
+        let c = x.column(i)?;
+        parts.push(if matches!(c.data_type(), DataType::List(_)) {
+            let list = list_of(&c, "concat_ws")?.clone();
+            let values = to_utf8(list.values().as_ref())?;
+            Part::List(list, values)
+        } else {
+            Part::Text(to_utf8(c.as_ref())?)
+        });
+    }
+    let mut out = arrow_array::builder::StringBuilder::with_capacity(x.rows(), 0);
+    let mut text = String::new();
+    let mut total = 0usize;
+    for row in 0..x.rows() {
+        if seps.is_null(row) {
+            out.append_null();
+            continue;
+        }
+        let sep = seps.value(row);
+        text.clear();
+        let mut first = true;
+        let mut push = |piece: &str| {
+            if !first {
+                text.push_str(sep);
+            }
+            first = false;
+            text.push_str(piece);
+        };
+        for part in &parts {
+            match part {
+                Part::Text(a) => {
+                    if a.is_valid(row) {
+                        push(a.value(row));
+                    }
+                }
+                Part::List(list, values) => {
+                    if list.is_valid(row) {
+                        let (start, len) = span(list, row);
+                        for at in start..start + len {
+                            if values.is_valid(at) {
+                                push(values.value(at));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        total = total.saturating_add(text.len());
+        if i32::try_from(total).is_err() {
+            return Err(too_long("concat_ws", total));
+        }
+        out.append_value(&text);
+    }
+    Ok(Arc::new(out.finish()))
 }

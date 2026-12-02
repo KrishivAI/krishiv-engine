@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use arrow_array::{Array, Int64Array};
 use arrow_row::Rows;
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
@@ -12,6 +13,7 @@ use krishiv_io::{FilterId, KeyFilter};
 use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
 
+use super::bound::TopBound;
 use super::finalized;
 use super::keys::{KeyEncoder, SortKey};
 use super::merge::interleave_batches;
@@ -71,6 +73,8 @@ pub struct TopN {
     max_retained: AtomicU64,
     first_key: Option<SortKey>,
     bound: Option<(Arc<dyn ValueService>, FilterId)>,
+    /// The bound a grouped aggregate below tests its output against.
+    output_bound: Option<Arc<TopBound>>,
 }
 
 impl TopN {
@@ -105,6 +109,7 @@ impl TopN {
             max_retained: AtomicU64::new(0),
             first_key: keys.first().copied(),
             bound: None,
+            output_bound: None,
         })
     }
 
@@ -113,6 +118,42 @@ impl TopN {
     pub fn with_bound(mut self, values: Arc<dyn ValueService>, id: FilterId) -> Self {
         self.bound = Some((values, id));
         self
+    }
+
+    /// The same top-N, offering the first key of the last row it keeps to
+    /// `bound`, which the grouped aggregate below tests (`bound.rs`). The
+    /// first key must be a 64-bit integer column.
+    #[must_use]
+    pub(crate) fn with_output_bound(mut self, bound: Arc<TopBound>) -> Self {
+        self.output_bound = Some(bound);
+        self
+    }
+
+    /// Offers the first key of the last row of `batch` to the aggregate
+    /// below, when that many rows are kept and the key isn't null.
+    fn offer_output_bound(&self, batch: &Batch) -> Result<()> {
+        let (Some(bound), Some(key)) = (&self.output_bound, self.first_key) else {
+            return Ok(());
+        };
+        let rows = batch.num_rows();
+        if rows < self.keep {
+            return Ok(());
+        }
+        let column = batch
+            .data()
+            .columns()
+            .get(key.column)
+            .and_then(|c| c.as_any().downcast_ref::<Int64Array>())
+            .ok_or_else(|| {
+                internal(format!(
+                    "TopN key {} is not a 64-bit integer column",
+                    key.column
+                ))
+            })?;
+        if column.is_valid(rows - 1) {
+            bound.offer(column.value(rows - 1));
+        }
+        Ok(())
     }
 
     /// Offers the first key of the last row of `batch`, when that many rows
@@ -219,6 +260,12 @@ impl Sink for TopN {
         "TopN"
     }
 
+    /// Each driver keeps its own top rows; `combine` merges them, and under
+    /// lanes it runs in lane order, so ties resolve the same at any thread count.
+    fn lane_safe(&self) -> bool {
+        true
+    }
+
     fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
         Ok(Arc::new(TopGlobal::default()))
     }
@@ -279,6 +326,7 @@ impl Sink for TopN {
         reservation.shrink(old);
         self.retained(batch.num_rows());
         self.offer_bound(&batch, l.top.as_ref())?;
+        self.offer_output_bound(&batch)?;
         l.top = Some(Top {
             batch,
             rows: new_rows,
@@ -382,5 +430,52 @@ impl Source for TopN {
             Ok(Some(out))
         })();
         Box::pin(std::future::ready(next))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
+    use arrow_schema::{Field, Schema};
+    use krishiv_types::batch::Batch;
+
+    use super::super::bound::TopBound;
+    use super::super::keys::SortKey;
+    use super::TopN;
+
+    fn batch(key: ArrayRef) -> Batch {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "k",
+            key.data_type().clone(),
+            true,
+        )]));
+        Batch::new(RecordBatch::try_new(schema, vec![key]).unwrap())
+    }
+
+    #[test]
+    fn an_output_bound_on_a_key_that_is_not_int64_is_an_internal_error() {
+        let b = batch(Arc::new(Int32Array::from(vec![3, 1])));
+        let top = TopN::new(b.data().schema(), &[SortKey::desc(0)], 0, 2)
+            .unwrap()
+            .with_output_bound(Arc::new(TopBound::new(true)));
+        let err = top.offer_output_bound(&b).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("TopN key 0 is not a 64-bit integer column"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_null_last_key_offers_no_bound() {
+        let bound = Arc::new(TopBound::new(true));
+        let b = batch(Arc::new(Int64Array::from(vec![Some(3), None])));
+        let top = TopN::new(b.data().schema(), &[SortKey::desc(0)], 0, 2)
+            .unwrap()
+            .with_output_bound(Arc::clone(&bound));
+        top.offer_output_bound(&b).unwrap();
+        assert!(bound.test().is_none());
     }
 }

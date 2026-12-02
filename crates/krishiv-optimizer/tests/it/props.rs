@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use krishiv_optimizer::{optimize, optimize_with};
+use krishiv_optimizer::{optimize, optimize_as_written, optimize_with};
 use krishiv_plan::{
     AttrId, Builtin, Expr, ExprNode, FunctionId, Grouping, JoinCondition, JoinKind, LogicalPlan,
     PlanNode, ResolvedExpr,
@@ -28,6 +28,9 @@ pub(crate) enum Ty {
 pub(crate) struct Gen {
     r: Rng,
     alias: usize,
+    /// Mostly inner joins, on two integer columns where both sides have two (prune first's
+    /// composite-key gate); off, the generator draws exactly as before.
+    composite: bool,
 }
 
 type Scope = Vec<(String, Ty)>;
@@ -37,6 +40,15 @@ impl Gen {
         Self {
             r: Rng(seed | 1),
             alias: 0,
+            composite: false,
+        }
+    }
+
+    /// [`Self::new`] drawing inner joins on composite keys ([`Self::composite`]'s field).
+    pub(crate) fn composite(seed: u64) -> Self {
+        Self {
+            composite: true,
+            ..Self::new(seed)
         }
     }
 
@@ -95,7 +107,11 @@ impl Gen {
     }
 
     fn from(&mut self, depth: u32) -> (String, Scope) {
-        let roll = if depth == 0 { 0 } else { self.r.range(0, 2) };
+        let roll = match depth {
+            0 => 0,
+            _ if self.composite => 2,
+            _ => self.r.range(0, 2),
+        };
         if roll == 2 {
             let (left, ls) = self.from(depth - 1);
             let (right, rs) = self.relation(depth - 1);
@@ -108,12 +124,25 @@ impl Gen {
                 "LEFT SEMI JOIN",
                 "LEFT ANTI JOIN",
             ];
-            let kind = kinds[usize::try_from(self.r.range(0, 6)).unwrap()];
+            let kind = if self.composite && self.chance(80) {
+                "JOIN"
+            } else {
+                kinds[usize::try_from(self.r.range(0, 6)).unwrap()]
+            };
             let both: Scope = ls.iter().chain(&rs).cloned().collect();
             let on = if kind == "CROSS JOIN" {
                 String::new()
             } else {
                 let key = match (self.col(&ls, Some(Ty::Int)), self.col(&rs, Some(Ty::Int))) {
+                    (Some((l, _)), Some((r, _))) if self.composite => {
+                        let second = (self.col(&ls, Some(Ty::Int)), self.col(&rs, Some(Ty::Int)));
+                        match second {
+                            (Some((l2, _)), Some((r2, _))) if l2 != l && r2 != r => {
+                                format!("{l} = {r} AND {l2} = {r2}")
+                            }
+                            _ => format!("{l} = {r}"),
+                        }
+                    }
                     (Some((l, _)), Some((r, _))) => format!("{l} = {r}"),
                     _ => self.pred(&both, 1),
                 };
@@ -372,6 +401,30 @@ proptest! {
     }
 }
 
+/// Seed 12016891243311386888 of `random_queries_reach_the_lowest_operator`: `x4`'s `c1` and
+/// `c2` are both `x5.a`, so the equality join ordering derives for them reads `c1 = c2` over
+/// `Shift (Project [a AS c1, a AS c2])`. Estimated as two columns it made `x4` one row
+/// (`1 / NDV`) and the plan put it on the build side; the next optimization read the same
+/// conjunct as `a = a` (every non-NULL row), a million rows, and swapped the join: not a
+/// fixed point. The renames now hold through a `Shift`.
+#[test]
+fn a_shifted_pair_of_renames_is_one_column_for_the_estimate() {
+    let sql = "SELECT x1.c0 AS c0 FROM (SELECT x3.b AS c0 FROM u AS x2 FULL JOIN t AS x3 \
+               ON x2.a = x3.c AND (coalesce(x2.d, 'y') = 'y' OR x3.b IS NULL) \
+               LEFT JOIN (SELECT x5.c AS c0, x5.a AS c1, x5.a AS c2 FROM t AS x5) AS x4 \
+               ON x2.a = x4.c1 WHERE x4.c2 = x2.a) AS x1 \
+               WHERE ((x1.c0 = 'y' OR x1.c0 IS NOT NULL) OR x1.c0 IN ('y', 'y'))";
+    let plan = support::resolve(sql, &support::ctx());
+    let optimized = optimize(&plan).unwrap();
+    let again = optimize(&optimized).unwrap();
+    assert!(
+        again.structurally_eq(&optimized),
+        "not a fixed point:\n{}\n{}",
+        optimized.root(),
+        again.root()
+    );
+}
+
 /// Seed 3096671712105701144 of `random_queries_reach_the_lowest_operator`:
 /// join ordering regroups `x2 x x3 x x4` so the `WHERE` disjunction sits on
 /// a join with `x3 x x4` as one side, which implies `(x4.a IN (-2, 2) or
@@ -485,6 +538,32 @@ fn common_subexpression_elimination_leaves_nothing_to_prune() {
 #[test]
 fn an_implied_filter_already_held_keeps_the_input_shared() {
     let seed = 11_392_797_822_206_781_768_u64;
+    let sql = Gen::new(seed).top();
+    let plan = support::resolve(&sql, &support::ctx());
+    let optimized = optimize(&plan).unwrap();
+    let again = optimize(&optimized).unwrap();
+    assert!(
+        again.structurally_eq(&optimized),
+        "{sql}: not a fixed point:\n{}\n{}",
+        optimized.root(),
+        again.root()
+    );
+    let db = data::small(seed);
+    assert_eq!(
+        eval::rows(&db, optimized.root()),
+        eval::rows(&db, plan.root()),
+        "{sql}"
+    );
+}
+
+/// Seed 13405315040370503962 of `random_queries_reach_the_lowest_operator`:
+/// nothing above a cross join's side reads its aggregate, so pruning keeps one
+/// column for the row count. After common-subexpression elimination replaced
+/// the filter's `c0 IS NOT NULL`, the next run saw `c0` read by no one and
+/// kept another column, so the plan was not a fixed point.
+#[test]
+fn the_column_kept_for_the_row_count_is_stable() {
+    let seed = 13_405_315_040_370_503_962_u64;
     let sql = Gen::new(seed).top();
     let plan = support::resolve(&sql, &support::ctx());
     let optimized = optimize(&plan).unwrap();
@@ -679,6 +758,48 @@ fn a_swapped_equality_pushed_into_a_join_is_a_repeat() {
     );
 }
 
+/// Seed 17412558634505325946 of `random_queries_reach_the_lowest_operator`:
+/// the inferred `isnotnull` on `x3` narrows the `FULL JOIN` to a right outer
+/// join whose null-supplying side is `x1 JOIN x2 ON x1.a = x2.a`; its `ON`
+/// conjunct `x1.a IN (3, 1)` was pushed to `x1` only in the final tidy; a
+/// second optimization moved it across the inner equality to `x2` as well,
+/// which the first had not, so the plan was not a fixed point.
+#[test]
+fn an_outer_join_on_conjunct_crosses_an_inner_equality_once() {
+    fixed_point_with_rows(
+        17_412_558_634_505_325_946,
+        &Gen::new(17_412_558_634_505_325_946).top(),
+    );
+}
+
+/// The same query without join ordering (`optimize_as_written`, no
+/// statistics): the inferred filters and the rewrite batch alternate until the
+/// rule adds nothing, so a second run of the same path leaves the plan alone.
+#[test]
+fn as_written_an_outer_join_on_conjunct_crosses_an_inner_equality_once() {
+    let seed = 17_412_558_634_505_325_946_u64;
+    let sql = Gen::new(seed).top();
+    let plan = support::resolve(&sql, &support::ctx());
+    let optimized = optimize_as_written(&plan).unwrap();
+    assert_eq!(
+        optimized.root().resolved_output(),
+        plan.root().resolved_output()
+    );
+    let again = optimize_as_written(&optimized).unwrap();
+    assert!(
+        again.structurally_eq(&optimized),
+        "{sql}: not a fixed point:\n{}\n{}",
+        optimized.root(),
+        again.root()
+    );
+    let db = data::small(seed);
+    assert_eq!(
+        eval::rows(&db, optimized.root()),
+        eval::rows(&db, plan.root()),
+        "{sql}"
+    );
+}
+
 /// Seed 11649424267131205810 of `random_queries_reach_the_lowest_operator`:
 /// join ordering derived the class equality `c0 = c2` over an input
 /// `Project [(a + 1) AS c0, ..., a AS c2]` and estimated it as column =
@@ -839,3 +960,107 @@ fn an_inner_join_below_a_left_join_keeps_its_input_order() {
          WHERE (x1.c1 IS NOT NULL AND NOT (x1.c0 <> x4.a))",
     );
 }
+
+/// Seed 14415185471139882126 of `random_queries_reach_the_lowest_operator` (#930 run
+/// 44990348007): a filter above an aggregate over a `FULL JOIN` whose `ON` holds a one-side
+/// conjunct.
+#[test]
+fn a_filter_over_a_full_join_aggregate_reaches_a_fixed_point() {
+    let sql = "SELECT * FROM (SELECT x1.c1 AS c0, x1.c0 AS c1 FROM (SELECT x2.c1 AS c0, \
+               count(*) AS c1 FROM (SELECT x3.c + 1 AS c0, x3.c AS c1 FROM t AS x3 FULL JOIN \
+               t AS x4 ON x3.c = x4.c AND coalesce(x3.b, 'x') = 'z') AS x2 \
+               WHERE (x2.c0 IN (2, 3) AND x2.c0 = x2.c1) GROUP BY x2.c1) AS x1 \
+               WHERE x1.c1 < -2) ORDER BY c0, c1 LIMIT 4";
+    let plan = support::resolve(sql, &support::ctx());
+    let optimized = optimize(&plan).unwrap();
+    let again = optimize(&optimized).unwrap();
+    assert!(
+        again.structurally_eq(&optimized),
+        "not a fixed point:\n{}\n{}",
+        optimized.root(),
+        again.root()
+    );
+}
+
+/// [`support::AllDistinct`] with every column clustered in its files (`unit_spread` 0), so the
+/// prune-first gate (perf lever D1a) opens wherever the largest input joins another on a
+/// composite key.
+#[derive(Debug)]
+struct ClusteredEverywhere;
+
+impl krishiv_optimizer::Statistics for ClusteredEverywhere {
+    fn table(&self, scan: &krishiv_plan::Scan) -> Option<krishiv_optimizer::TableStats> {
+        support::AllDistinct.table(scan)
+    }
+
+    fn unit_spread(&self, _: &krishiv_plan::Scan, _: &str) -> Option<f64> {
+        Some(0.0)
+    }
+}
+
+/// Prune first over generated queries (review of D1a, finding 1): with every column clustered,
+/// the blocked enumeration runs on every tree whose largest input has a composite-key edge. Each
+/// plan keeps the unoptimized plan's output and rows and is a fixed point, and the choice is
+/// taken on some of the queries, so the check is not vacuous.
+#[test]
+fn random_queries_keep_their_rows_when_prune_first_is_taken() {
+    use krishiv_common::config::Config;
+    use krishiv_udf_sdk::UdfLibrary;
+
+    let ctx = support::ctx();
+    // A session configuration turns on the config-gated rules too; `ShareFilteredScan` is not a
+    // fixed point on every generated query under these statistics (seed 49, no inner join) and
+    // is not what this test checks.
+    let mut config = Config::new();
+    config
+        .set("krishiv.optimizer.shareFilteredScans", "false")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let udfs = UdfLibrary::new();
+    let mut taken = 0;
+    for seed in 0..PRUNE_FIRST_SEEDS {
+        let sql = Gen::composite(seed).top();
+        let plan = support::resolve(&sql, &ctx);
+        let (optimized, steps) = krishiv_optimizer::optimize_traced_with_udfs(
+            &plan,
+            &ClusteredEverywhere,
+            &udfs,
+            &config,
+        )
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        taken += steps
+            .iter()
+            .filter(|s| s.rule == "JoinOrder" && s.note.contains("prune_first=taken"))
+            .count();
+        assert_eq!(
+            optimized.root().resolved_output(),
+            plan.root().resolved_output(),
+            "{sql}"
+        );
+        let (again, _) = krishiv_optimizer::optimize_traced_with_udfs(
+            &optimized,
+            &ClusteredEverywhere,
+            &udfs,
+            &config,
+        )
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(
+            again.structurally_eq(&optimized),
+            "{sql}: not a fixed point:\n{}\n{}",
+            optimized.root(),
+            again.root()
+        );
+        let db = data::small(seed);
+        assert_eq!(
+            eval::rows(&db, optimized.root()),
+            eval::rows(&db, plan.root()),
+            "seed {seed}: {sql}"
+        );
+    }
+    assert!(
+        taken > 0,
+        "prune first was taken on none of {PRUNE_FIRST_SEEDS} queries"
+    );
+}
+
+/// The generated queries [`random_queries_keep_their_rows_when_prune_first_is_taken`] plans.
+const PRUNE_FIRST_SEEDS: u64 = 2000;

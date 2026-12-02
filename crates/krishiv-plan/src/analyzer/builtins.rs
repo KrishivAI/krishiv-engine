@@ -45,6 +45,13 @@ impl FunctionRegistry for BuiltinFunctions {
         let [name] = name else {
             return FunctionLookup::NotFound;
         };
+        // Spark 4.3's `LOCALTIME[(p)]` is `current_time` (`SqlBaseParser.g4` `currentLike`), and
+        // so named.
+        let name = if profile >= SparkProfile::V4_3 && name.eq_ignore_ascii_case("localtime") {
+            "current_time"
+        } else {
+            name.as_str()
+        };
         match self.0.lookup(name, profile) {
             Lookup::Found(def) => FunctionLookup::Found(FunctionEntry {
                 id: FunctionId::Registry {
@@ -91,6 +98,10 @@ pub(super) enum NamedDefault {
     Null,
     /// A string literal default (as `mask`'s replacements do).
     Text(&'static str),
+    /// A boolean literal default (as `variant_set`'s `create_if_missing` does).
+    Bool(bool),
+    /// An `INT` literal default (as the Tuple sketches' `lgNomEntries` does).
+    Int(i32),
 }
 
 /// The named-parameter signature of the functions Spark 4.2 documents with
@@ -99,7 +110,7 @@ pub(super) enum NamedDefault {
 /// calls reorder and then fail as unsupported). Any other function rejects
 /// named arguments with `NAMED_PARAMETERS_NOT_SUPPORTED`.
 pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
-    use NamedDefault::{Null, Required, Text};
+    use NamedDefault::{Bool, Int, Null, Required, Text};
     const MASK: &[NamedParam] = &[
         NamedParam {
             name: "str",
@@ -140,9 +151,119 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
             default: Required,
         },
     ];
+    // Spark 4.3's `CounterDiffExpressionBuilder`: `value`, then an optional `start_time`.
+    const COUNTER_DIFF: &[NamedParam] = &[
+        NamedParam {
+            name: "value",
+            default: Required,
+        },
+        NamedParam {
+            name: "start_time",
+            default: Null,
+        },
+    ];
+    // Spark 4.3's `VariantSet` / `TryVariantSet` and `VariantStripNulls` builders declare `functionSignature`.
+    const VARIANT_SET: &[NamedParam] = &[
+        NamedParam {
+            name: "v",
+            default: Required,
+        },
+        NamedParam {
+            name: "path",
+            default: Required,
+        },
+        NamedParam {
+            name: "val",
+            default: Required,
+        },
+        NamedParam {
+            name: "create_if_missing",
+            default: Bool(true),
+        },
+    ];
+    const VARIANT_STRIP_NULLS: &[NamedParam] = &[
+        NamedParam {
+            name: "v",
+            default: Required,
+        },
+        NamedParam {
+            name: "include_arrays",
+            default: Bool(true),
+        },
+    ];
+    const TUPLE_SKETCH_AGG: &[NamedParam] = &[
+        NamedParam {
+            name: "key",
+            default: Required,
+        },
+        NamedParam {
+            name: "summary",
+            default: Required,
+        },
+        NamedParam {
+            name: "lgNomEntries",
+            default: Int(12),
+        },
+        NamedParam {
+            name: "mode",
+            default: Text("sum"),
+        },
+    ];
+    const TUPLE_UNION_AGG: &[NamedParam] = &[
+        NamedParam {
+            name: "child",
+            default: Required,
+        },
+        NamedParam {
+            name: "lgNomEntries",
+            default: Int(12),
+        },
+        NamedParam {
+            name: "mode",
+            default: Text("sum"),
+        },
+    ];
+    const TUPLE_BINARY: &[NamedParam] = &[
+        NamedParam {
+            name: "first",
+            default: Required,
+        },
+        NamedParam {
+            name: "second",
+            default: Required,
+        },
+        NamedParam {
+            name: "lgNomEntries",
+            default: Int(12),
+        },
+        NamedParam {
+            name: "mode",
+            default: Text("sum"),
+        },
+    ];
+    // Spark 4.3 declares one parameter for each generator.
+    const EXPLODE: &[NamedParam] = &[NamedParam {
+        name: "collection",
+        default: Required,
+    }];
+    const INLINE: &[NamedParam] = &[NamedParam {
+        name: "input",
+        default: Required,
+    }];
     match name.to_ascii_lowercase().as_str() {
+        "explode" | "explode_outer" | "posexplode" | "posexplode_outer" => Some(EXPLODE),
+        "inline" | "inline_outer" => Some(INLINE),
+        "variant_set" | "try_variant_set" => Some(VARIANT_SET),
+        "variant_strip_nulls" => Some(VARIANT_STRIP_NULLS),
         "mask" => Some(MASK),
+        "counter_diff" => Some(COUNTER_DIFF),
         "count_min_sketch" => Some(COUNT_MIN_SKETCH),
+        "tuple_sketch_agg_double" | "tuple_sketch_agg_integer" => Some(TUPLE_SKETCH_AGG),
+        "tuple_union_agg_double" | "tuple_union_agg_integer" => Some(TUPLE_UNION_AGG),
+        "tuple_union_double"
+        | "tuple_union_integer"
+        | "tuple_union_theta_double"
+        | "tuple_union_theta_integer" => Some(TUPLE_BINARY),
         _ => None,
     }
 }

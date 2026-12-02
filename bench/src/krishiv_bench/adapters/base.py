@@ -42,6 +42,7 @@ class Measure:
     rchar: int | None = None  # bytes requested by read syscalls, page-cache hits included
     read_bytes: int | None = None  # bytes fetched from the storage layer (0 for a fully cached run)
     syscr: int | None = None  # read syscalls
+    write_bytes: int | None = None  # bytes sent to the storage layer (the engine's spill)
 
 
 def check_query(query: Query) -> Query:
@@ -71,6 +72,9 @@ class Engine(ABC):
     last_peak_rss_bytes: int | None = None
     # User + system CPU seconds of the engine's process tree during the last ``timed_run``; ``None`` when not measured.
     last_cpu_seconds: float | None = None
+    # Bytes the engine's process tree wrote to storage during the last ``timed_run`` (its spill); ``None`` when not
+    # measured.
+    last_write_bytes: int | None = None
 
     @abstractmethod
     def version(self) -> str: ...
@@ -122,6 +126,16 @@ class Engine(ABC):
 
     def cancel(self) -> None:  # noqa: B027  # optional hook, default no-op
         """Best-effort abort of the in-flight query (called from another thread on timeout)."""
+
+    def release_result(self) -> None:
+        """Drops the result the last ``timed_run`` kept, so it is in no later measurement window."""
+        self._pending = None
+
+    def mark(self, label: str) -> None:  # noqa: B027  # optional hook, default no-op
+        """Runs an untimed marker statement naming the next run (session modes: pairs ``system.queries`` rows)."""
+
+    def flush_query_log(self) -> None:  # noqa: B027  # optional hook, default no-op
+        """Writes the engine's own statement timings gathered since the last flush (see ``query_log``)."""
 
     def begin_measure(self) -> None:  # noqa: B027  # optional hook, default no-op
         pass

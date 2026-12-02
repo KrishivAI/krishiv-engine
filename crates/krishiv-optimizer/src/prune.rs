@@ -9,24 +9,28 @@
 //! extra columns get a projection. The root's output never changes; CTE
 //! definitions and scalar and `IN` subquery plans keep their whole output.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::expr::{AddrMap, AddrSet};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use krishiv_plan::{
-    BoundColumn, Expr, ExprNode, Grouping, JoinCondition, LogicalPlan, PlanNode, ResolvedExpr,
-    Scan, SubqueryKind,
+    BoundColumn, Expr, ExprNode, Grouping, JoinCondition, LogicalPlan, Origin, PlanNode,
+    ReadSource, ResolvedExpr, Scan, SubqueryKind,
 };
 
 use crate::expr::{Attrs, column, output_of, references_into};
+use crate::stats::Statistics;
 
-/// `root` with unused columns pruned.
-pub(crate) fn prune(root: &Arc<LogicalPlan>) -> Arc<LogicalPlan> {
+/// `root` with unused columns pruned. `stats` says which table scans can be
+/// read with no column at all (see [`reads_rows_without_columns`]).
+pub(crate) fn prune(root: &Arc<LogicalPlan>, stats: Option<&dyn Statistics>) -> Arc<LogicalPlan> {
     let graph = Graph::new(root);
     let req = graph.requirements();
     let mut pass = Rewrite {
         graph: &graph,
         req: &req,
         done: HashMap::new(),
+        stats,
     };
     pass.node(0)
 }
@@ -35,7 +39,7 @@ pub(crate) fn prune(root: &Arc<LogicalPlan>) -> Arc<LogicalPlan> {
 /// `root` is alive): the columns pruning would keep at the node's output,
 /// the union over its consumers. Join ordering reads it to cost a tree by
 /// the columns read above it (`krishiv.optimizer.joinCost=bytes`).
-pub(crate) fn requirements(root: &Arc<LogicalPlan>) -> HashMap<*const LogicalPlan, Attrs> {
+pub(crate) fn requirements(root: &Arc<LogicalPlan>) -> AddrMap<LogicalPlan, Attrs> {
     let graph = Graph::new(root);
     let req = graph.requirements();
     graph
@@ -84,6 +88,9 @@ impl Graph {
         let mut out = Vec::new();
         let mut child = |c: &Arc<LogicalPlan>, d: Option<Attrs>| out.push((self.id(c), d));
         match &p.node {
+            PlanNode::Project { input, exprs } if placeholder(input, exprs, req) => {
+                child(input, Some(Attrs::default()));
+            }
             PlanNode::Project { input, exprs } => child(input, Some(refs(&keep(exprs, req)))),
             PlanNode::Aggregate {
                 input, aggregates, ..
@@ -121,11 +128,18 @@ impl Graph {
             | PlanNode::Sort { input, .. }
             | PlanNode::Limit { input, .. }
             | PlanNode::Offset { input, .. }
+            | PlanNode::SecurityBarrier { input, .. }
+            | PlanNode::Tail { input, .. }
             | PlanNode::JoinHint { input, .. }
             // A repartition reads its expressions' columns whatever is
             // read above it: Spark evaluates them under `count(*)` too.
             | PlanNode::Repartition { input, .. }
+            // The metrics read their columns whatever is read above: a
+            // `count` action prunes everything else, not these.
+            | PlanNode::CollectMetrics { input, .. }
             | PlanNode::Generate { input, .. }
+            // Spark prunes columns below a sample; its rows stay.
+            | PlanNode::Sample { input, .. }
             | PlanNode::ReplicateRows { input, .. } => {
                 let mut need = req.clone();
                 p.for_each_expr(&mut |e| references_into(e, &mut need));
@@ -133,6 +147,13 @@ impl Graph {
             }
             PlanNode::Join { left, right, .. } => {
                 let need = join_need(p, req);
+                child(left, Some(need.clone()));
+                child(right, Some(need));
+            }
+            // An as-of join reads its condition and match columns whatever is read above.
+            PlanNode::AsOfJoin { left, right, .. } => {
+                let mut need = req.clone();
+                p.for_each_expr(&mut |e| references_into(e, &mut need));
                 child(left, Some(need.clone()));
                 child(right, Some(need));
             }
@@ -154,6 +175,34 @@ impl Graph {
                 child(recursive, None);
             }
             PlanNode::Window { input, .. } => child(input, Some(window_need(p, req))),
+            // A Python UDF relation sees every column of its inputs
+            // (`group_ops.py` L305 at v4.2.0; design P3-T085 §3.1).
+            PlanNode::MapPartitions { input, .. }
+            | PlanNode::GroupMap { input, .. }
+            // The analyzer replaces these nodes before pruning runs; should
+            // one remain, it reads its input whole (a demand of nothing
+            // would prune the columns it reads).
+            | PlanNode::Distinct { input }
+            | PlanNode::WithColumns { input, .. }
+            | PlanNode::Hint { input, .. }
+            | PlanNode::PipeOperator { input }
+            | PlanNode::Pivot { input, .. }
+            | PlanNode::Unpivot { input, .. } => child(input, None),
+            PlanNode::CoGroupMap { left, right, .. } | PlanNode::SetOp { left, right, .. } => {
+                child(left, None);
+                child(right, None);
+            }
+            PlanNode::PythonTableFunction {
+                table_arg: Some(t), ..
+            } => child(&t.input, None),
+            // A lateral call carries what is read above and reads its arguments' columns.
+            PlanNode::PythonTableFunction {
+                lateral: Some(l), ..
+            } => {
+                let mut need = req.clone();
+                p.for_each_expr(&mut |e| references_into(e, &mut need));
+                child(l, Some(need));
+            }
             _ => {}
         }
         subqueries(p, &mut |kind, s| {
@@ -203,6 +252,8 @@ struct Rewrite<'a> {
     graph: &'a Graph,
     req: &'a [Attrs],
     done: HashMap<usize, Arc<LogicalPlan>>,
+    /// Which table scans can be read with no column.
+    stats: Option<&'a dyn Statistics>,
 }
 
 impl Rewrite<'_> {
@@ -227,7 +278,11 @@ impl Rewrite<'_> {
                     .filter(|c| req.contains(&c.id))
                     .cloned()
                     .collect();
-                if output.is_empty() {
+                // A scan read for its rows alone (`COUNT(*)`, `count()`) keeps
+                // no column when its reader can count rows without decoding a
+                // value (Spark's empty `requiredSchema`). Other sources keep
+                // their first column.
+                if output.is_empty() && !reads_rows_without_columns(scan, self.stats) {
                     output.extend(scan.output.first().cloned());
                 }
                 replace(
@@ -237,6 +292,14 @@ impl Rewrite<'_> {
                         ..scan.clone()
                     }),
                 )
+            }
+            // Read for its rows alone: whichever column the input keeps
+            // first stands in, as when join ordering drops the projection and
+            // a join narrows the input again (otherwise the next run, after
+            // CSE left the old column unread below, picks another one).
+            // The rebuilt projection keeps the old one's origin.
+            PlanNode::Project { input, exprs } if placeholder(input, exprs, req) => {
+                narrow_as(input, &Attrs::default(), rebuilt.origin)
             }
             PlanNode::Project { input, exprs } => {
                 let kept = if has_required_cse(exprs, req) {
@@ -310,6 +373,24 @@ impl Rewrite<'_> {
                     right: narrow(right, &need),
                     kind: *kind,
                     condition: condition.clone(),
+                };
+                replace(&rebuilt, node)
+            }
+            PlanNode::AsOfJoin {
+                left,
+                right,
+                kind,
+                condition,
+                as_of,
+            } => {
+                let mut need = req.clone();
+                rebuilt.for_each_expr(&mut |e| references_into(e, &mut need));
+                let node = PlanNode::AsOfJoin {
+                    left: narrow(left, &need),
+                    right: narrow(right, &need),
+                    kind: *kind,
+                    condition: condition.clone(),
+                    as_of: Arc::clone(as_of),
                 };
                 replace(&rebuilt, node)
             }
@@ -390,6 +471,11 @@ fn replace(like: &LogicalPlan, node: PlanNode) -> Arc<LogicalPlan> {
 /// added after column pruning ran, and narrowing for them alone would come
 /// apart again on the next run.
 fn narrow(input: &Arc<LogicalPlan>, need: &Attrs) -> Arc<LogicalPlan> {
+    narrow_as(input, need, Origin::UNKNOWN)
+}
+
+/// [`narrow`], a projection it adds taking `origin`.
+fn narrow_as(input: &Arc<LogicalPlan>, need: &Attrs, origin: Origin) -> Arc<LogicalPlan> {
     let Some(out) = input.resolved_output() else {
         return Arc::clone(input);
     };
@@ -413,16 +499,19 @@ fn narrow(input: &Arc<LogicalPlan>, need: &Attrs) -> Arc<LogicalPlan> {
     if exprs.len() == out.len() {
         return Arc::clone(input);
     }
-    Arc::new(LogicalPlan::new(PlanNode::Project {
-        input: Arc::clone(input),
-        exprs,
-    }))
+    Arc::new(LogicalPlan {
+        node: PlanNode::Project {
+            input: Arc::clone(input),
+            exprs,
+        },
+        origin,
+    })
 }
 
 /// Whether `p` holds a common-subexpression projection (an alias named
 /// `cse_*`, see `crate::cse`) on its main plan, subquery plans excluded.
 fn contains_cse(p: &LogicalPlan) -> bool {
-    let mut seen_plans: HashSet<*const LogicalPlan> = HashSet::new();
+    let mut seen_plans: AddrSet<LogicalPlan> = Default::default();
     let mut plans = vec![p];
     while let Some(q) = plans.pop() {
         if !seen_plans.insert(std::ptr::from_ref(q)) {
@@ -430,7 +519,7 @@ fn contains_cse(p: &LogicalPlan) -> bool {
         }
         let mut stack: Vec<&Expr> = Vec::new();
         q.for_each_expr(&mut |e| stack.push(e));
-        let mut seen: HashSet<*const Expr> = HashSet::new();
+        let mut seen: AddrSet<Expr> = Default::default();
         while let Some(e) = stack.pop() {
             if !seen.insert(std::ptr::from_ref(e)) {
                 continue;
@@ -458,6 +547,27 @@ fn has_required_cse(exprs: &[Arc<Expr>], req: &Attrs) -> bool {
         }
         _ => false,
     })
+}
+
+/// Whether a projection is read for its row count alone: nothing above reads
+/// its output and every entry is a bare column, so dropping it changes no
+/// value and raises nothing. Directly over a scan, a rename of a bare column
+/// counts too (a view's projection: `SELECT * FROM parquet.`...``, so
+/// `count(*)` through it reads only Parquet footers). Not above any other
+/// input: join ordering does not look through a rename, so dropping one over a
+/// join would let the next run merge that join into the tree above it (the
+/// plan would not be a fixed point); a scan is a leaf either way.
+fn placeholder(input: &LogicalPlan, exprs: &[Arc<Expr>], req: &Attrs) -> bool {
+    let over_scan = matches!(input.node, PlanNode::Scan(_));
+    req.is_empty()
+        && !exprs.is_empty()
+        && exprs.iter().all(|e| match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Column(_)) => true,
+            ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) => {
+                over_scan && matches!(expr.node, ExprNode::Resolved(ResolvedExpr::Column(_)))
+            }
+            _ => false,
+        })
 }
 
 /// The output entries of a projection or aggregate that are read, keeping
@@ -566,7 +676,7 @@ fn output_ids(p: &LogicalPlan) -> Attrs {
 fn subqueries<'a>(p: &'a LogicalPlan, f: &mut impl FnMut(&'a SubqueryKind, &'a Arc<LogicalPlan>)) {
     let mut stack: Vec<&'a Arc<Expr>> = Vec::new();
     p.for_each_expr(&mut |e| stack.push(e));
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::expr::AddrSet::default();
     while let Some(e) = stack.pop() {
         if !seen.insert(Arc::as_ptr(e)) {
             continue;
@@ -577,3 +687,29 @@ fn subqueries<'a>(p: &'a LogicalPlan, f: &mut impl FnMut(&'a SubqueryKind, &'a A
         e.for_each_child(&mut |c| stack.push(c));
     }
 }
+
+/// The file formats whose readers count rows with no column. A read names its
+/// format by Spark's short name (the format registry resolves no other), so a
+/// fully qualified class name never reaches a `Files` scan.
+const COUNTED_WITHOUT_COLUMNS: &[&str] = &["parquet", "csv", "json"];
+
+/// Whether `scan` can be read with no column at all: a read by path of
+/// Parquet (each batch's row count from its row groups), CSV (lines counted
+/// without tokenizing, as Spark's `UnivocityParser` with column pruning) or
+/// JSON (records parsed, no value converted: as Spark's `JacksonParser` with
+/// an empty schema, a `DROPMALFORMED` read drops only the records that are not
+/// JSON objects), or a table (a temporary view over files, a catalog table) whose
+/// provider says so through `stats` ([`Statistics::reads_rows_without_columns`]).
+/// Any other source, or one whose rows on disk are not its rows (deletion
+/// files), keeps one.
+fn reads_rows_without_columns(scan: &Scan, stats: Option<&dyn Statistics>) -> bool {
+    match &scan.source {
+        ReadSource::Files { format, .. } => COUNTED_WITHOUT_COLUMNS
+            .iter()
+            .any(|f| format.eq_ignore_ascii_case(f)),
+        _ => stats.is_some_and(|s| s.reads_rows_without_columns(scan)),
+    }
+}
+
+#[cfg(test)]
+mod tests;

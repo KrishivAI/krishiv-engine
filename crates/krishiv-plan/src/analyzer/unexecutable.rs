@@ -6,21 +6,50 @@
 
 use std::ops::ControlFlow;
 
-use krishiv_common::error::{UnsupportedGeneratorOutsideSelect, UnsupportedTimeType};
+use krishiv_common::error::{
+    UnsupportedGeneratorOutsideSelect, UnsupportedTimePrecision, UnsupportedTimeType,
+};
 use krishiv_types::DataType;
 
 use super::AnalysisError;
 use super::bind::unsupported;
-use crate::walk::{Node, visit_distinct};
+use crate::walk::{Node, visit_distinct_known};
 use crate::{ExprNode, Literal, LogicalPlan, PlanNode, ResolvedExpr};
 
 /// The feature name of the `TIME` type.
 const TIME: &str = "the TIME data type";
 
+/// The functions that take or give a `TIME` while the gate is off, as Spark's (comparisons, `typeof`,
+/// `current_time`): everything else that touches one is `UNSUPPORTED_TIME_TYPE`.
+fn time_passes(name: &str) -> bool {
+    matches!(
+        name,
+        "current_time"
+            | "typeof"
+            | "isnull"
+            | "isnotnull"
+            | "="
+            | "=="
+            | "<=>"
+            | "<"
+            | "<="
+            | ">"
+            | ">="
+            | "!="
+            | "<>"
+    )
+}
+
 fn feature(t: &DataType, time_type: bool) -> Option<&'static str> {
     // The first unevaluable type in the type or inside it (an array
     // element, a map key or value, a struct field).
     (!time_type && t.any_type(&|x| matches!(x, DataType::Time { .. }))).then_some(TIME)
+}
+
+/// A `TIME` precision above `max` (Spark 4.2's 6 under an older profile) in `t`: a type from a
+/// front end that reads the 4.3 grammar (Spark Connect, schema JSON).
+fn time_over(t: &DataType, max: u8) -> Option<u8> {
+    t.max_time_precision().filter(|p| *p > max)
 }
 
 /// The type of a resolved expression, when it is a column or a call.
@@ -60,8 +89,8 @@ fn spatial_key(node: &Node<'_>) -> Option<(&'static str, crate::Origin)> {
     )
 }
 
-/// Whether a collated leaf of `t` has no key here: ICU collations (unit 6) and an indeterminate
-/// one.
+/// Whether a collated leaf of `t` has no key here: ICU collations without the `collations-icu`
+/// feature, and an indeterminate one.
 fn no_key(t: Option<&DataType>) -> bool {
     t.is_some_and(|t| {
         t.any_type(&|x| {
@@ -69,9 +98,54 @@ fn no_key(t: Option<&DataType>) -> bool {
                 c.family(),
                 krishiv_types::CollationFamily::Utf8Binary
                     | krishiv_types::CollationFamily::Utf8Lcase
-            ) || c.is_indeterminate())
+            ) && !(cfg!(feature = "collations-icu")
+                && matches!(c.family(), krishiv_types::CollationFamily::Icu { .. }))
+                || c.is_indeterminate())
         })
     })
+}
+
+/// Whether a collated leaf of `t` is an ICU collation.
+fn has_icu(t: Option<&DataType>) -> bool {
+    t.is_some_and(|t| {
+        t.any_type(&|x| {
+            matches!(x, DataType::CollatedString(c)
+                if matches!(c.family(), krishiv_types::CollationFamily::Icu { .. }))
+        })
+    })
+}
+
+/// Whether the plan node or expression `node` holds an ICU collation in the type of one of its
+/// own expressions (the refusal of its key is then the missing feature's).
+fn node_has_icu(node: &Node<'_>) -> bool {
+    match node {
+        // `SELECT DISTINCT` has no expressions of its own: the rows it compares are its
+        // projection's (the refusal looks there).
+        Node::Plan(p) if matches!(&p.node, PlanNode::Distinct { .. }) => {
+            let PlanNode::Distinct { input } = &p.node else {
+                return false;
+            };
+            matches!(&input.node, PlanNode::Project { exprs, .. }
+                if exprs.iter().any(|x| has_icu(expr_type(x))))
+        }
+        Node::Plan(p) => {
+            let mut found = false;
+            p.for_each_expr(&mut |x| found = found || has_icu(expr_type(x)));
+            found
+        }
+        Node::Expr(e) => {
+            // A sketch over an ICU collation is refused in every build (ADR 0043 Decision 6): the
+            // ICU build is no remedy, so no note.
+            if let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node
+                && super::exprs::builtin_name(f) == "approx_count_distinct"
+            {
+                return false;
+            }
+            has_icu(expr_type(e))
+                || matches!(&e.node, ExprNode::Resolved(ResolvedExpr::Function(f))
+                    if f.args.iter().any(|a| has_icu(expr_type(a))))
+        }
+    }
 }
 
 /// A collated string inside an array, map or struct: it has an equality key but no ordering yet.
@@ -210,9 +284,13 @@ fn collated_key(node: &Node<'_>) -> Option<(&'static str, crate::Origin)> {
                 "mode" => is_collated(arg(0)),
                 "min" | "max" => order_refused(arg(0)),
                 "min_by" | "max_by" => order_refused(arg(1)),
-                "listagg" | "approx_count_distinct" => {
-                    f.args.iter().any(|a| no_key(peeled(a).as_ref()))
-                }
+                "listagg" => f.args.iter().any(|a| no_key(peeled(a).as_ref())),
+                // ADR 0043 Decision 6: a sketch over an ICU collation is refused even where the
+                // feature gives ICU a key.
+                "approx_count_distinct" => f
+                    .args
+                    .iter()
+                    .any(|a| no_key(peeled(a).as_ref()) || has_icu(peeled(a).as_ref())),
                 _ => f.distinct && f.args.iter().any(|a| no_key(expr_type(a))),
             };
             bad.then_some((KEY, e.origin))
@@ -277,9 +355,14 @@ fn key_use(
 
 /// Fails on the first node of `root` (in pre-order) that holds a type the
 /// engine cannot evaluate.
-pub(super) fn check(root: &LogicalPlan, time_type: bool) -> Result<(), AnalysisError> {
+pub(super) fn check_known(
+    root: &LogicalPlan,
+    time_type: bool,
+    max_time_precision: u8,
+    seen: &mut crate::walk::PtrSet<usize>,
+) -> Result<(), AnalysisError> {
     let mut error = None;
-    let _ = visit_distinct(Node::Plan(root), |node| {
+    let _ = visit_distinct_known(Node::Plan(root), seen, |node| {
         // A generator the select-list rewrite did not take (in a filter, a
         // sort key, a grouping, an aggregate argument, ...) is outside the
         // SELECT clause, which Spark rejects at analysis.
@@ -300,7 +383,9 @@ pub(super) fn check(root: &LogicalPlan, time_type: bool) -> Result<(), AnalysisE
         // `min`/`max` argument; the operators below would compare its
         // internal struct.
         if let Some((what, origin)) = spatial_key(&node).or_else(|| collated_key(&node)) {
-            error = Some(unsupported(what, origin));
+            // The key a collated leaf lacks is an ICU collation's in a build without ICU: say so.
+            let icu = !cfg!(feature = "collations-icu") && node_has_icu(&node);
+            error = Some(unsupported(super::bind::icu_note(what, icu), origin));
             return ControlFlow::Break(());
         }
         let (types, origin) = match node {
@@ -311,21 +396,51 @@ pub(super) fn check(root: &LogicalPlan, time_type: bool) -> Result<(), AnalysisE
                 _ => (Vec::new(), p.origin),
             },
             Node::Expr(e) => {
+                // While the gate is off Spark still evaluates a `TIME` value that is only produced,
+                // compared, shown (`typeof`, a cast to string) or projected: `current_time(n)`, a
+                // `TIME '..'` literal, `<`, `=`. It refuses the written type (a cast target, bind) and a
+                // time function that takes or gives one (`hour`, `make_time`, `to_time`, ...): checked
+                // on 4.2.0 (`research/spark/sql26`). So only a call outside the pass-through set that holds
+                // a `TIME` in its arguments or its result is flagged here.
                 let t = match &e.node {
-                    ExprNode::Literal(Literal::Null(Some(t))) | ExprNode::Cast { to: t, .. } => {
-                        Some(t)
+                    ExprNode::Resolved(ResolvedExpr::Function(f))
+                        if !time_passes(super::exprs::builtin_name(f)) =>
+                    {
+                        std::iter::once(&f.data_type)
+                            .chain(f.args.iter().filter_map(|a| expr_type(a)))
+                            .collect()
                     }
-                    ExprNode::Resolved(
-                        ResolvedExpr::Column(c)
-                        | ResolvedExpr::OuterColumn(c)
-                        | ResolvedExpr::Alias { output: c, .. },
-                    ) => Some(&c.data_type),
-                    ExprNode::Resolved(ResolvedExpr::Function(f)) => Some(&f.data_type),
-                    _ => None,
+                    // A typed `NULL` of the type is the written type (Spark's parser refuses it).
+                    ExprNode::Literal(Literal::Null(Some(t))) => vec![t],
+                    _ => Vec::new(),
                 };
-                (t.into_iter().collect(), e.origin)
+                (t, e.origin)
             }
         };
+        // A cast's target counts for the precision only: a `TIME '..'` literal's own cast passes the
+        // feature gate (`is_time_literal_cast`), but a `TIME(7..9)` target from a front end that reads
+        // the 4.3 grammar is refused under an older profile.
+        let cast_to = match node {
+            Node::Expr(e) => match &e.node {
+                ExprNode::Cast { to, .. } => Some(to),
+                _ => None,
+            },
+            Node::Plan(_) => None,
+        };
+        if let Some(p) = types
+            .iter()
+            .copied()
+            .chain(cast_to)
+            .find_map(|t| time_over(t, max_time_precision))
+        {
+            error = Some(AnalysisError::new(
+                UnsupportedTimePrecision {
+                    precision: p.to_string(),
+                },
+                origin,
+            ));
+            return ControlFlow::Break(());
+        }
         match types.into_iter().find_map(|t| feature(t, time_type)) {
             // Spark rejects `TIME` with its own class while
             // `spark.sql.timeType.enabled` is false (the default; the type

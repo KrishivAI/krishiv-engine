@@ -2,6 +2,7 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.current_time("a"), F.col("b"))
-df = spark.sql("SELECT kll_sketch_get_quantile_float(a) FROM t2")
-df = spark.sql("SELECT kll_sketch_get_quantile_bigint(a) FROM t2")
+df = spark.sql("SELECT reflect(a) FROM t2")
+df = spark.sql("SELECT ceil(a) FROM t2")
+df = spark.sql("SELECT reflect(a) FROM t2")
+df = df.select(F.crc32("a"), F.col("b"))

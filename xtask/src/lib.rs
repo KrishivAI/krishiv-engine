@@ -3,8 +3,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod admin_api;
 pub mod budgets;
+pub mod changelog;
 pub mod ci;
+pub mod ci_time;
 pub mod codeql_proxy;
 pub mod compat;
 pub mod connect_coverage;
@@ -12,6 +15,8 @@ pub mod console;
 pub mod coverage;
 pub mod dev;
 pub mod docs;
+pub mod docs_analyze;
+pub mod docs_errors;
 pub mod docs_examples;
 pub mod docs_ext;
 pub mod docs_sql;
@@ -21,10 +26,13 @@ pub mod layering;
 pub mod lint;
 pub mod map;
 pub mod metrics_gate;
+pub mod pgo;
 pub mod policy;
 pub mod precheck;
 pub mod profile;
 pub mod qerror;
 pub mod quarantine;
 pub mod registry_coverage;
+pub mod release_bump;
+pub mod release_check;
 pub mod wheels;

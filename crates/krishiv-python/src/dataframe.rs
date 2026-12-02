@@ -26,6 +26,43 @@ pub struct PyDataFrame {
     pub(crate) owned: Vec<Arc<OwnedTable>>,
 }
 
+/// `krishiv._native.Observation`: the handle of `DataFrame.observe` (P3-T084).
+#[pyclass(name = "Observation", module = "krishiv._native", frozen)]
+#[derive(Debug)]
+pub struct PyObservation {
+    inner: krishiv_session::Observation,
+}
+
+#[pymethods]
+impl PyObservation {
+    /// An observation named `name`, or by a fresh unique name.
+    #[new]
+    #[pyo3(signature = (name=None))]
+    fn new(py: Python<'_>, name: Option<&str>) -> PyResult<Self> {
+        let inner = match name {
+            Some(n) => krishiv_session::Observation::named(n).map_err(|e| to_py(py, &e))?,
+            None => krishiv_session::Observation::new(),
+        };
+        Ok(Self { inner })
+    }
+
+    /// The name keying the metrics.
+    #[getter]
+    fn name(&self) -> String {
+        self.inner.name().to_owned()
+    }
+
+    /// The one-row metrics, as a stream: blocks (the GIL released) until
+    /// the first action on the observed frame has finished.
+    fn get(&self, py: Python<'_>) -> PyResult<ArrowStream> {
+        let obs = self.inner.clone();
+        let batch = py.detach(|| obs.get()).map_err(|e| to_py(py, &e))?;
+        let schema = batch.schema();
+        let reader = arrow_array::RecordBatchIterator::new([Ok(batch)], schema);
+        Ok(ArrowStream::new(Box::new(reader)))
+    }
+}
+
 /// A temporary table dropped from its session when the last holder goes.
 #[derive(Debug)]
 pub(crate) struct OwnedTable {
@@ -131,8 +168,71 @@ impl PyDataFrame {
         }
     }
 
+    /// The rollup of `cols`, for `GroupedData.agg` (`DataFrame.rollup`).
+    fn rollup(&self, cols: Vec<PyColumn>) -> PyGroupedData {
+        PyGroupedData {
+            inner: self.inner.rollup(columns(cols)),
+            owned: self.owned.clone(),
+        }
+    }
+
+    /// The cube of `cols`, for `GroupedData.agg` (`DataFrame.cube`).
+    fn cube(&self, cols: Vec<PyColumn>) -> PyGroupedData {
+        PyGroupedData {
+            inner: self.inner.cube(columns(cols)),
+            owned: self.owned.clone(),
+        }
+    }
+
+    /// The grouping `sets` over `keys`, for `GroupedData.agg` (`DataFrame.groupingSets`).
+    fn grouping_sets(&self, sets: Vec<Vec<PyColumn>>, keys: Vec<PyColumn>) -> PyGroupedData {
+        PyGroupedData {
+            inner: self.inner.grouping_sets(
+                sets.into_iter()
+                    .map(columns)
+                    .map(Iterator::collect::<Vec<_>>),
+                columns(keys),
+            ),
+            owned: self.owned.clone(),
+        }
+    }
+
     fn agg(&self, cols: Vec<PyColumn>) -> Self {
         self.derive(self.inner.agg(columns(cols)))
+    }
+
+    /// `mapInPandas` / `mapInArrow` with the relation UDF `udf`.
+    fn map_in_python(
+        &self,
+        py: Python<'_>,
+        udf: &crate::udf::PyAnonymousUdf,
+        barrier: bool,
+    ) -> PyResult<Self> {
+        self.inner
+            .map_in_python(udf.def(), udf.version(), barrier)
+            .map(|df| self.derive(df))
+            .map_err(|e| crate::errors::to_py(py, &e))
+    }
+
+    /// `groupBy(left_keys).cogroup(other.groupBy(right_keys)).applyInPandas` / `applyInArrow`.
+    fn cogroup_apply_in_python(
+        &self,
+        py: Python<'_>,
+        other: &Self,
+        left_keys: Vec<PyColumn>,
+        right_keys: Vec<PyColumn>,
+        udf: &crate::udf::PyAnonymousUdf,
+    ) -> PyResult<Self> {
+        self.inner
+            .cogroup_apply_in_python(
+                &other.inner,
+                columns(left_keys),
+                columns(right_keys),
+                udf.def(),
+                udf.version(),
+            )
+            .map(|df| self.derive_with(df, other))
+            .map_err(|e| crate::errors::to_py(py, &e))
     }
 
     /// Joins `other` on the condition `on`, or on the shared columns `using`;
@@ -169,6 +269,24 @@ impl PyDataFrame {
 
     fn order_by(&self, cols: Vec<PyColumn>) -> Self {
         self.derive(self.inner.order_by(columns(cols)))
+    }
+
+    /// Observes `metrics` under `observation` (PySpark's `observe`).
+    fn observe(
+        &self,
+        py: Python<'_>,
+        observation: &PyObservation,
+        metrics: Vec<PyColumn>,
+    ) -> PyResult<Self> {
+        let inner = self
+            .inner
+            .observe(&observation.inner, columns(metrics))
+            .map_err(|e| to_py(py, &e))?;
+        Ok(self.derive(inner))
+    }
+
+    fn sort_within_partitions(&self, cols: Vec<PyColumn>) -> Self {
+        self.derive(self.inner.sort_within_partitions(columns(cols)))
     }
 
     fn limit(&self, n: i32) -> Self {
@@ -217,10 +335,6 @@ impl PyDataFrame {
 
     fn to_df(&self, names: Vec<String>) -> Self {
         self.derive(self.inner.to_df(names))
-    }
-
-    fn sample(&self, with_replacement: bool, fraction: f64, seed: i64) -> Self {
-        self.derive(self.inner.sample(with_replacement, fraction, seed))
     }
 
     fn unpivot(
@@ -272,10 +386,59 @@ impl PyDataFrame {
         Ok(self.derive(inner))
     }
 
+    /// A reliable checkpoint (PySpark's `checkpoint`): the rows are fixed now (`eager`) or at the
+    /// result's first action, and the result does not see later changes to the sources.
+    #[pyo3(signature = (eager=true))]
+    fn checkpoint(&self, py: Python<'_>, eager: bool) -> PyResult<Self> {
+        let df = self.inner.clone();
+        let inner = block_on(py, async move { df.checkpoint(eager).await })?;
+        Ok(self.derive(inner))
+    }
+
+    /// A local checkpoint (PySpark's `localCheckpoint`): as `checkpoint`, held by the session, no
+    /// directory needed. The storage level is `(use_disk, use_memory, use_offheap, deserialized,
+    /// replication)`, accepted as PySpark takes it.
+    #[pyo3(signature = (eager=true, level=None))]
+    fn local_checkpoint(
+        &self,
+        py: Python<'_>,
+        eager: bool,
+        level: Option<(bool, bool, bool, bool, i32)>,
+    ) -> PyResult<Self> {
+        let level = level.map(
+            |(use_disk, use_memory, use_off_heap, deserialized, replication)| {
+                krishiv_session::StorageLevel {
+                    use_disk,
+                    use_memory,
+                    use_off_heap,
+                    deserialized,
+                    replication,
+                }
+            },
+        );
+        let df = self.inner.clone();
+        let inner = block_on(py, async move { df.local_checkpoint(eager, level).await })?;
+        Ok(self.derive(inner))
+    }
+
     /// Whether this frame's plan is cached now.
     fn is_cached(&self, py: Python<'_>) -> PyResult<bool> {
         let df = self.inner.clone();
         block_on(py, async move { df.is_cached().await })
+    }
+
+    /// The effective storage level of this frame's plan: `(use_disk, use_memory, use_off_heap,
+    /// deserialized, replication)`, all false and 1 when it is not cached.
+    fn storage_level(&self, py: Python<'_>) -> PyResult<(bool, bool, bool, bool, i32)> {
+        let df = self.inner.clone();
+        let level = block_on(py, async move { df.storage_level().await })?;
+        Ok((
+            level.use_disk,
+            level.use_memory,
+            level.use_off_heap,
+            level.deserialized,
+            level.replication,
+        ))
     }
 
     fn alias(&self, alias: &str) -> Self {
@@ -295,19 +458,44 @@ impl PyDataFrame {
     fn execute(&self, py: Python<'_>) -> PyResult<ArrowStream> {
         let df = self.inner.clone();
         let (schema, first, stream) = block_on(py, async move {
-            let analyzed = df.schema().await?;
-            let mut stream = df.execute_stream().await?;
+            let analyzed = df.schema_boxed().await?;
+            let mut stream = df.execute_stream_boxed().await?;
             // The operators' output types (not the analysis') are the data's
             // schema; an empty result has no batch and takes the analysis'.
             let first = stream.next().await.transpose()?;
             let schema = first.as_ref().map_or(analyzed, RecordBatch::schema);
             Ok((schema, first, stream))
         })?;
-        let reader = QueryReader::new(schema, first, stream);
+        // Each later batch is awaited with the same signal check as the first: a Ctrl-C ends the
+        // query and `check_error` raises its `KeyboardInterrupt` (NB-1).
+        let raised = crate::stream::InterruptSlot::default();
+        let hook = {
+            let raised = std::sync::Arc::clone(&raised);
+            let hook: crate::stream::Interrupt = std::sync::Arc::new(move || {
+                Python::attach(|py| match py.check_signals() {
+                    Ok(()) => false,
+                    Err(e) => {
+                        if let Ok(mut slot) = raised.lock() {
+                            *slot = Some(e);
+                        }
+                        // `check_signals` consumed the signal. A consumer that never calls `check_error`
+                        // (`pa.table(df)`, Polars, DuckDB over `__arrow_c_stream__`) would turn the cancelled
+                        // stream into its own `Exception` and swallow the Ctrl-C, so the signal is re-armed:
+                        // Python raises `KeyboardInterrupt` at its next check. `check_error` consumes it again.
+                        crate::stream::rearm_interrupt();
+                        true
+                    }
+                })
+            });
+            hook
+        };
+        let reader = QueryReader::new(schema, first, stream).with_interrupt(hook);
         let slot = reader.error_slot();
         // A consumer reading with the GIL held must not block the Python
         // UDF calls the query waits on (design P2-T059 §2.5).
-        Ok(ArrowStream::new(Box::new(crate::stream::Detaching(reader))).with_error_slot(slot))
+        Ok(ArrowStream::new(Box::new(crate::stream::Detaching(reader)))
+            .with_error_slot(slot)
+            .with_interrupt_slot(raised))
     }
 
     /// The number of result rows (executes the query, the GIL released).
@@ -379,7 +567,7 @@ impl PyDataFrame {
         let options = options.unwrap_or_default();
         let partition_by = partition_by.unwrap_or_default();
         block_on(py, async move {
-            df.write_table_with(
+            Box::pin(df.write_table_with(
                 insert_into,
                 &table,
                 format.as_deref(),
@@ -388,7 +576,7 @@ impl PyDataFrame {
                 partition_by,
                 bucket_by,
                 sort_by,
-            )
+            ))
             .await
         })
     }
@@ -484,10 +672,44 @@ impl PyDataFrame {
         )
     }
 
+    /// Registers this DataFrame as the temporary view `name`, failing when one exists.
+    fn create_temp_view(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        let (df, name) = (self.inner.clone(), name.to_owned());
+        block_on(py, async move { df.create_temp_view(&name).await })
+    }
+
+    /// Registers this DataFrame as the global temporary view `global_temp.name`; `replace` says whether
+    /// one of that name may be replaced.
+    fn create_global_temp_view(&self, py: Python<'_>, name: &str, replace: bool) -> PyResult<()> {
+        let (df, name) = (self.inner.clone(), name.to_owned());
+        block_on(py, async move {
+            if replace {
+                df.create_or_replace_global_temp_view(&name).await
+            } else {
+                df.create_global_temp_view(&name).await
+            }
+        })
+    }
+
+    /// `(name, Spark JSON type, nullable)` per column, by analysis. The JSON form keeps every
+    /// nested field name and field exactly (the simple string does not quote names).
+    fn schema_json(&self, py: Python<'_>) -> PyResult<Vec<(String, String, bool)>> {
+        let df = self.inner.clone();
+        let schema = block_on(py, async move { df.schema().await })?;
+        schema
+            .fields()
+            .iter()
+            .map(|f| {
+                let data_type = DataType::from_arrow_field(f).map_err(|e| to_py(py, &e))?;
+                Ok((f.name().clone(), data_type.json(), f.is_nullable()))
+            })
+            .collect()
+    }
+
     /// `(name, Spark simple type string, nullable)` per column, by analysis.
     fn schema(&self, py: Python<'_>) -> PyResult<Vec<(String, String, bool)>> {
         let df = self.inner.clone();
-        let schema = block_on(py, async move { df.schema().await })?;
+        let schema = block_on(py, async move { df.schema_boxed().await })?;
         schema
             .fields()
             .iter()
@@ -509,10 +731,35 @@ pub struct PyGroupedData {
 
 #[pymethods]
 impl PyGroupedData {
+    /// Pivots on `col` with literal `values`: the next `agg` gives one column per value.
+    fn pivot(&self, col: PyColumn, values: Vec<PyColumn>) -> PyGroupedData {
+        PyGroupedData {
+            inner: self
+                .inner
+                .pivot(col.inner, values.into_iter().map(|c| c.inner)),
+            owned: self.owned.clone(),
+        }
+    }
+
     fn agg(&self, cols: Vec<PyColumn>) -> PyDataFrame {
         PyDataFrame {
             inner: self.inner.agg(columns(cols)),
             owned: self.owned.clone(),
         }
+    }
+
+    /// `applyInPandas` / `applyInArrow` with the relation UDF `udf`.
+    fn apply_in_python(
+        &self,
+        py: Python<'_>,
+        udf: &crate::udf::PyAnonymousUdf,
+    ) -> PyResult<PyDataFrame> {
+        self.inner
+            .apply_in_python(udf.def(), udf.version())
+            .map(|df| PyDataFrame {
+                inner: df,
+                owned: self.owned.clone(),
+            })
+            .map_err(|e| crate::errors::to_py(py, &e))
     }
 }

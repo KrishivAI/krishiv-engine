@@ -190,15 +190,12 @@ fn imports_only_the_helpers_that_are_used() {
 
 #[test]
 fn the_registry_is_fully_accounted_for_and_the_table_is_not_stale() {
-    let registered: BTreeSet<&str> = crate::registry::builtins()
-        .functions()
-        .iter()
-        .map(|d| d.name)
-        .collect();
+    let registry = crate::registry::builtins();
+    let registered: BTreeSet<&str> = registry.functions().iter().map(|d| d.name).collect();
     for row in table::rows() {
         assert!(
-            registered.contains(row.registry),
-            "{} calls `{}`, which is not registered; remove the row",
+            registered.contains(row.registry) || registry.spark_function(row.registry).is_some(),
+            "{} calls `{}`, which is neither registered nor in Spark's catalog; remove the row",
             row.py,
             row.registry
         );
@@ -262,4 +259,26 @@ fn dict_options_use_the_map_literal_conversion() {
         g.py
     );
     assert!(g.py.contains("    _opts,\n"), "{}", g.py);
+}
+
+/// `F.tuple_union_integer("a", "b", mode="max")` leaves `lgNomEntries` out: the wrapper sends Spark's default 12
+/// in its place, so `mode` is not read as the sketch size (review of #1037).
+#[test]
+fn a_tuple_wrapper_given_only_a_mode_sends_the_default_sketch_size_first() {
+    let g = generate_for_registry().expect("generates");
+    for name in [
+        "tuple_union_integer",
+        "tuple_sketch_agg_double",
+        "tuple_union_agg_integer",
+    ] {
+        let at =
+            g.py.find(&format!("def {name}("))
+                .expect("the wrapper exists");
+        let body = &g.py[at..];
+        let body = &body[..body.find("\n\n\n").unwrap_or(body.len())];
+        assert!(
+            body.contains("(_lit(12, \"lgNomEntries\"),)\n        if lgNomEntries is None and (mode is not None)"),
+            "{name}: {body}"
+        );
+    }
 }

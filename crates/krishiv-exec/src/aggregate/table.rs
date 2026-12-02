@@ -15,7 +15,9 @@ use super::rowtable::{RowPrepared, RowTable};
 use super::udf::{UdfAcc, check_state, resolve};
 use super::{AggregateExpr, AggregateFunction, AggregateOutput, AggregateSpec};
 use crate::error::{Result, internal};
-use crate::hash::{HashSeed, KeyEncoder, KeyTable, ProbeCount, ProbeTotals, spill_partition};
+use crate::hash::{
+    HashSeed, KeyEncoder, KeyTable, ProbeCount, ProbeTotals, partitions_at, spill_partition_at,
+};
 use crate::rows::RowLayout;
 
 /// What every table of one aggregate shares.
@@ -35,6 +37,12 @@ pub(crate) struct AggCore {
     /// The decimal `(avg, sum)` pairs folded in one pass
     /// ([`paired::fold_pairs`]).
     pub(crate) pairs: Vec<(usize, usize)>,
+    /// A `HAVING` over the values, evaluated before the keys are decoded
+    /// (`output_filter.rs`); set by instantiation, `None` by default.
+    pub(crate) output_filter: Option<super::output_filter::OutputFilter>,
+    /// The bound of a top-N above on one value, tested before the keys are
+    /// decoded (`output_filter.rs`); set by instantiation, `None` by default.
+    pub(crate) output_bound: Option<super::output_filter::OutputBound>,
 }
 
 impl AggCore {
@@ -79,10 +87,12 @@ impl AggCore {
             ranges,
             rows,
             pairs,
+            output_filter: None,
+            output_bound: None,
         })
     }
 
-    fn keys(&self) -> usize {
+    pub(crate) fn keys(&self) -> usize {
         self.spec.group_by.len()
     }
 
@@ -95,19 +105,21 @@ impl AggCore {
         Ok(Accumulator::new(a, self.spec.ansi)?.legacy_statistical(self.spec.legacy_statistical))
     }
 
-    /// Row indices of a state batch per spill partition at `level`.
+    /// Row indices of a state batch per spill partition at `level` (level 0
+    /// `level0_bits` wide).
     pub(crate) fn partitions_of(
         &self,
         batch: &RecordBatch,
         seed: &HashSeed,
         level: u32,
+        level0_bits: u32,
     ) -> Result<Vec<Vec<u32>>> {
-        let mut parts = vec![Vec::new(); crate::hash::PARTITIONS];
+        let mut parts = vec![Vec::new(); partitions_at(level, level0_bits)];
         let rows = self.encode(&batch.columns()[..self.keys()], batch.num_rows())?;
         for (i, r) in rows.iter().enumerate() {
             let p = rows
                 .as_ref()
-                .map_or(0, |_| spill_partition(seed.hash(r), level));
+                .map_or(0, |_| spill_partition_at(seed.hash(r), level, level0_bits));
             parts[p].push(u32::try_from(i).map_err(|_| internal("batch too large".to_owned()))?);
         }
         Ok(parts)
@@ -291,7 +303,7 @@ impl AggTable {
                         };
                         i.and_then(|i| p.cols.get(i))
                     };
-                    a.projected(new, at(0), at(1))
+                    a.projected(new, at(0), at(1), p.states)
                 })
                 .sum::<usize>()
     }
@@ -355,11 +367,12 @@ impl AggTable {
         if self.core.spec.output == AggregateOutput::Partial {
             return self.state_batch(ids);
         }
-        let mut cols = self.key_columns(ids)?;
-        for a in &self.accs {
-            cols.push(a.evaluate(ids)?);
-        }
-        batch(&self.core.output_schema, cols, ids.len())
+        let values = self
+            .accs
+            .iter()
+            .map(|a| a.evaluate(ids))
+            .collect::<Result<_>>()?;
+        super::output_filter::output_rows(&self.core, ids, values, |ids| self.key_columns(ids))
     }
 
     fn key_columns(&self, ids: &[u32]) -> Result<Vec<ArrayRef>> {
@@ -395,15 +408,15 @@ impl AggTable {
         self::batch(&core.state_schema, out, n)
     }
 
-    /// Group ids per spill partition at `level`.
-    pub(crate) fn ids_by_partition(&self, level: u32) -> Vec<Vec<u32>> {
-        let mut parts = vec![Vec::new(); crate::hash::PARTITIONS];
+    /// Group ids per spill partition at `level` (level 0 `level0_bits` wide).
+    pub(crate) fn ids_by_partition(&self, level: u32, level0_bits: u32) -> Vec<Vec<u32>> {
+        let mut parts = vec![Vec::new(); partitions_at(level, level0_bits)];
         if self.core.keys() == 0 {
             parts[0].push(0);
             return parts;
         }
         for (id, &h) in (0u32..).zip(self.keys.hashes()) {
-            parts[spill_partition(h, level)].push(id);
+            parts[spill_partition_at(h, level, level0_bits)].push(id);
         }
         parts
     }
@@ -443,12 +456,12 @@ impl Table {
     /// is still being folded, see [`RowTable::wants_widen_early`]), if
     /// `reserve` grants the bytes it needs while it runs (returned to the
     /// caller after); a table that cannot stays narrow. No-op for other
-    /// tables.
+    /// tables. Returns the rows copied when it widened.
     pub(crate) fn widen_if(
         &mut self,
         early: bool,
         reserve: impl FnOnce(usize) -> bool,
-    ) -> Result<()> {
+    ) -> Result<Option<usize>> {
         if let Self::Rows(t) = self
             && (if early {
                 t.wants_widen_early()
@@ -457,9 +470,11 @@ impl Table {
             })
             && reserve(t.widen_bytes())
         {
+            let rows = t.len();
             t.widen()?;
+            return Ok(Some(rows));
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) fn not_worth_spilling(&self) -> bool {
@@ -572,6 +587,39 @@ impl Table {
         }
     }
 
+    /// The ids of the groups at positions `range`, cut where their partial states pass
+    /// [`STATE_BATCH_BYTES`](super::accumulator::STATE_BATCH_BYTES): at least one group.
+    pub(crate) fn state_ids(&self, range: Range<usize>) -> Vec<u32> {
+        match self {
+            Self::Keys(t) => {
+                let mut ids = self.ids(range);
+                let n = super::accumulator::state_prefix(
+                    &t.accs,
+                    &ids,
+                    &mut 0,
+                    super::accumulator::STATE_BATCH_BYTES,
+                );
+                ids.truncate(n);
+                ids
+            }
+            Self::Rows(t) => t.state_ids(range),
+        }
+    }
+
+    /// How many of `ids`, from the front, one batch of partial states takes ([`state_ids`](Self::state_ids)'s
+    /// byte bound): at least one when `ids` is not empty.
+    pub(crate) fn state_cut(&self, ids: &[u32]) -> usize {
+        match self {
+            Self::Keys(t) => super::accumulator::state_prefix(
+                &t.accs,
+                ids,
+                &mut 0,
+                super::accumulator::STATE_BATCH_BYTES,
+            ),
+            Self::Rows(t) => t.state_cut(ids),
+        }
+    }
+
     pub(crate) fn state_batch(&self, ids: &[u32]) -> Result<RecordBatch> {
         match self {
             Self::Keys(t) => t.state_batch(ids),
@@ -586,27 +634,38 @@ impl Table {
         }
     }
 
-    /// Group ids per spill partition at `level`, of the groups at
-    /// positions `from..` (ids are positions only for an `AggTable`).
-    pub(crate) fn ids_by_partition(&self, level: u32, from: usize) -> Vec<Vec<u32>> {
+    /// Group ids per spill partition at `level` (level 0 `level0_bits`
+    /// wide), of the groups at positions `from..` (ids are positions only
+    /// for an `AggTable`).
+    pub(crate) fn ids_by_partition(
+        &self,
+        level: u32,
+        level0_bits: u32,
+        from: usize,
+    ) -> Vec<Vec<u32>> {
         match self {
             Self::Keys(t) => {
-                let mut parts = t.ids_by_partition(level);
+                let mut parts = t.ids_by_partition(level, level0_bits);
                 for ids in &mut parts {
                     ids.retain(|&i| i as usize >= from);
                 }
                 parts
             }
-            Self::Rows(t) => t.ids_by_partition(level, from),
+            Self::Rows(t) => t.ids_by_partition(level, level0_bits, from),
         }
     }
 
     /// Row indices of a state batch per spill partition at `level`, by the
     /// same function as [`ids_by_partition`](Self::ids_by_partition).
-    pub(crate) fn partitions_of(&self, b: &RecordBatch, level: u32) -> Result<Vec<Vec<u32>>> {
+    pub(crate) fn partitions_of(
+        &self,
+        b: &RecordBatch,
+        level: u32,
+        level0_bits: u32,
+    ) -> Result<Vec<Vec<u32>>> {
         match self {
-            Self::Keys(t) => t.core.partitions_of(b, &t.seed, level),
-            Self::Rows(t) => t.partitions_of(b, level),
+            Self::Keys(t) => t.core.partitions_of(b, &t.seed, level, level0_bits),
+            Self::Rows(t) => t.partitions_of(b, level, level0_bits),
         }
     }
 }

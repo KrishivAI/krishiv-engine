@@ -63,11 +63,20 @@ impl FileFormat for CsvFormat {
         } else {
             Splittable::ByCodec
         });
+        c.suffixes = crate::text::codec::CompressionSuffixes::of(o);
         c.write = true;
         // The row index of a split that starts after byte 0 counts the rows
         // before it by reading them.
         c.row_index = true;
         c
+    }
+
+    fn corrupt_record_column(&self, o: &FormatOptions) -> Option<String> {
+        Some(
+            o.str("columnNameOfCorruptRecord")
+                .unwrap_or("_corrupt_record")
+                .to_owned(),
+        )
     }
 
     fn file_suffix(&self, o: &FormatOptions) -> String {
@@ -88,10 +97,10 @@ impl FileFormat for CsvFormat {
         _io: &'a IoContext,
         file: &'a FileRef,
         _needs: MetadataNeeds,
-        _o: &'a FormatOptions,
+        o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
         Box::pin(std::future::ready(
-            TextMetadata::of(file)
+            TextMetadata::of(file, o)
                 .map(|m| Arc::new(m) as Arc<dyn FileMetadata>)
                 .map_err(Into::into),
         ))
@@ -142,4 +151,8 @@ impl FileFormat for CsvFormat {
 }
 
 #[cfg(test)]
+mod corrupt_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_tests;

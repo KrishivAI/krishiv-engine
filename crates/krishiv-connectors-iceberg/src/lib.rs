@@ -1,4 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Iceberg connector (layer L5; empty skeleton).
+//! Iceberg connector (layer L5): iceberg-rust's file access over Krishiv's I/O
+//! (P3-T022a) and scan planning ([`plan`], P3-T026).
+//!
+//! iceberg-rust 0.11 (on Arrow 58) is confined to the private module `iceberg_v0`:
+//! no iceberg or Arrow 58 type appears in this crate's public items
+//! (`design/P3-lakehouse.md` §5.2). Values iceberg-rust returns as Arrow 58 reach
+//! Arrow 60 through `krishiv-arrow-bridge`; data batches never cross.
 
 #![forbid(unsafe_code)]
+
+mod iceberg_v0;
+pub mod plan;
+pub mod rest_commit;
+
+pub use iceberg_v0::maintenance::{ProcedureTables, procedure};
+pub use iceberg_v0::provider::IcebergTableProvider;
+pub use iceberg_v0::storage::StorageRegistration;
+pub use iceberg_v0::table::{IcebergMetadata, IcebergTable};
+pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
+
+/// Test tables for other crates' tests (feature `testing`; never in a product build).
+#[cfg(feature = "testing")]
+pub mod testing {
+    pub use crate::iceberg_v0::testing::{
+        CommitRefusal, LocalIo, WrittenTable, append, apply_commit, write_table, write_table_with,
+    };
+}

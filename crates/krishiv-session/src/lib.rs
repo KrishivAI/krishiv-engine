@@ -42,59 +42,103 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod action;
+mod admin_groups;
+mod admin_view;
 mod admission;
+mod analyze;
 mod arrow_values;
+pub mod auth;
 mod cache;
+mod call;
 mod cancel;
 mod carrier;
 mod catalog;
+pub mod catalog_decl;
+pub mod catalog_registry;
 mod char_write;
 mod collation_defaults;
 mod column;
 mod column_stats;
 mod command;
 mod conf;
+mod config_defaults;
 mod dataframe;
+mod delta;
+pub mod egress;
+pub mod events;
 mod execute_immediate;
 mod explain;
 mod explain_graph;
 pub mod functions;
+pub mod grants;
 mod history;
 mod identifier_clause;
 mod introspection;
+mod introspection_functions;
+#[cfg(test)]
+mod lineage_tests;
+#[cfg(feature = "unstable-ir")]
+mod local_relation;
 mod locals;
 #[cfg(feature = "telemetry-logs")]
 pub mod logging;
 mod memory_table;
+mod metric_view;
+mod monitor;
 mod nested_value;
+mod observation;
 #[cfg(feature = "telemetry-otlp")]
 pub mod otlp;
+#[cfg(feature = "unstable-ir")]
+pub mod parameter_types;
+mod partition_advice;
+mod partition_keys;
 mod partitions;
 mod plan_round_trip;
 mod profile;
+mod profile_history;
+pub use profile_history::{StoredProfile, read_history as read_profile_history};
+mod information_schema;
 mod python_udfs;
 mod query_fold;
 mod recursion;
+pub mod resource_groups;
 mod result_cache;
 mod run_site;
 mod runtime;
 mod scripting;
 mod session;
+mod sessions;
+pub mod spark_catalog;
 mod sql_functions;
 mod sql_path;
 mod store;
+mod store_catalog;
 mod system;
+mod system_catalogs;
+mod system_groups;
 mod table_commands;
 mod telemetry;
+mod trace_context;
 mod udfs;
 mod variable_substitution;
 mod variables;
 mod view_schema;
+mod view_session_refs;
 mod window;
 
-pub use access::{PathPrefixPolicy, ReadOnlyPolicy, StatementInfo};
+pub use access::{
+    IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy, StatementContext,
+    StatementInfo, SystemOnlyPolicy,
+};
+pub use admin_groups::{ResourceGroupDocument, ResourceGroupInfo};
+pub use admin_view::{QueryInfo, SessionInfo};
 pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
-pub use system::register_build_features;
+pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
+pub use config_defaults::{ConfigListing, ConfigSource};
+pub use sessions::Transport;
+pub use system::{capabilities, register_build_features, register_surface};
 
 pub mod agent;
 
@@ -103,7 +147,7 @@ pub use column::Column;
 pub use conf::RuntimeConf;
 pub use dataframe::{
     DataFrame, DataFrameReader, DataFrameWriter, DataFrameWriterV2, ExplainMode, GroupedData,
-    JoinType, StorageLevel,
+    JoinType, ObservedSink, StorageLevel,
 };
 pub use explain::Estimate;
 pub use explain_graph::{
@@ -124,10 +168,22 @@ pub use krishiv_udf_sdk::{
     ReturnField, ScalarUdf, Signature, StateField, UdfArg, UdfError, UdfInputType, UdfLibrary,
     UdfProperties,
 };
+pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
+pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
-pub use python_udfs::{ANONYMOUS_VERSION_BIT, PythonUdfDef, PythonUdfEntry, PythonUdfLibrary};
+#[cfg(feature = "unstable-ir")]
+pub use python_udfs::PersistedFunctions;
+pub use python_udfs::{
+    ANONYMOUS_VERSION_BIT, PythonUdfDef, PythonUdfEntry, PythonUdfLibrary, PythonUdtfDef,
+    PythonUdtfEntry,
+};
+pub use python_udfs::{MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_source_call};
+#[cfg(feature = "unstable-ir")]
+pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
 pub use runtime::{EngineRuntime, EngineRuntimeBuilder};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
+#[cfg(feature = "unstable-ir")]
+pub use session::{SqlOutcome, SqlQuery};
 /// Native Rust scalar UDFs: the [`ScalarUdf`] trait and its boundary types,
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;

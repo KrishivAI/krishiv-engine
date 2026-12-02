@@ -589,6 +589,74 @@ def test_sequential_query_without_a_reference_answer_fails_the_others_and_times_
     assert all("median_s" not in e for e in entry["engines"].values())
 
 
+def test_sequential_query_checks_against_krishiv_when_asked_and_duckdb_has_no_answer(monkeypatch, tiny):
+    rows = [(1,), (2,)]
+    engines = {
+        "duckdb": lambda: Scripted("duckdb", setup_exc=EngineCrashed("worker died")),
+        "krishiv": lambda: Scripted("krishiv", rows, checksum=True),
+        "polars-streaming": lambda: Scripted("polars-streaming", rows, checksum=True),
+        "spark-connect": lambda: Scripted("spark-connect", [(1,), (3,)]),
+    }
+    names = ["duckdb", "krishiv", "polars-streaming", "spark-connect"]
+    Scripted.instances = []
+    monkeypatch.setattr(reproduce, "ProcessEngine", lambda run_name, *a, **k: engines[run_name]())
+    qm = {n: q("SELECT a FROM t") for n in names}
+    entry, _ = reproduce.sequential_query(qm, names, tiny, 1, 1, None, 2, 60, krishiv_reference=True)
+    got = entry["engines"]
+    assert got["krishiv"]["status"] == "ok"
+    assert got["krishiv"]["note"].startswith("unverified")
+    assert got["krishiv"]["verified"] is False
+    assert len(got["krishiv"]["samples_s"]) == 2
+    assert got["polars-streaming"]["status"] == "ok"
+    assert got["polars-streaming"]["reference"].startswith("krishiv")
+    assert len(got["polars-streaming"]["samples_s"]) == 2
+    assert got["spark-connect"]["status"] == "mismatch"
+    assert "median_s" not in got["spark-connect"]
+
+
+class Spilling(Scripted):
+    """A scripted engine whose timed runs write 500 (the untimed baseline), then 300, 200 bytes to storage."""
+
+    def timed_run(self, query):
+        self.writes = getattr(self, "writes", 0) + 1
+        self.last_write_bytes = [500, 300, 200][(self.writes - 1) % 3]
+        return super().timed_run(query)
+
+
+def test_sequential_query_records_the_most_one_timed_run_spilled(monkeypatch, tiny):
+    rows = [(1,), (2,)]
+    entry, _ = _sequential(
+        monkeypatch,
+        tiny,
+        {
+            "duckdb": lambda: Scripted("duckdb", rows, checksum=True),
+            "krishiv": lambda: Spilling("krishiv", rows, checksum=True),
+        },
+        ["duckdb", "krishiv"],
+    )
+    # the untimed baseline run wrote 500, the two samples 300 and 200: only the samples count
+    assert entry["engines"]["krishiv"]["spill_bytes_max"] == 300
+    assert "spill_bytes_max" not in entry["engines"]["duckdb"]  # no write figure measured
+
+
+def test_sequential_query_fails_the_others_when_neither_duckdb_nor_krishiv_answers(monkeypatch, tiny):
+    rows = [(1,), (2,)]
+    engines = {
+        "duckdb": lambda: Scripted("duckdb", setup_exc=EngineCrashed("worker died")),
+        "krishiv": lambda: Scripted("krishiv", setup_exc=EngineCrashed("worker died")),
+        "polars-streaming": lambda: Scripted("polars-streaming", rows, checksum=True),
+    }
+    names = ["duckdb", "krishiv", "polars-streaming"]
+    Scripted.instances = []
+    monkeypatch.setattr(reproduce, "ProcessEngine", lambda run_name, *a, **k: engines[run_name]())
+    qm = {n: q("SELECT a FROM t") for n in names}
+    entry, _ = reproduce.sequential_query(qm, names, tiny, 1, 1, None, 2, 60, krishiv_reference=True)
+    got = entry["engines"]
+    assert got["krishiv"]["status"] != "ok"
+    assert got["polars-streaming"]["status"] == "error"
+    assert "no DuckDB reference" in got["polars-streaming"]["reason"]
+
+
 def test_sequential_query_runs_polars_again_with_the_streaming_engine_after_a_crash(monkeypatch, tiny):
     rows = [(1,), (2,)]
     entry, _ = _sequential(
@@ -743,6 +811,45 @@ def test_datafusion_keeps_the_schema_of_an_empty_answer():
     assert checksum(table)["values"][0] == 0
 
 
+def test_datafusion_takes_the_batches_own_schema():
+    """DataFusion 55's batches can disagree with its plan schema (decimal precision, nullability): the table takes the
+    first batch's schema, later batches are cast to it, and the checksum is the one of the same values on the plan's."""
+    pytest.importorskip("datafusion")
+    import pyarrow as pa
+
+    from krishiv_bench.adapters.datafusion_engine import DataFusionEngine
+    from krishiv_bench.result_check import checksum
+
+    plan = pa.schema([pa.field("d", pa.decimal128(27, 2)), pa.field("n", pa.int64())])
+    first = pa.schema([pa.field("d", pa.decimal128(17, 2), nullable=False), pa.field("n", pa.int64(), nullable=False)])
+    later = pa.schema([pa.field("d", pa.decimal128(18, 2), nullable=False), pa.field("n", pa.int64(), nullable=False)])
+    d1 = pa.array([Decimal("1.25"), Decimal("-3.50")], pa.decimal128(17, 2))
+    b1 = pa.record_batch([d1, pa.array([1, 2])], schema=first)
+    b2 = pa.record_batch([pa.array([Decimal("7.00")], pa.decimal128(18, 2)), pa.array([3])], schema=later)
+    table = DataFusionEngine()._as_arrow(([b1, b2], plan))
+    assert table.schema == first
+    assert table.num_rows == 3
+    on_plan = pa.Table.from_batches([b.cast(plan) for b in (b1, b2)], schema=plan)
+    assert checksum(table) == checksum(on_plan)
+
+
+def test_datafusion_normalizes_identifiers_except_on_clickbench(tiny, tmp_path):
+    pytest.importorskip("datafusion")
+    import duckdb
+
+    from krishiv_bench.adapters.datafusion_engine import DataFusionEngine
+
+    eng = DataFusionEngine(threads=1)
+    eng.setup(tiny)
+    # TPC-DS q49 spells one alias `CATALOG` and `catalog`.
+    assert eng.run(q("SELECT a AS CATALOG FROM t ORDER BY catalog LIMIT 2")) == [(0,), (1,)]
+    duckdb.sql(f"COPY (SELECT 7 AS EventDate) TO '{tmp_path / 'hits.parquet'}' (FORMAT parquet)")
+    eng = DataFusionEngine(threads=1)
+    eng.setup(Dataset("clickbench", 1, tmp_path, ["hits"]))
+    # ClickBench's CamelCase columns are unquoted in its queries.
+    assert eng.run(q("SELECT EventDate FROM hits")) == [(7,)]
+
+
 def test_a_failing_result_run_drops_the_engine_from_the_samples(tiny):
     class Boom(Fake):
         def timed_run(self, query):
@@ -864,8 +971,6 @@ def test_krishiv_without_the_option_times_with_run(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("sql", "status"),
     [
-        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT * FROM r", "unsupported"),
-        ("SELECT * FROM t, LATERAL (SELECT * FROM t) x", "unsupported"),
         ("SELECT no_such_function(a) FROM t", "unsupported"),
         ("SELECT zzz FROM t", "unsupported"),
         ("SELECT FROM WHERE", "unsupported"),
@@ -888,3 +993,18 @@ def test_the_polars_statuses_follow_what_real_polars_raises(sql: str, status: st
         pl.SQLContext(t=t).execute(sql).collect()
     e = raised.value
     assert _answer_status("polars", EngineError(describe_error(e))) == status, describe_error(e)[:80]
+
+
+@pytest.mark.parametrize(
+    ("sql", "rows"),
+    [
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT * FROM r", 3),
+        ("SELECT * FROM t, LATERAL (SELECT * FROM t) x", 4),
+    ],
+)
+def test_polars_2_2_runs_what_older_polars_refused(sql: str, rows: int):
+    """The pinned Polars plans these, so a run of them is never reported unsupported."""
+    import polars as pl
+
+    t = pl.DataFrame({"a": [1, 2], "b": ["x", "y"]}).lazy()
+    assert pl.SQLContext(t=t).execute(sql).collect().height == rows

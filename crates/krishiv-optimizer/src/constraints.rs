@@ -34,7 +34,11 @@
 //! already implies is never added again ([`held`]), so a second `optimize`
 //! adds nothing.
 
-use std::collections::{HashMap, HashSet};
+use crate::expr::AttrMap;
+use crate::expr::{AddrMap, AddrSet};
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use krishiv_plan::{
@@ -47,7 +51,8 @@ use crate::expr::{
     Attrs, Classes, builtin, call_builtin, column, conjuncts, equality, has_aggregate,
     has_subquery, is_deterministic, references, same, substitute, unshift,
 };
-use crate::pushdown::{alias_map, into_side_new, rebuild_join};
+use crate::pushdown::{alias_map, cse_defs, into_side_new, rebuild_join};
+use crate::restrict::subquery_plans;
 
 /// The rule at a `Join` (see the module docs).
 pub(crate) fn infer_join_filters(node: Arc<LogicalPlan>, memo: &mut Memo) -> Arc<LogicalPlan> {
@@ -84,7 +89,7 @@ pub(crate) fn infer_join_filters(node: Arc<LogicalPlan>, memo: &mut Memo) -> Arc
         sources.extend(memo.constraints(right).iter().cloned());
     }
     let mut classes = Classes::default();
-    let mut members: HashMap<AttrId, Vec<AttrId>> = HashMap::new();
+    let mut members: AttrMap<Vec<AttrId>> = AttrMap::default();
     for s in &sources {
         if let Some([a, b]) = equality(s) {
             classes.union([a.id, b.id]);
@@ -94,16 +99,30 @@ pub(crate) fn infer_join_filters(node: Arc<LogicalPlan>, memo: &mut Memo) -> Arc
         }
     }
     let ids_of: Vec<AttrId> = members.keys().copied().collect();
-    let mut by_root: HashMap<AttrId, Vec<AttrId>> = HashMap::new();
+    let mut by_root: AttrMap<Vec<AttrId>> = AttrMap::default();
     for id in ids_of {
         by_root.entry(classes.find(id)).or_default().push(id);
     }
     let (lo, ro) = (memo.ids(left), memo.ids(right));
+    // An `isnotnull` the join already enforces is not pushed into a side
+    // whose push path reaches a subtree read from elsewhere too: it would
+    // change one reader's copy only, and the copies could no longer be
+    // computed once (`ShareCte`; TPC-H q15's `revenue0`, the #598
+    // regression). A literal comparison still moves: it removes rows the
+    // join would otherwise read.
+    let (nn_left, nn_right) = (!memo.reaches_shared(left), !memo.reaches_shared(right));
     let (mut add_left, mut add_right) = (Vec::new(), Vec::new());
     let mut push = |target: AttrId, pred: Arc<Expr>| {
-        if to_left && lo.contains(&target) && !holds(left, &add_left, &pred, memo) {
-            add_left.push(pred);
-        } else if to_right && ro.contains(&target) && !holds(right, &add_right, &pred, memo) {
+        let nn = is_not_null(&pred);
+        if to_left && lo.contains(&target) {
+            if (nn_left || !nn) && !holds(left, &add_left, &pred, memo) {
+                add_left.push(pred);
+            }
+        } else if to_right
+            && ro.contains(&target)
+            && (nn_right || !nn)
+            && !holds(right, &add_right, &pred, memo)
+        {
             add_right.push(pred);
         }
     };
@@ -124,20 +143,20 @@ pub(crate) fn infer_join_filters(node: Arc<LogicalPlan>, memo: &mut Memo) -> Arc
     // or from one `isnotnull` source of its class (a join chain puts every
     // key in one class, and each of its `isnotnull` filters would otherwise
     // be moved onto every member).
-    let mut nn_done: HashSet<AttrId> = HashSet::new();
+    let mut nn_done: Attrs = Attrs::default();
     for k in keys {
         nn_done.insert(k.id);
         push(k.id, is_not_null_of(k));
     }
     // The column each class member's `=` writes (once, not per member).
-    let mut cols: HashMap<AttrId, &BoundColumn> = HashMap::new();
+    let mut cols: AttrMap<&BoundColumn> = AttrMap::default();
     for s in &sources {
         if let Some([a, b]) = equality(s) {
             cols.entry(a.id).or_insert(a);
             cols.entry(b.id).or_insert(b);
         }
     }
-    let mut nn_classes: HashSet<AttrId> = HashSet::new();
+    let mut nn_classes: Attrs = Attrs::default();
     // The class's literal constraints, moved onto its other members.
     for s in &sources {
         let Some(on) = literal_constraint(s) else {
@@ -162,7 +181,7 @@ pub(crate) fn infer_join_filters(node: Arc<LogicalPlan>, memo: &mut Memo) -> Arc
                 push(m, is_not_null_of(to));
                 continue;
             }
-            let map = HashMap::from([(on, column(to))]);
+            let map = AttrMap::from_iter([(on, column(to))]);
             push(m, substitute(s, &map));
         }
     }
@@ -248,14 +267,27 @@ fn held_under(
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
             } if !keys.is_empty() && aggregates.iter().all(|e| is_deterministic(e)) => {
-                let (defs, calls): (HashMap<AttrId, Arc<Expr>>, HashMap<AttrId, Arc<Expr>>) =
-                    alias_map(aggregates)
-                        .into_iter()
-                        .partition(|(_, e)| !has_aggregate(e));
+                let (defs, calls): (AttrMap<Arc<Expr>>, AttrMap<Arc<Expr>>) = alias_map(aggregates)
+                    .into_iter()
+                    .partition(|(_, e)| !has_aggregate(e));
                 // Not over an aggregate call's result.
                 let passes = |e: &Arc<Expr>| references(e).iter().all(|id| !calls.contains_key(id));
                 if passes(&p) {
                     stack.push((input, substitute(&p, &defs), Vec::new()));
+                }
+            }
+            // Eager aggregation's partial aggregate outputs its key columns
+            // as they are (same ids): what holds of them below holds above.
+            PlanNode::PartialAggregate { input, keys, .. } if !keys.is_empty() => {
+                let key_ids: Attrs = keys
+                    .iter()
+                    .filter_map(|k| match &k.node {
+                        ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
+                        _ => None,
+                    })
+                    .collect();
+                if references(&p).iter().all(|id| key_ids.contains(id)) {
+                    stack.push((input, p, known));
                 }
             }
             // A positional union holds `p` when every input does, its
@@ -279,7 +311,7 @@ fn held_under(
                         if cols.len() != out.len() {
                             return false;
                         }
-                        let map: HashMap<AttrId, Arc<Expr>> = out
+                        let map: AttrMap<Arc<Expr>> = out
                             .iter()
                             .zip(cols)
                             .map(|(o, c)| (o.id, column(c)))
@@ -293,6 +325,31 @@ fn held_under(
             PlanNode::Shift { input, offset } => {
                 if let Some(p) = unshift(&p, *offset) {
                     stack.push((input, p, Vec::new()));
+                }
+            }
+            // A reference to a `ShareCte` definition returns the
+            // definition's rows under its own ids: what holds there holds
+            // here. The first `optimize` met the instance through its
+            // `Shift`; reading the definition keeps a second run from
+            // adding what the first found implied (TPC-DS q59).
+            PlanNode::CteRef(r) => {
+                let Some(def) = memo.shared_defs.get(&r.source).map(Arc::clone) else {
+                    continue;
+                };
+                let Some(out) = def.resolved_output() else {
+                    continue;
+                };
+                if out.len() != r.output.len() {
+                    continue;
+                }
+                let map: AttrMap<Arc<Expr>> = r
+                    .output
+                    .iter()
+                    .zip(&out)
+                    .map(|(o, c)| (o.id, column(c)))
+                    .collect();
+                if held_under(&def, substitute(&p, &map), Vec::new(), memo) {
+                    return true;
                 }
             }
             PlanNode::Join {
@@ -331,8 +388,12 @@ fn held_under(
                 }
             }
             // Row-preserving nodes: what holds of the input columns below
-            // holds above.
-            PlanNode::Sort { input, .. }
+            // holds above. A security barrier too: `held` only finds an
+            // inferred filter redundant, it moves nothing in, and a masked
+            // column leaves the barrier under a new id (`mask(b) AS b`), so
+            // nothing known of the column below is read as known of it.
+            PlanNode::SecurityBarrier { input, .. }
+            | PlanNode::Sort { input, .. }
             | PlanNode::SubqueryAlias { input, .. }
             | PlanNode::WithCte { input, .. }
             | PlanNode::JoinHint { input, .. }
@@ -435,24 +496,288 @@ type Conjuncts = Arc<[Arc<Expr>]>;
 /// lives (the plan crate's rule for address-keyed memos).
 #[derive(Default)]
 pub(crate) struct Memo {
-    constraints: HashMap<*const LogicalPlan, (Arc<LogicalPlan>, Conjuncts)>,
-    ids: HashMap<*const LogicalPlan, (Arc<LogicalPlan>, bool, Arc<Attrs>)>,
+    constraints: AddrMap<LogicalPlan, (Arc<LogicalPlan>, Conjuncts)>,
+    ids: AddrMap<LogicalPlan, (Arc<LogicalPlan>, bool, Arc<Attrs>)>,
+    /// The relations of the pass's root that more than one path reaches
+    /// (shared through `Arc`, subquery plans included), with whether
+    /// `ShareCte` could compute them once (worked out when first asked; a
+    /// scan read twice is not one). A relation the pass rebuilt points at the
+    /// input relation it comes from.
+    shared: AddrMap<LogicalPlan, (Arc<LogicalPlan>, Arc<LogicalPlan>)>,
+    worth: AddrMap<LogicalPlan, (Arc<LogicalPlan>, bool)>,
+    /// The definitions `ShareCte` added, by their output attributes (a
+    /// `CteRef`'s `source`, not its name: a nested `WITH` may bind the same
+    /// name again, and a body reading the outer one must not find itself):
+    /// a `CteRef` to one is shared ([`Self::reaches_shared`]), and [`held`]
+    /// reads through it.
+    shared_defs: HashMap<Vec<AttrId>, Arc<LogicalPlan>>,
+}
+
+/// A cheap fingerprint of `plan`'s relation tree (node kinds and shape, not
+/// expressions), memoised by address in `memo`: equal plans have equal
+/// fingerprints.
+fn shape(plan: &Arc<LogicalPlan>, memo: &mut AddrMap<LogicalPlan, u64>) -> u64 {
+    let mut stack = vec![(Arc::clone(plan), false)];
+    while let Some((p, expanded)) = stack.pop() {
+        let key = Arc::as_ptr(&p);
+        if memo.contains_key(&key) {
+            continue;
+        }
+        if expanded {
+            let mut h = DefaultHasher::new();
+            std::mem::discriminant(&p.node).hash(&mut h);
+            p.for_each_child(&mut |c| {
+                memo.get(&Arc::as_ptr(c)).copied().unwrap_or(0).hash(&mut h);
+            });
+            memo.insert(key, h.finish());
+        } else {
+            stack.push((Arc::clone(&p), true));
+            p.for_each_child(&mut |c| {
+                if !memo.contains_key(&Arc::as_ptr(c)) {
+                    stack.push((Arc::clone(c), false));
+                }
+            });
+        }
+    }
+    memo.get(&Arc::as_ptr(plan)).copied().unwrap_or(0)
 }
 
 impl Memo {
+    /// A memo for one pass over `root`, knowing which of its relations
+    /// more than one path reaches.
+    pub(crate) fn for_root(root: &Arc<LogicalPlan>) -> Self {
+        let mut parents: AddrMap<LogicalPlan, (Arc<LogicalPlan>, u32)> = Default::default();
+        // The bodies of the `Shift`s (instances of one CTE or view), with how
+        // many `Shift`s read each: equal bodies under two or more instances
+        // are read twice even when an earlier pass rebuilt them into separate
+        // `Arc`s (join ordering re-plans a join inside each copy apart).
+        let mut bodies: Vec<(Arc<LogicalPlan>, u32)> = Vec::new();
+        let mut body_at: AddrMap<LogicalPlan, usize> = Default::default();
+        let mut shared_defs: HashMap<Vec<AttrId>, Arc<LogicalPlan>> = HashMap::new();
+        let mut stack = vec![Arc::clone(root)];
+        let mut seen: AddrSet<LogicalPlan> = Default::default();
+        while let Some(p) = stack.pop() {
+            if !seen.insert(Arc::as_ptr(&p)) {
+                continue;
+            }
+            if let PlanNode::WithCte { ctes, .. } = &p.node {
+                shared_defs.extend(
+                    ctes.iter()
+                        // `ShareCte`'s definitions; a user CTE named so
+                        // only loses an inferred filter.
+                        .filter(|c| c.name.starts_with(crate::share_cte::SHARED_PREFIX))
+                        .filter_map(|c| {
+                            let out = c.plan.resolved_output()?;
+                            Some((out.iter().map(|a| a.id).collect(), Arc::clone(&c.plan)))
+                        }),
+                );
+            }
+            if let PlanNode::Shift { input, .. } = &p.node {
+                let at = *body_at.entry(Arc::as_ptr(input)).or_insert_with(|| {
+                    bodies.push((Arc::clone(input), 0));
+                    bodies.len() - 1
+                });
+                if let Some(slot) = bodies.get_mut(at) {
+                    slot.1 = slot.1.saturating_add(1);
+                }
+            }
+            let mut children = Vec::new();
+            p.for_each_expr(&mut |e| children.extend(subquery_plans(e)));
+            p.for_each_child(&mut |c| children.push(Arc::clone(c)));
+            for c in children {
+                let slot = parents
+                    .entry(Arc::as_ptr(&c))
+                    .or_insert_with(|| (Arc::clone(&c), 0));
+                slot.1 = slot.1.saturating_add(1);
+                stack.push(c);
+            }
+        }
+        // A child of a shared relation is reached by more than one path too,
+        // but the walk in `reaches_shared` stops at the first shared node, so
+        // its parent count is enough.
+        let mut shared: AddrMap<LogicalPlan, (Arc<LogicalPlan>, Arc<LogicalPlan>)> = parents
+            .into_iter()
+            .filter(|(_, (_, n))| *n > 1)
+            .map(|(k, (p, _))| (k, (Arc::clone(&p), p)))
+            .collect();
+        // Twins are found by `==` within groups of equal shape (a cheap
+        // fingerprint of the relation tree); `worth_sharing` is asked only of
+        // a body with a twin.
+        let mut shapes: AddrMap<LogicalPlan, u64> = Default::default();
+        let mut groups: HashMap<u64, Vec<(Arc<LogicalPlan>, u32)>> = HashMap::new();
+        // Bodies that differ only in the filters and projections above an
+        // equal core share that core (`ShareCte`), so a core with a twin is
+        // shared too: an inferred filter must not enter one instance's core
+        // and cost the sharing.
+        let mut cores: HashMap<u64, Vec<Arc<LogicalPlan>>> = HashMap::new();
+        if bodies.len() > 1 {
+            for (body, _) in &bodies {
+                let c = crate::share_cte::core(body);
+                cores
+                    .entry(shape(c, &mut shapes))
+                    .or_default()
+                    .push(Arc::clone(c));
+            }
+        }
+        for group in cores.into_values() {
+            for (i, c) in group.iter().enumerate() {
+                let twin = group
+                    .iter()
+                    .enumerate()
+                    .any(|(j, other)| i != j && (Arc::ptr_eq(c, other) || **c == **other));
+                if twin && crate::share_cte::worth_sharing(c) {
+                    shared.insert(Arc::as_ptr(c), (Arc::clone(c), Arc::clone(c)));
+                }
+            }
+        }
+        if bodies.len() > 1 || bodies.iter().any(|(_, n)| *n > 1) {
+            for (body, n) in bodies {
+                groups
+                    .entry(shape(&body, &mut shapes))
+                    .or_default()
+                    .push((body, n));
+            }
+        }
+        for group in groups.into_values() {
+            for (i, (body, n)) in group.iter().enumerate() {
+                let twin = *n > 1
+                    || group
+                        .iter()
+                        .enumerate()
+                        .any(|(j, (other, _))| i != j && **body == **other);
+                if twin && crate::share_cte::worth_sharing(body) {
+                    shared.insert(Arc::as_ptr(body), (Arc::clone(body), Arc::clone(body)));
+                }
+            }
+        }
+        Self {
+            shared,
+            shared_defs,
+            ..Self::default()
+        }
+    }
+
+    /// Whether `ShareCte` could compute `plan` once (memoised).
+    fn worth(&mut self, plan: &Arc<LogicalPlan>) -> bool {
+        if let Some((_, w)) = self.worth.get(&Arc::as_ptr(plan)) {
+            return *w;
+        }
+        let w = crate::share_cte::worth_sharing(plan);
+        self.worth.insert(Arc::as_ptr(plan), (Arc::clone(plan), w));
+        w
+    }
+
+    /// `rebuilt`, which this pass made from the input relation `original`,
+    /// is shared when `original` is.
+    pub(crate) fn carry_shared(&mut self, original: &Arc<LogicalPlan>, rebuilt: &Arc<LogicalPlan>) {
+        if Arc::ptr_eq(original, rebuilt) {
+            return;
+        }
+        if let Some((_, from)) = self.shared.get(&Arc::as_ptr(original)) {
+            let from = Arc::clone(from);
+            self.shared
+                .insert(Arc::as_ptr(rebuilt), (Arc::clone(rebuilt), from));
+        }
+    }
+
+    /// Whether a predicate pushed into `side` can reach a relation read from
+    /// elsewhere too that `ShareCte` could compute once: `side` or a node
+    /// below it through single-input operators. Pushdown also moves a filter
+    /// through an inner join into the side that holds its column; this walk
+    /// stops at joins and set operations, so such a deeper shared body may
+    /// still get the filter (a lost sharing, never a wrong row).
+    fn reaches_shared(&mut self, side: &Arc<LogicalPlan>) -> bool {
+        let mut at = Arc::clone(side);
+        loop {
+            if let Some((_, from)) = self.shared.get(&Arc::as_ptr(&at)) {
+                let from = Arc::clone(from);
+                if self.worth(&from) {
+                    return true;
+                }
+            }
+
+            let next = match &at.node {
+                PlanNode::Project { input, .. }
+                | PlanNode::Filter { input, .. }
+                | PlanNode::Aggregate { input, .. }
+                | PlanNode::Sort { input, .. }
+                | PlanNode::SubqueryAlias { input, .. }
+                | PlanNode::Shift { input, .. }
+                | PlanNode::JoinHint { input, .. }
+                | PlanNode::Repartition { input, .. }
+                | PlanNode::Window { input, .. }
+                | PlanNode::Generate { input, .. } => Arc::clone(input),
+                // What `ShareCte` computes once: the first `optimize` saw
+                // the instance it replaced, so a second adds nothing here
+                // either.
+                PlanNode::CteRef(r) => return self.shared_defs.contains_key(&r.source),
+                _ => return false,
+            };
+            at = next;
+        }
+    }
+
     /// The deterministic conjuncts known to hold of `plan`'s output, found
-    /// through filters, inner joins, column-only projections and shifts (the
-    /// walk of the implied filters of `pushdown`, plus self-join
-    /// instances), in pre-order: a node's own, then its inputs' left first.
+    /// through filters, inner joins, the preserved side of outer, semi and
+    /// anti joins, deterministic projections and grouped aggregates (their
+    /// input's constraints, plus those renamed over the columns they pass on
+    /// under an alias) and shifts (the walk of the implied filters of
+    /// `pushdown`, plus self-join instances), in pre-order: a node's own,
+    /// then its inputs' left first.
+    /// A filter right above a common-subexpression projection gives its
+    /// conjuncts with the `cse_*` columns replaced by what they name.
     fn constraints(&mut self, plan: &Arc<LogicalPlan>) -> Conjuncts {
         if let Some((_, c)) = self.constraints.get(&Arc::as_ptr(plan)) {
             return Arc::clone(c);
+        }
+        // Spark's `Join.validConstraints`: the preserved side's constraints
+        // hold of an outer, semi or anti join's output (its columns are
+        // never null-extended); the condition's do not (TPC-DS q78: the
+        // second left outer join reads `ss_sold_year = 2000` through the
+        // first one). A full outer join null-extends both sides: nothing.
+        // The input's conjuncts are shared, not copied.
+        let preserved = match &plan.node {
+            PlanNode::Join {
+                left,
+                kind:
+                    JoinKind::LeftOuter
+                    | JoinKind::LeftSemi
+                    | JoinKind::LeftAnti
+                    | JoinKind::Single
+                    | JoinKind::Existence(_),
+                ..
+            } => Some(left),
+            PlanNode::Join {
+                right,
+                kind: JoinKind::RightOuter,
+                ..
+            } => Some(right),
+            _ => None,
+        };
+        if let Some(side) = preserved {
+            return self.passed_whole(plan, side);
         }
         let deterministic =
             |e: &Arc<Expr>| conjuncts(e).into_iter().filter(|c| is_deterministic(c));
         let out: Vec<Arc<Expr>> = match &plan.node {
             PlanNode::Filter { input, predicate } => {
-                let mut out: Vec<_> = deterministic(predicate).collect();
+                // A filter over a common-subexpression projection reads its `cse_*` columns
+                // as the expressions they name: CSE runs last, so a second optimization must
+                // see the conjuncts the first one saw (`(c + 1) = c` is no column equality,
+                // though `cse_0 = c` would be one).
+                let defs = match &input.node {
+                    PlanNode::Project { exprs, .. } => cse_defs(exprs),
+                    _ => AttrMap::default(),
+                };
+                let mut out: Vec<_> = deterministic(predicate)
+                    .map(|c| {
+                        if defs.is_empty() {
+                            c
+                        } else {
+                            substitute(&c, &defs)
+                        }
+                    })
+                    .collect();
                 out.extend(self.constraints(input).iter().cloned());
                 out
             }
@@ -470,12 +795,54 @@ impl Memo {
                 out.extend(self.constraints(right).iter().cloned());
                 out
             }
+            // Spark's `Project` / `Aggregate` `validConstraints`: what holds
+            // of a column passed through (as itself or renamed by an alias)
+            // holds of the output column. A grouped aggregate renames only
+            // its key columns: each output row's key equals the key of every
+            // input row of its group (TPC-DS q78: `ss_sold_year = 2000`
+            // reaches the left outer joins on `ss_sold_year`).
+            // A projection of bare columns passes its input's constraints whole, those
+            // over columns it drops included (a transitive literal: `a = b AND b = 5`
+            // under `Project [a]` still puts `= 5` on the other key of a join on `a`;
+            // Spark's `inferAdditionalConstraints` keeps it too). One with aliases or
+            // computed columns, and a grouped aggregate, pass the renamed constraints
+            // and their input's unchanged: ids are unique, so a dropped id is never a
+            // push target, but its equalities still join classes.
             PlanNode::Project { input, exprs }
                 if exprs
                     .iter()
                     .all(|e| matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)))) =>
             {
-                self.constraints(input).to_vec()
+                return self.passed_whole(plan, input);
+            }
+            PlanNode::Project { input, exprs } if exprs.iter().all(|e| is_deterministic(e)) => {
+                let below = self.constraints(input);
+                with_input(renamed(exprs, &below, |_| true), &below)
+            }
+            PlanNode::Aggregate {
+                input,
+                grouping: Grouping::GroupBy(keys),
+                aggregates,
+            } if !keys.is_empty() && aggregates.iter().all(|e| is_deterministic(e)) => {
+                let below = self.constraints(input);
+                let key_ids: Attrs = keys
+                    .iter()
+                    .filter_map(|k| match &k.node {
+                        ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
+                        _ => None,
+                    })
+                    .collect();
+                // A bare output column of a grouped aggregate is one of its keys (the
+                // analyzer refuses any other), and `passed` keeps only the key ids anyway.
+                with_input(
+                    renamed(aggregates, &below, |id| key_ids.contains(&id)),
+                    &below,
+                )
+            }
+            // Eager aggregation's partial phase outputs its key columns as
+            // they are (same ids), as `held` reads it.
+            PlanNode::PartialAggregate { input, keys, .. } if !keys.is_empty() => {
+                return self.passed_whole(plan, input);
             }
             // A self-join instance: its constraints, renumbered as it reads.
             PlanNode::Shift { input, offset } => self
@@ -486,6 +853,14 @@ impl Memo {
             _ => Vec::new(),
         };
         let out: Conjuncts = out.into();
+        self.constraints
+            .insert(Arc::as_ptr(plan), (Arc::clone(plan), Arc::clone(&out)));
+        out
+    }
+
+    /// `input`'s constraints as `plan`'s, shared and recorded for `plan`.
+    fn passed_whole(&mut self, plan: &Arc<LogicalPlan>, input: &Arc<LogicalPlan>) -> Conjuncts {
+        let out = self.constraints(input);
         self.constraints
             .insert(Arc::as_ptr(plan), (Arc::clone(plan), Arc::clone(&out)));
         out
@@ -510,10 +885,13 @@ impl Memo {
             | PlanNode::Sort { input, .. }
             | PlanNode::Limit { input, .. }
             | PlanNode::Offset { input, .. }
+            | PlanNode::Tail { input, .. }
             | PlanNode::WithCte { input, .. }
             | PlanNode::JoinHint { input, .. }
             | PlanNode::Repartition { input, .. }
+            | PlanNode::CollectMetrics { input, .. }
             | PlanNode::ReplicateRows { input, .. }
+            | PlanNode::Sample { input, .. }
             | PlanNode::SubqueryAlias { input, .. }
                 if !matches!(
                     &plan.node,
@@ -558,6 +936,99 @@ impl Memo {
     }
 }
 
+/// Most spellings [`renamed`] gives one constraint: the product of each read
+/// column's names. A constraint over more is passed on under none.
+const MAX_SPELLINGS: usize = 64;
+
+/// Most constraints [`renamed`] gives one node in all (after dropping
+/// repeats), so a stack of projections that each repeat a column cannot
+/// multiply them; the rest are left out.
+const MAX_NODE_CONSTRAINTS: usize = 256;
+
+/// The constraints `below` of a projection's (or a grouped aggregate's)
+/// input that read only columns `exprs` pass on (and `passed` accepts: an
+/// aggregate passes its grouping keys only), as a bare column or under
+/// an alias, spelled over the output columns. A column passed on under
+/// several names gives one copy per name (per combination of names, for a
+/// constraint over several such columns), so pruning an unread name never
+/// lets a later pass find a constraint this one did not: `x4.a AS c0, x4.a AS
+/// c1` with `c0 > 1` known holds `c1 > 1` too, which a join on `c1` reads.
+/// Spark adds the aliases' equalities instead; this module substitutes none.
+/// A constraint with more than [`MAX_SPELLINGS`] spellings is left out.
+fn renamed(
+    exprs: &[Arc<Expr>],
+    below: &[Arc<Expr>],
+    passed: impl Fn(AttrId) -> bool,
+) -> Vec<Arc<Expr>> {
+    if below.is_empty() {
+        return Vec::new();
+    }
+    let mut names: AttrMap<Vec<Arc<Expr>>> = AttrMap::default();
+    for e in exprs {
+        let (from, to) = match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) => (c.id, Arc::clone(e)),
+            ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) => match &expr.node {
+                ExprNode::Resolved(ResolvedExpr::Column(c)) => (c.id, column(output)),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if passed(from) {
+            names.entry(from).or_default().push(to);
+        }
+    }
+    let mut out = Vec::new();
+    for c in below {
+        let mut read: Vec<AttrId> = references(c).into_iter().collect();
+        read.sort_unstable();
+        let Some(choices) = read
+            .iter()
+            .map(|id| names.get(id).map(Vec::as_slice))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let spellings = choices
+            .iter()
+            .try_fold(1usize, |n, k| n.checked_mul(k.len()))
+            .filter(|n| *n <= MAX_SPELLINGS);
+        let Some(spellings) = spellings else {
+            continue;
+        };
+        for mut i in 0..spellings {
+            let mut map: AttrMap<Arc<Expr>> = AttrMap::default();
+            for (id, k) in read.iter().zip(&choices) {
+                map.insert(*id, Arc::clone(&k[i % k.len()]));
+                i /= k.len();
+            }
+            let spelled = substitute(c, &map);
+            if !out.iter().any(|o: &Arc<Expr>| same(o, &spelled)) {
+                if out.len() == MAX_NODE_CONSTRAINTS {
+                    return out;
+                }
+                out.push(spelled);
+            }
+        }
+    }
+    out
+}
+
+/// `out` (a node's renamed constraints) followed by its input's `below`
+/// unchanged, without repeats and at most [`MAX_NODE_CONSTRAINTS`] in all: a
+/// constraint over a column passed through as itself is in both, so a stack
+/// of `withColumn`-style projections would otherwise double it at each level.
+fn with_input(mut out: Vec<Arc<Expr>>, below: &[Arc<Expr>]) -> Vec<Arc<Expr>> {
+    for c in below {
+        if out.len() >= MAX_NODE_CONSTRAINTS {
+            break;
+        }
+        if !out.iter().any(|o| same(o, c)) {
+            out.push(Arc::clone(c));
+        }
+    }
+    out
+}
+
 /// `e` with every column id raised by `offset` (what a [`PlanNode::Shift`]
 /// does to its subtree's output); `None` on overflow.
 fn shift(e: &Arc<Expr>, offset: u64) -> Option<Arc<Expr>> {
@@ -570,3 +1041,6 @@ fn shift(e: &Arc<Expr>, offset: u64) -> Option<Arc<Expr>> {
     });
     out.ok()
 }
+
+#[cfg(test)]
+mod tests;

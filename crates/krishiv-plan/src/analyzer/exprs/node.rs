@@ -59,13 +59,49 @@ impl Resolver<'_> {
         let args: Vec<Arc<Expr>> = kids.iter().map(|k| Arc::clone(&k.expr)).collect();
         let mut b = match &e.node {
             ExprNode::Column(c) => self.column(c, e.origin, in_agg, cx)?,
-            ExprNode::Literal(
-                Literal::YearMonthInterval { .. } | Literal::DayTimeInterval { .. },
-            ) if self.ctx.conf.legacy_interval => {
-                return Err(unsupported(
-                    "interval literals under spark.sql.legacy.interval.enabled",
-                    e.origin,
-                ));
+            // Under `spark.sql.legacy.interval.enabled` an interval literal is a calendar interval
+            // (Spark's `Literal(CalendarInterval)`): months, whole days only when the leading field
+            // is `DAY`, and the rest as microseconds.
+            ExprNode::Literal(Literal::YearMonthInterval { months, .. })
+                if self.ctx.conf.legacy_interval =>
+            {
+                let lit = Literal::CalendarInterval {
+                    months: *months,
+                    days: 0,
+                    micros: 0,
+                };
+                let ty = literal_type(&lit);
+                Bound {
+                    expr: rebuilt(ExprNode::Literal(lit)),
+                    ..keep(ArgType {
+                        nullable: false,
+                        data_type: ty,
+                    })
+                }
+            }
+            ExprNode::Literal(Literal::DayTimeInterval { micros, start, .. })
+                if self.ctx.conf.legacy_interval =>
+            {
+                const DAY: i64 = 86_400_000_000;
+                let (days, micros) = if *start == krishiv_types::DayTimeField::Day {
+                    (micros / DAY, micros % DAY)
+                } else {
+                    (0, *micros)
+                };
+                let lit = Literal::CalendarInterval {
+                    months: 0,
+                    // At most about 1.07e8 days (the day-time interval range), far inside `i32`.
+                    days: i32::try_from(days).unwrap_or(i32::MAX),
+                    micros,
+                };
+                let ty = literal_type(&lit);
+                Bound {
+                    expr: rebuilt(ExprNode::Literal(lit)),
+                    ..keep(ArgType {
+                        nullable: false,
+                        data_type: ty,
+                    })
+                }
             }
             ExprNode::Literal(v) => keep(ArgType {
                 nullable: matches!(v, Literal::Null(_)),
@@ -75,38 +111,13 @@ impl Resolver<'_> {
                 kind: TypedLiteralKind::Time,
                 value,
             } => {
-                if !self.ctx.conf.time_type {
-                    return Err(AnalysisError::new(
-                        krishiv_common::error::UnsupportedTimeType {},
-                        e.origin,
-                    ));
-                }
-                // A time is a string cast to `TIME(6)` (design P2-T181): the
-                // value is checked again here, in case the plan came from a
-                // front end other than the SQL parser.
-                let Some(nanos) = krishiv_kernels::cast::parse_time(value) else {
-                    return Err(AnalysisError::new(
-                        krishiv_common::error::InvalidTypedLiteral {
-                            value: format!("'{value}'"),
-                            value_type: "\"TIME\"".to_owned(),
-                        },
-                        e.origin,
-                    ));
-                };
-                let text = krishiv_kernels::cast::format_time(nanos);
-                let text = Arc::new(Expr::from(Literal::String(text)).with_origin(e.origin));
-                let cast = Expr::new(ExprNode::Cast {
-                    expr: text,
-                    to: DataType::Time { precision: 6 },
-                    mode: CastMode::Ansi,
-                })
-                .with_origin(e.origin);
+                let (cast, shown, precision) = self.time_literal(e, value)?;
                 Bound {
-                    expr: Arc::new(cast),
-                    shown: Some(Arc::clone(e)),
+                    expr: cast,
+                    shown: Some(shown),
                     ..keep(ArgType {
                         nullable: false,
-                        data_type: Some(DataType::Time { precision: 6 }),
+                        data_type: Some(DataType::Time { precision }),
                     })
                 }
             }
@@ -114,9 +125,9 @@ impl Resolver<'_> {
             // the clock; they bind as the clock calls they stand for (the
             // query-start instant), `epoch` as a constant.
             ExprNode::TypedLiteral { kind, value }
-                if *kind != TypedLiteralKind::Time && is_special(value) =>
+                if *kind != TypedLiteralKind::Time
+                    && let Some(special) = special_value(value) =>
             {
-                let special = value.trim().to_ascii_lowercase();
                 if special == "epoch" {
                     let text = match special_kind(*kind, self.ctx.conf.timestamp_ntz) {
                         SpecialKind::Date => "1970-01-01",
@@ -133,9 +144,8 @@ impl Resolver<'_> {
                         ..keep(ty)
                     });
                 }
-                let call =
-                    special_clock(&special, special_kind(*kind, self.ctx.conf.timestamp_ntz))
-                        .with_origin(e.origin);
+                let call = special_clock(special, special_kind(*kind, self.ctx.conf.timestamp_ntz))
+                    .with_origin(e.origin);
                 return self.expr(&Arc::new(call), cx);
             }
             // `TIMESTAMP '11:00'`: that time today, in the session zone (Spark reads a time of day alone
@@ -336,7 +346,7 @@ impl Resolver<'_> {
                 if !session_qualified && let Some(which) = GroupingFn::from_name(lookup_name) {
                     return self.grouping_call(which, e, &kids[..n], cx);
                 }
-                // `to_char(datetime, fmt)` and `to_varchar` are `date_format` to
+                // `to_char(datetime, fmt)` and `to_varchar` (nanosecond timestamps too, 4.3) are `date_format` to
                 // Spark (`ToCharacterBuilder`), which names them so; a number or
                 // a binary keeps `to_char`.
                 if !session_qualified
@@ -346,7 +356,13 @@ impl Resolver<'_> {
                         || lookup_name.eq_ignore_ascii_case("to_varchar"))
                     && matches!(
                         kids[0].ty.data_type,
-                        Some(DataType::Date | DataType::Timestamp | DataType::TimestampNtz)
+                        Some(
+                            DataType::Date
+                                | DataType::Timestamp
+                                | DataType::TimestampNtz
+                                | DataType::TimestampNanos { .. }
+                                | DataType::TimestampNtzNanos { .. }
+                        )
                     )
                 {
                     // Spark builds `date_format` first, so its clauses are
@@ -386,6 +402,12 @@ impl Resolver<'_> {
                         )
                         .with_origin(e.origin),
                     ));
+                    return Ok(b);
+                }
+                if !session_qualified
+                    && let Some(b) =
+                        self.collect_union_call(window_fn, lookup_name, e, f, &kids, cx)?
+                {
                     return Ok(b);
                 }
                 // Under `spark.sql.timestampType = TIMESTAMP_NTZ`, `to_timestamp`
@@ -546,6 +568,26 @@ impl Resolver<'_> {
                         e.origin,
                     ));
                 }
+                // A Python UDAF takes no `DISTINCT` or `FILTER` (Spark 4.2.0
+                // `checkUnsupportedAggregateClause`); its `prettyName` has no
+                // alias tag, so it is the class name `pythonudaf`.
+                if entry.kind == FunctionKind::Aggregate
+                    && matches!(entry.id, FunctionId::PythonUdf { .. })
+                    && (f.distinct || f.filter.is_some())
+                {
+                    return Err(AnalysisError::new(
+                        InvalidSqlSyntaxFunctionWithUnsupportedSyntax {
+                            pretty_name: "`pythonudaf`".to_owned(),
+                            syntax: if f.distinct {
+                                "DISTINCT"
+                            } else {
+                                "FILTER CLAUSE"
+                            }
+                            .to_owned(),
+                        },
+                        e.origin,
+                    ));
+                }
                 // `array_agg` is Spark's spelling of `collect_list` (its
                 // result column is named `collect_list(...)`): resolve it
                 // as `collect_list` throughout.
@@ -619,7 +661,7 @@ impl Resolver<'_> {
                     return self.quantile_call(&entry, e, f, &kids, n, window_fn);
                 }
                 if !window_fn {
-                    call_checks(&entry, e, &kids, n)?;
+                    call_checks(&entry, e, &kids, n, self.observing)?;
                 }
                 // `struct(a, ...)`: children with names keep them (a column
                 // contributes its name, a struct field its field name), so a
@@ -997,28 +1039,25 @@ impl Resolver<'_> {
                         owned.push(filter.clone());
                     }
                     (&owned[..], 3)
-                } else if is_builtin_entry(&entry) && entry.id.name() == "time_bucket" && n == 2 {
-                    // Spark's builder writes the origin: 1970-01-01 00:00:00 in the session zone for a
-                    // `TIMESTAMP` (or anything that is not a `TIMESTAMP_NTZ`), the epoch for a `TIMESTAMP_NTZ`.
+                } else if is_builtin_entry(&entry)
+                    && let Some((args, total)) = tuple_args(entry.id.name(), &kids, n, e.origin)
+                {
+                    // The Tuple sketch functions' omitted size and mode (see `tuple_defaults`).
+                    owned = args;
+                    (&owned[..], total)
+                } else if is_builtin_entry(&entry)
+                    && let Some(default) = hll_default(entry.id.name(), n, e.origin)
+                {
+                    // Spark's constructors write the omitted constants (see `hll_default`).
                     owned = kids[..n].to_vec();
-                    owned.push(if kids[1].ty.data_type == Some(DataType::TimestampNtz) {
-                        default_argument(
-                            Literal::TimestampNtz(0),
-                            DataType::TimestampNtz,
-                            false,
-                            e.origin,
-                        )
-                    } else {
-                        let offset = self.ctx.conf.session_zone.map_or(0, |z| {
-                            krishiv_kernels::cast::TimeZoneRules::offset_for_local(&z, 0)
-                        });
-                        default_argument(
-                            Literal::Timestamp(i64::from(offset).saturating_mul(-1_000_000)),
-                            DataType::Timestamp,
-                            false,
-                            e.origin,
-                        )
-                    });
+                    owned.push(default);
+                    if let Some(filter) = kids.get(n) {
+                        owned.push(filter.clone());
+                    }
+                    (&owned[..], n + 1)
+                } else if is_builtin_entry(&entry) && entry.id.name() == "time_bucket" && n == 2 {
+                    owned = kids[..n].to_vec();
+                    owned.push(self.time_bucket_origin(&kids[1], e.origin));
                     if let Some(filter) = kids.get(n) {
                         owned.push(filter.clone());
                     }
@@ -1101,7 +1140,7 @@ impl Resolver<'_> {
                     }
                     (&owned[..], 3)
                 } else if is_builtin_entry(&entry)
-                    && let Some(at) = options_index(entry.id.name())
+                    && let Some(at) = options_index(entry.id.name(), n)
                     && n > at
                     && let Some(pairs) = literal_map_pairs(&kids[at].expr)
                 {
@@ -1309,6 +1348,72 @@ impl Resolver<'_> {
                     return Ok(b);
                 }
                 let (mut call_kids, mut ty) = self.typed_call(&entry, e, &kids[..n])?;
+                // Spark 4.3's `current_timestamp(6)` is the call without its
+                // argument (`typed_call` drops it), and so named.
+                let trimmed =
+                    (call_kids.len() < n).then(|| drop_arguments(kids, call_kids.len(), n));
+                let (kids, n) = match &trimmed {
+                    Some(t) => (&t[..], call_kids.len()),
+                    None => (kids, n),
+                };
+                // `histogram_numeric(x, nb)`: `nb` is foldable and at least 2
+                // (Spark's `checkInputDataTypes`, after the implicit casts);
+                // the executor reads the folded literal.
+                if is_builtin_entry(&entry) && entry.id.name() == "histogram_numeric" && n == 2 {
+                    let sql = || {
+                        let shown = with_children(e, kids[..n].iter().map(Bound::shown).collect());
+                        format!("\"{}\"", pretty(&shown, self.ctx.conf.session_zone))
+                    };
+                    match self.fold(&call_kids[1].expr, self.ctx.conf.ansi) {
+                        Some(Constant::Integral(nb)) if (2..=i64::from(i32::MAX)).contains(&nb) => {
+                            let shown = call_kids[1].shown();
+                            call_kids[1].expr = Arc::new(
+                                Expr::new(ExprNode::Literal(Literal::Integer(
+                                    i32::try_from(nb).unwrap_or(i32::MAX),
+                                )))
+                                .with_origin(e.origin),
+                            );
+                            call_kids[1].shown = Some(shown);
+                        }
+                        Some(Constant::Integral(nb)) => {
+                            return Err(AnalysisError::new(
+                                DatatypeMismatchValueOutOfRange {
+                                    expr_name: "nb".to_owned(),
+                                    value_range: format!("[2, {}]", i32::MAX),
+                                    current_value: nb.to_string(),
+                                    sql_expr: sql(),
+                                },
+                                e.origin,
+                            ));
+                        }
+                        Some(Constant::Null) => {
+                            return Err(AnalysisError::new(
+                                DatatypeMismatchUnexpectedNull {
+                                    expr_name: "nb".to_owned(),
+                                    sql_expr: sql(),
+                                },
+                                e.origin,
+                            ));
+                        }
+                        Some(Constant::Error(err)) => {
+                            return Err(AnalysisError::new(err, e.origin));
+                        }
+                        _ => {
+                            return Err(AnalysisError::new(
+                                DatatypeMismatchNonFoldableInput {
+                                    sql_expr: sql(),
+                                    input_name: "`nb`".to_owned(),
+                                    input_type: "\"INT\"".to_owned(),
+                                    input_expr: format!(
+                                        "\"{}\"",
+                                        pretty(&kids[1].shown(), self.ctx.conf.session_zone)
+                                    ),
+                                },
+                                e.origin,
+                            ));
+                        }
+                    }
+                }
                 // `arrays_zip(a, b)` names its struct fields after columns,
                 // struct fields and aliases (`0`, `1`, ... otherwise): the
                 // result is renamed and the names follow the arrays as
@@ -1324,20 +1429,14 @@ impl Resolver<'_> {
                         Expr::new(ExprNode::Literal(Literal::Boolean(true))).with_origin(e.origin),
                     ));
                 }
-                // `extract(SECOND FROM t)` reads a `time(p)` to `p` digits
-                // whatever digits the value holds (a string cast keeps all
-                // of them, and Arrow's `Time64` does not carry `p`): the
-                // precision follows as a trailing literal.
-                if is_builtin_entry(&entry)
-                    && matches!(entry.id.name(), "extract" | "date_part" | "datepart")
-                    && n == 2
-                    && let Some(DataType::Time { precision }) = &call_kids[1].ty.data_type
-                    && *precision < 6
-                {
-                    zip_names.push(Arc::new(
-                        Expr::new(ExprNode::Literal(Literal::Integer(i32::from(*precision))))
-                            .with_origin(e.origin),
-                    ));
+                if is_builtin_entry(&entry) {
+                    self.time_trailing_args(
+                        entry.id.name(),
+                        n,
+                        &call_kids,
+                        e.origin,
+                        &mut zip_names,
+                    );
                 }
                 if is_builtin_entry(&entry)
                     && entry.id.name() == "arrays_zip"
@@ -1407,6 +1506,17 @@ impl Resolver<'_> {
                 if is_builtin_entry(&entry) && entry.id.name() == "mask" {
                     self.check_mask_replacements(lookup_name, &kids[..n], &call_kids[..n])?;
                 }
+                let nanos_clock = (is_builtin_entry(&entry)
+                    && matches!(
+                        ty.data_type,
+                        Some(DataType::TimestampNanos { .. } | DataType::TimestampNtzNanos { .. })
+                    ))
+                .then(|| match entry.id.name() {
+                    "current_timestamp" | "now" => Some("current_timestamp"),
+                    "localtimestamp" => Some("localtimestamp"),
+                    _ => None,
+                })
+                .flatten();
                 let data_type = ty.data_type.clone().unwrap_or(DataType::Null);
                 call_kids.extend(kids.get(n).cloned());
                 // `typeof(x)` is Spark's `RuntimeReplaceable`; its type
@@ -1521,6 +1631,14 @@ impl Resolver<'_> {
                     expr,
                     ..keep(ty)
                 };
+                // Spark 4.3's `CurrentTimestampNanos` / `LocalTimestampNanos` carry the
+                // precision outside their children, so `now(9)` is named
+                // `current_timestamp()` and `localtimestamp(9)` `localtimestamp()`.
+                if let Some(name) = nanos_clock {
+                    bound.shown = Some(Arc::new(
+                        Expr::function(name, Vec::new()).with_origin(e.origin),
+                    ));
+                }
                 // `schema_of_csv(lit)` resolves during analysis (Spark's
                 // `SchemaOfCsv` evaluates its foldable child): the DDL
                 // literal, shown as the call.
@@ -1542,7 +1660,12 @@ impl Resolver<'_> {
                 }
                 bound
             }
-            ExprNode::Cast { to, mode, .. } => {
+            ExprNode::Cast {
+                expr: inner,
+                to,
+                mode,
+            } => {
+                let from_literal = is_time_literal_cast(inner, to, *mode);
                 let mode = match mode {
                     CastMode::Default if self.ctx.conf.ansi => CastMode::Ansi,
                     CastMode::Default => CastMode::Legacy,
@@ -1551,7 +1674,9 @@ impl Resolver<'_> {
                 // Spark's parser rejects the `TIME` type before any cast
                 // is checked (`spark.sql.timeType.enabled` is false by
                 // default; TIME cannot be evaluated here either way).
-                if !self.ctx.conf.time_type && to.any_type(&|t| matches!(t, DataType::Time { .. }))
+                if !self.ctx.conf.time_type
+                    && !from_literal
+                    && to.any_type(&|t| matches!(t, DataType::Time { .. }))
                 {
                     return Err(AnalysisError::new(
                         krishiv_common::error::UnsupportedTimeType {},
@@ -1559,7 +1684,12 @@ impl Resolver<'_> {
                     ));
                 }
                 let child = &kids[0].ty;
-                if let Err(bad) = coerce::can_cast(child.data_type.as_ref(), to, mode) {
+                if let Err(bad) = coerce::can_cast(
+                    child.data_type.as_ref(),
+                    to,
+                    mode,
+                    self.ctx.profile >= crate::analyzer::SparkProfile::V4_3,
+                ) {
                     return Err(bad_cast(
                         bad,
                         e.origin,
@@ -1660,11 +1790,16 @@ impl Resolver<'_> {
             // Generators take their several names before this point
             // (`extract_generator`, lowering): any other expression with
             // a multi-part alias is an error.
-            ExprNode::MultiAlias { expr, names } => {
+            // Spark shows the resolved expression (`current_date()`, `localtime` as
+            // `current_time(6)`).
+            ExprNode::MultiAlias { names, .. } => {
                 return Err(AnalysisError::new(
                     krishiv_common::error::MultiAliasWithoutGenerator {
                         names: names.join(", "),
-                        expr: format!("\"{}\"", pretty(expr, self.ctx.conf.session_zone)),
+                        expr: format!(
+                            "\"{}\"",
+                            pretty(&kids[0].shown(), self.ctx.conf.session_zone)
+                        ),
                     },
                     e.origin,
                 ));
@@ -1680,11 +1815,11 @@ impl Resolver<'_> {
                 }
             }
             ExprNode::Subquery { kind, plan } => {
+                // A TABLE argument is refused here (`Table` below never runs); no lambda scope reaches a subquery.
+                super::super::python_udtf::refuse_table_argument(kind, e.origin)?;
                 let env = self.sub_env(cx);
-                // A subquery resolves without the enclosing lambda scopes:
-                // its columns must not bind to enclosing lambda variables.
                 let saved = std::mem::take(&mut self.lambdas);
-                let rel = self.rel(plan, &env);
+                let rel = self.subquery_rel(plan, &env);
                 let stale = std::mem::replace(&mut self.lambdas, saved);
                 debug_assert!(stale.is_empty(), "a subquery leaks lambda scopes");
                 let rel = rel?;
@@ -1704,7 +1839,7 @@ impl Resolver<'_> {
                         )
                     }
                     SubqueryKind::Exists => (Some(DataType::Boolean), false),
-                    SubqueryKind::In(_) => (Some(DataType::Boolean), true),
+                    SubqueryKind::In(_) | SubqueryKind::Table(_) => (Some(DataType::Boolean), true),
                 };
                 let (kind, plan, values) = match kind {
                     SubqueryKind::In(_) => {
@@ -1780,103 +1915,6 @@ impl Resolver<'_> {
     }
 }
 
-impl Resolver<'_> {
-    /// `v IN (correlated global aggregate)`: the aggregate has exactly one
-    /// row for each outer row (a count of nothing is 0), so the `IN` is
-    /// `v = (scalar subquery)`, which the scalar path decorrelates with
-    /// its count-bug handling. Any other `IN` is returned as it came.
-    fn in_global_aggregate(&self, e: Arc<Expr>) -> Arc<Expr> {
-        let ExprNode::Subquery {
-            kind: SubqueryKind::In(values),
-            plan,
-        } = &e.node
-        else {
-            return e;
-        };
-        let [value] = &values[..] else { return e };
-        // Spark's legacy rule (`subquery_legacy.rs`) answers it otherwise.
-        if self.ctx.conf.legacy_exists_in_count
-            || !matches!(plan.node, crate::PlanNode::Aggregate { .. })
-            || !crate::analyzer::subquery::one_row_aggregate(plan)
-        {
-            return e;
-        }
-        let scalar = Arc::new(
-            Expr::new(ExprNode::Subquery {
-                kind: SubqueryKind::Scalar,
-                plan: Arc::clone(plan),
-            })
-            .with_origin(e.origin),
-        );
-        let nullable = crate::analyzer::subquery::typed(value).1
-            || crate::analyzer::subquery::typed(&scalar).1;
-        Arc::new(
-            Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
-                ResolvedFunction {
-                    id: FunctionId::Builtin(Builtin::Eq),
-                    kind: FunctionKind::Scalar,
-                    args: vec![Arc::clone(value), scalar],
-                    distinct: false,
-                    filter: None,
-                    within_group: Vec::new(),
-                    data_type: DataType::Boolean,
-                    nullable,
-                    deterministic: true,
-                },
-            )))
-            .with_origin(e.origin),
-        )
-    }
-
-    /// `NULL IN (subquery)`: Spark folds it by whether the subquery has
-    /// rows. It is `exists(subquery) AND NULL`: NULL over rows, false over
-    /// none (NULL either way under
-    /// `spark.sql.legacy.nullInEmptyListBehavior`). Any other `IN` is
-    /// returned as it came.
-    fn null_in_subquery(&self, e: Arc<Expr>) -> Arc<Expr> {
-        let ExprNode::Subquery {
-            kind: SubqueryKind::In(values),
-            plan,
-        } = &e.node
-        else {
-            return e;
-        };
-        let [value] = &values[..] else { return e };
-        if !crate::analyzer::subquery::null_literal(value) {
-            return e;
-        }
-        let null = Arc::new(Expr::new(ExprNode::Literal(Literal::Null(Some(
-            DataType::Boolean,
-        )))));
-        if self.ctx.conf.legacy_null_in_empty_list {
-            return null;
-        }
-        let exists = Arc::new(
-            Expr::new(ExprNode::Subquery {
-                kind: SubqueryKind::Exists,
-                plan: Arc::clone(plan),
-            })
-            .with_origin(e.origin),
-        );
-        Arc::new(
-            Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
-                ResolvedFunction {
-                    id: FunctionId::Builtin(Builtin::And),
-                    kind: FunctionKind::Scalar,
-                    args: vec![exists, null],
-                    distinct: false,
-                    filter: None,
-                    within_group: Vec::new(),
-                    data_type: DataType::Boolean,
-                    nullable: true,
-                    deterministic: true,
-                },
-            )))
-            .with_origin(e.origin),
-        )
-    }
-}
-
 /// Whether `t` is or holds a map at any depth (Spark does not order it).
 fn holds_map(t: &DataType) -> bool {
     match t {
@@ -1919,4 +1957,11 @@ fn first_aggregate(e: &Arc<Expr>) -> Option<Arc<Expr>> {
         }
     }
     None
+}
+
+/// `kids` without the call arguments `kept..n` that `typed_call` dropped (the
+/// kids after `n` stay). Out of line so the recursive `expr` frame stays small.
+#[inline(never)]
+fn drop_arguments(kids: &[Bound], kept: usize, n: usize) -> Vec<Bound> {
+    kids[..kept].iter().chain(&kids[n..]).cloned().collect()
 }

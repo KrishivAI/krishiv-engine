@@ -51,13 +51,14 @@ use arrow_schema::{
     ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
 };
 use krishiv_common::error::{
-    CastOverflow, FailedReadFileNoHint, KrishivError, LegacyErrorTemp2093,
+    CastOverflow, DatetimeOverflow, FailedReadFileNoHint, KrishivError, KrishivUnsupportedFeature,
+    LegacyErrorTemp2093,
 };
 
 use crate::error::{FormatError, Result, internal};
 use crate::request::{
     ColumnPath, FieldMapping, PushdownExpr, ROW_INDEX_COLUMN, RowLevel, ScalarValue, ScanRequest,
-    project_schema,
+    WithoutFieldIds, project_schema,
 };
 
 /// Arrow field-metadata key of a field id (Parquet's, as arrow-rs reads it).
@@ -72,6 +73,10 @@ enum Conv {
     Same,
     /// A representation change, widening or narrowing of a leaf.
     Cast,
+    /// A nanosecond timestamp read at a lower precision (a `timestamp_ltz(7)`
+    /// table column over a file's `(9)`): each value floored to a multiple of
+    /// this many nanoseconds, as Spark 4.3 cuts the digits past the precision.
+    FloorNanos(i64),
     /// Per table child: its position in the decoded file struct and its
     /// conversion, or `None` (missing: null).
     Struct(Vec<Option<(usize, Conv)>>),
@@ -97,6 +102,9 @@ struct Resolver {
     file: SchemaRef,
     mapping: FieldMapping,
     path: String,
+    /// The file has no field id and the mapping reads such files by
+    /// position ([`WithoutFieldIds::Position`]).
+    positional: bool,
 }
 
 /// Maps a table-level request to one file and its batches back (see the
@@ -120,18 +128,37 @@ impl SchemaMapper {
     /// type change of a projected column; `FAILED_READ_FILE.NO_HINT` caused
     /// by `_LEGACY_ERROR_TEMP_2093` for an ambiguous case-insensitive match.
     pub fn new(req: &ScanRequest, file_schema: SchemaRef, path: &str) -> Result<Self> {
+        let without_ids = match &req.mapping {
+            FieldMapping::FieldIdOr(w) if !has_field_ids(file_schema.fields()) => Some(w),
+            _ => None,
+        };
+        let file_schema = match without_ids {
+            Some(WithoutFieldIds::Refuse) => {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!(
+                        "reading the file {path}, which has no field ids, without a rule for it"
+                    ),
+                }
+                .into());
+            }
+            // The mapped ids are written onto the file's fields; the file is
+            // then read by id like any other.
+            Some(WithoutFieldIds::Names(m)) => m.apply(&file_schema),
+            _ => file_schema,
+        };
         let resolver = Arc::new(Resolver {
             table: Arc::clone(&req.table_schema),
             file: file_schema,
             mapping: req.mapping.clone(),
             path: path.to_owned(),
+            positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
         });
         let projected = project_schema(&req.table_schema, &req.projection)?;
         let mut file_projection = Vec::new();
         let mut file_order: Vec<String> = Vec::new();
         let mut columns = Vec::with_capacity(projected.fields().len());
         for tf in projected.fields() {
-            let Some(j) = resolver.find(resolver.file.fields(), tf)? else {
+            let Some(j) = resolver.find(resolver.file.fields(), tf, true)? else {
                 columns.push(Plan::Null);
                 continue;
             };
@@ -288,6 +315,26 @@ fn with_row_index(schema: SchemaRef, row_index: bool, _nullable: bool) -> Schema
     Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
 
+/// Whether any field of `fields`, at any depth, has a field id (a file
+/// with none is read by position or refused under
+/// [`FieldMapping::FieldIdOr`](crate::FieldMapping::FieldIdOr)).
+#[must_use]
+pub fn has_field_ids(fields: &Fields) -> bool {
+    fields.iter().any(|f| {
+        f.metadata().contains_key(FIELD_ID_KEY)
+            || match f.data_type() {
+                DataType::Struct(c) => has_field_ids(c),
+                DataType::List(e)
+                | DataType::LargeList(e)
+                | DataType::ListView(e)
+                | DataType::LargeListView(e)
+                | DataType::FixedSizeList(e, _)
+                | DataType::Map(e, _) => has_field_ids(&Fields::from(vec![Arc::clone(e)])),
+                _ => false,
+            }
+    })
+}
+
 fn as_nullable_schema(s: &Schema) -> Schema {
     Schema::new_with_metadata(
         s.fields()
@@ -306,8 +353,13 @@ fn as_nullable(f: &Field) -> Field {
 
 fn as_nullable_type(dt: &DataType) -> DataType {
     match dt {
-        // A variant's carrier struct is one value: only the field is nullable.
-        DataType::Struct(_) if krishiv_types::arrow::is_variant_struct(dt) => dt.clone(),
+        // A variant's or a spatial value's carrier struct is one value: only the field is nullable.
+        DataType::Struct(_)
+            if krishiv_types::arrow::is_variant_struct(dt)
+                || krishiv_types::arrow::is_spatial_struct(dt) =>
+        {
+            dt.clone()
+        }
         DataType::Struct(fs) => {
             DataType::Struct(fs.iter().map(|f| as_nullable(f)).collect::<Fields>())
         }
@@ -395,8 +447,9 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
 }
 
 impl Resolver {
-    /// The file field among `children` that `table_field` maps to.
-    fn find(&self, children: &Fields, table_field: &Field) -> Result<Option<usize>> {
+    /// The file field among `children` (the file's top-level columns when
+    /// `top`) that `table_field` maps to.
+    fn find(&self, children: &Fields, table_field: &Field, top: bool) -> Result<Option<usize>> {
         let by_meta = |key: &str, tf: &Field| -> Option<usize> {
             let id = tf.metadata().get(key)?;
             children
@@ -432,11 +485,27 @@ impl Resolver {
                 hits.first().copied()
             }
             // A table field without an id is matched by name (Spark 4.2).
-            FieldMapping::FieldId => match table_field.metadata().get(FIELD_ID_KEY) {
-                Some(_) => by_meta(FIELD_ID_KEY, table_field),
-                None => children.iter().position(|f| f.name() == table_field.name()),
-            },
-            FieldMapping::DeltaColumnMapping { by_id: true } => by_meta(DELTA_ID, table_field),
+            FieldMapping::FieldId | FieldMapping::FieldIdOr(_) => {
+                match table_field.metadata().get(FIELD_ID_KEY) {
+                    // Fallback ids: the k-th top-level column has id k; nested
+                    // fields have none.
+                    Some(id) if self.positional => top
+                        .then(|| id.parse::<usize>().ok())
+                        .flatten()
+                        .and_then(|k| k.checked_sub(1))
+                        .filter(|k| *k < children.len()),
+                    Some(_) => by_meta(FIELD_ID_KEY, table_field),
+                    None => children.iter().position(|f| f.name() == table_field.name()),
+                }
+            }
+            // A table field without an id is matched by name: the fixed `metadata`/`value`
+            // children of a Variant carry none.
+            FieldMapping::DeltaColumnMapping { by_id: true } => {
+                match table_field.metadata().get(DELTA_ID) {
+                    Some(_) => by_meta(DELTA_ID, table_field),
+                    None => children.iter().position(|f| f.name() == table_field.name()),
+                }
+            }
             FieldMapping::DeltaColumnMapping { by_id: false } => {
                 let name = table_field
                     .metadata()
@@ -460,7 +529,10 @@ impl Resolver {
     ) -> Result<Option<(Conv, Vec<Vec<String>>)>> {
         let (t, f) = (tf.data_type(), ff.data_type());
         let whole = vec![Vec::new()];
-        if t.equals_datatype(f) && !needs_struct_resolution(t) {
+        if let Some(unit) = nanos_cut(tf, ff) {
+            return Ok(Some((Conv::FloorNanos(unit), whole)));
+        }
+        if t.equals_datatype(f) && !needs_struct_resolution(t) && !list_nanos_cut(tf, ff) {
             return Ok(Some((Conv::Same, whole)));
         }
         match (t, f) {
@@ -469,7 +541,7 @@ impl Resolver {
                 for child in tc {
                     let mut child_at = at.to_vec();
                     child_at.push(child.name().clone());
-                    let pick = match self.find(fc, child)? {
+                    let pick = match self.find(fc, child, false)? {
                         None => None,
                         Some(j) => self
                             .resolve(child, &fc[j], &child_at, prune)?
@@ -527,6 +599,14 @@ impl Resolver {
                     .map_or(Conv::Struct(Vec::new()), |(c, _)| c);
                 Ok(Some((Conv::List(Box::new(elem)), whole)))
             }
+            // A vector carrier in the file (`FixedSizeList`, kept by `ARROW:schema`) read into a table that declares
+            // `array<T>`: the plain list of the same values (design P3-T075 §4).
+            (DataType::List(te), DataType::FixedSizeList(fe, _)) => {
+                let elem = self
+                    .resolve(te, fe, at, false)?
+                    .map_or(Conv::Struct(Vec::new()), |(c, _)| c);
+                Ok(Some((Conv::List(Box::new(elem)), whole)))
+            }
             (DataType::Map(te, _), DataType::Map(fe, _)) => {
                 let (DataType::Struct(tkv), DataType::Struct(fkv)) =
                     (te.data_type(), fe.data_type())
@@ -561,8 +641,9 @@ impl Resolver {
     }
 
     /// The file path, file type and table type of the table column `path`;
-    /// `Ok(None)` when it is missing in the file; `Err` when it cannot be
-    /// resolved (ambiguous, not a struct path).
+    /// `Some(None)` when it is missing in the file; `None` when it cannot be
+    /// resolved (ambiguous, not a struct path) or is read floored to a lower
+    /// nanosecond precision (no predicate is pushed onto it).
     fn resolve_path(&self, path: &ColumnPath) -> Option<Option<(ColumnPath, DataType, DataType)>> {
         let mut tchildren = self.table.fields().clone();
         let mut fchildren = self.file.fields().clone();
@@ -577,13 +658,22 @@ impl Resolver {
                 fchildren = fc;
             }
             let tf = tchildren.iter().find(|f| f.name() == name)?;
-            let Ok(found) = self.find(&fchildren, tf) else {
+            let Ok(found) = self.find(&fchildren, tf, i == 0) else {
                 return None;
             };
             let Some(j) = found else {
                 return Some(None);
             };
             let ff = &fchildren[j];
+            // A column read floored to the table precision is compared on
+            // its floored values, which the file does not hold: a literal
+            // or runtime filter of the table precision would drop rows
+            // whose stored digits it cuts, so nothing is pushed onto it
+            // (IS [NOT] NULL would be sound, since flooring keeps nulls, but
+            // is refused too, to keep the one gate simple).
+            if nanos_cut(tf, ff).is_some() {
+                return None;
+            }
             out.push(ff.name().clone());
             types = Some((tf.data_type().clone(), ff.data_type().clone()));
         }
@@ -722,6 +812,19 @@ fn needs_struct_resolution(dt: &DataType) -> bool {
     match dt {
         DataType::Struct(_) | DataType::Map(..) => true,
         DataType::List(f) | DataType::LargeList(f) => needs_struct_resolution(f.data_type()),
+        _ => false,
+    }
+}
+
+/// Whether lists `tf` over `ff` (of equal Arrow types) hold, at some depth, a nanosecond timestamp
+/// leaf whose table precision is below the file's: Arrow's `equals_datatype` ignores the leaf's
+/// precision metadata, so such a list descends to its element, where [`nanos_cut`] floors it.
+fn list_nanos_cut(tf: &Field, ff: &Field) -> bool {
+    match (tf.data_type(), ff.data_type()) {
+        (DataType::List(te), DataType::List(fe))
+        | (DataType::LargeList(te), DataType::LargeList(fe)) => {
+            nanos_cut(te, fe).is_some() || list_nanos_cut(te, fe)
+        }
         _ => false,
     }
 }
@@ -901,9 +1004,51 @@ fn int_scalar(dt: &DataType, n: i128) -> Option<ScalarValue> {
     })
 }
 
+/// The nanoseconds a value of the file field `ff` is floored to when read
+/// as the table field `tf`: both nanosecond timestamps (the zone labels may
+/// differ, as [`leaf_castable`] lets one relabel), the table's precision (its
+/// [`krishiv_types::arrow::SPARK_TYPE_METADATA_KEY`] tag, else 9) below the
+/// file's. The floor writes the table's label.
+fn nanos_cut(tf: &Field, ff: &Field) -> Option<i64> {
+    let precision = |f: &Field| match krishiv_types::DataType::from_arrow_field(f) {
+        Ok(
+            krishiv_types::DataType::TimestampNanos { precision }
+            | krishiv_types::DataType::TimestampNtzNanos { precision },
+        ) => Some(precision),
+        _ => None,
+    };
+    let nanos = |f: &Field| matches!(f.data_type(), DataType::Timestamp(TimeUnit::Nanosecond, _));
+    if !nanos(tf) || !nanos(ff) {
+        return None;
+    }
+    let (t, f) = (precision(tf)?, precision(ff)?);
+    (t < f).then(|| 10_i64.pow(u32::from(9 - t)))
+}
+
 /// `array` converted by `conv` to `target`.
 fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef> {
     match conv {
+        Conv::FloorNanos(unit) => {
+            let DataType::Timestamp(_, tz) = target else {
+                return Err(internal("a nanosecond cut to a non-timestamp type"));
+            };
+            let a = array
+                .as_primitive_opt::<TimestampNanosecondType>()
+                .ok_or_else(|| internal("a nanosecond cut of a non-nanosecond array"))?;
+            // The floor of a value within a step of `i64::MIN` is below the carrier. Spark's own
+            // behaviour there was not probed; `DATETIME_OVERFLOW` is Krishiv's choice (its text
+            // readers raise it past the carrier too).
+            let floored = a
+                .try_unary::<_, TimestampNanosecondType, _>(|v| {
+                    v.checked_sub(v.rem_euclid(*unit)).ok_or(())
+                })
+                .map_err(|()| {
+                    KrishivError::from(DatetimeOverflow {
+                        operation: "floor a nanosecond timestamp to its precision".to_owned(),
+                    })
+                })?;
+            Ok(Arc::new(floored.with_timezone_opt(tz.clone())))
+        }
         Conv::Same if array.data_type() == target => Ok(Arc::clone(array)),
         Conv::Same | Conv::Cast if !is_nested(target) => cast_leaf(array, target),
         Conv::Same | Conv::Cast => convert(array, &same_conv(target), target),
@@ -931,6 +1076,20 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             Ok(Arc::new(s))
         }
         Conv::List(elem) => match target {
+            DataType::List(field) if array.as_fixed_size_list_opt().is_some() => {
+                let vectors = array.as_fixed_size_list();
+                let (offsets, values) = vectors_as_list_parts(vectors)?;
+                let values = convert(&values, elem, field.data_type())?;
+                Ok(Arc::new(
+                    ListArray::try_new(
+                        Arc::clone(field),
+                        offsets,
+                        values,
+                        vectors.nulls().cloned(),
+                    )
+                    .map_err(arrow_internal)?,
+                ))
+            }
             DataType::List(field) => {
                 let la = array
                     .as_list_opt::<i32>()
@@ -1023,6 +1182,41 @@ fn same_conv(dt: &DataType) -> Conv {
         },
         _ => Conv::Same,
     }
+}
+
+/// The offsets and values of the plain list a vector column reads as: `0, N, 2N, ..` over the values, which are
+/// shared when no row is null; a null row is an empty slot, so the values of the other rows are gathered.
+fn vectors_as_list_parts(
+    vectors: &arrow_array::FixedSizeListArray,
+) -> Result<(arrow_buffer::OffsetBuffer<i32>, ArrayRef)> {
+    let n = usize::try_from(vectors.value_length())
+        .map_err(|_| internal("a negative vector length"))?;
+    let rows = vectors.len();
+    let too_long = || internal("vectors too long for list offsets");
+    let total = rows.checked_mul(n).ok_or_else(too_long)?;
+    i32::try_from(total).map_err(|_| too_long())?;
+    if vectors.null_count() == 0 {
+        let offsets = arrow_buffer::OffsetBuffer::from_lengths(std::iter::repeat_n(n, rows));
+        return Ok((offsets, Arc::clone(vectors.values())));
+    }
+    let mut take = Vec::with_capacity(total);
+    let mut lengths = Vec::with_capacity(rows);
+    for row in 0..rows {
+        if vectors.is_valid(row) {
+            let start = u32::try_from(row * n).map_err(|_| too_long())?;
+            take.extend(start..start + u32::try_from(n).map_err(|_| too_long())?);
+            lengths.push(n);
+        } else {
+            lengths.push(0);
+        }
+    }
+    let values = arrow_select::take::take(
+        vectors.values().as_ref(),
+        &arrow_array::UInt32Array::from(take),
+        None,
+    )
+    .map_err(arrow_internal)?;
+    Ok((arrow_buffer::OffsetBuffer::from_lengths(lengths), values))
 }
 
 fn pow10(scale: i8) -> i128 {
@@ -1297,4 +1491,83 @@ fn cast_int(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
         }
         other => return Err(internal(format!("cannot cast an integer to {other}"))),
     })
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+
+    /// A nanosecond column read under the other zone label still floors to the table's precision,
+    /// and the result carries the table's label.
+    #[test]
+    fn a_relabelled_nanosecond_read_floors_to_the_table_precision() {
+        use krishiv_types::DataType as K;
+        let ltz9 = K::TimestampNanos { precision: 9 }.to_arrow_field("t", true);
+        let ntz7 = K::TimestampNtzNanos { precision: 7 }.to_arrow_field("t", true);
+        let ntz9 = K::TimestampNtzNanos { precision: 9 }.to_arrow_field("t", true);
+        let ltz8 = K::TimestampNanos { precision: 8 }.to_arrow_field("t", true);
+        assert_eq!(nanos_cut(&ntz7, &ltz9), Some(100));
+        assert_eq!(nanos_cut(&ltz8, &ntz9), Some(10));
+        assert_eq!(nanos_cut(&ntz9, &ltz9), None);
+        let a: ArrayRef = Arc::new(
+            PrimitiveArray::<TimestampNanosecondType>::from(vec![123_456_789]).with_timezone("UTC"),
+        );
+        let out = convert(&a, &Conv::FloorNanos(100), ntz7.data_type()).unwrap();
+        assert_eq!(out.data_type(), ntz7.data_type());
+        assert_eq!(
+            out.as_primitive::<TimestampNanosecondType>().value(0),
+            123_456_700
+        );
+    }
+
+    /// A value whose floor to the precision is below the `i64` carrier is `DATETIME_OVERFLOW`, not a
+    /// panic or a wrap to 2262; one step above floors as usual.
+    #[test]
+    fn a_floor_below_the_nanosecond_carrier_overflows() {
+        let target = DataType::Timestamp(TimeUnit::Nanosecond, None);
+        let floor = |v: i64, unit: i64| {
+            let a: ArrayRef = Arc::new(PrimitiveArray::<TimestampNanosecondType>::from(vec![v]));
+            convert(&a, &Conv::FloorNanos(unit), &target)
+                .map(|a| a.as_primitive::<TimestampNanosecondType>().value(0))
+        };
+        // `i64::MIN + 8` is a multiple of 100: below it, the floor at precision 7 or 8 leaves the carrier.
+        for (v, unit) in [
+            (i64::MIN, 100),
+            (i64::MIN + 7, 100),
+            (i64::MIN, 10),
+            (i64::MIN + 7, 10),
+        ] {
+            let err = floor(v, unit).unwrap_err().to_string();
+            assert!(err.contains("DATETIME_OVERFLOW"), "{v} {unit}: {err}");
+        }
+        assert_eq!(floor(i64::MIN + 8, 100).unwrap(), i64::MIN + 8);
+        assert_eq!(floor(i64::MIN + 91, 100).unwrap(), i64::MIN + 8);
+        assert_eq!(floor(i64::MIN + 9, 10).unwrap(), i64::MIN + 8);
+        assert_eq!(floor(i64::MIN, 1).unwrap(), i64::MIN);
+        assert_eq!(floor(-1, 100).unwrap(), -100);
+    }
+
+    /// QA3-10: a table read makes every field nullable, but a spatial or variant value's carrier struct is one
+    /// value: its children stay as the engine builds them, so the functions over it still bind.
+    #[test]
+    fn carrier_structs_keep_their_children_when_read_as_nullable() {
+        use krishiv_types::{DataType as K, Srid};
+        let geometry = K::Geometry {
+            srid: Srid::Fixed(4326),
+        }
+        .to_arrow();
+        let geography = K::Geography {
+            srid: Srid::Fixed(4326),
+        }
+        .to_arrow();
+        let variant = K::Variant.to_arrow();
+        for carrier in [&geometry, &geography, &variant] {
+            assert_eq!(&as_nullable_type(carrier), carrier);
+        }
+        let plain = DataType::Struct(Fields::from(vec![Field::new("a", DataType::Int32, false)]));
+        let DataType::Struct(relaxed) = as_nullable_type(&plain) else {
+            panic!("a struct stays a struct");
+        };
+        assert!(relaxed[0].is_nullable());
+    }
 }

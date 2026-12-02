@@ -29,6 +29,7 @@ fn session(view_strings: bool) -> Session {
         io_threads: 1,
         blocking_threads: 1,
         io_blocking_threads: 2,
+        release_when_idle: true,
     })
     .unwrap();
     let s = Session::builder().executor(executor).build().unwrap();
@@ -653,6 +654,11 @@ fn parse_text(
         if line == "Pipelines:" {
             in_pipelines = true;
             continue;
+        }
+        // A section after the pipelines (`== Hints ==`, which a spill can
+        // raise depending on timing) ends the list.
+        if in_pipelines && line.starts_with("==") {
+            in_pipelines = false;
         }
         if in_pipelines {
             // `   p2: wall 125.5 ms, 12 drivers, 12 threads: #16 ...`.

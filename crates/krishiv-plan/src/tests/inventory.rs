@@ -37,21 +37,29 @@ fn kinds_of_node(plan: &LogicalPlan, out: &mut BTreeSet<&'static str>) {
         PlanNode::Aggregate { .. } => "PlanNode::Aggregate",
         PlanNode::PartialAggregate { .. } => "PlanNode::PartialAggregate",
         PlanNode::Join { .. } => "PlanNode::Join",
+        PlanNode::AsOfJoin { .. } => "PlanNode::AsOfJoin",
         PlanNode::Sort { .. } => "PlanNode::Sort",
         PlanNode::Limit { .. } => "PlanNode::Limit",
         PlanNode::Offset { .. } => "PlanNode::Offset",
+        PlanNode::Tail { .. } => "PlanNode::Tail",
         PlanNode::SubqueryAlias { .. } => "PlanNode::SubqueryAlias",
         PlanNode::WithCte { .. } => "PlanNode::WithCte",
         PlanNode::CteRef(_) => "PlanNode::CteRef",
         PlanNode::Shift { .. } => "PlanNode::Shift",
         PlanNode::Hint { .. } => "PlanNode::Hint",
         PlanNode::PipeOperator { .. } => "PlanNode::PipeOperator",
+        PlanNode::ColumnNames { .. } => "PlanNode::ColumnNames",
         PlanNode::Repartition { .. } => "PlanNode::Repartition",
+        PlanNode::CollectMetrics { .. } => "PlanNode::CollectMetrics",
+        PlanNode::MetricViewRead { .. } => "PlanNode::MetricViewRead",
         PlanNode::JoinHint { .. } => "PlanNode::JoinHint",
+        PlanNode::SecurityBarrier { .. } => "PlanNode::SecurityBarrier",
         PlanNode::Union { .. } => "PlanNode::Union",
         PlanNode::Distinct { .. } => "PlanNode::Distinct",
         PlanNode::SetOp { .. } => "PlanNode::SetOp",
+        PlanNode::Zip { .. } => "PlanNode::Zip",
         PlanNode::ReplicateRows { .. } => "PlanNode::ReplicateRows",
+        PlanNode::Sample { .. } => "PlanNode::Sample",
         PlanNode::Expand { .. } => "PlanNode::Expand",
         PlanNode::Generate { .. } => "PlanNode::Generate",
         PlanNode::Pivot { .. } => "PlanNode::Pivot",
@@ -62,6 +70,10 @@ fn kinds_of_node(plan: &LogicalPlan, out: &mut BTreeSet<&'static str>) {
         PlanNode::Range { .. } => "PlanNode::Range",
         PlanNode::UnionLoop { .. } => "PlanNode::UnionLoop",
         PlanNode::UnionLoopRef { .. } => "PlanNode::UnionLoopRef",
+        PlanNode::MapPartitions { .. } => "PlanNode::MapPartitions",
+        PlanNode::GroupMap { .. } => "PlanNode::GroupMap",
+        PlanNode::CoGroupMap { .. } => "PlanNode::CoGroupMap",
+        PlanNode::PythonTableFunction { .. } => "PlanNode::PythonTableFunction",
     });
 }
 
@@ -185,6 +197,7 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
             "path", "/data",
         )],
         options: BTreeMap::new(),
+        schema: None,
     }));
     let sql = LogicalPlan::new(PlanNode::Sql {
         query: "SELECT 1".to_owned(),
@@ -224,6 +237,13 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
         ("sort", df(1).sort(vec![SortOrder::asc(c("a"))])),
         ("limit", df(1).limit(int(1))),
         ("offset", df(1).offset(int(1))),
+        (
+            "zip",
+            LogicalPlan::new(PlanNode::Zip {
+                left: Arc::new(df(1)),
+                right: Arc::new(df(2)),
+            }),
+        ),
         ("df.alias", df(1).alias("x")),
         ("col", df(1).project(vec![c("a")])),
         ("df[\"a\"]", df(1).project(vec![df_col])),
@@ -236,6 +256,14 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
         ),
         ("cast", df(1).project(vec![c("a").cast(DataType::Long)])),
         ("col.alias", df(1).project(vec![c("a").alias("b")])),
+        (
+            "observe",
+            LogicalPlan::new(PlanNode::CollectMetrics {
+                input: Arc::new(df(1)),
+                name: "m".to_owned(),
+                metrics: vec![Arc::new(Expr::function("count", vec![c("a")]))],
+            }),
+        ),
     ]
 }
 

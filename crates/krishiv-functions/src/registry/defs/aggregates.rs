@@ -212,6 +212,26 @@ pub(super) fn vector(c: &CallTypes<'_>, name: &str) -> Result<ArgType, KrishivEr
     ))
 }
 
+/// `collect_union(x)`: `x` must be an array (`DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` otherwise, with no implicit
+/// cast declared); the result has the type of `x`, never NULL.
+pub(super) fn collect_union(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    let sql = c.sql(0).unwrap_or_default();
+    let Some(t @ DataType::Array(_)) = c.data_type(0) else {
+        let input = c
+            .data_type(0)
+            .map_or_else(|| "VOID".to_owned(), DataType::sql);
+        return Err(DatatypeMismatchUnexpectedInputType {
+            sql_expr: format!("\"collect_union({sql})\""),
+            param_index: "first".to_owned(),
+            required_type: "\"ARRAY\"".to_owned(),
+            input_sql: format!("\"{sql}\""),
+            input_type: format!("\"{input}\""),
+        }
+        .into());
+    };
+    Ok(ArgType::new(t.clone(), false))
+}
+
 pub(super) fn vector_sum(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     vector(c, "vector_sum")
 }
@@ -425,9 +445,62 @@ pub(super) fn percentile_ordered(c: &CallTypes<'_>) -> Result<ArgType, KrishivEr
     ))
 }
 
+/// Spark's `HistogramNumeric.dataType` (with
+/// `spark.sql.legacy.histogramNumericPropagateInputType`, default true):
+/// `array<struct<x: the input's type, y: double>>`, NULL for no value.
+///
+/// Known difference: like Spark's, the bins depend on where partial histograms
+/// merge, and Krishiv merges at its own points (several drivers per partition,
+/// partial flushes, the adaptive bypass, spills; a merge does not combine equal
+/// x values), so results can differ from Spark's for the same data when the
+/// plan is split differently (a local `VALUES` is one partition here).
+pub(super) fn histogram_numeric(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    use krishiv_types::{StructField, StructType};
+    let x = c.data_type(0).cloned().unwrap_or(DataType::Double);
+    let fields = vec![
+        StructField::new("x".to_owned(), x, true),
+        StructField::new("y".to_owned(), DataType::Double, true),
+    ];
+    Ok(ArgType::new(
+        DataType::Array(ArrayType::new(DataType::Struct(StructType::new(fields)), true).into()),
+        true,
+    ))
+}
+
 /// `approx_count_distinct`: `bigint`, never NULL (an empty group is 0).
 pub(super) fn approx_count_distinct(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(ArgType::new(DataType::Long, false))
+}
+
+/// The bitmap aggregates: a `BINARY` that is never NULL (an empty group is
+/// the bitmap of no bits, or of every bit for `bitmap_and_agg`).
+pub(super) fn bitmap_agg(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    Ok(ArgType::new(DataType::Binary, false))
+}
+
+/// `theta_sketch_agg(x, lgNomEntries)`: Spark's `TypeCollection` of `ARRAY<INT>`, `ARRAY<BIGINT>`, `BINARY`, `DOUBLE`,
+/// `FLOAT`, `INT`, `BIGINT` and `STRING`, as it is (no implicit casts). An array of either integral type is taken
+/// whatever its `containsNull`, so the expected type is the argument's own.
+fn theta_sketch_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
+    let value = match c.data_type(0) {
+        Some(t @ DataType::Array(a))
+            if matches!(a.element_type(), DataType::Integer | DataType::Long) =>
+        {
+            InputType::Strict(t.clone())
+        }
+        // The diagnostic names Spark's whole collection, arrays included.
+        _ => InputType::StrictOneOf(vec![
+            DataType::Array(ArrayType::new(DataType::Integer, true).into()),
+            DataType::Array(ArrayType::new(DataType::Long, true).into()),
+            DataType::Binary,
+            DataType::Double,
+            DataType::Float,
+            DataType::Integer,
+            DataType::Long,
+            DataType::String,
+        ]),
+    };
+    vec![value, InputType::Strict(DataType::Integer)]
 }
 
 pub(super) fn aggregates() -> Vec<Spec> {
@@ -491,6 +564,12 @@ pub(super) fn aggregates() -> Vec<Spec> {
             collect_set,
             Aggregate::CollectSet,
         ),
+        aggregate(
+            "collect_union",
+            Inputs::Any,
+            collect_union,
+            Aggregate::CollectUnion,
+        ),
         aggregate("array_agg", Inputs::Any, collect, Aggregate::CollectList),
         aggregate("vector_sum", Inputs::Any, vector_sum, Aggregate::VectorSum),
         aggregate("vector_avg", Inputs::Any, vector_avg, Aggregate::VectorAvg),
@@ -518,12 +597,183 @@ pub(super) fn aggregates() -> Vec<Spec> {
         // `WITHIN GROUP` forms itself (see `mode_call`); the plain call
         // takes any single value.
         aggregate("mode", Inputs::Any, mode, Aggregate::Mode),
+        // Spark 4.2 metric views (`Measure`): unevaluable; an aggregate over a metric view replaces it
+        // with the measure's expression, and planning refuses one left in a plan.
+        aggregate(
+            "measure",
+            Inputs::Expects(vec![InputType::Any]),
+            min_max,
+            Aggregate::Measure,
+        ),
         // `listagg(expr[, delimiter])`: the analyzer fills a missing
         // delimiter with NULL and lowers `WITHIN GROUP` into the ordering
         // keys (see `listagg_call`); `string_agg` is its alias, resolved
         // as `listagg` throughout for Spark's display name.
         aggregate("listagg", string_or_bytes(), listagg, Aggregate::ListAgg),
         aggregate("string_agg", string_or_bytes(), listagg, Aggregate::ListAgg),
+        // The bitmap aggregates (P3-T086): `bitmap_construct_agg` casts its
+        // position to `BIGINT`; the others take a `BINARY` as it is.
+        aggregate(
+            "bitmap_construct_agg",
+            Inputs::Expects(vec![exact(DataType::Long)]),
+            bitmap_agg,
+            Aggregate::BitmapConstructAgg,
+        ),
+        aggregate(
+            "bitmap_or_agg",
+            Inputs::Expects(vec![InputType::Strict(DataType::Binary)]),
+            bitmap_agg,
+            Aggregate::BitmapOrAgg,
+        ),
+        aggregate(
+            "bitmap_and_agg",
+            Inputs::Expects(vec![InputType::Strict(DataType::Binary)]),
+            bitmap_agg,
+            Aggregate::BitmapAndAgg,
+        ),
+        // The HLL sketch aggregates (P3-T086). Spark's `ExpectsInputTypes` without implicit casts: the types as they are;
+        // `lgConfigK` and `allowDifferentLgConfigK` are constants the analyzer fills in when omitted.
+        aggregate(
+            "hll_sketch_agg",
+            Inputs::Expects(vec![
+                InputType::StrictOneOf(vec![
+                    DataType::Integer,
+                    DataType::Long,
+                    DataType::String,
+                    DataType::Binary,
+                ]),
+                InputType::Strict(DataType::Integer),
+            ]),
+            bitmap_agg,
+            Aggregate::HllSketchAgg,
+        ),
+        aggregate(
+            "hll_union_agg",
+            Inputs::Expects(vec![
+                InputType::Strict(DataType::Binary),
+                InputType::Strict(DataType::Boolean),
+            ]),
+            bitmap_agg,
+            Aggregate::HllUnionAgg,
+        ),
+        // The Theta sketch aggregates (Spark 4.1): `lgNomEntries` is a constant the analyzer fills in when omitted.
+        aggregate(
+            "theta_sketch_agg",
+            Inputs::Built(InputBuilder(theta_sketch_inputs)),
+            bitmap_agg,
+            Aggregate::ThetaSketchAgg,
+        ),
+        aggregate(
+            "theta_union_agg",
+            Inputs::Expects(vec![
+                InputType::Strict(DataType::Binary),
+                InputType::Strict(DataType::Integer),
+            ]),
+            bitmap_agg,
+            Aggregate::ThetaUnionAgg,
+        ),
+        aggregate(
+            "theta_intersection_agg",
+            Inputs::Expects(vec![InputType::Strict(DataType::Binary)]),
+            bitmap_agg,
+            Aggregate::ThetaIntersectionAgg,
+        ),
+        // The KLL quantile sketch aggregates (Spark 4.1): `k` (8 to 65535, default 200) is a constant.
+        aggregate(
+            "kll_sketch_agg_bigint",
+            Inputs::Expects(vec![
+                InputType::StrictOneOf(vec![
+                    DataType::Byte,
+                    DataType::Integer,
+                    DataType::Long,
+                    DataType::Short,
+                ]),
+                InputType::Strict(DataType::Integer),
+            ]),
+            super::super::kll::sketch_agg_bigint,
+            Aggregate::KllSketchAggBigint,
+        ),
+        aggregate(
+            "kll_sketch_agg_float",
+            Inputs::Expects(vec![
+                InputType::Strict(DataType::Float),
+                InputType::Strict(DataType::Integer),
+            ]),
+            super::super::kll::sketch_agg_float,
+            Aggregate::KllSketchAggFloat,
+        ),
+        aggregate(
+            "kll_sketch_agg_double",
+            Inputs::Expects(vec![
+                InputType::StrictOneOf(vec![DataType::Float, DataType::Double]),
+                InputType::Strict(DataType::Integer),
+            ]),
+            super::super::kll::sketch_agg_double,
+            Aggregate::KllSketchAggDouble,
+        ),
+        aggregate(
+            "kll_merge_agg_bigint",
+            Inputs::Expects(vec![
+                InputType::Strict(DataType::Binary),
+                InputType::Strict(DataType::Integer),
+            ]),
+            super::super::kll::merge_agg_bigint,
+            Aggregate::KllMergeAggBigint,
+        ),
+        aggregate(
+            "kll_merge_agg_float",
+            Inputs::Expects(vec![
+                InputType::Strict(DataType::Binary),
+                InputType::Strict(DataType::Integer),
+            ]),
+            super::super::kll::merge_agg_float,
+            Aggregate::KllMergeAggFloat,
+        ),
+        aggregate(
+            "kll_merge_agg_double",
+            Inputs::Expects(vec![
+                InputType::Strict(DataType::Binary),
+                InputType::Strict(DataType::Integer),
+            ]),
+            super::super::kll::merge_agg_double,
+            Aggregate::KllMergeAggDouble,
+        ),
+        aggregate(
+            "tuple_sketch_agg_double",
+            super::super::tuple::sketch_agg_inputs(false),
+            super::super::tuple::sketch_agg_double,
+            Aggregate::TupleSketchAggDouble,
+        ),
+        aggregate(
+            "tuple_sketch_agg_integer",
+            super::super::tuple::sketch_agg_inputs(true),
+            super::super::tuple::sketch_agg_integer,
+            Aggregate::TupleSketchAggInteger,
+        ),
+        aggregate(
+            "tuple_union_agg_double",
+            super::super::tuple::union_agg_inputs(),
+            super::super::tuple::union_agg_double,
+            Aggregate::TupleUnionAggDouble,
+        ),
+        aggregate(
+            "tuple_union_agg_integer",
+            super::super::tuple::union_agg_inputs(),
+            super::super::tuple::union_agg_integer,
+            Aggregate::TupleUnionAggInteger,
+        ),
+        aggregate(
+            "tuple_intersection_agg_double",
+            super::super::tuple::intersection_agg_inputs(),
+            super::super::tuple::intersection_agg_double,
+            Aggregate::TupleIntersectionAggDouble,
+        ),
+        aggregate(
+            "tuple_intersection_agg_integer",
+            super::super::tuple::intersection_agg_inputs(),
+            super::super::tuple::intersection_agg_integer,
+            Aggregate::TupleIntersectionAggInteger,
+        ),
         // `try_sum` / `try_avg`: `sum` / `avg` that give NULL instead of
         // an overflow error, ANSI on or off.
         aggregate("try_sum", numeric(), try_sum, Aggregate::TrySum),
@@ -557,6 +807,17 @@ pub(super) fn aggregates() -> Vec<Spec> {
             Inputs::Any,
             percentile_ordered,
             Aggregate::PercentileDisc,
+        ),
+        // `histogram_numeric(x, nb)`: the analyzer folds `nb` (see
+        // `histogram_call`).
+        aggregate(
+            "histogram_numeric",
+            Inputs::Expects(vec![
+                InputType::NumericOrTemporal,
+                InputType::Exact(DataType::Integer),
+            ]),
+            histogram_numeric,
+            Aggregate::HistogramNumeric,
         ),
         aggregate(
             "approx_count_distinct",

@@ -1,1 +1,5 @@
-{ "quickstart": "Quickstart" }
+{
+  "index": "Get started",
+  "quickstart": "Quickstart",
+  "install": "Install"
+}
