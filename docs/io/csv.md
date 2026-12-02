@@ -49,6 +49,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `inferenceOpenCostInBytes` | string | unset | `spark.sql.files.openCostInBytes` | Sampling: the split planning conf. |
 | `inferenceParallelism` | string | unset | `spark.sql.leafNodeDefaultParallelism` | Sampling: the split planning conf. |
 | `inferSchema` | boolean | `false` | — | Infer column types from the data. |
+| `krishiv.io.text.compressionSuffixes` | `exact`, `anyCase`, `extended` | `extended` | `krishiv.io.text.compressionSuffixes` | The session's `krishiv.io.text.compressionSuffixes` (from its Spark profile): which file suffixes name a compression codec. |
 | `krishiv.io.text.inferTime` | boolean | `true` | `krishiv.io.text.inferTime` | The session's `krishiv.io.text.inferTime` (from its Spark profile): inference may give `TIME` (Spark 4.3), never under 4.2. |
 | `krishiv.io.text.secondOffsets` | boolean | `true` | `krishiv.io.text.secondOffsets` | The session's `krishiv.io.text.secondOffsets` (`spark.sql.files.supportSecondOffsetFormat`, from its Spark profile): the default `timestampFormat` of a write keeps the seconds of a zone offset. |
 | `krishiv.io.text.timeNanos` | boolean | `true` | `krishiv.io.text.timeNanos` | The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six. |
