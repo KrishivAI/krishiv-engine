@@ -14,9 +14,10 @@
 //! `Running` on that thread, and the pool thread, once the UDF returns, marks
 //! the call done under the same lock and then takes an interrupt that came
 //! too late to be raised ([`drain`]), so an interrupt never reaches the
-//! thread's next call. A call inside an import is interrupted only once it is out of
-//! importlib ([`importing`]): raised there, the interrupt can leave the
-//! process's import lock held.
+//! thread's next call. A call inside an import or inside `Thread.start` is
+//! interrupted only once it is out of it ([`must_wait`]): raised there, the
+//! interrupt can leave the process's import lock held, or reach the thread
+//! being started.
 //!
 //! The exit hook sets `SHUT` and then waits ([`quiesce`]) until the
 //! interrupter is between calls, so the interrupter never attaches once
@@ -109,8 +110,8 @@ impl Call {
     }
 
     /// The interrupter's step, attached: raises in the thread running the
-    /// call, if it still runs it. `true` when the call is inside an import
-    /// and must be tried again later ([`importing`]).
+    /// call, if it still runs it. `true` when the call must be tried again
+    /// later ([`must_wait`]).
     fn interrupt(&self, py: Python<'_>) -> bool {
         let Some(id) = self.running() else {
             return false;
@@ -122,7 +123,7 @@ impl Call {
         // meanwhile, except on 3.11/3.12 when an allocation of the walk starts
         // a garbage collection whose finalizers run bytecode and hand the GIL
         // over (rare; the outcome is then the one before this check existed).
-        if importing(py, id) {
+        if must_wait(py, id) {
             return true;
         }
         let mut s = self.state();
@@ -170,8 +171,9 @@ fn drain(py: Python<'_>) {
     // was raised inside `eval`, and the next drain builds the function.
 }
 
-/// Whether thread `id` is inside importlib's bootstrap (a frame of it
-/// anywhere on the thread's stack, so also while a module's body runs).
+/// Whether an interrupt of thread `id` must wait: the thread is inside
+/// importlib's bootstrap or inside `threading.Thread.start` (a frame of
+/// either anywhere on the thread's stack, so also while a module's body runs).
 ///
 /// An asynchronous exception raised there can land between
 /// `_imp.acquire_lock()` and the `try` that releases it (CPython 3.11 checks
@@ -184,18 +186,42 @@ fn drain(py: Python<'_>) {
 /// the frames' snapshot to the raise (microseconds: the walk and the state's
 /// lock).
 ///
+/// `Thread.start` creates the new thread's state from the calling thread, and
+/// until the new thread runs, that state carries the caller's identifier. On
+/// CPython 3.10 and 3.11 the exception is raised in the first state with the
+/// identifier, which can be the new thread's: it dies before it reports that
+/// it started, and the caller waits in `start` forever. Every thread pool of a
+/// UDF starts its threads there. The interrupter mostly gets the GIL while the
+/// thread blocks, as it does in `start`, so a UDF that does little else than
+/// start threads is interrupted late: at the first try that finds it outside.
+///
 /// `<frozen importlib` also matches `importlib.util` and `importlib.machinery`
 /// (frozen too): a call inside those waits as well, at most until it leaves
 /// them. A frame whose file name cannot be read counts as not importlib; a
-/// stack that cannot be read at all counts as not importing (the interrupt is
-/// raised as before).
-fn importing(py: Python<'_>, id: c_ulong) -> bool {
+/// stack that cannot be read at all counts as neither (the interrupt is raised
+/// as before). So does `Thread.start` if its code object cannot be read. A thread started with
+/// `_thread.start_new_thread` directly has no `Thread.start` frame and is not covered.
+fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
     /// Frames walked at most: deeper stacks are taken as not importing.
     const MAX_DEPTH: usize = 2048;
-    // `sys._current_frames`, looked up once: not through `__import__`, which a
-    // user hook may replace with Python code.
+    // `sys._current_frames`, looked up once (each import goes through `__import__` once; a user hook
+    // that replaces it with Python code is not consulted again).
     static CURRENT_FRAMES: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    static THREAD_START: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let frames = || -> PyResult<bool> {
+        // Only a `threading` already imported: importing it here would run import machinery on the
+        // interrupter path. Without it no `Thread.start` can be running.
+        let thread_start = THREAD_START
+            .get_or_try_init(py, || {
+                py.import(intern!(py, "sys"))?
+                    .getattr(intern!(py, "modules"))?
+                    .get_item(intern!(py, "threading"))?
+                    .getattr(intern!(py, "Thread"))?
+                    .getattr(intern!(py, "start"))?
+                    .getattr(intern!(py, "__code__"))
+                    .map(Bound::unbind)
+            })
+            .ok();
         let current = CURRENT_FRAMES.get_or_try_init(py, || {
             py.import(intern!(py, "sys"))?
                 .getattr(intern!(py, "_current_frames"))
@@ -209,9 +235,12 @@ fn importing(py: Python<'_>, id: c_ulong) -> bool {
             if frame.is_none() {
                 break;
             }
-            let in_importlib = frame
-                .getattr(intern!(py, "f_code"))
-                .and_then(|code| code.getattr(intern!(py, "co_filename")))
+            let code = frame.getattr(intern!(py, "f_code"))?;
+            if thread_start.is_some_and(|start| code.is(start.bind(py))) {
+                return Ok(true);
+            }
+            let in_importlib = code
+                .getattr(intern!(py, "co_filename"))
                 .and_then(|file| file.extract::<String>())
                 .is_ok_and(|file| file.starts_with("<frozen importlib"));
             if in_importlib {
@@ -277,7 +306,7 @@ static INTERRUPTER: LazyLock<Option<Mutex<Sender<Arc<Call>>>>> = LazyLock::new(|
     std::thread::Builder::new()
         .name("krishiv-python-udf-interrupt".to_owned())
         .spawn(move || {
-            // Calls inside an import, tried again after `wait` (doubled while
+            // Calls that must wait, tried again after `wait` (doubled while
             // they stay there, up to `RETRY_MAX`).
             let mut deferred: Vec<Arc<Call>> = Vec::new();
             let mut wait = RETRY_MIN;

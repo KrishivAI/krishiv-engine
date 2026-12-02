@@ -50,7 +50,10 @@ use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::output_spill::{OutputSpill, SpillUnread, Unfinished, refused};
 use crate::sync::{Event, Mutex, lock};
 pub(super) use counting::set_pair_counter;
-use held::{charged_to_writer, lend_headroom, regrow, reserve_to, shrink_to, take_bytes};
+use held::{
+    charged_to_writer, lend_headroom, regrow, reserve_shortfall, reserve_to, shrink_to, take_bytes,
+};
+use runs::tasks_of;
 
 mod combined;
 mod counting;
@@ -1162,37 +1165,6 @@ fn held(inner: &Inner) -> usize {
     inner.tables.iter().map(|(_, _, r)| r.size()).sum::<usize>()
 }
 
-/// Makes the per-partition tasks of `runs` at `level`: runs of one
-/// partition merge in partition-index order (stable), so order-sensitive
-/// aggregates merge deterministically whatever thread spilled first.
-///
-/// # Errors
-/// `INTERNAL_ERROR` when the runs of one level differ in width.
-fn tasks_of(mut runs: Vec<Run>, level: u32, tasks: &mut Vec<(u32, Vec<SpillFile>)>) -> Result<()> {
-    runs.sort_by_key(|r| r.partition);
-    let width = runs.first().map_or(0, |r| r.files.len());
-    if runs.iter().any(|r| r.files.len() != width) {
-        return Err(internal(format!(
-            "aggregate spill runs of level {level} differ in width"
-        )));
-    }
-    let mut by_part: Vec<Vec<SpillFile>> = (0..width).map(|_| Vec::new()).collect();
-    for run in runs {
-        for (p, f) in run.files.into_iter().enumerate() {
-            if let Some(f) = f {
-                by_part[p].push(f);
-            }
-        }
-    }
-    tasks.extend(
-        by_part
-            .into_iter()
-            .filter(|f| !f.is_empty())
-            .map(|f| (level, f)),
-    );
-    Ok(())
-}
-
 impl HashAggregate {
     /// A blocking job that frees the in-memory finalize state, if any: spill
     /// the tables (in-memory phase; the disk phase frees its own).
@@ -1263,7 +1235,7 @@ impl HashAggregate {
             tables.swap(0, big);
         }
         if tables.len() <= 1 {
-            let (_, table, reservation) = match tables.pop() {
+            let (partition, table, mut reservation) = match tables.pop() {
                 Some(t) => t,
                 None => (
                     u32::MAX,
@@ -1271,6 +1243,14 @@ impl HashAggregate {
                     ctx.consumer().reservation(),
                 ),
             };
+            // A global aggregate's group exists with no input: no batch has reserved what its output builds.
+            if self.core.keys() == 0
+                && let Err(need) =
+                    reserve_shortfall(&mut reservation, &inner.granted, table.memory_size())
+            {
+                tables.push((partition, table, reservation));
+                return Ok(Step::Grow(need));
+            }
             bump(&self.counters.groups, table.len() as u64);
             bump(&self.counters.hash_entries, table.len() as u64);
             bump(&self.counters.hash_buckets, table.buckets() as u64);
@@ -1288,8 +1268,20 @@ impl HashAggregate {
         }
         let ids = src.state_ids(inner.merged..(inner.merged + CHUNK).min(src.len()));
         let end = inner.merged + ids.len();
-        let p = dst.prepare(&Batch::new(src.state_batch(&ids)?), true)?;
+        // The states a sketch builds (the serialized rows and the column's copy) are reserved before they are built.
+        // What arbitration granted a retry pays for them first; the destination's check below gets the rest.
         let granted: usize = inner.granted.iter().map(Reservation::size).sum();
+        let building_bytes = src.state_bound(&ids).saturating_mul(2);
+        let credit = granted.min(building_bytes);
+        let mut building = ctx.consumer().reservation();
+        if let Err(need) = reserve_to(&mut building, building_bytes - credit) {
+            if self.core.spec.spill.is_none() {
+                return Ok(Step::Grow(need));
+            }
+            return self.must_free(inner, ctx, need);
+        }
+        let granted = granted - credit;
+        let p = dst.prepare(&Batch::new(src.state_batch(&ids)?), true)?;
         let want = dst.projected(&p)? + dst.transient(&p);
         if let Err(need) = reserve_to(dst_res, want.saturating_sub(granted)) {
             if self.core.spec.spill.is_none() {
