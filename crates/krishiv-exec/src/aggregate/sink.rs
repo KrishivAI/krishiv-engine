@@ -50,7 +50,10 @@ use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::output_spill::{OutputSpill, SpillUnread, Unfinished, refused};
 use crate::sync::{Event, Mutex, lock};
 pub(super) use counting::set_pair_counter;
-use held::{charged_to_writer, lend_headroom, regrow, reserve_to, shrink_to, take_bytes};
+use held::{
+    charged_to_writer, lend_headroom, regrow, reserve_shortfall, reserve_to, shrink_to, take_bytes,
+};
+use runs::tasks_of;
 
 mod combined;
 mod counting;
@@ -1162,37 +1165,6 @@ fn held(inner: &Inner) -> usize {
     inner.tables.iter().map(|(_, _, r)| r.size()).sum::<usize>()
 }
 
-/// Makes the per-partition tasks of `runs` at `level`: runs of one
-/// partition merge in partition-index order (stable), so order-sensitive
-/// aggregates merge deterministically whatever thread spilled first.
-///
-/// # Errors
-/// `INTERNAL_ERROR` when the runs of one level differ in width.
-fn tasks_of(mut runs: Vec<Run>, level: u32, tasks: &mut Vec<(u32, Vec<SpillFile>)>) -> Result<()> {
-    runs.sort_by_key(|r| r.partition);
-    let width = runs.first().map_or(0, |r| r.files.len());
-    if runs.iter().any(|r| r.files.len() != width) {
-        return Err(internal(format!(
-            "aggregate spill runs of level {level} differ in width"
-        )));
-    }
-    let mut by_part: Vec<Vec<SpillFile>> = (0..width).map(|_| Vec::new()).collect();
-    for run in runs {
-        for (p, f) in run.files.into_iter().enumerate() {
-            if let Some(f) = f {
-                by_part[p].push(f);
-            }
-        }
-    }
-    tasks.extend(
-        by_part
-            .into_iter()
-            .filter(|f| !f.is_empty())
-            .map(|f| (level, f)),
-    );
-    Ok(())
-}
-
 impl HashAggregate {
     /// A blocking job that frees the in-memory finalize state, if any: spill
     /// the tables (in-memory phase; the disk phase frees its own).
@@ -1271,14 +1243,13 @@ impl HashAggregate {
                     ctx.consumer().reservation(),
                 ),
             };
-            if self.core.keys() == 0 {
-                // A global aggregate's group exists with no input, so no batch has reserved what its output builds.
-                let granted: usize = inner.granted.iter().map(Reservation::size).sum();
-                let want = table.memory_size().saturating_sub(granted);
-                if let Err(need) = reserve_to(&mut reservation, want) {
-                    tables.push((partition, table, reservation));
-                    return Ok(Step::Grow(need));
-                }
+            // A global aggregate's group exists with no input: no batch has reserved what its output builds.
+            if self.core.keys() == 0
+                && let Err(need) =
+                    reserve_shortfall(&mut reservation, &inner.granted, table.memory_size())
+            {
+                tables.push((partition, table, reservation));
+                return Ok(Step::Grow(need));
             }
             bump(&self.counters.groups, table.len() as u64);
             bump(&self.counters.hash_entries, table.len() as u64);
