@@ -128,7 +128,9 @@ use super::merge_index::{MergeIndex, Slot};
 use super::table::{AggCore, batch, own_bytes};
 use std::collections::HashMap;
 
-use super::theta_sketch::{largest_array_bytes, sketch_bytes, sketch_row_bytes};
+use super::theta_sketch::{
+    largest_array_bytes, largest_sketch_bytes, sketch_bytes, sketch_row_bytes,
+};
 use super::{AggregateOutput, unsupported};
 use crate::error::{Result, internal};
 use crate::hash::{HashSeed, ProbeCount, ProbeTotals, grown, partitions_at, spill_partition_at};
