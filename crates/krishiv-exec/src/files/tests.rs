@@ -350,3 +350,61 @@ fn merging_timestamp_fields_of_two_precisions_is_refused() {
     let merged = merge_field(&ntz(7, "t"), &ntz(7, "t"), true).map_err(|e| e.to_string());
     assert_eq!(merged.map(|f| nanos_precision(&f)), Ok(Some(7)),);
 }
+
+fn reads_with(session: Config) -> FileReads {
+    let config = Config::new();
+    FileReads::new(
+        IoScheduler::new(krishiv_io::IoConfig::from_config(&config)).context(),
+        Arc::new(FormatRegistry::new()),
+        Arc::new(LocalPaths::new(StoreId::new("file"), "/work/dir")),
+        Arc::new(session),
+    )
+}
+
+fn merge_option(value: &str) -> BTreeMap<String, OptionValue> {
+    BTreeMap::from([(
+        "MergeSchema".to_owned(),
+        OptionValue::Plain(value.to_owned()),
+    )])
+}
+
+/// Parquet and ORC read the `mergeSchema` option with `toBoolean` (not
+/// trimmed, another value fails); other formats trim it and take anything
+/// else as false; without the option the trimmed session conf decides.
+#[test]
+fn merge_schema_reads_the_option_then_the_session_conf() {
+    let reads = reads_with(Config::new());
+    for format in ["parquet", "orc"] {
+        assert!(reads.merges_schemas(format, &merge_option("TRUE")).unwrap());
+        assert!(
+            !reads
+                .merges_schemas(format, &merge_option("false"))
+                .unwrap()
+        );
+        assert!(
+            reads
+                .merges_schemas(format, &merge_option(" true"))
+                .is_err()
+        );
+    }
+    assert!(
+        reads
+            .merges_schemas("csv", &merge_option(" True "))
+            .unwrap()
+    );
+    assert!(!reads.merges_schemas("csv", &merge_option("yes")).unwrap());
+    assert!(!reads.merges_schemas("parquet", &BTreeMap::new()).unwrap());
+
+    let mut session = Config::new();
+    session
+        .set("spark.sql.parquet.mergeSchema", " true ")
+        .unwrap();
+    let reads = reads_with(session);
+    assert!(reads.merges_schemas("parquet", &BTreeMap::new()).unwrap());
+    assert!(!reads.merges_schemas("orc", &BTreeMap::new()).unwrap());
+    assert!(
+        !reads
+            .merges_schemas("parquet", &merge_option("false"))
+            .unwrap()
+    );
+}
