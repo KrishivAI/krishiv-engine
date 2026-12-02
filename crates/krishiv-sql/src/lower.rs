@@ -22,7 +22,7 @@ use std::sync::Arc;
 use krishiv_common::error::{
     FailedToParseTooComplex, InvalidRecursiveCte, KrishivError, KrishivUnsupportedFeature,
     MissingWindowSpecification, UnboundSqlParameter, UnionNotSupportedInRecursiveCte,
-    WrongNumArgsWithoutSuggestion,
+    UnrecognizedParameterName, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_common::stack::{STEP, on_big_stack};
@@ -1642,6 +1642,7 @@ impl Lowerer {
                 )
             }
             // `(a, b)` is `struct(a, b)` to Spark's `AstBuilder`.
+            ExprKind::Row(items) if row_is_named_struct(items) => self.row_ctor(items, sp)?,
             ExprKind::Row(items) | ExprKind::Struct(items) => self.struct_ctor(items, sp)?,
             // Every variant is lowered above; the wildcard stays because
             // `ExprKind` is non-exhaustive.
@@ -1692,6 +1693,56 @@ impl Lowerer {
         }
         Ok(self.call("struct", args, sp))
     }
+
+    /// A row constructor `(a, b)` is Spark's `CreateStruct` built at parse time, so it shows as
+    /// `named_struct(a, a, b, b)`: a column or alias names its field, anything else is `colN`.
+    fn row_ctor(&mut self, items: &[SelectItem], sp: Span) -> R<IrExpr> {
+        let mut args = Vec::with_capacity(items.len() * 2);
+        for (i, item) in items.iter().enumerate() {
+            let name = match &item.alias {
+                Some(Alias::Name(id)) => id.value.clone(),
+                _ => row_field_name(&item.expr).unwrap_or_else(|| format!("col{}", i + 1)),
+            };
+            args.push(arc(self.ex(ExprNode::Literal(IrLiteral::String(name)), sp)));
+            args.push(self.arg(&item.expr)?);
+        }
+        Ok(self.call("named_struct", args, sp))
+    }
+}
+
+/// The field name Spark's `CreateStruct.apply` gives an unaliased item: a column or field its own
+/// name, a lookup by a string literal that literal; parentheses make no node.
+fn row_field_name(e: &Expr) -> Option<String> {
+    match &without_parens(e).kind {
+        ExprKind::Column(parts) => parts.last().map(|p| p.value.clone()),
+        ExprKind::Field(_, f) => Some(f.value.clone()),
+        ExprKind::Subscript(_, key) => string_key(key),
+        _ => None,
+    }
+}
+
+/// A string literal lookup key, through any parentheses.
+fn string_key(key: &Expr) -> Option<String> {
+    match &without_parens(key).kind {
+        ExprKind::Literal(Literal::String(k)) => Some(k.clone()),
+        _ => None,
+    }
+}
+
+/// `e` inside any parentheses, however deep (no recursion).
+fn without_parens(mut e: &Expr) -> &Expr {
+    while let ExprKind::Nested(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+/// Whether a row constructor lowers to `named_struct`: no star and no alias list among its items.
+fn row_is_named_struct(items: &[SelectItem]) -> bool {
+    items.iter().all(|i| {
+        !matches!(i.expr.kind, ExprKind::Wildcard { .. })
+            && !matches!(i.alias, Some(Alias::List(_)))
+    })
 }
 
 /// The aggregates that take `IGNORE NULLS` / `RESPECT NULLS` (as their
