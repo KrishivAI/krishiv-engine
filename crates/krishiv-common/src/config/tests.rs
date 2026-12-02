@@ -555,6 +555,9 @@ fn spark_aliases_map_to_krishiv_keys() {
     assert!(c.set("spark.sql.timeType.enabled", "maybe").is_err());
     assert_eq!(c.set("spark.sql.timeType.enabled", "true").unwrap(), None);
     assert_eq!(c.get(&TIME_TYPE), Some(&ConfigValue::Bool(true)));
+    // The same entry under its Krishiv name.
+    c.set("krishiv.sql.timeType.enabled", "false").unwrap();
+    assert_eq!(c.get(&TIME_TYPE), Some(&ConfigValue::Bool(false)));
     assert_eq!(
         c.get(&IO_TEXT_SECOND_OFFSETS),
         Some(&ConfigValue::Bool(true))
