@@ -96,7 +96,9 @@ fn caller_sessions(
 
 /// A new `external` provider that says on standard error when calls to its service start to
 /// fail and when they are answered again. Written whether or not logs are on: a client sees an
-/// outage as a missing privilege (R1-AD-4).
+/// outage as a missing privilege (R1-AD-4). The line is written while the provider holds a lock
+/// (reports stay in order), so a standard error whose reader stalls delays checks; at most one
+/// line is written per `REPORT_INTERVAL`, as with the logs.
 fn reporting_external(
     config: &krishiv_server::access_external::ExternalConfig,
 ) -> Result<Arc<krishiv_server::access_external::ExternalAccess>, String> {

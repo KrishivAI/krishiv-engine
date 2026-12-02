@@ -50,8 +50,12 @@ try {
     Write-Host 'krishiv-install: checksum ok'
 
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    # Run the new file where it was downloaded first: a build that does not start must not
+    # replace a working install (as install.sh does).
+    $ver = & (Join-Path $Tmp $Artifact) --version
+    if ($LASTEXITCODE -ne 0) { throw "krishiv-install: the downloaded binary does not run; nothing installed" }
     Copy-Item -Force (Join-Path $Tmp $Artifact) (Join-Path $Dir 'krishiv.exe')
-    Write-Host "krishiv-install: installed $Dir\krishiv.exe ($(& (Join-Path $Dir 'krishiv.exe') --version))"
+    Write-Host "krishiv-install: installed $Dir\krishiv.exe ($ver)"
     if (($env:PATH -split ';') -notcontains $Dir) { Write-Host "krishiv-install: add it to your PATH:  `$env:PATH = `"$Dir;`$env:PATH`"" }
 } finally {
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue

@@ -46,6 +46,32 @@ jobs:
           sh scripts/install.sh
           "$KRISHIV_INSTALL_DIR/krishiv" --version
 
+  # What a user runs: the install.sh uploaded to the release, piped to sh.
+  linux-uploaded-script:
+    name: install (ubuntu-24.04, the uploaded install.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - name: Download the uploaded script and run it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          if [ -n "$INPUT_VERSION" ]; then
+            KRISHIV_VERSION="$INPUT_VERSION"; export KRISHIV_VERSION
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$INPUT_VERSION/install.sh"
+          else
+            url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh"
+          fi
+          KRISHIV_INSTALL_DIR="$RUNNER_TEMP/bin"; export KRISHIV_INSTALL_DIR
+          curl -fsSL "$url" | sh
+          "$KRISHIV_INSTALL_DIR/krishiv" --version
+
   linux-compat:
     name: install (ubuntu-24.04, krishiv-compat)
     runs-on: ubuntu-24.04

@@ -79,6 +79,7 @@ pub const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Why a call to the policy service gave no usable answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CallFailure {
     /// The call ended with this gRPC status (`Unavailable` when nothing listens).
     Status(tonic::Code),
@@ -91,6 +92,7 @@ pub enum CallFailure {
 /// A change in whether the policy service answers, as told to [`ExternalAccess::report_to`].
 /// It carries no text of the service's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ServiceState {
     /// A call failed; what it would have decided is denied.
     Failing(CallFailure),
@@ -389,13 +391,13 @@ impl ExternalAccess {
         let answer = match answer {
             Ok(answer) => answer,
             Err(cause) => {
-                self.note(seq, Err(cause));
+                self.note(seq, Err(cause), true);
                 return vec![false; n];
             }
         };
         if answer.decisions.len() != n {
             // A malformed answer is a failed call: the version it names is not trusted.
-            self.note(seq, Err(CallFailure::DecisionCount));
+            self.note(seq, Err(CallFailure::DecisionCount), true);
             tracing::warn!(
                 target: "krishiv::access",
                 provider = "external",
@@ -405,7 +407,7 @@ impl ExternalAccess {
             );
             return vec![false; n];
         }
-        self.note(seq, Ok(answer.policy_version));
+        self.note(seq, Ok(answer.policy_version), true);
         answer
             .decisions
             .iter()
@@ -422,8 +424,10 @@ impl ExternalAccess {
     /// a call started after the one last recorded counts, so a slow answer never brings back an
     /// older version. Any change counts, downwards too (a restarted service, hash-style
     /// versions): the cache compares versions for equality only (review D3). 0 (unknown) and a
-    /// failure leave the version untrusted, and so does one with the top bit set.
-    fn note(&self, seq: u64, reported: Result<u64, CallFailure>) {
+    /// failure leave the version untrusted, and so does one with the top bit set. `tells_host`:
+    /// the call is a `Check`, so its outcome may start or end the outage the host is told of; a
+    /// `Version` call's never does.
+    fn note(&self, seq: u64, reported: Result<u64, CallFailure>, tells_host: bool) {
         let mut noted = self
             .noted
             .lock()
@@ -441,7 +445,11 @@ impl ExternalAccess {
             }
             _ => noted.failed = true,
         }
-        let change = noted.report(reported.err(), Instant::now());
+        let change = if tells_host {
+            noted.report(reported.err(), Instant::now())
+        } else {
+            None
+        };
         if let (Some(state), Some(report)) = (change, self.report.get()) {
             report(state);
         }
@@ -451,7 +459,7 @@ impl ExternalAccess {
     #[cfg(test)]
     fn note_version(&self, v: u64) {
         let seq = self.begin_call();
-        self.note(seq, Ok(v));
+        self.note(seq, Ok(v), true);
     }
 
     /// The policy version for a context fingerprint. A trusted version is the service's, reported
@@ -523,7 +531,9 @@ impl ExternalAccess {
                 )),
                 Err(_) => Err(CallFailure::Timeout),
             };
-            this.note(seq, answer);
+            // A `Version` call only feeds the cached version: a failing one denies nothing, so it
+            // neither starts nor ends an outage of `Check` (R1-AD-4).
+            this.note(seq, answer, false);
             this.version_done.notify_waiters();
         });
     }

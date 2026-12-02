@@ -73,8 +73,11 @@ jobs:
           cargo cyclonedx --features server,ui --target all --format json --spec-version 1.5 --override-filename krishiv-sbom.cdx
           cp crates/krishiv-cli/krishiv-sbom.cdx.json assets/krishiv-cli-sbom.cdx.json
           cp crates/krishiv/krishiv-sbom.cdx.json assets/krishiv-sbom.cdx.json
+          # The installers: krishiv.ai/install.sh redirects to releases/latest/download/install.sh.
+          # Copied before SHA256SUMS is written, so both are listed in it and attested.
+          cp scripts/install.sh scripts/install.ps1 assets/
           cd assets
-          for f in krishiv-linux-x86_64 krishiv-compat-linux-x86_64 krishiv-linux-aarch64 krishiv-macos-arm64 krishiv-cli-sbom.cdx.json; do
+          for f in krishiv-linux-x86_64 krishiv-compat-linux-x86_64 krishiv-linux-aarch64 krishiv-macos-arm64 krishiv-cli-sbom.cdx.json install.sh install.ps1; do
             test -s "$f" || { echo "::error::missing $f"; exit 1; }
           done
           # Windows and Intel macOS are not gates yet: ship them when their jobs produced a binary.
