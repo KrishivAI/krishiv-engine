@@ -1537,30 +1537,9 @@ impl Session {
         // Every temporary view's text: the metric-view rule stops there, as at a permanent view's.
         let temp_texts =
             krishiv_plan::analyzer::views::DefinerTexts::new(expansion.temp_texts.clone());
-        // The texts of views with a default collation, one set per collation: a view's literals take
-        // its own, the innermost view's where texts nest. Empty unless some view has one.
-        let mut collations: Vec<(
-            krishiv_types::Collation,
-            krishiv_plan::analyzer::views::DefinerTexts,
-        )> = Vec::new();
-        let default_texts = expansion
-            .stored_reads
-            .iter()
-            .map(|r| (r.collation, &r.query))
-            .chain(expansion.temp_collations.iter().map(|(c, q)| (*c, q)));
-        if default_texts.clone().any(|(c, _)| !c.is_utf8_binary()) {
-            let mut by: Vec<(krishiv_types::Collation, Vec<Arc<LogicalPlan>>)> = Vec::new();
-            for (collation, query) in default_texts {
-                match by.iter_mut().find(|(c, _)| *c == collation) {
-                    Some((_, roots)) => roots.push(Arc::clone(query)),
-                    None => by.push((collation, vec![Arc::clone(query)])),
-                }
-            }
-            collations = by
-                .into_iter()
-                .map(|(c, roots)| (c, krishiv_plan::analyzer::views::DefinerTexts::new(roots)))
-                .collect();
-        }
+        // The texts of views with a default collation, one set per collation.
+        let mut collations =
+            definer::collation_texts(&expansion.stored_reads, &expansion.temp_collations);
         let trusting_views = definer::trusting_context(
             &env.analysis,
             &texts,

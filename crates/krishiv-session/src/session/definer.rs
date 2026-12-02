@@ -521,6 +521,34 @@ impl krishiv_plan::analyzer::CatalogResolver for ViewCatalogs {
     }
 }
 
+/// The texts of views with a default collation, one set per collation: a view's literals take its
+/// own, the innermost view's where texts nest. Empty unless some view has one.
+pub(super) fn collation_texts(
+    stored_reads: &[crate::view_schema::StoredRead],
+    temp_collations: &[(krishiv_types::Collation, Arc<LogicalPlan>)],
+) -> Vec<(
+    krishiv_types::Collation,
+    krishiv_plan::analyzer::views::DefinerTexts,
+)> {
+    let default_texts = stored_reads
+        .iter()
+        .map(|r| (r.collation, &r.query))
+        .chain(temp_collations.iter().map(|(c, q)| (*c, q)));
+    if default_texts.clone().all(|(c, _)| c.is_utf8_binary()) {
+        return Vec::new();
+    }
+    let mut by: Vec<(krishiv_types::Collation, Vec<Arc<LogicalPlan>>)> = Vec::new();
+    for (collation, query) in default_texts {
+        match by.iter_mut().find(|(c, _)| *c == collation) {
+            Some((_, roots)) => roots.push(Arc::clone(query)),
+            None => by.push((collation, vec![Arc::clone(query)])),
+        }
+    }
+    by.into_iter()
+        .map(|(c, roots)| (c, krishiv_plan::analyzer::views::DefinerTexts::new(roots)))
+        .collect()
+}
+
 /// The analysis context that trusts the inlined texts by identity: the definer views' queries
 /// (read as their definers), every permanent view's and every temporary view's text; `None` when
 /// the query inlined none, so the session's own context is used as it is.
