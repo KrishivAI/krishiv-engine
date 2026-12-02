@@ -27,8 +27,8 @@ use krishiv_common::error::{
     AllPartitionColumnsNotAllowed, ColumnNotDefinedInTable, ForbiddenOperation, InternalError,
     InvalidPartitionColumnDataType, InvalidPartitionOperationPartitionSchemaIsEmpty, KrishivError,
     KrishivUnsupportedFeature, LegacyErrorTemp1166, LegacyErrorTemp1167, LegacyErrorTemp1169,
-    LegacyErrorTemp1232, LegacyErrorTemp1237, LegacyErrorTemp1251, LegacyErrorTemp2036,
-    PartitionsAlreadyExist, PartitionsNotFound,
+    LegacyErrorTemp1232, LegacyErrorTemp1237, LegacyErrorTemp1251, LegacyErrorTemp1267,
+    LegacyErrorTemp2036, PartitionsAlreadyExist, PartitionsNotFound,
 };
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_plan::Literal;
@@ -616,19 +616,33 @@ impl Session {
         &self,
         r: &krishiv_sql::ast::Repair,
     ) -> Result<DataFrame, KrishivError> {
-        use krishiv_sql::ast::RepairAction;
         let env = self.query_env();
         let name = self.table_name(&r.table, &env)?;
-        let table = self.table_for_write(&name, "MSCK REPAIR TABLE", &env)?;
+        self.repair_resolved(&name, "MSCK REPAIR TABLE", r.action)
+            .await
+    }
+
+    /// The repair of an already resolved table; `operation` is how the statement names itself in errors
+    /// (`MSCK REPAIR TABLE`, or `ALTER TABLE RECOVER PARTITIONS`, which is the same command).
+    pub(crate) async fn repair_resolved(
+        &self,
+        name: &crate::table_commands::TableName,
+        operation: &str,
+        action: Option<krishiv_sql::ast::RepairAction>,
+    ) -> Result<DataFrame, KrishivError> {
+        use krishiv_sql::ast::RepairAction;
+        let env = self.query_env();
+        let name = name.clone();
+        let table = self.table_for_write(&name, operation, &env)?;
         // `RepairTableCommand` asks for partition columns before the partition provider.
         if table.layout.partition_columns.is_empty() {
             return Err(krishiv_common::error::NotAPartitionedTable {
-                operation: "MSCK REPAIR TABLE".to_owned(),
+                operation: operation.to_owned(),
                 table_ident_with_d_b: table_sql_id(&table),
             }
             .into());
         }
-        require_partition_provider(&table, "MSCK REPAIR TABLE")?;
+        require_partition_provider(&table, operation)?;
         // Its log entries and registrations do not interleave with a rename's or a drop's.
         let _ddl = self
             .state
@@ -637,7 +651,7 @@ impl Session {
             .partition_ddl(&table.location)
             .await;
         let table = self.fresh_entry(&table, &name)?;
-        if matches!(r.action, Some(RepairAction::Drop | RepairAction::Sync)) {
+        if matches!(action, Some(RepairAction::Drop | RepairAction::Sync)) {
             // A logged root still lists the files of a directory that is gone: they leave the log too, or every
             // read of the table would see them missing.
             // The log changes first: a failure leaves the catalog as it was, and a rerun finds the same partitions.
@@ -651,7 +665,7 @@ impl Session {
             self.relog_partitions(&table.location, &gone).await?;
             self.forget_missing_partitions(&name);
         }
-        if matches!(r.action, Some(RepairAction::Drop)) {
+        if matches!(action, Some(RepairAction::Drop)) {
             return self.empty_frame().await;
         }
         // Spark 4.2.0 fails on a missing table directory (an unclassified `FileNotFoundException`) rather than
@@ -1358,6 +1372,115 @@ impl Session {
             let _ = std::fs::remove_dir(&p.location);
         }
         Ok(())
+    }
+
+    /// `TRUNCATE TABLE name PARTITION (...)` (`TruncateTableCommand`, Spark 4.2.0): the data of every partition the
+    /// spec matches (a partial spec matches each sub-partition, any column may be left out) is deleted and the
+    /// partitions stay in the catalog; no match is `PARTITIONS_NOT_FOUND`. The files go as `DROP PARTITION`'s do:
+    /// the commit log first, then the files it removed (without a log, the directories' contents).
+    pub(crate) async fn truncate_partitions(
+        &self,
+        table: &Arc<CatalogTable>,
+        name: &crate::table_commands::TableName,
+        spec: &PartitionSpec,
+        original: &str,
+    ) -> Result<(), KrishivError> {
+        let _ddl = self
+            .state
+            .catalog
+            .store
+            .partition_ddl(&table.location)
+            .await;
+        let fresh = self.fresh_entry(table, name)?;
+        let table = &fresh;
+        if !table.is_partitioned() {
+            return Err(LegacyErrorTemp1267 {
+                table_ident_with_d_b: table_sql_id(table),
+            }
+            .into());
+        }
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        let written = self.written_spec(spec, original).await?;
+        let values: Vec<(String, String)> = normalize_spec(table, &written, case_sensitive)?
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    v.unwrap_or_else(|| krishiv_io::partition::DEFAULT_PARTITION.to_owned()),
+                )
+            })
+            .collect();
+        let typed = self.alter_partition_spec(table, &values).await?;
+        let hit = |p: &CatalogPartition| typed.iter().all(|kv| p.spec.contains(kv));
+        let matched: Vec<CatalogPartition> = table
+            .layout
+            .partitions
+            .iter()
+            .filter(|p| hit(p))
+            .cloned()
+            .collect();
+        if matched.is_empty() {
+            return Err(PartitionsNotFound {
+                partition_list: spec_text(&typed),
+                table_name: db_table(table),
+            }
+            .into());
+        }
+        for p in &matched {
+            if !resolves_in_place(&table.location, &p.location) {
+                return Err(unsupported(&format!(
+                    "TRUNCATE TABLE ... PARTITION of a partition whose directory {} does not resolve to its own path in the table",
+                    p.location.display()
+                )));
+            }
+            self.authorize_dir_for(&p.location, Privilege::Modify)
+                .await?;
+        }
+        self.forget_cached(name);
+        let moves: Vec<(PathBuf, Option<PathBuf>)> =
+            matched.iter().map(|p| (p.location.clone(), None)).collect();
+        let logged = table
+            .location
+            .join(krishiv_io::commit_log::LOG_DIR)
+            .is_dir();
+        let removed = self.relog_partitions(&table.location, &moves).await?;
+        let unable = |path: &Path| -> KrishivError {
+            LegacyErrorTemp2036 {
+                partition_path: path.display().to_string(),
+            }
+            .into()
+        };
+        let mut result = Ok(());
+        if !logged {
+            for p in &matched {
+                if let Ok(entries) = std::fs::read_dir(&p.location) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let done = if path.is_dir() {
+                            std::fs::remove_dir_all(&path)
+                        } else {
+                            std::fs::remove_file(&path)
+                        };
+                        if done.is_err() {
+                            result = Err(unable(&path));
+                        }
+                    }
+                }
+            }
+        }
+        for f in removed.iter().map(|f| table.location.join(&f.path)) {
+            match std::fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => result = Err(unable(&f)),
+            }
+        }
+        // The data changed even when a delete failed part way: the partitions stay, their statistics go.
+        let _ = self.swap_without(table, name, &|_| false);
+        self.state.catalog.store.bump();
+        self.forget_cached(name);
+        self.forget_column_stats(name);
+        result
     }
 
     /// Swaps `name`'s catalog entry for one without the partitions `hit` matches and without column statistics,

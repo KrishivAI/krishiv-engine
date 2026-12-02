@@ -1051,8 +1051,7 @@ impl Session {
         }
     }
 
-    /// `ALTER VIEW name ...`: `AS query`, `WITH SCHEMA ...` and `SET|UNSET TBLPROPERTIES`; `RENAME TO` is not
-    /// executed yet.
+    /// `ALTER VIEW name ...`: `AS query`, `WITH SCHEMA ...` and `SET|UNSET TBLPROPERTIES` and `RENAME TO`.
     pub(crate) async fn exec_alter_view(
         &self,
         a: &AlterView,
@@ -1087,13 +1086,9 @@ impl Session {
             }
             .into());
         }
-        let metric = existing
-            .view
-            .as_ref()
-            .is_some_and(crate::store::ViewDef::is_metric);
-        if let (true, AlterViewAction::RenameTo { name: to, .. }) = (metric, &a.action) {
-            // A metric view keeps its kind, YAML and column metadata under the new name (4.2.1
-            // golden). A plain view's rename is not built yet.
+        if let AlterViewAction::RenameTo { name: to, .. } = &a.action {
+            // A view keeps its kind, text and column metadata under the new name (a metric view: 4.2.1
+            // golden; a plain view: Spark 4.2.0 `AlterTableRenameCommand`, same checks as a table's).
             return self
                 .rename_table(&existing, &self.table_name(to, &env)?)
                 .await;
@@ -1220,7 +1215,7 @@ impl Session {
         let (name, table) = self.altered_table(a, &env)?;
         let mut changed = (*table).clone();
         match &a.action {
-            AlterTableAction::AddColumns(defs) => {
+            AlterTableAction::AddColumns(defs, positions) => {
                 let mut added = Vec::with_capacity(defs.len());
                 for def in defs {
                     let ColumnName::Ident(ident) = &def.name else {
@@ -1237,7 +1232,30 @@ impl Session {
                         .chain(added.iter().map(|i| i.value.as_str())),
                     env.analysis.conf.case_sensitive,
                 )?;
-                for (def, ident) in defs.iter().zip(added) {
+                for ((def, ident), position) in defs.iter().zip(added).zip(positions) {
+                    // Spark 4.2.0 runs `FIRST` and `AFTER` on a file table but ignores the position: the
+                    // columns are appended in statement order. An `AFTER` column must exist among the data
+                    // columns and the ones added before it (`AlterTableAddColumnsCommand`).
+                    if let Some(ChangeColumnAction::After(ColumnName::Ident(after))) = position {
+                        let same = |c: &str| {
+                            if env.analysis.conf.case_sensitive {
+                                c == after.value
+                            } else {
+                                c.eq_ignore_ascii_case(&after.value)
+                            }
+                        };
+                        if !changed.columns.iter().any(|c| same(&c.name)) {
+                            return Err(krishiv_common::error::FieldNotFound {
+                                field_name: format!("`{}`", after.value.replace('`', "``")),
+                                fields: changed
+                                    .data_columns()
+                                    .map(|c| c.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            }
+                            .into());
+                        }
+                    }
                     // Spark alters the data schema: new columns go before the partition columns.
                     let at = changed.data_columns().count();
                     // Existing files have no such column: it reads as NULL.
@@ -1340,6 +1358,12 @@ impl Session {
                 self.drop_partitions(&table, &name, specs, *if_exists, original)
                     .await?;
                 return self.empty_frame().await;
+            }
+            // `ALTER TABLE .. RECOVER PARTITIONS` is `MSCK REPAIR TABLE .. ADD PARTITIONS`.
+            AlterTableAction::RecoverPartitions => {
+                return self
+                    .repair_resolved(&name, "ALTER TABLE RECOVER PARTITIONS", None)
+                    .await;
             }
             AlterTableAction::SetTblProperties(props) => {
                 // The `comment` property is the table comment (`AlterTableSetPropertiesCommand`); the

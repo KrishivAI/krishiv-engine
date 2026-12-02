@@ -728,7 +728,7 @@ impl Checker<'_> {
     fn alter_table(&self, a: &AlterTable) -> R {
         self.ddl_name(&a.table)?;
         match &a.action {
-            AlterTableAction::AddColumns(columns) => {
+            AlterTableAction::AddColumns(columns, _) => {
                 columns.iter().try_for_each(|c| self.column_def(c, a.span))
             }
             AlterTableAction::DropColumns(columns) => {

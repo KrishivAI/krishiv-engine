@@ -16,13 +16,14 @@ use super::{Close, Fail, PR, Parser};
 use crate::ast::{
     AddResource, AlterColumnAction, AlterNamespace, AlterNamespaceAction, AlterTable,
     AlterTableAction, AlterView, AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache,
-    CacheKind, Call, ChangeColumnAction, ColumnName, CreatePermanentView, DdlName, Delete,
-    Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView, FunctionScope, Ident,
-    Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause,
-    MergeInsert, MergeMatched, MergeSource, NamespaceKind, PartitionSpec, PartitionSpecPart,
-    PartitionWithLocation, PermanentViewColumn, Query, Refresh, RefreshKind, Relation, RelationExt,
-    Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause, SetExprKind, Show,
-    ShowKind, ShowPattern, Span, SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
+    CacheKind, Call, ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName,
+    Delete, Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView,
+    FunctionScope, Ident, Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge,
+    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, PartitionSpec,
+    PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, Refresh, RefreshKind,
+    Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause,
+    SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement, Truncate, Update,
+    UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -572,13 +573,26 @@ impl<'s> Parser<'s> {
 
     /// `ADD [COLUMN|COLUMNS]` columns: one column or a parenthesized list.
     fn alter_add_columns(&mut self) -> PR<AlterTableAction> {
-        if self.sym_at(0, Sym::LParen) {
-            Ok(AlterTableAction::AddColumns(
-                self.paren_list(Self::table_column)?,
-            ))
+        let columns = if self.sym_at(0, Sym::LParen) {
+            self.paren_list(Self::positioned_column)?
         } else {
-            Ok(AlterTableAction::AddColumns(vec![self.table_column()?]))
-        }
+            vec![self.positioned_column()?]
+        };
+        let (defs, positions) = columns.into_iter().unzip();
+        Ok(AlterTableAction::AddColumns(defs, positions))
+    }
+
+    /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`.
+    fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
+        let def = self.table_column()?;
+        let position = if self.eat_kw("FIRST") {
+            Some(ChangeColumnAction::First)
+        } else if self.eat_kw("AFTER") {
+            Some(ChangeColumnAction::After(self.column_name()?))
+        } else {
+            None
+        };
+        Ok((def, position))
     }
 
     /// `DROP [COLUMN|COLUMNS]` columns: one column or a parenthesized
