@@ -21,14 +21,24 @@ ARG KRISHIV_GIT_SHA=unknown
 ENV KRISHIV_GIT_SHA=${KRISHIV_GIT_SHA} \
     CARGO_INCREMENTAL=0 \
     CARGO_TERM_COLOR=never
+# The image's cargo features: the build and its third-party notices read the same list.
+ARG KRISHIV_FEATURES=server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest
 WORKDIR /src
+# python3: .github/scripts/third_party_notices.py writes the image's third-party notices.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
 COPY . .
 # The generic x86-64 / armv8 baseline (no target-cpu), so the image runs on any host of its arch.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --profile dist --locked -p krishiv-cli \
-        --features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest \
-    && install -D target/dist/krishiv /out/krishiv
+        --features "$KRISHIV_FEATURES" \
+    && install -D target/dist/krishiv /out/krishiv \
+    && python3 -I .github/scripts/third_party_notices.py --package krishiv-cli \
+        --cargo-args "--features $KRISHIV_FEATURES" --target "$(rustc -vV | sed -n 's/^host: //p')" \
+        --title "the krishiv container image" --out /out/doc/THIRD-PARTY-NOTICES.txt \
+    && cp LICENSE NOTICE /out/doc/
 # The runtime image has no shell to run these in: its directories and users are made here.
 RUN mkdir -p /out/data /out/home/tls /out/etc \
     && printf '%s\n' 'root:x:0:0:root:/root:/sbin/nologin' 'nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin' \
@@ -43,6 +53,8 @@ COPY --from=build --chown=10001:10001 /out/home /var/lib/krishiv
 VOLUME /data
 COPY --from=build /out/krishiv /usr/local/bin/krishiv
 ENV HOME=/var/lib/krishiv
+# Krishiv's license and notice, and the third-party crates linked into the binary with their license texts.
+COPY --from=build /out/doc/ /usr/share/doc/krishiv/
 USER 10001:10001
 WORKDIR /var/lib/krishiv
 EXPOSE 15002 8080

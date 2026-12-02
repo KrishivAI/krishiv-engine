@@ -24,6 +24,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The image carries Krishiv's license and the third-party notices of the crates in the binary.
+# The image has no `test`: the files are copied out of a created (never started) container.
+notices="$(docker create "$image")"
+docker cp "$notices:/usr/share/doc/krishiv" "$work/doc" || rm -rf "$work/doc"
+docker rm "$notices" >/dev/null
+for f in LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do
+  [ -s "$work/doc/$f" ] \
+    || { echo "::error::the image has no /usr/share/doc/krishiv/$f"; exit 1; }
+done
+
 token="smoke-$(openssl rand -hex 16)"
 mkdir -m 777 "$work/data"
 

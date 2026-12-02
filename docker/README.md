@@ -31,6 +31,11 @@ docker buildx build -f docker/Dockerfile -t krishiv:debug \
 docker run --rm -it --entrypoint /busybox/sh krishiv:debug
 ```
 
+## Licenses
+
+Krishiv's `LICENSE` and `NOTICE`, and `THIRD-PARTY-NOTICES.txt` (every third-party crate linked into the binary,
+with the license and notice texts its package carries), are in `/usr/share/doc/krishiv/` in the image.
+
 ## Running the server
 
 One command, one variable:
