@@ -80,7 +80,7 @@ def main() -> None:
         case: dict[str, object] = {"sql": q}
         try:
             case["rows"] = [[str(r[0]), repr(r[1])] for r in spark.sql(q).collect()]
-        except Exception as e:  # noqa: BLE001 - Spark's error text is the golden
+        except Exception as e:
             case["error"] = str(e).split("JVM stacktrace")[0].strip()[:200]
         cases.append(case)
     version = spark.version
