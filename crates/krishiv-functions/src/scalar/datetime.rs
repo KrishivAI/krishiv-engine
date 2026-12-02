@@ -50,7 +50,10 @@ use super::args::{Inputs, internal, is_string, is_timestamp, to_utf8, unsupporte
 use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
 
 mod time_format;
+mod zone_arg;
 mod zones;
+
+use self::zone_arg::{ZoneArg, zone_arg};
 
 /// Every name this family binds.
 pub(super) const NAMES: &[&str] = &[
@@ -246,27 +249,6 @@ fn unit_arg(args: &[BindArg]) -> Result<TimestampUnit, KrishivError> {
     }
     TimestampUnit::parse(text.value(0))
         .ok_or_else(|| unsupported("a datetime unit that is not a keyword".to_owned()))
-}
-
-/// A zone argument: a literal is resolved when the call is bound (`None` is
-/// a NULL zone), a column at each invocation.
-enum ZoneArg {
-    Literal(Option<ZoneRef>),
-    Column,
-}
-
-fn zone_arg(args: &[BindArg], i: usize) -> Result<ZoneArg, KrishivError> {
-    let arg = args
-        .get(i)
-        .ok_or_else(|| internal(format!("missing zone argument {i}")))?;
-    let BindArg::Literal(a) = arg else {
-        return Ok(ZoneArg::Column);
-    };
-    let text = to_utf8(a.as_ref())?;
-    if text.is_null(0) {
-        return Ok(ZoneArg::Literal(None));
-    }
-    resolve_zone(text.value(0)).map(|z| ZoneArg::Literal(Some(z)))
 }
 
 /// Memory-tracked scratch, reporting allocation failure as

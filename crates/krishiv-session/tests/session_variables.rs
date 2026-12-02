@@ -1627,24 +1627,19 @@ fn a_variable_may_be_named_var() {
     assert_eq!(block_on(df.collect()).unwrap()[0].num_rows(), 1);
 }
 
-/// `SET VARIABLE (v) = (VALUES (DEFAULT))` reads the variable's default; a `DEFAULT` that is only
-/// part of a select item is `DEFAULT_PLACEMENT_INVALID` (Spark 4.3.0 sql-session-variables).
 #[test]
-fn row_assignment_default_forms() {
+fn values_default_keeps_limit_and_offset() {
     let s = session();
-    block_on(async {
-        s.sql("DECLARE OR REPLACE VARIABLE v INT DEFAULT 5")
-            .await
-            .unwrap();
-        s.sql("SET VARIABLE v = 9").await.unwrap();
-        s.sql("SET VARIABLE (v) = (VALUES (DEFAULT))")
-            .await
-            .unwrap();
-    });
-    assert_eq!(rows(&s, "SELECT v").1, vec![vec!["5".to_owned()]]);
-    let e = error(
-        &s,
-        "SET VARIABLE (v) = (SELECT DEFAULT + 1 FROM VALUES (1) AS t(c1))",
-    );
-    assert_eq!(e.error_class().name(), "DEFAULT_PLACEMENT_INVALID");
+    block_on(s.sql("DECLARE OR REPLACE VARIABLE v INT DEFAULT 5")).unwrap();
+    block_on(s.sql("SET VARIABLE v = 9")).unwrap();
+    block_on(s.sql("SET VARIABLE (v) = (VALUES(DEFAULT) LIMIT 0)")).unwrap();
+    let (_, found) = rows(&s, "SELECT v");
+    assert_eq!(found, [vec!["NULL".to_owned()]]);
+    block_on(s.sql("SET VARIABLE v = 9")).unwrap();
+    block_on(s.sql("SET VARIABLE (v) = (VALUES(DEFAULT) OFFSET 1)")).unwrap();
+    let (_, found) = rows(&s, "SELECT v");
+    assert_eq!(found, [vec!["NULL".to_owned()]]);
+    block_on(s.sql("SET VARIABLE (v) = (VALUES(DEFAULT))")).unwrap();
+    let (_, found) = rows(&s, "SELECT v");
+    assert_eq!(found, [vec!["5".to_owned()]]);
 }

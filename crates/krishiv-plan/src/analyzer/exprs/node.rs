@@ -759,6 +759,7 @@ impl Resolver<'_> {
                     let top = Ctx {
                         agg: in_agg,
                         window_fn,
+                        cond: self.in_cond,
                     };
                     return self.decimal_regr_avg(e, f, entry.id.name(), &kids, top, cx);
                 }
@@ -882,6 +883,12 @@ impl Resolver<'_> {
                         owned.push(filter.clone());
                     }
                     (&owned[..], 3)
+                } else if is_builtin_entry(&entry)
+                    && let Some((args, total)) = tuple_args(entry.id.name(), &kids, n, e.origin)
+                {
+                    // The Tuple sketch functions' omitted size and mode (see `tuple_defaults`).
+                    owned = args;
+                    (&owned[..], total)
                 } else if is_builtin_entry(&entry)
                     && let Some(default) = hll_default(entry.id.name(), n, e.origin)
                 {

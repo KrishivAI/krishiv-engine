@@ -468,6 +468,9 @@ pub struct ResolutionConf {
     /// stores it, and the analysis of its text sets it). String literals and plain string casts
     /// take it at `Default` strength; `UTF8_BINARY` outside such a view.
     pub default_collation: krishiv_types::Collation,
+    /// `spark.sql.prioritizeOrdinalResolutionInSort.enabled`: off, an `ORDER BY` ordinal counts the columns
+    /// the sort's other keys added to the select list (Spark's legacy order of the two rules).
+    pub prioritize_ordinal_in_sort: bool,
 }
 
 impl Default for ResolutionConf {
@@ -510,13 +513,14 @@ impl Default for ResolutionConf {
             char_varchar_as_string: false,
             timestamp_nanos_types: false,
             default_collation: krishiv_types::Collation::UTF8_BINARY,
+            prioritize_ordinal_in_sort: true,
         }
     }
 }
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 35] = [
+    pub const KEYS: [&'static str; 36] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -552,6 +556,7 @@ impl ResolutionConf {
         "spark.sql.optimizer.decorrelateInnerQuery.enabled",
         "spark.sql.legacy.charVarcharAsString",
         "spark.sql.timestampNanosTypes.enabled",
+        "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -627,6 +632,8 @@ impl ResolutionConf {
             char_varchar_as_string: on(Self::KEYS[33]),
             timestamp_nanos_types: on(Self::KEYS[34]),
             default_collation: d.default_collation,
+            prioritize_ordinal_in_sort: conf(Self::KEYS[35])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
 
@@ -810,6 +817,7 @@ impl ContextFingerprint {
             c.decorrelate_inner_query,
             c.char_varchar_as_string,
             c.timestamp_nanos_types,
+            c.prioritize_ordinal_in_sort,
         ];
         num(
             &mut b,
