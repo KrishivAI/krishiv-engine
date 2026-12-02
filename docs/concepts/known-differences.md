@@ -294,6 +294,22 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
 
+## Parquet `VARIANT` annotation settings
+
+Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group
+(`spark.sql.parquet.variant.annotateLogicalType.enabled`, off under the 4.0 profile, whose readers cannot open an
+annotated file), and a read that asks for anything but a `variant` over an annotated group fails with
+`FAILED_READ_FILE.NO_HINT` unless `spark.sql.parquet.ignoreVariantAnnotation` is set. Where Krishiv differs:
+
+- Spark 4.0 accepts any text for either key at `SET` (they are not its settings); Krishiv refuses a value that is not
+  a boolean under every profile.
+- With `ignoreVariantAnnotation` on, a struct read of a **shredded** variant column gives the variant's bytes rebuilt
+  from `value` and `typed_value`; Spark returns the stored `value` column as it is (null where `typed_value` holds the
+  value).
+- A `string` read of a variant group with no annotation, or of an annotated one with `ignoreVariantAnnotation` on,
+  fails in Spark with an internal `ClassCastException` or `NullPointerException`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
+
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 
 Spark's `schema_of_variant` merges two objects of the same size whose sorted field names match under the session's

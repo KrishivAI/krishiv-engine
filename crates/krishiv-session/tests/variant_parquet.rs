@@ -378,3 +378,254 @@ fn required_nested_fields_read_nullable() {
         .collect();
     assert_eq!(got, ["1|{{1} -> 10}|[{5}]", "2|{}|[]"]);
 }
+
+/// The paths (dotted, from the root) of the groups annotated `VARIANT` in
+/// the Parquet file at `path`, and the footer's Spark schema.
+fn variant_annotations(path: &Path) -> (Vec<String>, Option<String>) {
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    use parquet::schema::types::Type;
+    fn walk(t: &Type, prefix: &str, out: &mut Vec<String>) {
+        for c in t.get_fields() {
+            let name = format!("{prefix}{}", c.name());
+            if c.is_group() {
+                if matches!(
+                    c.get_basic_info().logical_type_ref(),
+                    Some(parquet::basic::LogicalType::Variant(_))
+                ) {
+                    out.push(name.clone());
+                }
+                walk(c, &format!("{name}."), out);
+            }
+        }
+    }
+    let reader = SerializedFileReader::new(std::fs::File::open(path).unwrap()).unwrap();
+    let meta = reader.metadata().file_metadata();
+    let mut out = Vec::new();
+    walk(meta.schema(), "", &mut out);
+    let spark = meta.key_value_metadata().and_then(|kv| {
+        kv.iter()
+            .find(|k| k.key == "org.apache.spark.sql.parquet.row.metadata")
+            .and_then(|k| k.value.clone())
+    });
+    (out, spark)
+}
+
+/// The part file of a directory Krishiv wrote.
+fn part_file(dir: &Path) -> PathBuf {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "parquet"))
+        .unwrap()
+}
+
+/// The rows `spark-4.0.0-written.parquet` and `spark-4.2.0-written.parquet`
+/// were written from (Spark 4.0.0 and 4.2.0, shredding off; probe of
+/// 2026-12-01, lane p4-1).
+const ANNOTATION_ROWS: &str = "SELECT id AS k, parse_json(concat('{\"a\":', id, '}')) AS v, \
+    named_struct('x', parse_json('1')) AS s FROM range(0, 3)";
+
+/// Writes [`ANNOTATION_ROWS`] with `s` (and `options`) and returns the
+/// annotated paths and footer Spark schema of the part file.
+fn written_annotations(s: &Session, options: &[(&str, &str)]) -> (Vec<String>, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let df = block_on(s.sql(ANNOTATION_ROWS)).unwrap();
+    let mut w = df.write();
+    for (k, v) in options {
+        w = w.option(k, v);
+    }
+    block_on(w.parquet(out.to_str().unwrap())).unwrap();
+    variant_annotations(&part_file(&out))
+}
+
+/// V-A: Spark 4.0 writes no `VARIANT` annotation (and its readers fail on
+/// one: `NullPointerException` in parquet-java's footer read), Spark 4.1 and
+/// later annotate every variant group, nested ones too
+/// (`spark.sql.parquet.variant.annotateLogicalType.enabled`, default true).
+/// Krishiv's files carry the annotations of the profile's release, and the
+/// footer's Spark schema says `variant` either way.
+#[test]
+fn variant_annotations_follow_the_profile_as_spark_writes_them() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let (spark40, _) = variant_annotations(&fixtures().join("spark-4.0.0-written.parquet"));
+    let (spark42, _) = variant_annotations(&fixtures().join("spark-4.2.0-written.parquet"));
+    assert!(spark40.is_empty(), "{spark40:?}");
+    assert_eq!(spark42, ["v", "s.x"]);
+    for (profile, want) in [
+        (SparkProfile::V4_0, &spark40),
+        (SparkProfile::V4_1, &spark42),
+        (SparkProfile::V4_2, &spark42),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        let (got, footer) = written_annotations(&s, &[]);
+        assert_eq!(&got, want, "{profile:?}");
+        let footer = footer.unwrap();
+        assert!(footer.contains("\"type\":\"variant\""), "{footer}");
+    }
+}
+
+/// The session conf (by its Spark name) and the write option of the same
+/// name override the profile's default, as in Spark 4.2.0 (a
+/// `DataFrameWriter` option of the conf's name reaches the writer).
+#[test]
+fn variant_annotation_conf_and_write_option() {
+    use krishiv_plan::analyzer::SparkProfile;
+    const KEY: &str = "spark.sql.parquet.variant.annotateLogicalType.enabled";
+    let s = Session::builder()
+        .profile(SparkProfile::V4_0)
+        .build()
+        .unwrap();
+    block_on(s.sql(&format!("SET {KEY} = true"))).unwrap();
+    assert_eq!(written_annotations(&s, &[]).0, ["v", "s.x"]);
+    assert!(written_annotations(&s, &[(KEY, "false")]).0.is_empty());
+    let s = session();
+    assert_eq!(written_annotations(&s, &[]).0, ["v", "s.x"]);
+    assert!(written_annotations(&s, &[(KEY, "false")]).0.is_empty());
+    block_on(s.sql(&format!("SET {KEY} = false"))).unwrap();
+    assert!(written_annotations(&s, &[]).0.is_empty());
+    assert_eq!(written_annotations(&s, &[(KEY, "true")]).0, ["v", "s.x"]);
+    // `krishiv.io.parquet.variant.annotateLogicalType` is the same setting.
+    block_on(s.sql("SET krishiv.io.parquet.variant.annotateLogicalType = true")).unwrap();
+    assert_eq!(written_annotations(&s, &[]).0, ["v", "s.x"]);
+}
+
+/// Spark 4.0.0 reads the file Krishiv writes from `shredded-nested.parquet`
+/// under the 4.0 profile (`krishiv-written-4.0.parquet`, no annotation) to the
+/// values Spark 4.2.0 reads from the original: `krishiv-written-4.0.json` is
+/// Spark 4.0.0's answers (`tests/scripts/variant_parquet_read.scala` with
+/// `NAME=krishiv-written-4.0` on `apache/spark:4.0.0`). With
+/// `KRISHIV_WRITE_FIXTURES=1` the file is written again first.
+#[test]
+fn spark_4_0_reads_what_krishiv_writes_under_the_4_0_profile() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let dir = fixtures();
+    let file = dir.join("krishiv-written-4.0.parquet");
+    if std::env::var_os("KRISHIV_WRITE_FIXTURES").is_some() {
+        let s = Session::builder()
+            .profile(SparkProfile::V4_0)
+            .build()
+            .unwrap();
+        block_on(s.sql("SET spark.sql.session.timeZone = UTC")).unwrap();
+        let df = s.read().parquet([dir
+            .join("shredded-nested.parquet")
+            .to_str()
+            .unwrap()
+            .to_owned()]);
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        block_on(df.write().parquet(out.to_str().unwrap())).unwrap();
+        std::fs::copy(part_file(&out), &file).unwrap();
+    }
+    assert!(variant_annotations(&file).0.is_empty());
+    assert_eq!(expected("krishiv-written-4.0"), expected("shredded-nested"));
+    assert_eq!(read(&session(), &file), expected("shredded-nested"));
+}
+
+/// What a read schema of `ddl` gives over the fixture `file` with
+/// `spark.sql.parquet.ignoreVariantAnnotation` at `ignore`: the row
+/// count, or the error's class, its cause's class and the cause's text.
+fn read_as(file: &str, ddl: &str, ignore: bool) -> String {
+    let s = session();
+    block_on(s.sql(&format!(
+        "SET spark.sql.parquet.ignoreVariantAnnotation = {ignore}"
+    )))
+    .unwrap();
+    let df = s.read().schema_ddl(ddl).unwrap().parquet([fixtures()
+        .join(file)
+        .to_str()
+        .unwrap()
+        .to_owned()]);
+    match block_on(df.collect()) {
+        Ok(b) => format!(
+            "{} rows",
+            b.iter().map(RecordBatch::num_rows).sum::<usize>()
+        ),
+        Err(e) => match e.cause() {
+            Some(c) => format!(
+                "{} <- {}: {}",
+                e.error_class().name(),
+                c.error_class().name(),
+                c.message_parameters()
+                    .iter()
+                    .map(|(_, v)| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None => e.error_class().name().to_owned(),
+        },
+    }
+}
+
+/// V-A read side, as Spark 4.1.0 and 4.2.0 read it (probe of 2026-12-01,
+/// lane p4-1): a group annotated `VARIANT` reads only as a `variant`; a
+/// struct or string read schema there fails with `FAILED_READ_FILE.NO_HINT`
+/// caused by `_LEGACY_ERROR_TEMP_3071`, unless the session sets
+/// `spark.sql.parquet.ignoreVariantAnnotation`. A file without the
+/// annotation (Spark 4.0's) reads the struct either way.
+#[test]
+fn a_non_variant_read_of_an_annotated_group_fails_as_in_spark() {
+    const ANNOTATED: &str = "spark-4.2.0-written.parquet";
+    const PLAIN: &str = "spark-4.0.0-written.parquet";
+    const FAILED: &str = "FAILED_READ_FILE.NO_HINT <- _LEGACY_ERROR_TEMP_3071: Invalid Spark read \
+                          type: expected required group ";
+    let err = read_as(ANNOTATED, "k BIGINT, v STRUCT<value: BINARY>", false);
+    assert_eq!(
+        err,
+        format!(
+            "{FAILED}v (VARIANT(1)) {{\n  required binary value;\n}} to be variant type but \
+             found STRUCT<value: BINARY>"
+        )
+    );
+    let err = read_as(ANNOTATED, "k BIGINT, v STRING", false);
+    assert!(
+        err.starts_with(&format!("{FAILED}v (VARIANT(1)) {{")),
+        "{err}"
+    );
+    assert!(
+        err.ends_with("to be variant type but found STRING"),
+        "{err}"
+    );
+    let err = read_as(
+        ANNOTATED,
+        "k BIGINT, s STRUCT<x: STRUCT<value: BINARY>>",
+        false,
+    );
+    assert!(
+        err.starts_with(&format!("{FAILED}x (VARIANT(1)) {{")),
+        "{err}"
+    );
+    // The session key lets the struct through; a variant read and a file
+    // without the annotation read either way.
+    for ddl in [
+        "k BIGINT, v STRUCT<value: BINARY>",
+        "k BIGINT, v STRUCT<value: BINARY, metadata: BINARY>",
+        "k BIGINT, s STRUCT<x: STRUCT<value: BINARY>>",
+    ] {
+        assert_eq!(read_as(ANNOTATED, ddl, true), "3 rows", "{ddl}");
+        assert_eq!(read_as(PLAIN, ddl, false), "3 rows", "{ddl}");
+    }
+    assert_eq!(read_as(ANNOTATED, "k BIGINT, v VARIANT", false), "3 rows");
+    // Spark fails a string read of an unchecked group with an internal
+    // ClassCastException or NullPointerException; Krishiv refuses it too
+    // (known-differences.md).
+    for (file, ignore) in [(PLAIN, false), (PLAIN, true), (ANNOTATED, true)] {
+        let err = read_as(file, "k BIGINT, v STRING", ignore);
+        assert_eq!(
+            err, "FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH",
+            "{file} {ignore}"
+        );
+    }
+    // A column the read schema leaves out is not checked.
+    assert_eq!(read_as(ANNOTATED, "k BIGINT", false), "3 rows");
+    // Spark reads the key from the session only: a read option of its name
+    // changes nothing (probe `ann struct opt-ignore`).
+    let df = session()
+        .read()
+        .option("spark.sql.parquet.ignoreVariantAnnotation", "true")
+        .schema_ddl("k BIGINT, v STRUCT<value: BINARY>")
+        .unwrap()
+        .parquet([fixtures().join(ANNOTATED).to_str().unwrap().to_owned()]);
+    let err = block_on(df.collect()).unwrap_err();
+    assert_eq!(err.error_class().name(), "FAILED_READ_FILE.NO_HINT");
+}

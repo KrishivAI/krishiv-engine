@@ -50,6 +50,7 @@ mod page_stage;
 mod row_filter;
 mod thrift_guard;
 mod variant;
+mod variant_check;
 mod write;
 
 use std::sync::Arc;
@@ -68,8 +69,13 @@ use crate::format::{
 };
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
-use crate::request::ScanRequest;
+use crate::request::{FieldMapping, ScanRequest};
 use crate::stats::{TriState, prune};
+
+/// The session conf that lets a read take a group annotated `VARIANT` as the
+/// struct its schema asks for ([`variant_check`]); Spark reads it from the
+/// session only.
+const IGNORE_VARIANT_ANNOTATION: &str = "spark.sql.parquet.ignoreVariantAnnotation";
 
 static OPTIONS: OptionSchema = OptionSchema {
     format: "parquet",
@@ -233,6 +239,26 @@ static OPTIONS: OptionSchema = OptionSchema {
             conf_fallback: Some("spark.sql.parquet.outputTimestampType"),
             metadata_key: false,
             doc: "Write: physical type of timestamps (INT96 cannot be written).",
+        },
+        OptionSpec {
+            name: IGNORE_VARIANT_ANNOTATION,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            // Its own conf: Spark reads it from the session only, so a read
+            // option of this name is dropped (`without_session_confs`).
+            conf_fallback: Some(IGNORE_VARIANT_ANNOTATION),
+            metadata_key: false,
+            doc: "Read (session only): read a group annotated `VARIANT` as the struct the read \
+                  schema asks for there (off: such a read fails, as in Spark 4.1 and later).",
+        },
+        OptionSpec {
+            name: write::ANNOTATE_VARIANT,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(true),
+            conf_fallback: Some("krishiv.io.parquet.variant.annotateLogicalType"),
+            metadata_key: false,
+            doc: "Write: annotate VARIANT groups with the Parquet `VARIANT(1)` logical type \
+                  (Spark 4.1 on; off for Spark 4.0 readers, which fail on the annotation).",
         },
         OptionSpec {
             name: "datetimeRebaseModeInWrite",
@@ -500,6 +526,30 @@ impl FileFormat for ParquetFormat {
             let d = decode::ParquetDecoder::new(&meta, &units, req, o)?;
             Ok(Box::new(d) as Box<dyn Decoder>)
         })
+    }
+
+    fn check_read(
+        &self,
+        m: &dyn FileMetadata,
+        req: &ScanRequest,
+        o: &FormatOptions,
+    ) -> FormatResult<()> {
+        let FieldMapping::ByName { case_sensitive } = req.mapping else {
+            return Ok(());
+        };
+        if req.projection.is_empty() || o.bool(IGNORE_VARIANT_ANNOTATION).unwrap_or(false) {
+            return Ok(());
+        }
+        let any: &dyn std::any::Any = m;
+        let Some(meta) = any.downcast_ref::<ParquetMetadata>() else {
+            return Ok(());
+        };
+        if meta.variants.annotated.is_empty() {
+            return Ok(());
+        }
+        let requested = crate::request::project_schema(&req.table_schema, &req.projection)
+            .map_err(FormatError::Other)?;
+        variant_check::check(&meta.variants.annotated, &requested, case_sensitive)
     }
 
     fn writer<'a>(
