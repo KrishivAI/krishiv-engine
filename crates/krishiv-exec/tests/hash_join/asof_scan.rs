@@ -189,6 +189,7 @@ impl Case {
             }),
             left_cast: None,
             right_cast: None,
+            local_zone: None,
         };
         SortMergeJoin::try_new_with_checks(spec, Some(as_of), checks).unwrap()
     }

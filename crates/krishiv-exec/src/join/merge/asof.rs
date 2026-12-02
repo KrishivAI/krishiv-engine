@@ -35,6 +35,12 @@
 //! compare it: a left one at its first right row, a right one when the scan reaches it with a
 //! left row open; never past where the scan stops, nor in a group no left row reads.
 //!
+//! Forward on `TIMESTAMP` values in a session zone whose local time runs backwards (a DST
+//! fallback), Spark 4.3.0 ranks the passing rows by `R - L` over local date-times and keeps a row
+//! while the next passing one is strictly nearer ([`AsOfMergeSpec::local_zone`]): from its first
+//! passing row a left row moves on while the next passing row's local time is strictly smaller
+//! ([`Merge::as_of_descend`]; with a residual, a matched row waits for its next passing pair).
+//!
 //! Spark's distance ([`AsOfDistance`], planned only when it may raise) is evaluated where Spark
 //! evaluates it, over a narrow batch of the columns it reads. SQL (Spark's scan): forward only,
 //! on a left row's match and its next passing row; a run of left rows matched at one right row
@@ -50,10 +56,12 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use arrow_array::{Array, RecordBatch};
+use arrow_array::{Array, RecordBatch, TimestampMicrosecondArray};
 use arrow_row::Rows;
-use arrow_schema::{DataType, Schema, SchemaRef};
+use arrow_schema::{DataType, Schema, SchemaRef, TimeUnit};
 use krishiv_common::error::KrishivError;
+use krishiv_kernels::cast::TimeZoneRules;
+use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 use krishiv_types::batch::Batch;
 
 use super::{Chunk, Keyed, Merge, PAIR_BATCH, Phase, gather};
@@ -101,6 +109,13 @@ pub struct AsOfMergeSpec {
     /// The same for the right sort operand: evaluated on a right row the scan reaches while a
     /// left row is undecided.
     pub right_cast: Option<crate::physical::Residual>,
+    /// Forward (SQL form) on `TIMESTAMP` values in a session time zone whose local time runs
+    /// backwards somewhere (a DST fallback): that zone's id. Spark 4.3.0's forward scan
+    /// (`findBestForwardNearest`) ranks the passing right rows by `R - L` over local date-times
+    /// and keeps a row while the next passing one is strictly nearer, so from its first passing
+    /// row a left row moves on while the next passing row's local time is strictly smaller
+    /// ([`Merge::as_of_walk`]). `None`: the first passing row.
+    pub local_zone: Option<String>,
 }
 
 /// The checks an as-of merge evaluates, compiled ([`AsOfMergeSpec::distance`],
@@ -165,6 +180,8 @@ pub(crate) struct AsOfMerge {
     left_cast: Option<AsOfDistance>,
     /// [`AsOfMergeSpec::right_cast`].
     right_cast: Option<AsOfDistance>,
+    /// [`AsOfMergeSpec::local_zone`], resolved.
+    descent: Option<ZoneRef>,
 }
 
 /// Whether sort rows of `a` and `b` compare as one type: equal but for nested field names and
@@ -232,6 +249,26 @@ impl AsOfMerge {
                 "an as-of join's sort columns are missing".to_owned(),
             ));
         }
+        let descent = match &spec.local_zone {
+            None => None,
+            Some(zone) => {
+                let micros = matches!(
+                    right.fields().get(spec.right_column).map(|f| f.data_type()),
+                    Some(DataType::Timestamp(TimeUnit::Microsecond, Some(_)))
+                );
+                if spec.direction != AsOfMergeDirection::Forward
+                    || spec.distance_on_every_pair
+                    || scan
+                    || !micros
+                {
+                    return Err(internal(
+                        "an as-of join's local-time descent is only for a SQL forward one on TIMESTAMP values"
+                            .to_owned(),
+                    ));
+                }
+                Some(resolve_zone(zone)?)
+            }
+        };
         Ok(Self {
             left_column: spec.left_column,
             right_column: spec.right_column,
@@ -249,7 +286,25 @@ impl AsOfMerge {
             every_pair: spec.distance_on_every_pair,
             left_cast,
             right_cast,
+            descent,
         })
+    }
+
+    /// Right row `row`'s local date-time in the descent's zone, as microseconds (Spark's
+    /// `subtractTimestamps` reads both operands this way). `None` for a NULL value.
+    fn local_micros(&self, zone: &ZoneRef, batch: &Batch, row: usize) -> Result<Option<i64>> {
+        let column = batch.data().column(self.right_column);
+        let Some(values) = column.as_any().downcast_ref::<TimestampMicrosecondArray>() else {
+            return Err(internal(
+                "an as-of join's local-time descent over a column that is not TIMESTAMP".to_owned(),
+            ));
+        };
+        if values.is_null(row) {
+            return Ok(None);
+        }
+        let utc = values.value(row);
+        let offset = i64::from(zone.offset_at_utc(utc.div_euclid(1_000_000)));
+        Ok(Some(utc.saturating_add(offset.saturating_mul(1_000_000))))
     }
 
     /// Whether right value `r` may match left value `l`.
@@ -298,6 +353,28 @@ pub(crate) struct AsOfCursor {
     /// yielded: a slice is decided only at its end, so its steps make no output that would end the
     /// driver's turn ([`SCAN_STEP_COMPARISONS`]).
     work: usize,
+    /// Forward with a local-time descent, without a residual ([`AsOfMergeSpec::local_zone`]):
+    /// the run of right rows from the last left row's first passing row.
+    descent: Option<Descent>,
+}
+
+/// A forward descent ([`AsOfMergeSpec::local_zone`]): from the right row a left row first passed,
+/// the right rows whose local times strictly descend. Every left row whose first passing row is
+/// in the run takes its last row (the run from there is the same), so a left row takes it when it
+/// passes that row's value; the run is decided at the first right row whose local time is not
+/// smaller, or at the group's end.
+struct Descent {
+    /// The run's last row so far.
+    best: Pick,
+    /// Its local date-time.
+    best_local: i64,
+    /// Its as-of value, encoded.
+    best_value: Vec<u8>,
+    /// The run is decided.
+    resolved: bool,
+    /// With a distance: the left row that started the run (its `R - L` is the largest of the
+    /// left rows the run serves), checked on every row the scan reads for it.
+    first: Option<(Arc<Keyed>, usize)>,
 }
 
 /// A left row matched at a right row, waiting for the next right row with a value.
@@ -331,8 +408,12 @@ pub(crate) struct AsOfSlice {
     next: usize,
     /// The left rows' as-of values, from `start`.
     values: Rows,
-    /// Backward with a residual: per left row from `start`, its best match so far.
+    /// Backward with a residual (and forward with one and a descent): per left row from `start`,
+    /// its best match so far.
     best: Vec<Option<Pick>>,
+    /// Forward with a residual and a descent: per left row from `start`, its best match's local
+    /// date-time.
+    best_local: Vec<i64>,
     /// Forward with a residual: the left rows still without a match, ascending.
     open: Vec<usize>,
     /// Forward with a residual: the left rows before it have a value the right rows read reach.
@@ -419,8 +500,13 @@ impl Merge {
             end,
             next,
             values,
-            best: if (filtered && a.backward) || a.scan {
+            best: if (filtered && (a.backward || a.descent.is_some())) || a.scan {
                 vec![None; end - start]
+            } else {
+                Vec::new()
+            },
+            best_local: if filtered && a.descent.is_some() {
+                vec![i64::MAX; end - start]
             } else {
                 Vec::new()
             },
@@ -479,6 +565,8 @@ impl Merge {
                 })
         } else if filtered {
             self.as_of_filtered(&a, &mut slice, &c, &values)
+        } else if let Some(zone) = &a.descent {
+            self.as_of_descend(&a, zone, &mut slice, &c, &values)
         } else {
             Ok(self.as_of_walk(&a, &mut slice, &c, &values))
         };
@@ -488,7 +576,8 @@ impl Merge {
         self.counters
             .as_of_right_rows
             .fetch_add(visited, Ordering::Relaxed);
-        if ((filtered && a.backward) || a.scan) && self.chunks.row >= c.end {
+        if ((filtered && (a.backward || a.descent.is_some())) || a.scan) && self.chunks.row >= c.end
+        {
             self.as_of_compact(&mut slice, c.serial).await?;
             let mut held: Vec<u64> = slice.best[slice.next - slice.start..]
                 .iter()
@@ -597,6 +686,99 @@ impl Merge {
             }
         }
         visited
+    }
+
+    /// Forward with a local-time descent, without a residual ([`AsOfMergeSpec::local_zone`]):
+    /// as [`Merge::as_of_walk`], but a left row's first passing right row starts a [`Descent`],
+    /// read on while the next row's local time is strictly smaller; the left rows wait until it
+    /// is decided, then each takes its last row if it passes that row's value. With a distance,
+    /// the run's first left row checks every row the run reads, and the row that ends it, as
+    /// Spark's scan evaluates `R - L` on each. The right rows it moved past, as a count.
+    fn as_of_descend(
+        &mut self,
+        a: &AsOfMerge,
+        zone: &ZoneRef,
+        slice: &mut AsOfSlice,
+        c: &Chunk,
+        values: &Rows,
+    ) -> Result<u64> {
+        let right_nulls = c.batch.data().column(a.right_column).logical_nulls();
+        let mut visited = 0;
+        while slice.next < slice.end {
+            let left = slice.values.row(slice.next - slice.start);
+            // A decided run serves the next left rows that pass its last row.
+            if let Some(d) = &self.as_of_cursor.descent
+                && d.resolved
+            {
+                if a.passes(&d.best_value, left.data()) {
+                    let best = d.best.clone();
+                    self.as_of_emit(slice.next, Some(best));
+                    slice.next += 1;
+                    continue;
+                }
+                self.as_of_cursor.descent = None;
+            }
+            if self.chunks.row >= c.end {
+                break;
+            }
+            let r = self.chunks.row;
+            if right_nulls.as_ref().is_some_and(|n| n.is_null(r)) {
+                self.chunks.row += 1;
+                visited += 1;
+                continue;
+            }
+            let pick = Pick {
+                batch: Arc::clone(&c.batch),
+                serial: c.serial,
+                row: r,
+            };
+            let value = values.row(r - c.start);
+            match &mut self.as_of_cursor.descent {
+                // The run goes on while the next row is strictly nearer.
+                Some(d) => {
+                    let local = a.local_micros(zone, &c.batch, r)?.unwrap_or(i64::MAX);
+                    if let Some((l, i)) = &d.first {
+                        self.as_of_cursor
+                            .checks
+                            .push((Arc::clone(l), *i, pick.clone()));
+                    }
+                    if local < d.best_local {
+                        d.best = pick;
+                        d.best_local = local;
+                        d.best_value = value.data().to_vec();
+                        self.chunks.row += 1;
+                        visited += 1;
+                    } else {
+                        d.resolved = true;
+                    }
+                }
+                None if a.passes(value.data(), left.data()) => {
+                    let first = match (&a.distance, &self.left.current) {
+                        (Some(_), Some(l)) => Some((Arc::clone(l), slice.next)),
+                        _ => None,
+                    };
+                    if let Some((l, i)) = &first {
+                        self.as_of_cursor
+                            .checks
+                            .push((Arc::clone(l), *i, pick.clone()));
+                    }
+                    self.as_of_cursor.descent = Some(Descent {
+                        best_local: a.local_micros(zone, &c.batch, r)?.unwrap_or(i64::MAX),
+                        best_value: value.data().to_vec(),
+                        best: pick,
+                        resolved: false,
+                        first,
+                    });
+                    self.chunks.row += 1;
+                    visited += 1;
+                }
+                None => {
+                    self.chunks.row += 1;
+                    visited += 1;
+                }
+            }
+        }
+        Ok(visited)
     }
 
     /// With a residual: the pairs of the current chunk's rows that the comparison allows, up to
@@ -715,8 +897,11 @@ impl Merge {
         } else {
             // A row's first passing pair is its match. With a distance its next passing pair is
             // checked too, then the row is done; on the Connect form every later passing pair
-            // is, so the row waits to the group's end. One state per slice row (pairs come only
-            // from open and waiting rows).
+            // is, so the row waits to the group's end. With a descent the first passing pair
+            // starts it: the row waits, takes each next passing pair whose local time is
+            // strictly smaller (checking each with a distance) and is emitted at the first that
+            // is not, or at the group's end. One state per slice row (pairs come only from open
+            // and waiting rows).
             const OPEN: u8 = 0;
             const WAITING: u8 = 1;
             const DONE: u8 = 2;
@@ -725,17 +910,52 @@ impl Merge {
                 state[w - slice.start] = WAITING;
             }
             let mut matched: Vec<usize> = Vec::new();
+            // With a descent, each pair's right local date-time.
+            let descent = a.descent.as_ref();
+            let locals: Vec<i64> = match descent {
+                Some(zone) => pairs
+                    .iter()
+                    .map(|&(_, r)| {
+                        a.local_micros(zone, &c.batch, r)
+                            .map(|v| v.unwrap_or(i64::MAX))
+                    })
+                    .collect::<Result<_>>()?,
+                None => Vec::new(),
+            };
             for (j, &(i, r)) in pairs.iter().enumerate() {
                 if !(mask.is_valid(j) && mask.value(j)) {
                     continue;
                 }
                 let at = i - slice.start;
                 match state[at] {
+                    WAITING if descent.is_some() => {
+                        if a.distance.is_some() {
+                            self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
+                        }
+                        let local = locals[j];
+                        if local < slice.best_local[at] {
+                            slice.best[at] = Some(pick(r));
+                            slice.best_local[at] = local;
+                        } else {
+                            let best = slice.best[at].take();
+                            self.as_of_emit(i, best);
+                            state[at] = DONE;
+                        }
+                    }
                     WAITING => {
                         self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
                         if !every {
                             state[at] = DONE;
                         }
+                    }
+                    OPEN if descent.is_some() => {
+                        if a.distance.is_some() {
+                            self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
+                        }
+                        slice.best[at] = Some(pick(r));
+                        slice.best_local[at] = locals[j];
+                        matched.push(i);
+                        state[at] = WAITING;
                     }
                     OPEN => {
                         self.as_of_emit(i, Some(pick(r)));
@@ -1087,12 +1307,31 @@ impl Merge {
             for i in std::mem::take(&mut slice.open) {
                 self.as_of_emit(i, None);
             }
+            // A descent's rows still waiting: the group ended, their runs are decided.
+            if a.descent.is_some() {
+                for i in std::mem::take(&mut slice.awaiting) {
+                    let best = slice.best[i - slice.start].take();
+                    self.as_of_emit(i, best);
+                }
+            }
         } else {
+            // A descent the group's end decided serves the left rows that pass its last row.
+            let descent = if a.backward || filtered || a.scan {
+                None
+            } else {
+                self.as_of_cursor
+                    .descent
+                    .as_ref()
+                    .map(|d| (d.best.clone(), d.best_value.clone()))
+            };
             for i in slice.next..slice.end {
                 let pick = match (filtered || a.scan, a.backward) {
                     (true, _) => slice.best[i - slice.start].take(),
                     (false, true) => self.as_of_cursor.candidate.clone(),
-                    (false, false) => None,
+                    (false, false) => descent.as_ref().and_then(|(best, value)| {
+                        a.passes(value, slice.values.row(i - slice.start).data())
+                            .then(|| best.clone())
+                    }),
                 };
                 self.as_of_emit(i, pick);
             }

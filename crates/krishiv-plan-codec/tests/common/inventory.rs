@@ -1538,6 +1538,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         sort: None,
                         left_cast: None,
                         right_cast: None,
+                        local_zone: None,
                     }),
                 }
             }),
@@ -1567,6 +1568,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         sort: None,
                         left_cast: None,
                         right_cast: None,
+                        local_zone: None,
                     }),
                 }
             }),
@@ -1600,6 +1602,37 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         }),
                         left_cast: None,
                         right_cast: Some(residual()),
+                        local_zone: None,
+                    }),
+                }
+            }),
+        ),
+        (
+            // Forward on TIMESTAMP values in a zone whose local time runs backwards: the merge
+            // descends through local times (feature `as_of_join_local_descent`).
+            "as_of_join_local_descent",
+            PhysNode::SortMergeJoin({
+                let j = join_plan(JoinType::Inner);
+                SortMergeJoinPlan {
+                    probe: j.probe,
+                    build: j.build,
+                    join_type: j.join_type,
+                    probe_keys: j.probe_keys,
+                    build_keys: j.build_keys,
+                    null_safe: j.null_safe,
+                    residual: None,
+                    single_match: false,
+                    as_of: Some(krishiv_exec::AsOfMergeSpec {
+                        left_column: 0,
+                        right_column: 0,
+                        direction: krishiv_exec::AsOfMergeDirection::Forward,
+                        allow_exact: true,
+                        distance: None,
+                        distance_on_every_pair: false,
+                        sort: None,
+                        left_cast: None,
+                        right_cast: None,
+                        local_zone: Some("Europe/Berlin".to_owned()),
                     }),
                 }
             }),

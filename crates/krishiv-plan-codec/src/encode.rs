@@ -719,6 +719,7 @@ impl Encoder {
                     }),
                     left_cast: self.residual(a.left_cast.as_ref())?,
                     right_cast: self.residual(a.right_cast.as_ref())?,
+                    local_zone: a.local_zone.clone(),
                 }),
             },
         })

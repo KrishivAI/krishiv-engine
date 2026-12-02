@@ -1249,6 +1249,12 @@ pub struct AsOfMerge {
     /// failed when the scan reaches it with a left row open.
     #[prost(message, optional, tag = "9")]
     pub right_cast: ::core::option::Option<Residual>,
+    /// feature: as_of_join_local_descent
+    /// Forward on TIMESTAMP values in a session time zone whose local time runs backwards: the zone's
+    /// id. A left row moves on from its first passing right row while the next passing row's local
+    /// date-time is strictly smaller (Spark 4.3.0's forward scan by `R - L` over local date-times).
+    #[prost(string, optional, tag = "10")]
+    pub local_zone: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// feature: as_of_join_sort_operands
 /// The columns an as-of join's inputs sort by: Spark sorts by the operands before the comparison's

@@ -859,11 +859,11 @@ fn an_as_of_operand_may_read_the_metadata_column() {
 
 /// Spark subtracts `TIMESTAMP`s as local date-times in the session zone, so across New York's
 /// 2026-11-01 fallback the later right row (01:15 EST, 06:15Z) is 45 minutes from the left
-/// (00:30 EDT) and the earlier one (01:45 EDT, 05:45Z) 75: Spark's forward scan takes the later.
-/// The merge takes the first by value, so a forward join there is refused; backward evaluates no
-/// distance, and a fixed-offset zone or `TIMESTAMP_NTZ` values keep the order.
+/// (00:30 EDT) and the earlier one (01:45 EDT, 05:45Z) 75: Spark 4.3.0's forward scan moves on to
+/// the later, and so does the merge's descent; backward evaluates no distance, and a fixed-offset
+/// zone or `TIMESTAMP_NTZ` values keep the order.
 #[test]
-fn a_forward_timestamp_as_of_join_across_daylight_saving_is_refused() {
+fn a_forward_timestamp_as_of_join_across_daylight_saving_takes_the_nearer_local_time() {
     let s = session();
     let set = |sql: &str| {
         block_on(async { s.sql(sql).await?.collect().await })
@@ -877,10 +877,7 @@ fn a_forward_timestamp_as_of_join_across_daylight_saving_is_refused() {
         )
     };
     set("SET spark.sql.session.timeZone=America/New_York");
-    assert_eq!(
-        error(&s, &sql("TIMESTAMP", "<=")),
-        "KRISHIV_UNSUPPORTED_FEATURE"
-    );
+    assert_eq!(rows(&s, &sql("TIMESTAMP", "<=")), ["2"]);
     assert_eq!(
         rows(&s, &sql("TIMESTAMP", ">=").replace("04:30", "07:00")),
         ["2"]
@@ -1383,4 +1380,61 @@ fn a_typed_literal_operand_keeps_its_type() {
         let sql = format!("{head} ({cond}) ON {side}");
         assert_eq!(rows(&s, &sql), ["1|1"], "{sql}");
     }
+}
+
+/// Spark 4.3.0 (a real run, `spark-sql` with `spark.sql.session.timeZone=Europe/Berlin`): the
+/// guide's forward example (E1), and across the 2026-10-25 fallback the forward scan keeps a row
+/// while the next passing row's local time is strictly smaller (`findBestForwardNearest`): right
+/// rows at local 02:30 (CEST), 02:10, 02:15, 02:25 (CET) and 03:00 give 11 (02:10) to both left
+/// rows (D1 `<=`, D2 `<`), and with `r.rid <> 11` in `ON` (D3) both take 14 (02:15).
+#[test]
+fn a_forward_as_of_join_in_a_daylight_saving_zone_matches_spark_4_3_0() {
+    let s = session();
+    for sql in [
+        "SET spark.sql.session.timeZone=Europe/Berlin",
+        "CREATE OR REPLACE TEMP VIEW alerts(alert_time, host) AS VALUES \
+         (TIMESTAMP '2026-06-29 10:00:00', 'db-01')",
+        "CREATE OR REPLACE TEMP VIEW maintenance(window_start, host) AS VALUES \
+         (TIMESTAMP '2026-06-29 08:00:00', 'db-01'), (TIMESTAMP '2026-06-29 12:00:00', 'db-01')",
+        "CREATE OR REPLACE TEMP VIEW l(id, t) AS VALUES \
+         (1, CAST(TIMESTAMP_SECONDS(1792886400) AS TIMESTAMP)), \
+         (2, CAST(TIMESTAMP_SECONDS(1792890000) AS TIMESTAMP))",
+        "CREATE OR REPLACE TEMP VIEW r(rid, t) AS VALUES (10, TIMESTAMP_SECONDS(1792888200)), \
+         (11, TIMESTAMP_SECONDS(1792890600)), (12, TIMESTAMP_SECONDS(1792891500)), \
+         (13, TIMESTAMP_SECONDS(1792893600)), (14, TIMESTAMP_SECONDS(1792890900))",
+    ] {
+        rows(&s, sql);
+    }
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT CAST(a.alert_time AS STRING), a.host, CAST(m.window_start AS STRING) \
+             FROM alerts a ASOF JOIN maintenance m \
+             MATCH_CONDITION (a.alert_time <= m.window_start) ON a.host = m.host"
+        ),
+        ["2026-06-29 10:00:00|db-01|2026-06-29 12:00:00"]
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT l.id, r.rid, CAST(r.t AS STRING) FROM l ASOF JOIN r \
+             MATCH_CONDITION (l.t <= r.t)"
+        ),
+        ["1|11|2026-10-25 02:10:00", "2|11|2026-10-25 02:10:00"]
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT l.id, r.rid FROM l ASOF JOIN r MATCH_CONDITION (l.t < r.t)"
+        ),
+        ["1|11", "2|11"]
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT l.id, r.rid FROM l LEFT ASOF JOIN r MATCH_CONDITION (l.t <= r.t) \
+             ON r.rid <> 11"
+        ),
+        ["1|14", "2|14"]
+    );
 }
