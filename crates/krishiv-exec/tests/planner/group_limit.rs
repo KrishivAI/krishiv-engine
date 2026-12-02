@@ -124,6 +124,7 @@ fn every_limit_form_spark_reads() {
         ("r <= 2.5", 2),
         ("r < 3.0D", 2),
         ("r = 2L", 2),
+        ("CAST(r AS DOUBLE) <= 2", 2),
         // The threshold, inclusive.
         ("r <= 1000", 1000),
     ] {
@@ -146,6 +147,10 @@ fn every_limit_form_spark_reads() {
         "r <= 3000000000L",
         // Spark's `Int`: `MinValue - 1` wraps to a limit past the threshold.
         "r < -2147483648",
+        // A cast that rounds (FLOAT) or overflows (DECIMAL(1, 0)) is not the column's
+        // own comparison (CR-1): the filter stays, no limit is read.
+        "CAST(r AS FLOAT) <= 2",
+        "CAST(r AS DECIMAL(1, 0)) <= 1",
     ] {
         assert_eq!(limit("row_number()", cond), None, "{cond}");
     }
