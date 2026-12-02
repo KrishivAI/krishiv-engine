@@ -1,0 +1,1 @@
+A JSON file read with `multiLine` and no `encoding` that holds malformed UTF-8 reads as in Spark 4.3: a malformed string in a column is null and the record corrupt, malformed UTF-8 elsewhere makes the whole record corrupt, and inference finds only the corrupt-record column; before, the bytes read as U+FFFD.

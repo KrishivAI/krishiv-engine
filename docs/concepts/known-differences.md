@@ -84,6 +84,13 @@ which Spark reads line by line, fails too, as do writes in these charsets. Under
 `spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
 charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
 
+## Malformed UTF-8 in a nested value of a `multiLine` JSON file
+
+Without an `encoding`, a string that is not UTF-8 makes the record corrupt, as in Spark. When the string is in an
+object a string column reads, or in a struct member the schema does not name, Spark reads on inside that object, so it
+may take later members of the object as columns of the record; Krishiv leaves the column null and does not read the
+members after it. In an array a string column reads, Spark may return a stray `]`; Krishiv returns null.
+
 ## A JSON field name with a lone surrogate under the 3.5 profile
 
 A `\ud800` escape without its pair reads as `?` in a JSON string value, as in Spark. In a field name it leaves the

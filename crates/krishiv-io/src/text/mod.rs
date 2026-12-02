@@ -555,8 +555,8 @@ fn utf16_chars(bytes: &[u8], big_endian: bool) -> impl Iterator<Item = char> + C
 
 /// UTF-32 code points in one byte order, as Java's decoder and Spark's UTF-8
 /// strings give them: surrogates pair up and a lone one is `?` (Spark's becomes
-/// `?` after parsing, so a `?` as `sep`, `quote`, `escape` or `comment` differs); a value above
-/// U+10FFFF and a partial last unit are U+FFFD.
+/// `?` after parsing, so a `?` as `sep`, `quote`, `escape` or `comment`
+/// differs); a value above U+10FFFF and a partial last unit are U+FFFD.
 fn utf32_chars(bytes: &[u8], big_endian: bool) -> impl Iterator<Item = char> + Clone + '_ {
     let code = move |unit: [u8; 4]| {
         if big_endian {

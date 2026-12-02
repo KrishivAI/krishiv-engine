@@ -17,6 +17,7 @@ mod encode;
 mod infer;
 mod nested;
 mod options;
+mod utf8;
 
 use std::sync::Arc;
 

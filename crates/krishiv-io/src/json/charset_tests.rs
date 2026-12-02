@@ -215,7 +215,6 @@ fn a_file_without_an_encoding_is_detected() {
 
 #[test]
 fn what_detection_refuses_is_corrupt() {
-    let null_row = vec![vec![None, None]];
     let marked = |m: &[u8], b: Vec<u8>| [m.to_vec(), b].concat();
     let cases = [
         // Two marks, and the two UCS-4 orders Jackson refuses.
@@ -238,12 +237,20 @@ fn what_detection_refuses_is_corrupt() {
         b"\0".to_vec(),
         b"{".to_vec(),
     ];
+    let req = ScanRequest::all(ddl("a bigint, b string, _corrupt_record string"));
+    let all = |bytes: &[u8]| rows_of(&read(bytes, &detected(), &req).expect("read"));
     for bytes in cases {
-        assert_eq!(rows(&bytes), null_row, "{bytes:?}");
+        let raw = String::from_utf8_lossy(&bytes).into_owned();
+        assert_eq!(all(&bytes), [[None, None, Some(raw)]], "{bytes:?}");
+        let e = infer(&bytes, &detected()).expect("infer");
+        assert!(
+            e.fields().iter().all(|f| f.name() == "_corrupt_record"),
+            "{bytes:?}"
+        );
     }
     assert!(rows(b"").is_empty());
-    assert_eq!(rows(b"{} "), null_row);
-    assert_eq!(rows(&utf16("{}", true, false)), null_row);
+    assert_eq!(all(b"{} "), [[None, None, None]]);
+    assert_eq!(all(&utf16("{}", true, false)), [[None, None, None]]);
 }
 
 #[test]
@@ -279,4 +286,157 @@ fn a_detected_files_corrupt_record_is_its_bytes() {
     let req = ScanRequest::all(ddl("a bigint, b string, _corrupt_record string"));
     let got = read(&utf16(bad, false, false), &detected(), &req).expect("read");
     assert_eq!(rows_of(&got), [[None, Some("y".to_owned()), Some(nuls)]]);
+}
+
+/// Bytes that are not UTF-8 in a whole file without `encoding`, as Spark
+/// 4.3.0 (probe `2026-12-02-s4-r-3-json-utf8-probe.scala`).
+#[test]
+fn malformed_utf8_reads_as_jackson() {
+    let read_as = |json: &[u8], columns: &str| {
+        let got = read(json, &detected(), &ScanRequest::all(ddl(columns))).expect("read");
+        rows_of(&got)
+    };
+    let columns = "a bigint, b string, _corrupt_record string";
+    let field = |v: &[u8]| [b"{\"a\":1,\"b\":\"", v, b"\",\"c\":2}"].concat();
+    let unread = |v: &[u8]| [b"{\"a\":1,\"zz\":\"", v, b"\",\"b\":\"k\"}"].concat();
+    let some = |s: &str| Some(s.to_owned());
+    for (v, a, b, skipped) in [
+        // A cut sequence takes the closing quote: the row reads on.
+        (&b"c\xc3"[..], some("1"), None, false),
+        (b"caf\xe9", some("1"), None, false),
+        (b"\xe2\x82", some("1"), None, false),
+        (b"\xf0\x9f\x98", some("1"), None, false),
+        (b"\xff", None, None, false),
+        (b"x\xff", None, None, false),
+        (b"caf\xe9 au", None, None, false),
+        (b"\x80", None, None, false),
+        (b"\xc3\xc3", None, None, false),
+        (b"\xf8", None, None, false),
+        (b"\xff\\u0041", None, None, false),
+        (b"\\\xc3\"", None, None, false),
+        // What Jackson does not check.
+        (b"x\xc0\x80y", some("1"), some("x\0y"), true),
+        (b"x\xc0\xa2y", some("1"), some("x\"y"), true),
+        (b"x\xe0\x80\xafy", some("1"), some("x/y"), true),
+        (b"x\xf4\x90\x80\x80y", some("1"), some("x??y"), true),
+        (b"x\xf7\xbf\xbf\xbfy", some("1"), some("x??y"), true),
+        (b"x\xf0\x80\x80\xafy", some("1"), some("x\u{ffc0}?y"), true),
+        (b"x\xed\xa0\x80y", None, None, true),
+        (b"x\xed\xa0\xbd\xed\xb8\x80y", None, None, true),
+    ] {
+        let json = field(v);
+        let corrupt = b.is_none().then(|| String::from_utf8_lossy(&json).into());
+        let same = a == some("1") && b.is_some();
+        let infers = infer(&json, &detected()).map(|s| s.fields().len() == 3);
+        assert_eq!(infers.unwrap_or(false), same, "{v:?}");
+        assert_eq!(read_as(&json, columns), [[a, b, corrupt]], "{v:?}");
+        let json = unread(v);
+        let want = if skipped {
+            [some("1"), some("k"), None]
+        } else {
+            [None, None, Some(String::from_utf8_lossy(&json).into())]
+        };
+        assert_eq!(read_as(&json, columns), [want], "{v:?}");
+    }
+    let pair = |json: &[u8]| {
+        let mut row = read_as(json, "a bigint, b string").remove(0);
+        (row.remove(0), row.remove(0))
+    };
+    for (json, a, b) in [
+        (
+            &b"{\"a\":1,\"b\":\"\xff,\"b\":\"z\"}"[..],
+            some("1"),
+            some("z"),
+        ),
+        (b"{\"a\":1,\"b\":\"\xff}", some("1"), None),
+        (
+            b"{\"b\":\"\xc3\",\"a\":7,\"b\":\"ok\"}",
+            some("7"),
+            some("ok"),
+        ),
+        (b"{\"a\":\"\xc3\",\"b\":\"k\"}", None, some("k")),
+        (b"{\"a\":1,\"n\xc3\":2,\"b\":\"k\"}", None, None),
+        (b"{\"a\":1,\"n\xed\xa0\x80\":2,\"b\":\"k\"}", None, None),
+        (
+            b"{\"a\":1,\"b\xc0\xa2\":2,\"b\":\"k\"}",
+            some("1"),
+            some("k"),
+        ),
+        (b"{\"a\":1,\"b\":\"k\"}\xff", some("1"), some("k")),
+        (b"{\"a\":1,\xff\"b\":\"k\"}", None, None),
+        (b"{\"a\":1,\"b\":\"\xc3", None, None),
+        (b"\"\xc3\"", None, None),
+        (b"{\"a\":1,\"b\":{\"x\":\"\xc3\"},\"a\":5}", some("1"), None),
+        (
+            b"[{\"a\":1,\"b\":\"k\"},{\"a\":2,\"b\":\"\xff\"}]",
+            None,
+            None,
+        ),
+    ] {
+        assert_eq!(pair(json), (a, b), "{}", json.escape_ascii());
+    }
+    let json = b"[{\"a\":1,\"b\":\"k\"},{\"a\":2,\"b\":\"\xc3\"},{\"a\":3,\"b\":\"z\"}]";
+    let raw = Some(String::from_utf8_lossy(json).into_owned());
+    let row = |a: &str, b: Option<&str>| [some(a), b.map(str::to_owned), raw.clone()];
+    assert_eq!(
+        read_as(json, columns),
+        [row("1", Some("k")), row("2", None), row("3", Some("z"))]
+    );
+    // An unselected column is skipped, not read.
+    let got = read(
+        b"{\"a\":1,\"b\":\"\xc3\"}",
+        &detected(),
+        &ScanRequest::all(ddl("a bigint, _corrupt_record string")),
+    );
+    assert_eq!(rows_of(&got.expect("read"))[0][0], None);
+}
+
+#[test]
+fn malformed_utf8_in_nested_values() {
+    use arrow_schema::{DataType, Field, Schema};
+    let utf8 = |n: &str| Field::new(n, DataType::Utf8, true);
+    let pair = vec![utf8("x"), Field::new("y", DataType::Int64, true)];
+    let entry = vec![Field::new("key", DataType::Utf8, false), utf8("value")];
+    let entries = Field::new("entries", DataType::Struct(entry.into()), false);
+    let columns = std::sync::Arc::new(Schema::new(vec![
+        Field::new("a", DataType::Int64, true),
+        Field::new("s", DataType::Struct(pair.into()), true),
+        Field::new("l", DataType::List(utf8("element").into()), true),
+        Field::new("m", DataType::Map(entries.into(), false), true),
+        utf8("t"),
+    ]));
+    let req = ScanRequest::all(columns);
+    let nulls = |json: &[u8]| -> Vec<bool> {
+        let got = read(json, &detected(), &req).expect("read");
+        (0..5).map(|i| got[0].column(i).is_null(0)).collect()
+    };
+    for (json, want) in [
+        (
+            &b"{\"a\":1,\"s\":{\"x\":\"\xc3\",\"y\":3},\"t\":\"k\"}"[..],
+            [false, false, true, true, false],
+        ),
+        (
+            b"{\"a\":1,\"s\":{\"q\":\"\xc3\",\"y\":3},\"t\":\"k\"}",
+            [false, true, true, true, true],
+        ),
+        (
+            b"{\"a\":1,\"l\":[\"u\",\"\xc3\",\"w\"],\"t\":\"k\"}",
+            [false, true, true, true, false],
+        ),
+        (
+            b"{\"a\":1,\"m\":{\"k\":\"\xc3\",\"j\":\"v\"},\"t\":\"k\"}",
+            [false, true, true, true, false],
+        ),
+        (
+            b"{\"a\":1,\"s\":\"\xc3\",\"t\":\"k\"}",
+            [false, true, true, true, false],
+        ),
+        (
+            b"{\"a\":1,\"l\":\"\xc3\",\"t\":\"k\"}",
+            [false, true, true, true, false],
+        ),
+        (b"{\"a\":1,\"t\":[\"\xff\"]}", [true; 5]),
+    ] {
+        assert_eq!(nulls(json), want, "{}", json.escape_ascii());
+    }
 }

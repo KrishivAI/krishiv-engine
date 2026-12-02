@@ -47,7 +47,7 @@ fn token_type(v: &JVal) -> &'static str {
         JVal::Bool(false) => "VALUE_FALSE",
         JVal::Num(_, false) => "VALUE_NUMBER_INT",
         JVal::Num(_, true) => "VALUE_NUMBER_FLOAT",
-        JVal::Str(_) => "VALUE_STRING",
+        JVal::Str(_) | JVal::Broken(_) => "VALUE_STRING",
         JVal::Object(..) => "START_OBJECT",
         JVal::Array(..) => "START_ARRAY",
     }
@@ -202,6 +202,7 @@ fn not_a_float(record: &str, name: &str, s: &str, target: &str) -> Conv {
 fn scalar_text(v: &JVal, record: &str) -> String {
     match v {
         JVal::Null => "null".to_owned(),
+        JVal::Broken(_) => String::new(),
         JVal::Bool(b) => b.to_string(),
         JVal::Num(t, _) => t.clone(),
         JVal::Str(s) => s.clone(),

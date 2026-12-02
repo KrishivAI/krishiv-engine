@@ -13,7 +13,7 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Reason, Top, no_record, parse_line, parse_next};
+use super::decode::{JVal, Reason, Top, WholeText, no_record, parse_line};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;
@@ -243,6 +243,8 @@ impl Infer<'_> {
             JVal::Null => Ty::Null,
             // Empty strings infer as nulls (Spark treats them alike until
             // the fields are merged).
+            // A record holding one is corrupt before its fields are looked at.
+            JVal::Broken(_) => Ty::Str,
             JVal::Str(s) if s.is_empty() => Ty::Null,
             JVal::Str(s) => {
                 if self.prefers_decimal
@@ -461,7 +463,7 @@ async fn for_each_line(
 
 /// The text of `file`, read whole (`multiLine`), with the reservation of its
 /// bytes from the query's pool, to be held as long as the text is.
-async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)> {
+async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(WholeText, Option<Reservation>)> {
     let codec = crate::text::codec::Codec::of_path(ctx.file.path.as_ref(), ctx.o.suffixes);
     let mut r = WholeReader::new(ctx.file.size, ByteRange::whole(ctx.file.size)).compressed(codec);
     let mut held = ctx.io.reservation();
@@ -489,11 +491,9 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)
         ctx.io
             .resize_reservation(&mut held, bytes.capacity().saturating_add(decoded))
             .await?;
-        let text = charset.decode(body).into_owned();
+        let text = WholeText::of(ctx.o, charset, body);
         drop(bytes);
-        ctx.io
-            .resize_reservation(&mut held, text.capacity())
-            .await?;
+        ctx.io.resize_reservation(&mut held, text.size()).await?;
         return Ok((text, held));
     }
 }
@@ -605,9 +605,12 @@ pub(crate) fn infer<'a>(
                     .map_err(|e| e.at(&ctx.file.display_path()))?;
                 // One record per file, its first value, as the reader
                 // sees it (Spark's `JsonInferSchema` over one root).
-                match parse_next(&text, 0, syntax) {
+                match text.record(syntax) {
                     Ok(None) => {}
-                    Ok(Some((top, _))) => part = rm.absorb(&inf, part, &Ok(top))?,
+                    Ok(Some(top)) if top.broken() => {
+                        part = rm.absorb(&inf, part, &Err("malformed UTF-8"))?;
+                    }
+                    Ok(Some(top)) => part = rm.absorb(&inf, part, &Ok(top))?,
                     Err(reason) => part = rm.absorb(&inf, part, &Err(reason))?,
                 }
             }
