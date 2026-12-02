@@ -796,6 +796,26 @@ fn read_failfast_valid_unaffected_and_malformed_fails() {
     assert_eq!(a, [None]);
 }
 
+/// A top-level array that is not an array of objects, read as a struct under
+/// FAILFAST, fails with the array-specific sub-class (Spark's
+/// `CANNOT_PARSE_JSON_ARRAYS_AS_STRUCTS`).
+#[test]
+fn read_failfast_top_level_array_as_struct_has_its_own_error_class() {
+    use std::collections::BTreeMap;
+    let target = struct_of(vec![Field::new("a", DataType::Int32, true)]);
+    let opts = JsonOptions::from_map(&BTreeMap::from([(
+        "mode".to_owned(),
+        "FAILFAST".to_owned(),
+    )]))
+    .unwrap();
+    let err = read_json(&strs(&[Some("[1, 2]")]), &target, &opts, &zone(), 0).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        krishiv_common::error::ErrorClass::MalformedRecordInParsingCannotParseJsonArraysAsStructs
+    );
+    assert!(err.message().contains("FAILFAST"), "{err}");
+}
+
 /// A malformed record in PERMISSIVE mode is a struct of NULLs, not a NULL
 /// struct, whether the lexer fails at once (`nope`), mid-document (a
 /// truncated object), in a string escape or the document is JSON `null`; a
