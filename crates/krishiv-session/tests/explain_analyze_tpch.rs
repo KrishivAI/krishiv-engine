@@ -27,18 +27,21 @@ const ORDERS: usize = 40;
 /// same time, so the filter counters would depend on timing (results do not).
 /// Waves end every build of a wave before the next starts.
 fn session() -> Session {
-    let executor = TokioExecutor::new(&ExecutorConfig {
+    let s = Session::builder().executor(one_thread()).build().unwrap();
+    block_on(s.sql("SET krishiv.exec.dataflowScheduling = false")).unwrap();
+    common::register(&s, ORDERS);
+    s
+}
+
+fn one_thread() -> std::sync::Arc<TokioExecutor> {
+    TokioExecutor::new(&ExecutorConfig {
         compute_threads: 1,
         io_threads: 1,
         blocking_threads: 1,
         io_blocking_threads: 2,
         release_when_idle: true,
     })
-    .unwrap();
-    let s = Session::builder().executor(executor).build().unwrap();
-    block_on(s.sql("SET krishiv.exec.dataflowScheduling = false")).unwrap();
-    common::register(&s, ORDERS);
-    s
+    .unwrap()
 }
 
 fn rows(batches: &[RecordBatch]) -> u64 {
@@ -212,12 +215,17 @@ fn spill_bytes_are_positive_under_a_tight_limit_and_zero_without() {
     // The session creates the spill root (mode 0700) below the temp dir.
     let spill = dir.path().join("spill");
     let run = |limit: Option<&str>| {
-        let mut b = Session::builder().config("krishiv.spill.dir", spill.to_str().unwrap());
+        // One compute thread and the wave scheduler (see `session`): with drivers on every core, how much of the
+        // 1 MiB pool each holds depends on timing, and a query can then fail to acquire any (seen on CI runners).
+        let mut b = Session::builder()
+            .executor(one_thread())
+            .config("krishiv.spill.dir", spill.to_str().unwrap());
         if let Some(limit) = limit {
             b = b.config("krishiv.memory.limit", limit);
         }
         let s = b.build().unwrap();
         // Enough data to overflow a 1 MiB pool: Q18's grouped lineitem.
+        block_on(s.sql("SET krishiv.exec.dataflowScheduling = false")).unwrap();
         common::register(&s, 16_000);
         let df = block_on(s.sql(&query(18))).unwrap();
         block_on(df.collect_with_profile()).unwrap()
