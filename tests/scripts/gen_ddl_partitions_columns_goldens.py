@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: E501 (the embedded Scala script has long lines)
 """Generate the partition and column DDL fixture (P3-2 row 9, PR 1137).
 
 `ALTER TABLE .. RECOVER PARTITIONS`, `TRUNCATE TABLE .. PARTITION`, `ALTER TABLE .. ADD COLUMNS` with `FIRST` /
@@ -22,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -39,19 +39,11 @@ CASES: dict[str, list[str]] = {
         "show partitions p",
         "alter table p recover partitions",
         "show partitions p",
-        "select a, k from p order by a"
+        "select a, k from p order by a",
     ],
-    "recover_unpartitioned": [
-        "create table np(a int) using parquet",
-        "alter table np recover partitions"
-    ],
-    "recover_view": [
-        "create view v as select 1 as a",
-        "alter table v recover partitions"
-    ],
-    "recover_missing": [
-        "alter table nothing recover partitions"
-    ],
+    "recover_unpartitioned": ["create table np(a int) using parquet", "alter table np recover partitions"],
+    "recover_view": ["create view v as select 1 as a", "alter table v recover partitions"],
+    "recover_missing": ["alter table nothing recover partitions"],
     "recover_parse": [
         "parse alter table t recover partitions",
         "parse alter table db.t recover partitions",
@@ -66,7 +58,7 @@ CASES: dict[str, list[str]] = {
         "parse alter table t add columns (z int after a.b)",
         "parse alter table t add columns (z int first after a)",
         "parse alter table t add columns (z int not null)",
-        "parse alter table t add columns (z int comment 'c' first)"
+        "parse alter table t add columns (z int comment 'c' first)",
     ],
     "truncate_partition_data": [
         "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
@@ -76,7 +68,7 @@ CASES: dict[str, list[str]] = {
         "select v from q order by v",
         "truncate table q partition (b=1)",
         "select count(*) from q",
-        "show partitions q"
+        "show partitions q",
     ],
     "truncate_partition_errors": [
         "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
@@ -84,59 +76,53 @@ CASES: dict[str, list[str]] = {
         "truncate table q partition (a=9, b=9)",
         "truncate table q partition (nope=1)",
         "truncate table q partition (v=1)",
-        "select v from q"
+        "select v from q",
     ],
-    "truncate_partition_unpartitioned": [
-        "create table np(a int) using parquet",
-        "truncate table np partition (a=1)"
-    ],
+    "truncate_partition_unpartitioned": ["create table np(a int) using parquet", "truncate table np partition (a=1)"],
     "truncate_partition_missing_value_ok": [
         "create table q(v int, a int) using parquet partitioned by (a)",
         "insert into q values (1,1)",
         "truncate table q partition (a)",
-        "select count(*) from q"
+        "select count(*) from q",
     ],
-    "truncate_partition_view": [
-        "create view v as select 1 as a",
-        "truncate table v partition (a=1)"
-    ],
+    "truncate_partition_view": ["create view v as select 1 as a", "truncate table v partition (a=1)"],
     "add_columns_positions": [
         "create table t(a int, b int, k int) using parquet partitioned by (k)",
         "alter table t add columns (n1 int, n2 int first, n3 int after b, n4 int after n1)",
         "select * from t limit 0",
-        "describe t"
+        "describe t",
     ],
     "add_columns_after_missing": [
         "create table t(a int, b int, k int) using parquet partitioned by (k)",
-        "alter table t add columns (z int after missing)"
+        "alter table t add columns (z int after missing)",
     ],
     "add_columns_first_duplicate": [
         "create table t(a int, b int, k int) using parquet partitioned by (k)",
-        "alter table t add columns (a int first)"
+        "alter table t add columns (a int first)",
     ],
     "add_columns_after_partition_col": [
         "create table t(a int, b int, k int) using parquet partitioned by (k)",
         "alter table t add column z int after K",
-        "describe t"
+        "describe t",
     ],
     "add_columns_after_same_statement_later": [
         "create table t(a int) using parquet",
-        "alter table t add columns (x int after y, y int)"
+        "alter table t add columns (x int after y, y int)",
     ],
     "add_columns_after_case": [
         "create table t(a int) using parquet",
         "alter table t add columns (x int after A)",
-        "describe t"
+        "describe t",
     ],
     "add_columns_after_case_sensitive": [
         "set spark.sql.caseSensitive=true",
         "create table t(a int) using parquet",
-        "alter table t add columns (x int after A)"
+        "alter table t add columns (x int after A)",
     ],
     "add_columns_first_view": [
         "create view v as select 1 as a",
         "alter table v add columns (z int first)",
-        "alter view v add columns (z int)"
+        "alter view v add columns (z int)",
     ],
     "alter_view_rename_plain": [
         "create view v1 as select 1 as a",
@@ -150,22 +136,22 @@ CASES: dict[str, list[str]] = {
         "alter view tbl rename to w",
         "alter view nothing rename to w",
         "alter table v2 rename to w",
-        "show views"
+        "show views",
     ],
     "alter_view_rename_cross_db": [
         "create database other",
         "create view v1 as select 1 as a",
-        "alter view v1 rename to other.v2"
+        "alter view v1 rename to other.v2",
     ],
     "alter_view_rename_temp": [
         "create temporary view tv as select 1 as a",
         "alter view tv rename to tv2",
-        "select * from tv2"
+        "select * from tv2",
     ],
     "alter_view_rename_to_table_name": [
         "create view v1 as select 1 as a",
         "create table tbl(a int) using parquet",
-        "alter view v1 rename to tbl"
+        "alter view v1 rename to tbl",
     ],
     "view_partition_actions": [
         "create view v as select 1 as a",
@@ -177,23 +163,21 @@ CASES: dict[str, list[str]] = {
         "msck repair table v",
         "show partitions v",
         "alter table v add columns (z int)",
-        "alter table v rename to w"
+        "alter table v rename to w",
     ],
-    "recover_nonexistent_db": [
-        "alter table nodb.t recover partitions"
-    ],
+    "recover_nonexistent_db": ["alter table nodb.t recover partitions"],
     "recover_noop_existing": [
         "create table p(a int, k string) using parquet partitioned by (k)",
         "insert into p values (1,'a')",
         "alter table p recover partitions",
-        "show partitions p"
+        "show partitions p",
     ],
     "recover_ignores_invalid_dir": [
         "create table p(a int, k int) using parquet partitioned by (k)",
         "mkdir p/k=notint",
         "mkdir p/junk",
         "alter table p recover partitions",
-        "show partitions p"
+        "show partitions p",
     ],
     "truncate_partition_multi_equal": [
         "create table q(v int, a int, b int) using parquet partitioned by (a, b)",
@@ -201,14 +185,14 @@ CASES: dict[str, list[str]] = {
         "truncate table q partition (a=1, a=1)",
         "truncate table q partition (a=1, b=2)",
         "select v from q order by v",
-        "show partitions q"
+        "show partitions q",
     ],
     "truncate_partition_case_insensitive": [
         "create table q(v int, a int) using parquet partitioned by (a)",
         "insert into q values (1,1)",
         "truncate table q partition (A=1)",
-        "select count(*) from q"
-    ]
+        "select count(*) from q",
+    ],
 }
 
 SCRIPT = r"""
@@ -297,7 +281,7 @@ def main() -> None:
         if line.startswith("@@VERSION "):
             version = line.split(" ", 1)[1]
         elif line.startswith("@@S "):
-            name, idx, sql, result = line[4:].split("\t", 3)
+            name, _idx, sql, result = line[4:].split("\t", 3)
             step = {"sql": json.loads(sql), **json.loads(result)}
             cases.setdefault(json.loads(name), []).append(step)
     if version != args.version or "@@END" not in run.stdout:
