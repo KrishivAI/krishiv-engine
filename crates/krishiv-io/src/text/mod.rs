@@ -245,6 +245,10 @@ pub(crate) enum Charset {
     /// UTF-32 as Java's `UTF-32` decodes it: a byte order mark decides the
     /// byte order and is dropped; without one, big endian.
     Utf32,
+    /// UTF-32 in one byte order, found in a JSON file's bytes
+    /// ([`Self::of_json`]); no option names these.
+    Utf32Le,
+    Utf32Be,
 }
 
 impl Charset {
@@ -336,6 +340,8 @@ impl Charset {
             Self::Utf16Le => "UTF-16LE",
             Self::Utf16Be => "UTF-16BE",
             Self::Utf32 => "UTF-32",
+            Self::Utf32Le => "UTF-32LE",
+            Self::Utf32Be => "UTF-32BE",
         }
     }
 
@@ -373,9 +379,50 @@ impl Charset {
                 }
             })),
             // Decoded by `wide_chars` above.
-            Self::Utf16 | Self::Utf16Le | Self::Utf16Be | Self::Utf32 => {}
+            Self::Utf16
+            | Self::Utf16Le
+            | Self::Utf16Be
+            | Self::Utf32
+            | Self::Utf32Le
+            | Self::Utf32Be => {}
         }
         Cow::Owned(text)
+    }
+
+    /// The charset of a JSON file read whole without an `encoding`, and the
+    /// bytes after its byte order mark, as jackson-core 2.21.2's
+    /// `ByteSourceJsonBootstrapper.detectEncoding` finds them: the mark, else
+    /// the zero bytes of the first four (two in a shorter file), else UTF-8.
+    /// Where Jackson fails (the unusual UCS-4 orders, a UTF-32 value above
+    /// U+10FFFF) the file stays UTF-8 text, whose NULs and stray bytes are
+    /// malformed. Jackson reads such a value only as far as its buffer goes;
+    /// here one anywhere in the file counts.
+    pub(crate) fn of_json(bytes: &[u8]) -> (Self, &[u8]) {
+        let as_is = (Self::Utf8, bytes);
+        let (charset, body) = match bytes {
+            [0, 0, 0xFE, 0xFF, rest @ ..] => (Self::Utf32Be, rest),
+            [0xFF, 0xFE, 0, 0, rest @ ..] => (Self::Utf32Le, rest),
+            [0, 0, 0xFF, 0xFE, ..] | [0xFE, 0xFF, 0, 0, ..] => return as_is,
+            [0xFE, 0xFF, rest @ ..] if rest.len() >= 2 => (Self::Utf16Be, rest),
+            [0xFF, 0xFE, rest @ ..] if rest.len() >= 2 => (Self::Utf16Le, rest),
+            [0xEF, 0xBB, 0xBF, rest @ ..] if !rest.is_empty() => (Self::Utf8, rest),
+            [0, 0, 0, _, ..] => (Self::Utf32Be, bytes),
+            [_, 0, 0, 0, ..] => (Self::Utf32Le, bytes),
+            [0, _, 0, 0, ..] | [0, 0, _, 0, ..] => return as_is,
+            [0, _, ..] => (Self::Utf16Be, bytes),
+            [_, 0, ..] => (Self::Utf16Le, bytes),
+            _ => return as_is,
+        };
+        let code = match charset {
+            Self::Utf32Be => u32::from_be_bytes,
+            Self::Utf32Le => u32::from_le_bytes,
+            _ => return (charset, body),
+        };
+        let (units, _) = body.as_chunks::<4>();
+        if units.iter().any(|&unit| code(unit) > u32::from(char::MAX)) {
+            return as_is;
+        }
+        (charset, body)
     }
 
     /// A CSV file read whole, as text: like Spark's parser, one U+FEFF at the
@@ -408,7 +455,12 @@ impl Charset {
                 .sum(),
             Self::Latin1 => extra(1),
             Self::Ascii => extra(replacement.saturating_sub(1)),
-            Self::Utf16 | Self::Utf16Le | Self::Utf16Be | Self::Utf32 => self
+            Self::Utf16
+            | Self::Utf16Le
+            | Self::Utf16Be
+            | Self::Utf32
+            | Self::Utf32Le
+            | Self::Utf32Be => self
                 .wide_chars(bytes)
                 .map_or(0, |chars| chars.map(char::len_utf8).sum()),
         }
@@ -425,7 +477,8 @@ impl Charset {
             (Self::Utf16 | Self::Utf16Be, _) => (false, true, bytes),
             (Self::Utf32, [0xFF, 0xFE, 0, 0, rest @ ..]) => (true, false, rest),
             (Self::Utf32, [0, 0, 0xFE, 0xFF, rest @ ..]) => (true, true, rest),
-            (Self::Utf32, _) => (true, true, bytes),
+            (Self::Utf32Le, _) => (true, false, bytes),
+            (Self::Utf32 | Self::Utf32Be, _) => (true, true, bytes),
         };
         let (two, four) = if wide {
             (&[][..], rest)
@@ -452,7 +505,10 @@ impl Charset {
             }
             Self::Utf16Be => out.extend(text.encode_utf16().flat_map(u16::to_be_bytes)),
             Self::Utf16Le => out.extend(text.encode_utf16().flat_map(u16::to_le_bytes)),
-            Self::Utf32 => out.extend(text.chars().flat_map(|c| u32::from(c).to_be_bytes())),
+            Self::Utf32 | Self::Utf32Be => {
+                out.extend(text.chars().flat_map(|c| u32::from(c).to_be_bytes()));
+            }
+            Self::Utf32Le => out.extend(text.chars().flat_map(|c| u32::from(c).to_le_bytes())),
         }
     }
 }
@@ -498,7 +554,8 @@ fn utf16_chars(bytes: &[u8], big_endian: bool) -> impl Iterator<Item = char> + C
 }
 
 /// UTF-32 code points in one byte order, as Java's decoder and Spark's UTF-8
-/// strings give them: surrogates pair up and a lone one is `?`; a value above
+/// strings give them: surrogates pair up and a lone one is `?` (Spark's becomes
+/// `?` after parsing, so a `?` as `sep`, `quote`, `escape` or `comment` differs); a value above
 /// U+10FFFF and a partial last unit are U+FFFD.
 fn utf32_chars(bytes: &[u8], big_endian: bool) -> impl Iterator<Item = char> + Clone + '_ {
     let code = move |unit: [u8; 4]| {

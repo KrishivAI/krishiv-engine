@@ -926,15 +926,14 @@ impl JsonDecoder {
                         }
                         match reader.take() {
                             Some(bytes) => {
-                                let body = self.o.whole_body(&bytes);
-                                let same =
-                                    self.o.charset == Charset::Utf8 && body.len() == bytes.len();
+                                let (charset, body) = self.o.whole_file(&bytes);
+                                let same = charset == Charset::Utf8 && body.len() == bytes.len();
                                 let shown = self.o.mode == Mode::FailFast
                                     || self.outs.iter().any(|o| matches!(o, Out::Corrupt));
                                 if shown && !same {
                                     raw = Some(Charset::Utf8.decode(&bytes).into_owned());
                                 }
-                                *text = Some(self.o.charset.decode(body).into_owned());
+                                *text = Some(charset.decode(body).into_owned());
                             }
                             None => return Ok(Next::End),
                         }

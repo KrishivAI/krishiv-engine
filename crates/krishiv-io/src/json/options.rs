@@ -261,13 +261,13 @@ impl JsonOptions {
         })
     }
 
-    /// What is decoded of a file read whole: Spark drops a UTF-8 byte order
-    /// mark only when no `encoding` is named (with one it is malformed text).
-    pub(crate) fn whole_body<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+    /// The charset of a file read whole and what is decoded of it: as named,
+    /// every byte; without an `encoding`, as Spark's parser detects it.
+    pub(crate) fn whole_file<'a>(&self, bytes: &'a [u8]) -> (Charset, &'a [u8]) {
         if self.charset_named {
-            return bytes;
+            return (self.charset, bytes);
         }
-        bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+        Charset::of_json(bytes)
     }
 }
 

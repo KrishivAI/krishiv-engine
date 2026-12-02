@@ -483,13 +483,13 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)
             continue;
         }
         let bytes = r.take().unwrap_or_default();
-        let body = ctx.o.whole_body(&bytes);
+        let (charset, body) = ctx.o.whole_file(&bytes);
         // The bytes and the text made of them are both held while decoding.
-        let decoded = ctx.o.charset.decoded_len(body);
+        let decoded = charset.decoded_len(body);
         ctx.io
             .resize_reservation(&mut held, bytes.capacity().saturating_add(decoded))
             .await?;
-        let text = ctx.o.charset.decode(body).into_owned();
+        let text = charset.decode(body).into_owned();
         drop(bytes);
         ctx.io
             .resize_reservation(&mut held, text.capacity())
