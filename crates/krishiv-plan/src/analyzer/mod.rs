@@ -1198,6 +1198,19 @@ fn referenced_sql(
     })
 }
 
+/// `original` rewritten without the guess about an input's column names, and bound.
+async fn rebind_without_guess(
+    original: &Plan,
+    ctx: &AnalysisContext,
+    names: time_window::Names,
+    first_source: u32,
+) -> Result<(Plan, bind::Bindings), AnalysisError> {
+    let root = time_window::rewrite(Arc::clone(original.root()), names)?;
+    let plan = Plan::try_new(root).map_err(|e| AnalysisError::new(e, original.root().origin))?;
+    let bindings = bind::bind(&plan, ctx, first_source).await?;
+    Ok((plan, bindings))
+}
+
 async fn analyze_with(
     plan: &Plan,
     ctx: &AnalysisContext,
@@ -1265,10 +1278,12 @@ async fn analyze_with(
     let mut bindings = bind::bind(plan, ctx, first_source).await?;
     let careful;
     if time_window::shadowed(&guards, &bindings.tables, ctx.conf.case_sensitive) {
-        let root = time_window::rewrite(Arc::clone(original.root()), names)?;
-        careful = Plan::try_new(root).map_err(|e| AnalysisError::new(e, original.root().origin))?;
+        // Boxed: the rare path keeps its locals out of this future, which sits on a small stack.
+        let (again, rebound) =
+            Box::pin(rebind_without_guess(original, ctx, names, first_source)).await?;
+        careful = again;
         plan = &careful;
-        bindings = bind::bind(plan, ctx, first_source).await?;
+        bindings = rebound;
     }
     let metadata = started.elapsed();
     let resolving = std::time::Instant::now();
