@@ -124,6 +124,10 @@ pub(crate) enum Close {
     /// After a comma list of this many elements: dropping, and at the end of
     /// the input (which Spark drops as well) once the list has two elements.
     List(usize),
+    /// After the second or a later argument of a call or `IN` list: the token
+    /// in the way, whatever follows it, and the end of the input are extra
+    /// (ANTLR's sync at the loop back of `(',' argument)*`; Spark 4.2.0 run).
+    Extra,
 }
 
 pub(crate) type PR<T> = Result<T, Fail>;

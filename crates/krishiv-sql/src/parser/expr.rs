@@ -1553,26 +1553,31 @@ impl Parser<'_> {
         start: usize,
     ) -> PR<Function> {
         let mut null_treatment = self.null_treatment();
-        // ANTLR's recovery at a missing `)` (Spark 4.2.0 run, SQL-38 and its review): when every
-        // argument is a bare one-part name or a literal and the last token is a word, it inserts
-        // the `)` (`f(a`, `f(TRUE`, `f(a, b`: `: missing ')'`). An argument that is anything
-        // more (`f(1 + a`, `f(a IS NULL`, `f(a.b`, `f(g(a)`) ends its prediction: alone it gives
-        // no hint, beside another argument the end of input is extra (`f(a, 1 + b`,
-        // `f(1 + a, b`: `: extra input end of input`), as after a comma list.
+        // ANTLR's recovery at a missing `)` (Spark 4.2.0 runs, SQL-38 and its follow-up): when
+        // every argument is a bare one-part name or a literal and the last token is a word, it
+        // inserts the `)` (`f(a`, `f(TRUE`, `f(a, b`: `: missing ')'`), but beside another
+        // argument only at the end of the input (`f(x, a b`: no hint; `f(x, a b)`: extra 'b').
+        // An argument that is anything more (`f(1 + a`, `f(a IS NULL`, `f(a.b`, `f(g(a)`) ends
+        // its prediction: alone it gives no hint; beside another argument, and after DISTINCT or
+        // ALL beside another argument of any kind, the token in the way is extra whatever
+        // follows it (`f(x, 1 + a b c`, `f(x, 1 + a AS b`, `f(DISTINCT x, a b`: extra 'b'/'AS'),
+        // and so is the end of input (`f(a, 1 + b`, `f(DISTINCT x, a`).
         let simple = |a: &FunctionArg| match &a.expr.kind {
             ExprKind::Column(parts) => parts.len() == 1,
             ExprKind::Literal(_) => true,
             _ => false,
         };
         let all_simple = args.iter().all(simple);
+        let at_end = self.pos >= self.toks.len();
         let after_name = quantifier.is_none()
             && all_simple
+            && (args.len() < 2 || at_end)
             && self.pos > 0
             && self.toks.get(self.pos - 1).map(|t| t.kind) == Some(TokenKind::Word);
         let how = if after_name {
             Close::DropOrInsert
-        } else if quantifier.is_none() && !all_simple && args.len() >= 2 {
-            Close::List(args.len())
+        } else if args.len() >= 2 && (quantifier.is_some() || !all_simple) {
+            Close::Extra
         } else {
             Close::Drop
         };

@@ -1,0 +1,1 @@
+SQL syntax errors with a stray token after the second or a later argument of a call match Spark's hint: `f(x, 1 + a b c)`, `f(x, 1 + a AS b)` and `f(DISTINCT x, a b)` report `extra input` at the stray token, `f(DISTINCT x, a` reports `extra input end of input`, and `f(x, a b` no longer claims a missing `)`.

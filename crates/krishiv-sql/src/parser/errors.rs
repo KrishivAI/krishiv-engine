@@ -69,7 +69,9 @@ impl Parser<'_> {
                 }
             };
             let mut dropped = self.toks.clone();
-            if at < dropped.len() {
+            if matches!(how, Close::Extra) {
+                self.extra = Some(at);
+            } else if at < dropped.len() {
                 dropped.remove(at);
                 // The token after the dropped one must be the wanted one: it
                 // is what the state expects (operators that continue the
