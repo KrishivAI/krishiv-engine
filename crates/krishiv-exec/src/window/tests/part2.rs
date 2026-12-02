@@ -982,3 +982,103 @@ async fn a_sliding_frame_folds_from_the_file_on_a_full_pool() {
         "the frames folded from the file"
     );
 }
+
+/// `approx_count_distinct` and `percentile_approx` at a coarse accuracy.
+fn sketch_aggregates() -> [WindowFunction; 2] {
+    [
+        agg(AggregateFunction::ApproxCountDistinct { p: 4 }, Some(3)),
+        agg(
+            AggregateFunction::PercentileApprox {
+                percentages: vec![0.25, 0.5],
+                array: true,
+                accuracy: 20,
+            },
+            Some(3),
+        ),
+    ]
+}
+
+/// The sketches over a partition on disk give what they give in memory:
+/// running frames (`ROWS`, and `RANGE` over repeated keys) folded batch by
+/// batch with snapshot slots reused, a frame from the start reaching past the
+/// current row (`Prefix`), and a sliding frame folded from the file.
+#[tokio::test]
+async fn sketch_frames_of_a_partition_on_disk_match_memory() {
+    use FrameBound::{CurrentRow, Offset, UnboundedPreceding};
+    let rows = skewed_rows(3_000);
+    let spills = Spills {
+        every: 1,
+        slack: Some(256 << 10),
+    };
+    for frame in [
+        WindowFrame::running(FrameUnits::Rows),
+        WindowFrame::running(FrameUnits::Range),
+        between(FrameUnits::Rows, UnboundedPreceding, CurrentRow),
+        between(FrameUnits::Rows, UnboundedPreceding, Offset(3)),
+        between(FrameUnits::Rows, Offset(-2), Offset(3)),
+    ] {
+        let window = plan(
+            sketch_aggregates()
+                .into_iter()
+                .map(|f| (f, frame))
+                .collect(),
+            true,
+        );
+        let (spilled, external) = compare_spilling(&rows, 250, &window, spills).await;
+        assert!(spilled > 0, "{frame:?}");
+        assert!(external >= 1, "{frame:?}");
+    }
+}
+
+/// The cost of a sketch window counts its states: each partition of an
+/// `approx_count_distinct(v, 0.01)` holds `m` registers, whole or running.
+#[test]
+fn a_sketch_window_costs_its_registers() {
+    let p = crate::aggregate::precision_for(0.01).unwrap();
+    let m = 1_usize << p;
+    let (rows, parts) = (100_000, 50_000);
+    for frame in [
+        WindowFrame::whole(FrameUnits::Rows),
+        WindowFrame::running(FrameUnits::Rows),
+        WindowFrame::running(FrameUnits::Range),
+        between(
+            FrameUnits::Rows,
+            FrameBound::UnboundedPreceding,
+            FrameBound::Offset(3),
+        ),
+    ] {
+        let window = plan(
+            vec![(
+                agg(AggregateFunction::ApproxCountDistinct { p }, Some(3)),
+                frame,
+            )],
+            true,
+        );
+        let cost = super::super::eval::cost(&window, rows, parts, rows, 0).unwrap();
+        assert!(cost >= parts * m, "{frame:?}: {cost} < {}", parts * m);
+    }
+    // A block of an in-order fold: its frames' registers.
+    let window = plan(
+        vec![(
+            agg(AggregateFunction::ApproxCountDistinct { p }, Some(3)),
+            between(
+                FrameUnits::Rows,
+                FrameBound::Offset(-2),
+                FrameBound::Offset(3),
+            ),
+        )],
+        true,
+    );
+    let cost = super::super::eval::cost(&window, rows, parts, rows, 0).unwrap();
+    assert!(cost >= 256 * m, "{cost}");
+    // A summary per value folded.
+    let window = plan(
+        vec![(
+            sketch_aggregates()[1].clone(),
+            WindowFrame::whole(FrameUnits::Rows),
+        )],
+        true,
+    );
+    let cost = super::super::eval::cost(&window, rows, 1, rows, 0).unwrap();
+    assert!(cost >= rows * 40, "{cost}");
+}

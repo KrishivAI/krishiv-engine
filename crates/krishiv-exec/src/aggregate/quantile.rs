@@ -78,6 +78,11 @@ const HEAD_SIZE: usize = 50_000;
 /// The compression threshold (`defaultCompressThreshold`).
 const COMPRESS_THRESHOLD: usize = 10_000;
 
+/// The values one summary holds at most before it compresses: a full head
+/// buffer inserted into a sampled list just under the compression
+/// threshold. A window cost bounds a group that folds a wide frame by it.
+pub(crate) const SUMMARY_ROWS: usize = HEAD_SIZE + COMPRESS_THRESHOLD;
+
 /// Whether `t` is a type the exact percentiles take here: Spark's
 /// `NumericAndAnsiInterval` input; the approximate one also reads dates and
 /// timestamps as doubles.
@@ -380,10 +385,14 @@ pub(crate) struct GkAcc {
 }
 
 impl GkAcc {
+    /// Sizes the state for `n` groups. The window snapshots go: a resize
+    /// starts a new set of them (a stream fold reuses its snapshot slots per
+    /// batch), so a slot read before it is frozen again is never stale.
     pub(crate) fn resize(&mut self, n: usize) {
         self.sampled.resize(n, Vec::new());
         self.heads.resize(n, Vec::new());
         self.counts.resize(n, 0);
+        self.frozen.clear();
     }
 
     pub(crate) fn reserve(&mut self, new: usize) {

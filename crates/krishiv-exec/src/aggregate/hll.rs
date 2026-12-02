@@ -111,19 +111,29 @@ impl HllAcc {
         }
     }
 
+    /// Sizes the state for `n` groups. The window snapshots go: a resize
+    /// starts a new set of them (a stream fold reuses its snapshot slots per
+    /// batch), so a slot read before it is frozen again is never stale.
     pub(crate) fn resize(&mut self, n: usize) {
         self.regs.resize(n, Vec::new());
+        self.frozen.clear();
+    }
+
+    /// The registers of one group that takes a value (`m` bytes).
+    pub(crate) fn registers(&self) -> usize {
+        self.m
     }
 
     pub(crate) fn reserve(&mut self, new: usize) {
         self.regs.reserve(new);
     }
 
-    /// Bytes held: each group's registers (counted from the group's
-    /// creation, though allocated at its first value, so a reservation
-    /// made for a new group covers its first value) and the group slots
-    /// themselves (a [`reserve`](Self::reserve) allocates slots before any
-    /// group).
+    /// An upper bound of the bytes held: each group's registers (counted
+    /// from the group's creation, though allocated at its first value, so a
+    /// reservation made for a new group covers its first value; a window's
+    /// snapshot groups, which never take a value, are counted too) and the
+    /// group slots themselves (a [`reserve`](Self::reserve) allocates slots
+    /// before any group).
     pub(crate) fn size(&self) -> usize {
         self.regs
             .len()

@@ -669,6 +669,38 @@ impl Accumulator {
         self.vecs().iter().map(|&(_, _, e)| e).sum()
     }
 
+    /// The bytes a window evaluation of `approx_count_distinct` or
+    /// `percentile_approx` holds beyond [`group_bytes`](Self::group_bytes),
+    /// which counts none of theirs (0 for the other aggregates): `groups`
+    /// group slots, each with room for a frozen snapshot answer; the
+    /// HyperLogLog registers of the `live` groups that take values (`m`
+    /// bytes each); and the Greenwald-Khanna summaries of `rows` folded
+    /// values (a head entry and a sampled entry per value, each in a vector
+    /// that may double; a summary never holds more entries than values, so
+    /// a caller whose groups fold wide frames bounds each group's rows by
+    /// [`quantile::SUMMARY_ROWS`]). Linear in its arguments.
+    pub(crate) fn window_sketch_bytes(&self, groups: usize, live: usize, rows: usize) -> usize {
+        match &self.kind {
+            Kind::Hll(h) => groups
+                .saturating_mul(size_of::<Vec<u8>>() + size_of::<Option<i64>>())
+                .saturating_add(live.saturating_mul(h.registers())),
+            Kind::Approx(_) => {
+                let percentages = match &self.expr.function {
+                    AggregateFunction::PercentileApprox { percentages, .. } => percentages.len(),
+                    _ => 0,
+                };
+                let slot = 2 * size_of::<Vec<f64>>()
+                    + size_of::<i64>()
+                    + size_of::<Option<Option<Vec<f64>>>>()
+                    + percentages * size_of::<f64>();
+                groups
+                    .saturating_mul(slot)
+                    .saturating_add(rows.saturating_mul(2 * size_of::<f64>() + 2 * 24))
+            }
+            _ => 0,
+        }
+    }
+
     /// Visits every per-group vector as (length, capacity, element size).
     fn vecs(&self) -> Vec<(usize, usize, usize)> {
         fn v<T>(x: &Vec<T>) -> (usize, usize, usize) {

@@ -51,7 +51,9 @@ use super::eval::{
     passes, picks_bytes, replaces, to_view, view_type, width,
 };
 use super::{FrameBound, FrameUnits, WindowFrame, WindowFunction, WindowFunctionPlan};
-use crate::aggregate::{Accumulator, AggInput, AggregateExpr, AggregateFunction, Running};
+use crate::aggregate::{
+    Accumulator, AggInput, AggregateExpr, AggregateFunction, Running, SUMMARY_ROWS,
+};
 use krishiv_common::error::{ArithmeticOverflow, BinaryArithmeticOverflow};
 
 use crate::aggregate::long_overflow;
@@ -1198,9 +1200,15 @@ fn bytes(
 }
 
 /// The bytes evaluating `a` (function `f`) over the frames of `rows` rows
-/// holds at most: the frames, the unit's argument columns (strings as
-/// views), and the method's states and scratch (see [`CHUNK`]).
-pub(super) fn cost(a: &AggregateExpr, f: &WindowFunctionPlan, rows: usize) -> Result<usize> {
+/// in `parts` partitions holds at most: the frames, the unit's argument
+/// columns (strings as views), and the method's states and scratch (see
+/// [`CHUNK`]).
+pub(super) fn cost(
+    a: &AggregateExpr,
+    f: &WindowFunctionPlan,
+    rows: usize,
+    parts: usize,
+) -> Result<usize> {
     if super::udaf::is_udf(a) {
         return super::udaf::cost(f, rows, 1, &f.output()?.0);
     }
@@ -1213,14 +1221,66 @@ pub(super) fn cost(a: &AggregateExpr, f: &WindowFunctionPlan, rows: usize) -> Re
     } else if picks_bytes(a) {
         rows * (size_of::<(usize, usize)>() * 2 + 8 + 2 * size_of::<Option<u32>>())
     } else {
-        let state = accumulator(a, true, false)?.group_bytes();
+        let acc = accumulator(a, true, false)?;
+        let state = acc.group_bytes();
         // The tree's nodes and each row's result (an in-order fold needs
         // the results only), the leaf ids (then the result ids), and one
         // chunk of merges: a chunk of parents while the tree is built, of
         // frame nodes while it is queried, or of rows in order.
-        3 * rows * state + rows * 4 + chunk_items(f, rows) * (8 + 2 * state.max(16))
+        3 * rows * state
+            + rows * 4
+            + chunk_items(f, rows) * (8 + 2 * state.max(16))
+            + sketch_cost(&acc, a, f, rows, parts)
     };
     Ok(frames + inputs + method + width(&out, rows))
+}
+
+/// The sketch states of a [`sketches`] aggregate over `rows` rows in `parts`
+/// partitions (0 for the others): [`running`]'s groups (dropped rows, the
+/// empty frame, a partition and a snapshot per row; the partitions'
+/// registers or summaries of every row), or one block of
+/// [`SKETCH_BLOCK_ROWS`] frames of [`in_order`], each its own live group
+/// folding its frame (`ROWS` offsets give its width, else a summary's
+/// [`SUMMARY_ROWS`] bound). Subadditive in `rows` and `parts`.
+fn sketch_cost(
+    acc: &Accumulator,
+    a: &AggregateExpr,
+    f: &WindowFunctionPlan,
+    rows: usize,
+    parts: usize,
+) -> usize {
+    if !sketches(a) {
+        return 0;
+    }
+    if f.frame.lower == FrameBound::UnboundedPreceding {
+        return acc.window_sketch_bytes(
+            rows.saturating_mul(2).saturating_add(2),
+            parts.saturating_add(1),
+            rows,
+        );
+    }
+    let block = rows.min(SKETCH_BLOCK_ROWS);
+    acc.window_sketch_bytes(
+        block,
+        block,
+        block.saturating_mul(frame_rows(&f.frame).min(SUMMARY_ROWS)),
+    )
+}
+
+/// The rows a frame holds at most: a `ROWS` frame's width between two
+/// offsets, else unbounded.
+fn frame_rows(fr: &WindowFrame) -> usize {
+    let at = |b: FrameBound| match b {
+        FrameBound::CurrentRow => Some(0_i64),
+        FrameBound::Offset(n) => Some(n),
+        _ => None,
+    };
+    match (fr.units, at(fr.lower), at(fr.upper)) {
+        (FrameUnits::Rows, Some(lo), Some(hi)) => {
+            usize::try_from(hi.saturating_sub(lo).saturating_add(1).max(1)).unwrap_or(usize::MAX)
+        }
+        _ => usize::MAX,
+    }
 }
 
 /// A chunk of merges for a frame of any width: [`CHUNK`] and the nodes of one
