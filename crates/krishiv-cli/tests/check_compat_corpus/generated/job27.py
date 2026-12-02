@@ -2,6 +2,7 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = spark.sql("SELECT stddev(a) FROM t27")
-df = df.select(F.unix_timestamp("a"), F.col("b"))
-df = df.select(F.legacy_fn_33("a"), F.col("b"))
+df = df.select(F.factorial("a"), F.col("b"))
+df = df.select(F.approx_top_k_accumulate("a"), F.col("b"))
+df = spark.sql("SELECT date_diff(a) FROM t27")
+df = spark.sql("SELECT java_method(a) FROM t27")
