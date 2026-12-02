@@ -926,7 +926,11 @@ fn open_checks_who_owns_and_can_write_the_directory() {
         let opened = SpillManager::open(&dir.config(SpillCodec::Lz4));
         match (opened, ok) {
             (Ok(_), true) => {}
-            (Err(e), false) => assert!(is_io(&e, "use"), "{mode:o}: {e:?}"),
+            (Err(e), false) => {
+                assert!(is_io(&e, "use"), "{mode:o}: {e:?}");
+                // QA3-3: the refusal says what to change.
+                assert!(e.to_string().contains("chmod go-w"), "{mode:o}: {e}");
+            }
             (other, _) => panic!("mode {mode:o}: {other:?}"),
         }
     }
@@ -985,11 +989,73 @@ fn the_default_spill_dir_avoids_ram_file_systems() {
     ];
     // The first disk-backed candidate wins.
     let on_ram = |p: &Path| p.starts_with("/home/u") || p.starts_with("/tmp");
-    assert_eq!(dir::choose_default(&candidates, on_ram), c("/var/tmp/s"));
-    assert_eq!(dir::choose_default(&candidates, |_| false), candidates[0]);
+    let all = |_: &Path| true;
+    assert_eq!(
+        dir::choose_default(&candidates, on_ram, all),
+        c("/var/tmp/s")
+    );
+    assert_eq!(
+        dir::choose_default(&candidates, |_| false, all),
+        candidates[0]
+    );
     // All on RAM: still a usable directory (the first preference).
-    assert_eq!(dir::choose_default(&candidates, |_| true), candidates[0]);
-    assert_eq!(dir::choose_default(&[], |_| true), std::env::temp_dir());
+    assert_eq!(
+        dir::choose_default(&candidates, |_| true, all),
+        candidates[0]
+    );
+    assert_eq!(
+        dir::choose_default(&[], |_| true, all),
+        std::env::temp_dir()
+    );
+}
+
+#[test]
+fn the_default_spill_dir_skips_unwritable_candidates() {
+    // QA3-1: `docker run --read-only --tmpfs /tmp`: the home cache and
+    // /var/tmp are on the read-only root, /tmp is a writable tmpfs. Spark
+    // spills under /tmp there; so does the default.
+    let c = |s: &str| std::path::PathBuf::from(s);
+    let candidates = [
+        c("/root/.cache/krishiv/spill"),
+        c("/var/tmp/s"),
+        c("/tmp/s"),
+    ];
+    let on_ram = |p: &Path| p.starts_with("/tmp");
+    let only_tmp = |p: &Path| p.starts_with("/tmp");
+    assert_eq!(
+        dir::choose_default(&candidates, on_ram, only_tmp),
+        c("/tmp/s")
+    );
+    // A writable disk still beats a writable RAM file system.
+    let not_home = |p: &Path| !p.starts_with("/root");
+    assert_eq!(
+        dir::choose_default(&candidates, on_ram, not_home),
+        c("/var/tmp/s")
+    );
+    // Nothing writable: the first, whose creation error names it.
+    assert_eq!(
+        dir::choose_default(&candidates, on_ram, |_| false),
+        candidates[0]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writable_reads_the_nearest_existing_ancestor() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(dir::writable(&tmp.path().join("a/b/c")));
+    let ro = tmp.path().join("ro");
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::set_permissions(&ro, std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
+    // root ignores the mode bits, so only assert the refusal for others.
+    if rustix::process::geteuid().as_raw() != 0 {
+        assert!(!dir::writable(&ro.join("x")));
+    }
+    // A file where a directory would go cannot be created under.
+    let f = tmp.path().join("f");
+    std::fs::write(&f, b"").unwrap();
+    assert!(!dir::writable(&f.join("x")));
+    std::fs::set_permissions(&ro, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
 }
 
 #[test]

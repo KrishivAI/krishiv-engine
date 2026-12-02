@@ -553,10 +553,38 @@ fn create_private_dir(path: &Path, recursive: bool) -> io::Result<()> {
 /// this order: the user's cache directory
 /// (`$XDG_CACHE_HOME`, else `~/.cache`) `/krishiv/spill`, then
 /// `/var/tmp/krishiv-spill-<uid>` (disk-backed by convention), then
-/// `krishiv-spill-<uid>` under the temporary directory. An explicitly
-/// configured directory is used as given.
+/// `krishiv-spill-<uid>` under the temporary directory. A candidate this
+/// process cannot create or write (a read-only root file system, a missing or
+/// read-only home: a container run with `--read-only --tmpfs /tmp`) is passed
+/// over, so a temporary directory on a RAM file system is taken before an
+/// unwritable disk (QA3-1; Spark's default `spark.local.dir` is the temporary
+/// directory). An explicitly configured directory is used as given.
 fn default_dir() -> PathBuf {
-    choose_default(&default_candidates(), |p| unsuitable_fs(p).is_some())
+    choose_default(
+        &default_candidates(),
+        |p| unsuitable_fs(p).is_some(),
+        writable,
+    )
+}
+
+/// Whether this process could create `path` or write into it: the nearest
+/// existing ancestor is a directory it may write and search (`access(2)`,
+/// which also answers `EROFS` on a read-only file system). Linux only; elsewhere
+/// every candidate counts as writable, as before.
+pub(crate) fn writable(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{Access, access};
+        let Some(existing) = path.ancestors().find(|p| p.exists()) else {
+            return false;
+        };
+        existing.is_dir() && access(existing, Access::WRITE_OK | Access::EXEC_OK).is_ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 /// The default-directory candidates, in order of preference.
@@ -600,11 +628,18 @@ pub(crate) fn candidates_for(
     out
 }
 
-/// The first candidate that is not on a RAM file system, else the first.
-pub(crate) fn choose_default(candidates: &[PathBuf], on_ram: impl Fn(&Path) -> bool) -> PathBuf {
+/// The first writable candidate that is not on a RAM file system, else the
+/// first writable one, else the first (whose creation then fails with the
+/// error naming it).
+pub(crate) fn choose_default(
+    candidates: &[PathBuf],
+    on_ram: impl Fn(&Path) -> bool,
+    writable: impl Fn(&Path) -> bool,
+) -> PathBuf {
     candidates
         .iter()
-        .find(|c| !on_ram(c))
+        .find(|c| writable(c) && !on_ram(c))
+        .or_else(|| candidates.iter().find(|c| writable(c)))
         .or_else(|| candidates.first())
         .cloned()
         .unwrap_or_else(std::env::temp_dir)
@@ -708,7 +743,8 @@ pub(crate) fn validate_owner_and_mode(meta: &fs::Metadata, uid: u32) -> io::Resu
     if meta.permissions().mode() & 0o022 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "directory is writable by group or others",
+            "directory is writable by group or others (as `mkdir` makes it under umask 002); \
+             spilled query data must be private: run `chmod go-w` on it",
         ));
     }
     Ok(())

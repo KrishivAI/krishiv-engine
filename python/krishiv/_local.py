@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import gc
+import sys
 from typing import TYPE_CHECKING
 
 from krishiv import _native
@@ -29,6 +31,51 @@ def _stop_all() -> None:
 
 
 atexit.register(_stop_all)
+
+
+def _stop_clients_of(port: int) -> None:
+    """Stop the ``pyspark-client`` sessions (and close bare clients) connected to ``port``.
+
+    QA2-5: a Connect client registers an exit hook that sends a cleanup command to its server;
+    against a stopped server that command retries for minutes, so a script that leaves the
+    ``with`` block without ``spark.stop()`` hangs at exit. A closed client skips the command
+    (``SparkConnectClient`` checks ``is_closed`` first), so the server closes its own clients
+    before it stops. Only clients of this server's loopback port are touched; ``pyspark`` is
+    never imported here, so nothing happens when it is not in use.
+    """
+    core = sys.modules.get("pyspark.sql.connect.client.core")
+    if core is None:
+        return
+    client_type = getattr(core, "SparkConnectClient", None)
+    if client_type is None:
+        return
+    session_mod = sys.modules.get("pyspark.sql.connect.session")
+    session_type = getattr(session_mod, "SparkSession", None) if session_mod else None
+    endpoints = {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+
+    def ours(client: object) -> bool:
+        builder = getattr(client, "_builder", None)
+        try:
+            return getattr(builder, "endpoint", None) in endpoints
+        except Exception:  # a foreign builder must not fail stop()
+            return False
+
+    sessions = []
+    clients = []
+    for obj in gc.get_objects():
+        if session_type is not None and isinstance(obj, session_type):
+            sessions.append(obj)
+        elif isinstance(obj, client_type):
+            clients.append(obj)
+    # A session's stop releases it on the server, then closes its client.
+    for session in sessions:
+        if ours(getattr(session, "_client", None)):
+            with contextlib.suppress(Exception):
+                session.stop()
+    for client in clients:
+        if ours(client) and not getattr(client, "is_closed", True):
+            with contextlib.suppress(Exception):
+                client.close()
 
 
 class LocalConnect:
@@ -67,8 +114,12 @@ class LocalConnect:
     def stop(self) -> None:
         """Stop the server and wait for its thread: the port is free when this returns.
 
-        Stopping a stopped server does nothing.
+        Stopping a stopped server does nothing. The ``pyspark-client`` sessions connected to this
+        server are stopped first, so their exit cleanup does not wait on a stopped server.
         """
+        if self._native.is_running():
+            with contextlib.suppress(Exception):
+                _stop_clients_of(self.port)
         try:
             self._native.stop()
         finally:

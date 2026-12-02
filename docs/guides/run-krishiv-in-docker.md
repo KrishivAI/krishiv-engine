@@ -117,6 +117,12 @@ existing directories to allow instead of `/data`. The server runs as uid `10001`
 by that uid (`chown 10001:10001 data`), and the key and token files must be readable by it. Spill files go to `~/.cache/krishiv/spill`, under the home directory `/var/lib/krishiv`, inside the container; set
 `krishiv.spill.dir` to a mounted local volume if the container's own disk is small.
 
+With `docker run --read-only` the home directory and `/var/tmp` cannot be written, so spill files go to the temporary
+directory (`$TMPDIR`, else `/tmp`), as Spark's do; mount one there (`--tmpfs /tmp`, or better a volume, since a tmpfs
+holds spilled data in memory) or set `krishiv.spill.dir`. The spill directory must belong to the server's user and not
+be writable by group or others: a directory made with `mkdir` under umask 002 is refused until you run
+`chmod go-w` on it (or `chmod 700`).
+
 When you configure authentication yourself, the same limit is the setting `krishiv.io.local.allowedRoots`. See
 [Securing a single-node server](single-node-server-security.md#path-confinement).
 

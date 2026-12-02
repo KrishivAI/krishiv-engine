@@ -1007,9 +1007,11 @@ pub static SPILL_DIR: ConfigEntry = ConfigEntry {
           pressure). Each process creates its own subdirectory and removes it on exit; \
           subdirectories left behind by crashed processes are removed at the next start. \
           When unset: the first of `$XDG_CACHE_HOME` (or `~/.cache`) `/krishiv/spill`, \
-          `/var/tmp/krishiv-spill-<uid>` and `<temp dir>/krishiv-spill-<uid>` that is not on a \
-          RAM file system (tmpfs). Prefer a local SSD; network and FUSE file systems are \
-          refused.",
+          `/var/tmp/krishiv-spill-<uid>` and `<temp dir>/krishiv-spill-<uid>` that this process \
+          can write and that is not on a RAM file system (tmpfs); with none on disk (a read-only \
+          root), the first writable one. Prefer a local SSD; network and FUSE file systems are \
+          refused, and so is a directory owned by another user or writable by group or others \
+          (`chmod go-w` it).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
