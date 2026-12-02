@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How many times `DROP TABLE` runs again when the name changes under it.
+const DROP_ATTEMPTS: usize = 8;
+
 impl Session {
     /// `CREATE [OR REPLACE] [EXTERNAL] TABLE ...`, with or without columns
     /// and a query.
@@ -745,6 +748,28 @@ impl Session {
         env: &QueryEnv,
         if_exists: bool,
     ) -> Result<(), KrishivError> {
+        // The directory check awaits the access policy: another session may drop and create the name
+        // meanwhile. The drop then removes nothing of the new table, and the statement runs again
+        // against what the name is now (its own checks, its own files).
+        for _ in 0..DROP_ATTEMPTS {
+            if self.drop_named_table_once(name, env, if_exists).await? {
+                return Ok(());
+            }
+        }
+        Err(crate::session::internal(format!(
+            "the table `{}`.`{}` changed under DROP TABLE {DROP_ATTEMPTS} times",
+            name.namespace, name.name
+        )))
+    }
+
+    /// One attempt of [`Self::drop_named_table`]: `false` when the table was dropped or replaced while the
+    /// directory check waited (nothing was removed).
+    async fn drop_named_table_once(
+        &self,
+        name: &TableName,
+        env: &QueryEnv,
+        if_exists: bool,
+    ) -> Result<bool, KrishivError> {
         // `DROP TABLE` on a permanent view is refused as Spark's `DropTableCommand` does.
         if self.temp_entry_of(name, env) {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
@@ -763,7 +788,7 @@ impl Session {
                     .catalog
                     .store
                     .drop_table(&name.namespace, &name.name);
-                return Ok(());
+                return Ok(true);
             }
             if table.view.is_some() {
                 return Err(WrongCommandForObjectType {
@@ -784,17 +809,18 @@ impl Session {
             // Checked before the metadata goes: a refused delete must not orphan the files.
             let dir = self.deletable_dir(&table).await?;
             self.forget_cached(name);
-            self.state
-                .catalog
-                .store
-                .drop_table(&name.namespace, &name.name);
+            // The entry that was checked, no other: a name dropped and created again while the policy
+            // was asked keeps its new table and its files.
+            if self.state.catalog.store.drop_table_entry(&table).is_none() {
+                return Ok(false);
+            }
             if let Some(dir) = dir {
                 remove_dir(&dir)?;
             }
         } else if !if_exists {
             return Err(name.not_found(self.search_path()));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `TRUNCATE TABLE name`: removes the table's files and keeps its
