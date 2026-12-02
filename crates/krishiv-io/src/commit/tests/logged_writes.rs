@@ -63,7 +63,7 @@ fn a_logged_overwrite_sweeps_unlogged_files_of_a_killed_write_and_the_old_marker
     );
 }
 
-/// QA2-24: a static overwrite empties the directory as Spark's does: checksum files, `_` markers and hidden
+/// QA2-24: a static overwrite empties the directory as Spark's does: checksum files, `_` markers, Parquet summaries and hidden
 /// directories of the old output go with it, the commit log stays, and a dynamic overwrite keeps them.
 #[test]
 fn a_static_logged_overwrite_removes_the_hidden_files_of_the_old_output() {
@@ -73,15 +73,18 @@ fn a_static_logged_overwrite_removes_the_hidden_files_of_the_old_output() {
         "t/.part-old.parquet.crc",
         "t/_old_marker",
         "t/.old_dir/x.txt",
+        "t/_metadata",
+        "t/_common_metadata",
     ] {
         env.put(f);
     }
     env.write_logged("t", SaveMode::Overwrite, "job-2", 2, true);
     let names = env.names("t");
     assert!(
-        !names
-            .iter()
-            .any(|n| n.contains("crc") || n.contains("_old_marker") || n.contains(".old_dir")),
+        !names.iter().any(|n| n.contains("crc")
+            || n.contains("_old_marker")
+            || n.contains(".old_dir")
+            || n.contains("_metadata")),
         "{names:?}"
     );
     assert!(

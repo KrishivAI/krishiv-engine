@@ -228,6 +228,59 @@ fn check_glob_pattern(glob: &str) -> std::result::Result<(), GlobError> {
     if curly_open > 0 {
         return Err(at("Unclosed group", len));
     }
+    check_ranges(&chars)
+}
+
+/// re2j's check of the ranges in each character class of the regex Hadoop builds (`[!` becomes
+/// `[^`, a leading `]` is a member, `-` first or last is a member): a range whose end comes
+/// before its start is `invalid character class range` (Spark 4.3.0: `[z-a]*`, `x[9-0]`).
+fn check_ranges(chars: &[char]) -> std::result::Result<(), GlobError> {
+    // One member at `i`: its char and the index after it (an escape is the char it escapes).
+    let member = |i: usize| match chars.get(i) {
+        Some('\\') => chars.get(i + 1).map(|&c| (c, i + 2)),
+        Some(&c) => Some((c, i + 1)),
+        None => None,
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 2,
+            '[' => {
+                i += 1;
+                if chars.get(i) == Some(&'!') {
+                    i += 1;
+                }
+                let mut first = true;
+                while let Some(&c) = chars.get(i) {
+                    if c == ']' && !first {
+                        break;
+                    }
+                    first = false;
+                    let Some((lo, next)) = member(i) else {
+                        return Ok(());
+                    };
+                    if chars.get(next) == Some(&'-')
+                        && chars.get(next + 1).is_some_and(|&c| c != ']')
+                    {
+                        let Some((hi, end)) = member(next + 1) else {
+                            return Ok(());
+                        };
+                        if hi < lo {
+                            let text: String = chars[i..end].iter().collect();
+                            return Err(GlobError::Illegal(format!(
+                                "invalid character class range: `{text}`"
+                            )));
+                        }
+                        i = end;
+                    } else {
+                        i = next;
+                    }
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
     Ok(())
 }
 
@@ -250,11 +303,18 @@ mod tests {
         assert_eq!(illegal("a\\"), "Missing escaped character at pos 2: `a\\`");
         assert_eq!(illegal("o\\ld*"), "invalid escape sequence: `\\l`");
         assert_eq!(check_glob_pattern("\\d*"), Err(GlobError::RegexEscape('d')));
+        // Spark 4.3.0 (`~/krishiv-data/tmp/perf4-glob-probe/p.scala`): reversed ranges.
+        assert_eq!(illegal("[z-a]*"), "invalid character class range: `z-a`");
+        assert_eq!(illegal("[!z-a]*"), "invalid character class range: `z-a`");
+        assert_eq!(illegal("x[9-0]"), "invalid character class range: `9-0`");
         for ok in [
             "a}b*",
             "^o*",
             "x\\.y*",
             "[a-]*",
+            "[a-a]*",
+            "[-a]*",
+            "[]-a]*",
             "[]]*",
             "q\\[1\\]*",
             "{}ab*",
