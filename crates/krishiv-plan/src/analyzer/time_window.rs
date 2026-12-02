@@ -135,6 +135,19 @@ pub(super) struct Names {
     pub(super) aliases: bool,
     /// `spark.sql.caseSensitive`.
     pub(super) case_sensitive: bool,
+    /// Whether an input whose column names are not known yet (a table, a join, a `*`) is taken to have no
+    /// column called like a select item's alias or `all`: Bind checks that against the tables it loads
+    /// ([`Guard`]) and lowers the text again with this off when the input does have one.
+    pub(super) optimistic: bool,
+}
+
+/// A grouping key that [`rewrite_guarded`] took for a select item, taking its input to have no column of
+/// that name, which only the bound tables can tell.
+pub(super) struct Guard {
+    /// The aggregate's input.
+    pub(super) input: Arc<LogicalPlan>,
+    /// The names (an alias, or `all`) the rewrite relied on.
+    pub(super) names: Vec<String>,
 }
 
 impl Names {
@@ -143,6 +156,15 @@ impl Names {
             ordinals: conf.group_by_ordinal,
             aliases: conf.group_by_aliases,
             case_sensitive: conf.case_sensitive,
+            optimistic: false,
+        }
+    }
+
+    /// As `self`, taking an input of unknown columns to have none called like a select item.
+    pub(super) fn optimistic(self) -> Self {
+        Self {
+            optimistic: true,
+            ..self
         }
     }
 }
@@ -153,13 +175,24 @@ pub(super) fn rewrite(
     root: Arc<LogicalPlan>,
     names: Names,
 ) -> Result<Arc<LogicalPlan>, AnalysisError> {
+    rewrite_guarded(root, names).map(|(root, _)| root)
+}
+
+/// [`rewrite`], with the keys it took for select items on the word of an input whose columns are not known.
+pub(super) fn rewrite_guarded(
+    root: Arc<LogicalPlan>,
+    names: Names,
+) -> Result<(Arc<LogicalPlan>, Vec<Guard>), AnalysisError> {
     if !has_calls(&root) {
-        return Ok(root);
+        return Ok((root, Vec::new()));
     }
     rewrite_plan(root, names)
 }
 
-fn rewrite_plan(root: Arc<LogicalPlan>, names: Names) -> Result<Arc<LogicalPlan>, AnalysisError> {
+fn rewrite_plan(
+    root: Arc<LogicalPlan>,
+    names: Names,
+) -> Result<(Arc<LogicalPlan>, Vec<Guard>), AnalysisError> {
     // Checked before the rewrite: it replaces the nested window call the check looks for.
     let mut refused = Ok(());
     let _ = visit_distinct(Node::Plan(&root), |n| {
@@ -172,11 +205,13 @@ fn rewrite_plan(root: Arc<LogicalPlan>, names: Names) -> Result<Arc<LogicalPlan>
         ControlFlow::Continue(())
     });
     refused?;
-    root.transform_up(&mut |p| {
+    let mut guards = Vec::new();
+    let root = root.transform_up(&mut |p| {
         let p = p.map_expressions(|e| rewrite_subqueries(e, names))?;
         let p = rename_window_time(p)?;
-        node(written_session_keys(p, names))
-    })
+        node(written_session_keys(p, names, &mut guards))
+    })?;
+    Ok((root, guards))
 }
 
 /// `e` without its alias.
@@ -231,7 +266,11 @@ fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
 /// An aggregate that groups by its `session_window` select item through a position, `ALL` or the item's alias,
 /// with the grouping keys written out as the items they name: Spark resolves those before it merges the
 /// sessions. Any other node, and an aggregate whose keys do not come to the call, is returned as it is.
-fn written_session_keys(p: Arc<LogicalPlan>, names: Names) -> Arc<LogicalPlan> {
+fn written_session_keys(
+    p: Arc<LogicalPlan>,
+    names: Names,
+    guards: &mut Vec<Guard>,
+) -> Arc<LogicalPlan> {
     let PlanNode::Aggregate {
         input,
         grouping,
@@ -255,10 +294,14 @@ fn written_session_keys(p: Arc<LogicalPlan>, names: Names) -> Arc<LogicalPlan> {
     // The input's column names, when they are known (a table, a view, a join or a `*` hides them: the
     // resolver then decides what a written name is, as an input column comes before an alias).
     let input_names = known_names(input);
-    let not_in_input = |name: &str| {
-        input_names
-            .as_ref()
-            .is_some_and(|ns| !ns.iter().any(|n| same_name(n, name, names.case_sensitive)))
+    let relied_on = std::cell::RefCell::new(Vec::<String>::new());
+    let not_in_input = |name: &str| match &input_names {
+        Some(ns) => !ns.iter().any(|n| same_name(n, name, names.case_sensitive)),
+        None if names.optimistic => {
+            relied_on.borrow_mut().push(name.to_owned());
+            true
+        }
+        None => false,
     };
     let alias_of = |item: &Arc<Expr>, name: &str| {
         matches!(&item.node, ExprNode::Alias { name: n, .. }
@@ -303,6 +346,13 @@ fn written_session_keys(p: Arc<LogicalPlan>, names: Names) -> Arc<LogicalPlan> {
     };
     if !written.iter().any(|k| call_of(k, SESSION).is_some()) {
         return p;
+    }
+    let relied_on = relied_on.take();
+    if !relied_on.is_empty() {
+        guards.push(Guard {
+            input: Arc::clone(input),
+            names: relied_on,
+        });
     }
     let grouping = match grouping {
         Grouping::Rollup(_) => Grouping::Rollup(written),
@@ -396,7 +446,15 @@ fn has_window_time(e: &Arc<Expr>, seen: &mut Seen) -> bool {
 fn rewrite_subqueries(e: Arc<Expr>, names: Names) -> Result<Arc<Expr>, AnalysisError> {
     e.transform_up(&mut |x| match &x.node {
         ExprNode::Subquery { kind, plan } if has_calls(plan) => {
-            let plan = rewrite_plan(Arc::clone(plan), names)?;
+            // A subquery's guesses would go unchecked: its keys are only taken as select items when known.
+            let plan = rewrite_plan(
+                Arc::clone(plan),
+                Names {
+                    optimistic: false,
+                    ..names
+                },
+            )?
+            .0;
             Ok(Arc::new(
                 Expr::new(ExprNode::Subquery {
                     kind: kind.clone(),
@@ -1245,6 +1303,56 @@ fn known_names(p: &Arc<LogicalPlan>) -> Option<Vec<String>> {
         | PlanNode::Aggregate {
             aggregates: exprs, ..
         } if !exprs.iter().any(|e| matches!(e.node, ExprNode::Star(_))) => Some(output_names(p)),
+        _ => None,
+    }
+}
+
+/// The column names of `p` as the tables Bind loaded give them, for [`Guard::names`]: `None` for what lists
+/// none (a CTE reference, a read of files, a generator, a join of such). A projection with a `*` keeps
+/// its input's names too.
+pub(super) fn bound_names(
+    p: &Arc<LogicalPlan>,
+    tables: &std::collections::HashMap<Vec<String>, super::bind::BoundTable>,
+) -> Option<Vec<String>> {
+    if let Some(input) = kept_columns_input(&p.node) {
+        return bound_names(input, tables);
+    }
+    match &p.node {
+        PlanNode::Read(crate::ReadSource::Table { name, .. }) => match tables.get(name) {
+            Some(super::bind::BoundTable::Found { meta, .. }) => {
+                Some(meta.columns.iter().map(|c| c.name.clone()).collect())
+            }
+            _ => None,
+        },
+        PlanNode::SubqueryAlias { input, columns, .. } if columns.is_empty() => {
+            bound_names(input, tables)
+        }
+        PlanNode::SubqueryAlias { columns, .. } => Some(columns.clone()),
+        PlanNode::Join { left, right, .. } => {
+            let mut all = bound_names(left, tables)?;
+            all.extend(bound_names(right, tables)?);
+            Some(all)
+        }
+        PlanNode::Project {
+            input,
+            exprs: items,
+        }
+        | PlanNode::Aggregate {
+            input,
+            aggregates: items,
+            ..
+        } => {
+            let mut all = Vec::new();
+            for e in items {
+                match &e.node {
+                    ExprNode::Star(_) => all.extend(bound_names(input, tables)?),
+                    ExprNode::Alias { name, .. } => all.push(name.clone()),
+                    ExprNode::Column(c) => all.push(c.name.last().cloned().unwrap_or_default()),
+                    _ => all.push(String::new()),
+                }
+            }
+            Some(all)
+        }
         _ => None,
     }
 }

@@ -16,6 +16,7 @@ use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
 
 use super::catalog::quoted;
+use super::time_window;
 use super::{
     AnalysisContext, AnalysisError, Catalog, FunctionLookup, NameForm, Privilege, Securable,
     SourceKind, TableColumn, TableIdent, TableKind, TableMeta,
@@ -145,10 +146,15 @@ pub(super) async fn bind(
         ControlFlow::Continue(())
     });
     let mut roots = vec![Arc::clone(plan.root())];
+    // The texts whose window keys took an input of unknown columns to have none called like a select item.
+    let mut guarded = Vec::new();
     for (p, query, args) in sql {
         let count = u32::try_from(b.sql.len()).unwrap_or(u32::MAX);
         let source = SourceId(count.saturating_add(first_source));
-        let root = lower_sql(ctx, query, args, p.origin, source)?;
+        let (root, guards) = lower_sql_guarded(ctx, query, args, p.origin, source, true)?;
+        if !guards.is_empty() {
+            guarded.push((addr(p), query, args, p.origin, source, guards));
+        }
         if std::ptr::eq(p, &**plan.root()) {
             // The text the spans index: the one the arguments are bound into.
             b.query_text = ctx.sql.as_ref().map(|f| match args {
@@ -207,6 +213,21 @@ pub(super) async fn bind(
     b.under_definer = true;
     load(ctx, &mut b, owner.into_iter().map(|(f, _)| f).collect()).await?;
     b.under_definer = false;
+    // Now the tables' columns are known: a text whose input has a column called like the alias or `all`
+    // lowers again without the guess (the column comes first, so the key is no select item).
+    for (key, query, args, origin, source, guards) in guarded {
+        let shadowed = guards.iter().any(|g| {
+            time_window::bound_names(&g.input, &b.tables).is_some_and(|ns| {
+                g.names
+                    .iter()
+                    .any(|n| ns.iter().any(|c| same(c, n, ctx.conf.case_sensitive)))
+            })
+        });
+        if shadowed {
+            let (root, _) = lower_sql_guarded(ctx, query, args, origin, source, false)?;
+            b.sql.insert(key, root);
+        }
+    }
     Ok(b)
 }
 
@@ -828,6 +849,19 @@ pub(super) fn lower_sql(
     origin: Origin,
     source: SourceId,
 ) -> Result<Arc<LogicalPlan>, AnalysisError> {
+    lower_sql_guarded(ctx, query, args, origin, source, false).map(|(root, _)| root)
+}
+
+/// [`lower_sql`]; with `optimistic`, the window keys that rest on an input of unknown columns are returned
+/// as guards for Bind to check against the loaded tables.
+fn lower_sql_guarded(
+    ctx: &AnalysisContext,
+    query: &str,
+    args: &SqlArgs,
+    origin: Origin,
+    source: SourceId,
+    optimistic: bool,
+) -> Result<(Arc<LogicalPlan>, Vec<time_window::Guard>), AnalysisError> {
     let Some(frontend) = &ctx.sql else {
         return Err(unsupported("SQL text without a SQL front end", origin));
     };
@@ -840,27 +874,33 @@ pub(super) fn lower_sql(
             .map_err(|e| AnalysisError::new(e, origin))?;
         &bound
     };
-    let lowered = super::time_window::rewrite(
+    let names = time_window::Names::of(&ctx.conf);
+    let (lowered, guards) = time_window::rewrite_guarded(
         Arc::clone(frontend.lower(query, source)?.root()),
-        super::time_window::Names::of(&ctx.conf),
+        if optimistic {
+            names.optimistic()
+        } else {
+            names
+        },
     )?;
     // SQL text follows the session's CTE precedence like the plan around it.
     let policy = super::legacy::CtePolicy {
         precedence: ctx.conf.cte_precedence,
         case_sensitive: ctx.conf.case_sensitive,
     };
-    match policy.precedence {
-        super::CtePrecedencePolicy::Corrected => Ok(lowered),
+    let lowered = match policy.precedence {
+        super::CtePrecedencePolicy::Corrected => lowered,
         super::CtePrecedencePolicy::Exception => {
-            match super::legacy::nested_conflict(&lowered, policy)? {
-                Some(conflict) => Err(conflict),
-                None => Ok(lowered),
+            if let Some(conflict) = super::legacy::nested_conflict(&lowered, policy)? {
+                return Err(conflict);
             }
+            lowered
         }
         super::CtePrecedencePolicy::Legacy => {
-            super::legacy::eliminate(&lowered, policy).map_err(|e| AnalysisError::new(e, origin))
+            super::legacy::eliminate(&lowered, policy).map_err(|e| AnalysisError::new(e, origin))?
         }
-    }
+    };
+    Ok((lowered, guards))
 }
 
 /// Where name `parts` live: the catalog and the identity to load.

@@ -505,3 +505,49 @@ fn a_dataframe_session_window_key_merges_and_a_selected_one_is_refused() -> R {
     assert!(format!("{err:?}").contains("session_window"), "{err:?}");
     Ok(())
 }
+
+/// Over a table, a join and `SELECT *` (inputs whose columns the plan does not list) the alias and `ALL`
+/// merge sessions, and an input column called like the alias or `all` wins over them (`MISSING_AGGREGATION`).
+#[test]
+fn the_alias_and_all_merge_over_a_table_a_join_and_a_star_unless_a_column_shadows_them() -> R {
+    let s = utc()?;
+    let run = |sql: String| block_on(async { s.sql(&sql).await?.collect().await });
+    run(format!(
+        "CREATE TEMPORARY VIEW v AS SELECT * {SESSION_ROWS}"
+    ))?;
+    run("CREATE TABLE t USING parquet AS SELECT * FROM v".to_owned())?;
+    run("CREATE TEMPORARY VIEW wv AS SELECT c, ts, 1 AS w FROM v".to_owned())?;
+    run("CREATE TEMPORARY VIEW av AS SELECT c, ts, 1 AS `all` FROM v".to_owned())?;
+    let froms = [
+        "t",
+        "v JOIN (SELECT 'a' AS k) j ON v.c = j.k",
+        "(SELECT * FROM v)",
+    ];
+    for from in froms {
+        for tail in ["GROUP BY ALL", "GROUP BY w", "GROUP BY 1"] {
+            let rows = run(format!(
+                "SELECT {CALL} AS w, count(*) AS n FROM {from} {tail}"
+            ))
+            .map_err(|e| format!("{from} {tail}: {e}"))?;
+            let n: usize = rows.iter().map(arrow_array::RecordBatch::num_rows).sum();
+            assert!(n >= 1, "{from} {tail}");
+        }
+    }
+    for (from, tail) in [
+        ("wv", "GROUP BY w"),
+        ("(SELECT * FROM wv)", "GROUP BY w"),
+        ("wv JOIN (SELECT 'a' AS k) j ON wv.c = j.k", "GROUP BY w"),
+        ("av", "GROUP BY ALL"),
+        ("(SELECT * FROM av)", "GROUP BY ALL"),
+    ] {
+        let err = run(format!(
+            "SELECT {CALL} AS w, count(*) AS n FROM {from} {tail}"
+        ));
+        let text = format!(
+            "{:?}",
+            err.err().ok_or_else(|| format!("no error: {from}"))?
+        );
+        assert!(text.contains("MissingAggregation"), "{from} {tail}: {text}");
+    }
+    Ok(())
+}
