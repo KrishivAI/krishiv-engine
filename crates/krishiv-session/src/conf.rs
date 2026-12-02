@@ -6,8 +6,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use krishiv_common::config::{
     ANSI_ENABLED, Config, ConfigEntry, ConfigValue, IO_PARQUET_INFER_EMPTY_FILES,
     IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS,
-    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE,
-    Scope, ValueType, lookup,
+    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyStaticConfig, InvalidConfValueRequirement, InvalidConfValueTimeZone, KrishivError,
@@ -47,7 +47,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 8] = [
+static PROFILE_KEYS: [&ConfigEntry; 10] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -56,6 +56,8 @@ static PROFILE_KEYS: [&ConfigEntry; 8] = [
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_COMPRESSION_SUFFIXES,
     &IO_TEXT_JAVA_CHARSETS,
+    &LEGACY_JAVA_CHARSETS,
+    &LEGACY_CODING_ERROR_ACTION,
 ];
 
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
@@ -79,6 +81,11 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
     }
     // Spark 3.5 takes any Java charset name for a CSV or JSON file; from 4.0 only Spark's own.
     if entry.key == IO_TEXT_JAVA_CHARSETS.key {
+        return (profile < SparkProfile::V4_0).then_some(ConfigValue::Bool(true));
+    }
+    // Spark 3.5 has neither switch: its `encode` and `decode` take any Java charset and replace what
+    // the charset cannot code (3.5.7 run; 4.0 is strict).
+    if entry.key == LEGACY_JAVA_CHARSETS.key || entry.key == LEGACY_CODING_ERROR_ACTION.key {
         return (profile < SparkProfile::V4_0).then_some(ConfigValue::Bool(true));
     }
     // Up to 4.2, Parquet schema inference opens zero-byte files too.

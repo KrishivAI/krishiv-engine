@@ -1628,7 +1628,8 @@ pub static LEGACY_CODING_ERROR_ACTION: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Bool(false)),
     doc: "When true, `encode` writes `?` for a character the charset cannot hold and `decode` \
           reads malformed input as U+FFFD; when false both raise \
-          `MALFORMED_CHARACTER_CODING`.",
+          `MALFORMED_CHARACTER_CODING`. The session sets it from its Spark profile: `true` under \
+          the 3.5 profile.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
@@ -1642,7 +1643,8 @@ pub static LEGACY_JAVA_CHARSETS: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Bool(false)),
     doc: "When true, `encode` and `decode` also accept `windows-1252` and the ISO-8859 family \
           under Java's names; other Java charsets are not supported. When false they accept \
-          only Spark's default seven.",
+          only Spark's default seven. The session sets it from its Spark profile: `true` under \
+          the 3.5 profile.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
