@@ -205,6 +205,10 @@ impl DescriptorSet {
         };
         // Spark follows links (a mounted ConfigMap is one); the file read is the file opened, whatever the path now names.
         let before = std::fs::metadata(local).map_err(|e| fail(&e))?;
+        // A FIFO or a device would block the open for ever (CR-3): only a regular file is read.
+        if !before.is_file() {
+            return Err(CannotParseProtobufDescriptor {}.into());
+        }
         let file = std::fs::File::open(local).map_err(|e| fail(&e))?;
         let opened = file.metadata().map_err(|e| fail(&e))?;
         // Unix: the same device and inode. Windows' file identity (volume serial and file index) is not in
