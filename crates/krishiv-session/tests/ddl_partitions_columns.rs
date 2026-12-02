@@ -254,3 +254,171 @@ fn a_temporary_view_is_renamed_and_a_view_is_no_alternative_for_set_location_and
         assert_eq!(class(&s, sql), "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE");
     }
 }
+
+// ---- replay of the vendored Spark goldens -------------------------------------------------------------------
+
+/// Steps where Krishiv still differs from the Spark run, as `case/step-index/version-prefix` (`*` = every version).
+/// Each is a named gap, not a skip: the replay asserts these still differ so a fix removes the entry.
+const OPEN: &[&str] = &[
+    // Review finding 6: the column descriptor loop does not yet report `ALTER_TABLE_COLUMN_DESCRIPTOR_DUPLICATE`.
+    "recover_parse/11/4",
+    // Review finding 7: Spark 4.3.0 names the cross-database rename `RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH`.
+    "alter_view_rename_cross_db/2/4.3",
+];
+
+fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+
+/// Spark 3.5 words most of these errors as `_LEGACY_ERROR_TEMP_*`; Krishiv answers with the 4.x class, so a 3.5
+/// replay checks success, failure and rows only.
+fn replay_step(
+    s: &Session,
+    dir: &std::path::Path,
+    step: &serde_json::Value,
+    legacy_classes: bool,
+) -> Result<(), String> {
+    let sql = str_field(step, "sql");
+    if let Some(path) = sql.strip_prefix("mkdir ") {
+        std::fs::create_dir_all(dir.join(path)).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    if let Some(parse) = step.get("parse") {
+        // Parse-ok steps carry a Spark plan string; the parser snapshots cover those. A parse error must surface.
+        if parse == "ok" {
+            return Ok(());
+        }
+        let stmt = sql.strip_prefix("parse ").unwrap_or(sql);
+        return match block_on(async { s.sql(stmt).await?.collect().await }) {
+            Ok(_) => Err(format!("{stmt}: parsed, Spark refuses")),
+            Err(_) if legacy_classes => Ok(()),
+            Err(e) if e.error_class().name() == str_field(step, "class") => Ok(()),
+            Err(e) => Err(format!(
+                "{stmt}: class {} != {}",
+                e.error_class().name(),
+                str_field(step, "class")
+            )),
+        };
+    }
+    let outcome = block_on(async { s.sql(sql).await?.collect().await });
+    if step["ok"].as_bool() == Some(true) {
+        if let Err(e) = outcome {
+            return Err(format!("{sql}: {e}"));
+        }
+        let want: Vec<String> = step["rows"]
+            .as_array()
+            .map(|a| a.iter().map(str_field_of).collect())
+            .unwrap_or_default();
+        let is_query = sql.trim_start().to_ascii_lowercase().starts_with("select")
+            || sql.trim_start().to_ascii_lowercase().starts_with("show");
+        if is_query {
+            // A Spark run names its database `c<N>`; Krishiv's is `default`.
+            let got: Vec<String> = rows(s, sql)
+                .into_iter()
+                .map(|r| match r.split_once('\t') {
+                    Some((db, rest))
+                        if db.starts_with('c') && db[1..].bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        format!("default\t{rest}")
+                    }
+                    _ => r,
+                })
+                .collect();
+            let want: Vec<String> = want
+                .iter()
+                .map(|r| match r.split_once('\t') {
+                    Some((db, rest))
+                        if db.starts_with('c') && db[1..].bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        format!("default\t{rest}")
+                    }
+                    _ => r.clone(),
+                })
+                .collect();
+            if got != want {
+                return Err(format!("{sql}: rows {got:?} != {want:?}"));
+            }
+        }
+        return Ok(());
+    }
+    match outcome {
+        Ok(_) => Err(format!(
+            "{sql}: succeeded, Spark: {}",
+            str_field(step, "class")
+        )),
+        Err(e) => {
+            let want = str_field(step, "class");
+            if legacy_classes {
+                return Ok(());
+            }
+            if e.error_class().name() != want {
+                return Err(format!("{sql}: class {} != {want}", e.error_class().name()));
+            }
+            let want_keys: Vec<&str> = step["params"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|p| p.as_str().and_then(|p| p.split('=').next()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let got: Vec<&str> = e.message_parameters().iter().map(|(k, _)| *k).collect();
+            for k in want_keys {
+                if !got.contains(&k) {
+                    return Err(format!("{sql}: parameter {k} missing, have {got:?}"));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn str_field_of(v: &serde_json::Value) -> String {
+    v.as_str().unwrap_or("").to_owned()
+}
+
+#[test]
+fn replays_the_spark_goldens_for_every_version() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let mut seen = 0;
+    let mut open_hit = Vec::new();
+    let mut failures = Vec::new();
+    for entry in std::fs::read_dir(&root).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(ver) = name.strip_prefix("spark-") else {
+            continue;
+        };
+        let file = entry.path().join("ddl-partitions-columns.json");
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        seen += 1;
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for case in doc["cases"].as_array().unwrap() {
+            let cname = str_field(case, "name");
+            let dir = tempfile::tempdir().unwrap();
+            let s = session(dir.path());
+            for (i, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+                let key = format!("{cname}/{i}/{ver}");
+                let open = OPEN.iter().any(|o| {
+                    let mut p = o.splitn(3, '/');
+                    let (c, n, v) = (p.next(), p.next(), p.next().unwrap_or("*"));
+                    c == Some(cname)
+                        && n == Some(&i.to_string())
+                        && (v == "*" || ver.starts_with(v))
+                });
+                match (
+                    replay_step(&s, dir.path(), step, ver.starts_with("3.5")),
+                    open,
+                ) {
+                    (Ok(()), true) => failures.push(format!("{key}: listed open but now passes")),
+                    (Ok(()), false) => {}
+                    (Err(_), true) => open_hit.push(key),
+                    (Err(e), false) => failures.push(format!("{key}: {e}")),
+                }
+            }
+        }
+    }
+    assert!(seen >= 5, "found {seen} fixture files");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
