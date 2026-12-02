@@ -1057,9 +1057,7 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **`split` and `str_to_map` over a collated string** (QA3-6) are refused, as `rlike` and `regexp_*` are. Cast
   the string to the binary collation first: `split(s collate utf8_binary, ',')`. The error message names ICU, not
   only the operation.
-- **`st_*` functions over a stored geometry column** (QA3-10) are refused (`count(g)` and `select g` work, and
-  `collect()` returns a `(srid, bytes)` tuple where PySpark returns a `Geometry`). Apply the function to a value
-  built in the same query, or store WKB in a binary column and convert it in the query.
+
 - **`ALTER TABLE .. RECOVER PARTITIONS` and `TRUNCATE TABLE .. PARTITION (..)`** (QA3-11) are refused. Use
   `MSCK REPAIR TABLE t`, and `ALTER TABLE t DROP PARTITION (..)` (then `ADD PARTITION` to keep the empty partition).
 - **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** (R1-D-5) is refused. Set
@@ -1076,8 +1074,7 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   `from_json('{"a":x', 'a int, _corrupt_record string')` is `{null, null}` where Spark gives `{null, '{"a":x'}`, so
   bad records cannot be found with a filter on that column. `read.json`, `read.csv` and `from_csv` fill it as Spark
   does: parse with `read.json`.
-- **Python UDFs in server mode can fail at random with `KRISHIV_UDF_SANDBOX_UNAVAILABLE`** (QA3-19) when the
-  worker's memory limit is low relative to the interpreter's start-up. Set `krishiv.python.worker.memoryLimit=8g`.
+
 - **`first`, `last`, `any_value`, `max_by` and `min_by` over nested, variant or NULL values** (QA3-22) are refused
   with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
   before the `dropDuplicates`.
