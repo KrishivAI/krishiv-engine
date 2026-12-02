@@ -1,0 +1,703 @@
+{
+ "spark": "4.3.0",
+ "generator": "tests/scripts/gen_asof_type_goldens.py",
+ "tables": {
+  "l_int": {
+   "sql": "SELECT 5 AS v",
+   "rows": [
+    "5"
+   ]
+  },
+  "l_date": {
+   "sql": "SELECT DATE'2024-01-04' AS v",
+   "rows": [
+    "2024-01-04"
+   ]
+  },
+  "l_str_date": {
+   "sql": "SELECT '2024-01-04' AS v",
+   "rows": [
+    "2024-01-04"
+   ]
+  },
+  "r_struct": {
+   "sql": "SELECT * FROM VALUES (named_struct('a', 1)), (named_struct('a', 7)) r(w)",
+   "rows": [
+    "Row(a=1)",
+    "Row(a=7)"
+   ]
+  },
+  "r_array": {
+   "sql": "SELECT * FROM VALUES (array(1)), (array(7)) r(w)",
+   "rows": [
+    "[1]",
+    "[7]"
+   ]
+  },
+  "r_str_date": {
+   "sql": "SELECT * FROM VALUES ('2024-01-01'), ('2024-01-03'), ('2024-01-05') r(w)",
+   "rows": [
+    "2024-01-01",
+    "2024-01-03",
+    "2024-01-05"
+   ]
+  },
+  "r_str_date_bad": {
+   "sql": "SELECT * FROM VALUES ('2024-01-01'), ('2024-01-03'), ('2024-01-05'), ('x') r(w)",
+   "rows": [
+    "2024-01-01",
+    "2024-01-03",
+    "2024-01-05",
+    "x"
+   ]
+  },
+  "r_date": {
+   "sql": "SELECT * FROM VALUES (DATE'2024-01-01'), (DATE'2024-01-03'), (DATE'2024-01-05') r(w)",
+   "rows": [
+    "2024-01-01",
+    "2024-01-03",
+    "2024-01-05"
+   ]
+  },
+  "r_str_int": {
+   "sql": "SELECT * FROM VALUES ('1'), ('7'), ('abc') r(w)",
+   "rows": [
+    "1",
+    "7",
+    "abc"
+   ]
+  }
+ },
+ "cases": [
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v >= w)"
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v <= w)"
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "nearest",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v > w)"
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v >= w)"
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v <= w)"
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "nearest",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v > w)"
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": [
+    "2024-01-04|2024-01-03"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": [
+    "2024-01-04|2024-01-05"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "nearest",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": [
+    "2024-01-04|2024-01-05"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": null,
+   "error": "CAST_INVALID_INPUT",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": null,
+   "error": "CAST_INVALID_INPUT",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "nearest",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": null,
+   "error": "CAST_INVALID_INPUT",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": [
+    "2024-01-04|2024-01-03"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": [
+    "2024-01-04|2024-01-05"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "nearest",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": [
+    "2024-01-04|2024-01-05"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": null,
+   "error": "CAST_INVALID_INPUT",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": null,
+   "error": "CAST_INVALID_INPUT",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": true,
+   "direction": "nearest",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": null,
+   "error": "CAST_INVALID_INPUT",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": [
+    "5|1"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": true,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": null,
+   "error": "CAST_INVALID_INPUT",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v >= w)"
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v <= w)"
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "nearest",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v > w)"
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_struct",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v >= w)"
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v <= w)"
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "nearest",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "expression": "(v > w)"
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_array",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "expression": "date_sub(v, w)"
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": [
+    "2024-01-04|2024-01-05"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "nearest",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "expression": "date_sub(v, w)"
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_date",
+   "right": "r_str_date",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "expression": "date_sub(v, w)"
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": [
+    "2024-01-04|2024-01-05"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "nearest",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "expression": "date_sub(v, w)"
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_date",
+   "right": "r_str_date_bad",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": [
+    "2024-01-04|2024-01-03"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "expression": "date_sub(w, v)"
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "nearest",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": null,
+   "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "expression": "date_sub(w, v)"
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_str_date",
+   "right": "r_date",
+   "rows": null,
+   "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": [
+    "5|1"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": [
+    "5|7"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "connect",
+   "ansi": false,
+   "direction": "nearest",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": [
+    "5|7"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "backward",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": [
+    "5|1"
+   ],
+   "error": null,
+   "expression": null
+  },
+  {
+   "form": "sql",
+   "ansi": false,
+   "direction": "forward",
+   "left": "l_int",
+   "right": "r_str_int",
+   "rows": [
+    "5|7"
+   ],
+   "error": null,
+   "expression": null
+  }
+ ]
+}
