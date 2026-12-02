@@ -83,7 +83,7 @@ pub(crate) fn check_new_name(name: &str) -> Result<(), KrishivError> {
 
 /// `spark_catalog`.`ns`.`name`, as Spark prints a table.
 fn quoted(namespace: &str, name: &str) -> String {
-    format!("`spark_catalog`.`{namespace}`.`{name}`")
+    krishiv_common::names::quote_parts(&["spark_catalog", namespace, name].map(str::to_owned))
 }
 
 /// What a `DELETE`, `UPDATE` or `MERGE` asks of a table, for the checks that come before Spark finds

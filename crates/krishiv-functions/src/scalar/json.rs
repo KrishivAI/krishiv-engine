@@ -213,6 +213,7 @@ pub fn schema_of_json_ddl(
     pairs: &[(String, String)],
     legacy: bool,
     session: &krishiv_kernels::json::InferSession<'_>,
+    names: krishiv_common::names::NameRule,
 ) -> Result<Option<String>, KrishivError> {
     let options = JsonOptions::from_map_with(&pairs.iter().cloned().collect(), legacy)?;
     let drop = options.drop_field_if_all_null;
@@ -224,7 +225,7 @@ pub fn schema_of_json_ddl(
         .flatten()
         .and_then(|ty| render_schema(&ty, drop))
         .and_then(|rendered| DataType::from_arrow(&rendered).ok())
-        .map(|parsed| parsed.sql()))
+        .map(|parsed| parsed.sql_with(names)))
 }
 
 /// The schema `schema_of_json` renders: a `VOID` reads as `STRING`,

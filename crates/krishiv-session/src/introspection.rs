@@ -213,19 +213,6 @@ fn shown_type(
         .unwrap_or_else(|| t.catalog_string())
 }
 
-/// A name as Spark's `quoteIfNeeded` writes it: bare when it is word characters
-/// and not all digits, else in backquotes.
-pub(crate) fn quote_if_needed(name: &str) -> String {
-    let plain = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.chars().all(|c| c.is_ascii_digit());
-    if plain {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
-}
-
 fn sql_literal(v: &str) -> String {
     format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'"))
 }
@@ -1735,7 +1722,14 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
             Some(cv) if !cv.contains('<') => cv.to_uppercase(),
             _ => type_sql(&c.data_type)?,
         };
-        let mut out = format!("  {} {}", quote_if_needed(&c.name), shown);
+        let mut out = format!(
+            "  {} {}",
+            krishiv_common::names::quote_if_needed(
+                &c.name,
+                krishiv_common::names::NameRule::Spark4
+            ),
+            shown
+        );
         if !c.nullable {
             out.push_str(" NOT NULL");
         }
@@ -1756,8 +1750,21 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
             .columns
             .iter()
             .map(|c| match &c.comment {
-                Some(m) => format!("  {} COMMENT {}", quote_if_needed(&c.name), sql_literal(m)),
-                None => format!("  {}", quote_if_needed(&c.name)),
+                Some(m) => format!(
+                    "  {} COMMENT {}",
+                    krishiv_common::names::quote_if_needed(
+                        &c.name,
+                        krishiv_common::names::NameRule::Spark4
+                    ),
+                    sql_literal(m)
+                ),
+                None => format!(
+                    "  {}",
+                    krishiv_common::names::quote_if_needed(
+                        &c.name,
+                        krishiv_common::names::NameRule::Spark4
+                    )
+                ),
             })
             .collect::<Vec<_>>()
             .join(",\n");
@@ -1799,7 +1806,10 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
                 t.layout
                     .partition_columns
                     .iter()
-                    .map(|c| quote_if_needed(c))
+                    .map(|c| krishiv_common::names::quote_if_needed(
+                        c,
+                        krishiv_common::names::NameRule::Spark4
+                    ))
                     .collect::<Vec<_>>()
                     .join(", ")
             ));

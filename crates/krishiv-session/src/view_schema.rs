@@ -539,12 +539,20 @@ fn view_ddl(entry: &CatalogTable, query_names: &[String]) -> String {
 /// The attribute `id` (named `name`) as Spark's `Attribute.sql` prints it: qualified by the table or subquery it
 /// was read from (a catalog table's qualifier is `spark_catalog.namespace.table`), bare when it was computed.
 fn attribute_sql(root: &Arc<LogicalPlan>, id: AttrId, name: &str, namespace: &str) -> String {
-    let column = crate::introspection::quote_if_needed(name);
+    let column =
+        krishiv_common::names::quote_if_needed(name, krishiv_common::names::NameRule::Spark4)
+            .into_owned();
     match qualifier(root, id, namespace) {
         Some(parts) => {
             let mut out: Vec<String> = parts
                 .iter()
-                .map(|p| crate::introspection::quote_if_needed(p))
+                .map(|p| {
+                    krishiv_common::names::quote_if_needed(
+                        p,
+                        krishiv_common::names::NameRule::Spark4,
+                    )
+                    .into_owned()
+                })
                 .collect();
             out.push(column);
             out.join(".")

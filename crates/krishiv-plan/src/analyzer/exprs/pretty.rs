@@ -150,7 +150,10 @@ pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> St
             format!(
                 "{} AS {}",
                 k[0],
-                crate::analyzer::pivot::quote_if_needed(&output.name)
+                krishiv_common::names::quote_if_needed(
+                    &output.name,
+                    krishiv_common::names::NameRule::Spark4
+                )
             )
         }
         ExprNode::Resolved(ResolvedExpr::StateInput { .. }) => k.join(", "),
