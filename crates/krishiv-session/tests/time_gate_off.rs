@@ -67,9 +67,25 @@ fn refuses_the_written_type_and_the_time_functions_with_the_key_off() {
         "SELECT time_trunc('HOUR', TIME'12:34:56')",
         // A field of a TIME lambda variable is gated as one of a column (review of #1133).
         "SELECT transform(array(TIME'12:00:00'), x -> hour(x))",
+        // So is a field of a TIME scalar subquery (review of #1133 at f209d15d9).
+        "SELECT hour((SELECT TIME'12:00:00'))",
+        "SELECT extract(MINUTE FROM (SELECT TIME'12:34:56'))",
     ] {
         assert_eq!(run(&s, q).unwrap_err(), "UNSUPPORTED_TIME_TYPE", "{q}");
     }
+}
+
+/// A field of a TIME a SQL function returns is gated as one of a column (review of #1133 at f209d15d9;
+/// the `EvalMode` arm itself is covered by the analyzer's unit test).
+#[test]
+fn refuses_a_field_of_a_time_sql_function_result_with_the_key_off() {
+    let s = Session::new().unwrap();
+    block_on(s.sql("CREATE TEMPORARY FUNCTION krishiv_t() RETURNS TIME RETURN TIME'12:34:56'"))
+        .unwrap();
+    assert_eq!(
+        run(&s, "SELECT minute(krishiv_t())").unwrap_err(),
+        "UNSUPPORTED_TIME_TYPE"
+    );
 }
 
 /// The first column of the first row of each query: the Spark 4.2.0 and 4.3.0 answers with the key off
