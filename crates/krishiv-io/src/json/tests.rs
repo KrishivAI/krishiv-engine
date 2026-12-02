@@ -424,6 +424,11 @@ fn tokenizer_options_change_the_syntax() {
         panic!("object")
     };
     assert_eq!(o.fields[0].1, JVal::Str("b'c".to_owned()));
+    // Spark's default is on (S4-R-1); an explicit false refuses them.
+    let default = syntax_of(&serde_json::json!({}));
+    assert!(parse_line("{'a':'b'}", default).is_ok());
+    let off = syntax_of(&serde_json::json!({"allowSingleQuotes": "false"}));
+    assert!(parse_line("{'a':'b'}", off).is_err());
     // Leading zeros.
     let zeros = syntax_of(&serde_json::json!({"allowNumericLeadingZeros": "true"}));
     assert!(matches!(
@@ -1098,6 +1103,15 @@ fn dropped_records_keep_their_row_index_across_splits() {
     halves.extend(indexes(ByteRange::new(18, size)));
     halves.sort_unstable();
     assert_eq!(halves, want);
+}
+
+#[test]
+fn only_json_white_space_hides_a_comment_only_line() {
+    // Spark's parser skips space, tab, CR and LF: a vertical tab before a comment is a malformed record.
+    let syntax = syntax_of(&serde_json::json!({ "allowComments": "true" }));
+    assert!(super::decode::no_record(" \t\r// c", syntax));
+    assert!(!super::decode::no_record("\u{b}// c", syntax));
+    assert!(!super::decode::no_record("\u{0}", syntax));
 }
 
 #[test]

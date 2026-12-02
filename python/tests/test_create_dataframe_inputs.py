@@ -536,6 +536,18 @@ def test_arrow_nested_dst_times_raise(new_york, wall, array):
         new_york.createDataFrame(pa.table({"c": array(wall)}))
 
 
+def test_arrow_null_parent_and_sliced_rows_hide_skipped_times(new_york):
+    ok = dt.datetime(2024, 3, 11, 12, 0)
+    struct = pa.array([{"t": SKIPPED}, {"t": ok}], pa.struct([("t", pa.timestamp("us"))]))
+    hidden = pa.StructArray.from_arrays([pa.array([SKIPPED, ok])], names=["t"], mask=pa.array([True, False]))
+    sliced = pa.array([[SKIPPED], [ok]]).slice(1)
+    sliced_map = pa.array([[("k", SKIPPED)], [("k", ok)]], pa.map_(pa.string(), pa.timestamp("us"))).slice(1)
+    for column in (hidden, sliced, sliced_map):
+        assert new_york.createDataFrame(pa.table({"c": column})).count() == len(column)
+    with pytest.raises(pa.ArrowInvalid, match="America/New_York"):
+        new_york.createDataFrame(pa.table({"c": struct}))
+
+
 def test_dst_times_that_stay_timestamp_ntz_are_kept(new_york):
     table = pa.table({"t": pa.array([SKIPPED, REPEATED])})
     df = new_york.createDataFrame(table, "t timestamp_ntz")
