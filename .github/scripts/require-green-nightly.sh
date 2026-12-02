@@ -85,9 +85,10 @@ exact_run_decides() {
 
 # The candidate list is read BEFORE the exact-commit checks, so a run on the commit that completes meanwhile is seen by
 # them and cannot be outvoted by an older green scheduled run. Scheduled runs on main only, filtered in the request.
+runs_failed=0
 runs=$(gh api "$nightly?status=completed&event=schedule&branch=main&per_page=30" \
   --jq '.workflow_runs[] | select(.event == "schedule" and .head_branch == "main") | [.id, .head_sha, .html_url, .event] | @tsv') \
-  || { echo "::error::could not list the scheduled nightly runs"; exit 1; }
+  || runs_failed=1 # fatal only when the exact-commit checks below do not decide
 
 rc=0; exact_run_decides "$GITHUB_SHA" || rc=$?
 [ "$rc" = 0 ] && exit 0
@@ -104,6 +105,10 @@ if [ "$publish_tag" = 1 ]; then
   if [ "$rc" = 0 ]; then echo "$GITHUB_SHA is one .github-only commit on $parent"; exit 0; fi
 fi
 
+if [ "$runs_failed" = 1 ]; then
+  echo "::error::could not list the scheduled nightly runs"
+  exit 1
+fi
 if [ -z "$runs" ]; then
   echo "::error::no completed scheduled nightly run on main and none on the release commit; run the nightly on the release commit and retry"
   exit 1

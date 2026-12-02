@@ -54,7 +54,7 @@ ruff_check() {
 # .github tree. KRISHIV_HOOKS_FULL=1 runs the whole workspace; KRISHIV_SKIP_TESTS=1
 # skips the tests.
 scoped_checks() {
-  changed=$(git diff --name-only --diff-filter=ACMRD "$1" "$2" 2>/dev/null || true)
+  changed=$(git diff --name-only --no-renames --diff-filter=ACMRD "$1" "$2" 2>/dev/null || true)
   [ -n "$changed" ] || return 0
   if printf '%s\n' "$changed" | command grep -q '^\.github/'; then
     cargo xtask workflow-lint </dev/null || return 1

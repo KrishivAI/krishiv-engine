@@ -11,7 +11,8 @@ allow=${KRISHIV_ALLOWED_EMAILS_FILE:-$root/.githooks/allowed-emails.txt}
 [ -r "$allow" ] || { echo "identity check: allowlist $allow is missing" >&2; exit 1; }
 
 allowed() {
-  want=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  want=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
+  [ -n "$want" ] || return 1 # an empty address would match the allowlist's blank lines
   sed -e 's/#.*//' -e 's/[[:space:]]//g' "$allow" | grep -qxF -- "$want"
 }
 
@@ -28,13 +29,14 @@ if [ "${1:-}" = message ]; then
   # emails inside < > of the trailer lines (comment lines of the message template are ignored)
   trailers=$(grep -v '^#' "$2" | grep -iE '^(signed-off-by|co-authored-by):' || true)
   if [ -n "$trailers" ]; then
-    # shellcheck disable=SC2162
-    printf '%s\n' "$trailers" | while IFS= read line; do
+    # one "kind<TAB>email" line per trailer, held in a variable (no temporary file)
+    pairs=$(printf '%s\n' "$trailers" | while IFS= read -r line; do
       email=$(printf '%s' "$line" | sed -n 's/^[^<]*<\([^>]*\)>.*$/\1/p')
       printf '%s\t%s\n' "${line%%:*}" "$email"
-    done > "${TMPDIR:-/tmp}/krishiv-identity.$$"
-    while IFS='	' read -r kind email; do check "$kind trailer" "$email"; done < "${TMPDIR:-/tmp}/krishiv-identity.$$"
-    rm -f "${TMPDIR:-/tmp}/krishiv-identity.$$"
+    done)
+    while IFS='	' read -r kind email; do check "$kind trailer" "$email"; done <<EOF
+$pairs
+EOF
   fi
 fi
 
