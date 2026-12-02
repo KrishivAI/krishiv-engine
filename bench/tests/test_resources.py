@@ -250,7 +250,7 @@ def _run_fake_suite(monkeypatch: pytest.MonkeyPatch, cold: bool) -> tuple[dict, 
     monkeypatch.setattr(runner, "load_queries", lambda *a, **k: [Query("q01", "select 1", "tpch")])
     monkeypatch.setattr(runner, "dataset_provenance", lambda *a, **k: {})  # would run tpchgen-cli
     monkeypatch.setattr(runner, "evict_page_cache", lambda root: evicted.append(root))
-    out = runner.run_suite("fake", "tpch", 1, iterations=2, warmup=1, cold=cold)
+    out = runner.run_suite("fake", "tpch", 1, iterations=2, warmup=1, cold=cold, min_mem_avail=None)
     return json.loads(out.read_text()), evicted
 
 
