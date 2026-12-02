@@ -3,6 +3,8 @@
 //! real Spark 4.3.0 run: `tests/fixtures/spark-4.3.0/json-path-goldens.json`
 //! (generator `tests/scripts/gen_json_path_goldens.py`).
 
+// Reads the fixture file, which Miri's isolation refuses.
+#![cfg(not(miri))]
 #![expect(
     clippy::unwrap_used,
     reason = "test helpers outside #[test] fns fail loudly"
