@@ -10,7 +10,7 @@ systems (Kafka, catalogs) see [Connectors](../connectors/index.md).
 
 ## Formats
 
-**Source** means `spark.read` and SQL `SELECT ... FROM format.\`path\`` read it; **sink** means `df.write` and `INSERT` write it.
+**Source** means `spark.read` and SQL ``SELECT ... FROM format.`path` `` read it; **sink** means `df.write` and `INSERT` write it.
 All five formats are batch only and are in every wheel, binary and Docker image. The list is the engine's registry: the
 build checks that each registered format has a page here (`cargo xtask docs-io --check`).
 

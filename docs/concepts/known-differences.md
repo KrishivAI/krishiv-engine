@@ -1088,7 +1088,7 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the
   0.3.0 file readers, so every file was read. Filter the file list yourself (pass the paths, or a glob in the
   path). A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
-- **Inference time of a JSON file** (QA2-13): schema inference reads the file; a day of GH Archive 
+- **Inference time of a JSON file** (QA2-13): schema inference reads the file; a day of GH Archive
   took 12 minutes. Pass a schema.
 - **`session_window` by position, alias or `GROUP BY ALL`** (QA3-21) does not merge the sessions in 0.3.0 (no error).
   Write the `session_window(..)` call in the `GROUP BY`.
