@@ -231,44 +231,114 @@ fn check_glob_pattern(glob: &str) -> std::result::Result<(), GlobError> {
     check_ranges(&chars)
 }
 
-/// re2j's check of the ranges in each character class of the regex Hadoop builds (`[!` becomes
-/// `[^`, a leading `]` is a member, `-` first or last is a member): a range whose end comes
-/// before its start is `invalid character class range` (Spark 4.3.0: `[z-a]*`, `x[9-0]`).
-fn check_ranges(chars: &[char]) -> std::result::Result<(), GlobError> {
-    // One member at `i`: its char and the index after it (an escape is the char it escapes).
-    let member = |i: usize| match chars.get(i) {
-        Some('\\') => chars.get(i + 1).map(|&c| (c, i + 2)),
+/// The regex Hadoop 3.4's `GlobPattern.set` builds from a glob that passed its own checks: `*` is
+/// `.*`, `?` is `.`, `[!` is `[^`, a `^` in a set is escaped, `{a,b}` is `(?:a|b)`, and `.$()|+`
+/// are escaped.
+fn hadoop_regex(glob: &[char]) -> Vec<char> {
+    let mut out = Vec::with_capacity(glob.len() + 8);
+    let (mut set_open, mut curly_open) = (false, 0usize);
+    let mut i = 0;
+    while i < glob.len() {
+        let c = glob[i];
+        match c {
+            '\\' => {
+                out.push(c);
+                if let Some(&n) = glob.get(i + 1) {
+                    out.push(n);
+                }
+                i += 2;
+                continue;
+            }
+            '.' | '$' | '(' | ')' | '|' | '+' => out.push('\\'),
+            '*' => out.push('.'),
+            '?' => {
+                out.push('.');
+                i += 1;
+                continue;
+            }
+            '{' => {
+                out.extend("(?:".chars());
+                curly_open += 1;
+                i += 1;
+                continue;
+            }
+            ',' if curly_open > 0 => {
+                out.push('|');
+                i += 1;
+                continue;
+            }
+            '}' if curly_open > 0 => {
+                curly_open -= 1;
+                out.push(')');
+                i += 1;
+                continue;
+            }
+            '[' => set_open = true,
+            '^' if set_open => out.push('\\'),
+            '!' => {
+                out.push(if set_open && i > 0 && glob[i - 1] == '[' {
+                    '^'
+                } else {
+                    '!'
+                });
+                i += 1;
+                continue;
+            }
+            ']' => set_open = false,
+            _ => {}
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// re2j's checks of the character classes in the regex Hadoop builds (Spark 4.3.0 runs,
+/// `tests/scripts/path_glob_filter_probe.scala`): after `[` and an optional `^`, a leading `]` is
+/// a member, `-` first or last is a member, an escaped character is one member; a range whose end
+/// comes before its start is `invalid character class range` (`[z-a]*`; `[z-?]*` is `z-.`), and a
+/// class with no closing `]` is `missing closing ]` with the regex from its `[` (`[]*` is `[].*`).
+fn check_ranges(glob: &[char]) -> std::result::Result<(), GlobError> {
+    let re = hadoop_regex(glob);
+    let text = |from: usize, to: usize| -> String { re[from..to].iter().collect() };
+    // One member at `i`: its character and the index after it.
+    let member = |i: usize| match re.get(i) {
+        Some('\\') => re.get(i + 1).map(|&c| (c, i + 2)),
         Some(&c) => Some((c, i + 1)),
         None => None,
     };
     let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
+    while i < re.len() {
+        match re[i] {
             '\\' => i += 2,
             '[' => {
+                let start = i;
+                let missing = || {
+                    GlobError::Illegal(format!("missing closing ]: `{}`", text(start, re.len())))
+                };
                 i += 1;
-                if chars.get(i) == Some(&'!') {
+                if re.get(i) == Some(&'^') {
                     i += 1;
                 }
                 let mut first = true;
-                while let Some(&c) = chars.get(i) {
-                    if c == ']' && !first {
-                        break;
+                loop {
+                    match re.get(i) {
+                        None => return Err(missing()),
+                        Some(']') if !first => break,
+                        Some(_) => {}
                     }
                     first = false;
                     let Some((lo, next)) = member(i) else {
-                        return Ok(());
+                        return Err(missing());
                     };
-                    if chars.get(next) == Some(&'-')
-                        && chars.get(next + 1).is_some_and(|&c| c != ']')
-                    {
+                    if re.get(next) == Some(&'-') && re.get(next + 1).is_some_and(|&c| c != ']') {
                         let Some((hi, end)) = member(next + 1) else {
-                            return Ok(());
+                            return Err(missing());
                         };
                         if hi < lo {
-                            let text: String = chars[i..end].iter().collect();
                             return Err(GlobError::Illegal(format!(
-                                "invalid character class range: `{text}`"
+                                "invalid character class range: `{}`",
+                                text(i, end)
                             )));
                         }
                         i = end;
@@ -303,10 +373,15 @@ mod tests {
         assert_eq!(illegal("a\\"), "Missing escaped character at pos 2: `a\\`");
         assert_eq!(illegal("o\\ld*"), "invalid escape sequence: `\\l`");
         assert_eq!(check_glob_pattern("\\d*"), Err(GlobError::RegexEscape('d')));
-        // Spark 4.3.0 (`~/krishiv-data/tmp/perf4-glob-probe/p.scala`): reversed ranges.
+        // Spark 4.3.0 (`tests/scripts/path_glob_filter_probe.scala`): class ranges and unclosed classes.
         assert_eq!(illegal("[z-a]*"), "invalid character class range: `z-a`");
         assert_eq!(illegal("[!z-a]*"), "invalid character class range: `z-a`");
         assert_eq!(illegal("x[9-0]"), "invalid character class range: `9-0`");
+        assert_eq!(illegal("[z-?]*"), "invalid character class range: `z-.`");
+        assert_eq!(illegal("[a-*]*"), "invalid character class range: `a-.`");
+        assert_eq!(illegal("[]*"), "missing closing ]: `[].*`");
+        assert_eq!(illegal("[!]*"), "missing closing ]: `[^].*`");
+        assert_eq!(illegal("[]"), "missing closing ]: `[]`");
         for ok in [
             "a}b*",
             "^o*",
@@ -315,6 +390,8 @@ mod tests {
             "[a-a]*",
             "[-a]*",
             "[]-a]*",
+            "[?-a]*",
+            "[x\\-a]*",
             "[]]*",
             "q\\[1\\]*",
             "{}ab*",
