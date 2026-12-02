@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_io::split::FilePartition;
 use krishiv_io::{
@@ -511,6 +511,31 @@ impl MemoryScan {
         g.returned
             .fetch_add(piece.num_rows() as u64, Ordering::Relaxed);
         Ok(Some(piece))
+    }
+}
+
+/// The projection a scan is asked for: `projection`, unless `table` repeats a column name and the
+/// projection is every column in table order, which names none (a projection by name cannot tell
+/// two columns of one name apart: a Connect `createDataFrame` with a repeated name).
+pub(crate) fn named_projection(
+    table: &Schema,
+    projection: &[ColumnPath],
+) -> Option<Vec<ColumnPath>> {
+    let fields = table.fields();
+    let repeated = fields
+        .iter()
+        .enumerate()
+        .any(|(i, f)| fields[..i].iter().any(|g| g.name() == f.name()));
+    let whole = repeated
+        && projection.len() == fields.len()
+        && projection
+            .iter()
+            .zip(fields.iter())
+            .all(|(p, f)| p.root() == f.name().as_str());
+    if whole {
+        None
+    } else {
+        Some(projection.to_vec())
     }
 }
 
