@@ -141,6 +141,38 @@ fn combines_aggregates_groups_and_sorts_a_time_with_the_key_off() {
             "SELECT map_keys(map(a, 1)) FROM VALUES (TIME'10:00:00') v(a)",
             "[10:00:00]",
         ),
+        (
+            "SELECT max(a) FROM VALUES (TIME'10:00:00'), (TIME'09:00:00') v(a)",
+            "10:00:00",
+        ),
+        (
+            "SELECT collect_list(a) FROM VALUES (TIME'10:00:00'), (TIME'09:00:00') v(a)",
+            "[10:00:00, 09:00:00]",
+        ),
+        (
+            "SELECT struct(a) FROM VALUES (TIME'10:00:00') v(a)",
+            "{a: 10:00:00}",
+        ),
+        (
+            "SELECT array(a, b) FROM VALUES (TIME'10:00:00', TIME'09:00:00') v(a, b)",
+            "[10:00:00, 09:00:00]",
+        ),
+        (
+            "SELECT map(a, b) FROM VALUES (TIME'10:00:00', TIME'09:00:00') v(a, b)",
+            "{10:00:00: 09:00:00}",
+        ),
+        (
+            "SELECT if(a > b, a, b) FROM VALUES (TIME'10:00:00', TIME'09:00:00') v(a, b)",
+            "10:00:00",
+        ),
+        (
+            "SELECT nullif(a, b) FROM VALUES (TIME'10:00:00', TIME'09:00:00') v(a, b)",
+            "10:00:00",
+        ),
+        (
+            "SELECT nullif(a, a) FROM VALUES (TIME'10:00:00') v(a)",
+            "NULL",
+        ),
     ] {
         assert_eq!(run(&s, q), Ok(want.to_owned()), "{q}");
     }
@@ -182,4 +214,27 @@ fn set_shows_the_gate_as_spark_does() {
         Ok("10:00:00".to_owned())
     );
     assert_eq!(run(&s, "SELECT hour(TIME'10:00:00')"), Ok("10".to_owned()));
+}
+
+/// `make_timestamp`, `make_timestamp_ltz` and their `try_` forms take a `DATE` and a `TIME` with the key off
+/// (Spark 4.2.0 and 4.3.0, session time zone UTC: 06:30:45 local, 14:30:45 for Los Angeles).
+#[test]
+fn builds_a_timestamp_from_a_date_and_a_time_with_the_key_off() {
+    let s = Session::new().unwrap();
+    run(&s, "SET spark.sql.session.timeZone=UTC").unwrap();
+    for f in [
+        "make_timestamp",
+        "try_make_timestamp",
+        "make_timestamp_ltz",
+        "try_make_timestamp_ltz",
+    ] {
+        for (zone, want) in [
+            ("", "2014-12-28 06:30:45"),
+            (", 'America/Los_Angeles'", "2014-12-28 14:30:45"),
+        ] {
+            // As a string, the way Spark shows a `TIMESTAMP` in the session time zone.
+            let q = format!("SELECT string({f}(DATE'2014-12-28', TIME'6:30:45'{zone}))");
+            assert_eq!(run(&s, &q), Ok(want.to_owned()), "{q}");
+        }
+    }
 }

@@ -550,14 +550,6 @@ fn spark_aliases_map_to_krishiv_keys() {
     );
     assert_eq!(c.set("spark.sql.ansi.enabled", "false").unwrap(), None);
     assert_eq!(c.get(&ANSI_ENABLED), Some(&ConfigValue::Bool(false)));
-    // Spark's `TIME` gate: off by default, a boolean, set under its Spark name.
-    assert_eq!(c.get(&TIME_TYPE), Some(&ConfigValue::Bool(false)));
-    assert!(c.set("spark.sql.timeType.enabled", "maybe").is_err());
-    assert_eq!(c.set("spark.sql.timeType.enabled", "true").unwrap(), None);
-    assert_eq!(c.get(&TIME_TYPE), Some(&ConfigValue::Bool(true)));
-    // The same entry under its Krishiv name.
-    c.set("krishiv.sql.timeType.enabled", "false").unwrap();
-    assert_eq!(c.get(&TIME_TYPE), Some(&ConfigValue::Bool(false)));
     assert_eq!(
         c.get(&IO_TEXT_SECOND_OFFSETS),
         Some(&ConfigValue::Bool(true))
@@ -973,6 +965,7 @@ mod delta;
 mod derived_keys;
 mod iceberg;
 mod optimizer_sharing;
+mod time_type;
 
 #[test]
 fn semi_anti_join_order_defaults_on_and_is_user_settable() {
