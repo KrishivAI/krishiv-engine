@@ -348,32 +348,6 @@ fn errors_follow_spark() {
 }
 
 #[test]
-fn dropping_the_future_stops_a_script() {
-    let s = Session::new().unwrap();
-    rows(&s, "DECLARE counter INT DEFAULT 0");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    // Run the endless script for a short while, then drop it.
-    runtime.block_on(async {
-        let work =
-            s.sql("BEGIN WHILE TRUE DO SET session.counter = session.counter + 1; END WHILE; END");
-        let timeout = tokio::time::sleep(std::time::Duration::from_millis(300));
-        tokio::pin!(work);
-        tokio::pin!(timeout);
-        futures::future::select(work, timeout).await;
-    });
-    let first = rows(&s, "SELECT counter");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(
-        rows(&s, "SELECT counter"),
-        first,
-        "the script kept running after it was dropped"
-    );
-}
-
-#[test]
 fn review_findings_stay_fixed() {
     let s = Session::new().unwrap();
     // An empty loop body still yields: dropping the future stops it (the process's CPU time shows
