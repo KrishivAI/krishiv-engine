@@ -1230,6 +1230,7 @@ fn order_and_restrict(
         } else {
             false
         };
+        let unordered = Arc::clone(&root);
         let (ordered, trees) = join_order::reorder(&root, stats, propagate, joins, &mut memo);
         notes = trees;
         t.step("JoinOrder", round, "JoinOrder", &root, &ordered);
@@ -1305,6 +1306,17 @@ fn order_and_restrict(
                 tidied
             }
         };
+        // Ordering can form the tree a semi or anti join moves through (`(A x B) join C` ordered
+        // into `A x (B join C)` gives the join an input holding every column it reads): the round
+        // is then not the last, or a second optimization would make the move.
+        if done
+            && options.semi_join_through_join
+            && joins.semi_through_join
+            && !Arc::ptr_eq(&root, &unordered)
+        {
+            let moved = semi_through_join::rewrite(Arc::clone(&root), stats, propagate)?;
+            done = Arc::ptr_eq(&moved, &root);
+        }
         if done {
             break;
         }
