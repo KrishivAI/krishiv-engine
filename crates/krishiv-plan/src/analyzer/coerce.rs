@@ -1600,6 +1600,19 @@ pub(super) enum BadCast {
     Conf,
 }
 
+/// Whether a cast of a non-NULL `from` value to `to` in `mode` may yield NULL: what Spark's
+/// `Cast.nullable` adds to its child's (`forceNullable` in every mode but `TRY_CAST`, which is
+/// nullable unless an up-cast). The analyzer types a cast's nullability with it; the executor's
+/// cast reports the same flag, so a union's branches agree with the plan.
+#[must_use]
+pub fn cast_may_yield_null(from: &DataType, to: &DataType, mode: CastMode) -> bool {
+    if mode == CastMode::Try {
+        try_nullable(from, to)
+    } else {
+        force_nullable(from, to)
+    }
+}
+
 /// Whether Spark refuses a cast of `from` to `to` in every mode, with no suggestion (`CAST_WITHOUT_SUGGESTION`):
 /// what a lowering can check before the analyzer runs (the most lenient mode refuses it).
 #[must_use]
