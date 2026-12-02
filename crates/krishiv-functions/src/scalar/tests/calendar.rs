@@ -606,14 +606,22 @@ fn convert_timezone_resolves_literal_zones_when_bound() {
     // Midnight in Brussels (UTC+01:00 in January) is 15:00 the day before
     // in Los Angeles (UTC-08:00).
     assert_eq!(stamp_values(&out), [Some(-9 * 3_600_000_000)]);
-    // Text no zone id can have is INVALID_TIMEZONE.
-    let e = bind_scalar(
+    // Text no zone id can have is INVALID_TIMEZONE for a row that reads it, and
+    // the binding alone raises nothing (Spark 4.2.0 and 4.3.0 runs).
+    let f = bind_scalar(
         "convert_timezone",
         &[zone("UTC"), zone(""), wall.into()],
         &BindOptions::new(),
     )
-    .unwrap_err();
+    .unwrap();
+    let (utc, none) = (strs(&[Some("UTC")]), strs(&[Some("")]));
+    let e = f
+        .invoke(&[lit(&utc), lit(&none), col(&walls)], 1)
+        .unwrap_err();
     assert_eq!(class(&e), ErrorClass::InvalidTimezone);
+    let nulls = ntz(&[None]);
+    let out = f.invoke(&[lit(&utc), lit(&none), col(&nulls)], 1).unwrap();
+    assert_eq!(stamp_values(&out), [None]);
 }
 
 #[test]
@@ -703,13 +711,19 @@ fn datetime_overflow_is_null_without_ansi() {
 #[test]
 fn zone_text_is_resolved_or_refused() {
     let t = ltz(&[Some(0)]);
+    // A literal zone is read by the first row that has a timestamp, not by the
+    // binding (Spark 4.2.0 and 4.3.0 runs).
     let bind_zone = |zone: &str| {
         let z = strs(&[Some(zone)]);
         bind_scalar(
             "from_utc_timestamp",
-            &[t.data_type().clone().into(), BindArg::Literal(z)],
+            &[
+                t.data_type().clone().into(),
+                BindArg::Literal(Arc::clone(&z)),
+            ],
             &BindOptions::new(),
-        )
+        )?
+        .invoke(&[col(&t), lit(&z)], 1)
     };
     for ok in [
         "UTC",

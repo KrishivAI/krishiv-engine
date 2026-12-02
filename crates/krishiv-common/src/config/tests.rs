@@ -420,12 +420,16 @@ fn invalid_values_are_typed_errors() {
         ("spark.sql.legacy.ctePrecedencePolicy", "sometimes"),
     ] {
         let e = c.set(k, v).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivInvalidConfigValue,
-            "{k}"
-        );
-        assert_eq!(e.sql_state(), Some("22023"));
+        // A Spark key fails with Spark's class and state (Spark 4.2.0 and 4.3.0 runs).
+        let (class, state) = match k {
+            "spark.sql.ansi.enabled" => (ErrorClass::InvalidConfValueTypeMismatch, "22022"),
+            "spark.sql.legacy.ctePrecedencePolicy" => {
+                (ErrorClass::InvalidConfValueOutOfRangeOfOptions, "22022")
+            }
+            _ => (ErrorClass::KrishivInvalidConfigValue, "22023"),
+        };
+        assert_eq!(e.error_class(), class, "{k}");
+        assert_eq!(e.sql_state(), Some(state), "{k}");
     }
     // A failed set leaves the previous value in place.
     assert_eq!(c.get(&ANSI_ENABLED), Some(&ConfigValue::Bool(true)));
@@ -929,11 +933,12 @@ fn positive_ints_reject_zero_and_negatives() {
         let mut c = Config::new();
         for bad in ["0", "-3", "x"] {
             let e = c.set(key, bad).unwrap_err();
-            assert_eq!(
-                e.error_class(),
-                crate::error::ErrorClass::KrishivInvalidConfigValue,
-                "{key}={bad}"
-            );
+            let class = if bad == "x" {
+                crate::error::ErrorClass::InvalidConfValueTypeMismatch
+            } else {
+                crate::error::ErrorClass::InvalidConfValueRequirement
+            };
+            assert_eq!(e.error_class(), class, "{key}={bad}");
         }
         assert!(c.set(key, "4").is_ok());
     }

@@ -509,6 +509,24 @@ impl Resolver<'_> {
                     if op.quantified_like().is_some() {
                         return self.like_quantified_call(op, e, &kids[..n]);
                     }
+                    // `and`, `or` and `between` are callable by name and take exactly
+                    // their operands (Spark 4.2.0 and 4.3.0 runs).
+                    if let Some(want) = match op {
+                        Builtin::And | Builtin::Or => Some(2),
+                        Builtin::Between => Some(3),
+                        _ => None,
+                    } && n != want
+                    {
+                        return Err(AnalysisError::new(
+                            WrongNumArgsWithoutSuggestion {
+                                function_name: format!("`{}`", op.name()),
+                                expected_num: want.to_string(),
+                                actual_num: n.to_string(),
+                                docroot: SPARK_DOC_ROOT.to_owned(),
+                            },
+                            e.origin,
+                        ));
+                    }
                     return self.operator_call(op, e.origin, &kids[..n]);
                 }
                 let mut entry = if session_qualified {
