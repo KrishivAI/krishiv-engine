@@ -140,6 +140,7 @@ mod tests {
     /// Spark 3.5.9 and 4.3.0 runs: an ending past the window is not seen, and the window counts
     /// UTF-16 code units, not bytes or characters.
     #[test]
+    #[cfg_attr(miri, ignore = "million-character inputs are too slow for miri")]
     fn the_ending_is_looked_for_in_the_first_window_alone() {
         let after = |first: String, eol: &str| Newline::of(&format!("{first}{eol}a{eol}"));
         let h = |n: usize| "h".repeat(n);
