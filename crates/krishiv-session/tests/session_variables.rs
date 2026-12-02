@@ -1626,3 +1626,20 @@ fn a_variable_may_be_named_var() {
     let df = block_on(s.sql("SELECT IDENTIFIER(var) FROM VALUES(1) AS T(c1)")).unwrap();
     assert_eq!(block_on(df.collect()).unwrap()[0].num_rows(), 1);
 }
+
+#[test]
+fn values_default_keeps_limit_and_offset() {
+    let s = session();
+    block_on(s.sql("DECLARE OR REPLACE VARIABLE v INT DEFAULT 5")).unwrap();
+    block_on(s.sql("SET VARIABLE v = 9")).unwrap();
+    block_on(s.sql("SET VARIABLE (v) = (VALUES(DEFAULT) LIMIT 0)")).unwrap();
+    let (_, found) = rows(&s, "SELECT v");
+    assert_eq!(found, [vec!["NULL".to_owned()]]);
+    block_on(s.sql("SET VARIABLE v = 9")).unwrap();
+    block_on(s.sql("SET VARIABLE (v) = (VALUES(DEFAULT) OFFSET 1)")).unwrap();
+    let (_, found) = rows(&s, "SELECT v");
+    assert_eq!(found, [vec!["NULL".to_owned()]]);
+    block_on(s.sql("SET VARIABLE (v) = (VALUES(DEFAULT))")).unwrap();
+    let (_, found) = rows(&s, "SELECT v");
+    assert_eq!(found, [vec!["5".to_owned()]]);
+}

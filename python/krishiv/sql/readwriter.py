@@ -120,9 +120,20 @@ class DataFrameReader:
         native.schema()  # as Spark resolves the relation at the read: a missing path raises here (PY-080)
         return DataFrame(native, self._session)
 
-    def parquet(self, *paths: str) -> DataFrame:
-        """Reads Parquet file(s) at ``paths``."""
-        return self.load(list(paths), format="parquet")
+    def parquet(self, *paths: str, **options: object) -> DataFrame:
+        """Reads Parquet file(s) at ``paths``. As PySpark's: only the options below are read from
+        ``options``, and one given as ``None`` is not set."""
+        names = (
+            "mergeSchema",
+            "pathGlobFilter",
+            "recursiveFileLookup",
+            "modifiedBefore",
+            "modifiedAfter",
+            "datetimeRebaseMode",
+            "int96RebaseMode",
+        )
+        given = {k: options[k] for k in names if options.get(k) is not None}
+        return self.load(list(paths), format="parquet", **given)
 
     def csv(self, path: str | list[str], **options: object) -> DataFrame:
         """Reads CSV file(s) at ``path``."""

@@ -777,7 +777,7 @@ fn binary_as_string() {
             .clone()
     };
     assert_eq!(read(&env.options(&[])), DataType::BinaryView);
-    let o = env.options(&[("binaryAsString", "true")]);
+    let o = env.options(&[("spark.sql.parquet.binaryAsString", "true")]);
     assert_eq!(read(&o), DataType::Utf8View);
     let out = env
         .scan(
