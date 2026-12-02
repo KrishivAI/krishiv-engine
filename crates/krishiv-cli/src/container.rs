@@ -198,7 +198,8 @@ fn self_signed(host: &str) -> Result<(String, String), String> {
         names.push(host.to_owned());
     }
     let mut params = rcgen::CertificateParams::new(names).map_err(fail)?;
-    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    // No keyUsage extension: a self-signed leaf the client trusts as its own anchor fails OpenSSL/BoringSSL's
+    // issuer check ("unable to get local issuer certificate") when keyUsage lacks keyCertSign.
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     params.distinguished_name = rcgen::DistinguishedName::new();
     params
