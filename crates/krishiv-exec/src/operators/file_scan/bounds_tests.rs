@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The scan's global state fills a sorted-runs aggregate's key bounds cell
+//! (design `P3-sortagg-morsel-runs.md` §2).
+
+use std::sync::Arc;
+
+use arrow_array::{ArrayRef, BooleanArray, Int32Array, Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+use krishiv_io::key_bounds::KeyBoundsRefusal;
+use krishiv_io::{
+    CmpOp, Collation, ColumnPath, FieldMapping, FileFormat, FileRef, FormatOptions, IoConfig,
+    IoContext, IoScheduler, PushdownExpr, ScalarValue, ScanOptions, StoreId,
+};
+use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};
+use object_store::memory::InMemory;
+use object_store::path::Path;
+use object_store::{ObjectStore, ObjectStoreExt};
+
+use super::FileScan;
+use crate::operator::Source;
+use crate::operators::{
+    BoundsRefusal, FnPredicate, PushedFilter, ScanPushdowns, SortedBounds, SortedBoundsTarget,
+};
+use crate::{
+    ExecConfig, ExecutorConfig, OperatorId, QueryContext, QueryId, TaskContext, TokioExecutor,
+    WorkloadClass,
+};
+use krishiv_io::parquet::ParquetFormat;
+use krishiv_io::split::SplitConfig;
+
+/// A file of `keys` as a column `k` of type `dt`, in row groups of `group` rows.
+fn parquet(keys: &[i64], group: usize, dt: &DataType) -> Vec<u8> {
+    let schema = Arc::new(Schema::new(vec![Field::new("k", dt.clone(), true)]));
+    let keys: ArrayRef = match dt {
+        DataType::Int32 => Arc::new(Int32Array::from_iter_values(
+            keys.iter().map(|&k| i32::try_from(k).unwrap_or(i32::MAX)),
+        )),
+        _ => Arc::new(Int64Array::from(keys.to_vec())),
+    };
+    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![keys])
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    let mut enc =
+        ParquetFormat::encoder_with(&schema, &o, |p| p.set_max_row_group_row_count(Some(group)))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+    let mut bytes = Vec::new();
+    enc.write(&batch).unwrap_or_else(|e| unreachable!("{e}"));
+    while let Some(b) = enc.take_bytes() {
+        bytes.extend_from_slice(&b);
+    }
+    bytes.extend_from_slice(&enc.finish().unwrap_or_else(|e| unreachable!("{e}")).tail);
+    bytes
+}
+
+/// What one scan under test reads and how.
+struct Case<'a> {
+    /// The files' keys.
+    files: &'a [&'a [i64]],
+    /// Rows per row group.
+    group: usize,
+    /// The files' column type.
+    file_type: DataType,
+    /// The scan's column, `k` unless the files lack it.
+    column: &'a str,
+    /// How many files' footers are cached.
+    cached: usize,
+    mapping: FieldMapping,
+    filters: Vec<PushedFilter>,
+}
+
+impl<'a> Case<'a> {
+    fn new(files: &'a [&'a [i64]], group: usize) -> Self {
+        Self {
+            files,
+            group,
+            file_type: DataType::Int64,
+            column: "k",
+            cached: files.len(),
+            mapping: FieldMapping::ByName {
+                case_sensitive: false,
+            },
+            filters: Vec::new(),
+        }
+    }
+}
+
+/// What the cell holds after the global state of `case`'s scan was made.
+fn filled(case: Case<'_>) -> Arc<SortedBounds> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let store = Arc::new(InMemory::new());
+    let id = StoreId::new("memory://bounds");
+    let sched = IoScheduler::new(IoConfig::default());
+    sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
+    let io: IoContext = sched.context();
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        case.column,
+        DataType::Int64,
+        true,
+    )]));
+    let options = FormatOptions::defaults(ParquetFormat.options());
+    let mut files = Vec::new();
+    for (i, keys) in case.files.iter().enumerate() {
+        let bytes = parquet(keys, case.group, &case.file_type);
+        let path = Path::from(format!("t/f{i}.parquet"));
+        files.push(rt.block_on(async {
+            store
+                .put(&path, bytes.into())
+                .await
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            let meta = store
+                .head(&path)
+                .await
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            let file = FileRef::from_meta(id.clone(), &meta);
+            if i < case.cached {
+                io.read_metadata(
+                    &ParquetFormat,
+                    &file,
+                    ScanOptions::default().needs,
+                    &options,
+                )
+                .await
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            }
+            file
+        }));
+    }
+    let scan = FileScan::new(
+        Arc::new(ParquetFormat),
+        io,
+        schema,
+        files,
+        options,
+        ScanOptions::default(),
+        SplitConfig {
+            max_partition_bytes: 1 << 30,
+            open_cost_in_bytes: 0,
+            min_partition_num: 1,
+            max_partition_num: None,
+        },
+    );
+    let cell = Arc::new(SortedBounds::new());
+    let source = scan
+        .source(ScanPushdowns {
+            mapping: case.mapping,
+            filters: case.filters,
+            sorted_bounds: Some(SortedBoundsTarget {
+                column: ColumnPath::new(case.column),
+                cell: Arc::clone(&cell),
+            }),
+            ..ScanPushdowns::default()
+        })
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let root = TreePool::new(&MemoryConfig::default());
+    let q = QueryContext::new(
+        QueryId(1),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", None),
+    );
+    let exec =
+        TokioExecutor::new(&ExecutorConfig::default()).unwrap_or_else(|e| unreachable!("{e}"));
+    let ctx = TaskContext::new(q, exec, SpillOwner::new(), OperatorId(0), "op");
+    let _global = source
+        .global_state(&ctx)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    cell
+}
+
+#[test]
+fn sorted_row_groups_give_their_ranges() {
+    // Row groups [1, 3], [3, 6], [7, 9]: they touch at 3 only.
+    let cell = filled(Case::new(&[&[1, 2, 3, 3, 5, 6, 7, 8, 9]], 3));
+    assert_eq!(
+        cell.bounds().map(|b| b.ranges().to_vec()),
+        Some(vec![(1, 3), (3, 6), (7, 9)])
+    );
+}
+
+#[test]
+fn files_in_any_order_give_ascending_ranges() {
+    let cell = filled(Case::new(&[&[7, 8, 9], &[1, 2, 3]], 3));
+    assert_eq!(
+        cell.bounds().map(|b| b.ranges().to_vec()),
+        Some(vec![(1, 3), (7, 9)])
+    );
+}
+
+#[test]
+fn overlapping_row_groups_prove_nothing() {
+    let overlapping = Some(BoundsRefusal::Key(KeyBoundsRefusal::Overlapping));
+    let cell = filled(Case::new(&[&[1, 5, 2, 6]], 2));
+    assert!(cell.bounds().is_none());
+    assert_eq!(cell.refusal(), overlapping);
+    // Two files that interleave.
+    let cell = filled(Case::new(&[&[1, 5], &[2, 6]], 2));
+    assert_eq!(cell.refusal(), overlapping);
+}
+
+#[test]
+fn a_predicate_leaves_no_row_group_out() {
+    // `k > 8` prunes both overlapping row groups; readers prune on their
+    // own, so the proof covers them all the same.
+    let mut case = Case::new(&[&[1, 5, 2, 6, 9, 10]], 2);
+    case.filters = vec![PushedFilter::typed(
+        Arc::new(FnPredicate(|b: &RecordBatch| {
+            Ok(BooleanArray::from(vec![true; b.num_rows()]))
+        })),
+        PushdownExpr::Cmp {
+            column: ColumnPath::new("k"),
+            op: CmpOp::Gt,
+            value: ScalarValue::Int64(8),
+            collation: Collation::Utf8Binary,
+        },
+    )];
+    assert_eq!(
+        filled(case).refusal(),
+        Some(BoundsRefusal::Key(KeyBoundsRefusal::Overlapping))
+    );
+}
+
+#[test]
+fn an_uncached_footer_proves_nothing() {
+    let mut case = Case::new(&[&[1, 2, 3], &[4, 5, 6]], 3);
+    case.cached = 1;
+    assert_eq!(filled(case).refusal(), Some(BoundsRefusal::FooterNotCached));
+}
+
+#[test]
+fn another_file_type_proves_nothing() {
+    let mut case = Case::new(&[&[1, 2, 3, 4]], 2);
+    case.file_type = DataType::Int32;
+    assert_eq!(filled(case).refusal(), Some(BoundsRefusal::TypeDiffers));
+}
+
+#[test]
+fn a_file_without_the_column_proves_nothing() {
+    let mut case = Case::new(&[&[1, 2, 3, 4]], 2);
+    case.column = "other";
+    assert_eq!(
+        filled(case).refusal(),
+        Some(BoundsRefusal::Key(KeyBoundsRefusal::MissingStatistics))
+    );
+}
+
+#[test]
+fn columns_mapped_by_id_prove_nothing() {
+    let mut case = Case::new(&[&[1, 2, 3, 4]], 2);
+    case.mapping = FieldMapping::FieldId;
+    assert_eq!(filled(case).refusal(), Some(BoundsRefusal::MappedColumns));
+}

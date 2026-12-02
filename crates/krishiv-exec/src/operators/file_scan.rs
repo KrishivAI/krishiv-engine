@@ -619,6 +619,9 @@ pub struct FileScanSource {
     partition_order: bool,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
+    /// The key bounds cell a sorted-runs aggregate above reads
+    /// ([`ScanPushdowns::sorted_bounds`]), filled by the global state.
+    sorted_bounds: Option<super::SortedBoundsTarget>,
 }
 
 impl std::fmt::Debug for FileScanSource {
@@ -973,6 +976,7 @@ impl FileScanSource {
             row_id: p.row_id,
             partition_order: p.partition_order,
             roots: scan.roots.clone(),
+            sorted_bounds: p.sorted_bounds,
         })
     }
 
@@ -1155,6 +1159,76 @@ impl FileScanSource {
             &kept,
             target,
         ))
+    }
+
+    /// The ranges of `column` in every row group a reader of this scan may
+    /// read (design `P3-sortagg-morsel-runs.md` §2), from the cached footers
+    /// only: this runs where no I/O is possible, so any miss proves nothing.
+    /// No predicate prunes here: the readers prune on their own, and a row
+    /// group left out here but read there would break the proof. A file a
+    /// partition filter drops is read by nobody and adds nothing.
+    fn key_bounds(
+        &self,
+        partition_filters: &[(usize, ScanFilter)],
+        column: &ColumnPath,
+    ) -> std::result::Result<krishiv_io::key_bounds::KeyRanges, super::BoundsRefusal> {
+        use super::BoundsRefusal;
+        if !matches!(
+            self.request.mapping,
+            krishiv_io::FieldMapping::ByName { .. }
+        ) {
+            return Err(BoundsRefusal::MappedColumns);
+        }
+        // The data schema: a partition column, whose values come from the
+        // path, is not in it.
+        let table = &self.request.table_schema;
+        let Ok(field) = table.field_with_name(column.root()) else {
+            return Err(BoundsRefusal::TypeDiffers);
+        };
+        let caps = self.format.capabilities(&self.format_options);
+        let files: std::collections::BTreeSet<usize> = self
+            .partitions
+            .iter()
+            .flat_map(|p| &p.splits)
+            .map(|s| s.file)
+            .collect();
+        let mut metas = Vec::with_capacity(files.len());
+        for file in files {
+            let file = self
+                .files
+                .get(file)
+                .ok_or(BoundsRefusal::NoUnitStatistics)?;
+            if self.drops_file(partition_filters, file) {
+                continue;
+            }
+            if !caps.is_splittable(file.path.as_ref()) {
+                return Err(BoundsRefusal::NoUnitStatistics);
+            }
+            let needs = self.scan_options.needs;
+            let meta = self
+                .io
+                .cached_metadata(self.format.as_ref(), file, needs, &self.format_options)
+                .ok_or(BoundsRefusal::FooterNotCached)?;
+            let schema = meta.schema();
+            match schema.field_with_name(column.root()) {
+                Ok(f) if f.data_type() == field.data_type() => {}
+                // A file without the column has no statistics for it.
+                Err(_) => {}
+                Ok(_) => return Err(BoundsRefusal::TypeDiffers),
+            }
+            metas.push(meta);
+        }
+        let mut stats = Vec::new();
+        for meta in &metas {
+            let count = meta.unit_count().ok_or(BoundsRefusal::NoUnitStatistics)?;
+            for i in 0..usize::try_from(count).unwrap_or(usize::MAX) {
+                stats.push(
+                    meta.unit_statistics(i)
+                        .ok_or(BoundsRefusal::NoUnitStatistics)?,
+                );
+            }
+        }
+        krishiv_io::key_bounds::key_bounds(stats, column).map_err(BoundsRefusal::Key)
     }
 
     /// Starts reading the footer of the file after piece `next` of
@@ -1724,6 +1798,11 @@ impl Source for FileScanSource {
             partition_filters = self.partition_filters();
         }
         let morsels = self.morsels(ctx, &request, &partition_filters);
+        if let Some(target) = &self.sorted_bounds {
+            target
+                .cell
+                .fill(self.key_bounds(&partition_filters, &target.column));
+        }
         let morsel_partitions = if self.partition_order {
             // Partitions without splits give no morsel.
             let indexes: Vec<u32> = self
@@ -1833,3 +1912,10 @@ mod tests;
 
 #[cfg(test)]
 mod row_level_tests;
+
+#[cfg(all(test, not(loom)))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test thread blocks on its own runtime to write a file; never a compute worker"
+)]
+mod bounds_tests;

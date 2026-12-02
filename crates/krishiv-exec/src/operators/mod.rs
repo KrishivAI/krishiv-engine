@@ -43,6 +43,7 @@ mod scan;
 mod scan_decide;
 pub(crate) mod select;
 mod sort;
+mod sorted_bounds;
 mod spilled_scan;
 pub(crate) mod table_write;
 mod tail;
@@ -81,6 +82,7 @@ pub use scan_decide::{
 };
 pub use sort::{DEFAULT_MAX_MERGE_FAN_IN, Sort, SortKey, SortMetrics, TopN};
 pub(crate) use sort::{KeyEncoder, TopBound, counted, data_bytes, owned_rows};
+pub use sorted_bounds::{BoundsRefusal, SortedBounds, SortedBoundsTarget};
 pub use spilled_scan::SpilledScan;
 pub(crate) use tail::Tail;
 pub use union::UnionAlign;
