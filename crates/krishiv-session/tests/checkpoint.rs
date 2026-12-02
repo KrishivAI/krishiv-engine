@@ -450,3 +450,47 @@ fn a_pregel_loop_of_checkpoints_and_persists_stays_bounded_when_each_round_is_ex
         "{live} cache entries are live: expected the last persisted frames, 1 to 3"
     );
 }
+
+/// `spark.checkpoint.dir` is a directory the checkpoint writes: a principal confined to a path prefix
+/// cannot point it outside the prefix (CR-29), and inside it the checkpoint runs.
+#[test]
+fn a_checkpoint_directory_outside_the_policys_prefix_is_denied() {
+    use krishiv_session::{AllowAll, PathPrefixPolicy};
+    use std::sync::Arc;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let allowed = root.join("allowed");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let policy = PathPrefixPolicy::new([&allowed], Arc::new(AllowAll)).unwrap();
+    let s = Session::builder()
+        .access_policy(Arc::new(policy))
+        .build()
+        .unwrap();
+    s.conf()
+        .set(
+            "spark.sql.warehouse.dir",
+            allowed.join("wh").to_str().unwrap(),
+        )
+        .unwrap();
+    run(&s, "CREATE TABLE src (id INT) USING parquet");
+    run(&s, "INSERT INTO src VALUES (1), (2)");
+    let df = block_on(s.sql("SELECT * FROM src")).unwrap();
+    s.conf()
+        .set("spark.checkpoint.dir", outside.to_str().unwrap())
+        .unwrap();
+    for eager in [true, false] {
+        let err = block_on(df.checkpoint(eager)).err().unwrap();
+        assert_eq!(
+            err.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "eager: {eager}"
+        );
+    }
+    assert_eq!(files(&outside), 0);
+    s.conf()
+        .set("spark.checkpoint.dir", allowed.join("cp").to_str().unwrap())
+        .unwrap();
+    assert_eq!(ids(&block_on(df.checkpoint(true)).unwrap()), vec![1, 2]);
+}

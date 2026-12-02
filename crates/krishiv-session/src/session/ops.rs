@@ -142,6 +142,15 @@ impl Session {
         crate::access::physical(self, at, Privilege::Modify, StatementClass::Write)
     }
 
+    /// `dir` against the session's working directory when it is relative.
+    pub(crate) fn absolute_dir(&self, dir: std::path::PathBuf) -> std::path::PathBuf {
+        if dir.is_relative() {
+            std::path::PathBuf::from(&self.state.cwd).join(dir)
+        } else {
+            dir
+        }
+    }
+
     /// The path a write of `text` goes to as the caller wrote it (qualified, `.` and `..` folded in the
     /// text, no link resolved): what [`Self::locate_write_path`] resolves, and the text its denial names.
     pub(crate) fn locate_write_text(

@@ -14,7 +14,9 @@ use arrow_schema::SchemaRef;
 use krishiv_common::config::CHECKPOINT_DIR;
 use krishiv_common::error::{InternalError, KrishivError, LegacyErrorTemp3016};
 use krishiv_memory::{ConsumerId, MemoryPool, Reservation, SpillConfig, SpillFile, SpillManager};
+use krishiv_plan::analyzer::Privilege;
 use krishiv_plan::{LogicalPlan, Origin, PlanId, PlanNode, ReadSource};
+use krishiv_sql::StatementClass;
 use krishiv_types::batch::Batch;
 
 use super::{DataFrame, StorageLevel};
@@ -119,7 +121,18 @@ impl DataFrame {
         let Some(dir) = dir else {
             return Err(LegacyErrorTemp3016 {}.into());
         };
-        self.checkpoint_to(eager, Some(dir)).await
+        // The files are written there: the policy is asked as for any write by path, and the
+        // canonical directory it was asked about is the one written to.
+        let dir = self.session.absolute_dir(dir);
+        let checked = self
+            .session
+            .authorize_path(
+                &dir,
+                &[Privilege::Modify, Privilege::Create],
+                StatementClass::Write,
+            )
+            .await?;
+        self.checkpoint_to(eager, Some(checked.path)).await
     }
 
     /// A local checkpoint (Spark's `localCheckpoint`): the rows are held by the session, no
