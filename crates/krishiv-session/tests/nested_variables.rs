@@ -163,3 +163,11 @@ fn a_script_returns_and_row_assigns_nested_values() {
         7
     );
 }
+
+#[test]
+fn a_variable_default_keeps_its_string_collation() {
+    let s = Session::new().unwrap();
+    run(&s, "DECLARE v DEFAULT collate('A', 'UTF8_LCASE')");
+    assert_eq!(text(&s, "v = 'a'"), "true");
+    assert_eq!(text(&s, "typeof(v)"), "string collate UTF8_LCASE");
+}
