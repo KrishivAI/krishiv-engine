@@ -54,7 +54,7 @@ ruff_check() {
 # .github tree. KRISHIV_HOOKS_FULL=1 runs the whole workspace; KRISHIV_SKIP_TESTS=1
 # skips the tests.
 scoped_checks() {
-  changed=$(git diff --name-only --no-renames --diff-filter=ACMRD "$1" "$2" 2>/dev/null || true)
+  changed=$(git diff --name-only --no-renames --diff-filter=ACMRDT "$1" "$2" 2>/dev/null || true)
   [ -n "$changed" ] || return 0
   if printf '%s\n' "$changed" | command grep -q '^\.github/'; then
     cargo xtask workflow-lint </dev/null || return 1
@@ -87,6 +87,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     fi
     if [ -n "$base" ] && ! ruff_check "$base" "$local_sha"; then
       status=1
+    fi
+    if [ -z "$base" ]; then
+      echo "pre-push: no comparison base (origin/main is not fetched), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
     fi
     if [ -n "$base" ] && [ "$status" = 0 ] && ! scoped_checks "$base" "$local_sha"; then
       echo "pre-push: scoped checks failed (KRISHIV_SKIP_TESTS=1 skips the tests only, not workflow-lint; CI runs everything)" >&2
