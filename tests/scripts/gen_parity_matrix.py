@@ -6,10 +6,14 @@ sources, the Connect coverage table and PySpark's public names (``tests/parity/p
 Nothing is imported or built. The matrix is not checked in: most feature changes would edit it.
 
     python3 -I tests/scripts/gen_parity_matrix.py --out DIR   # parity-matrix.md and .json
-    python3 -I tests/scripts/gen_parity_matrix.py --check     # CI: every source still parses
+    python3 -I tests/scripts/gen_parity_matrix.py --check     # CI: every source still parses, no new P1 gap
+    python3 -I tests/scripts/gen_parity_matrix.py --write-baseline   # accept the current P1 gaps
 
 ``--check`` fails when a source yields no names (its format changed, so a column would read "no"
-everywhere) or when a statement pairs with a method PySpark does not have. For a new Spark release,
+everywhere), when a statement pairs with a method PySpark does not have, or when a P1 gap (a PySpark
+name a surface lacks) is not in ``tests/parity/gap-baseline.json``. The baseline only shrinks: close a
+gap and delete its line; ``--write-baseline`` rewrites it, and a diff that adds names needs a reason in
+the PR. For a new Spark release,
 rewrite the snapshot from an unpacked ``pyspark`` package:
 
     python3 -I tests/scripts/gen_parity_matrix.py --snapshot-from $SPARK_HOME/python/pyspark
@@ -26,6 +30,7 @@ from collections import Counter
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "tests/parity/pyspark-names.json"
+BASELINE = ROOT / "tests/parity/gap-baseline.json"
 SURFACES = ("python", "rust", "js")
 
 # Method tables: PySpark class -> (PySpark file, Rust types, JS classes, JS exports counted too).
@@ -460,11 +465,21 @@ def markdown(data: dict, version: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def p1_gaps(data: dict) -> dict[str, list[str]]:
+    """The P1 gaps by `surface.table`, with the stub marker dropped so a stub that is fixed stays closed."""
+    return {key: sorted(n.removesuffix(" (stub)") for n in found["P1"]) for key, found in data["gaps"].items()}
+
+
+def new_gaps(current: dict[str, list[str]], baseline: dict[str, list[str]]) -> list[str]:
+    return [f"{key}: {name}" for key, names in current.items() for name in names if name not in baseline.get(key, [])]
+
+
 def main() -> None:
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = args.add_mutually_exclusive_group(required=True)
     mode.add_argument("--out", type=pathlib.Path, help="write the matrix into this directory")
     mode.add_argument("--check", action="store_true", help="fail when a source no longer parses")
+    mode.add_argument("--write-baseline", action="store_true", help="accept the current P1 gaps")
     mode.add_argument("--snapshot-from", type=pathlib.Path, help="rewrite the PySpark names snapshot")
     opts = args.parse_args()
     if opts.snapshot_from:
@@ -477,6 +492,18 @@ def main() -> None:
         raise SystemExit("parity matrix sources:\n" + "\n".join(f"  {p}" for p in problems))
     # `markdown` also adds the ranked gaps to `data`, so it runs before the JSON is written.
     text = markdown(data, data["pyspark_version"])
+    current = p1_gaps(data)
+    if opts.write_baseline:
+        BASELINE.write_text(json.dumps(current, indent=1) + "\n", encoding="utf-8")
+        return
+    if opts.check:
+        baseline = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
+        added = new_gaps(current, baseline)
+        if added:
+            raise SystemExit(
+                "new P1 parity gaps (a PySpark name a surface lacks; implement it or, with a reason in the PR, "
+                "run --write-baseline):\n" + "\n".join(f"  {a}" for a in added)
+            )
     if opts.out:
         opts.out.mkdir(parents=True, exist_ok=True)
         (opts.out / "parity-matrix.md").write_text(text, encoding="utf-8")
