@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::error::ErrorClass;
 
+mod handled_booleans;
 mod readiness;
 
 #[test]
@@ -965,6 +966,7 @@ mod delta;
 mod derived_keys;
 mod iceberg;
 mod optimizer_sharing;
+mod time_type;
 
 #[test]
 fn semi_anti_join_order_defaults_on_and_is_user_settable() {

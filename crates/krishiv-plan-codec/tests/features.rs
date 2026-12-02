@@ -552,6 +552,42 @@ fn constructs_map_to_one_feature_or_the_baseline() {
         );
     }
     for f in [
+        krishiv_exec::aggregate::AggregateFunction::KllSketchAgg {
+            ty: krishiv_exec::aggregate::KllType::Bigint,
+            k: 200,
+        },
+        krishiv_exec::aggregate::AggregateFunction::KllMergeAgg {
+            ty: krishiv_exec::aggregate::KllType::Double,
+            k: None,
+        },
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::KllSketchAggregates)
+        );
+    }
+    for f in [
+        krishiv_exec::aggregate::AggregateFunction::TupleSketchAgg {
+            integer: false,
+            lg_nom: 12,
+            mode: krishiv_exec::aggregate::TupleMode::Sum,
+        },
+        krishiv_exec::aggregate::AggregateFunction::TupleUnionAgg {
+            integer: true,
+            lg_nom: 12,
+            mode: krishiv_exec::aggregate::TupleMode::Min,
+        },
+        krishiv_exec::aggregate::AggregateFunction::TupleIntersectionAgg {
+            integer: false,
+            mode: krishiv_exec::aggregate::TupleMode::Max,
+        },
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::TupleSketchAggregates)
+        );
+    }
+    for f in [
         krishiv_exec::aggregate::AggregateFunction::ThetaSketchAgg { lg_nom: 12 },
         krishiv_exec::aggregate::AggregateFunction::ThetaUnionAgg { lg_nom: 12 },
         krishiv_exec::aggregate::AggregateFunction::ThetaIntersectionAgg,
@@ -561,6 +597,16 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             Some(Feature::ThetaSketchAggregates)
         );
     }
+    assert_eq!(
+        feature_of(Construct::AggregateFunction(
+            &krishiv_exec::aggregate::AggregateFunction::CountMinSketch {
+                depth: 3,
+                width: 4,
+                seed: 1,
+            }
+        )),
+        Some(Feature::CountMinSketchAggregate)
+    );
     assert_eq!(
         feature_of(Construct::AggregateFunction(
             &krishiv_exec::aggregate::AggregateFunction::CovarPop
@@ -1086,6 +1132,9 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
         ("aggregate_bitmaps", "bitmap_aggregates"),
         ("aggregate_hll_sketches", "hll_sketch_aggregates"),
         ("aggregate_theta_sketches", "theta_sketch_aggregates"),
+        ("aggregate_kll_sketches", "kll_sketch_aggregates"),
+        ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
+        ("aggregate_count_min_sketch", "count_min_sketch_aggregate"),
         ("aggregate_moments", "moment_aggregates"),
         ("aggregate_any_value", "any_value_by_aggregates"),
         ("aggregate_max_min_by", "any_value_by_aggregates"),

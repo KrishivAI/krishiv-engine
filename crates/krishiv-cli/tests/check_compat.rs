@@ -164,7 +164,7 @@ fn text_report_spells_out_the_statuses() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("a.sql"),
-        "SELECT nopefn(1),\n  count_min_sketch(2)\n",
+        "SELECT nopefn(1),\n  collations(2)\n",
     )
     .expect("write");
     let out = run(&[], dir.path());
@@ -175,10 +175,7 @@ fn text_report_spells_out_the_statuses() {
         lines[0].ends_with("a.sql:1: nopefn: unknown, not supported"),
         "{text}"
     );
-    assert!(
-        lines[1].ends_with("a.sql:2: count_min_sketch: not yet"),
-        "{text}"
-    );
+    assert!(lines[1].ends_with("a.sql:2: collations: not yet"), "{text}");
 }
 
 #[test]
@@ -199,10 +196,10 @@ fn walk_skips_environments_and_rejects_other_named_files() {
     std::fs::create_dir_all(&venv).expect("mkdir");
     std::fs::write(
         venv.join("x.py"),
-        "import pyspark.sql.functions as F\nF.count_min_sketch(1)\n",
+        "import pyspark.sql.functions as F\nF.collations(1)\n",
     )
     .expect("write");
-    std::fs::write(dir.path().join("notes.txt"), "count_min_sketch(1)").expect("write");
+    std::fs::write(dir.path().join("notes.txt"), "collations(1)").expect("write");
     assert_eq!(run(&[], dir.path()).status.code(), Some(0));
     assert_eq!(
         run(&[], &dir.path().join("notes.txt")).status.code(),
@@ -347,7 +344,8 @@ fn vendored_spark_sql_inputs_report_at_least_95_percent_of_not_yet_calls() {
             }
         }
     }
-    assert!(want.len() > 100, "only {} expected calls", want.len());
+    // Corpus-size sanity check only (the vendored inputs now mostly call supported functions); the 95% recall below is the real gate.
+    assert!(want.len() > 10, "only {} expected calls", want.len());
     let hit = want.iter().filter(|w| reported.contains(*w)).count();
     let pct = hit * 100 / want.len();
     assert!(pct >= 95, "recall {pct}% ({hit}/{})", want.len());
@@ -366,10 +364,11 @@ fn directory_symlink_cycles_are_not_followed() {
 
 #[test]
 fn findings_carry_an_alternative_where_one_is_listed() {
+    const ALT: &str = "exact top k, one row per value: SELECT x, count(*) AS c FROM t GROUP BY x ORDER BY c DESC LIMIT k (a full count, not a sketch)";
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("a.sql"),
-        "SELECT kll_sketch_agg_bigint(c), count_min_sketch(s) FROM t\n",
+        "SELECT approx_top_k(c), collations(s) FROM t\n",
     )
     .expect("write");
     let (_, rep) = report(dir.path());
@@ -380,17 +379,13 @@ fn findings_carry_an_alternative_where_one_is_listed() {
             .cloned()
             .expect("finding")
     };
-    let alt = by_name("kll_sketch_agg_bigint")["alternative"].clone();
-    assert!(
-        alt.as_str()
-            .is_some_and(|a| a.contains("percentile_approx")),
-        "{alt}"
-    );
-    assert!(by_name("count_min_sketch").get("alternative").is_none());
+    let alt = by_name("approx_top_k")["alternative"].clone();
+    assert_eq!(alt.as_str(), Some(ALT), "{alt}");
+    assert!(by_name("collations").get("alternative").is_none());
     let text = run(&[], dir.path());
     let out = String::from_utf8_lossy(&text.stdout);
     assert!(
-        out.contains("kll_sketch_agg_bigint: not yet (alternative: percentile_approx"),
+        out.contains(&format!("approx_top_k: not yet (alternative: {ALT}")),
         "{out}"
     );
 }
@@ -404,7 +399,7 @@ fn a_thousand_files_scan_in_under_ten_seconds() {
         let (name, body) = if i % 2 == 0 {
             (
                 format!("q{i}.sql"),
-                "WITH a AS (SELECT id, upper(name) AS n FROM t WHERE id > 1)\nSELECT n, count(*), count_min_sketch(n) FROM a GROUP BY n;\n".repeat(20),
+                "WITH a AS (SELECT id, upper(name) AS n FROM t WHERE id > 1)\nSELECT n, count(*), collations(n) FROM a GROUP BY n;\n".repeat(20),
             )
         } else {
             (
@@ -434,7 +429,7 @@ fn an_unwritable_report_exits_2() {
             .open("/dev/full")
             .expect("/dev/full");
         // Findings make the text report non-empty; the JSON report is always written.
-        std::fs::write(dir.path().join("b.sql"), "SELECT count_min_sketch(x)\n").expect("write");
+        std::fs::write(dir.path().join("b.sql"), "SELECT collations(x)\n").expect("write");
         let out = Command::new(env!("CARGO_BIN_EXE_krishiv"))
             .arg("check-compat")
             .args(args)
