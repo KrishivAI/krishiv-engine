@@ -46,6 +46,7 @@ pub(crate) fn count_min_function(a: &pb::AggregateExpr) -> Result<AggregateFunct
         || a.percentile_accuracy != 0
         || a.percentile_legacy
         || a.hll_precision != 0
+        || a.histogram_bins != 0
         || !krishiv_exec::aggregate::count_min_shape_fits(depth, width)
     {
         return Err(corrupt("a count_min_sketch aggregate of bad parameters"));

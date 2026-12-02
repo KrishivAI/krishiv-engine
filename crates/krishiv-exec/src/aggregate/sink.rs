@@ -1268,6 +1268,14 @@ impl HashAggregate {
         }
         let ids = src.state_ids(inner.merged..(inner.merged + CHUNK).min(src.len()));
         let end = inner.merged + ids.len();
+        // The states a sketch builds (the serialized rows and the column's copy) are reserved before they are built.
+        let mut building = ctx.consumer().reservation();
+        if let Err(need) = reserve_to(&mut building, src.state_bound(&ids).saturating_mul(2)) {
+            if self.core.spec.spill.is_none() {
+                return Ok(Step::Grow(need));
+            }
+            return self.must_free(inner, ctx, need);
+        }
         let p = dst.prepare(&Batch::new(src.state_batch(&ids)?), true)?;
         let granted: usize = inner.granted.iter().map(Reservation::size).sum();
         let want = dst.projected(&p)? + dst.transient(&p);

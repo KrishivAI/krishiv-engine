@@ -186,6 +186,11 @@ impl Resolver<'_> {
         let mut bounds: Vec<Bound> = Vec::with_capacity(n);
         for arg in args {
             let cx = Self::cx(&[], &[], env, "Range");
+            let mut cx = cx;
+            // Under `LATERAL` the left side's columns resolve and then fail
+            // to fold (`NON_FOLDABLE_ARGUMENT`); anywhere else a name is
+            // unresolved, as nothing encloses the call.
+            cx.outer = env.outer.last().is_some_and(|l| l.lateral);
             bounds.push(self.bind(arg, &cx)?);
         }
         let mut values: Vec<i64> = Vec::with_capacity(n);

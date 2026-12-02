@@ -83,6 +83,9 @@ fn constructs_lower_or_are_named_as_unsupported() {
         "SELECT f(a).b FROM t",
         "SELECT transform(a, x -> x) FROM t",
         "SELECT (a, b) FROM t",
+        "SELECT (f(a).b, 2) FROM t",
+        "SELECT ((a), b) FROM t",
+        "SELECT (m['k'], 1) FROM t",
         "SELECT a LIKE ANY ('x', 'y') FROM t",
         "SELECT ? FROM t",
         "SELECT INTERVAL 1 DAY FROM t",
@@ -751,6 +754,19 @@ fn generators_in_from_are_generate_nodes_and_other_table_functions_are_not() {
         (
             "SELECT * FROM explode_outer(array(1, 2))",
             "Generate explode_outer(array(1, 2)), true, []",
+        ),
+        // Spark 4.3 names each generator's one parameter.
+        (
+            "SELECT * FROM explode(collection => array(1, 2))",
+            "Generate explode(array(1, 2)), false, []",
+        ),
+        (
+            "SELECT * FROM posexplode_outer(collection => array(1, 2))",
+            "Generate posexplode_outer(array(1, 2)), true, []",
+        ),
+        (
+            "SELECT * FROM inline(input => array(struct(1, 2)))",
+            "Generate inline(array(struct(1, 2))), false, []",
         ),
     ] {
         assert_eq!(

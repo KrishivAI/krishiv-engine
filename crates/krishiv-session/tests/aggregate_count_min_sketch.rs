@@ -188,10 +188,12 @@ fn an_untouched_sketch_past_the_memory_limit_is_refused() -> R {
     let s = Session::builder()
         .config("krishiv.memory.limit", "64m")
         .build()?;
-    // About 40 MB a sketch fits no 64 MiB pool beside its state; 1.6 GB (the review's case) fits even less.
+    // `eps = 1e-8` is a 1.6 GB sketch, which fits no 64 MiB pool; so does the same on eight drivers that get no row, where
+    // the merge of their states reserves what it builds before building it.
     for rows in [
         "SELECT id FROM range(0)",
         "SELECT CAST(NULL AS BIGINT) AS id FROM range(10)",
+        "SELECT id FROM range(0, 80, 1, 8) WHERE id < 0",
     ] {
         let error = run(
             &s,

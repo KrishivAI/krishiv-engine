@@ -241,7 +241,9 @@ impl CountMinAcc {
     }
 
     /// The serialized sketches of groups `ids`.
-    fn rows(&self, ids: &[u32]) -> Result<Vec<Vec<u8>>> {
+    ///
+    /// `binary` is whether the rows go to a `binary` column, whose 32-bit offsets bound them to 2 GiB.
+    fn rows(&self, ids: &[u32], binary: bool) -> Result<Vec<Vec<u8>>> {
         let cells = self.shape.cells();
         let mut rows = Vec::with_capacity(ids.len());
         let mut bytes = 0_usize;
@@ -262,7 +264,7 @@ impl CountMinAcc {
             };
             // A `binary` column's offsets are 32-bit, and `from_iter_values` does not check them.
             bytes = bytes.saturating_add(row.len());
-            if i32::try_from(bytes).is_err() {
+            if binary && i32::try_from(bytes).is_err() {
                 return Err(unsupported(
                     "count_min_sketch results of more than 2 GiB in one batch".to_owned(),
                 ));
@@ -275,13 +277,13 @@ impl CountMinAcc {
     /// The partial state of groups `ids`: the sketches as `binary`.
     pub(crate) fn state(&self, ids: &[u32]) -> Result<Vec<ArrayRef>> {
         Ok(vec![
-            Arc::new(BinaryArray::from_iter_values(self.rows(ids)?)) as ArrayRef,
+            Arc::new(BinaryArray::from_iter_values(self.rows(ids, true)?)) as ArrayRef,
         ])
     }
 
     /// The result of groups `ids`: the sketches on the `binary` view carrier.
     pub(crate) fn evaluate(&self, ids: &[u32]) -> Result<ArrayRef> {
-        Ok(Arc::new(BinaryViewArray::from_iter_values(self.rows(ids)?)) as ArrayRef)
+        Ok(Arc::new(BinaryViewArray::from_iter_values(self.rows(ids, false)?)) as ArrayRef)
     }
 }
 

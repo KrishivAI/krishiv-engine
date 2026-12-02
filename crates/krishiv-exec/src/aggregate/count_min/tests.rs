@@ -21,7 +21,7 @@ fn sketches(arg: &ArrayRef) -> Vec<Vec<u8>> {
     acc.resize(2);
     let groups: Vec<u32> = (0..arg.len()).map(|i| u32::from(i % 2 == 1)).collect();
     acc.update(&groups, arg, |_| true).expect("update");
-    acc.rows(&[0, 1]).expect("rows")
+    acc.rows(&[0, 1], true).expect("rows")
 }
 
 #[test]
@@ -55,16 +55,16 @@ fn partial_states_merge_into_the_sketch_of_all_rows() {
         merged.merge(&[0], state).expect("merge");
     }
     assert_eq!(
-        merged.rows(&[0]).expect("rows"),
-        whole.rows(&[0]).expect("rows")
+        merged.rows(&[0], true).expect("rows"),
+        whole.rows(&[0], true).expect("rows")
     );
     // A NULL state is skipped.
     merged
         .merge(&[0], &BinaryArray::from(vec![None::<&[u8]>]))
         .expect("null");
     assert_eq!(
-        merged.rows(&[0]).expect("rows"),
-        whole.rows(&[0]).expect("rows")
+        merged.rows(&[0], true).expect("rows"),
+        whole.rows(&[0], true).expect("rows")
     );
 }
 
@@ -92,7 +92,7 @@ fn foreign_input_is_an_error() {
         acc.update(&[0], &float, |_| true).expect_err("type"),
         acc.merge(&[0], &bad_state).expect_err("shape"),
         acc.merge(&[0, 0], &bad_state_twice).expect_err("length"),
-        acc.rows(&[3]).expect_err("group"),
+        acc.rows(&[3], true).expect_err("group"),
     ] {
         assert_eq!(class(&e), "INTERNAL_ERROR", "{e}");
     }
@@ -107,8 +107,8 @@ fn foreign_input_is_an_error() {
     let mut oracle = oracle;
     oracle.resize(1);
     assert_eq!(
-        empty.rows(&[0]).expect("rows"),
-        oracle.rows(&[0]).expect("rows")
+        empty.rows(&[0], true).expect("rows"),
+        oracle.rows(&[0], true).expect("rows")
     );
 }
 
@@ -176,8 +176,8 @@ fn a_group_that_exists_allocates_no_counters_until_it_is_reserved_and_used() {
     oracle.resize(1);
     oracle.counters.resize(4 * 1000, 0);
     assert_eq!(
-        fresh.rows(&[0]).expect("rows"),
-        oracle.rows(&[0]).expect("rows")
+        fresh.rows(&[0], true).expect("rows"),
+        oracle.rows(&[0], true).expect("rows")
     );
 }
 
