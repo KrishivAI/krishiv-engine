@@ -312,20 +312,38 @@ fn read_range_uninit(file: &std::fs::File, start: u64, len: usize) -> Option<byt
     Some(bytes::Bytes::from(buf))
 }
 
-/// Opens `path` for range reads and tells the kernel the reads are not a sequential scan.
+/// Tells the kernel that reads of `file` are not a sequential scan when the longest range to
+/// be read from it is short enough for that to pay.
 ///
 /// Without the advice the kernel reads ahead past the end of a range of more than its
 /// read-ahead window: a single read of a 1.1 MB column chunk pulls about 0.9 MB more from the
 /// disk (cold TPC-H SF10 q01: 944 MB for the 522 MB asked). The bytes after a range belong to
 /// columns the query does not read. The advice changes no result and a kernel or file system
 /// that refuses it is not an error.
-fn open_for_ranges(path: &FsPath) -> Option<std::fs::File> {
-    let file = std::fs::File::open(path).ok()?;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn advise_no_read_ahead(file: &std::fs::File, longest: u64) {
+    /// The longest range, in bytes, read without kernel read-ahead.
+    ///
+    /// Read-ahead past a range costs about 0.5 MB of disk reads a range whatever its length:
+    /// a third of the bytes on 1 MB ranges, 3% on 16 MB ones. Against that, a read with the
+    /// advice is served in smaller requests. Replaying cold reads of a 2.2 GB file on an NVMe
+    /// array, ranges up to 8 MB were as fast or faster with it (1 MB ranges 0.32 s against
+    /// 0.47 s), 32 MB ranges 5% slower and 128 MB ranges 15% slower.
+    const MAX_RANGE: u64 = 8 << 20;
+    if longest <= MAX_RANGE {
         // An error here leaves the default read-ahead, which only costs disk reads.
-        _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::Random);
+        _ = rustix::fs::fadvise(file, 0, None, rustix::fs::Advice::Random);
     }
+}
+
+/// Other systems keep their default read-ahead.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn advise_no_read_ahead(_file: &std::fs::File, _longest: u64) {}
+
+/// Opens `path` for range reads of at most `longest` bytes each.
+fn open_for_ranges(path: &FsPath, longest: u64) -> Option<std::fs::File> {
+    let file = std::fs::File::open(path).ok()?;
+    advise_no_read_ahead(&file, longest);
     Some(file)
 }
 
@@ -333,7 +351,12 @@ fn open_for_ranges(path: &FsPath) -> Option<std::fs::File> {
 /// first. `None` when any range cannot be read in full, so the caller can take the slow path
 /// that reports why.
 fn read_ranges_uninit(path: &FsPath, ranges: &[Range<u64>]) -> Option<Vec<bytes::Bytes>> {
-    let file = open_for_ranges(path)?;
+    let longest = ranges
+        .iter()
+        .map(|r| r.end.saturating_sub(r.start))
+        .max()
+        .unwrap_or(0);
+    let file = open_for_ranges(path, longest)?;
     let mut out = Vec::with_capacity(ranges.len());
     for r in ranges {
         let len = usize::try_from(r.end.checked_sub(r.start)?).ok()?;
@@ -375,7 +398,7 @@ impl SettledLocalFileSystem {
         let options = options.clone();
         let wanted = range.clone();
         let (meta, bytes) = run_blocking(move || {
-            let file = open_for_ranges(&path)?;
+            let file = open_for_ranges(&path, wanted.end.saturating_sub(wanted.start))?;
             let md = file.metadata().ok()?;
             if !md.is_file() {
                 return None;
@@ -933,6 +956,26 @@ mod range_read_tests {
         assert!(
             read_ranges_uninit(&tmp.path().join("nope"), std::slice::from_ref(&(0..1))).is_none()
         );
+    }
+
+    /// Ranges come back whole on both sides of the length up to which a descriptor is opened
+    /// without read-ahead: short ranges only, and a short range next to one over 8 MiB.
+    #[test]
+    fn long_and_short_ranges_are_read_alike() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("f");
+        let data: Vec<u8> = (0..(9u32 << 20)).map(|i| (i % 253) as u8).collect();
+        std::fs::write(&p, &data).unwrap();
+        let end = data.len() as u64;
+        let short = read_ranges_uninit(&p, &[3..(8 << 20) + 3, 100..200]).unwrap();
+        assert_eq!(&short[0][..], &data[3..(8 << 20) + 3]);
+        assert_eq!(&short[1][..], &data[100..200]);
+        let long = read_ranges_uninit(&p, &[1..end, 100..200]).unwrap();
+        assert_eq!(&long[0][..], &data[1..]);
+        assert_eq!(&long[1][..], &data[100..200]);
+        assert!(read_ranges_uninit(&p, &[]).unwrap().is_empty());
+        // A directory opens, but a read of it fails: the caller's slow path reports why.
+        assert!(read_ranges_uninit(tmp.path(), std::slice::from_ref(&(0..10))).is_none());
     }
 
     /// A range larger than the 8,192 bytes `read_to_end` used to ask for first comes back whole,
