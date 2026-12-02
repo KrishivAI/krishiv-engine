@@ -483,7 +483,7 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)
             continue;
         }
         let bytes = r.take().unwrap_or_default();
-        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        let body = ctx.o.whole_body(&bytes);
         // The bytes and the text made of them are both held while decoding.
         let decoded = ctx.o.charset.decoded_len(body);
         ctx.io

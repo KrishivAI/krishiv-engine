@@ -238,9 +238,9 @@ pub(crate) enum Charset {
     /// UTF-16 as Java's `UTF-16` decodes it: a byte order mark decides the
     /// byte order and is dropped; without one, big endian.
     Utf16,
-    /// UTF-16LE; a leading U+FEFF is dropped, as Spark's readers drop it.
+    /// UTF-16LE; a byte order mark stays as U+FEFF.
     Utf16Le,
-    /// UTF-16BE; a leading U+FEFF is dropped.
+    /// UTF-16BE; a byte order mark stays as U+FEFF.
     Utf16Be,
     /// UTF-32 as Java's `UTF-32` decodes it: a byte order mark decides the
     /// byte order and is dropped; without one, big endian.
@@ -378,6 +378,16 @@ impl Charset {
         Cow::Owned(text)
     }
 
+    /// A CSV file read whole, as text: like Spark's parser, one U+FEFF at the
+    /// start of the decoded text is dropped, whatever the charset.
+    pub(crate) fn decode_csv_file(self, bytes: &[u8]) -> String {
+        let mut text = self.decode(bytes).into_owned();
+        if text.starts_with('\u{feff}') {
+            text.drain(..'\u{feff}'.len_utf8());
+        }
+        text
+    }
+
     /// The length of [`Self::decode`]'s text for `bytes`: more than the
     /// bytes' for ISO-8859-1's high bytes and for malformed input.
     pub(crate) fn decoded_len(self, bytes: &[u8]) -> usize {
@@ -404,13 +414,13 @@ impl Charset {
         }
     }
 
-    /// The characters of `bytes` in a UTF-16 or UTF-32 charset, without the
-    /// byte order mark; `None` for the other charsets.
+    /// The characters of `bytes` in a UTF-16 or UTF-32 charset (`UTF-16` and
+    /// `UTF-32` without the byte order mark that decides their order); `None` for the other charsets.
     fn wide_chars(self, bytes: &[u8]) -> Option<impl Iterator<Item = char> + Clone + '_> {
         let (wide, big_endian, rest) = match (self, bytes) {
             (Self::Utf8 | Self::Latin1 | Self::Ascii, _) => return None,
-            (Self::Utf16 | Self::Utf16Le, [0xFF, 0xFE, rest @ ..]) => (false, false, rest),
-            (Self::Utf16 | Self::Utf16Be, [0xFE, 0xFF, rest @ ..]) => (false, true, rest),
+            (Self::Utf16, [0xFF, 0xFE, rest @ ..]) => (false, false, rest),
+            (Self::Utf16, [0xFE, 0xFF, rest @ ..]) => (false, true, rest),
             (Self::Utf16Le, _) => (false, false, bytes),
             (Self::Utf16 | Self::Utf16Be, _) => (false, true, bytes),
             (Self::Utf32, [0xFF, 0xFE, 0, 0, rest @ ..]) => (true, false, rest),
@@ -447,37 +457,79 @@ impl Charset {
     }
 }
 
-/// UTF-16 code units in one byte order: unpaired surrogates and an odd last
-/// byte become U+FFFD, as Java's decoder replaces them.
+/// UTF-16 code units in one byte order, as Java's decoder reads them: a high
+/// surrogate without its low one is one U+FFFD together with the unit (or the
+/// odd byte) after it; a lone low surrogate and an odd last byte are one each.
 fn utf16_chars(bytes: &[u8], big_endian: bool) -> impl Iterator<Item = char> + Clone + '_ {
-    let (pairs, rest) = bytes.as_chunks::<2>();
-    let units = pairs.iter().map(move |&pair| {
+    let unit = move |pair: [u8; 2]| {
         if big_endian {
             u16::from_be_bytes(pair)
         } else {
             u16::from_le_bytes(pair)
         }
-    });
-    char::decode_utf16(units)
-        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .chain((!rest.is_empty()).then_some(char::REPLACEMENT_CHARACTER))
+    };
+    let mut rest = bytes;
+    std::iter::from_fn(move || {
+        let Some((&pair, tail)) = rest.split_first_chunk::<2>() else {
+            let odd = !rest.is_empty();
+            rest = &[];
+            return odd.then_some(char::REPLACEMENT_CHARACTER);
+        };
+        rest = tail;
+        let first = unit(pair);
+        let mut units = [first, 0];
+        let mut len = 1;
+        if (0xD800..0xDC00).contains(&first) {
+            if let Some((&pair, tail)) = rest.split_first_chunk::<2>() {
+                rest = tail;
+                units = [first, unit(pair)];
+                len = 2;
+            } else {
+                rest = &[];
+            }
+        }
+        let decoded = char::decode_utf16(units.into_iter().take(len)).next();
+        Some(
+            decoded
+                .and_then(Result::ok)
+                .unwrap_or(char::REPLACEMENT_CHARACTER),
+        )
+    })
 }
 
-/// UTF-32 code points in one byte order: values that are not Unicode scalar
-/// values and a partial last unit become U+FFFD.
+/// UTF-32 code points in one byte order, as Java's decoder and Spark's UTF-8
+/// strings give them: surrogates pair up and a lone one is `?`; a value above
+/// U+10FFFF and a partial last unit are U+FFFD.
 fn utf32_chars(bytes: &[u8], big_endian: bool) -> impl Iterator<Item = char> + Clone + '_ {
-    let (units, rest) = bytes.as_chunks::<4>();
-    units
-        .iter()
-        .map(move |&unit| {
-            let v = if big_endian {
-                u32::from_be_bytes(unit)
-            } else {
-                u32::from_le_bytes(unit)
-            };
-            char::from_u32(v).unwrap_or(char::REPLACEMENT_CHARACTER)
-        })
-        .chain((!rest.is_empty()).then_some(char::REPLACEMENT_CHARACTER))
+    let code = move |unit: [u8; 4]| {
+        if big_endian {
+            u32::from_be_bytes(unit)
+        } else {
+            u32::from_le_bytes(unit)
+        }
+    };
+    let mut rest = bytes;
+    std::iter::from_fn(move || {
+        let Some((&unit, tail)) = rest.split_first_chunk::<4>() else {
+            let partial = !rest.is_empty();
+            rest = &[];
+            return partial.then_some(char::REPLACEMENT_CHARACTER);
+        };
+        rest = tail;
+        let v = code(unit);
+        if !(0xD800..0xE000).contains(&v) {
+            return Some(char::from_u32(v).unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+        if v < 0xDC00
+            && let Some((&unit, tail)) = rest.split_first_chunk::<4>()
+            && (0xDC00..0xE000).contains(&code(unit))
+        {
+            rest = tail;
+            let pair = 0x1_0000 + ((v - 0xD800) << 10) + (code(unit) - 0xDC00);
+            return Some(char::from_u32(pair).unwrap_or('?'));
+        }
+        Some('?')
+    })
 }
 
 /// Spark's `ParseMode.fromString` over a source's `mode` option: the three names in any case, and

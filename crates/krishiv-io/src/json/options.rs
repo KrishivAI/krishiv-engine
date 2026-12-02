@@ -178,6 +178,8 @@ pub(crate) struct JsonOptions {
     pub mode: Mode,
     pub corrupt_column: String,
     pub charset: Charset,
+    /// `encoding` (or `charset`) is set.
+    pub charset_named: bool,
     pub line_sep: LineSep,
     pub drop_field_if_all_null: bool,
     pub ignore_null_fields: bool,
@@ -250,12 +252,22 @@ impl JsonOptions {
                 .unwrap_or("_corrupt_record")
                 .to_owned(),
             charset,
+            charset_named: o.str("encoding").or_else(|| o.str("charset")).is_some(),
             line_sep,
             drop_field_if_all_null: o.bool("dropFieldIfAllNull").unwrap_or(false),
             ignore_null_fields: o.bool("ignoreNullFields").unwrap_or(true),
             ignore_corrupt_files: o.bool("ignoreCorruptFiles").unwrap_or(false),
             suffixes: crate::text::codec::CompressionSuffixes::of(o),
         })
+    }
+
+    /// What is decoded of a file read whole: Spark drops a UTF-8 byte order
+    /// mark only when no `encoding` is named (with one it is malformed text).
+    pub(crate) fn whole_body<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        if self.charset_named {
+            return bytes;
+        }
+        bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
     }
 }
 

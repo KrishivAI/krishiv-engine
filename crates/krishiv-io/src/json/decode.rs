@@ -32,7 +32,7 @@ use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
 use crate::text::reader::{LineReader, ReadChunk, WholeReader};
-use crate::text::{BATCH_ROWS, Datetimes, TextMetadata};
+use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata};
 
 /// Why a record is not a flat object: always the record's defect, never a
 /// bug, so every arm maps to malformed-record handling.
@@ -913,19 +913,28 @@ impl JsonDecoder {
                     // The file is one record: its first value, as Spark's
                     // `JacksonParser` reads one root from the whole stream;
                     // whatever follows it is not read. The record's text
-                    // (the corrupt column) is the whole file, as Spark's:
-                    // the text moves into the record, never copied.
+                    // (the corrupt column) is the whole file's bytes as
+                    // UTF-8, as Spark's: the decoded text when that is the
+                    // same, else its own text, made only when it can be shown.
                     if *done {
                         return Ok(Next::End);
                     }
+                    let mut raw = None;
                     if text.is_none() {
                         if let Some(r) = reader.need() {
                             return Ok(Next::NeedData(r));
                         }
                         match reader.take() {
                             Some(bytes) => {
-                                let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-                                *text = Some(self.o.charset.decode(bytes).into_owned());
+                                let body = self.o.whole_body(&bytes);
+                                let same =
+                                    self.o.charset == Charset::Utf8 && body.len() == bytes.len();
+                                let shown = self.o.mode == Mode::FailFast
+                                    || self.outs.iter().any(|o| matches!(o, Out::Corrupt));
+                                if shown && !same {
+                                    raw = Some(Charset::Utf8.decode(&bytes).into_owned());
+                                }
+                                *text = Some(self.o.charset.decode(body).into_owned());
                             }
                             None => return Ok(Next::End),
                         }
@@ -936,8 +945,8 @@ impl JsonDecoder {
                     *done = true;
                     return Ok(match parse_next(&t, 0, self.syntax) {
                         Ok(None) => Next::End,
-                        Ok(Some((top, _))) => Next::Record(Ok(top), t),
-                        Err(reason) => Next::Record(Err(reason), t),
+                        Ok(Some((top, _))) => Next::Record(Ok(top), raw.unwrap_or(t)),
+                        Err(reason) => Next::Record(Err(reason), raw.unwrap_or(t)),
                     });
                 }
             }

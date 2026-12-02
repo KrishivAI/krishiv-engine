@@ -50,12 +50,71 @@ fn multi_line_utf16_reads_rows_as_spark() {
     );
 }
 
+/// [`ARRAY`]'s shape in ASCII after a UTF-8 byte order mark.
+fn marked_utf8() -> Vec<u8> {
+    b"\xef\xbb\xbf[{\"a\":1,\"b\":\"x\"}]".to_vec()
+}
+
+#[test]
+fn a_utf8_mark_is_dropped_only_without_an_encoding() {
+    let o = options(&serde_json::json!({"multiLine": "true"}));
+    let got = read(&marked_utf8(), &o, &ScanRequest::all(schema())).expect("read");
+    assert_eq!(
+        rows_of(&got),
+        [[Some("1".to_owned()), Some("x".to_owned())]]
+    );
+}
+
+#[test]
+fn the_corrupt_record_is_the_files_bytes_as_utf8() {
+    let want = ddl("a bigint, b string, _corrupt_record string");
+    let marked = "\u{feff}[{\"a\":1,\"b\":\"x\"}]";
+    let bad = "[{\"a\":\"q\",\"b\":\"y\"}]";
+    let nuls: String = bad.chars().flat_map(|c| ['\0', c]).collect();
+    for (bytes, encoding, row) in [
+        (
+            marked_utf8(),
+            "UTF-8",
+            [None, None, Some(marked.to_owned())],
+        ),
+        (
+            marked_utf8(),
+            "ISO-8859-1",
+            [None, None, Some(marked.to_owned())],
+        ),
+        (
+            utf16(bad, false, true),
+            "UTF-16",
+            [
+                None,
+                Some("y".into()),
+                Some(format!("\u{fffd}\u{fffd}{nuls}")),
+            ],
+        ),
+    ] {
+        let got = read(
+            &bytes,
+            &opts(encoding, true),
+            &ScanRequest::all(std::sync::Arc::clone(&want)),
+        )
+        .expect("read");
+        assert_eq!(rows_of(&got), [row], "{encoding}");
+    }
+}
+
 #[test]
 fn wrong_byte_order_is_corrupt() {
     for (bytes, encoding) in [
         (utf16(ARRAY, true, false), "UTF-16"),
         (utf16(ARRAY, true, true), "UTF-16BE"),
         (utf16(ARRAY, false, false), "UTF-16LE"),
+        // A named order keeps the byte order mark, which is not JSON.
+        (utf16(ARRAY, true, true), "UTF-16LE"),
+        (utf16(ARRAY, false, true), "UTF-16BE"),
+        (utf16(&format!("\u{feff}{ARRAY}"), false, true), "UTF-16"),
+        (marked_utf8(), "UTF-8"),
+        (marked_utf8(), "ISO-8859-1"),
+        (marked_utf8(), "US-ASCII"),
     ] {
         let got = infer(&bytes, &opts(encoding, true)).expect("infer");
         let names: Vec<_> = got.fields().iter().map(|f| f.name().clone()).collect();

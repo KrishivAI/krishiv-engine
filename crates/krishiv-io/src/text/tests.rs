@@ -129,14 +129,43 @@ fn utf16_and_utf32_decode_like_java() {
     assert_eq!(Charset::Utf16.decode(b"\xff\xfea\x00"), "a");
     assert_eq!(Charset::Utf16.decode(b"\xfe\xff\x00a"), "a");
     assert_eq!(Charset::Utf16.decode(b"\x00a"), "a");
-    // Named orders drop only a matching mark.
-    assert_eq!(Charset::Utf16Le.decode(b"\xff\xfea\x00"), "a");
-    assert_eq!(Charset::Utf16Be.decode(b"\xff\xfe\x00a"), "\u{fffe}a");
-    // Unpaired surrogates and an odd last byte are U+FFFD.
+    // Named orders keep the mark; a CSV file loses one U+FEFF after decoding.
+    assert_eq!(Charset::Utf16Le.decode(b"\xff\xfea\x00"), "\u{feff}a");
+    let csv = |cs: Charset, b: &[u8]| cs.decode_csv_file(b);
+    assert_eq!(csv(Charset::Utf16Le, b"\xff\xfea\x00"), "a");
+    assert_eq!(csv(Charset::Utf16, b"\xfe\xff\xfe\xff\x00a"), "a");
     assert_eq!(
-        Charset::Utf16Be.decode(b"\xd8\x3d\x00a\x00"),
-        "\u{fffd}a\u{fffd}"
+        csv(Charset::Utf8, b"\xef\xbb\xbf\xef\xbb\xbfa"),
+        "\u{feff}a"
     );
+    assert_eq!(
+        csv(Charset::Latin1, b"\xef\xbb\xbfa"),
+        "\u{ef}\u{bb}\u{bf}a"
+    );
+    assert_eq!(Charset::Utf16Be.decode(b"\xff\xfe\x00a"), "\u{fffe}a");
+    // A high surrogate takes the unit after it along (Spark 4.3.0 runs).
+    for (bytes, want) in [
+        (&b"\xd8\x3d\x00a\x00"[..], "\u{fffd}\u{fffd}"),
+        (b"\xd8\x3d\x00a\x00b", "\u{fffd}b"),
+        (b"\xd8\x3d\xd8\x3d\xde\x00", "\u{fffd}\u{fffd}"),
+        (b"\xd8\x3d\xd8\x3d\x00a", "\u{fffd}a"),
+        (b"\xde\x00\x00a", "\u{fffd}a"),
+        (b"\x00a\xd8\x3d", "a\u{fffd}"),
+        (b"\x00a\xd8\x3d\x00", "a\u{fffd}"),
+    ] {
+        assert_eq!(Charset::Utf16Be.decode(bytes), want, "{bytes:?}");
+    }
+    // UTF-32 surrogates pair up; a lone one is `?`.
+    for (bytes, want) in [
+        (&b"\x00\x00\xd8\x00\x00\x00\x00b"[..], "?b"),
+        (b"\x00\x00\xdc\x00\x00\x00\x00b", "?b"),
+        (b"\x00\x00\xd8\x3d\x00\x00\xde\x00", "\u{1f600}"),
+        (b"\x00\x00\xde\x00\x00\x00\xd8\x3d", "??"),
+        (b"\x00\x00\xd8\x00\x00\x00\xd8\x00", "??"),
+        (b"\xff\xff\xff\xff\x00\x00\x00a", "\u{fffd}a"),
+    ] {
+        assert_eq!(Charset::Utf32.decode(bytes), want, "{bytes:?}");
+    }
     assert_eq!(Charset::Utf16Le.decode(b"\x3d\xd8\x00\xde"), "\u{1f600}");
     assert_eq!(Charset::Utf32.decode(b"\x00\x00\x00a"), "a");
     assert_eq!(Charset::Utf32.decode(b"\xff\xfe\x00\x00a\x00\x00\x00"), "a");

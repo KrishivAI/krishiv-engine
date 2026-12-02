@@ -3,7 +3,7 @@
 //! (probe `research/qa/probes/2026-12-02-s4-r-3-utf16-probe.scala` in
 //! krishiv-internal): with `multiLine` the file is decoded whole, `UTF-16`
 //! by its byte order mark (big endian without one), `UTF-16LE`/`UTF-16BE` as
-//! named with a matching mark dropped; without `multiLine` the read is
+//! named; one leading U+FEFF of the text is dropped; without `multiLine` the read is
 //! refused (Spark returns damaged rows).
 
 use krishiv_common::error::ErrorClass;
@@ -137,4 +137,26 @@ fn unknown_charset_is_spark_error() {
         msg.contains("iso-8859-1, us-ascii, utf-16, utf-16be, utf-16le, utf-32, utf-8"),
         "{msg}"
     );
+}
+
+#[test]
+fn bytes_of_a_utf8_mark_are_utf16_data() {
+    // U+BBEF U+00BF: the file's first bytes are EF BB BF.
+    let o = options(&serde_json::json!({"multiLine": "true", "encoding": "UTF-16LE"}));
+    let bytes = b"\xef\xbb\xbf\x00\x2c\x00\x61\x00\x0a\x00";
+    let got = read(bytes, &o, &ScanRequest::all(ddl("a string, b string"))).expect("read");
+    assert_eq!(
+        rows_of(&got),
+        [[Some("\u{bbef}\u{bf}".to_owned()), Some("a".to_owned())]]
+    );
+    assert_eq!(infer(bytes, &o).expect("infer").fields().len(), 2);
+}
+
+#[test]
+fn a_lone_high_surrogate_takes_the_delimiter_after_it() {
+    let o = options(&serde_json::json!({"multiLine": "true", "encoding": "UTF-16BE"}));
+    let bytes = b"\xd8\x3d\x00\x2c\x00\x62\x00\x0a";
+    assert_eq!(infer(bytes, &o).expect("infer").fields().len(), 1);
+    let got = read(bytes, &o, &ScanRequest::all(ddl("a string"))).expect("read");
+    assert_eq!(rows_of(&got), [[Some("\u{fffd}b".to_owned())]]);
 }
