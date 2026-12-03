@@ -35,17 +35,22 @@ def test_creating_an_existing_global_view_fails_and_replace_replaces(spark: kris
     with pytest.raises(AnalysisException) as info:
         spark.range(5).createGlobalTempView("gv3")
     assert info.value.getCondition() == "TEMP_TABLE_OR_VIEW_ALREADY_EXISTS"
-    assert "`global_temp`.`gv3`" in str(info.value)
+    # Spark 4.2.0 names the view bare: "Cannot create the temporary view `gv3` ...".
+    assert "Cannot create the temporary view `gv3` because it already exists" in str(info.value)
     spark.range(5).createOrReplaceGlobalTempView("gv3")
     assert spark.table("global_temp.gv3").count() == 5
 
 
-def test_a_global_view_belongs_to_its_session(spark: krishiv.SparkSession) -> None:
-    # Spark shares `global_temp` across an application's sessions; Krishiv keeps it per session
-    # (docs/concepts/known-differences.md, "Tags and global views").
+def test_a_global_view_is_shared_with_a_new_session(spark: krishiv.SparkSession) -> None:
+    # As Spark 4.2.0: `newSession()` reads, replaces and drops the views of `global_temp`.
     spark.range(2).createGlobalTempView("gv4")
+    other = spark.newSession()
+    assert other.table("global_temp.gv4").count() == 2
+    other.range(4).createOrReplaceGlobalTempView("gv4")
+    assert spark.table("global_temp.gv4").count() == 4
+    assert other.catalog.dropGlobalTempView("gv4")
     with pytest.raises(AnalysisException):
-        spark.newSession().table("global_temp.gv4").count()
+        spark.table("global_temp.gv4").count()
 
 
 def test_a_bad_query_is_reported_before_an_existing_name(spark: krishiv.SparkSession) -> None:

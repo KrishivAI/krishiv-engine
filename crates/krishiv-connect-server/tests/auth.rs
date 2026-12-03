@@ -1191,3 +1191,74 @@ async fn ml_clean_cache_succeeds_for_a_viewer() {
     assert!(responses.is_empty(), "{} responses", responses.len());
     assert!(denied(&run).is_empty(), "{:?}", denied(&run));
 }
+
+/// Every response of `plan` run in `session_id` as the holder of `token`, or its status.
+async fn execute_as(
+    channel: &Channel,
+    session_id: &str,
+    plan: pb::Plan,
+    token: &str,
+) -> Result<Vec<pb::ExecutePlanResponse>, tonic::Status> {
+    let request = pb::ExecutePlanRequest {
+        session_id: session_id.to_owned(),
+        plan: Some(plan),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
+    grpc.ready().await.expect("ready");
+    let mut s = grpc
+        .server_streaming(
+            with_token(request, Some(token)),
+            path("ExecutePlan"),
+            tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
+        )
+        .await?
+        .into_inner();
+    let mut out = Vec::new();
+    while let Some(r) = s.message().await? {
+        out.push(r);
+    }
+    Ok(out)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn global_views_are_shared_by_one_principals_sessions_only() {
+    let run = start().await;
+    const OTHER: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d11";
+    execute_as(
+        &run.channel,
+        SESSION,
+        sql_command("CREATE GLOBAL TEMPORARY VIEW shared_g AS SELECT 1 AS a"),
+        ADMIN,
+    )
+    .await
+    .expect("dana creates a global view");
+    // dana's second Connect session reads it, as Spark's sessions of one application do.
+    execute_as(
+        &run.channel,
+        OTHER,
+        sql("SELECT a FROM global_temp.shared_g"),
+        ADMIN,
+    )
+    .await
+    .expect("dana's other session reads it");
+    // olga is another principal: her `global_temp` is her own, and dana's view is not in it.
+    let s = execute_as(
+        &run.channel,
+        "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d12",
+        sql("SELECT a FROM global_temp.shared_g"),
+        OPERATOR,
+    )
+    .await
+    .expect_err("another principal's global view");
+    assert_eq!(error_class(&s), "TABLE_OR_VIEW_NOT_FOUND");
+}
+
+/// `text` as a `spark.sql()` command.
+fn sql_command(text: &str) -> pb::Plan {
+    #[expect(deprecated, reason = "the field every client version sends")]
+    command(CommandType::SqlCommand(Box::new(pb::SqlCommand {
+        sql: text.to_owned(),
+        ..Default::default()
+    })))
+}
