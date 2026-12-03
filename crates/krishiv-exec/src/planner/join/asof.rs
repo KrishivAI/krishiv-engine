@@ -203,6 +203,19 @@ impl Planner<'_> {
                 "a forward as-of join on floating-point values"
             }));
         }
+        // Spark's forward scan picks by `buildOrderExpression`'s distance, which for tuple, array
+        // and struct values is a struct of leaf distances (a `zip_with` of them for arrays) whose
+        // order is not the values' order: a NULL leaf ties every distance on it, so `(NULL, 0) <=
+        // ((1, 9), (2, 1))` takes `(2, 1)`, and a leaf overflow raises (Spark 4.3.0,
+        // `asof-composite.json`). The merge would take the nearest value: refuse until the design's
+        // unit 2 ranks those distances. Backward evaluates no distance, so it runs.
+        if direction == AsOfMergeDirection::Forward
+            && probe.schema.field(left_column).data_type().is_nested()
+        {
+            return Err(unsupported(
+                "a forward as-of join on tuple, array or struct values",
+            ));
+        }
         // A `TIMESTAMP` distance subtracts local date-times in the session zone (Spark's
         // `subtractTimestamps`), so across a DST fallback a later right row can be nearer: Spark
         // 4.3.0's forward scan moves on to it while the next passing row is strictly nearer (the

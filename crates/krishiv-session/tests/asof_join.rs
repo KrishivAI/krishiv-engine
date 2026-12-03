@@ -824,6 +824,33 @@ fn a_forward_as_of_join_on_floating_point_values_is_refused() {
     }
 }
 
+/// Spark's forward scan ranks tuple, array and struct values by a composite distance, not by the
+/// values' order (Spark 4.3.0: `(NULL, 0) <= ((1, 9), (2, 1))` takes `(2, 1)`, the array and the
+/// struct column alike, and a leaf distance that overflows raises): until Krishiv builds that
+/// distance a forward join on them is refused. Backward evaluates no distance, and runs (Spark
+/// 4.3.0: `(0, 2147483647) >= ((0, -2147483647), (-1, 0))` takes `(0, -2147483647)`).
+#[test]
+fn a_forward_as_of_join_on_composite_values_is_refused() {
+    let s = session();
+    for sql in [
+        "SELECT * FROM (SELECT CAST(NULL AS INT) a, 0 b) t ASOF JOIN \
+         (SELECT * FROM VALUES (1, 9), (2, 1) r(a, b)) q MATCH_CONDITION ((t.a, t.b) <= (q.a, q.b))",
+        "SELECT * FROM (SELECT array(CAST(NULL AS INT), 0) v) t ASOF JOIN \
+         (SELECT * FROM VALUES (array(1, 9)), (array(2, 1)) r(w)) q MATCH_CONDITION (t.v <= q.w)",
+        "SELECT * FROM (SELECT named_struct('x', CAST(NULL AS INT), 'y', 0) v) t ASOF JOIN \
+         (SELECT * FROM VALUES (named_struct('x', 1, 'y', 9)), (named_struct('x', 2, 'y', 1)) r(w)) q \
+         MATCH_CONDITION (t.v <= q.w)",
+        "SELECT * FROM (SELECT 0 a, -2147483647 b) t ASOF JOIN \
+         (SELECT * FROM VALUES (0, 2147483647), (1, 0) r(a, b)) q MATCH_CONDITION ((t.a, t.b) < (q.a, q.b))",
+    ] {
+        assert_eq!(error(&s, sql), "KRISHIV_UNSUPPORTED_FEATURE", "{sql}");
+    }
+    let backward = "SELECT t.a, t.b, q.a, q.b FROM (SELECT 0 a, 2147483647 b) t ASOF JOIN \
+         (SELECT * FROM VALUES (0, -2147483647), (-1, 0) r(a, b)) q \
+         MATCH_CONDITION ((t.a, t.b) >= (q.a, q.b))";
+    assert_eq!(rows(&s, backward), ["0|2147483647|0|-2147483647"]);
+}
+
 /// A key an earlier `USING` join merged away stays reachable by qualified name, and it is the left
 /// input's column (Spark's `AddMetadataColumns` puts it in the left side's output before the match
 /// operands are checked): `b.k` is a left value, not a reference to both sides.
