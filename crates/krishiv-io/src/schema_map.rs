@@ -1661,6 +1661,9 @@ fn cast_int(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
 }
 
 #[cfg(test)]
+mod cast_tests;
+
+#[cfg(test)]
 mod floor_tests {
     use super::*;
 
