@@ -752,7 +752,8 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         (b"\"m\":{\"k\":\"\x01\",\"j\":\"v\"}", true),
         (b"\"l\":[{\"x\":\"\x01\",\"y\":3}]", true),
         (b"\"ms\":{\"k\":{\"x\":\"\x01\",\"y\":3}}", true),
-        // Probes 5 and 6: a string field of a struct or map over an array
+        // `2026-12-02-s4-r-3-json-text-probe6` and
+        // `2026-12-03-s4-r-3-json-arr-quote.scala`: a string field of a struct or map over an array
         // whose string fails at its end (`Sarr`, `Marr`, `Larr`, `MSarr`,
         // `Sarrobj`, `Sxobjarr`, `Sxobj`, `Sxobj2`, `Mobj`); a top-level column or a skipped member
         // over it loses the whole record (`barr`, `zzarr`).
@@ -776,6 +777,42 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         (b"\"s\":{\"x\":\"foo\tbar\",\"y\":3}", false),
         (b"\"s\":{\"x\":\"k\x01\\\"\",\"y\":3}", false),
         (b"\"b\":\"\x01\",\"zz\":1", false),
+        // `2026-12-04-s4-r-3-json-arr-quote-second.scala`: a second failed
+        // string after the array one in the same struct or map loses the
+        // record; one in a later list element or after a plain stray quote
+        // in a nested object does not.
+        (b"\"s\":{\"x\":[\"\x01\",\"\x01\"],\"y\":3}", false),
+        (b"\"s\":{\"x\":[\"\x01\",[\"\x01\"]],\"y\":3}", false),
+        (b"\"s\":{\"x\":[\"\x01\",1],\"y\":\"\x01\"}", false),
+        (b"\"s\":{\"x\":[\"\x01\",1],\"y\":3,\"x\":\"\x01\"}", false),
+        (b"\"m\":{\"k\":[\"\x01\",1],\"j\":\"\x01\"}", false),
+        (b"\"m\":{\"k\":[\"\x01\",1],\"j\":[\"\x01\"]}", false),
+        (
+            b"\"ms\":{\"k\":{\"x\":[\"\x01\"],\"y\":3},\"k2\":{\"x\":\"\x01\"}}",
+            false,
+        ),
+        (
+            b"\"s\":{\"x\":{\"q\":\"\x01\",\"r\":\"\x01\"},\"y\":3}",
+            false,
+        ),
+        (b"\"s\":{\"x\":{\"q\":\"\x01\"},\"y\":\"\x01\"}", true),
+        (b"\"s\":{\"x\":{\"q\":\"\x01\"},\"x\":\"\x01\"}", true),
+        (b"\"l\":[{\"x\":[\"\x01\"]},{\"x\":\"\x01\"}]", true),
+        (b"\"s\":{\"x\":[1,\"\x01\"],\"y\":3}", true),
+        (b"\"s\":{\"x\":[[\"\x01\"]],\"y\":3}", true),
+        (b"\"s\":{\"x\":[\"\x01\"]}", true),
+        (b"\"m\":{\"k\":[\"\x01\"]}", true),
+        (b"\"l\":[\"\x01\"]", false),
+        // A field that is not a string does not copy the text.
+        (b"\"s\":{\"y\":[\"\x01\"],\"x\":\"w\"}", false),
+        (b"\"s\":{\"y\":[\"\x01\"]}", false),
+        (b"\"s\":{\"x\":\"w\",\"y\":[\"\x01\"]}", false),
+        (b"\"s\":{\"y\":{\"q\":\"\x01\"},\"x\":\"w\"}", false),
+        // Known difference ("A string that fails inside a nested value of a
+        // JSON record"): Spark keeps these rows, as it reads nothing after
+        // the struct it was cut in; the whole record is read here.
+        (b"\"s\":{\"x\":\"\x01\",\"y\":3},\"zz\":\"\x01\"", false),
+        (b"\"s\":{\"x\":[\"\x01\",1],\"y\":3},\"zz\":tru", false),
     ] {
         let json = [b"{\"a\":1,", member, b",\"t\":\"k\"}"].concat();
         let text = String::from_utf8(json.clone()).expect("UTF-8");

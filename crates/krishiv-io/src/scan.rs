@@ -597,6 +597,7 @@ impl ScanStream {
         // asked for before anything is fetched.
         let incoming = ranges.iter().map(|r| r.end - r.start).sum();
         self.grow_share(incoming).await?;
+        let no_ranges = ranges.is_empty();
         let mut out = Vec::with_capacity(ranges.len());
         let mut missing = Vec::new();
         for r in ranges {
@@ -605,7 +606,7 @@ impl ScanStream {
                 None => missing.push(r),
             }
         }
-        if missing.is_empty() && out.is_empty() && self.gate.is_none() {
+        if no_ranges && self.gate.is_none() {
             // A step without ranges reserves what the decoder reports it
             // will build (`Decoder::buffered_bytes`), which a gate's share
             // covers otherwise.

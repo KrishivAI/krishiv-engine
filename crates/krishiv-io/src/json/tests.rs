@@ -1210,6 +1210,44 @@ fn top_level_arrays_number_each_row_across_splits() {
 }
 
 #[test]
+fn an_array_lost_to_a_quoted_string_counts_one_row_across_splits() {
+    // An element whose array string fails at its end parses (the quote is
+    // stepped over) but the array is one malformed row: a split that starts
+    // later counts it as one row too.
+    let text = "{\"a\":0}\n[{\"a\":1,\"s\":{\"x\":[\"\u{1}\"]}},{\"a\":2}]\n{\"a\":3}\n";
+    let bytes = text.as_bytes();
+    let x = Field::new("x", DataType::Utf8View, true);
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("a", DataType::Int32, true),
+        Field::new("s", DataType::Struct(vec![x].into()), true),
+    ]));
+    let req = row_indexed(&schema);
+    let size = bytes.len() as u64;
+    let o = options(&serde_json::json!({}));
+    let indexes = |range: ByteRange| -> Vec<(i64, Option<i32>)> {
+        let got = read_split(bytes, &o, &req, range).expect("read");
+        let mut seen = Vec::new();
+        for b in &got {
+            let a = b.column(0).as_primitive::<Int32Type>();
+            let idx = b.column_by_name(ROW_INDEX_COLUMN).expect("row index");
+            let idx = idx.as_primitive::<Int64Type>();
+            seen.extend(
+                (0..b.num_rows()).map(|i| (idx.value(i), (!a.is_null(i)).then(|| a.value(i)))),
+            );
+        }
+        seen
+    };
+    let want = vec![(0, Some(0)), (1, None), (2, Some(3))];
+    assert_eq!(indexes(ByteRange::new(0, size)), want);
+    for cut in 1..size {
+        let mut halves = indexes(ByteRange::new(0, cut));
+        halves.extend(indexes(ByteRange::new(cut, size)));
+        halves.sort_unstable();
+        assert_eq!(halves, want, "cut at {cut}");
+    }
+}
+
+#[test]
 fn splits_read_each_line_once() {
     let mut text = String::new();
     for i in 0..600 {

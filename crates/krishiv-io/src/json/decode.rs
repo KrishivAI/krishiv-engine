@@ -27,7 +27,7 @@ use super::convert::{JsonConverter, NonString};
 use super::nested::{Fail, NVal, Shape, build, size_of};
 use super::options::{JsonOptions, Mode, Syntax};
 use super::utf8::Mark;
-use crate::csv::convert::{Column, Val};
+use crate::csv::convert::{Column, Kind, Val};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
@@ -70,9 +70,12 @@ pub(crate) enum Broken {
     Quote,
     /// As `Quote`, for an array's element. A string field of a struct or map
     /// whose text holds it (Spark copies that text) fails and cuts the
-    /// record at that member; a top-level column, a skipped member or a
-    /// list element read as itself loses the whole record (Spark 4.3.0
-    /// probe 6, `research/qa/probes/2026-12-03-s4-r-3-json-arr-quote-*`).
+    /// record at that member; a top-level column, a skipped member, a field
+    /// of another type or a list element read as itself loses the whole
+    /// record, and so does a second failed string after it in the same
+    /// struct or map (Spark 4.3.0,
+    /// `research/qa/probes/2026-12-03-s4-r-3-json-arr-quote.scala` and
+    /// `2026-12-04-s4-r-3-json-arr-quote-second.scala`).
     ItemQuote,
     /// An encoded surrogate, which only reading the string finds.
     Surrogate,
@@ -108,6 +111,53 @@ impl JVal {
             Self::Array(items, _) => items.iter().any(Self::item_quote),
             _ => false,
         }
+    }
+
+    /// Whether the value holds a string whose closing quote the parser
+    /// fails at a second time ([`Broken::Quote`] or [`Broken::ItemQuote`]).
+    fn quoted(&self) -> bool {
+        self.stray_quote() || self.item_quote()
+    }
+
+    /// Whether an object, read as a struct or map, loses its record: a
+    /// member that is a [`Broken::Quote`] string with a failed string in a
+    /// later member, or a failed string anywhere after a
+    /// [`Broken::ItemQuote`] one (in document order).
+    fn second_failure(&self) -> bool {
+        fn after_item_quote(v: &JVal, seen: &mut bool) -> bool {
+            match v {
+                JVal::Broken(Broken::Surrogate) => false,
+                JVal::Broken(how) => {
+                    if *seen {
+                        return true;
+                    }
+                    *seen = *how == Broken::ItemQuote;
+                    false
+                }
+                JVal::Object(fields, _) => fields.iter().any(|(_, v)| after_item_quote(v, seen)),
+                JVal::Array(items, _) => items.iter().any(|v| after_item_quote(v, seen)),
+                _ => false,
+            }
+        }
+        let Self::Object(members, _) = self else {
+            return false;
+        };
+        members
+            .iter()
+            .position(|(_, v)| *v == Self::Broken(Broken::Quote))
+            .is_some_and(|i| members[i + 1..].iter().any(|(_, v)| v.broken(false)))
+            || after_item_quote(self, &mut false)
+    }
+
+    /// Whether an object within the value (the value included) loses its
+    /// record by [`Self::second_failure`].
+    fn nested_second_failure(&self) -> bool {
+        self.second_failure()
+            || match self {
+                Self::Object(fields, _) => fields.iter().any(|(_, v)| v.nested_second_failure()),
+                Self::Array(items, _) => items.iter().any(Self::nested_second_failure),
+                _ => false,
+            }
     }
 }
 
@@ -184,22 +234,21 @@ impl Reads {
     fn of(shape: &Shape, v: &JVal) -> Self {
         // After a stray quote Spark skips the rest of the object, where a
         // second string that fails ends the record.
-        if let JVal::Object(members, _) = v
-            && let Some(i) = members
-                .iter()
-                .position(|(_, v)| *v == JVal::Broken(Broken::Quote))
-            && members[i + 1..].iter().any(|(_, v)| v.broken(false))
-        {
+        if v.second_failure() {
             return Self::Whole;
         }
         // A struct or map member's string field over a container whose text
         // a stray quote breaks: the converter copying that text fails,
-        // cutting the record there (probe 5 `Sarr`, probe 6 `Sxobj`).
+        // cutting the record there (probe 5 `Sarr`, probe 6 `Sxobj`), unless
+        // an object in that text fails a second time. A field of another
+        // type does not copy the text and loses the record.
         let member = |shape: &Shape, v: &JVal| match shape {
-            Shape::Leaf(..)
-                if !matches!(v, JVal::Broken(_)) && (v.stray_quote() || v.item_quote()) =>
-            {
-                Self::Cut
+            Shape::Leaf(Kind::Str, _) if !matches!(v, JVal::Broken(_)) && v.quoted() => {
+                if v.nested_second_failure() {
+                    Self::Whole
+                } else {
+                    Self::Cut
+                }
             }
             _ => Self::of(shape, v),
         };
@@ -210,7 +259,7 @@ impl Reads {
                 .iter()
                 .map(|(k, v)| match index.get(k) {
                     Some(&i) => member(&shapes[i].1, v),
-                    None if v.stray_quote() || v.item_quote() => Self::Whole,
+                    None if v.quoted() => Self::Whole,
                     None if v.broken(false) => Self::Cut,
                     None => Self::Converted,
                 })
@@ -226,7 +275,7 @@ impl Reads {
                 .map(|(_, v)| member(e, v))
                 .max()
                 .unwrap_or(Self::Converted),
-            (Shape::Leaf(..), _) if v.stray_quote() || v.item_quote() => Self::Whole,
+            (Shape::Leaf(..), _) if v.quoted() => Self::Whole,
             (Shape::Leaf(..), JVal::Object(..)) if v.broken(false) => Self::Cut,
             (Shape::Leaf(..), JVal::Array(..)) if v.broken(false) => Self::Null,
             // A value its shape does not read as a container: the parse
@@ -1054,7 +1103,7 @@ fn prefix_rows(line: &mut WholeText, syntax: Syntax) -> i64 {
         Ok(Top::Array(items))
             if items
                 .iter()
-                .all(|v| matches!(v, JVal::Object(..)) && !v.stray_quote()) =>
+                .all(|v| matches!(v, JVal::Object(..)) && !v.quoted()) =>
         {
             i64::try_from(items.len()).unwrap_or(i64::MAX)
         }
@@ -1428,7 +1477,7 @@ impl JsonDecoder {
             }
             Top::Array(items) => {
                 // The rows of an array are lost with the string.
-                if self.undecoded && items.iter().any(|v| v.stray_quote() || v.item_quote()) {
+                if self.undecoded && items.iter().any(JVal::quoted) {
                     return self.malformed(raw, None);
                 }
                 let mut rows = Vec::with_capacity(items.len());
