@@ -53,6 +53,23 @@ def test_a_global_view_is_shared_with_a_new_session(spark: krishiv.SparkSession)
         spark.table("global_temp.gv4").count()
 
 
+@pytest.mark.filterwarnings("ignore:Krishiv runs Python UDFs on the Arrow path")
+def test_a_global_view_over_a_python_udf_reads_from_a_new_session(spark: krishiv.SparkSession) -> None:
+    # As Spark 4.2.0: a DataFrame view carries its UDF; a SQL view names a session function,
+    # which the new session does not have (UNRESOLVED_ROUTINE).
+    from krishiv.sql import functions as F
+
+    plus1 = F.udf(lambda x: x + 1, "long")
+    spark.range(3).select(plus1("id").alias("y")).createGlobalTempView("gvu1")
+    spark.udf.register("gvu_plus2", lambda x: x + 2, "long")
+    spark.sql("CREATE GLOBAL TEMPORARY VIEW gvu2 AS SELECT gvu_plus2(id) AS z FROM range(2)")
+    other = spark.newSession()
+    assert [r["y"] for r in other.table("global_temp.gvu1").collect()] == [1, 2, 3]
+    with pytest.raises(AnalysisException, match="UNRESOLVED_ROUTINE"):
+        other.sql("SELECT * FROM global_temp.gvu2").collect()
+    assert [r["z"] for r in spark.table("global_temp.gvu2").collect()] == [2, 3]
+
+
 def test_a_bad_query_is_reported_before_an_existing_name(spark: krishiv.SparkSession) -> None:
     spark.range(1).createGlobalTempView("gv5")
     bad = spark.sql("SELECT 1 AS x").selectExpr("nope")
