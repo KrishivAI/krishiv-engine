@@ -170,6 +170,16 @@ pub(crate) fn column_of(e: &Expr) -> Option<AttrId> {
     }
 }
 
+/// Whether the plan declares `e`'s output attribute nullable: an alias's or a
+/// column's own flag (a computed expression declares none of its own).
+pub(crate) fn declared_nullable(e: &Expr) -> bool {
+    match &e.node {
+        ExprNode::Resolved(ResolvedExpr::Column(c)) => c.nullable,
+        ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => output.nullable,
+        _ => false,
+    }
+}
+
 /// Exactly `output`'s columns of `planned`, in order, under their names.
 pub(crate) fn select(planned: Planned, output: &[BoundColumn], name: &str) -> Result<Planned> {
     let ids: Vec<AttrId> = output.iter().map(|c| c.id).collect();
