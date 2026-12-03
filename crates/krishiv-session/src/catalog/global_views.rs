@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The global temporary views of one principal (`global_temp.v`), shared by every session of that
 //! principal on a runtime, as Spark shares its `GlobalTempViewManager` between a session and the
-//! sessions `newSession()` / `cloneSession()` make from it (Spark 4.2.0 run, handoff
-//! `2026-12-03-perf-7-gtv-spark-goldens.md`). A server keeps one set per principal
+//! sessions `newSession()` / `cloneSession()` make from it (the Spark 4.2.0 run in
+//! `tests/fixtures/spark-4.2.0/global-temp-views/`). A server keeps one set per principal
 //! ([`crate::sessions::owner_key`]), so two principals never see each other's views.
 //!
 //! A DataFrame global view pins the temporary tables it reads under hidden names from this set's
@@ -53,7 +53,10 @@ impl GlobalViews {
 }
 
 /// The global view sets of a runtime, one per principal ([`crate::sessions::owner_key`]); they
-/// live as long as the runtime, as Spark's live as long as the application.
+/// live as long as the runtime, as Spark's live as long as the application. A set is never
+/// removed, and its views and the in-memory data they pin stay after every session of the
+/// principal has closed, until dropped. Limit (docs/concepts/known-differences.md "Tags and
+/// global views"): nothing bounds or expires a principal's set yet.
 #[derive(Debug, Default)]
 pub(crate) struct GlobalViewSets {
     sets: std::sync::Mutex<std::collections::HashMap<String, Arc<GlobalViews>>>,

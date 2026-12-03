@@ -1750,7 +1750,9 @@ fn own_handle(table: &Arc<TempTable>) -> Arc<TempTable> {
 /// hold this session's entries: every hidden entry it reads (another view's
 /// pin, a script result, a checkpoint) is pinned again under a global pin
 /// name, and its new pins take global names, so all of them live in the
-/// shared map beside the view.
+/// shared map beside the view. A session view over a global view does the
+/// mirror: each global pin it reads is pinned again under a session name, so
+/// dropping or replacing the global view leaves it its data.
 ///
 /// # Errors
 /// `INTERNAL_ERROR` for a scan of a temporary view that was not inlined.
@@ -1791,7 +1793,10 @@ impl Pinner<'_> {
             && let ReadSource::Table { name, .. } = &scan.source
             && let Some(last) = name.last()
         {
-            if self.global && is_hidden_name(last) && !is_global_pin(last) {
+            // A hidden entry of the other map (a session entry under a global view, a global
+            // pin under a session view) is pinned again in the view's own map, so the view
+            // owns everything it reads whatever happens to the view that pinned it first.
+            if is_hidden_name(last) && is_global_pin(last) != self.global {
                 return Ok(self.repin(plan, scan, last));
             }
             if is_hidden_name(last) || is_cache_name(last) {
@@ -1838,15 +1843,16 @@ impl Pinner<'_> {
         plan.map_expressions(|expr| self.run_expr(&expr))
     }
 
-    /// The scan `plan` of the session's hidden entry `last`, read instead through a global pin
-    /// of the same entry (a global view's pins all live in the shared map). An entry the
-    /// session no longer holds keeps its name, read as missing as before.
+    /// The scan `plan` of the hidden entry `last` of the other map, read instead through a pin
+    /// of the same entry in the view's own map: a global view's pins all live in the shared
+    /// map, a session view's in the session's (the shared map's collector counts only its own
+    /// views' pins). An entry no longer held keeps its name, read as missing as before.
     fn repin(&mut self, plan: &Arc<LogicalPlan>, scan: &Scan, last: &str) -> Arc<LogicalPlan> {
         let key = last.to_lowercase();
         if !self.pins.contains_key(&key) {
             let pin = match self.catalog.get(last, false) {
                 Some(table) => {
-                    let hidden = self.catalog.next_hidden_name(true);
+                    let hidden = self.catalog.next_hidden_name(self.global);
                     self.owned.insert(hidden.clone());
                     self.new_pins.push((hidden.clone(), own_handle(&table)));
                     hidden

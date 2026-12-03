@@ -313,15 +313,18 @@ impl SessionCatalog {
     /// [`names`](Self::names) stays the user-visible count.
     #[cfg(test)]
     pub(crate) fn entry_count(&self) -> usize {
-        self.tables
+        // One lock at a time: the session's map, then the shared one.
+        let own = self
+            .tables
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .len()
-            + self
-                .global
-                .tables
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .len()
+            .len();
+        let shared = self
+            .global
+            .tables
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        own + shared
     }
 }

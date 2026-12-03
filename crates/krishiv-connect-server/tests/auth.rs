@@ -1254,6 +1254,80 @@ async fn global_views_are_shared_by_one_principals_sessions_only() {
     assert_eq!(error_class(&s), "TABLE_OR_VIEW_NOT_FOUND");
 }
 
+/// A DataFrame global view over a local relation (`createDataFrame`) pins its rows in the
+/// principal's shared set: dana's other session reads them after the creating session is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dataframe_global_view_outlives_the_released_session_that_made_it() {
+    use arrow_array::Array as _;
+    let run = start().await;
+    const OTHER: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d13";
+    let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        true,
+    )]));
+    let batch = arrow_array::RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(arrow_array::Int64Array::from(vec![3, 4]))],
+    )
+    .expect("batch");
+    let mut data = Vec::new();
+    {
+        let mut w = arrow_ipc::writer::StreamWriter::try_new(&mut data, &schema).expect("writer");
+        w.write(&batch).expect("write");
+        w.finish().expect("finish");
+    }
+    let view = command(CommandType::CreateDataframeView(Box::new(
+        pb::CreateDataFrameViewCommand {
+            input: Some(pb::Relation {
+                common: None,
+                rel_type: Some(RelType::LocalRelation(pb::LocalRelation {
+                    data: Some(data),
+                    schema: None,
+                })),
+            }),
+            name: "shared_df".to_owned(),
+            is_global: true,
+            replace: false,
+        },
+    )));
+    execute_as(&run.channel, SESSION, view, ADMIN)
+        .await
+        .expect("dana creates a DataFrame global view");
+    release_as(&run, ADMIN).await;
+    let responses = execute_as(
+        &run.channel,
+        OTHER,
+        sql("SELECT sum(id) AS s FROM global_temp.shared_df"),
+        ADMIN,
+    )
+    .await
+    .expect("dana's other session reads it");
+    let sums: Vec<i64> = responses
+        .iter()
+        .filter_map(|r| match &r.response_type {
+            Some(pb::execute_plan_response::ResponseType::ArrowBatch(b)) => Some(b),
+            _ => None,
+        })
+        .flat_map(|b| {
+            arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(b.data.clone()), None)
+                .expect("ipc")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("batches")
+        })
+        .flat_map(|batch| {
+            let c = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<arrow_array::Int64Array>()
+                .expect("long")
+                .clone();
+            (0..c.len()).map(move |i| c.value(i)).collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(sums, [7]);
+}
+
 /// `text` as a `spark.sql()` command.
 fn sql_command(text: &str) -> pb::Plan {
     #[expect(deprecated, reason = "the field every client version sends")]

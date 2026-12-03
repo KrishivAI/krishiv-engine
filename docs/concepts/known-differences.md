@@ -538,6 +538,12 @@ application, whoever runs it; Krishiv keeps a separate `global_temp` per princip
 sees, replaces or drops another user's global views. A view made from a DataFrame keeps the in-memory data it read
 (a `createDataFrame` table, a checkpoint), so another session reads it even after the first one drops its own names.
 
+A global view, and the in-memory data it pins, lives until it is dropped or replaced or the engine stops, as Spark's
+live until the application ends. It stays after every session of its principal has closed. Limit: a server does not
+yet bound or expire a principal's global views, so a user who makes global views over `createDataFrame` data and
+disconnects leaves that memory held, with no session to charge it to, until someone of that principal drops them or
+the server restarts.
+
 ## ORC files
 
 ORC files are not supported in 0.3.x: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with

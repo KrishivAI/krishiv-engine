@@ -3,7 +3,8 @@
 //! principal's (Spark's `GlobalTempViewManager` of `SharedState`). The expectations are a Spark
 //! 4.2.0 run of `s1` and `s2 = s1.newSession()` (`createGlobalTempView` over a `createDataFrame`,
 //! `CREATE GLOBAL TEMPORARY VIEW`, `SHOW VIEWS IN global_temp`, `listTables`, create, replace and
-//! drop from the other session, a view over the other session's function).
+//! drop from the other session, a view over the other session's function), in
+//! `tests/fixtures/spark-4.2.0/global-temp-views/`.
 #![cfg(test)]
 
 use std::sync::Arc;
@@ -256,4 +257,39 @@ async fn another_principal_has_global_views_of_its_own() {
         Arc::new(AllowAll),
     );
     assert_eq!(ints(&again, "SELECT a FROM global_temp.g").await, [1]);
+}
+
+/// A local DataFrame view made in `maker` over the global view `g` (over `s1`'s in-memory
+/// `loc`), then `g` changed by `changer` with `change`: the local view still reads what it read.
+async fn local_view_outlives_its_global_view(same_session: bool, change: &str) {
+    let s1 = Session::new().expect("session");
+    register_loc(&s1);
+    s1.table("loc")
+        .create_global_temp_view("g")
+        .await
+        .expect("g");
+    let s2 = s1.new_session();
+    let maker = if same_session { &s1 } else { &s2 };
+    maker
+        .sql("SELECT id FROM global_temp.g")
+        .await
+        .expect("sql")
+        .create_or_replace_temp_view("lv")
+        .await
+        .expect("lv");
+    run(&s1, change).await;
+    assert_eq!(ints(maker, "SELECT id FROM lv ORDER BY id").await, [1, 2]);
+}
+
+#[tokio::test]
+async fn a_local_view_over_a_global_view_keeps_its_data_when_the_global_view_is_dropped() {
+    local_view_outlives_its_global_view(true, "DROP VIEW global_temp.g").await;
+    local_view_outlives_its_global_view(false, "DROP VIEW global_temp.g").await;
+}
+
+#[tokio::test]
+async fn a_local_view_over_a_global_view_keeps_its_data_when_the_global_view_is_replaced() {
+    let replace = "CREATE OR REPLACE GLOBAL TEMPORARY VIEW g AS SELECT 9 AS id";
+    local_view_outlives_its_global_view(true, replace).await;
+    local_view_outlives_its_global_view(false, replace).await;
 }

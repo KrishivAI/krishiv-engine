@@ -43,9 +43,10 @@ def test_creating_an_existing_global_view_fails_and_replace_replaces(spark: kris
 
 def test_a_global_view_is_shared_with_a_new_session(spark: krishiv.SparkSession) -> None:
     # As Spark 4.2.0: `newSession()` reads, replaces and drops the views of `global_temp`.
-    spark.range(2).createGlobalTempView("gv4")
+    # A `createDataFrame` table, so the view pins in-memory data the other session must read.
+    spark.createDataFrame([(1, "a"), (2, "b")], ["id", "v"]).createGlobalTempView("gv4")
     other = spark.newSession()
-    assert other.table("global_temp.gv4").count() == 2
+    assert sorted(r["id"] for r in other.table("global_temp.gv4").collect()) == [1, 2]
     other.range(4).createOrReplaceGlobalTempView("gv4")
     assert spark.table("global_temp.gv4").count() == 4
     assert other.catalog.dropGlobalTempView("gv4")
