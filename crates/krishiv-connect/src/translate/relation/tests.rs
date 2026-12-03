@@ -1070,7 +1070,6 @@ fn unsupported_relations_are_named() {
     for (kind, name) in [
         (RelType::ShowString(Box::default()), "SHOW_STRING(20)"),
         (RelType::Transpose(Box::default()), "TRANSPOSE(42)"),
-        (RelType::WithRelations(Box::default()), "WITH_RELATIONS(41)"),
     ] {
         let r = relation(kind);
         let e = fails(translate(&r));
@@ -1087,6 +1086,41 @@ fn unsupported_relations_are_named() {
             e.message()
         );
     }
+}
+
+#[test]
+fn sql_over_data_frames_is_a_with_definition_around_the_text() {
+    let sql = relation(RelType::Sql(pb::Sql {
+        query: "SELECT * FROM t0".to_owned(),
+        ..Default::default()
+    }));
+    let reference = relation(RelType::SubqueryAlias(Box::new(pb::SubqueryAlias {
+        input: Some(Box::new(read_table("src"))),
+        alias: "t0".to_owned(),
+        qualifier: Vec::new(),
+    })));
+    let with = |root: pb::Relation, references: Vec<pb::Relation>| {
+        relation(RelType::WithRelations(Box::new(pb::WithRelations {
+            root: Some(Box::new(root)),
+            references,
+        })))
+    };
+    let plan = translate(&with(sql.clone(), vec![reference])).expect("translates");
+    let PlanNode::WithCte { input, ctes } = &plan.root().node else {
+        panic!("{plan}");
+    };
+    assert!(matches!(input.node, PlanNode::Sql { .. }), "{plan}");
+    assert_eq!(ctes.len(), 1);
+    assert_eq!(ctes[0].name, "t0");
+    // A reference that names nothing is Spark's error.
+    let e = fails(translate(&with(sql, vec![read_table("src")])));
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::ConnectInvalidPlanInvalidWithRelationReference
+    );
+    // Only SQL text reads references.
+    let e = fails(translate(&with(read_table("src"), Vec::new())));
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
 }
 
 // ---- secrets ---------------------------------------------------------------------------------

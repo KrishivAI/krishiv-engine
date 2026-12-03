@@ -40,6 +40,14 @@ pub enum LocalRequest {
     },
     /// `Relation.catalog`: a call of `spark.catalog` the host runs, answering its result rows.
     Catalog(super::catalog::CatalogCall),
+    /// `describe`, `summary` or `crosstab`: the host runs the statistics over the input, as
+    /// Spark's `StatFunctions` does, and answers the result rows.
+    Statistics {
+        /// The input relation, as the client sent it.
+        input: crate::Deep<pb::Relation>,
+        /// Which statistics.
+        call: StatisticsCall,
+    },
     /// A pivot without values: the host runs Spark's `collectPivotValues` over the pivot's input
     /// (`select(col).distinct().limit(max + 1).sort(col)`) and answers the values.
     PivotValues {
@@ -48,6 +56,22 @@ pub enum LocalRequest {
         input: crate::Deep<pb::Relation>,
         /// The pivot column.
         column: crate::Deep<pb::Expression>,
+    },
+}
+
+/// The statistics of a [`LocalRequest::Statistics`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatisticsCall {
+    /// `df.describe(*cols)`; no columns: every numeric and string one.
+    Describe(Vec<String>),
+    /// `df.summary(*statistics)`; none: Spark's default list.
+    Summary(Vec<String>),
+    /// `df.stat.crosstab(col1, col2)`.
+    Crosstab {
+        /// The column whose values are the rows.
+        col1: String,
+        /// The column whose values are the columns.
+        col2: String,
     },
 }
 
