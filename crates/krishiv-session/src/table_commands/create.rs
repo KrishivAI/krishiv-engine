@@ -732,7 +732,7 @@ impl Session {
     /// `DROP TABLE [IF EXISTS] name [PURGE]`.
     pub(crate) async fn exec_drop_table(&self, d: &DropTable) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
-        let name = self.table_name(&d.name, &env)?;
+        let name = self.table_or_session_view(&d.name, &env)?;
         self.drop_named_table(&name, &env, d.if_exists).await?;
         self.empty_frame().await
     }

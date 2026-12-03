@@ -30,6 +30,19 @@ fn rows(s: &Session, sql: &str) -> Result<Vec<i32>, KrishivError> {
         .collect())
 }
 
+/// The first column of the result, as text.
+fn first_text(s: &Session, sql: &str) -> Vec<String> {
+    let batches = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    batches
+        .iter()
+        .flat_map(|b| {
+            let column = arrow_cast::cast(&b.columns()[0], &arrow_schema::DataType::Utf8).unwrap();
+            let column = column.as_string::<i32>().clone();
+            (0..b.num_rows()).map(move |i| column.value(i).to_owned())
+        })
+        .collect()
+}
+
 fn class(s: &Session, sql: &str) -> String {
     rows(s, sql).expect_err(sql).error_class().name().to_owned()
 }
@@ -103,4 +116,120 @@ fn before_4_2_session_is_only_a_database_name() {
         class(&s, "SELECT * FROM session.vv"),
         "TABLE_OR_VIEW_NOT_FOUND"
     );
+}
+
+#[test]
+fn an_insert_into_a_session_qualified_temporary_view_is_refused() {
+    let (s, _dir) = session(SparkProfile::V4_3);
+    database_session(&s);
+    // With no temporary view the name is the database table.
+    rows(&s, "INSERT INTO session.t VALUES (2)").unwrap();
+    rows(&s, "CREATE TEMPORARY VIEW t AS SELECT 99 AS x").unwrap();
+    for sql in [
+        "INSERT INTO session.t VALUES (3)",
+        "INSERT OVERWRITE session.t VALUES (3)",
+        "INSERT INTO system.session.t VALUES (3)",
+        "INSERT INTO t VALUES (3)",
+    ] {
+        assert_eq!(
+            class(&s, sql),
+            "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+            "{sql}"
+        );
+    }
+    let frame = block_on(s.sql("SELECT 3 AS x")).unwrap();
+    let e = block_on(frame.write().insert_into("session.t")).unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE"
+    );
+    rows(&s, "INSERT INTO spark_catalog.session.t VALUES (7)").unwrap();
+    assert_eq!(
+        rows(&s, "SELECT x FROM spark_catalog.session.t ORDER BY x").unwrap(),
+        [1, 2, 7]
+    );
+}
+
+#[test]
+fn describe_and_show_columns_take_the_session_qualified_temporary_view() {
+    let (s, _dir) = session(SparkProfile::V4_2);
+    database_session(&s);
+    rows(&s, "CREATE TEMPORARY VIEW t AS SELECT 99 AS a").unwrap();
+    for (sql, column) in [
+        ("DESCRIBE TABLE session.t", "a"),
+        ("DESCRIBE TABLE system.session.t", "a"),
+        ("DESCRIBE TABLE spark_catalog.session.t", "x"),
+        ("SHOW COLUMNS IN session.t", "a"),
+        ("SHOW COLUMNS IN system.session.t", "a"),
+        ("SHOW COLUMNS IN t IN session", "a"),
+        ("SHOW COLUMNS IN spark_catalog.session.t", "x"),
+    ] {
+        assert_eq!(first_text(&s, sql), [column], "{sql}");
+    }
+}
+
+#[test]
+fn drop_takes_the_session_qualified_temporary_view_before_the_table() {
+    let (s, _dir) = session(SparkProfile::V4_3);
+    database_session(&s);
+    for drop in [
+        "DROP TABLE session.t",
+        "DROP VIEW session.t",
+        "DROP VIEW system.session.t",
+    ] {
+        rows(&s, "CREATE TEMPORARY VIEW t AS SELECT 99 AS x").unwrap();
+        rows(&s, drop).unwrap();
+        assert_eq!(
+            class(&s, "SELECT * FROM t"),
+            "TABLE_OR_VIEW_NOT_FOUND",
+            "{drop}"
+        );
+        assert_eq!(rows(&s, "SELECT * FROM session.t").unwrap(), [1], "{drop}");
+    }
+    assert_eq!(
+        class(&s, "DROP VIEW session.t"),
+        "WRONG_COMMAND_FOR_OBJECT_TYPE"
+    );
+    // With no temporary view the name is one of the reserved `system` catalog.
+    assert_eq!(
+        class(&s, "DROP TABLE system.session.t"),
+        "KRISHIV_RESERVED_NAME"
+    );
+    rows(&s, "CREATE TEMPORARY VIEW u AS SELECT 5 AS x").unwrap();
+    rows(&s, "DROP TABLE system.session.u").unwrap();
+    assert_eq!(class(&s, "SELECT * FROM u"), "TABLE_OR_VIEW_NOT_FOUND");
+}
+
+#[test]
+fn a_temporary_view_is_created_under_a_session_qualified_name() {
+    let (s, _dir) = session(SparkProfile::V4_3);
+    rows(&s, "CREATE TEMPORARY VIEW session.v AS SELECT 1 AS a").unwrap();
+    rows(
+        &s,
+        "CREATE TEMPORARY VIEW system.session.w AS SELECT 2 AS a",
+    )
+    .unwrap();
+    rows(
+        &s,
+        "CREATE OR REPLACE TEMPORARY VIEW Session.v AS SELECT 3 AS a",
+    )
+    .unwrap();
+    assert_eq!(rows(&s, "SELECT * FROM v").unwrap(), [3]);
+    assert_eq!(rows(&s, "SELECT * FROM w").unwrap(), [2]);
+    for sql in [
+        "CREATE TEMPORARY VIEW spark_catalog.session.z AS SELECT 1 AS a",
+        "CREATE TEMPORARY VIEW default.z AS SELECT 1 AS a",
+        "CREATE TEMPORARY VIEW system.z AS SELECT 1 AS a",
+    ] {
+        assert_eq!(class(&s, sql), "INVALID_TEMP_OBJ_QUALIFIER", "{sql}");
+    }
+    let (old, _dir) = session(SparkProfile::V4_1);
+    for (name, class_name) in [
+        ("session.v", "TEMP_VIEW_NAME_TOO_MANY_NAME_PARTS"),
+        ("default.v", "TEMP_VIEW_NAME_TOO_MANY_NAME_PARTS"),
+        ("system.session.v", "IDENTIFIER_TOO_MANY_NAME_PARTS"),
+    ] {
+        let sql = format!("CREATE TEMPORARY VIEW {name} AS SELECT 1 AS a");
+        assert_eq!(class(&old, &sql), class_name, "{sql}");
+    }
 }

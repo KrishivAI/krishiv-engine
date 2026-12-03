@@ -714,6 +714,12 @@ impl Session {
             done?;
             return self.empty_frame().await;
         }
+        let parts = crate::access::ddl_parts(&d.name, &env)?;
+        if let Some(view) = self.session_view_target(&parts, &env)? {
+            self.state.catalog.drop_table(&view.name);
+            self.state.cache.forget_table(&view.name);
+            return self.empty_frame().await;
+        }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
         self.empty_frame().await

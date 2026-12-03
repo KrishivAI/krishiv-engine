@@ -704,6 +704,15 @@ impl Checker<'_> {
             }
             return Ok(());
         }
+        // Before Spark 4.2 a temporary view's name has one part.
+        if v.temporary && !v.global && !self.opts.qualified_temp_functions && words.len() > 1 {
+            let shown: Vec<String> = words.iter().map(|w| quote(w)).collect();
+            return Err(if words.len() == 2 {
+                error::temp_view_name_too_many_name_parts(shown.join("."), v.span)
+            } else {
+                error::identifier_too_many_name_parts(shown.join("."), 2, v.span)
+            });
+        }
         // `normalizeTempViewIdentifier`: `session.v` and
         // `system.session.v` are a temporary view's own qualifiers.
         let allowed = match words.as_slice() {

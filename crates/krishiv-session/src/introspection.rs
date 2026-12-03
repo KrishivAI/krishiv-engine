@@ -573,7 +573,7 @@ impl Session {
                 }
                 let columns = match namespace {
                     None => {
-                        let name = self.table_name(table, &env)?;
+                        let name = self.table_or_session_view(table, &env)?;
                         self.columns_of_relation(&name, Privilege::Browse, true)
                             .await?
                     }
@@ -1061,6 +1061,15 @@ impl Session {
                 return Err(crate::table_commands::nested_namespace(&parts));
             }
         }
+        // `t IN session` names the temporary view `t` too.
+        if let ([qualifier], [written, _]) = (from.as_slice(), parts.as_slice())
+            && qualifier.eq_ignore_ascii_case(written)
+            && let Some(view) = self.session_view_target(&parts, env)?
+        {
+            return self
+                .columns_of_relation(&view, Privilege::Browse, true)
+                .await;
+        }
         let name = TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)?;
         let columns = self
             .columns_of_relation(&name, Privilege::Browse, true)
@@ -1211,7 +1220,7 @@ impl Session {
                         )
                         .await;
                 }
-                let name = self.table_name(table, &env)?;
+                let name = self.table_or_session_view(table, &env)?;
                 let privilege = if mode.is_some() || partition.is_some() {
                     Privilege::Select
                 } else {
