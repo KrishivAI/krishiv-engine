@@ -21,6 +21,8 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub struct AnalysisStage {
     id: u64,
     alive: Arc<()>,
+    /// The analysis this one runs inside (a definer view's query inside the query reading it).
+    enclosing: Option<Box<AnalysisStage>>,
 }
 
 impl AnalysisStage {
@@ -28,6 +30,7 @@ impl AnalysisStage {
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             alive: Arc::new(()),
+            enclosing: Self::current().map(Box::new),
         }
     }
 
@@ -41,6 +44,14 @@ impl AnalysisStage {
     #[must_use]
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The analysis this one runs inside, if any. Its answers decide the enclosing analysis too,
+    /// so a provider that records the policy versions of a stage's answers records them for every
+    /// enclosing stage as well.
+    #[must_use]
+    pub fn enclosing(&self) -> Option<&AnalysisStage> {
+        self.enclosing.as_deref()
     }
 
     /// A handle that tells whether the analysis still runs: [`StageWatch::ended`] is true once
@@ -90,11 +101,18 @@ mod tests {
             let outer = AnalysisStage::current();
             let inner = AnalysisStage::scope(async { AnalysisStage::current() }).await;
             let watch = outer.as_ref().map(AnalysisStage::watch);
-            (outer.map(|s| s.id()), inner.map(|s| s.id()), watch)
+            (outer, inner, watch)
         })
         .await;
         assert!(outer.is_some() && inner.is_some());
         assert_ne!(outer, inner, "a nested analysis is its own stage");
+        assert_eq!(
+            inner.as_ref().and_then(AnalysisStage::enclosing),
+            outer.as_ref(),
+            "a nested analysis knows the one it runs in"
+        );
+        assert!(outer.as_ref().is_some_and(|s| s.enclosing().is_none()));
+        drop((outer, inner));
         assert!(
             watch.is_some_and(|w| w.ended()),
             "the stage ended with its scope"

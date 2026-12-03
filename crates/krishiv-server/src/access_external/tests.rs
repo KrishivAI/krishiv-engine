@@ -393,28 +393,36 @@ async fn a_version_change_after_the_prefetch_drops_its_answers() {
         .iter()
         .map(|t| (table(t), Privilege::Select))
         .collect();
-    policy.prefetch(&ana(), &items).await;
-    assert_eq!(s.requests().len(), 1);
-    let check = |t: &'static str| {
-        let policy = &policy;
-        async move { policy.check(&ana(), &table(t), Privilege::Select).await }
-    };
-    // Answered by the prefetch (version 41).
-    assert!(allowed(&check("t0").await.unwrap()));
-    assert_eq!(s.requests().len(), 1);
-    assert_eq!(policy.version().0, 41);
-    // A pair the prefetch did not ask: the service answers under version 42.
-    assert!(!allowed(&check("t2").await.unwrap()));
-    assert_eq!(s.requests().len(), 2);
-    // t1's prefetched allow (version 41) is gone: the service is asked and revokes it.
-    let d = check("t1").await.unwrap();
-    assert!(!allowed(&d), "{d:?}");
-    assert_eq!(s.requests().len(), 3, "the check asked the service itself");
-    let v = policy.version();
-    assert_ne!(v.0 & (1 << 63), 0, "mixed stage: {v:?}");
-    assert_ne!(policy.version(), v, "a fresh value each time");
-    // The next stage starts clean: one version again.
-    policy.prefetch(&ana(), &items[..1]).await;
+    AnalysisStage::scope(async {
+        policy.prefetch(&ana(), &items).await;
+        assert_eq!(s.requests().len(), 1);
+        let check = |t: &'static str| {
+            let policy = &policy;
+            async move { policy.check(&ana(), &table(t), Privilege::Select).await }
+        };
+        // Answered by the prefetch (version 41).
+        assert!(allowed(&check("t0").await.unwrap()));
+        assert_eq!(s.requests().len(), 1);
+        assert_eq!(policy.version().0, 41);
+        // A pair the prefetch did not ask: the service answers under version 42.
+        assert!(!allowed(&check("t2").await.unwrap()));
+        assert_eq!(s.requests().len(), 2);
+        // t1's prefetched allow (version 41) is gone: the service is asked and revokes it.
+        let d = check("t1").await.unwrap();
+        assert!(!allowed(&d), "{d:?}");
+        assert_eq!(s.requests().len(), 3, "the check asked the service itself");
+        let v = policy.version();
+        assert_ne!(v.0 & (1 << 63), 0, "mixed stage: {v:?}");
+        assert_ne!(policy.version(), v, "a fresh value each time");
+    })
+    .await;
+    // The next analysis starts clean: one version again.
+    AnalysisStage::scope(async {
+        policy.prefetch(&ana(), &items[..1]).await;
+        assert_eq!(policy.version().0, 42);
+    })
+    .await;
+    // Outside any analysis the version is the service's.
     assert_eq!(policy.version().0, 42);
 }
 
@@ -1089,8 +1097,78 @@ async fn a_second_analysis_never_resets_the_first() {
     let (va, vb) = tokio::join!(a, b);
     assert_ne!(va.0 & (1 << 63), 0, "A took allows of two versions: {va:?}");
     assert_eq!(vb.0, 42, "B's stage is one version");
-    // Outside any analysis nothing of A's or B's is seen.
+    // Outside any analysis the version is the service's: a frame keeps an analysis under the
+    // version its own stage gave, never this one alone (review of #1154, finding 1).
     assert_eq!(policy.version().0, 42);
+}
+
+/// A second prefetch of one analysis (the column pass after Bind's) answered under another
+/// version leaves the analysis untrusted: it took allows from both.
+#[tokio::test]
+async fn a_later_prefetch_keeps_the_analysis_mixed() {
+    let s = serve(Mode::Revoke, None).await;
+    let policy = s.access.policy();
+    let v = AnalysisStage::scope(async {
+        policy
+            .prefetch(&ana(), &[(table("t0"), Privilege::Select)])
+            .await;
+        assert_eq!(policy.version().0, 41);
+        policy
+            .prefetch(&ana(), &[(table("t1"), Privilege::Select)])
+            .await;
+        policy.version()
+    })
+    .await;
+    assert_ne!(v.0 & (1 << 63), 0, "allows of 41 and 42: {v:?}");
+}
+
+/// The answers of an analysis nested in another (a definer view's query) decide the outer one
+/// too: a nested answer of another version leaves the outer analysis untrusted.
+#[tokio::test]
+async fn a_nested_analysis_answers_for_the_one_around_it() {
+    let s = serve(Mode::Revoke, None).await;
+    let policy = s.access.policy();
+    let (inner, outer) = AnalysisStage::scope(async {
+        policy
+            .prefetch(&ana(), &[(table("t0"), Privilege::Select)])
+            .await;
+        let inner = AnalysisStage::scope(async {
+            policy
+                .check(&ana(), &table("t2"), Privilege::Select)
+                .await
+                .unwrap();
+            policy.version()
+        })
+        .await;
+        (inner, policy.version())
+    })
+    .await;
+    assert_eq!(inner.0, 42, "the nested analysis saw one version");
+    assert_ne!(
+        outer.0 & (1 << 63),
+        0,
+        "the outer took 41 and 42: {outer:?}"
+    );
+}
+
+/// An analysis answered under one version while the service now reports another is keyed by
+/// neither: a frame reading the new version later must not reuse it.
+#[tokio::test]
+async fn an_analysis_answered_under_an_older_version_is_untrusted() {
+    let s = serve(Mode::Rule, None).await;
+    let policy = s.access.policy();
+    let v = AnalysisStage::scope(async {
+        policy
+            .prefetch(&ana(), &[(table("t0"), Privilege::Select)])
+            .await;
+        assert_eq!(policy.version().0, 41);
+        // Another analysis or a background refresh learned of version 7.
+        s.access.note_version(7);
+        policy.version()
+    })
+    .await;
+    assert_ne!(v.0 & (1 << 63), 0, "answered at 41, current 7: {v:?}");
+    assert_eq!(policy.version().0, 7, "outside: the service's version");
 }
 
 /// A prefetch of one analysis does not serve another's checks, and an ended analysis' stage is

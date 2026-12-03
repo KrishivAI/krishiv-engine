@@ -12,11 +12,13 @@
 //!   [`MAX_ITEMS_PER_CHECK`]); each later `check` of a pair takes that answer once, within
 //!   [`PREFETCH_LIFETIME`] and until the next prefetch, and asks the service on its own
 //!   otherwise. Nothing else is cached, so a change in the service applies from the next stage
-//!   of analysis. A `check` whose answer reports another policy version than the stage's earlier
-//!   answers drops the stage's prefetched answers, and until the next prefetch the analysis'
-//!   `version()` is untrusted: no analysis that took allows from two versions is fingerprinted
-//!   with either. This state is kept per analysis (`krishiv_session::AnalysisStage`), so two
-//!   analyses running at once in one session never clear each other's.
+//!   of analysis. An answer that reports another policy version than the analysis' earlier
+//!   answers (its prefetches' and checks', and those of the analyses nested in it) drops its
+//!   prefetched answers, and for the rest of the analysis its `version()` is untrusted; so is
+//!   it while its answers' version is not the current one: no analysis that took allows from
+//!   another version than the one it is keyed by is fingerprinted or kept. This state is kept
+//!   per analysis (`krishiv_session::AnalysisStage`), so two analyses running at once in one
+//!   session never clear each other's. Outside any analysis `version()` is the service's.
 //! - The policy version is the service's (highest seen); while there is no trusted one (none
 //!   reported, a 0, or the last call failed) each `version()` is a fresh value, so no analysis or
 //!   cached relation keyed by it is reused.
@@ -457,7 +459,8 @@ struct Stages {
 
 impl Stages {
     /// The stage of `analysis`, made when it is first asked for; ended analyses are forgotten
-    /// then, so the map holds only the analyses still running.
+    /// then, so the map holds the analyses still running plus the ones ended since the last
+    /// start.
     fn of(&mut self, analysis: Option<&AnalysisStage>) -> &mut Stage {
         let Some(analysis) = analysis else {
             return &mut self.outside;
@@ -471,15 +474,55 @@ impl Stages {
             .or_insert_with(|| (analysis.watch(), Stage::default()))
             .1
     }
+
+    /// Records an answer of version `v` for `analysis` and every analysis enclosing it (a definer
+    /// view's answers decide the query reading it too), or for the checks outside any analysis.
+    /// A stage whose answers so far reported another version is marked mixed and loses its
+    /// prefetched answers (of the replaced version), so each later `check` asks the service.
+    /// Returns whether any stage changed version.
+    fn record(&mut self, analysis: Option<&AnalysisStage>, v: u64) -> bool {
+        let mut changed = self.of(analysis).answered.note(v);
+        if changed {
+            self.of(analysis).memo.clear();
+        }
+        let mut outer = analysis.and_then(AnalysisStage::enclosing);
+        while let Some(stage) = outer {
+            if self.of(Some(stage)).answered.note(v) {
+                self.of(Some(stage)).memo.clear();
+                changed = true;
+            }
+            outer = stage.enclosing();
+        }
+        changed
+    }
 }
 
-/// The policy versions of one stage's answers, reset by each prefetch of that stage.
+/// The policy versions of one stage's answers: an analysis keeps them to its end; the checks
+/// outside any analysis start again at each prefetch made there.
 #[derive(Debug, Default)]
 struct Answered {
     /// The version the stage's first kept answer reported.
     version: Option<u64>,
     /// Whether a later answer reported another version.
     mixed: bool,
+}
+
+impl Answered {
+    /// Notes an answer of version `v`; true when it differs from the earlier answers.
+    fn note(&mut self, v: u64) -> bool {
+        match self.version {
+            Some(seen) if seen != v => {
+                self.version = Some(v);
+                self.mixed = true;
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.version = Some(v);
+                false
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for ExternalPolicy {
@@ -503,28 +546,9 @@ impl ExternalPolicy {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Records the version a `check` answer of `analysis` reported. When it differs from the
-    /// stage's earlier answers, the policy changed while the stage was analysed: the prefetched
-    /// answers left (of the replaced version) are dropped, so each later `check` asks the
-    /// service, and the stage is marked mixed until its next prefetch.
+    /// Records the version a `check` answer of `analysis` reported.
     fn observe(&self, analysis: Option<&AnalysisStage>, v: u64) {
-        let changed = {
-            let mut stages = self.stages();
-            let stage = stages.of(analysis);
-            match stage.answered.version {
-                None => {
-                    stage.answered.version = Some(v);
-                    false
-                }
-                Some(seen) if seen != v => {
-                    stage.answered.version = Some(v);
-                    stage.answered.mixed = true;
-                    stage.memo.clear();
-                    true
-                }
-                Some(_) => false,
-            }
-        };
+        let changed = self.stages().record(analysis, v);
         if changed {
             tracing::warn!(
                 target: "krishiv::access",
@@ -557,11 +581,23 @@ impl AccessPolicy for ExternalPolicy {
         // An analysis that took allows from two policy versions is fingerprinted with neither
         // (review: one version per analysis), so it is never reused. Asked of the current
         // analysis' own stage: another analysis' prefetch never clears it.
-        let analysis = AnalysisStage::current();
-        if self.stages().of(analysis.as_ref()).answered.mixed {
-            return self.access.untrusted_version();
+        // Outside any analysis it is the service's version alone: a frame keeps its analysis
+        // under the version its own stage gave (review of #1154, finding 1).
+        let Some(analysis) = AnalysisStage::current() else {
+            return self.access.current_version();
+        };
+        let answered = {
+            let mut stages = self.stages();
+            let stage = &stages.of(Some(&analysis)).answered;
+            (stage.mixed, stage.version)
+        };
+        let current = self.access.current_version();
+        match answered {
+            (true, _) => self.access.untrusted_version(),
+            // Its answers came from another version than the current one: keyed by neither.
+            (false, Some(v)) if v != current.0 => self.access.untrusted_version(),
+            _ => current,
         }
-        self.access.current_version()
     }
 
     fn check<'a>(
@@ -610,8 +646,16 @@ impl AccessPolicy for ExternalPolicy {
                 let mut stages = self.stages();
                 let stage = stages.of(analysis.as_ref());
                 let number = stage.prefetches + 1;
+                // An analysis keeps the versions its earlier stages were answered with (Bind's
+                // prefetch, then the column pass'): it took allows from them. The checks outside
+                // any analysis start again, as each statement's `fresh_access_stage` asks.
+                let answered = match analysis {
+                    Some(_) => std::mem::take(&mut stage.answered),
+                    None => Answered::default(),
+                };
                 *stage = Stage {
                     prefetches: number,
+                    answered,
                     ..Stage::default()
                 };
                 number
@@ -648,7 +692,10 @@ impl AccessPolicy for ExternalPolicy {
                 );
                 return;
             }
-            stage.answered.version = version;
+            if let Some(v) = version {
+                stages.record(analysis.as_ref(), v);
+            }
+            let stage = stages.of(analysis.as_ref());
             for ((securable, privilege), allow) in asked.into_iter().zip(answers).take(MEMO_LIMIT) {
                 stage
                     .memo

@@ -1762,6 +1762,7 @@ impl core::marker::StructuralPartialEq for krishiv_session::Analysis
 pub struct krishiv_session::AnalysisStage
 impl krishiv_session::AnalysisStage
 pub fn krishiv_session::AnalysisStage::current() -> core::option::Option<Self>
+pub fn krishiv_session::AnalysisStage::enclosing(&self) -> core::option::Option<&krishiv_session::AnalysisStage>
 pub fn krishiv_session::AnalysisStage::id(&self) -> u64
 pub async fn krishiv_session::AnalysisStage::scope<F: core::future::future::Future>(F) -> <F as core::future::future::Future>::Output
 pub fn krishiv_session::AnalysisStage::watch(&self) -> krishiv_session::StageWatch

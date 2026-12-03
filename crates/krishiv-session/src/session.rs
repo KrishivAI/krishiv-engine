@@ -1440,6 +1440,37 @@ impl Session {
         env: &QueryEnv,
         text: Option<&RedactedSql>,
     ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
+        self.analyze_in_keyed(plan, env, text)
+            .await
+            .map(|(analyzed, keeps, _)| (analyzed, keeps))
+    }
+
+    /// As [`Self::analyze_in`], all of it one [`crate::access::AnalysisStage`] (the stored views'
+    /// and definers' analyses inside it are its nested stages), plus the policy version read in
+    /// that stage after its last check. That is the version a frame keeps its analysis under: a
+    /// provider gives an untrusted one when the stage took answers from another version than its
+    /// current one, so such an analysis is never reused (Fable review of #1154, finding 1).
+    pub(crate) async fn analyze_in_keyed(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+        text: Option<&RedactedSql>,
+    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>, u64), KrishivError> {
+        Box::pin(crate::access::AnalysisStage::scope(async {
+            let analyzed = self.analyze_in_stage(plan, env, text).await;
+            let version = self.state.policy.version().0;
+            analyzed.map(|(analyzed, keeps)| (analyzed, keeps, version))
+        }))
+        .await
+    }
+
+    /// The body of [`Self::analyze_in_keyed`], inside its stage.
+    async fn analyze_in_stage(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+        text: Option<&RedactedSql>,
+    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
         // A store setting this session redirected (endpoint, region, account) could send the
         // server's credentials to another host:
         // asked once per analysis, before any table or file is read (P3-T067b).
