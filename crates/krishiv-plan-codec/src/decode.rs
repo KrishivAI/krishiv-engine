@@ -1190,6 +1190,7 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
             Final => AggregateOutput::Final,
             Partial => AggregateOutput::Partial,
         })?,
+        sorted_key: None,
     })
 }
 

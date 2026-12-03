@@ -1503,6 +1503,7 @@ fn any_value_max_by_and_min_by_round_trip_in_aggregates_and_windows() {
                 aggregates: vec![e.clone()],
                 distinct: vec![false],
                 output: AggregateOutput::Final,
+                sorted_key: None,
             },
         }));
         round_trips(&plan_of(PhysNode::Window {

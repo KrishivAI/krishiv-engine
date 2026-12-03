@@ -655,6 +655,7 @@ pub(crate) fn final_of(partial: &AggregatePlan) -> Result<AggregatePlan> {
         distinct: vec![false; aggregates.len()],
         aggregates,
         output: AggregateOutput::Final,
+        sorted_key: None,
     })
 }
 
@@ -737,6 +738,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         distinct: vec![false; others.len()],
         aggregates: others,
         output: AggregateOutput::Partial,
+        sorted_key: None,
     };
     let mut at = width;
     let mut merged = Vec::with_capacity(first.aggregates.len());
@@ -750,6 +752,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         distinct: vec![false; merged.len()],
         aggregates: merged.clone(),
         output: AggregateOutput::Partial,
+        sorted_key: None,
     };
     let mut merged = merged.into_iter();
     let mut aggregates = Vec::with_capacity(single.aggregates.len());
@@ -768,6 +771,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         distinct: vec![false; aggregates.len()],
         aggregates,
         output: AggregateOutput::Final,
+        sorted_key: None,
     };
     Some([first, merge, last])
 }
@@ -828,6 +832,7 @@ pub(crate) fn fused_distinct<'p>(
         aggregates,
         distinct,
         output: AggregateOutput::Final,
+        sorted_key: None,
     };
     let phases = distinct_phases(&single)?;
     (phases[0] == *first && phases[1] == *merge && phases[2] == *last).then_some((

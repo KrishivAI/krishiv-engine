@@ -914,6 +914,12 @@ pub struct AggregatePlan {
     pub distinct: Vec<bool>,
     /// Final results or partial states.
     pub output: AggregateOutput,
+    /// The grouping key column (always `group_by[0]`, the only key) whose
+    /// equal values may arrive in runs: the planner marks a sorted-runs
+    /// candidate (design `P3-sortagg-morsel-runs.md` §1) and the scan below
+    /// proves the runs at run time. A hint: ignoring it gives the same
+    /// rows.
+    pub sorted_key: Option<usize>,
 }
 
 /// The conjuncts of a join's residual filter, over probe then build
@@ -1324,7 +1330,7 @@ plan_data!(
     }
 );
 plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
-plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output });
+plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output, sorted_key });
 plan_data!(struct Residual { layout, conjuncts });
 plan_data!(struct HashJoinPlan {
     probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match,

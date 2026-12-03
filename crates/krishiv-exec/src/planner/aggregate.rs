@@ -144,6 +144,7 @@ impl Planner<'_> {
             aggregates,
             distinct,
             output: AggregateOutput::Final,
+            sorted_key: None,
         };
         // Phases where rows must move (design P2-T174 §2.1): each task's
         // partial states cross the exchange instead of its rows.
@@ -353,6 +354,7 @@ impl Planner<'_> {
             distinct: vec![false; aggregates.len()],
             aggregates,
             output: AggregateOutput::Partial,
+            sorted_key: None,
         };
         let spec = aggregate_spec(&input.schema, &plan, &self.env, None);
         let schema = spec.output_schema()?;

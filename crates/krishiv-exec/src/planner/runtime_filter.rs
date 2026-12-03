@@ -753,6 +753,7 @@ mod tests {
                 aggregates: Vec::new(),
                 distinct: Vec::new(),
                 output: AggregateOutput::Final,
+                sorted_key: None,
             },
         }
     }
