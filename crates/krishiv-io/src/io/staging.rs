@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The upload-staging files of the local stores (PY-054).
 //!
-//! A local store stages an upload as `<name>#<digits>` until it completes, and hides the file from
-//! its listings. A write killed mid-file leaves the partial file behind, where no listing finds
+//! A local store stages an upload as `.<name>#<digits>` (`<name>#<digits>` where `LocalFileSystem`
+//! or an older version stages it) until it completes, and hides the file from its listings. A file
+//! of any other name that ends in `#<digits>` is data, as it is to Spark ([`is_staging`]). A write killed mid-file leaves the partial file behind, where no listing finds
 //! it and a reader of the directory (pyarrow) still takes it. The store that staged a file is the
 //! one that deletes it: [`StagingSweep`] is implemented by the local stores, registered next to
 //! them ([`IoScheduler::register_staging_sweeper`]), and called through [`IoContext::sweep_staging`].
@@ -28,6 +29,33 @@ pub trait StagingSweep: Send + Sync {
     /// # Errors
     /// The first failure to read a directory or to remove a file; the rest of the walk still ran.
     fn sweep_staging(&self, dir: &Path, doomed: &StagingDoomed<'_>) -> std::io::Result<()>;
+}
+
+/// Whether `name` is the staging file of an upload in flight: `.<name>#<digits>`, or
+/// `<name>#<digits>` where `<name>` is a data file an engine writes ([`is_part_name`]). Any other
+/// `<name>#<digits>` is a file somebody else named so, which Spark lists and reads.
+#[cfg(unix)]
+pub(crate) fn is_staging(name: &str) -> bool {
+    // As `LocalFileSystem` reads a name: the text after the first `#`.
+    name.split_once('#').is_some_and(|(base, n)| {
+        !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+            && (base.starts_with('.') || is_part_name(base))
+    })
+}
+
+/// Whether `name` has the form of a data file a write names: `part-<digits>-<job>`, then `-c` or
+/// `.c` and a digit.
+pub(crate) fn is_part_name(name: &str) -> bool {
+    let Some((task, rest)) = name.strip_prefix("part-").and_then(|r| r.split_once('-')) else {
+        return false;
+    };
+    !task.is_empty()
+        && task.bytes().all(|b| b.is_ascii_digit())
+        && rest
+            .as_bytes()
+            .windows(3)
+            .any(|w| matches!(w[0], b'-' | b'.') && w[1] == b'c' && w[2].is_ascii_digit())
 }
 
 impl IoScheduler {

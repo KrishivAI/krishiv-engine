@@ -48,6 +48,8 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
+use super::staging::is_staging;
+
 /// What a descriptor-relative directory open asks for: `O_PATH` where it
 /// exists (no read permission needed on the way), else a plain read open.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -423,13 +425,6 @@ fn meta_of(location: Path, st: &Stat) -> ObjectMeta {
         e_tag: Some(format!("\"{:x}-{:x}-{:x}\"", st.st_ino, micros, size)),
         version: None,
     }
-}
-
-/// A staging file name (`.<name>#<digits>`, or `<name>#<digits>` as older versions wrote it) of an upload in flight.
-pub(super) fn is_staging(name: &str) -> bool {
-    // As `LocalFileSystem` reads a name: the text after the first `#`.
-    name.split_once('#')
-        .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The object path of entry `name` under `rel` (below the anchor).

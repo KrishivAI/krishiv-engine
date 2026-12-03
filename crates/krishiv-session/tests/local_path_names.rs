@@ -131,3 +131,105 @@ fn a_table_located_below_such_a_directory_takes_inserts_and_reads_them() {
         );
     }
 }
+
+/// The names of the plain files below `dir`, relative to it.
+#[cfg(unix)]
+fn files_below(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if e.file_type().unwrap().is_dir() {
+            out.extend(
+                files_below(&e.path())
+                    .into_iter()
+                    .map(|n| format!("{name}/{n}")),
+            );
+        } else {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// A data file whose name ends in `#<digits>` is a data file to Spark 4.2.0: a directory read, a
+/// path and a glob read it; names starting with `.` or `_` stay hidden.
+#[cfg(unix)]
+#[test]
+fn a_file_named_hash_digits_is_read() {
+    let base = tempfile::tempdir().unwrap();
+    let dir = base.path().join("in");
+    std::fs::create_dir(&dir).unwrap();
+    for (name, v) in [
+        ("x#123", 1),
+        ("y.csv", 2),
+        (".h#1", 3),
+        ("_u#1", 4),
+        ("a#b#2", 5),
+    ] {
+        std::fs::write(dir.join(name), format!("{v}\n")).unwrap();
+    }
+    let s = Session::new().unwrap();
+    let sum = |path: &std::path::Path| {
+        count(
+            &s,
+            &format!(
+                "SELECT sum(CAST(_c0 AS BIGINT)) FROM csv.`{}`",
+                sql_text(path)
+            ),
+        )
+    };
+    assert_eq!(sum(&dir), 8);
+    assert_eq!(sum(&dir.join("x#123")), 1);
+    assert_eq!(sum(&dir.join("x#*")), 1);
+}
+
+/// Spark 4.2.0: a static overwrite replaces `x#1` as any file; a dynamic one keeps the `x#2` of a
+/// partition it does not write and replaces the `x#1` of the one it does, whatever their age.
+#[cfg(unix)]
+#[test]
+fn an_overwrite_treats_a_file_named_hash_digits_as_data() {
+    for (mode, kept) in [("dynamic", true), ("static", false)] {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("t");
+        for (part, name) in [("p=1", "x#1"), ("p=2", "x#2"), ("p=2", ".notes#2")] {
+            std::fs::create_dir_all(dir.join(part)).unwrap();
+            let file = dir.join(part).join(name);
+            std::fs::write(&file, "7\n").unwrap();
+            // Older than the grace of the sweep of unfinished uploads.
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600),
+                )
+                .unwrap();
+        }
+        let s = Session::new().unwrap();
+        block_on(s.sql(&format!(
+            "SET spark.sql.sources.partitionOverwriteMode = {mode}"
+        )))
+        .unwrap();
+        let df = block_on(s.sql("SELECT 5 AS id, 1 AS p")).unwrap();
+        block_on(
+            df.write()
+                .mode("overwrite")
+                .partition_by(["p"])
+                .csv(&dir.display().to_string()),
+        )
+        .unwrap();
+        let left = files_below(&dir);
+        assert!(!left.iter().any(|n| n == "p=1/x#1"), "{mode}: {left:?}");
+        assert_eq!(
+            left.iter().any(|n| n == "p=2/x#2"),
+            kept,
+            "{mode}: {left:?}"
+        );
+        assert_eq!(
+            left.iter().any(|n| n == "p=2/.notes#2"),
+            kept,
+            "{mode}: {left:?}"
+        );
+    }
+}

@@ -35,6 +35,7 @@ use object_store::path::Path;
 use crate::commit_log::{AddedFile, CommitLog, CommitMode, Keyed, LOG_DIR, LogEntry};
 use crate::error::Result;
 use crate::format::FileFormat;
+use crate::io::staging::is_part_name;
 use crate::io::{IoContext, StoreId};
 use crate::options::FormatOptions;
 use crate::write::{WriteOptions, WrittenFileInfo, spark_file_name};
@@ -272,11 +273,15 @@ impl DirectoryWrite {
         let clean = if dead_jobs.is_empty() && !self.overwrite {
             true
         } else {
-            let (dead, overwrite) = (dead_jobs.clone(), self.overwrite);
+            let (dead, overwrite, dynamic) = (dead_jobs.clone(), self.overwrite, self.dynamic);
             io.sweep_staging(&self.store, &self.dir, move |name, modified| {
                 let base = name.split_once('#').map_or(name, |(base, _)| base);
                 let base = base.strip_prefix('.').unwrap_or(base);
-                dead.iter().any(|j| is_job_file(base, j)) || (overwrite && modified <= cutoff)
+                // A dynamic overwrite keeps the partitions it does not write: only what an engine
+                // staged goes, not a hidden file somebody else named `.<name>#<digits>`.
+                let ours = !dynamic || is_part_name(base);
+                dead.iter().any(|j| is_job_file(base, j))
+                    || (overwrite && ours && modified <= cutoff)
             })
             .await
         };
