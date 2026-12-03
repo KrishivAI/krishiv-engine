@@ -159,13 +159,15 @@ def read_table(text: str, clip: int | None = None) -> Answer | None:
 
     count: int | None = len(rows)
     complete = not dotted
-    for line in lines:
+    # Only the lines of this table count: an earlier statement of the same text has its own count line
+    # (``0 rows`` of a ``SET``, ``0 row(s) fetched.`` of a ``CREATE VIEW``). Polars prints its shape above the frame.
+    if start and (m := _POLARS_SHAPE.match(lines[start - 1].strip())):
+        count = int(m.group(1))
+    for line in lines[start:]:
         stripped = line.strip()
         if m := _DUCK_COUNT.match(stripped):
             count = int(m.group(1))
             complete = complete and m.group(2) is None
-        elif m := _POLARS_SHAPE.match(stripped):
-            count = int(m.group(1))
         elif m := _DF_COUNT.match(stripped):
             count = int(m.group(1))
             complete = complete and "displayed" not in m.group(2)

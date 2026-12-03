@@ -170,3 +170,22 @@ def test_compare_a_run_folder(tmp_path: Path) -> None:
 def test_a_combining_mark_takes_no_column() -> None:
     text = "+---+---+\n|  s|  k|\n+---+---+\n| éx|  1|\n+---+---+\n"
     assert ca.read_table(text) == ca.Answer(1, (("éx", "1"),))
+
+
+def test_the_count_line_of_an_earlier_statement_is_not_the_answers() -> None:
+    # One text can hold more than one statement's output (a `SET` or `CREATE VIEW` before the query). DuckDB prints
+    # no count line under a one-row box, so the `0 rows` above it once made the answer unread.
+    one_row = (SAMPLES / "duckdb-1.txt").read_text()
+    earlier = "┌─────────┐\n│ Success │\n│ boolean │\n└─────────┘\n  0 rows \n\n"
+    alone = ca.read_answer("duckdb-parquet", one_row)
+    after = ca.read_answer("duckdb-parquet", earlier + one_row)
+    assert alone is not None
+    assert alone.count == 1
+    assert after == alone
+    fetched = "0 row(s) fetched. \nElapsed 0.001 seconds.\n\n" + (SAMPLES / "datafusion-3.txt").read_text()
+    table = ca.read_answer("datafusion", fetched)
+    assert table is not None
+    assert table.count == 10
+    shape = ca.read_answer("polars", "0 rows\n" + (SAMPLES / "polars-3.txt").read_text())
+    assert shape is not None
+    assert shape.count == 10
