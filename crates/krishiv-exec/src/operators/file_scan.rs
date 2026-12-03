@@ -1166,7 +1166,9 @@ impl FileScanSource {
     /// only: this runs where no I/O is possible, so any miss proves nothing.
     /// No predicate prunes here: the readers prune on their own, and a row
     /// group left out here but read there would break the proof. A file a
-    /// partition filter drops is read by nobody and adds nothing.
+    /// partition filter drops is read by nobody and adds nothing: a file a
+    /// runtime filter drops now stays dropped for the rest of the query
+    /// (filters only tighten).
     fn key_bounds(
         &self,
         partition_filters: &[(usize, ScanFilter)],
@@ -1210,6 +1212,9 @@ impl FileScanSource {
                 .cached_metadata(self.format.as_ref(), file, needs, &self.format_options)
                 .ok_or(BoundsRefusal::FooterNotCached)?;
             let schema = meta.schema();
+            // Equal types do not cover unsigned columns: a `UINT_32` column
+            // reads as `Int64` and passes; `column_statistics` makes its
+            // bounds inexact, which `key_bounds` refuses.
             match schema.field_with_name(column.root()) {
                 Ok(f) if f.data_type() == field.data_type() => {}
                 // A file without the column has no statistics for it.

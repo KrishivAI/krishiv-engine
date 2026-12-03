@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BooleanArray, Int32Array, Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, BooleanArray, Int32Array, Int64Array, RecordBatch, UInt32Array};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_io::key_bounds::KeyBoundsRefusal;
 use krishiv_io::{
@@ -28,14 +28,23 @@ use crate::{
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::split::SplitConfig;
 
-/// A file of `keys` as a column `k` of type `dt`, in row groups of `group` rows.
-fn parquet(keys: &[i64], group: usize, dt: &DataType) -> Vec<u8> {
+/// A file of `keys` as a column `k` of type `dt`, in row groups of `group`
+/// rows; a key equal to `null` is written as NULL.
+fn parquet(keys: &[i64], group: usize, dt: &DataType, null: Option<i64>) -> Vec<u8> {
     let schema = Arc::new(Schema::new(vec![Field::new("k", dt.clone(), true)]));
+    let value = |k: i64| (Some(k) != null).then_some(k);
     let keys: ArrayRef = match dt {
-        DataType::Int32 => Arc::new(Int32Array::from_iter_values(
-            keys.iter().map(|&k| i32::try_from(k).unwrap_or(i32::MAX)),
-        )),
-        _ => Arc::new(Int64Array::from(keys.to_vec())),
+        DataType::Int32 => {
+            Arc::new(Int32Array::from_iter(keys.iter().map(|&k| {
+                value(k).map(|k| i32::try_from(k).unwrap_or(i32::MAX))
+            })))
+        }
+        DataType::UInt32 => {
+            Arc::new(UInt32Array::from_iter(keys.iter().map(|&k| {
+                value(k).map(|k| u32::try_from(k).unwrap_or(u32::MAX))
+            })))
+        }
+        _ => Arc::new(Int64Array::from_iter(keys.iter().map(|&k| value(k)))),
     };
     let batch = RecordBatch::try_new(Arc::clone(&schema), vec![keys])
         .unwrap_or_else(|e| unreachable!("{e}"));
@@ -66,6 +75,10 @@ struct Case<'a> {
     cached: usize,
     mapping: FieldMapping,
     filters: Vec<PushedFilter>,
+    /// A key written as NULL.
+    null: Option<i64>,
+    /// Each file's value of a partition column `p` (`p=<v>` directories).
+    partitions: Option<&'a [i64]>,
 }
 
 impl<'a> Case<'a> {
@@ -80,8 +93,25 @@ impl<'a> Case<'a> {
                 case_sensitive: false,
             },
             filters: Vec::new(),
+            null: None,
+            partitions: None,
         }
     }
+}
+
+/// `p = value` as a filter the scan prunes partitions by.
+fn partition_equals(value: i64) -> PushedFilter {
+    PushedFilter::typed(
+        Arc::new(FnPredicate(|b: &RecordBatch| {
+            Ok(BooleanArray::from(vec![true; b.num_rows()]))
+        })),
+        PushdownExpr::Cmp {
+            column: ColumnPath::new("p"),
+            op: CmpOp::Eq,
+            value: ScalarValue::Int64(value),
+            collation: Collation::Utf8Binary,
+        },
+    )
 }
 
 /// What the cell holds after the global state of `case`'s scan was made.
@@ -95,16 +125,24 @@ fn filled(case: Case<'_>) -> Arc<SortedBounds> {
     let sched = IoScheduler::new(IoConfig::default());
     sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
     let io: IoContext = sched.context();
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        case.column,
+    let mut fields = vec![Field::new(
+        if case.column == "p" { "k" } else { case.column },
         DataType::Int64,
         true,
-    )]));
+    )];
+    let partition = Arc::new(Field::new("p", DataType::Int64, true));
+    if case.partitions.is_some() {
+        fields.push(partition.as_ref().clone());
+    }
+    let schema = Arc::new(Schema::new(fields));
     let options = FormatOptions::defaults(ParquetFormat.options());
     let mut files = Vec::new();
     for (i, keys) in case.files.iter().enumerate() {
-        let bytes = parquet(keys, case.group, &case.file_type);
-        let path = Path::from(format!("t/f{i}.parquet"));
+        let bytes = parquet(keys, case.group, &case.file_type, case.null);
+        let path = match case.partitions {
+            Some(values) => Path::from(format!("t/p={}/f{i}.parquet", values[i])),
+            None => Path::from(format!("t/f{i}.parquet")),
+        };
         files.push(rt.block_on(async {
             store
                 .put(&path, bytes.into())
@@ -142,6 +180,11 @@ fn filled(case: Case<'_>) -> Arc<SortedBounds> {
             max_partition_num: None,
         },
     );
+    let scan = if case.partitions.is_some() {
+        scan.with_partition_columns(vec![partition])
+    } else {
+        scan
+    };
     let cell = Arc::new(SortedBounds::new());
     let source = scan
         .source(ScanPushdowns {
@@ -251,4 +294,61 @@ fn columns_mapped_by_id_prove_nothing() {
     let mut case = Case::new(&[&[1, 2, 3, 4]], 2);
     case.mapping = FieldMapping::FieldId;
     assert_eq!(filled(case).refusal(), Some(BoundsRefusal::MappedColumns));
+}
+
+#[test]
+fn a_dropped_partition_leaves_its_files_out() {
+    // The files' key ranges interleave; `p = 1` drops the second file, which
+    // no reader opens, so the proof covers the first file only.
+    let mut case = Case::new(&[&[1, 5], &[2, 6]], 2);
+    case.partitions = Some(&[1, 2]);
+    case.filters = vec![partition_equals(1)];
+    assert_eq!(
+        filled(case).bounds().map(|b| b.ranges().to_vec()),
+        Some(vec![(1, 5)])
+    );
+}
+
+#[test]
+fn a_kept_partition_keeps_its_files_in() {
+    // No partition filter: both files are read and their ranges overlap.
+    let mut case = Case::new(&[&[1, 5], &[2, 6]], 2);
+    case.partitions = Some(&[1, 2]);
+    assert_eq!(
+        filled(case).refusal(),
+        Some(BoundsRefusal::Key(KeyBoundsRefusal::Overlapping))
+    );
+}
+
+#[test]
+fn a_partition_column_key_proves_nothing() {
+    // `p`'s values come from the path, not from the files' statistics.
+    let mut case = Case::new(&[&[1, 2], &[3, 4]], 2);
+    case.partitions = Some(&[1, 2]);
+    case.column = "p";
+    assert_eq!(filled(case).refusal(), Some(BoundsRefusal::TypeDiffers));
+}
+
+#[test]
+fn an_all_null_row_group_is_skipped() {
+    // Row groups [1, 2], NULLs only, [3, 4]: the writer stores no bounds for
+    // the middle one and a null count equal to its rows.
+    let mut case = Case::new(&[&[1, 2, 0, 0, 3, 4]], 2);
+    case.null = Some(0);
+    assert_eq!(
+        filled(case).bounds().map(|b| b.ranges().to_vec()),
+        Some(vec![(1, 2), (3, 4)])
+    );
+}
+
+#[test]
+fn an_unsigned_file_column_proves_nothing() {
+    // A `UINT_32` column passes the equal-type test (it reads as `Int64`);
+    // its statistics are inexact (`column_statistics`), which refuses it.
+    let mut case = Case::new(&[&[1, 2, 3, 4]], 2);
+    case.file_type = DataType::UInt32;
+    assert_eq!(
+        filled(case).refusal(),
+        Some(BoundsRefusal::Key(KeyBoundsRefusal::MissingStatistics))
+    );
 }

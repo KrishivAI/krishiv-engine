@@ -46,8 +46,11 @@ impl SortedBounds {
         Self::default()
     }
 
-    /// Fills the cell; a cell already filled keeps its first value (a scan
-    /// instantiated twice proves the same bounds).
+    /// Fills the cell; a cell already filled keeps its first value. A cell
+    /// is made per instantiation and a source's global state once per
+    /// instantiation, so one scan fills it once. Never share a cell across
+    /// runs (a cached plan): another run's runtime partition filters may
+    /// drop other files and prove other bounds.
     pub fn fill(&self, bounds: Result<KeyRanges, BoundsRefusal>) {
         let _ = self.cell.set(bounds);
     }
