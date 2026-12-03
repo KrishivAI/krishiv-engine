@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, OperationCanceled};
+use krishiv_connect::Deep;
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::{
     Metrics, ResponseType, ResultComplete, SqlCommandResult,
@@ -28,20 +29,26 @@ use krishiv_connect::translate::{sql_command_relation, sql_has_parameters, trans
 use krishiv_plan::PlanNode;
 use krishiv_session::{QueryOptions, Session, SqlOutcome};
 
-use super::{Sender, Stop, arrow, decode_command, decompress};
+use super::{Sender, Stop, arrow, decode_command, decompress, deep};
 use crate::operation::ExecuteLimits;
 
-/// The `SqlCommand` of `plan`, when its command is one (a compressed command is decompressed
-/// first, off the async workers, bounded by `maxPlanSize`).
+/// The command of `plan`, when it is a `SqlCommand` (a compressed command is decompressed
+/// first, off the async workers, bounded by `maxPlanSize`). It is copied and dropped on a
+/// big-stack thread: its relation may nest to `max_nesting`.
 pub(super) async fn of(
     plan: &pb::Plan,
     limits: &ExecuteLimits,
-) -> Result<Option<pb::SqlCommand>, KrishivError> {
+) -> Result<Option<Deep<pb::Command>>, KrishivError> {
+    let copied = |sql: &pb::SqlCommand| {
+        deep(|| {
+            Deep::new(pb::Command {
+                command_type: Some(pb::command::CommandType::SqlCommand(Box::new(sql.clone()))),
+            })
+        })
+    };
     let command = match &plan.op_type {
         Some(OpType::Command(command)) => match &command.command_type {
-            Some(pb::command::CommandType::SqlCommand(sql)) => {
-                Some(pb::command::CommandType::SqlCommand(sql.clone()))
-            }
+            Some(pb::command::CommandType::SqlCommand(sql)) => Some(copied(sql)?),
             _ => None,
         },
         Some(OpType::CompressedOperation(c))
@@ -59,9 +66,7 @@ pub(super) async fn of(
                 })??;
             match &decode_command(&bytes)?.op_type {
                 Some(OpType::Command(command)) => match &command.command_type {
-                    Some(pb::command::CommandType::SqlCommand(sql)) => {
-                        Some(pb::command::CommandType::SqlCommand(sql.clone()))
-                    }
+                    Some(pb::command::CommandType::SqlCommand(sql)) => Some(copied(sql)?),
                     _ => None,
                 },
                 _ => None,
@@ -69,10 +74,7 @@ pub(super) async fn of(
         }
         _ => None,
     };
-    Ok(match command {
-        Some(pb::command::CommandType::SqlCommand(sql)) => Some(*sql),
-        _ => None,
-    })
+    Ok(command)
 }
 
 /// What a `sql_command` answers.
@@ -83,13 +85,34 @@ pub(super) struct Answer {
     pub(super) is_command: bool,
 }
 
-/// The relation of a `sql_command` over DataFrame arguments (`WithRelations`), when it is one.
-pub(super) fn referencing(command: &pb::SqlCommand) -> Option<pb::Relation> {
+/// The statement of a command [`of`] returned.
+///
+/// # Errors
+/// `INTERNAL_ERROR` when the command is gone or is not a `SqlCommand`.
+pub(super) fn statement(command: &Deep<pb::Command>) -> Result<&pb::SqlCommand, KrishivError> {
+    match command.get().and_then(|c| c.command_type.as_ref()) {
+        Some(pb::command::CommandType::SqlCommand(sql)) => Ok(sql),
+        _ => Err(internal("a sql_command lost its variant")),
+    }
+}
+
+/// The root plan over the relation of a `sql_command` with DataFrame arguments
+/// (`WithRelations`), when it is one.
+pub(super) fn referencing(
+    command: &pb::SqlCommand,
+) -> Result<Option<Deep<pb::Plan>>, KrishivError> {
     command
         .input
         .as_ref()
         .filter(|r| matches!(r.rel_type, Some(RelType::WithRelations(_))))
-        .cloned()
+        .map(|r| {
+            deep(|| {
+                Deep::new(pb::Plan {
+                    op_type: Some(OpType::Root(Box::new(r.clone()))),
+                })
+            })
+        })
+        .transpose()
 }
 
 /// Runs `command` on `session` under operation `id`: the relation to answer. The session time

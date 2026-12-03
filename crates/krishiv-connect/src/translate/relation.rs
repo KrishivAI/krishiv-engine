@@ -31,6 +31,12 @@ use crate::proto::v4_3::{
     Relation, aggregate::GroupType, join::JoinType, read::ReadType, relation::RelType,
 };
 
+/// A copy of `value` that is cloned (and later dropped) on a big-stack thread: a message under a
+/// relation near the root may nest far deeper than the caller's stack holds.
+fn deep_copy<T: Clone + Send + Sync>(value: &T) -> Result<crate::Deep<T>> {
+    crate::stack::on_deep_stack(|| crate::Deep::new(value.clone()))
+}
+
 impl Translator<'_> {
     /// Translates a relation and everything below it.
     pub(crate) fn relation(&mut self, rel: &Relation) -> Result<Arc<LogicalPlan>> {
@@ -731,7 +737,7 @@ impl Translator<'_> {
         Ok(PlanNode::Read(ReadSource::Local(self.local_relation(
             || {
                 Ok(super::LocalRequest::Statistics {
-                    input: crate::Deep::new(input.clone()),
+                    input: deep_copy(input)?,
                     call,
                 })
             },
@@ -1093,8 +1099,8 @@ impl Translator<'_> {
             self.locals += 1;
             let request = || {
                 Ok(super::LocalRequest::PivotValues {
-                    input: crate::Deep::new(input.clone()),
-                    column: crate::Deep::new(col.clone()),
+                    input: deep_copy(input)?,
+                    column: deep_copy(col)?,
                 })
             };
             self.conf

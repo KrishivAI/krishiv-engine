@@ -374,43 +374,40 @@ pub async fn execute_plan(
             #[cfg(test)]
             hooks::preparing(id.as_str()).await;
             // `spark.sql()`: a command runs now, a query is analyzed; neither returns rows.
-            if let Some(command) = sql_command::of(plan, limits).await? {
+            if let Some(wrapped) = sql_command::of(plan, limits).await? {
                 // The command's ADR 0046 §3b class is checked before it runs, as for any command.
-                let wrapped = pb::Command {
-                    command_type: Some(pb::command::CommandType::SqlCommand(Box::new(command))),
-                };
-                crate::auth::enforce(&check_command(&wrapped), session).await?;
+                let check = wrapped.get().map_or(Check::Plan, check_command);
+                crate::auth::enforce(&check, session).await?;
                 // A statement may call a function the tenant persisted.
                 load_persisted_udfs(entry).await;
-                let Some(pb::command::CommandType::SqlCommand(command)) = wrapped.command_type
-                else {
-                    return Err(InternalError {
-                        message: "a sql_command lost its variant".to_owned(),
-                    }
-                    .into());
-                };
+                let command = sql_command::statement(&wrapped)?;
                 // `spark.sql(.., t=df)`: analyzed through the whole pre-pass, as its
                 // DataFrames may hold local relations or UDFs, and answered as it is.
-                if let Some(relation) = sql_command::referencing(&command) {
-                    let root = pb::Plan {
-                        op_type: Some(OpType::Root(Box::new(relation.clone()))),
+                if let Some(root) = sql_command::referencing(command)? {
+                    let lost = || -> KrishivError {
+                        InternalError {
+                            message: "a WithRelations command is not a relation".to_owned(),
+                        }
+                        .into()
                     };
                     let Executed::Relation(requested) = Box::pin(execution_plan(
                         entry,
-                        &root,
+                        root.get().ok_or_else(lost)?,
                         limits,
                         &query_options,
                         &helper_options,
                     ))
                     .await?
                     else {
-                        return Err(InternalError {
-                            message: "a WithRelations command is not a relation".to_owned(),
-                        }
-                        .into());
+                        return Err(lost());
                     };
                     let df = requested.frame(session, query_options.clone()).await?;
                     df.schema_boxed().await?;
+                    let relation = deep(|| match root.get().and_then(|p| p.op_type.as_ref()) {
+                        Some(OpType::Root(relation)) => Some((**relation).clone()),
+                        _ => None,
+                    })?
+                    .ok_or_else(lost)?;
                     return Ok(Prepared::Command(sql_command::Answer {
                         relation,
                         is_command: false,
@@ -418,7 +415,7 @@ pub async fn execute_plan(
                 }
                 let answer = sql_command::run(
                     session,
-                    &command,
+                    command,
                     query_options.clone(),
                     limits.max_batch_size,
                 )
