@@ -2154,3 +2154,63 @@ async fn sql_reads_the_data_frames_it_is_given() {
         .expect_err("refused");
     assert_eq!(error_class(&status), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
+    let server = start().await;
+    let with_frame = |query: &str| pb::SqlCommand {
+        input: Some(relation(RelType::WithRelations(Box::new(
+            pb::WithRelations {
+                root: Some(Box::new(
+                    parameterised(query, &[], &[]).input.expect("input"),
+                )),
+                references: vec![relation(RelType::SubqueryAlias(Box::new(
+                    pb::SubqueryAlias {
+                        input: Some(Box::new(sql("SELECT id FROM range(3)"))),
+                        alias: "frame_0".to_owned(),
+                        qualifier: Vec::new(),
+                    },
+                )))],
+            },
+        )))),
+        ..Default::default()
+    };
+    // As Spark 4.2.0: the command runs at `sql()`, once.
+    sql_command(
+        &server,
+        with_frame("CREATE TEMP VIEW kept AS SELECT * FROM frame_0"),
+    )
+    .await
+    .expect("runs");
+    // The argument is gone afterwards, so the view over it cannot be read.
+    for query in ["SELECT * FROM kept", "SELECT * FROM frame_0"] {
+        let status = run(&server, sql(query)).await.expect_err("dropped");
+        assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND", "{query}");
+    }
+    sql_command(
+        &server,
+        with_frame("CACHE TABLE held AS SELECT * FROM frame_0"),
+    )
+    .await
+    .expect("runs");
+    // A view of the client's under the alias is refused, never replaced.
+    sql_command(
+        &server,
+        parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
+    )
+    .await
+    .expect("creates");
+    let status = sql_command(
+        &server,
+        with_frame("CREATE TEMP VIEW other AS SELECT * FROM frame_0"),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(error_class(&status), "TEMP_TABLE_OR_VIEW_ALREADY_EXISTS");
+    assert_eq!(
+        run(&server, sql("SELECT id FROM frame_0"))
+            .await
+            .expect("kept"),
+        strings(&[&["7"]])
+    );
+}

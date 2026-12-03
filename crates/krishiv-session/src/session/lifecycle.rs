@@ -644,6 +644,22 @@ impl Session {
         self.with_options(crate::QueryOptions::new().tags(tags))
     }
 
+    /// Whether `query` is a command (anything but a query), by parsing it alone: nothing is
+    /// analyzed, authorized, run or recorded. Text that does not parse is not a command; its error
+    /// comes from the call that runs it. For the Connect server, which must bind a statement's
+    /// DataFrame references before a command runs.
+    #[doc(hidden)]
+    #[cfg(feature = "unstable-ir")]
+    pub async fn is_command_text(&self, query: &str) -> bool {
+        let mut env = self.query_env();
+        let query = self.substituted(query);
+        let Ok(resolved) = self.identifier_clauses_into(&query, &mut env).await else {
+            return false;
+        };
+        krishiv_sql::parse_statement(&resolved, &env.parser)
+            .is_ok_and(|s| !matches!(s, krishiv_sql::ast::Statement::Query(_)))
+    }
+
     /// `query` if it is a query, analyzed under `options` (as [`Self::sql_command_with`]) and not
     /// run; a statement that is not a query is neither authorized nor run and gives its class
     /// ([`SqlQuery::NotAQuery`]). One call, so `${...}` substitution, which reads the session's

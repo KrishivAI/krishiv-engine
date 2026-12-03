@@ -381,9 +381,21 @@ pub async fn execute_plan(
                 // A statement may call a function the tenant persisted.
                 load_persisted_udfs(entry).await;
                 let command = sql_command::statement(&wrapped)?;
-                // `spark.sql(.., t=df)`: analyzed through the whole pre-pass, as its
-                // DataFrames may hold local relations or UDFs, and answered as it is.
+                // `spark.sql(.., t=df)`: a command runs with its DataFrames bound as views; a
+                // query is analyzed through the whole pre-pass, as its DataFrames may hold
+                // local relations or UDFs, and answered as it is.
                 if let Some(root) = sql_command::referencing(command)? {
+                    if let Some(answer) = Box::pin(sql_command::with_references(
+                        entry,
+                        command,
+                        limits,
+                        &query_options,
+                        &helper_options,
+                    ))
+                    .await?
+                    {
+                        return Ok(Prepared::Command(answer));
+                    }
                     let lost = || -> KrishivError {
                         InternalError {
                             message: "a WithRelations command is not a relation".to_owned(),
