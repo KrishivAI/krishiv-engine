@@ -114,10 +114,22 @@ struct LogState {
     /// Files visible in the log at that version, relative to the root.
     visible: Vec<String>,
     /// Data files of an overwrite's directory that no log entry lists and that are older than
-    /// [`UNLOGGED_GRACE`]: what a killed earlier write left (PY-054). Deleted after the commit.
-    stale: Vec<Path>,
+    /// [`UNLOGGED_GRACE`], and files of writers whose process is gone: what a killed earlier write
+    /// left (PY-054). Deleted after the commit (a dynamic overwrite's old files only in the
+    /// partitions it wrote).
+    stale: Vec<Stale>,
     /// The records of writes whose process is gone (PY-054), deleted with the commit.
     dead_records: Vec<Path>,
+}
+
+/// A file an overwrite sweeps after its commit.
+#[derive(Debug)]
+struct Stale {
+    path: Path,
+    /// Written by a writer whose process is gone: swept wherever it is. Otherwise an old unlogged
+    /// file, which a dynamic overwrite deletes only in a partition it writes (Spark 4.2.0 keeps the
+    /// other partitions' files, logged or not).
+    of_dead: bool,
 }
 
 /// How old an unlogged data file must be before an overwrite sweeps it: a younger one may be the
@@ -304,7 +316,10 @@ impl DirectoryWrite {
                 if self.overwrite && !self.dynamic && rel != SUCCESS_MARKER && is_old_hidden(&rel) {
                     // Spark's static overwrite empties the directory: checksum files, `_`-prefixed
                     // markers and hidden directories of the old output go with it (QA2-24).
-                    stale.push(meta.location);
+                    stale.push(Stale {
+                        path: meta.location,
+                        of_dead: false,
+                    });
                     continue;
                 }
                 if rel.is_empty() || rel.split('/').any(is_hidden) || seen.contains(rel.as_str()) {
@@ -315,7 +330,10 @@ impl DirectoryWrite {
                     .filename()
                     .is_some_and(|n| dead_jobs.iter().any(|j| is_job_file(n, j)));
                 if of_dead || (self.overwrite && meta.last_modified <= cutoff) {
-                    stale.push(meta.location);
+                    stale.push(Stale {
+                        path: meta.location,
+                        of_dead,
+                    });
                 }
             }
         }
@@ -638,12 +656,22 @@ impl DirectoryWrite {
             },
             _ => Some(std::collections::HashSet::new()),
         };
+        // A dynamic overwrite replaces only the partitions it wrote: an old unlogged file elsewhere
+        // stays, as Spark 4.2.0 keeps it.
+        let written = self.dynamic.then(|| self.written_dirs(&files));
         let swept: Vec<&Path> = match &committed_since {
             Some(committed) => self
                 .log
                 .as_ref()
                 .map_or(&[][..], |l| l.stale.as_slice())
                 .iter()
+                .filter(|s| {
+                    s.of_dead
+                        || written
+                            .as_ref()
+                            .is_none_or(|dirs| s.path.parent().is_some_and(|d| dirs.contains(&d)))
+                })
+                .map(|s| &s.path)
                 .filter(|p| !committed.contains(&self.relative(p)))
                 .collect(),
             None => Vec::new(),
@@ -714,6 +742,20 @@ impl DirectoryWrite {
         Ok(())
     }
 
+    /// The directory of each new file (its leaf partition) when it is
+    /// strictly below the write's root. Only leaves are replaced: with
+    /// `partitionBy(a, b)` a write of `a=1/b=2` leaves `a=1/b=3` alone,
+    /// and the listing of a leaf holds its data files only.
+    fn written_dirs(&self, files: &[WrittenFileInfo]) -> std::collections::BTreeSet<Path> {
+        files
+            .iter()
+            .filter_map(|f| f.path.parent())
+            .filter(|d| {
+                *d != self.dir && (self.dir.as_ref().is_empty() || d.prefix_matches(&self.dir))
+            })
+            .collect()
+    }
+
     /// The old objects a dynamic overwrite replaces: everything already
     /// under the partition directories `files` were written to (never the
     /// new files themselves). Computed from the task outputs at commit
@@ -723,22 +765,8 @@ impl DirectoryWrite {
         io: &IoContext,
         files: &[WrittenFileInfo],
     ) -> Result<Vec<Path>> {
-        use std::collections::BTreeSet;
-        // The directory of each new file (its leaf partition) when it is
-        // strictly below the write's root. Only leaves are replaced: with
-        // `partitionBy(a, b)` a write of `a=1/b=2` leaves `a=1/b=3` alone,
-        // and the listing of a leaf holds its data files only.
-        let mut dirs: BTreeSet<Path> = BTreeSet::new();
-        for f in files {
-            if let Some(d) = f.path.parent()
-                && d != self.dir
-                && (self.dir.as_ref().is_empty() || d.prefix_matches(&self.dir))
-            {
-                dirs.insert(d);
-            }
-        }
         let mut out = Vec::new();
-        for dir in &dirs {
+        for dir in &self.written_dirs(files) {
             // A partition directory holds data files only; the write's own
             // `_SUCCESS` (at the root) is never listed here.
             let listed = io.list(&self.store, dir).await?;

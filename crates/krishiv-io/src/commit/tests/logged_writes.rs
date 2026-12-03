@@ -58,9 +58,65 @@ fn a_logged_overwrite_sweeps_unlogged_files_of_a_killed_write_and_the_old_marker
         .unwrap();
     let stale = &old.log.as_ref().unwrap().stale;
     assert!(
-        stale.iter().any(|p| p.as_ref().contains("job-2")),
+        stale.iter().any(|s| s.path.as_ref().contains("job-2")),
         "{stale:?}"
     );
+}
+
+/// A logged dynamic overwrite sweeps an old unlogged file only in a partition it writes: Spark 4.2.0
+/// keeps the files of every other partition (and of the root), logged or not.
+#[test]
+fn a_logged_dynamic_overwrite_keeps_unlogged_files_of_partitions_it_does_not_write() {
+    let env = Env::memory();
+    env.write_logged("t", SaveMode::Append, "job-1", 2, true);
+    for f in ["t/p=p1/x.parquet", "t/p=p2/y.parquet", "t/z.parquet"] {
+        env.put(f);
+    }
+    let w = env
+        .begin_dynamic("t", SaveMode::Overwrite, "job-2", true)
+        .unwrap()
+        .unwrap()
+        .partitioned(true);
+    let w = env
+        .rt
+        .block_on(w.with_grace(chrono::Duration::zero()).logged(&env.io))
+        .unwrap();
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    let format: Arc<dyn FileFormat> = Arc::new(ParquetFormat);
+    env.rt.block_on(async {
+        let pool: Arc<dyn krishiv_memory::MemoryPool> =
+            krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+        let id = pool.register("write", None);
+        let mut options = w.write_options(0);
+        options.partition_by = vec![1];
+        options.partition_names = vec!["p".to_owned()];
+        let mut writer = FileWriter::new(
+            &env.io,
+            Arc::clone(&format),
+            &part_schema(),
+            o.clone(),
+            options,
+            krishiv_memory::Reservation::new(pool, id),
+        )
+        .unwrap();
+        writer.write(&part_batch(&[7], &["p2"])).await.unwrap();
+        let files = writer.finish().await.unwrap();
+        w.commit(&env.io, format.as_ref(), part_schema(), &o, files)
+            .await
+            .unwrap();
+    });
+    let names = env.names("t");
+    assert!(names.contains(&"t/p=p1/x.parquet".to_owned()), "{names:?}");
+    assert!(names.contains(&"t/z.parquet".to_owned()), "{names:?}");
+    assert!(!names.contains(&"t/p=p2/y.parquet".to_owned()), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("t/p=p2/part-") && n.contains("job-2")),
+        "{names:?}"
+    );
+    // The appended root file stays in the log next to the new partition file.
+    assert_eq!(env.visible("t").len(), 2);
 }
 
 /// QA2-24: a static overwrite empties the directory as Spark's does: checksum files, `_` markers, Parquet summaries and hidden
