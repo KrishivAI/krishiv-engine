@@ -191,3 +191,15 @@ def test_a_frame_passed_only_as_a_field_is_kept(spark):
     frame = spark.sql("select id from {t} order by id", t=spark.createDataFrame([(1,), (2,)], "id int"))
     assert rows(frame) == [(1,), (2,)]
     assert rows(frame.filter(frame.id > 1)) == [(2,)]
+
+
+def test_session_features_apply_to_a_query_over_a_frame(spark, df):
+    spark.conf.set("my.column", "id")
+    spark.sql("declare or replace variable offset_by int default 5")
+    try:
+        got = spark.sql("select ${{my.column}} + offset_by x from {t} order by x", t=df)
+        assert rows(got) == [(6,), (7,)]
+        assert rows(spark.sql("select identifier('i' || 'd') from {t} order by 1", t=df)) == [(1,), (2,)]
+    finally:
+        spark.conf.unset("my.column")
+        spark.sql("drop temporary variable offset_by")

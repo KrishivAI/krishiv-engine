@@ -5,18 +5,18 @@ use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::BoxFuture;
-use krishiv_plan::{Cte, LogicalPlan, Plan, PlanNode, ReadSource, SqlArgs};
+use krishiv_plan::{Cte, LogicalPlan, Plan, PlanNode, ReadSource};
 
 use crate::QueryOptions;
 use crate::dataframe::DataFrame;
-use crate::session::{Session, SqlQuery};
+use crate::session::Session;
 
 impl Session {
     /// `sql` over `frames`, which its text reads by the names given. The host also holds each
     /// of them as a temporary view of that name while this runs: a command (any statement that
-    /// is not a query) runs here against those views, as [`Self::sql`] does. A query takes the
-    /// frames' plans as `WITH` definitions around the text, as Spark Connect's `WithRelations`
-    /// does, so its DataFrame no longer needs the views.
+    /// is not a query) runs against those views, as [`Self::sql`] does. A query's lowered plan
+    /// takes the frames' plans as `WITH` definitions around it, as Spark Connect's
+    /// `WithRelations` does, so its DataFrame no longer needs the views.
     ///
     /// # Errors
     /// As [`Self::sql`].
@@ -26,14 +26,10 @@ impl Session {
         frames: &'a [(String, DataFrame)],
     ) -> BoxFuture<'a, Result<DataFrame, KrishivError>> {
         Box::pin(async move {
-            let options = QueryOptions::default();
-            if let SqlQuery::NotAQuery(_) = self.sql_query_with(sql, options).await? {
-                return self.sql(sql).await;
+            let (query, is_command) = self.sql_kind(sql).await?;
+            if is_command {
+                return Ok(query);
             }
-            let text = LogicalPlan::new(PlanNode::Sql {
-                query: sql.into(),
-                args: SqlArgs::None,
-            });
             let ctes = frames.iter().map(|(name, _)| Cte {
                 name: name.clone(),
                 plan: Arc::new(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
@@ -42,7 +38,7 @@ impl Session {
                 }))),
             });
             let plan = Plan::try_new(LogicalPlan::new(PlanNode::WithCte {
-                input: Arc::new(text),
+                input: Arc::clone(query.plan()),
                 ctes: ctes.collect(),
             }))?;
             let frames: Vec<_> = frames
