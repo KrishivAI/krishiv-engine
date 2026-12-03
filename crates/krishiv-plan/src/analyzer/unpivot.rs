@@ -258,9 +258,30 @@ impl Resolver<'_> {
             )
         });
         let any = if self.ctx.profile >= SparkProfile::V4_3 {
-            values
+            let mut terms: Vec<Arc<Expr>> = values
                 .map(|v| call(Builtin::IsNotNull.name(), vec![v]))
-                .reduce(|a, b| call(Builtin::Or.name(), vec![a, b]))
+                .collect();
+            // Spark's chain is left-deep; past a few hundred columns that
+            // would exceed the plan depth limit, so a wide unpivot balances it
+            // (the same rows pass; only the tree shape differs).
+            if terms.len() <= 256 {
+                terms
+                    .into_iter()
+                    .reduce(|a, b| call(Builtin::Or.name(), vec![a, b]))
+            } else {
+                while terms.len() > 1 {
+                    let mut next = Vec::with_capacity(terms.len().div_ceil(2));
+                    let mut it = terms.into_iter();
+                    while let Some(a) = it.next() {
+                        next.push(match it.next() {
+                            Some(b) => call(Builtin::Or.name(), vec![a, b]),
+                            None => a,
+                        });
+                    }
+                    terms = next;
+                }
+                terms.pop()
+            }
         } else {
             None
         };

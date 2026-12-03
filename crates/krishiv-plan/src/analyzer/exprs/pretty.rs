@@ -396,8 +396,9 @@ pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> St
             let text = if let FunctionId::PythonUdf { name, .. } = &f.id {
                 format!("{name}({})", kids.join(", "))
             } else {
+                // `random` prints as `rand`; a session UDF keeps its own name.
                 let name = match f.id.name() {
-                    "random" => "rand",
+                    "random" if !matches!(f.id, FunctionId::Udf { .. }) => "rand",
                     name => name,
                 };
                 call(name, op, f.distinct, kids, None, Some(&f.data_type))
