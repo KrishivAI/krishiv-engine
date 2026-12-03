@@ -310,6 +310,20 @@ fn refuses_a_sql_function_that_returns_a_time_with_the_key_off() {
             "{q}"
         );
     }
+    // What follows from the refused creation (same known difference): no function exists, so a call
+    // is unresolved and a DROP without IF EXISTS fails, where Spark's call is UNSUPPORTED_TIME_TYPE
+    // and its DROP succeeds.
+    for (q, class) in [
+        ("SELECT krishiv_p_off(1)", "UNRESOLVED_ROUTINE"),
+        (
+            "SELECT * FROM krishiv_tab_off()",
+            "UNRESOLVABLE_TABLE_VALUED_FUNCTION",
+        ),
+        ("DROP TEMPORARY FUNCTION krishiv_p_off", "ROUTINE_NOT_FOUND"),
+    ] {
+        assert_eq!(run(&s, q).unwrap_err(), class, "{q}");
+    }
+    block_on(s.sql("DROP TEMPORARY FUNCTION IF EXISTS krishiv_p_off")).unwrap();
     run(&s, "SET spark.sql.timeType.enabled=true").unwrap();
     block_on(s.sql("CREATE TEMPORARY FUNCTION krishiv_on() RETURNS TIME RETURN TIME'12:34:56'"))
         .unwrap();
