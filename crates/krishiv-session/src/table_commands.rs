@@ -1811,41 +1811,6 @@ fn table_operation(name: &TableName, operation: &str) -> KrishivError {
     .into()
 }
 
-/// The index of the column `column` names in `table` (Spark's `ResolveAlterTableCommands`): an unknown one is
-/// `UNRESOLVED_COLUMN.WITH_SUGGESTION` listing the table's columns.
-fn resolve_column(
-    table: &CatalogTable,
-    column: &ColumnName,
-    env: &QueryEnv,
-) -> Result<usize, KrishivError> {
-    let ColumnName::Ident(ident) = column else {
-        return Err(unsupported("IDENTIFIER() column names"));
-    };
-    let case_sensitive = env.analysis.conf.case_sensitive;
-    table
-        .columns
-        .iter()
-        .position(|c| {
-            if case_sensitive {
-                c.name == ident.value
-            } else {
-                c.name.eq_ignore_ascii_case(&ident.value)
-            }
-        })
-        .ok_or_else(|| {
-            UnresolvedColumnWithSuggestion {
-                object_name: format!("`{}`", ident.value.replace('`', "``")),
-                proposal: table
-                    .columns
-                    .iter()
-                    .map(|c| format!("`{}`", c.name.replace('`', "``")))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            }
-            .into()
-        })
-}
-
 /// Where an insert's rows go: the listed columns (empty: all, by position, or by name with `by_name`), and
 /// the static partition values of `PARTITION (...)`.
 #[derive(Clone, Copy)]
@@ -1961,8 +1926,10 @@ pub(crate) fn now_ms() -> i64 {
 
 mod partition_fields;
 mod rename;
+mod resolve_column;
 use crate::catalog::TempRename;
 use partition_fields::partition_fields;
+use resolve_column::resolve_column;
 mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
