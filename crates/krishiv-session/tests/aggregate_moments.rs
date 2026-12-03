@@ -454,6 +454,51 @@ fn corr_of_a_constant_column_follows_the_profile_and_ansi() -> R {
     Ok(())
 }
 
+/// A constant that rounds when a partial state is merged into an empty one (`(0.1 / 11) * 11`): Spark
+/// 4.3.0 keeps its spread at exactly zero, in partial aggregates and in sliding frames (real runs of
+/// 4.3.0; 4.2.1 raises or rounds).
+#[test]
+fn a_constant_column_has_no_spread_in_spark_4_3() -> R {
+    for ansi in ["true", "false"] {
+        let s = Session::builder().profile(SparkProfile::V4_3).build()?;
+        s.conf().set("spark.sql.ansi.enabled", ansi)?;
+        for q in [
+            "SELECT corr(1D, CAST(id AS DOUBLE)) FROM range(0, 98, 1, 2)",
+            "SELECT corr(0.1D, CAST(id AS DOUBLE)) FROM range(0, 22, 1, 2)",
+            "SELECT corr(1e200D, CAST(id AS DOUBLE)) FROM range(10)",
+            "SELECT skewness(0.1D) FROM range(0, 22, 1, 2)",
+            "SELECT kurtosis(1D) FROM range(0, 98, 1, 2)",
+            "SELECT regr_slope(CAST(id AS DOUBLE), 0.1D) FROM range(0, 22, 1, 2)",
+        ] {
+            let (schema, batches) = run(&s, q)?;
+            assert_eq!(render(&schema, &batches).1, ["NULL"], "{ansi} {q}");
+        }
+        for (q, want) in [
+            ("SELECT var_pop(1e200D) FROM range(10)", "0.0"),
+            ("SELECT stddev_pop(0.1D) FROM range(0, 22, 1, 2)", "0.0"),
+            (
+                "SELECT regr_r2(0.1D, CAST(id AS DOUBLE)) FROM range(0, 22, 1, 2)",
+                "1.0",
+            ),
+            (
+                "SELECT covar_samp(0.1D, CAST(id AS DOUBLE)) FROM range(0, 22, 1, 2)",
+                "0.0",
+            ),
+        ] {
+            let (schema, batches) = run(&s, q)?;
+            assert_eq!(render(&schema, &batches).1, [want], "{ansi} {q}");
+        }
+        let (schema, batches) = run(
+            &s,
+            "SELECT corr(x, y) OVER (ORDER BY id ROWS BETWEEN 40 PRECEDING AND CURRENT ROW) \
+             FROM (SELECT id, 0.1D x, IF(id % 16 < 5, NULL, CAST(id AS DOUBLE)) y \
+             FROM range(0, 128, 1, 2)) ORDER BY id DESC LIMIT 60",
+        )?;
+        assert_eq!(render(&schema, &batches).1, ["NULL"; 60], "{ansi}");
+    }
+    Ok(())
+}
+
 /// Variance and standard deviation as window aggregates over the whole
 /// partition: Spark 4.2 values (`testData` rows with neither column NULL).
 #[test]

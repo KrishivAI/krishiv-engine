@@ -324,7 +324,7 @@ impl EvalEnv {
     pub(crate) fn moment_rules(&self) -> crate::aggregate::MomentRules {
         crate::aggregate::MomentRules {
             legacy: self.legacy_statistical_aggregate,
-            constant_corr_null: self.kernels.spark_version() >= krishiv_kernels::SparkVersion::V4_3,
+            spark_4_3: self.kernels.spark_version() >= krishiv_kernels::SparkVersion::V4_3,
         }
     }
 

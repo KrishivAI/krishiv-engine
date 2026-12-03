@@ -246,9 +246,18 @@ fn update(family: Family, s: &mut Row, x: f64, y: f64) {
 }
 
 /// Combines buffer `b` into buffer `a`. Spark's `mergeExpressions` (`a` is
-/// the left buffer, `b` the right one). Applied even when a side is empty,
-/// as Spark does.
-fn merge(family: Family, a: &mut Row, b: &Row) {
+/// the left buffer, `b` the right one).
+///
+/// An empty side: since Spark 4.3 the deviations are zero and the means are the other side's, so a
+/// constant column keeps sums of exactly zero through any merge. Before, the arithmetic below runs
+/// as it is and can round the mean of a lone buffer (`(1.0 / 49) * 49`).
+fn merge(family: Family, a: &mut Row, b: &Row, rules: MomentRules) {
+    if rules.spark_4_3 && (a[0] == 0.0 || b[0] == 0.0) {
+        if a[0] == 0.0 {
+            *a = *b;
+        }
+        return;
+    }
     let new_n = a[0] + b[0];
     match family {
         Family::Central(order) => {
@@ -300,8 +309,9 @@ fn merge(family: Family, a: &mut Row, b: &Row) {
 
 /// The value of `f` over buffer `s`: NULL for no rows; where Spark divides
 /// by zero, NULL, or NaN with `legacy` (`spark.sql.legacy.statisticalAggregate`).
-/// `corr` of several rows over a constant column is the exception: whatever `legacy` says it is NULL
-/// since Spark 4.3, before that a division by zero, `DIVIDE_BY_ZERO` with `ansi` and NULL without. Spark's `evaluateExpression`.
+/// `corr` of several rows over a constant column is the exception: whatever `legacy` says it is
+/// NULL since Spark 4.3, before that a division by zero, `DIVIDE_BY_ZERO` with `ansi` and NULL
+/// without. Spark's `evaluateExpression`.
 ///
 /// `regr_avgx`/`regr_avgy` are planned as a plain average now (Spark's
 /// `RuntimeReplaceableAggregate`), so the two arms below run only for a plan
@@ -338,7 +348,7 @@ fn finish(f: &AggregateFunction, s: &Row, rules: MomentRules, ansi: bool) -> Res
         F::CovarSamp => Some(s[3] / (n - 1.0)),
         // 4.3 tests each sum, so a constant column beside NaN is NULL too; a product that only
         // underflows to zero still divides.
-        F::Corr if rules.constant_corr_null && (s[4] == 0.0 || s[5] == 0.0) => None,
+        F::Corr if rules.spark_4_3 && (s[4] == 0.0 || s[5] == 0.0) => None,
         F::Corr if s[4] * s[5] == 0.0 => {
             if ansi {
                 return Err(KrishivError::from(DivideByZero {
@@ -499,7 +509,7 @@ impl Moments {
                 *slot = col[i];
             }
             let mut s = self.load(g)?;
-            merge(self.family, &mut s, &incoming);
+            merge(self.family, &mut s, &incoming, self.rules);
             self.store(g, &s)?;
         }
         Ok(())

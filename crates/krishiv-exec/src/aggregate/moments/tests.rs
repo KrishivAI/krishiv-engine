@@ -191,7 +191,7 @@ fn corr_of_a_constant_column_is_null_in_spark_4_3() {
     let eval = |xs: &[Option<f64>], ys: &[Option<f64>], legacy, ansi| {
         let rules = MomentRules {
             legacy,
-            constant_corr_null: true,
+            spark_4_3: true,
         };
         let mut a = Accumulator::new(&expr(&Corr), ansi)
             .unwrap()
@@ -643,6 +643,71 @@ fn empty_partial_states_merge_to_the_same_value() {
         none.merge(&[0], &empty).unwrap();
         none.merge(&[0], &empty).unwrap();
         assert_eq!(value(&none, 0), None, "{f:?}");
+    }
+}
+
+/// Spark 4.3 takes the other side's buffer when one side of a merge is empty, so a constant column
+/// keeps a spread of exactly zero through any merge; 4.2 rounds the mean of a lone buffer
+/// (runs of 4.2.1 and 4.3.0: `f(c, id)` over `range(0, rows, 1, 2)`).
+#[test]
+fn a_constant_column_keeps_no_spread_through_merges_in_spark_4_3() {
+    let merged = |f: &AggregateFunction, c: f64, rows: usize, spark_4_3, empty_last| {
+        let rules = MomentRules {
+            legacy: false,
+            spark_4_3,
+        };
+        let acc = || {
+            let mut a = Accumulator::new(&expr(f), true)
+                .unwrap()
+                .moment_rules(rules);
+            a.resize(1);
+            a
+        };
+        let empty = acc().state(&[0]).unwrap();
+        let mut last = acc();
+        for p in 0..2 {
+            let xs = vec![Some(c); rows];
+            let ys = (0..rows)
+                .map(|i| Some((p * rows + i) as f64))
+                .collect::<Vec<_>>();
+            let mut partial = acc();
+            partial
+                .update(&vec![0; rows], &columns(f, &xs, &ys), &Weights::Const(1))
+                .unwrap();
+            last.merge(&[0], &partial.state(&[0]).unwrap()).unwrap();
+            if empty_last {
+                last.merge(&[0], &empty).unwrap();
+            }
+        }
+        value(&last, 0)
+    };
+    for empty_last in [false, true] {
+        for (c, rows) in [(1.0, 49), (0.1, 11), (1e200, 5)] {
+            for f in &ALL {
+                let want = match f {
+                    Corr | Skewness | Kurtosis => None,
+                    _ => Some(0.0),
+                };
+                let got = merged(f, c, rows, true, empty_last);
+                assert_eq!(got, want, "{f:?} {c} {rows} {empty_last}");
+            }
+        }
+    }
+    // Spark 4.2.1's values, to the bit.
+    for (f, c, rows, want) in [
+        (Corr, 1.0, 49, 0.866_070_494_009_329_9),
+        (Corr, 0.1, 11, -0.866_921_446_863_010_6),
+        (CovarPop, 0.1, 11, -3.816_391_647_148_975_6e-17),
+        (VarPop, 1.0, 49, 3.081_487_911_019_577e-33),
+        (VarPop, 0.1, 11, 4.814_824_860_968_09e-35),
+        (Skewness, 0.1, 11, 0.0),
+        (Kurtosis, 0.1, 11, -2.0),
+    ] {
+        assert_eq!(merged(&f, c, rows, false, false), Some(want), "{f:?} {c}");
+    }
+    for f in [Corr, VarPop, Skewness, Kurtosis] {
+        let got = merged(&f, 1e200, 5, false, false);
+        assert!(got.is_some_and(f64::is_nan), "{f:?}: {got:?}");
     }
 }
 

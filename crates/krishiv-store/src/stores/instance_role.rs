@@ -4,8 +4,10 @@
 //! Outside EC2 there is no instance metadata service: object_store's retries of it take over a
 //! minute and its error names an address, not the missing credentials. [`InstanceRole`] asks with a
 //! short retry budget until the role has answered once and fails as `Unauthenticated` (which the
-//! I/O scheduler does not retry) naming the settings. After the first answer the store's own retry
-//! budget applies, so a busy metadata service never fails a query that already has a role.
+//! I/O scheduler does not retry) naming the settings and the cause. That holds for any failure of
+//! the first answer, a busy service included: the short budget is the price of failing fast. After
+//! the first answer the store's own retry budget applies, so a busy metadata service never fails a
+//! query that already has a role.
 
 use std::fmt;
 use std::sync::Arc;

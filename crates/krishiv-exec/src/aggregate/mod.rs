@@ -180,7 +180,7 @@ pub enum AggregateFunction {
     /// as `double` and a row with a NULL in either is skipped. NULL for no
     /// rows, and for one row unless [`MomentRules::legacy`] (then NaN). Over
     /// several rows of which one argument is constant, whatever that flag
-    /// says, it is NULL with [`MomentRules::constant_corr_null`]; otherwise
+    /// says, it is NULL with [`MomentRules::spark_4_3`]; otherwise
     /// `DIVIDE_BY_ZERO` with `ansi` and NULL without.
     Corr,
     /// `covar_samp(x, y)`: as `Corr` for its arguments and its single-row
@@ -1143,17 +1143,18 @@ fn histogram_result(t: &DataType) -> Result<DataType> {
     .to_arrow())
 }
 
-/// How the moment aggregates answer a division by zero: a session setting and the Spark version of
-/// the plan.
+/// How the moment aggregates answer a division by zero and merge partial states: a session setting
+/// and the Spark version of the plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MomentRules {
     /// `spark.sql.legacy.statisticalAggregate`: where Spark divides by zero, the sample moment
     /// aggregates (`stddev_samp`, `var_samp`, `covar_samp`, `corr`, `skewness`, `kurtosis`) give NaN
     /// instead of NULL.
     pub legacy: bool,
-    /// `corr` of several rows over a constant column is NULL (Spark 4.3); otherwise it divides by
-    /// zero (`DIVIDE_BY_ZERO` under ANSI, NULL without).
-    pub constant_corr_null: bool,
+    /// Spark 4.3: `corr` of several rows over a constant column is NULL (before, it divides by zero:
+    /// `DIVIDE_BY_ZERO` under ANSI, NULL without), and a merge with an empty partial state takes the
+    /// other side's means unchanged (before, they go through the arithmetic and can round).
+    pub spark_4_3: bool,
 }
 
 /// A hash aggregation: grouping columns, aggregates and the output kind.
@@ -1175,7 +1176,7 @@ pub struct AggregateSpec {
     /// Reject input weights other than 1 (`DISTINCT`, `UNION`: set
     /// semantics over Z-sets need IVM).
     pub require_unit_weights: bool,
-    /// How the moment aggregates answer a division by zero.
+    /// How the moment aggregates answer a division by zero and merge partial states.
     pub moment_rules: MomentRules,
     /// The session's aggregate UDFs, for [`AggregateFunction::Udf`]
     /// aggregates (`None`: a plan calling one is refused with
