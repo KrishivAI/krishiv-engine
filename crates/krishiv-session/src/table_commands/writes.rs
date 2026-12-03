@@ -1142,7 +1142,7 @@ impl Session {
 
     /// Runs a [`DataFrameWriterV2`](crate::DataFrameWriterV2) request: `Create`
     /// is `CREATE TABLE name AS SELECT` over `df` (one code path, a failed
-    /// write leaves no table), `Append` is `INSERT INTO name` by position.
+    /// write leaves no table), `Append` is `INSERT INTO name BY NAME` (Spark's `AppendData.byName`).
     /// `Replace` and `CreateOrReplace` fail as `REPLACE TABLE AS SELECT` does
     /// on file-source tables; overwrites and clustered tables are unsupported,
     /// as in `INSERT` and `CREATE TABLE`. A partitioned table is created as `CREATE TABLE ... PARTITIONED BY`
@@ -1165,7 +1165,7 @@ impl Session {
                 let table = self.table_for_write(&name, "INSERT", &env)?;
                 let target = InsertTarget {
                     listed: &[],
-                    by_name: false,
+                    by_name: true,
                     overwrite: false,
                     statics: &[],
                     dry: false,

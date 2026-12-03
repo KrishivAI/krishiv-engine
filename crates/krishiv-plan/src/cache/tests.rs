@@ -859,6 +859,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         reads_files: false,
         timings: crate::analyzer::AnalysisTimings::default(),
         warnings: Vec::new(),
+        single_partition: false,
         views: Vec::new(),
     };
     let base = CacheKey::of(&analyzed("a", 7));

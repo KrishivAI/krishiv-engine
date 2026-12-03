@@ -57,6 +57,7 @@ use crate::catalog::{is_global_key, is_reserved_view_name, reserved_temp_view_na
 use crate::column::Column;
 use crate::conf::{self, ConfStore, RuntimeConf};
 use crate::dataframe::{DataFrame, DataFrameReader};
+use crate::execute_immediate::BindingFrontend;
 use crate::query_fold::{Admitted, MetricStream, PendingFold, QueryFold, QueryStart, QueuedRow};
 use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
@@ -1382,7 +1383,7 @@ impl Session {
             catalogs: Arc::new(QueryCatalogs(Arc::clone(&catalog))),
             functions,
             table_functions: Arc::clone(&udtfs) as _,
-            sql: Some(Arc::new(Frontend { options: parser })),
+            sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
