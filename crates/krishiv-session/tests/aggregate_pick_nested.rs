@@ -2,6 +2,7 @@
 //! `first`, `last` and `any_value` over array, struct and map values, (QA3-22; `dropDuplicates(subset)` plans as `first`): the row is kept, as Spark keeps it.
 #![forbid(unsafe_code)]
 
+use arrow_array::Array;
 use futures::executor::block_on;
 use krishiv_session::Session;
 
@@ -24,5 +25,63 @@ fn nested_values_are_picked() -> R {
     ] {
         assert_eq!(rows(&s, q)?, 1, "{q}");
     }
+    Ok(())
+}
+
+/// The one-column result of `sql` as strings (`NULL` for a NULL).
+fn strings(s: &Session, sql: &str) -> R<Vec<String>> {
+    let batches = block_on(async { s.sql(sql).await?.collect().await })?;
+    let mut out = Vec::new();
+    for b in &batches {
+        let col = arrow_cast::cast(b.column(0), &arrow_schema::DataType::Utf8)?;
+        let col = arrow_array::cast::as_string_array(&col);
+        out.extend((0..col.len()).map(|i| {
+            if col.is_null(i) {
+                "NULL".to_owned()
+            } else {
+                col.value(i).to_owned()
+            }
+        }));
+    }
+    out.sort();
+    Ok(out)
+}
+
+#[test]
+fn max_by_and_min_by_take_nested_values() -> R {
+    let s = Session::new()?;
+    let src = "(select * from values (1, array(1), 5), (1, array(2, 3), 9), (1, cast(null as array<int>), 7), \
+               (2, array(4), 1) x(g, v, o))";
+    assert_eq!(
+        strings(
+            &s,
+            &format!("select cast(max_by(v, o) as string) from {src} group by g")
+        )?,
+        ["[2, 3]", "[4]"]
+    );
+    assert_eq!(
+        strings(
+            &s,
+            &format!("select cast(min_by(v, o) as string) from {src} group by g")
+        )?,
+        ["[1]", "[4]"]
+    );
+    // A NULL key never wins: the struct with a NULL field (key 8) does.
+    assert_eq!(
+        strings(
+            &s,
+            "select cast(max_by(named_struct('a', n), k) as string) from \
+                     (select * from values (1, 3), (null, 8), (2, null) x(n, k))"
+        )?,
+        ["{null}"]
+    );
+    // A NULL value (not a struct with a NULL field) is a NULL result.
+    assert_eq!(
+        strings(
+            &s,
+            "select cast(max_by(v, k) as string) from (select * from values (array(1), 3), (cast(null as array<int>), 8) x(v, k))"
+        )?,
+        ["NULL"]
+    );
     Ok(())
 }

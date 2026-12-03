@@ -47,6 +47,7 @@ impl Accumulator {
                     | Kind::Pick { .. }
                     | Kind::PickNested { .. }
                     | Kind::By { .. }
+                    | Kind::ByNested { .. }
                     | Kind::Moments(_)
                     | Kind::TrySumInt { .. }
                     | Kind::SumInterval { .. }
@@ -133,6 +134,13 @@ impl Accumulator {
                 &self.kind,
                 Kind::By { values, keys, .. }
                     if matches!(values, Values::Bytes(_)) || matches!(keys, Values::Bytes(_))
+            )
+            || matches!(
+                &self.kind,
+                Kind::ByNested {
+                    keys: Values::Bytes(_),
+                    ..
+                }
             )
         {
             return Err(unsupported(format!(
@@ -733,6 +741,70 @@ impl Accumulator {
                             *heap = heap.saturating_sub(bytes[to]) + bytes[from];
                             bytes[to] = bytes[from];
                             values[to] = values[from].clone();
+                            set[to] = set[from];
+                            null[to] = null[from];
+                        }
+                    }
+                }
+            }
+            (
+                Kind::ByNested {
+                    max,
+                    first_wins,
+                    values,
+                    bytes,
+                    keys,
+                    set,
+                    null,
+                    heap,
+                },
+                _,
+            ) => {
+                let &[xa, ya] = args else {
+                    return Err(internal("max_by without a value and a key".to_owned()));
+                };
+                if xa.len() != groups.len() || ya.len() != groups.len() {
+                    return Err(internal(
+                        "max_by columns of other lengths than the group ids".to_owned(),
+                    ));
+                }
+                let y = Col::of(ya)?;
+                let key_valid = |i: usize| nulls[1].as_ref().is_none_or(|n| n.is_valid(i));
+                for (i, &g) in groups.iter().enumerate() {
+                    let g = g as usize;
+                    if active(i)
+                        && key_valid(i)
+                        && (!set[g] || keys.beats(g, &y, i, *max, *first_wins)?)
+                    {
+                        keys.put(g, &y, i, heap)?;
+                        let owned = if valid(i) {
+                            let index = u32::try_from(i).map_err(|_| {
+                                internal("a nested max_by past row u32::MAX".to_owned())
+                            })?;
+                            Some(compact_views(
+                                arrow_select::take::take(xa, &UInt32Array::from(vec![index]), None)
+                                    .map_err(|e| internal(e.to_string()))?,
+                            ))
+                        } else {
+                            None
+                        };
+                        let size = owned
+                            .as_ref()
+                            .map_or(0, arrow_array::Array::get_buffer_memory_size);
+                        *heap = heap.saturating_sub(bytes[g]) + size;
+                        bytes[g] = size;
+                        values[g] = owned;
+                        set[g] = true;
+                        null[g] = !valid(i);
+                    }
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            let (to, from) = (to as usize, r.parts[i] as usize);
+                            *heap = heap.saturating_sub(bytes[to]) + bytes[from];
+                            bytes[to] = bytes[from];
+                            values[to] = values[from].clone();
+                            keys.copy_slot(from, to)?;
                             set[to] = set[from];
                             null[to] = null[from];
                         }

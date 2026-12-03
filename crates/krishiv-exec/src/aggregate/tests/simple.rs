@@ -543,12 +543,13 @@ fn types_states_and_errors() {
             .result_type()
             .map_err(|e| e.error_class())
     };
-    assert_eq!(bad(DataType::Null, DataType::Int64), Err(unsupported));
+    // A NULL-typed value is kept like a nested one (QA3-22); a NULL-typed key is not.
+    assert_eq!(bad(DataType::Null, DataType::Int64), Ok(DataType::Null));
     assert_eq!(bad(DataType::Int64, DataType::Null), Err(unsupported));
-    // Spark reports these as `DATATYPE_MISMATCH`; the engine has no
-    // ordering for them at all, so they are unsupported here.
+    // A nested value is kept as an owned row (QA3-22); a nested key has no
+    // ordering here yet, so it stays unsupported.
     let array = DataType::List(Arc::new(Field::new("item", DataType::Int32, true)));
-    assert_eq!(bad(array.clone(), DataType::Int64), Err(unsupported));
+    assert_eq!(bad(array.clone(), DataType::Int64), Ok(array.clone()));
     assert_eq!(bad(DataType::Int64, array), Err(unsupported));
     // An ANSI interval orders by value, as either argument.
     let interval = DataType::Interval(arrow_schema::IntervalUnit::YearMonth);

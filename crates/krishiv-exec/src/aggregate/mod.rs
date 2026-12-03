@@ -810,7 +810,9 @@ impl AggregateExpr {
             (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _) => match self.by_types()
             {
                 Some((v, k))
-                    if accumulator::min_max_supported(v) && accumulator::min_max_supported(k) =>
+                    if (accumulator::min_max_supported(v)
+                        || accumulator::nested_pick_supported(v))
+                        && accumulator::min_max_supported(k) =>
                 {
                     v.clone()
                 }

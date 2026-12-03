@@ -118,6 +118,22 @@ impl Accumulator {
             Kind::KllSketch(h) => h.state(ids)?,
             Kind::TupleSketch(h) => h.state(ids)?,
             Kind::Udf(u) => u.state(ids)?,
+            Kind::ByNested {
+                values,
+                keys,
+                set,
+                null,
+                ..
+            } => {
+                let (_, key_type) = self
+                    .expr
+                    .by_types()
+                    .ok_or_else(|| internal("max_by without value and key types".to_owned()))?;
+                vec![
+                    self.struct_values(values, &self.result, |i| set[i] && !null[i], ids)?,
+                    self.value_array(keys, key_type, |i| set[i], ids)?,
+                ]
+            }
             Kind::By {
                 values,
                 keys,
@@ -390,6 +406,9 @@ impl Accumulator {
             Kind::By {
                 values, set, null, ..
             } => self.value_array(values, &self.result, |i| set[i] && !null[i], ids)?,
+            Kind::ByNested {
+                values, set, null, ..
+            } => self.struct_values(values, &self.result, |i| set[i] && !null[i], ids)?,
             Kind::Count(_)
             | Kind::SumInt { .. }
             | Kind::SumFloat { .. }
