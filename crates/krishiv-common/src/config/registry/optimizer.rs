@@ -36,6 +36,23 @@ pub static SEMI_ANTI_JOIN_ORDER: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Whether a semi or anti join moves through inner joins to the input it reads.
+pub static SEMI_JOIN_THROUGH_JOIN: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.semiJoinThroughJoin",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Move a `LEFT SEMI` or `LEFT ANTI` join (an `IN`, `NOT IN`, `EXISTS` or `NOT EXISTS` \
+          subquery) whose condition reads one input of the inner joins below it to that input \
+          (TPC-DS q70: `s_state IN (...)` runs on `store` instead of on the joined sales rows), \
+          as Spark places it, but only when statistics say that input holds at most half the \
+          rows the join reads where it is written. Results are the same either way; `false` \
+          turns it off.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
 /// Whether the preserved side of an outer join is semi-joined to a filtered input an inner join
 /// above joins it to.
 pub static PRESERVED_SIDE_SEMI_JOIN: ConfigEntry = ConfigEntry {
