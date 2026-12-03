@@ -118,6 +118,14 @@ that does not parse fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE`.
 Spark stores the string and fails when a query reads it, with
 `INVALID_CONF_VALUE.TYPE_MISMATCH` (SQLSTATE 22022).
 
+## JARs, archives and ORC
+
+- `spark.jars`, `spark.jars.packages`, `spark.jars.excludes`, `spark.jars.ivy` and `spark.archives` set on a session
+  warn "has no effect: Krishiv loads no JARs, packages or archives."; Spark loads them.
+- `read.orc` and `write.orc` raise `KRISHIV_UNSUPPORTED_FEATURE` before the path is read; Spark reads and writes ORC.
+- `krishiv.connect.sparkProfile` in `start_local` pins the Spark version profile of the local server's base session
+  (and so the `spark.sql.ansi.enabled` default); Spark has no such key.
+
 ## `DISTRIBUTE BY` under a `LIMIT`, and partition numbers
 
 `DISTRIBUTE BY exprs` (Spark's `RepartitionByExpression`, also under `CLUSTER BY` and `SORT BY ...
@@ -137,6 +145,13 @@ on every row as Spark's shuffle evaluates them. Two things differ:
 
 Pinned by `crates/krishiv-session/tests/distribute_by_goldens.rs` (`DIFFERENT`), against a Spark
 4.2.0 run (3.5, 4.0 and 4.1 not run).
+
+## `repartition(n)`, `coalesce(n)` and the files a write makes
+
+One partition writes one file, as in Spark: `coalesce(1)`, `repartition(1)` and the `COALESCE(1)`, `REPARTITION(1)`
+hints, also through the projections, filters, `GROUP BY`, `DISTINCT` and window functions above it. A join or a
+grouping set above a one-partition input may write several files, where Spark may write one. Krishiv then runs the whole
+pipeline of the write on one thread (Spark computes the input of `repartition(1)` in parallel). A count above 1 is accepted and does not set the number of files, which follows the engine's threads.
 
 ## `TABLESAMPLE` rows follow the input's partitions
 
@@ -203,6 +218,20 @@ expands the star first, so it leaves the added column out of a bare `*`. Three c
   `UNRESOLVED_COLUMN`.
 - A `*` next to a window call in a `WHERE` or `ORDER BY`, and `struct(*)` next to one, are not pinned against a
   Spark run; the star may include a trailing `window` column.
+
+## Grouping a `session_window` column
+
+`session_window(..)` merges sessions when `GROUP BY` names it: the call itself, its select item's position or
+alias, or `GROUP BY ALL`. Spark also merges when a grouping or `DISTINCT` takes the column from a select list,
+a subquery, a CTE or a DataFrame column (`select(session_window(..).alias("w")).groupBy("w")`); Krishiv refuses
+those with `KRISHIV_UNSUPPORTED_FEATURE`: write the call in `GROUP BY`. Two cases still differ without an error:
+grouping again by the column an aggregate already merged (also `dropDuplicates` on it) groups equal ranges only,
+and so does a `struct` field that holds the column.
+Also refused, where Spark answers: a constant grouping key beside the session window (`GROUP BY 1, 2` with a
+literal select item), and a select item that reads the window's alias (`w.start` next to `session_window(..) AS w`)
+grouped by that alias.
+
+Pinned by `crates/krishiv-session/tests/time_window_oracle.rs`.
 
 ## `session_window` over a string time column
 
@@ -302,7 +331,11 @@ past the server's size limit fail the session's UDF calls with `KRISHIV_PYTHON_A
 
 ## Python table functions (UDTFs)
 
-Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
+A Python UDTF cannot be registered from the `krishiv` Python package or from a Spark Connect client yet: `udtf`,
+`arrow_udtf`, `spark.udtf`, `register_table_function` and the inline UDTF relation raise
+`KRISHIV_UNSUPPORTED_FEATURE`, where Spark runs them. The Rust API (`Session::register_python_udtf`) registers one.
+
+Registered Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
 `TABLE(t)` arguments with `PARTITION BY` / `ORDER BY` / `WITH SINGLE PARTITION`, `LATERAL f(..)`), with `analyze` at
 analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udtf/goldens.json`) except:
 
@@ -361,6 +394,16 @@ returning a result:
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
 
+## `spark.sql` with arguments or DataFrames over Spark Connect
+
+- A parameter value (`args=`) is written into the SQL text as a literal, so a value that is not a literal or an
+  `array`, `map` or `struct` constructor of literals is `INVALID_SQL_ARG`, as in Spark; a constructor's value must be
+  of a type a literal's SQL text carries.
+- DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. A command over one (`CREATE VIEW v AS SELECT *
+  FROM {t}`) is refused, where Spark runs it.
+- `spark.sql(args=...)` is not supported by the `krishiv` Python package's embedded session
+  (`NOT_IMPLEMENTED`).
+
 ## `createDataFrame` inputs in Python
 
 The embedded Python package checks and converts rows as classic PySpark does, which differs from the Spark Connect
@@ -380,7 +423,14 @@ columns are matched to an explicit schema by position; PySpark does not read suc
 ## `describe`, `summary`, `freqItems` and sampling in Python
 
 - `describe`, `summary` and `freqItems` evaluate when called and return a local DataFrame (a snapshot: it is not
-  re-evaluated if the source changes); Spark builds a lazy plan. The values, formats and errors are Spark's.
+  re-evaluated if the source changes); Spark builds a lazy plan. The values, formats and errors are Spark's. Over
+  Spark Connect, `describe`, `summary` and `crosstab` run when the server prepares a plan that holds them, so each
+  action (and each schema request) runs their aggregates again. `describe` or `summary` of a column named `summary`,
+  and a `crosstab` whose value of the second column is `<col1>_<col2>`, are refused: the result would name two
+  columns alike, which a local result cannot yet. A `crosstab` result is built in the server's memory, so one of
+  more than 10,000,000 cells (rows times one more than its count columns), or of more than 100,000 count columns
+  whatever `spark.sql.pivotMaxValues` says, is `KRISHIV_UNSUPPORTED_FEATURE`. A percentile written as hexadecimal
+  floating-point text (`0x1p2%`) is not recognized.
   `describe`/`summary` run one engine aggregate. A percentile is the engine's `percentile_approx` with Spark's accuracy
   of 10000, which is the exact nearest rank up to 10000 rows.
 - `freqItems` reads each column into the Python driver and runs Spark's counting algorithm one row at a time, so it
@@ -1058,6 +1108,18 @@ a left row left with none) and the `NEAREST_BY_JOIN.*` errors. `EXPLAIN` shows a
 top-k per left row. The `CROSS_JOIN_NOT_ENABLED` check runs when the statement is parsed, where Spark's runs in the
 optimizer, so `CREATE VIEW v AS SELECT ... NEAREST BY ...` under `spark.sql.crossJoin.enabled=false` fails here and
 succeeds in Spark.
+
+## Malformed records in `from_json` and `from_xml`
+
+The corrupt-record column, partial results and `FAILFAST` follow Spark. These differ:
+
+- The session setting `spark.sql.columnNameOfCorruptRecord` is not read by the functions; pass the
+  `columnNameOfCorruptRecord` option.
+- A `FAILFAST` error of `from_json` quotes the record's text; Spark quotes the row it read from it.
+- `spark.sql.json.enablePartialResults` is not read: partial results are always kept.
+- A `CHAR`, `VARCHAR` or collated type in a `from_json` schema is `PARSE_SYNTAX_ERROR`; Spark refuses `CHAR` and
+  `VARCHAR` as `UNSUPPORTED_CHAR_OR_VARCHAR_AS_STRING` and reads a collated string.
+- A `VOID` field whose JSON value is an object: Spark then reads the fields after it as NULL, Krishiv reads them.
 
 ## A killed write leaves finished files that a Spark reader counts
 Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
