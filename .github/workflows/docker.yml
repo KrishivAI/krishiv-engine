@@ -69,8 +69,10 @@ jobs:
         env:
           SHA: ${{ github.sha }}
         run: |
+          # The same PGO mode as the build above, so both share the cargo layer.
+          mode=$(.github/scripts/pgo-check-mode.sh)
           docker buildx build --platform linux/amd64 -f docker/Dockerfile \
-            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg RUNTIME_BASE=base-debug --load -t krishiv:ci-debug .
+            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg "KRISHIV_PGO_CHECK=$mode" --build-arg RUNTIME_BASE=base-debug --load -t krishiv:ci-debug .
           docker run --rm --entrypoint /busybox/sh krishiv:ci-debug -c '/usr/local/bin/krishiv --version'
       # The compose quickstart (examples/docker-compose): Krishiv, MinIO and JupyterLab up, its
       # notebook run headless (a Delta table written to and read from MinIO).

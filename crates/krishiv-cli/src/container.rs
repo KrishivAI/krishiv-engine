@@ -200,7 +200,7 @@ fn self_signed(host: &str) -> Result<(String, String), String> {
     let mut params = rcgen::CertificateParams::new(names).map_err(fail)?;
     // The image smoke test (.github/scripts/docker-smoke.sh) is the gate for any change to the
     // certificate's extensions: rustls and OpenSSL accept more than the gRPC clients' BoringSSL does.
-    // No keyUsage extension: a self-signed leaf the client trusts as its own anchor fails OpenSSL/BoringSSL's
+    // No keyUsage extension: a self-signed leaf the client trusts as its own anchor fails BoringSSL's
     // issuer check ("unable to get local issuer certificate") when keyUsage lacks keyCertSign.
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     params.distinguished_name = rcgen::DistinguishedName::new();
