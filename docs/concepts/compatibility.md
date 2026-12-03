@@ -54,6 +54,14 @@ Status per surface. Anything not listed here is unknown and not supported.
 | Grouped-aggregate `pandas_udf`, `applyInPandas`, `mapInPandas`, `cogroup` | supported | Embedded relation UDFs run on the Python pool, one pool thread per task (`krishiv.python.udf.threads`). `barrier=True` is refused. Grouped-aggregate UDFs over a window (`.over(window)`) are refused. |
 | Scalar-iterator `pandas_udf` / `arrow_udf` | not yet | Refused as NOT_IMPLEMENTED when embedded. |
 
+## Language APIs
+
+| Surface | Status | Notes |
+| --- | --- | --- |
+| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 505 of 552 functions and 239 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
+| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 151 of 287 PySpark method names and 19 typed function builders. |
+| JavaScript and TypeScript | partial | Has 30 of 287 PySpark method names and 11 typed function builders; SQL text reaches every SQL function. |
+
 ## Not covered
 
 | Surface | Status | Notes |

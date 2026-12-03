@@ -169,3 +169,21 @@ group = "Not covered"
 name = "JDBC data source and Hive support"
 status = "not yet"
 note = "Not provided."
+
+[[surface]]
+group = "Language APIs"
+name = "Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods)"
+status = "partial"
+note = "Has 505 of 552 functions and 239 of 287 methods by name, checked against PySpark 4.3.0 in CI."
+
+[[surface]]
+group = "Language APIs"
+name = "Rust (typed builders; every SQL function is also reachable through SQL text)"
+status = "partial"
+note = "Has 151 of 287 PySpark method names and 19 typed function builders."
+
+[[surface]]
+group = "Language APIs"
+name = "JavaScript and TypeScript"
+status = "partial"
+note = "Has 30 of 287 PySpark method names and 11 typed function builders; SQL text reaches every SQL function."
