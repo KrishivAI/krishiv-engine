@@ -248,6 +248,7 @@ fn start_with(spill: &std::path::Path, conf: &[String]) -> Running {
 }
 
 /// [`start_with`] with the JSON logs on (`KRISHIV_LOG=json`), so records reach stderr.
+#[cfg(feature = "telemetry-logs")]
 fn start_logging(spill: &std::path::Path, conf: &[String]) -> Running {
     spawn_server(spill, conf, true)
 }

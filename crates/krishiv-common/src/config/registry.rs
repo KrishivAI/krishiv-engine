@@ -1736,7 +1736,8 @@ pub static METRICS_ENABLED: ConfigEntry = ConfigEntry {
     doc: "When true, every query that reaches execution folds its metrics into the engine's \
           metrics registry once, at query end (`Session::metrics`, `krishiv.metrics()`); \
           when false the fold is skipped entirely. Engine gauges (memory, spill disk, \
-          metadata cache size, build info) are evaluated when the snapshot is read either way.",
+          metadata cache size, build info) are evaluated when the snapshot is read either way. `krishiv server` sets it to true unless \
+          `--conf` names it.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.1.0",
