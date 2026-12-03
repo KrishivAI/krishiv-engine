@@ -60,6 +60,15 @@ the entries and checkpoints older than the checkpoint before it, so it holds at 
 entries however often the directory is written (0.3.0 and earlier never pruned it, and reads and writes slowed as
 it grew; writing to a new directory was the workaround).
 
+## An unset `spark.sql.warehouse.dir` has no value
+
+`spark.conf.get` of a Spark SQL config Krishiv does not use answers the default of the session profile's Spark
+release, as Spark does. Spark computes the warehouse directory's default from its host (a path under its working
+directory); unset, Krishiv answers no value for it (`<undefined>` in `SET`) and keeps managed tables in its own
+default warehouse. That default warehouse is temporary: it is deleted when the runtime ends, so managed table
+files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
+static key) to keep them, and to read it back.
+
 ## Zstandard text files under the Spark 3.5 and 4.0 profiles
 
 CSV, JSON and text reads decompress `.zst` and `.zstd` files from the 4.1 profile on. Under the 3.5 and 4.0 profiles
