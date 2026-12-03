@@ -182,7 +182,14 @@ fn show_create_table_is_refused_under_the_3_5_profile_and_quotes_under_4_2() {
         .build()
         .unwrap();
     block_on(old.sql("CREATE TABLE q (`1a` INT) USING parquet")).unwrap();
-    assert!(block_on(old.sql("SHOW CREATE TABLE q")).is_err());
+    let refused = block_on(old.sql("SHOW CREATE TABLE q"))
+        .expect_err("SHOW CREATE TABLE is refused under 3.5");
+    assert!(
+        refused
+            .to_string()
+            .contains("SHOW CREATE TABLE under this Spark profile"),
+        "{refused}"
+    );
     let new = Session::builder()
         .profile(SparkProfile::V4_2)
         .build()
