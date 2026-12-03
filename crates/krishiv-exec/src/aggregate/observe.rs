@@ -125,6 +125,8 @@ impl Finalizer {
                 Err(e) => return Err(e),
             }
         }
+        // With no partial states nothing has reserved what the empty group's result builds.
+        reservation.try_grow(table.memory_size().saturating_sub(reservation.size()))?;
         let results = table.output_batch(&[0])?;
         let out = self.post.project(&Batch::new(results), 0)?;
         Ok(out.data().clone())

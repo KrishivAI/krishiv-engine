@@ -384,6 +384,15 @@ impl AggTable {
             .decode(&self.keys, ids.iter().map(|&i| i as usize))
     }
 
+    /// The bytes `states_of_rows` builds per input row beyond the batch: the sketches of one-row groups.
+    pub(crate) fn bypass_row_bytes(core: &AggCore) -> Result<usize> {
+        let mut bytes = 0_usize;
+        for a in &core.spec.aggregates {
+            bytes = bytes.saturating_add(core.accumulator(a)?.bypass_group_bytes());
+        }
+        Ok(bytes)
+    }
+
     /// The partial states of each row of `batch` as its own group: a
     /// partial aggregate's pass-through (bypass) output.
     pub(crate) fn states_of_rows(core: &AggCore, batch: &Batch) -> Result<RecordBatch> {
@@ -401,6 +410,7 @@ impl AggTable {
             (0..u32::try_from(n).map_err(|_| internal("batch too large".to_owned()))?).collect();
         for a in &core.spec.aggregates {
             let mut acc = core.accumulator(a)?;
+            acc.reserve(n);
             acc.resize(n);
             acc.update(&ids, cols, batch.weights())?;
             out.extend(acc.state(&ids)?);
@@ -617,6 +627,23 @@ impl Table {
                 super::accumulator::STATE_BATCH_BYTES,
             ),
             Self::Rows(t) => t.state_cut(ids),
+        }
+    }
+
+    /// The summed bound bytes of the partial states of groups `ids` ([`Accumulator::state_bound`]): what
+    /// [`state_batch`](Self::state_batch) builds, about twice over (the rows, then the column's copy).
+    pub(crate) fn state_bound(&self, ids: &[u32]) -> usize {
+        match self {
+            Self::Keys(t) => ids
+                .iter()
+                .map(|&g| {
+                    t.accs
+                        .iter()
+                        .map(|a| a.state_bound(g))
+                        .fold(0, usize::saturating_add)
+                })
+                .fold(0, usize::saturating_add),
+            Self::Rows(t) => t.state_bound(ids),
         }
     }
 
