@@ -1,22 +1,21 @@
 name: Claude review
 
-# Runs only when an owner, member or collaborator writes `@claude` in a PR comment (keeper's
-# escalation script posts `@claude review` after CodeRabbit and Codex). The repo is public, so the
-# trigger is limited to issue_comment / pull_request_review_comment and to trusted author
-# associations: an outsider's comment never starts the job and never reaches the API key.
-# Never `pull_request_target`; the job checks out the default branch, not the PR head, and
-# reads the diff through the GitHub API.
+# Runs only when an owner, member or collaborator writes `@claude` in a PR comment (a maintainer or
+# the maintainers' tooling writes it). The repo is public, so the trigger is limited to
+# issue_comment and to trusted author associations: an outsider's comment never starts the job and
+# never reaches the API key. Never `pull_request_target`. issue_comment runs on the default branch,
+# so the workflow file and the checked-out tree are main's, not the PR head's; the diff is read
+# through the GitHub API. Not `pull_request_review_comment`: that event runs the PR's merge commit.
+# The diff is untrusted text, so the model may run only the three `gh pr` commands below.
 
 on:
   issue_comment:
-    types: [created]
-  pull_request_review_comment:
     types: [created]
 
 permissions: {}
 
 concurrency:
-  group: claude-review-${{ github.event.issue.number || github.event.pull_request.number }}
+  group: claude-review-${{ github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:
@@ -24,13 +23,12 @@ jobs:
     if: >-
       contains(github.event.comment.body, '@claude')
       && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
-      && (github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request)
+      && github.event.issue.pull_request
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: write
-      issues: write
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -44,9 +42,12 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
-          claude_args: --model claude-sonnet-5-5 --max-turns 15
+          claude_args: >-
+            --model claude-sonnet-5-5 --max-turns 15 --permission-mode default
+            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review:*)"
+            --disallowedTools "Edit,Write,NotebookEdit"
           prompt: |
-            Review the diff of pull request #${{ github.event.issue.number || github.event.pull_request.number }}
+            Review the diff of pull request #${{ github.event.issue.number }}
             in ${{ github.repository }} for correctness, security and tests. Read the diff with
             `gh pr diff`; the checked-out tree is the default branch, not the PR head. Post your
             findings as one review on the pull request (not one comment per finding), each with

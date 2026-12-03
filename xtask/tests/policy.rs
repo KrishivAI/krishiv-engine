@@ -1373,3 +1373,25 @@ fn macos_jobs_need_the_label_on_pull_requests_only() {
         assert!(sizes.contains(needle), "wheels.yml sizes lacks {needle:?}");
     }
 }
+
+/// The `@claude` review reads a diff an outsider may have written: it runs only on main's tree
+/// (`issue_comment`) and the model may run only the commands the review needs.
+#[test]
+fn claude_review_runs_on_main_with_a_fixed_tool_list() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wf = std::fs::read_to_string(root.join("../.github/workflows/claude-review.yml")).unwrap();
+    let code: Vec<_> = wf
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    let code = code.join("\n");
+    assert!(!code.contains("pull_request_review_comment"));
+    assert!(code.contains("--permission-mode default"));
+    assert!(
+        code.contains(
+            "--allowedTools \"Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review:*)\""
+        )
+    );
+    assert!(code.contains("--disallowedTools \"Edit,Write,NotebookEdit\""));
+    assert!(!code.contains("issues: write"));
+}

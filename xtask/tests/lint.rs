@@ -68,6 +68,12 @@ fn only_the_claude_review_workflow_may_use_issue_comment_and_only_for_trusted_au
     assert_eq!(workflow_violations("claude-review.yml", ungated).len(), 1);
     let wide = gated.replace("\"COLLABORATOR\"", "\"COLLABORATOR\",\"CONTRIBUTOR\"");
     assert_eq!(workflow_violations("claude-review.yml", &wide).len(), 1);
+    // A check that exists only in a comment is no check.
+    let commented = format!("{ungated}# author_association OWNER MEMBER COLLABORATOR\n");
+    assert_eq!(
+        workflow_violations("claude-review.yml", &commented).len(),
+        1
+    );
     // `pull_request_target` and `workflow_run` have no exception.
     let target = gated.replace("issue_comment", "pull_request_target");
     assert_eq!(workflow_violations("claude-review.yml", &target).len(), 1);

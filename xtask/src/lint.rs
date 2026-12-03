@@ -26,14 +26,16 @@ const COMMENT_REVIEW_WORKFLOW: &str = "claude-review.yml";
 /// and only while it checks `author_association` against OWNER, MEMBER and COLLABORATOR only.
 fn comment_trigger_allowed(name: &str, trigger: &str, text: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name);
+    // Comments do not count: the association check has to be in the workflow itself.
+    let code = code_lines(text).collect::<Vec<_>>().join("\n");
     trigger == "issue_comment"
         && file == COMMENT_REVIEW_WORKFLOW
-        && text.contains("author_association")
+        && code.contains("author_association")
         && ["OWNER", "MEMBER", "COLLABORATOR"]
             .iter()
-            .all(|a| text.contains(a))
-        && !text.contains("CONTRIBUTOR")
-        && !text.contains("NONE")
+            .all(|a| code.contains(a))
+        && !code.contains("CONTRIBUTOR")
+        && !code.contains("NONE")
 }
 
 /// Whether `label` names a GitHub-hosted runner image.
