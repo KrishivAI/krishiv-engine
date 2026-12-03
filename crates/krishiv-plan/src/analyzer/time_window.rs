@@ -1345,6 +1345,7 @@ pub(super) fn shadowed(
             ctes: &g.ctes,
             case_sensitive,
             entered: std::cell::Cell::new(0),
+            deep: std::cell::Cell::new(0),
         };
         listing.columns(&g.input, &mut Vec::new()).is_none_or(|ns| {
             g.names
@@ -1356,6 +1357,9 @@ pub(super) fn shadowed(
 
 /// How deep [`Listing::columns`] follows definitions that read definitions.
 const MAX_DEPTH: usize = 16;
+/// How many plan nodes deep [`Listing::columns`] goes, definitions included: as deep as one plan may be, so
+/// chained definitions do not multiply the stack it takes.
+const MAX_NODES_DEEP: usize = 1000;
 /// How many definitions one [`Listing`] enters in all: definitions of one name read each other, so the paths
 /// through them grow far faster than their number.
 const MAX_ENTERED: usize = 256;
@@ -1366,6 +1370,7 @@ struct Listing<'a> {
     ctes: &'a [Cte],
     case_sensitive: bool,
     entered: std::cell::Cell<usize>,
+    deep: std::cell::Cell<usize>,
 }
 
 impl Listing<'_> {
@@ -1374,6 +1379,17 @@ impl Listing<'_> {
     /// scope picks: a name too many only keeps the key as written. `open` holds the definitions being
     /// listed, which their own text does not see.
     fn columns(&self, p: &Arc<LogicalPlan>, open: &mut Vec<usize>) -> Option<Vec<String>> {
+        if self.deep.get() == MAX_NODES_DEEP {
+            return None;
+        }
+        self.deep.set(self.deep.get() + 1);
+        let columns = self.node_columns(p, open);
+        self.deep.set(self.deep.get() - 1);
+        columns
+    }
+
+    /// [`Self::columns`] of the node `p` itself.
+    fn node_columns(&self, p: &Arc<LogicalPlan>, open: &mut Vec<usize>) -> Option<Vec<String>> {
         if let Some(input) = kept_columns_input(&p.node) {
             return self.columns(input, open);
         }

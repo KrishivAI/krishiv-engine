@@ -426,6 +426,19 @@ fn a_session_window_alias_over_a_cte_or_files_merges_sessions() -> R {
     let err = block_on(async { s.sql(&sql).await?.collect().await });
     let text = format!("{:?}", err.err().ok_or("no error")?);
     assert!(text.contains("session_window"), "{text}");
+    // Nor are definitions followed deeper in all than one plan may be.
+    let wrap = |from: &str| {
+        (0..200).fold(format!("SELECT * FROM {from}"), |q, _| {
+            format!("SELECT * FROM ({q})")
+        })
+    };
+    let chain = (1..8).fold(format!("{cte}, d0 AS ({})", wrap("s")), |text, at| {
+        format!("{text}, d{at} AS ({})", wrap(&format!("d{}", at - 1)))
+    });
+    let sql = format!("{chain} SELECT c, {CALL} AS w, count(*) FROM d7 GROUP BY c, w");
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or("no error")?);
+    assert!(text.contains("session_window"), "{text}");
     // A column of the definition comes before the alias.
     let sql = format!(
         "WITH s AS (SELECT c, ts, 1 AS w {SESSION_ROWS}) \
