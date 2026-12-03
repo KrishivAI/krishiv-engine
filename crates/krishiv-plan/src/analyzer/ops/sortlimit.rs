@@ -2,6 +2,7 @@
 //! ORDER BY, LIMIT and OFFSET binding.
 
 use super::*;
+use crate::analyzer::SparkProfile;
 
 /// Which row-count operator [`Resolver::limit_node`] binds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,28 @@ impl LimitKind {
 }
 
 impl Resolver<'_> {
+    /// The columns an `ORDER BY` ordinal counts when ordinals are not
+    /// resolved first: the select list of `c`, then the columns `wide` adds
+    /// for the sort keys. Spark 4.3 adds them in the order of the input they
+    /// come from, earlier releases in the order the keys name them (runs of
+    /// 4.0.5, 4.1.1, 4.2.1 and 4.3.0).
+    fn ordinal_columns(&self, c: &Rel, wide: &Rel, keys: &[Bound]) -> Vec<Attr> {
+        let selected: HashSet<AttrId> = c.out.iter().map(|a| a.col.id).collect();
+        let mut added: Vec<Attr> = wide
+            .out
+            .iter()
+            .filter(|a| !selected.contains(&a.col.id))
+            .cloned()
+            .collect();
+        let order: Vec<AttrId> = if self.ctx.profile >= SparkProfile::V4_3 {
+            Self::below(c).iter().map(|a| a.col.id).collect()
+        } else {
+            named_columns(keys)
+        };
+        added.sort_by_key(|a| order.iter().position(|id| *id == a.col.id));
+        c.out.iter().cloned().chain(added).collect()
+    }
+
     /// A `LIMIT`, `OFFSET` or `Tail` over `input`. Kept out of line:
     /// `resolve` recurses per plan level.
     #[inline(never)]
@@ -177,7 +200,8 @@ impl Resolver<'_> {
         let is_ordinal =
             |o: &SortOrder| matches!(o.expr.node, ExprNode::Literal(Literal::Integer(_)));
         let widened;
-        let ordinal_out = if !self.ctx.conf.prioritize_ordinal_in_sort
+        let ordinal_out = if (!self.ctx.conf.prioritize_ordinal_in_sort
+            || self.ctx.profile < SparkProfile::V4_1)
             && self.ctx.conf.order_by_ordinal
             && c.agg.is_none()
             && order.iter().any(is_ordinal)
@@ -188,11 +212,32 @@ impl Resolver<'_> {
                 .map(|o| Arc::clone(&o.expr))
                 .collect();
             match self.bind_missing(&c, &others, env, "Sort", true) {
-                Ok((_, wide)) => {
-                    widened = wide.out;
+                Ok((keys, wide)) => {
+                    widened = self.ordinal_columns(&c, &wide, &keys);
                     &widened[..]
                 }
-                Err(_) => &c.out[..],
+                // A key that does not resolve adds no column: when the ordinals fit among the
+                // columns the other keys add, that key's error is reported first, as Spark does.
+                Err(e) => {
+                    let mut columns: HashSet<AttrId> = c.out.iter().map(|a| a.col.id).collect();
+                    for key in &others {
+                        if let Ok((_, wide)) =
+                            self.bind_missing(&c, std::slice::from_ref(key), env, "Sort", true)
+                        {
+                            columns.extend(wide.out.iter().map(|a| a.col.id));
+                        }
+                    }
+                    let fits = order.iter().all(|o| match &o.expr.node {
+                        ExprNode::Literal(Literal::Integer(n)) => {
+                            usize::try_from(*n).is_ok_and(|n| (1..=columns.len()).contains(&n))
+                        }
+                        _ => true,
+                    });
+                    if fits {
+                        return Err(e);
+                    }
+                    &c.out[..]
+                }
             }
         } else {
             &c.out[..]
@@ -422,4 +467,23 @@ impl Resolver<'_> {
             s
         })
     }
+}
+
+/// The columns `keys` read, in the order they name them.
+fn named_columns(keys: &[Bound]) -> Vec<AttrId> {
+    let mut stack: Vec<Arc<Expr>> = keys.iter().rev().map(|b| Arc::clone(&b.expr)).collect();
+    let mut seen = HashSet::new();
+    let mut named = Vec::new();
+    while let Some(x) = stack.pop() {
+        if !seen.insert(super::super::bind::addr(&*x)) {
+            continue;
+        }
+        if let ExprNode::Resolved(ResolvedExpr::Column(col)) = &x.node {
+            named.push(col.id);
+        }
+        let mut children = Vec::new();
+        x.for_each_child(&mut |k| children.push(Arc::clone(k)));
+        stack.extend(children.into_iter().rev());
+    }
+    named
 }
