@@ -10,6 +10,8 @@ error, as the SQL does.
 
 from __future__ import annotations
 
+import datetime
+import decimal
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
@@ -34,7 +36,28 @@ def _literal(value: Any) -> _native.Column:
             return _native.lit(value)
         except OverflowError as e:
             raise PySparkValueError(f"integer literal out of the 64-bit range: {value}") from e
-    raise not_expected_type("value", "None, bool, int, float or str", value)
+    if isinstance(value, list | tuple):
+        return _native.call_function("array", [_operand(v) for v in value])
+    text = _literal_text(value)
+    if text is None:
+        raise not_expected_type("value", "None, bool, int, float, str, bytes, Decimal, date, datetime or list", value)
+    return _native.expr(text)
+
+
+def _literal_text(value: Any) -> str | None:
+    """The SQL literal of a value the native side takes no object of, else ``None``."""
+    if isinstance(value, bytes | bytearray):
+        return f"X'{value.hex()}'"
+    if isinstance(value, decimal.Decimal) and value.is_finite():
+        return f"{value:f}BD"
+    # ``datetime`` is a ``date`` subclass: test it first.
+    if isinstance(value, datetime.datetime):
+        # A naive value is in the Python process's local zone, as PySpark reads it.
+        instant = value.astimezone(datetime.UTC).replace(tzinfo=None)
+        return f"TIMESTAMP_LTZ '{instant.isoformat(sep=' ')}+00:00'"
+    if isinstance(value, datetime.date):
+        return f"DATE '{value.isoformat()}'"
+    return None
 
 
 def _operand(value: Any) -> _native.Column:

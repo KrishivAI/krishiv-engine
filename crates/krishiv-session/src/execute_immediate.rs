@@ -20,11 +20,13 @@ use krishiv_common::error::{
 };
 use krishiv_common::redact::RedactedSql;
 use krishiv_plan::analyzer::{AnalysisError, SqlFrontend};
-use krishiv_plan::{Expr as IrExpr, ExprNode, Literal, Plan, SourceId, SqlArgs};
+use krishiv_plan::{Expr as IrExpr, ExprNode, Literal, Plan, SourceId, SqlArgs, TypedLiteralKind};
 use krishiv_sql::ast::{ExecuteImmediate, Expr, ExprKind, Statement};
 use krishiv_sql::{Frontend, ParserOptions};
 use krishiv_types::DataType;
 
+#[cfg(feature = "unstable-ir")]
+use crate::column::Column;
 use crate::command::{arrow_field_value, padded_select};
 use crate::dataframe::DataFrame;
 use crate::session::{Session, sql_context};
@@ -375,7 +377,31 @@ impl Session {
     /// carries exactly.
     #[cfg(feature = "unstable-ir")]
     pub fn bind_sql_args(&self, sql: &str, args: &SqlArgs) -> Result<String, KrishivError> {
-        bind_arguments(sql, args, self.query_env().parser)
+        // Spark substitutes `${..}` in the statement before it binds: a marker the substitution
+        // writes is bound, and `render_literal` keeps a value from being substituted.
+        bind_arguments(&self.substituted(sql), args, self.query_env().parser)
+    }
+
+    /// [`Self::bind_sql_args`] over DataFrame columns, as the embedded
+    /// `spark.sql(.., args=..)` passes them: the named values when there are any, else the
+    /// positional ones.
+    ///
+    /// # Errors
+    /// As [`Self::bind_sql_args`].
+    #[cfg(feature = "unstable-ir")]
+    pub fn bind_sql_columns(
+        &self,
+        sql: &str,
+        positional: Vec<Column>,
+        named: Vec<(String, Column)>,
+    ) -> Result<String, KrishivError> {
+        let args = if named.is_empty() {
+            SqlArgs::Positional(positional.into_iter().map(Column::into_ir).collect())
+        } else {
+            let named = named.into_iter();
+            SqlArgs::Named(named.map(|(k, v)| (k, v.into_ir())).collect())
+        };
+        self.bind_sql_args(sql, &args)
     }
 
     /// `sql` with its positional parameter markers (`?`) bound, in order, to the values of row
@@ -512,6 +538,24 @@ fn argument_text(value: &IrExpr, name: &str, escaped: bool) -> Result<String, Kr
     const CONSTRUCTORS: [&str; 5] = ["array", "map", "map_from_arrays", "named_struct", "struct"];
     match &value.node {
         ExprNode::Literal(l) => render_literal(l, escaped),
+        // `DATE '..'` and the `TIMESTAMP` forms, as an `F.expr` argument holds them.
+        ExprNode::TypedLiteral { kind, value } => {
+            let keyword = match kind {
+                TypedLiteralKind::Date => "DATE",
+                TypedLiteralKind::Timestamp => "TIMESTAMP",
+                TypedLiteralKind::TimestampNtz => "TIMESTAMP_NTZ",
+                TypedLiteralKind::TimestampLtz => "TIMESTAMP_LTZ",
+                TypedLiteralKind::Time => "TIME",
+                _ => {
+                    return Err(InvalidSqlArg {
+                        name: name.to_owned(),
+                    }
+                    .into());
+                }
+            };
+            let text = render_literal(&Literal::String(value.clone()), escaped)?;
+            Ok(format!("{keyword} {text}"))
+        }
         ExprNode::Function(call)
             if call.qualifier.is_empty()
                 && !call.distinct
@@ -654,9 +698,17 @@ fn render_literal(value: &Literal, escaped_strings: bool) -> Result<String, Kris
                     "a string holding a quote or backslash under spark.sql.parser.escapedStringLiterals",
                 ));
             }
+            if escaped_strings && s.contains("${") {
+                return Err(unsupported(
+                    "a string holding `${` under spark.sql.parser.escapedStringLiterals",
+                ));
+            }
+            // `\u0024` is `$`: the bound text is read again, where `${..}` would be substituted.
             Ok(format!(
                 "'{}'",
-                s.replace('\\', "\\\\").replace('\'', "\\'")
+                s.replace('\\', "\\\\")
+                    .replace('\'', "\\'")
+                    .replace("${", "\\u0024{")
             ))
         }
         Literal::Binary(b) => Ok(format!(

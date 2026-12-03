@@ -249,7 +249,7 @@ def test_functions_and_literals(df: DataFrame) -> None:
     )
     assert [t for _, t in out.dtypes[:5]] == ["int", "bigint", "double", "string", "boolean"]
     with pytest.raises(errors.PySparkTypeError):
-        F.lit([1])
+        F.lit({})
     assert dict(df.select(F.lit(None).alias("n"), "id").dtypes) == {"n": "void", "id": "bigint"}
     with pytest.raises(errors.PySparkValueError):
         F.lit(2**70)
@@ -266,8 +266,7 @@ def test_session_tables_and_reader(spark: SparkSession, df: DataFrame, tmp_path:
         spark.sql("SELECT 1 +")
     with pytest.raises(errors.PySparkTypeError):
         spark.sql(1)  # ty: ignore[invalid-argument-type]
-    with pytest.raises(errors.PySparkNotImplementedError):
-        spark.sql("SELECT :a", args={"a": 1})
+    assert spark.sql("SELECT :a AS a", args={"a": 1}).collect() == [Row(a=1)]
     assert spark.createDataFrame(pa.table({"a": [1]}), schema="a int").dtypes == [("a", "int")]
     assert spark.createDataFrame([(1, "a")], ["x", "y"]).orderBy("x").collect() == [Row(x=1, y="a")]
     with pytest.raises(errors.PySparkTypeError):

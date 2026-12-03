@@ -364,15 +364,13 @@ returning a result:
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
 
-## `spark.sql` with arguments or DataFrames over Spark Connect
+## `spark.sql` with arguments or DataFrames
 
 - A parameter value (`args=`) is written into the SQL text as a literal, so a value that is not a literal or an
   `array`, `map` or `struct` constructor of literals is `INVALID_SQL_ARG`, as in Spark; a constructor's value must be
   of a type a literal's SQL text carries.
-- DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. A command over one (`CREATE VIEW v AS SELECT *
-  FROM {t}`) is refused, where Spark runs it.
-- `spark.sql(args=...)` is not supported by the `krishiv` Python package's embedded session
-  (`NOT_IMPLEMENTED`).
+- DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. Over Spark Connect, a command over one
+  (`CREATE VIEW v AS SELECT * FROM {t}`) is refused, where Spark runs it; the `krishiv` package runs it.
 
 ## `createDataFrame` inputs in Python
 

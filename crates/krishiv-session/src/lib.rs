@@ -112,6 +112,8 @@ mod session;
 mod sessions;
 pub mod spark_catalog;
 mod sql_functions;
+#[cfg(feature = "unstable-ir")]
+mod sql_over;
 mod sql_path;
 mod store;
 mod store_catalog;

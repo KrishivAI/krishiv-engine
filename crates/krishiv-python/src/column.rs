@@ -69,6 +69,11 @@ impl PyColumn {
         Self::wrap(self.inner.clone() % other.inner.clone())
     }
 
+    /// The SQL name of a plain column reference, else `None`.
+    fn plain_reference_sql(&self) -> Option<String> {
+        self.inner.plain_reference_sql()
+    }
+
     fn neg(&self) -> Self {
         Self::wrap(-self.inner.clone())
     }

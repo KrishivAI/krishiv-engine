@@ -536,10 +536,28 @@ Not supported: Krishiv has no SparkContext or RDDs; use the DataFrame API.
 ### `sql`
 
 ```python
-def sql(self, sqlQuery: str, args: Any=None, **kwargs: Any) -> DataFrame
+def sql(self, sqlQuery: str, args: dict[str, Any] | list[Any] | None=None, **kwargs: Any) -> DataFrame
 ```
 
 Parses and analyzes `sqlQuery` now.
+
+`args` binds parameter markers: a `dict` the named ones (`:name`), a `list` the positional ones
+(`?`). Each value is a literal, or a Column of literals and `array`/`map`/`struct` calls.
+Keyword arguments fill the replacement fields of the text first: a DataFrame (a temporary view for
+this call), a plain column (its name), a `str` (a quoted literal), any other value as `str.format`
+writes it.
+
+**Examples**
+
+```python
+>>> spark.sql("select :a + id as x from {t}", args={"a": 10}, t=spark.range(2)).show()
++---+
+|  x|
++---+
+| 10|
+| 11|
++---+
+```
 
 ### `stop`
 

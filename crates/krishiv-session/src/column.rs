@@ -57,6 +57,26 @@ impl Column {
         Self::new(Expr::new(node))
     }
 
+    /// The name a plain column reference is written as in SQL text (Spark's `quoteIfNeeded`
+    /// parts), or `None` for any other expression: what `spark.sql("select {c}", c=col)` writes.
+    #[cfg(feature = "unstable-ir")]
+    #[must_use]
+    pub fn plain_reference_sql(&self) -> Option<String> {
+        let ExprNode::Column(reference) = &self.expr.node else {
+            return None;
+        };
+        let parts = reference.name.iter();
+        let quoted = parts.map(|part| crate::introspection::quote_if_needed(part));
+        self.order
+            .is_none()
+            .then(|| quoted.collect::<Vec<_>>().join("."))
+    }
+
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn into_ir(self) -> std::sync::Arc<Expr> {
+        std::sync::Arc::new(self.expr)
+    }
+
     fn call(op: Builtin, args: Vec<Self>) -> Self {
         Self::new(Expr::builtin(
             op,
