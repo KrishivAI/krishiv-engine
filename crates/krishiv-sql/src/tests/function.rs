@@ -19,6 +19,21 @@ fn create(sql: &str) -> CreateFunction {
     }
 }
 
+/// Whether the function statement `sql` is a `DROP`, whether it says `TEMPORARY`, and the parts
+/// of the name.
+fn function_name(sql: &str, options: &ParserOptions) -> (bool, bool, Vec<String>) {
+    let (drop, temporary, name) = match parse_statement(sql, options) {
+        Ok(Statement::CreateFunction(f)) => (false, f.temporary, f.name),
+        Ok(Statement::DropFunction(f)) => (true, f.temporary, f.name),
+        other => panic!("{sql}: {other:?}"),
+    };
+    (
+        drop,
+        temporary,
+        name.parts.into_iter().map(|p| p.value).collect(),
+    )
+}
+
 fn drop_fn(sql: &str) -> DropFunction {
     match parse_statement(sql, &ParserOptions::default()) {
         Ok(Statement::DropFunction(f)) => f,
@@ -209,13 +224,21 @@ fn temporary_function_names_before_4_2_take_one_part() {
     };
     let refused = |sql: &str| parse_statement(sql, &before_4_2).unwrap_err();
     // A one-part name is fine, and a permanent function keeps its qualifier.
-    for sql in [
-        "CREATE TEMPORARY FUNCTION f() RETURN 1",
-        "DROP TEMPORARY FUNCTION f",
-        "CREATE FUNCTION db.f() RETURN 1",
-        "DROP FUNCTION db.f",
+    for (sql, temporary, name) in [
+        ("CREATE TEMPORARY FUNCTION f() RETURN 1", true, &["f"][..]),
+        ("DROP TEMPORARY FUNCTION f", true, &["f"]),
+        ("CREATE FUNCTION db.f() RETURN 1", false, &["db", "f"]),
+        ("DROP FUNCTION db.f", false, &["db", "f"]),
     ] {
-        assert!(parse_statement(sql, &before_4_2).is_ok(), "{sql}");
+        assert_eq!(
+            function_name(sql, &before_4_2),
+            (
+                sql.starts_with("DROP"),
+                temporary,
+                name.iter().map(|p| (*p).to_owned()).collect()
+            ),
+            "{sql}"
+        );
     }
     // The Hive form of a one-part name is the JVM refusal, after the name check.
     assert_eq!(
@@ -281,13 +304,24 @@ fn temporary_function_names_before_4_2_take_one_part() {
 /// whichever statement names it; the function is the last part.
 #[test]
 fn temporary_function_names_from_4_2_take_the_session_qualifier() {
-    for sql in [
-        "CREATE TEMPORARY FUNCTION session.f() RETURN 1",
-        "DROP TEMPORARY FUNCTION session.f",
-        "DROP TEMPORARY FUNCTION system.session.f",
+    for (sql, name) in [
+        (
+            "CREATE TEMPORARY FUNCTION session.f() RETURN 1",
+            &["session", "f"][..],
+        ),
+        ("DROP TEMPORARY FUNCTION session.f", &["session", "f"]),
+        (
+            "DROP TEMPORARY FUNCTION system.session.f",
+            &["system", "session", "f"],
+        ),
     ] {
-        assert!(
-            parse_statement(sql, &ParserOptions::default()).is_ok(),
+        assert_eq!(
+            function_name(sql, &ParserOptions::default()),
+            (
+                sql.starts_with("DROP"),
+                true,
+                name.iter().map(|p| (*p).to_owned()).collect()
+            ),
             "{sql}"
         );
     }

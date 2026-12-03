@@ -336,8 +336,10 @@ fn a_dropped_table_function_leaves_the_session_before_4_2() {
         assert_eq!(rows, 4);
         // A clone takes the drop along; an earlier clone and a new session keep the function.
         check(&s.clone_session().unwrap(), &[(RANGE, GONE)]);
-        check(&earlier, &[(RANGE, ""), (KEYWORDS, "")]);
-        check(&s.new_session(), &[(RANGE, ""), (KEYWORDS, "")]);
+        for other in [earlier, s.new_session()] {
+            assert_eq!(run(&other, RANGE).unwrap(), [2]);
+            assert_eq!(run(&other, KEYWORDS).unwrap(), [1]);
+        }
     }
 }
 

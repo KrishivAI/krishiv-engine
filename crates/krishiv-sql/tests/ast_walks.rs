@@ -77,11 +77,24 @@ fn a_temporary_function_name_takes_no_database() {
         refusal(sql, &new).as_deref(),
         Some("INVALID_TEMP_OBJ_QUALIFIER")
     );
-    assert_eq!(refusal("DROP TEMPORARY FUNCTION f", &new), None);
-    assert_eq!(refusal("DROP TEMPORARY FUNCTION session.f", &new), None);
+    // The name parts of an accepted `DROP TEMPORARY FUNCTION`.
+    let dropped = |sql: &str, options: &ParserOptions| match parse_statement(sql, options) {
+        Ok(Statement::DropFunction(f)) if f.temporary => f
+            .name
+            .parts
+            .into_iter()
+            .map(|p| p.value)
+            .collect::<Vec<_>>(),
+        other => panic!("{sql}: {other:?}"),
+    };
+    assert_eq!(dropped("DROP TEMPORARY FUNCTION f", &new), ["f"]);
     assert_eq!(
-        refusal("DROP TEMPORARY FUNCTION System.Session.f", &new),
-        None
+        dropped("DROP TEMPORARY FUNCTION session.f", &new),
+        ["session", "f"]
+    );
+    assert_eq!(
+        dropped("DROP TEMPORARY FUNCTION System.Session.f", &new),
+        ["System", "Session", "f"]
     );
     // Before it, a temporary function's name has one part.
     for sql in [
@@ -103,5 +116,5 @@ fn a_temporary_function_name_takes_no_database() {
         .as_deref(),
         Some("INVALID_SQL_SYNTAX.CREATE_TEMP_FUNC_WITH_DATABASE")
     );
-    assert_eq!(refusal("DROP TEMPORARY FUNCTION f", &old), None);
+    assert_eq!(dropped("DROP TEMPORARY FUNCTION f", &old), ["f"]);
 }

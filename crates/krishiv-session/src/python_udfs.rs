@@ -700,9 +700,17 @@ impl crate::Session {
 
     /// The table functions a query of this session resolves.
     pub(crate) fn table_functions(&self) -> Arc<SessionTableFunctions> {
+        self.table_functions_over(self.state.sql_functions.snapshot())
+    }
+
+    /// [`Self::table_functions`] over `functions`, the snapshot a query already took.
+    pub(crate) fn table_functions_over(
+        &self,
+        functions: Arc<crate::sql_functions::FunctionMap>,
+    ) -> Arc<SessionTableFunctions> {
         Arc::new(SessionTableFunctions {
             builtins: krishiv_plan::analyzer::BuiltinTableFunctions::new(),
-            session: self.state.sql_functions.snapshot(),
+            session: functions,
             library: Arc::clone(&self.state.python_udfs),
             runtime: self
                 .state
@@ -903,6 +911,21 @@ mod tests {
         assert_eq!(hook.0.lock().unwrap().len(), before + 1);
         run("DROP FUNCTION f").unwrap();
         run("DROP FUNCTION IF EXISTS f").unwrap();
+        // The registration a persisted function is stored from does not keep `DROP` from it.
+        s.register_python_udf(PythonUdfDef {
+            name: "p".to_owned(),
+            eval_type: PythonEvalType::ScalarPandas,
+            return_type: DataType::Integer,
+            deterministic: true,
+            thread_safe: true,
+        });
+        run("CREATE FUNCTION p AS 'python' USING PYTHON 'p'").unwrap();
+        assert_eq!(*hook.0.lock().unwrap(), ["p"]);
+        run("DROP FUNCTION p").unwrap();
+        assert!(hook.0.lock().unwrap().is_empty());
+        // With nothing stored under the name, the registration is a temporary function.
+        let err = run("DROP FUNCTION p").unwrap_err();
+        assert!(err.to_string().contains("TEMP"), "{err}");
     }
 
     /// An inline UDTF's encoded name carries its definition, return type nullability included; another

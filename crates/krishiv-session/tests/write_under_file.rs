@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::ErrorClass;
 use krishiv_session::Session;
@@ -56,19 +57,13 @@ fn a_partition_value_with_nul_is_a_write_failure_at_the_output_root() {
             .find(|(k, _)| *k == "path")
             .map(|(_, v)| v.clone())
             .unwrap();
-        assert!(path.starts_with("file:/") && path.ends_with(root), "{path}");
+        assert_eq!(path, format!("file:{root}"));
     };
     for format in ["parquet", "csv", "json", "text"] {
         let target = tmp.path().join(format!("nul_{format}"));
         let target = target.to_str().unwrap();
-        // The text format writes one column.
-        let sql = if format == "text" {
-            "SELECT concat('a', char(0), 'b') AS p, 'x' AS v"
-        } else {
-            nul
-        };
         let e = block_on(async {
-            s.sql(sql)
+            s.sql(nul)
                 .await?
                 .write()
                 .format(format)
@@ -77,7 +72,7 @@ fn a_partition_value_with_nul_is_a_write_failure_at_the_output_root() {
                 .await
         })
         .expect_err(format);
-        check(e, &format!("nul_{format}"));
+        check(e, target);
     }
     let table = tmp.path().join("t");
     let location = table.to_str().unwrap();
@@ -90,9 +85,20 @@ fn a_partition_value_with_nul_is_a_write_failure_at_the_output_root() {
         "INSERT INTO t PARTITION (p = 'a\\0b') VALUES ('y')",
     ] {
         let e = block_on(async { s.sql(insert).await?.collect().await }).expect_err(insert);
-        check(e, "/t");
+        check(e, location);
     }
     let target = tmp.path().join("data_column");
     let target = target.to_str().unwrap();
     block_on(async { s.sql(nul).await?.write().parquet(target).await }).unwrap();
+    let rows = block_on(async { s.read().parquet([target]).collect().await }).unwrap();
+    let column = |name: &str| -> Vec<String> {
+        rows.iter()
+            .flat_map(|b| {
+                let values = b.column_by_name(name).unwrap().as_string_view();
+                values.iter().map(|v| v.unwrap().to_owned())
+            })
+            .collect()
+    };
+    assert_eq!(column("p"), ["a\u{0}b"]);
+    assert_eq!(column("v"), ["x"]);
 }

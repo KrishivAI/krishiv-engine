@@ -117,8 +117,17 @@ impl Session {
     async fn drop_stored_function(&self, f: &DropFunction) -> Result<(), KrishivError> {
         let written = words(&f.name);
         self.refuse_system_function("DROP", &written)?;
-        if let [name] = written.as_slice() {
-            self.refuse_unstored_drop(name)?;
+        if let [name] = written.as_slice()
+            && let Err(refusal) = self.refuse_unstored_drop(name)
+        {
+            // A persisted Python UDF is stored from a registration of its name in the session,
+            // which does not keep it from being removed.
+            if let Some(hook) = self.persisted_functions()
+                && hook.exists(self, name).await?
+            {
+                return hook.remove(self, name).await;
+            }
+            return Err(refusal);
         }
         let (namespace, part) = match self.stored_function_name(&f.name.parts) {
             Ok(found) => found,
