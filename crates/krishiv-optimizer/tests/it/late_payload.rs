@@ -24,6 +24,10 @@ use crate::tpcds;
 fn options() -> Options {
     let mut options = Options::default();
     options.group_key_code = false;
+    // The semi joins these cases place stay where they are written: moved to the input they read,
+    // most would leave no path (`semi_through_join.rs` tests the move, and the TPC-H and TPC-DS
+    // fixed-point tests both rules together).
+    options.semi_join_through_join = false;
     options
 }
 
