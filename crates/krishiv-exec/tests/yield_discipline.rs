@@ -123,7 +123,22 @@ fn counting_query(pool: &Arc<TreePool>, id: u64) -> Arc<QueryContext> {
     )
 }
 
+/// Reads this test binary once, so that its code is in the page cache before any poll is timed. A
+/// freshly linked binary can be evicted before it runs (a CI runner that has just linked many large
+/// test binaries): its first calls then wait on the disk, which the stall detector excuses only up to
+/// its allowance per fault. The pages of the driver under test are not what these tests bound.
+fn warm_executable() {
+    static WARM: std::sync::Once = std::sync::Once::new();
+    WARM.call_once(|| {
+        // Best effort: where the binary cannot be read, the tests run as they would have.
+        if let Ok(path) = std::env::current_exe() {
+            drop(std::fs::read(path));
+        }
+    });
+}
+
 fn executor(threads: usize) -> Arc<TokioExecutor> {
+    warm_executable();
     TokioExecutor::new(&ExecutorConfig {
         compute_threads: threads,
         io_threads: 1,
