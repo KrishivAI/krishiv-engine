@@ -251,6 +251,10 @@ fn update(family: Family, s: &mut Row, x: f64, y: f64) {
 /// An empty side: since Spark 4.3 the deviations are zero and the means are the other side's, so a
 /// constant column keeps sums of exactly zero through any merge. Before, the arithmetic below runs
 /// as it is and can round the mean of a lone buffer (`(1.0 / 49) * 49`).
+/// Known gap: keeping the other side's buffer whole equals Spark's expressions except when that
+/// side's `m2` is infinite (squares past `f64::MAX`): Spark still evaluates
+/// `3.0 * deltaN * (n1 * m2.right - n2 * m2.left)` with `n1 = 0`, a NaN, so its `m3` and `m4`, and
+/// `skewness` and `kurtosis`, are NaN where these stay as they were.
 fn merge(family: Family, a: &mut Row, b: &Row, rules: MomentRules) {
     if rules.spark_4_3 && (a[0] == 0.0 || b[0] == 0.0) {
         if a[0] == 0.0 {
