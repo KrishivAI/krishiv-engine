@@ -268,6 +268,13 @@ const OPEN: &[&str] = &[
     "truncate_partition_errors/4/3.5",
     "truncate_partition_view/1/3.5",
     "add_columns_first_view/1/3.5",
+    "alter_view_rename_names/2/3.5",
+    "alter_view_rename_names/3/3.5",
+    "alter_view_rename_names/4/3.5",
+    "alter_view_rename_names/5/3.5",
+    "alter_view_rename_names/6/3.5",
+    "alter_view_rename_names/7/3.5",
+    "alter_view_rename_names/8/3.5",
     "alter_view_rename_plain/8/3.5",
     "alter_view_rename_plain/10/3.5",
     "view_partition_actions/1/3.5",
@@ -299,10 +306,20 @@ fn replay_step(s: &Session, dir: &std::path::Path, step: &serde_json::Value) -> 
         if parse == "ok" {
             let stmt = sql.strip_prefix("parse ").unwrap_or(sql);
             return match block_on(async { s.sql(stmt).await?.collect().await }) {
-                Err(e) if e.error_class().name().starts_with("PARSE_") => Err(format!(
-                    "{stmt}: parse error {}, Spark parses it",
-                    e.error_class().name()
-                )),
+                Err(e)
+                    if [
+                        "PARSE_",
+                        "INVALID_SQL_SYNTAX",
+                        "ALTER_TABLE_COLUMN_DESCRIPTOR_DUPLICATE",
+                    ]
+                    .iter()
+                    .any(|p| e.error_class().name().starts_with(p)) =>
+                {
+                    Err(format!(
+                        "{stmt}: parse error {}, Spark parses it",
+                        e.error_class().name()
+                    ))
+                }
                 _ => Ok(()),
             };
         }

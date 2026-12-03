@@ -191,7 +191,7 @@ fn alter_view() {
     run(&s, "ALTER VIEW v SET TBLPROPERTIES ('k' = 'v')");
     assert_eq!(
         class(&s, "ALTER VIEW t AS SELECT 1"),
-        "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE"
+        "EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE"
     );
     assert_eq!(
         class(&s, "ALTER VIEW nope AS SELECT 1"),

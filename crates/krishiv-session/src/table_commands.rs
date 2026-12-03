@@ -275,6 +275,18 @@ impl Session {
                 .exists(&name.name, env.analysis.conf.case_sensitive)
     }
 
+    /// Whether `name` is a global temporary view (`global_temp.v`) of the session.
+    pub(crate) fn global_entry_of(&self, name: &TableName, env: &QueryEnv) -> bool {
+        !name.bare
+            && name
+                .namespace
+                .eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
+            && self.state.catalog.exists(
+                &crate::catalog::global_key(&name.name),
+                env.analysis.conf.case_sensitive,
+            )
+    }
+
     /// `CREATE DATABASE|SCHEMA|NAMESPACE [IF NOT EXISTS] name ...`.
     pub(crate) async fn exec_create_namespace(
         &self,
@@ -1091,6 +1103,11 @@ impl Session {
             );
         }
         if let AlterViewAction::RenameTo { name: to, .. } = &a.action
+            && self.global_entry_of(&name, &env)
+        {
+            return self.rename_global_view(&name, to, &env).await;
+        }
+        if let AlterViewAction::RenameTo { name: to, .. } = &a.action
             && self.temp_entry_of(&name, &env)
         {
             return self.rename_temp_view(&a.name, &name, to, &env).await;
@@ -1106,10 +1123,32 @@ impl Session {
             return Err(name.not_found(path));
         };
         if existing.view.is_none() {
+            let rename = matches!(a.action, AlterViewAction::RenameTo { .. });
+            // `verifyAlterTableType` (the rename) names the stored table alone; the other actions resolve an
+            // `UnresolvedView`, whose error carries the full name and the action in the operation.
+            let table_name = if rename {
+                format!("`{}`", existing.name.replace('`', "``"))
+            } else {
+                name.quoted()
+            };
+            if matches!(a.action, AlterViewAction::SetQuery { .. }) {
+                return Err(krishiv_common::error::ExpectViewNotTableNoAlternative {
+                    table_name,
+                    operation: "ALTER VIEW ... AS".to_owned(),
+                }
+                .into());
+            }
+            let operation = if matches!(
+                a.action,
+                AlterViewAction::SetTblProperties(..) | AlterViewAction::UnsetTblProperties { .. }
+            ) {
+                "ALTER VIEW ... SET TBLPROPERTIES"
+            } else {
+                "ALTER VIEW"
+            };
             return Err(krishiv_common::error::ExpectViewNotTableUseAlterTable {
-                // The table as written (`tbl`), not qualified.
-                table_name: written_parts(&a.name).unwrap_or_else(|| name.quoted()),
-                operation: "ALTER VIEW".to_owned(),
+                table_name,
+                operation: operation.to_owned(),
             }
             .into());
         }
@@ -1535,11 +1574,9 @@ impl Session {
                 }
                 .into());
             }
-            let metric = self
-                .state
-                .catalog
-                .store
-                .table(&name.namespace, &name.name)
+            let stored = self.state.catalog.store.table(&name.namespace, &name.name);
+            let stored_name = stored.as_ref().map(|t| t.name.clone());
+            let metric = stored
                 .and_then(|t| t.view.as_ref().map(crate::store::ViewDef::is_metric))
                 .unwrap_or(false);
             // The partition commands resolve a table by name (`UnresolvedTable`, `AstBuilder`);
@@ -1580,8 +1617,12 @@ impl Session {
                     "`ALTER TABLE`"
                 }
                 .to_owned(),
-                // ... and names a metric view as written, a plain one fully qualified.
-                view_name: if as_written {
+                // ... and names a metric view as written, a plain view renamed by its stored name alone
+                // (`ddl.scala` passes `tableMetadata.identifier.table`), any other fully qualified.
+                view_name: if as_written && !metric {
+                    stored_name
+                        .map_or_else(|| name.quoted(), |n| format!("`{}`", n.replace('`', "``")))
+                } else if as_written {
                     match &a.table {
                         DdlName::Parts(n) => n
                             .parts

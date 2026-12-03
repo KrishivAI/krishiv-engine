@@ -138,6 +138,31 @@ CASES: dict[str, list[str]] = {
         "alter table v2 rename to w",
         "show views",
     ],
+    # What the two refusals name: the stored table alone for the rename, the full name for the other actions.
+    "alter_view_rename_names": [
+        "create view pv as select 1 as a",
+        "create table tbl(a int) using parquet",
+        "alter view {db}.tbl rename to w",
+        "alter view spark_catalog.{db}.tbl rename to w",
+        "alter view TBL rename to w",
+        "alter view tbl as select 1",
+        "alter view tbl set tblproperties ('a'='b')",
+        "alter table {db}.pv rename to w",
+        "alter table PV rename to w",
+    ],
+    # `GlobalTempViewManager.rename`.
+    "alter_view_rename_global": [
+        "create global temporary view gv as select 1 as a",
+        "create global temporary view gw as select 2 as a",
+        "alter view global_temp.gv rename to gw",
+        "alter view global_temp.gv rename to global_temp.gw",
+        "alter view global_temp.gv rename to {db}.x",
+        "alter view global_temp.gv rename to gv2",
+        "select * from global_temp.gv2",
+        "select * from global_temp.gv",
+        "alter view global_temp.gv2 rename to global_temp.gv3",
+        "select * from global_temp.gv3",
+    ],
     "alter_view_rename_cross_db": [
         "create database other",
         "create view v1 as select 1 as a",

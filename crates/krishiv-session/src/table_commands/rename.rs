@@ -72,4 +72,36 @@ impl Session {
             .into()),
         }
     }
+
+    /// `ALTER VIEW global_temp.gv RENAME TO name` (`SessionCatalog.renameTable` reaches
+    /// `GlobalTempViewManager.rename`): the new name stays in `global_temp`; one written with another database is
+    /// the database mismatch, a taken name is refused.
+    pub(super) async fn rename_global_view(
+        &self,
+        name: &TableName,
+        to: &DdlName,
+        env: &QueryEnv,
+    ) -> Result<DataFrame, KrishivError> {
+        let target = self.table_name(to, env)?;
+        if !target.bare
+            && !target
+                .namespace
+                .eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
+        {
+            return Err(self.database_mismatch(&name.namespace, &target.namespace));
+        }
+        let case_sensitive = env.analysis.conf.case_sensitive;
+        match self.state.catalog.rename_table(
+            &crate::catalog::global_key(&name.name),
+            &crate::catalog::global_key(&target.name),
+            case_sensitive,
+        ) {
+            TempRename::Renamed => self.empty_frame().await,
+            TempRename::Missing => Err(name.not_found(self.search_path())),
+            TempRename::Taken => Err(krishiv_common::error::TableOrViewAlreadyExists {
+                relation_name: format!("`{}`", target.name.replace('`', "``")),
+            }
+            .into()),
+        }
+    }
 }

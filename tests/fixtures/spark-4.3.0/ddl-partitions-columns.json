@@ -691,6 +691,179 @@
    ]
   },
   {
+   "name": "alter_view_rename_names",
+   "steps": [
+    {
+     "sql": "create view pv as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create table tbl(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view {db}.tbl rename to w",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW",
+      "tableName=`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `tbl` does not support ALTER VIEW. Please use ALTER TABLE instead. SQLSTATE: 42809"
+    },
+    {
+     "sql": "alter view spark_catalog.{db}.tbl rename to w",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW",
+      "tableName=`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `tbl` does not support ALTER VIEW. Please use ALTER TABLE instead. SQLSTATE: 42809"
+    },
+    {
+     "sql": "alter view TBL rename to w",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW",
+      "tableName=`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `tbl` does not support ALTER VIEW. Please use ALTER TABLE instead. SQLSTATE: 42809"
+    },
+    {
+     "sql": "alter view tbl as select 1",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... AS",
+      "tableName=`spark_catalog`.`c20`.`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE] The table `spark_catalog`.`c20`.`tbl` does not support ALTER VIEW ... AS.  SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view tbl set tblproperties ('a'='b')",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... SET TBLPROPERTIES",
+      "tableName=`spark_catalog`.`c20`.`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `spark_catalog`.`c20`.`tbl` does not support ALTER VIEW ... SET TBLPROPERTIES. Please use ALTER TABLE instead. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter table {db}.pv rename to w",
+     "ok": false,
+     "class": "EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER TABLE",
+      "viewName=`pv`"
+     ],
+     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE' expects a table but `pv` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809"
+    },
+    {
+     "sql": "alter table PV rename to w",
+     "ok": false,
+     "class": "EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER TABLE",
+      "viewName=`pv`"
+     ],
+     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE' expects a table but `pv` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809"
+    }
+   ]
+  },
+  {
+   "name": "alter_view_rename_global",
+   "steps": [
+    {
+     "sql": "create global temporary view gv as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create global temporary view gw as select 2 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view global_temp.gv rename to gw",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+     "sqlstate": "42P07",
+     "params": [
+      "relationName=`gw`"
+     ],
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `gw` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects. SQLSTATE: 42P07"
+    },
+    {
+     "sql": "alter view global_temp.gv rename to global_temp.gw",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+     "sqlstate": "42P07",
+     "params": [
+      "relationName=`gw`"
+     ],
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `gw` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects. SQLSTATE: 42P07"
+    },
+    {
+     "sql": "alter view global_temp.gv rename to {db}.x",
+     "ok": false,
+     "class": "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH",
+     "sqlstate": "3F000",
+     "params": [
+      "db=`global_temp`",
+      "newDb=`c21`"
+     ],
+     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `global_temp` != `c21`. SQLSTATE: 3F000"
+    },
+    {
+     "sql": "alter view global_temp.gv rename to gv2",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from global_temp.gv2",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "select * from global_temp.gv",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`global_temp`.`gv`",
+      "searchPath=[`system`.`builtin`, `system`.`session`, `spark_catalog`.`c21`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `global_temp`.`gv` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c21`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [global_temp, gv], [], false\n"
+    },
+    {
+     "sql": "alter view global_temp.gv2 rename to global_temp.gv3",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from global_temp.gv3",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    }
+   ]
+  },
+  {
    "name": "alter_view_rename_cross_db",
    "steps": [
     {
@@ -709,10 +882,10 @@
      "class": "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH",
      "sqlstate": "3F000",
      "params": [
-      "db=`c20`",
+      "db=`c22`",
       "newDb=`other`"
      ],
-     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `c20` != `other`. SQLSTATE: 3F000"
+     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `c22` != `other`. SQLSTATE: 3F000"
     }
    ]
   },
@@ -757,9 +930,9 @@
      "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
      "sqlstate": "42P07",
      "params": [
-      "relationName=`c22`.`tbl`"
+      "relationName=`c24`.`tbl`"
      ],
-     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `c22`.`tbl` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects. SQLSTATE: 42P07"
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `c24`.`tbl` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects. SQLSTATE: 42P07"
     }
    ]
   },
@@ -778,9 +951,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... ADD PARTITION ...",
-      "viewName=`spark_catalog`.`c23`.`v`"
+      "viewName=`spark_catalog`.`c25`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... ADD PARTITION ...' expects a table but `spark_catalog`.`c23`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... ADD PARTITION ...' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v drop partition (a=1)",
@@ -789,9 +962,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... DROP PARTITION ...",
-      "viewName=`spark_catalog`.`c23`.`v`"
+      "viewName=`spark_catalog`.`c25`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... DROP PARTITION ...' expects a table but `spark_catalog`.`c23`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... DROP PARTITION ...' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v partition (a=1) rename to partition (a=2)",
@@ -800,9 +973,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... RENAME TO PARTITION",
-      "viewName=`spark_catalog`.`c23`.`v`"
+      "viewName=`spark_catalog`.`c25`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... RENAME TO PARTITION' expects a table but `spark_catalog`.`c23`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... RENAME TO PARTITION' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v set location '/tmp/x'",
@@ -811,9 +984,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... SET LOCATION ...",
-      "viewName=`spark_catalog`.`c23`.`v`"
+      "viewName=`spark_catalog`.`c25`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... SET LOCATION ...' expects a table but `spark_catalog`.`c23`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... SET LOCATION ...' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v set tblproperties ('k'='v')",
@@ -822,9 +995,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... SET TBLPROPERTIES",
-      "viewName=`spark_catalog`.`c23`.`v`"
+      "viewName=`spark_catalog`.`c25`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE ... SET TBLPROPERTIES' expects a table but `spark_catalog`.`c23`.`v` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE ... SET TBLPROPERTIES' expects a table but `spark_catalog`.`c25`.`v` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "msck repair table v",
@@ -833,9 +1006,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=MSCK REPAIR TABLE",
-      "viewName=`spark_catalog`.`c23`.`v`"
+      "viewName=`spark_catalog`.`c25`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'MSCK REPAIR TABLE' expects a table but `spark_catalog`.`c23`.`v` is a view.  SQLSTATE: 42809; line 1 pos 18"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'MSCK REPAIR TABLE' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 18"
     },
     {
      "sql": "show partitions v",
@@ -844,9 +1017,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=SHOW PARTITIONS",
-      "viewName=`spark_catalog`.`c23`.`v`"
+      "viewName=`spark_catalog`.`c25`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'SHOW PARTITIONS' expects a table but `spark_catalog`.`c23`.`v` is a view.  SQLSTATE: 42809; line 1 pos 16"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'SHOW PARTITIONS' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 16"
     },
     {
      "sql": "alter table v add columns (z int)",
@@ -855,9 +1028,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... ADD COLUMNS",
-      "viewName=`spark_catalog`.`c23`.`v`"
+      "viewName=`spark_catalog`.`c25`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... ADD COLUMNS' expects a table but `spark_catalog`.`c23`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... ADD COLUMNS' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v rename to w",
@@ -882,9 +1055,9 @@
      "sqlstate": "42P01",
      "params": [
       "relationName=`nodb`.`t`",
-      "searchPath=[`system`.`session`, `spark_catalog`.`c24`]"
+      "searchPath=[`system`.`session`, `spark_catalog`.`c26`]"
      ],
-     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nodb`.`t` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`session`, `spark_catalog`.`c24`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 12;\n'RecoverPartitions\n+- 'UnresolvedTable [nodb, t], ALTER TABLE ... RECOVER PARTITIONS, false\n"
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nodb`.`t` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`session`, `spark_catalog`.`c26`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 12;\n'RecoverPartitions\n+- 'UnresolvedTable [nodb, t], ALTER TABLE ... RECOVER PARTITIONS, false\n"
     }
    ]
   },
@@ -1097,11 +1270,11 @@
      "class": "RENAME_TEMP_VIEW_WITH_DATABASE",
      "sqlstate": "42809",
      "params": [
-      "db=`c30`",
-      "newName=`c30`.`x`",
+      "db=`c32`",
+      "newName=`c32`.`x`",
       "oldName=`tv`"
      ],
-     "message": "[RENAME_TEMP_VIEW_WITH_DATABASE] RENAME TEMPORARY VIEW from `tv` to `c30`.`x`: cannot specify database name `c30` in the destination table. SQLSTATE: 42809"
+     "message": "[RENAME_TEMP_VIEW_WITH_DATABASE] RENAME TEMPORARY VIEW from `tv` to `c32`.`x`: cannot specify database name `c32` in the destination table. SQLSTATE: 42809"
     },
     {
      "sql": "alter view tv rename to nodb.x",
@@ -1109,10 +1282,10 @@
      "class": "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH",
      "sqlstate": "3F000",
      "params": [
-      "db=`c30`",
+      "db=`c32`",
       "newDb=`nodb`"
      ],
-     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `c30` != `nodb`. SQLSTATE: 3F000"
+     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `c32` != `nodb`. SQLSTATE: 3F000"
     },
     {
      "sql": "alter table tw rename to tw2",
@@ -1133,9 +1306,9 @@
      "sqlstate": "42P01",
      "params": [
       "relationName=`tw`",
-      "searchPath=[`system`.`builtin`, `system`.`session`, `spark_catalog`.`c30`]"
+      "searchPath=[`system`.`builtin`, `system`.`session`, `spark_catalog`.`c32`]"
      ],
-     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `tw` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c30`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [tw], [], false\n"
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `tw` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c32`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [tw], [], false\n"
     }
    ]
   }
