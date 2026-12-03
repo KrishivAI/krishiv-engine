@@ -925,7 +925,66 @@ mod tests {
         assert!(hook.0.lock().unwrap().is_empty());
         // With nothing stored under the name, the registration is a temporary function.
         let err = run("DROP FUNCTION p").unwrap_err();
-        assert!(err.to_string().contains("TEMP"), "{err}");
+        assert_eq!(
+            err.error_class().name(),
+            "EXPECT_PERSISTENT_FUNCTION_NOT_TEMP",
+            "{err}"
+        );
+    }
+
+    /// Only the registration a persisted function is stored from lets a bare `DROP FUNCTION`
+    /// past the temporary function of its name; every other refusal leaves the store alone.
+    #[cfg(feature = "unstable-ir")]
+    #[test]
+    fn drop_function_passes_only_the_registration_of_a_stored_function() {
+        use krishiv_plan::analyzer::SparkProfile;
+        for profile in [SparkProfile::V4_1, SparkProfile::V4_2, SparkProfile::V4_3] {
+            let s = crate::Session::builder().profile(profile).build().unwrap();
+            let hook = Arc::new(Stored(Mutex::new(Vec::new())));
+            s.set_persisted_functions(Arc::clone(&hook) as Arc<dyn PersistedFunctions>);
+            let run = |q: &str| futures::executor::block_on(s.sql(q));
+            let refused = |q: &str| run(q).expect_err(q).error_class().name().to_owned();
+            let stored = || hook.0.lock().unwrap().clone();
+            let temporary = if profile >= SparkProfile::V4_3 {
+                "EXPECT_PERSISTENT_FUNCTION_NOT_TEMP"
+            } else {
+                "_LEGACY_ERROR_TEMP_1017"
+            };
+            let builtin = if profile >= SparkProfile::V4_2 {
+                "FORBIDDEN_OPERATION"
+            } else {
+                "_LEGACY_ERROR_TEMP_1017"
+            };
+
+            // A SQL temporary function and built-ins keep their refusals.
+            hook.0
+                .lock()
+                .unwrap()
+                .extend(["q", "abs", "range"].map(str::to_owned));
+            run("CREATE TEMPORARY FUNCTION q() RETURNS INT RETURN 1").unwrap();
+            assert_eq!(refused("DROP FUNCTION q"), temporary, "{profile:?}");
+            assert_eq!(refused("DROP FUNCTION IF EXISTS q"), temporary);
+            assert_eq!(refused("DROP FUNCTION abs"), builtin, "{profile:?}");
+            assert_eq!(refused("DROP FUNCTION range"), builtin, "{profile:?}");
+            assert_eq!(stored(), ["q", "abs", "range"]);
+            hook.0.lock().unwrap().clear();
+
+            // Past the registration, a SQL function of the catalog goes first, as without one.
+            s.register_python_udf(PythonUdfDef {
+                name: "p".to_owned(),
+                eval_type: PythonEvalType::ScalarPandas,
+                return_type: DataType::Integer,
+                deterministic: true,
+                thread_safe: true,
+            });
+            run("CREATE FUNCTION p AS 'python' USING PYTHON 'p'").unwrap();
+            run("CREATE FUNCTION p() RETURNS INT RETURN 2").unwrap();
+            run("DROP FUNCTION p").unwrap();
+            assert_eq!(stored(), ["p"], "{profile:?}");
+            run("DROP FUNCTION p").unwrap();
+            assert!(stored().is_empty());
+            assert_eq!(refused("DROP FUNCTION p"), temporary, "{profile:?}");
+        }
     }
 
     /// An inline UDTF's encoded name carries its definition, return type nullability included; another

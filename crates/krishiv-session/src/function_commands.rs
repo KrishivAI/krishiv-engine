@@ -59,6 +59,15 @@ impl Session {
             )
     }
 
+    /// Whether all the session has under `name` is a registered UDF: no SQL temporary function
+    /// and no built-in.
+    fn is_registration_only(&self, name: &str) -> bool {
+        self.state.sql_functions.snapshot().get(name).is_none()
+            && !self.is_builtin_function(name)
+            && !self.is_table_only_function(name)
+            && self.is_temporary_function(name)
+    }
+
     /// Runs `DROP [TEMPORARY] FUNCTION [IF EXISTS] name`, returning an empty frame as in Spark.
     /// Functions that call the dropped one fail when next used. Before Spark 4.2 `TEMPORARY` with
     /// a built-in table function (`range`, `sql_keywords`) takes it out of the session.
@@ -121,13 +130,14 @@ impl Session {
             && let Err(refusal) = self.refuse_unstored_drop(name)
         {
             // A persisted Python UDF is stored from a registration of its name in the session,
-            // which does not keep it from being removed.
-            if let Some(hook) = self.persisted_functions()
-                && hook.exists(self, name).await?
-            {
-                return hook.remove(self, name).await;
+            // which does not keep it from being removed. Every other refusal stands.
+            let stored = match self.persisted_functions() {
+                Some(hook) if self.is_registration_only(name) => hook.exists(self, name).await?,
+                _ => false,
+            };
+            if !stored {
+                return Err(refusal);
             }
-            return Err(refusal);
         }
         let (namespace, part) = match self.stored_function_name(&f.name.parts) {
             Ok(found) => found,
