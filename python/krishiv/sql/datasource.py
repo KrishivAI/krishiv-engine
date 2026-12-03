@@ -28,8 +28,8 @@ How it runs here:
   state set in ``__init__`` (or in ``schema()`` when it ran) reaches the reader, as does state set in the
   reader's own constructor, but state set in ``partitions()`` does not reach ``read()`` (Spark pickles the
   reader before it calls ``partitions()``: pass such state in the partition value), nor does state set
-  during one planning or action reach the next. Do not rely on state from a previous planning or action: a reader that runs on
-  a worker will not see it.
+  during one planning or action reach the next. Do not rely on state from a previous planning or
+  action: a reader that runs on a worker will not see it.
 * The streaming classes (``DataSourceStreamReader``, ``SimpleDataSourceStreamReader``,
   ``DataSourceStreamWriter``, ``DataSourceStreamArrowWriter``) are P4: ``streamReader`` and
   ``streamWriter`` raise ``NOT_IMPLEMENTED``.
