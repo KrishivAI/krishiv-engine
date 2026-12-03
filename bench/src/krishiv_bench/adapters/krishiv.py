@@ -62,6 +62,26 @@ def runner_binary(explicit: Path | str | None = None) -> Path:
     return target / "dist" / "krishiv-bench-runner"
 
 
+def warm_result_reader(tmp: Path) -> None:
+    """Reads one throwaway Parquet file, so that pyarrow's reader is started before anything is timed.
+
+    ``run`` hands the result back through a Parquet file, and the generic suite runner times ``run``. The first
+    ``pq.read_table`` of a process starts pyarrow's Parquet reader, its dataset layer and thread pools: 0.3-0.5 s,
+    which would land in the first query's time (a cold run with no warm-up: q01 of every suite) and in no other
+    engine's.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    f = tmp / "warm.parquet"
+    pq.write_table(pa.table({"a": [1]}), f)
+    try:
+        for column in pq.read_table(f).columns:
+            column.to_pylist()
+    finally:
+        f.unlink(missing_ok=True)
+
+
 class KrishivEngine(Engine):
     name = "krishiv"
 
@@ -289,6 +309,7 @@ class KrishivEngine(Engine):
                 k, sep, v = line.strip().partition("=")
                 if sep and k not in given:
                     self.conf.append((k, v))
+        warm_result_reader(self._tmp)
         self._start()
 
     def timed_run(self, query: Query) -> tuple[int, float]:
