@@ -46,8 +46,9 @@ async fn start() -> Running {
     let factory = move |_: &krishiv_session::auth::Authenticated,
                         _: krishiv_session::Transport,
                         _: Option<krishiv_plan::analyzer::SparkProfile>| {
-        let s = Session::new()?;
-        s.conf().set("spark.sql.warehouse.dir", &warehouse)?;
+        let s = Session::builder()
+            .config("spark.sql.warehouse.dir", &warehouse)
+            .build()?;
         Ok(s)
     };
     let manager = Arc::new(SessionManager::new(
