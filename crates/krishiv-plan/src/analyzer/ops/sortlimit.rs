@@ -219,17 +219,25 @@ impl Resolver<'_> {
                 // A key that does not resolve adds no column: when the ordinals fit among the
                 // columns the other keys add, that key's error is reported first, as Spark does.
                 Err(e) => {
-                    let mut columns: HashSet<AttrId> = c.out.iter().map(|a| a.col.id).collect();
+                    // Positions, not distinct ids: `SELECT a, a` has two.
+                    let selected: HashSet<AttrId> = c.out.iter().map(|a| a.col.id).collect();
+                    let mut added: HashSet<AttrId> = HashSet::new();
                     for key in &others {
                         if let Ok((_, wide)) =
                             self.bind_missing(&c, std::slice::from_ref(key), env, "Sort", true)
                         {
-                            columns.extend(wide.out.iter().map(|a| a.col.id));
+                            added.extend(
+                                wide.out
+                                    .iter()
+                                    .map(|a| a.col.id)
+                                    .filter(|id| !selected.contains(id)),
+                            );
                         }
                     }
+                    let total = c.out.len() + added.len();
                     let fits = order.iter().all(|o| match &o.expr.node {
                         ExprNode::Literal(Literal::Integer(n)) => {
-                            usize::try_from(*n).is_ok_and(|n| (1..=columns.len()).contains(&n))
+                            usize::try_from(*n).is_ok_and(|n| (1..=total).contains(&n))
                         }
                         _ => true,
                     });
