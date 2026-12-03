@@ -194,6 +194,10 @@ fn write_scratch(batches: &[RecordBatch]) -> usize {
 /// order and one reservation, on `ctx`'s consumer, holding all their bytes
 /// (moved through the consumer's credit, never through the pool). `None`
 /// when no segment is in memory.
+///
+/// The credit is this call's alone: the finalizing driver's consumer has no
+/// other user at finalize (its local state was combined) and nothing awaits
+/// between giving the credit and drawing it.
 fn merged_memory(
     ctx: &TaskContext,
     segments: &mut Vec<Segment>,

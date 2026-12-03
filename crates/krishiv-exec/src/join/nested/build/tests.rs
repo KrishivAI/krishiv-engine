@@ -25,9 +25,9 @@ use crate::join::nested::{NestedLoopJoin, NestedLoopSpec};
     reason = "test-only runtime via #[tokio::test]; never runs on a compute worker"
 )]
 async fn finalize_writes_small_memory_segments_on_a_full_pool() {
-    let dir = std::env::temp_dir().join(format!("krishiv-nl-finalize-{}", std::process::id()));
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let manager = SpillManager::open(&SpillConfig {
-        dir: dir.clone(),
+        dir: dir.path().join("spill"),
         ..SpillConfig::default()
     })
     .unwrap_or_else(|e| panic!("{e}"));
@@ -112,5 +112,4 @@ async fn finalize_writes_small_memory_segments_on_a_full_pool() {
     ));
     assert_eq!(query.pool().reserved(), 0, "the query pool is not empty");
     drop(manager);
-    let _ = std::fs::remove_dir_all(&dir);
 }
