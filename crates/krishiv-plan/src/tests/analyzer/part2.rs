@@ -1157,3 +1157,29 @@ fn natural_join_uses_common_columns_in_left_order() {
         ["a", "b", "c", "A", "d"]
     );
 }
+
+/// A deciding `AND` over a shared operand tree is checked foldable in one visit per node, not one
+/// per path (30 levels are a billion paths).
+#[test]
+fn a_shared_operand_of_a_deciding_and_is_walked_once() {
+    let shared = (0..30).fold(Arc::new(Expr::from(Literal::Boolean(true))), |e, _| {
+        Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+            name: "and".to_owned(),
+            qualifier: Vec::new(),
+            args: vec![Arc::clone(&e), e],
+            arg_names: Vec::new(),
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+        })))
+    });
+    let call = Expr::function(
+        "and",
+        vec![
+            Expr::from(Literal::Boolean(false)),
+            Arc::unwrap_or_clone(shared),
+        ],
+    );
+    let plan = LogicalPlan::table(["t"]).project(vec![call.alias("x")]);
+    assert_eq!(class(&run(plan, &ctx())), "OK");
+}

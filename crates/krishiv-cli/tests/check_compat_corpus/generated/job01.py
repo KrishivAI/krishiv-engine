@@ -2,7 +2,8 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = spark.sql("SELECT xpath_int(a) FROM t1")
-df = spark.sql("SELECT legacy_fn_7(a) FROM t1")
-df = df.select(F.dayofweek("a"), F.col("b"))
-df = df.select(F.tuple_difference_theta_double("a"), F.col("b"))
+df = spark.sql("SELECT to_protobuf(a) FROM t1")
+df = df.select(F.xpath_int("a"), F.col("b"))
+df = spark.sql("SELECT log1p(a) FROM t1")
+df = df.select(F.expm1("a"), F.col("b"))
+df = df.select(F.acosh("a"), F.col("b"))

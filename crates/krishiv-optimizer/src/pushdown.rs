@@ -445,8 +445,12 @@ fn push(
                     }
                 }
                 let held: Vec<Arc<Expr>> = held.iter().map(|c| resolve_cse(c, &defs)).collect();
+                // The same holds of one enforced further down (a filter below
+                // an aggregate on its group key, put there by the first pass).
                 movable.retain(|p| {
-                    !(is_deterministic(p) && held.iter().any(|q| same(q, &resolve_cse(p, &defs))))
+                    !(is_deterministic(p)
+                        && (held.iter().any(|q| same(q, &resolve_cse(p, &defs)))
+                            || crate::constraints::enforced_by(plan, p)))
                 });
                 (Arc::clone(plan), movable)
             }
