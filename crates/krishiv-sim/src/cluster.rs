@@ -35,6 +35,7 @@ use krishiv_scheduler::{
     FragmentOptions, Partials, StageSplits, fragment_with, merge_partials, stage_tasks,
 };
 use krishiv_types::batch::Batch;
+use tokio::io::AsyncReadExt as _;
 use turmoil::net::TcpStream;
 
 use crate::exchange::{HostExchange, Workers};
@@ -133,8 +134,12 @@ impl Coordinator {
     /// worker lacks them, refuses before any task runs a fragment that
     /// uses a feature some worker lacks, and publishes the set
     /// ([`Scheduler::reader_features`]) for planners to mask the
-    /// optimization features in. A worker that answers `Failed` predates the
-    /// probe and reads only the frozen format's features.
+    /// optimization features in. A worker that closes the connection without
+    /// a reply, or answers `Failed`, predates the probe and is treated as
+    /// reading only the baseline (the features of
+    /// `legacy_level <= MIN_READER_VERSION`): queries using later semantic
+    /// features (`window`, `expand`, `limit_offset`) are refused until it is
+    /// upgraded, though it may read them.
     ///
     /// The set is a snapshot: whoever owns membership probes again when a
     /// worker joins (the sim's worker set is fixed). A probe between a
@@ -154,25 +159,31 @@ impl Coordinator {
                     .await
                     .map_err(|e| internal(format!("connect to {host}: {e}")))?;
                 Request::Features.write(&mut stream).await?;
-                Reply::read(&mut stream).await
+                // A worker built before the probe drops a request it cannot
+                // read and closes the connection.
+                let mut first = [0; 1];
+                match stream.read(&mut first).await {
+                    Ok(0) => Ok(None),
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => Ok(None),
+                    Ok(_) => Reply::read(&mut (&first[..]).chain(stream)).await.map(Some),
+                    Err(e) => Err(internal(format!("{host}: feature probe: {e}"))),
+                }
             }
             .await?;
             let reads: BTreeSet<Feature> = match reply {
-                Reply::Done(ids) => {
+                Some(Reply::Done(ids)) => {
                     let ids = String::from_utf8_lossy(&ids).into_owned();
                     // An id this build does not know is one no plan of it uses.
                     ids.lines().filter_map(Feature::from_id).collect()
                 }
-                // A worker built before the probe answers it as an unknown
-                // request: it reads the frozen format and no feature added
-                // after it (a plan of those carries a `min_reader_version`
-                // above every frozen version).
-                Reply::Failed(_) => Feature::ALL
+                // Built before the probe: every such build reads at least
+                // the baseline.
+                None | Some(Reply::Failed(_)) => Feature::ALL
                     .iter()
                     .copied()
                     .filter(|f| f.legacy_level() <= MIN_READER_VERSION)
                     .collect(),
-                other => {
+                Some(other) => {
                     return Err(internal(format!(
                         "{host} answered {other:?} to a feature probe"
                     )));

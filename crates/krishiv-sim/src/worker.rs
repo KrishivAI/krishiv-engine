@@ -65,8 +65,8 @@ pub trait HostSetup: Send + Sync + 'static {
     }
     /// Whether host `host` knows the feature probe (request kind 4); `true`
     /// by default. A host that does not stands for a worker built before
-    /// the probe existed: it answers the probe as any unknown request, with
-    /// `Failed`, and the coordinator takes it to read only the features of
+    /// the probe existed: it reads the request and closes the connection
+    /// without a reply, and the coordinator takes it to read only the features of
     /// the frozen format (`Coordinator::probe_features`).
     fn answers_feature_probe(&self, host: usize) -> bool {
         let _ = host;
@@ -217,7 +217,8 @@ impl Host {
         // A request this host cannot read is answered `Failed`, so the
         // requester learns the host does not know it (a newer request kind).
         let request = match Request::read(&mut stream).await {
-            Ok(Request::Features) if !self.probe => Err(internal("a request of kind 4".to_owned())),
+            // What a build without the probe does with a request it cannot read.
+            Ok(Request::Features) if !self.probe => return Ok(()),
             read => read,
         };
         let request = match request {
@@ -467,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn a_host_that_predates_the_probe_answers_it_failed() {
+    fn a_host_that_predates_the_probe_closes_without_a_reply() {
         let mut sim = testing::sim();
         sim.host("worker-0", || async {
             let workers = testing::workers(&["worker-0"]);
@@ -476,11 +477,9 @@ mod tests {
                 .map_err(Into::into)
         });
         sim.client("coordinator", async {
-            let reply = ask(Request::Features).await;
-            assert!(
-                matches!(&reply, Reply::Failed(m) if m.contains("a request of kind 4")),
-                "{reply:?}"
-            );
+            let mut stream = TcpStream::connect(("worker-0", testing::PORT)).await?;
+            Request::Features.write(&mut stream).await?;
+            assert!(Reply::read(&mut stream).await.is_err());
             // It still serves what it knows.
             assert_eq!(
                 ask(Request::Release { job: 1 }).await,

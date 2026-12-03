@@ -12,16 +12,16 @@ Paths are relative to this crate.
 - `src/lib.rs` `simulate` (the turmoil world: worker hosts + a coordinator client), `ClusterConfig`, `SimConfig`
 - `src/cluster.rs` `Coordinator` (`probe_features`: asks every worker which plan features it reads, keeps the
   intersection, publishes it as `Scheduler::reader_features`, cuts without cross-stage filters when a worker lacks
-  them and refuses a map fragment some worker would refuse before any task runs; a worker that answers `Failed`
-  predates the probe and reads only the features of `legacy_level <= MIN_READER_VERSION`; the set is a snapshot:
+  them and refuses a map fragment some worker would refuse before any task runs; a worker that closes without a
+  reply (or answers `Failed`) predates the probe and is treated as reading only the features of `legacy_level <= MIN_READER_VERSION`; the set is a snapshot:
   whoever owns membership probes again on a join, and a probe between planning and submit fails safe through the
   map-stage check): a `krishiv_exec::Scheduler` that ships fragments and task descriptors to workers, retries a failed task as its next attempt, runs the root stage, records a trace, releases each job's map outputs
 - `src/worker.rs` `serve` (one worker host: own executor, pool, tables via `HostSetup`, one exchange and one
   `BroadcastTables` per job, so a broadcast join's table is built once per host and job, capped by the task's
   `krishiv.exec.join.sharedBroadcastBytes`) and `HostSetup` (`task_memory`: each task's pool limit, default none;
   `reader_features`: the plan features a host reads, default all, for rolling-upgrade scenarios;
-  `answers_feature_probe`: false for a host built before the probe, which answers it, as any request kind it
-  cannot read, with `Failed`)
+  `answers_feature_probe`: false for a host built before the probe, which closes the connection without a
+  reply)
 - `src/exchange.rs` `HostExchange` (writes to the host's `LocalShuffle`, reads map partition `m` from worker `m mod W`, remotely over TCP), `Fault`
 - `src/wire.rs` the length-prefixed request/reply messages; `src/task.rs` the `krishiv.task.v1alpha` task descriptor
   (with the file splits the coordinator dealt, `Coordinator::deal_scans`; relation batches are refused)
