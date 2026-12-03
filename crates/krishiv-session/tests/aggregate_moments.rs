@@ -31,6 +31,7 @@ use arrow_array::{Array, ArrayRef, Float32Array, Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 
 type R<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -423,23 +424,77 @@ fn moments_over_the_golden_tables_follow_the_flags() -> R {
     Ok(())
 }
 
+/// `corr` of several rows over a constant column: Spark 4.3.0 gives NULL in both ANSI modes; 4.2.1
+/// and older divide by zero, NULL without ANSI. The legacy flag never changes it. Grouped and as a
+/// window (real runs of 4.0.0, 4.1.0, 4.2.1 and 4.3.0).
 #[test]
-fn corr_of_a_constant_column_follows_ansi() -> R {
-    // Oracle: on a Spark 4.2.0 server this query returns NULL with
-    // `spark.sql.ansi.enabled=false` and fails with DIVIDE_BY_ZERO with it
-    // true, for `spark.sql.legacy.statisticalAggregate` false and true alike.
-    let s = session()?;
-    // `a` is 3 in every row of the filtered input, `b` varies.
-    let q = "SELECT corr(a, b) FROM testData WHERE a = 3 AND b IS NOT NULL";
-    for legacy in ["false", "true"] {
-        s.conf()
-            .set("spark.sql.legacy.statisticalAggregate", legacy)?;
-        s.conf().set("spark.sql.ansi.enabled", "false")?;
-        let (schema, batches) = run(&s, q)?;
-        assert_eq!(render(&schema, &batches).1, ["NULL"], "legacy={legacy}");
-        s.conf().set("spark.sql.ansi.enabled", "true")?;
-        let e = run(&s, q).expect_err("DIVIDE_BY_ZERO under ANSI");
-        assert_eq!(e.error_class(), ErrorClass::DivideByZero, "legacy={legacy}");
+fn corr_of_a_constant_column_follows_the_profile_and_ansi() -> R {
+    for (profile, null) in [(SparkProfile::V4_3, true), (SparkProfile::V4_2, false)] {
+        for (legacy, ansi) in [(false, false), (false, true), (true, false), (true, true)] {
+            let s = Session::builder().profile(profile).build()?;
+            s.conf()
+                .set("spark.sql.legacy.statisticalAggregate", &legacy.to_string())?;
+            s.conf().set("spark.sql.ansi.enabled", &ansi.to_string())?;
+            let grouped = "SELECT corr(CAST(id AS DOUBLE), 5D) FROM range(1000)";
+            let window =
+                "SELECT corr(CAST(id AS DOUBLE), 5D) OVER (PARTITION BY id % 2) FROM range(4)";
+            for (q, rows) in [(grouped, 1), (window, 4)] {
+                let got = run(&s, q);
+                if null || !ansi {
+                    let (schema, batches) = got?;
+                    let got = render(&schema, &batches).1;
+                    assert_eq!(got, vec!["NULL"; rows], "{profile:?} {legacy} {ansi} {q}");
+                } else {
+                    let e = got.expect_err("DIVIDE_BY_ZERO under ANSI");
+                    assert_eq!(e.error_class(), ErrorClass::DivideByZero, "{legacy} {q}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A constant that rounds when a partial state is merged into an empty one (`(0.1 / 11) * 11`): Spark
+/// 4.3.0 keeps its spread at exactly zero, in partial aggregates and in sliding frames (real runs of
+/// 4.3.0; 4.2.1 raises or rounds).
+#[test]
+fn a_constant_column_has_no_spread_in_spark_4_3() -> R {
+    for ansi in ["true", "false"] {
+        let s = Session::builder().profile(SparkProfile::V4_3).build()?;
+        s.conf().set("spark.sql.ansi.enabled", ansi)?;
+        for q in [
+            "SELECT corr(1D, CAST(id AS DOUBLE)) FROM range(0, 98, 1, 2)",
+            "SELECT corr(0.1D, CAST(id AS DOUBLE)) FROM range(0, 22, 1, 2)",
+            "SELECT corr(1e200D, CAST(id AS DOUBLE)) FROM range(10)",
+            "SELECT skewness(0.1D) FROM range(0, 22, 1, 2)",
+            "SELECT kurtosis(1D) FROM range(0, 98, 1, 2)",
+            "SELECT regr_slope(CAST(id AS DOUBLE), 0.1D) FROM range(0, 22, 1, 2)",
+        ] {
+            let (schema, batches) = run(&s, q)?;
+            assert_eq!(render(&schema, &batches).1, ["NULL"], "{ansi} {q}");
+        }
+        for (q, want) in [
+            ("SELECT var_pop(1e200D) FROM range(10)", "0.0"),
+            ("SELECT stddev_pop(0.1D) FROM range(0, 22, 1, 2)", "0.0"),
+            (
+                "SELECT regr_r2(0.1D, CAST(id AS DOUBLE)) FROM range(0, 22, 1, 2)",
+                "1.0",
+            ),
+            (
+                "SELECT covar_samp(0.1D, CAST(id AS DOUBLE)) FROM range(0, 22, 1, 2)",
+                "0.0",
+            ),
+        ] {
+            let (schema, batches) = run(&s, q)?;
+            assert_eq!(render(&schema, &batches).1, [want], "{ansi} {q}");
+        }
+        let (schema, batches) = run(
+            &s,
+            "SELECT corr(x, y) OVER (ORDER BY id ROWS BETWEEN 40 PRECEDING AND CURRENT ROW) \
+             FROM (SELECT id, 0.1D x, IF(id % 16 < 5, NULL, CAST(id AS DOUBLE)) y \
+             FROM range(0, 128, 1, 2)) ORDER BY id DESC LIMIT 60",
+        )?;
+        assert_eq!(render(&schema, &batches).1, ["NULL"; 60], "{ansi}");
     }
     Ok(())
 }

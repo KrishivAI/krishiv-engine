@@ -54,8 +54,8 @@ use super::quantile::{self, ExactAcc, GkAcc};
 use super::theta_sketch::{ThetaSketchAcc, ThetaSketchOp};
 use super::tuple_sketch::{TupleSketchAcc, TupleSketchOp};
 use super::{
-    AggInput, AggregateExpr, AggregateFunction, decimal_sum_overflow, interval_sum_overflow,
-    is_ansi_interval, long_overflow, out_of_range, unsupported,
+    AggInput, AggregateExpr, AggregateFunction, MomentRules, decimal_sum_overflow,
+    interval_sum_overflow, is_ansi_interval, long_overflow, out_of_range, unsupported,
 };
 use krishiv_common::error::KrishivError;
 
@@ -648,13 +648,11 @@ impl Accumulator {
         })
     }
 
-    /// Whether the sample moment aggregates give NaN instead of NULL where
-    /// Spark divides by zero (`spark.sql.legacy.statisticalAggregate`); the
-    /// other aggregates ignore it.
+    /// The rules of the moment aggregates; the other aggregates ignore them.
     #[must_use]
-    pub(crate) fn legacy_statistical(mut self, on: bool) -> Self {
+    pub(crate) fn moment_rules(mut self, rules: MomentRules) -> Self {
         if let Kind::Moments(m) = &mut self.kind {
-            m.legacy(on);
+            m.set_rules(rules);
         }
         self
     }

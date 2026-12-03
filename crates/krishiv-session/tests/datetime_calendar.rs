@@ -24,6 +24,7 @@ use arrow_array::{Array, ArrayRef, Date32Array, Int32Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 use serde_json::Value;
 
@@ -52,8 +53,12 @@ const FUNCTIONS: &[&str] = &[
     "convert_timezone",
 ];
 
+/// A session of the profile the goldens were recorded on.
 fn session(ansi: bool) -> Session {
-    let s = Session::new().unwrap();
+    let s = Session::builder()
+        .profile(SparkProfile::V4_2)
+        .build()
+        .unwrap();
     block_on(s.sql(&format!("SET spark.sql.ansi.enabled = {ansi}"))).unwrap();
     // The matrix was recorded in UTC.
     block_on(s.sql("SET spark.sql.session.timeZone = UTC")).unwrap();
@@ -651,4 +656,37 @@ fn calendar_functions_in_queries_over_columns() {
         ErrorClass::DatetimeFieldOutOfBoundsWithSuggestion,
         "{e}"
     );
+}
+
+/// An out-of-range field of `make_date` and `make_timestamp*` (runs of 4.1.0, 4.2.1 and 4.3.0): 4.3
+/// drops the ANSI hint from the class.
+#[test]
+fn out_of_range_fields_follow_the_profile() {
+    for (profile, class) in [
+        (
+            SparkProfile::V4_3,
+            ErrorClass::DatetimeFieldOutOfBoundsWithoutSuggestion,
+        ),
+        (
+            SparkProfile::V4_2,
+            ErrorClass::DatetimeFieldOutOfBoundsWithSuggestion,
+        ),
+        (
+            SparkProfile::V4_1,
+            ErrorClass::DatetimeFieldOutOfBoundsWithSuggestion,
+        ),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        block_on(s.sql("SET spark.sql.ansi.enabled = true")).unwrap();
+        for expr in [
+            "make_date(2020, 2, 30)",
+            "make_timestamp(2020, 2, 30, 1, 1, 1)",
+            "make_timestamp_ntz(2020, 2, 30, 1, 1, 1)",
+            "make_timestamp_ltz(2020, 2, 30, 1, 1, 1)",
+        ] {
+            let e = failure(&s, expr);
+            assert_eq!(e.error_class(), class, "{profile:?} {expr}: {e}");
+            assert!(e.to_string().contains("Invalid date 'FEBRUARY 30'"), "{e}");
+        }
+    }
 }

@@ -176,7 +176,7 @@ async fn run_parted(
         ansi: true,
         spill: Some(manager.scope().unwrap()),
         require_unit_weights: false,
-        legacy_statistical: false,
+        moment_rules: crate::aggregate::MomentRules::default(),
         udafs: None,
     })
     .unwrap();

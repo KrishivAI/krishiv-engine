@@ -41,7 +41,7 @@ pub(crate) fn aggregate_spec(
         ansi: env.ansi,
         spill,
         require_unit_weights: false,
-        legacy_statistical: env.legacy_statistical_aggregate,
+        moment_rules: env.moment_rules(),
         udafs: UdafEnv::of(env.udfs.as_ref(), env.zone),
     }
 }

@@ -163,7 +163,7 @@ pub enum AggregateFunction {
         ignore_nulls: bool,
     },
     /// `stddev(x)` / `std` / `stddev_samp`: `double`; NULL for no rows, and
-    /// for one row unless `legacy_statistical` (then NaN). Rows with a NULL
+    /// for one row unless [`MomentRules::legacy`] (then NaN). Rows with a NULL
     /// are skipped. Likewise for the moment aggregates below.
     StddevSamp,
     /// `stddev_pop(x)`: `double`; NULL for no rows.
@@ -173,16 +173,16 @@ pub enum AggregateFunction {
     /// `var_pop(x)`, as `StddevPop` without the root.
     VarPop,
     /// `skewness(x)`: `double`; NULL for no rows, and for no variance
-    /// unless `legacy_statistical` (then NaN).
+    /// unless [`MomentRules::legacy`] (then NaN).
     Skewness,
     /// `kurtosis(x)`, as `Skewness`.
     Kurtosis,
     /// `corr(x, y)`: Pearson correlation, `double`; both arguments are read
     /// as `double` and a row with a NULL in either is skipped. NULL for no
-    /// rows, and for one row unless `legacy_statistical` (then NaN). Over
-    /// several rows of which one argument is constant it is
-    /// `DIVIDE_BY_ZERO` with `ansi` and NULL without, whatever
-    /// `legacy_statistical` says.
+    /// rows, and for one row unless [`MomentRules::legacy`] (then NaN). Over
+    /// several rows of which one argument is constant, whatever that flag
+    /// says, it is NULL with [`MomentRules::spark_4_3`]; otherwise
+    /// `DIVIDE_BY_ZERO` with `ansi` and NULL without.
     Corr,
     /// `covar_samp(x, y)`: as `Corr` for its arguments and its single-row
     /// rule.
@@ -1169,6 +1169,20 @@ fn histogram_result(t: &DataType) -> Result<DataType> {
     .to_arrow())
 }
 
+/// How the moment aggregates answer a division by zero and merge partial states: a session setting
+/// and the Spark version of the plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MomentRules {
+    /// `spark.sql.legacy.statisticalAggregate`: where Spark divides by zero, the sample moment
+    /// aggregates (`stddev_samp`, `var_samp`, `covar_samp`, `corr`, `skewness`, `kurtosis`) give NaN
+    /// instead of NULL.
+    pub legacy: bool,
+    /// Spark 4.3: `corr` of several rows over a constant column is NULL (before, it divides by zero:
+    /// `DIVIDE_BY_ZERO` under ANSI, NULL without), and a merge with an empty partial state takes the
+    /// other side's means unchanged (before, they go through the arithmetic and can round).
+    pub spark_4_3: bool,
+}
+
 /// A hash aggregation: grouping columns, aggregates and the output kind.
 #[derive(Clone, Debug)]
 pub struct AggregateSpec {
@@ -1188,10 +1202,8 @@ pub struct AggregateSpec {
     /// Reject input weights other than 1 (`DISTINCT`, `UNION`: set
     /// semantics over Z-sets need IVM).
     pub require_unit_weights: bool,
-    /// `spark.sql.legacy.statisticalAggregate`: where Spark divides by zero,
-    /// the sample moment aggregates (`stddev_samp`, `var_samp`, `covar_samp`,
-    /// `corr`, `skewness`, `kurtosis`) give NaN instead of NULL.
-    pub legacy_statistical: bool,
+    /// How the moment aggregates answer a division by zero and merge partial states.
+    pub moment_rules: MomentRules,
     /// The session's aggregate UDFs, for [`AggregateFunction::Udf`]
     /// aggregates (`None`: a plan calling one is refused with
     /// `KRISHIV_UDF_NOT_AVAILABLE`).

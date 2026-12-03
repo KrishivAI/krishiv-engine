@@ -475,9 +475,8 @@ struct Env {
     /// `spark.sql.ansi.enabled`: overflow raises instead of wrapping or
     /// becoming NULL.
     ansi: bool,
-    /// `spark.sql.legacy.statisticalAggregate`: the sample moment aggregates give NaN instead of NULL where Spark
-    /// divides by zero.
-    legacy: bool,
+    /// How the moment aggregates answer a division by zero.
+    rules: crate::aggregate::MomentRules,
     /// The session time zone, for a year-month `RANGE` bound over a `TIMESTAMP` key.
     zone: krishiv_kernels::datetime::ZoneRef,
     /// The session's aggregate UDFs, for window frames of one (ADR 0045).
@@ -689,7 +688,7 @@ impl Window {
                 input,
                 plan,
                 ansi,
-                legacy: false,
+                rules: crate::aggregate::MomentRules::default(),
                 zone,
                 udafs: None,
             }),
@@ -726,7 +725,7 @@ impl Window {
             ));
         };
         e.udafs = udafs;
-        e.legacy = env.legacy_statistical_aggregate;
+        e.rules = env.moment_rules();
         Ok(me)
     }
 
@@ -877,7 +876,7 @@ impl Window {
                 &self.env.plan,
                 &unit,
                 self.env.ansi,
-                self.env.legacy,
+                self.env.rules,
                 &self.env.zone,
                 self.env.udafs.as_ref(),
                 Some(&mut l.reservation),

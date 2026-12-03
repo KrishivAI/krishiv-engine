@@ -426,12 +426,21 @@ fn make_date_follows_ansi_and_the_version() {
     let e = f.invoke(&[col(&y), col(&m), col(&d)], 4).unwrap_err();
     assert_eq!(
         class(&e),
-        ErrorClass::DatetimeFieldOutOfBoundsWithSuggestion
+        ErrorClass::DatetimeFieldOutOfBoundsWithoutSuggestion
     );
     assert!(
         e.to_string()
             .contains("MonthOfYear (valid values 1 - 12): 13"),
         "{e}"
+    );
+    // Before 4.3 the error names the ANSI switch (runs of 4.1.0, 4.2.1 and 4.3.0).
+    let v42 =
+        BindOptions::new().with_kernel(KernelCtx::new().with_spark_version(SparkVersion::V4_2));
+    let f = bind_with("make_date", &[&y, &m, &d], &v42);
+    let e = f.invoke(&[col(&y), col(&m), col(&d)], 4).unwrap_err();
+    assert_eq!(
+        class(&e),
+        ErrorClass::DatetimeFieldOutOfBoundsWithSuggestion
     );
     // Literal fields.
     let (y, m, d) = (ints(&[Some(12)]), ints(&[Some(12)]), ints(&[Some(12)]));

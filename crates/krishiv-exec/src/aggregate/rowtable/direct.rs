@@ -405,7 +405,7 @@ mod tests {
             ansi: true,
             spill: None,
             require_unit_weights: false,
-            legacy_statistical: false,
+            moment_rules: crate::aggregate::MomentRules::default(),
             udafs: None,
         };
         Arc::new(AggCore::new(spec).unwrap())

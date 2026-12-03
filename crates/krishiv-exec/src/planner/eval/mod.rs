@@ -320,6 +320,14 @@ impl EvalEnv {
         }
     }
 
+    /// The moment aggregates' rules of this environment.
+    pub(crate) fn moment_rules(&self) -> crate::aggregate::MomentRules {
+        crate::aggregate::MomentRules {
+            legacy: self.legacy_statistical_aggregate,
+            spark_4_3: self.kernels.spark_version() >= krishiv_kernels::SparkVersion::V4_3,
+        }
+    }
+
     /// Fixes the query start instant (see `PlanningContext::query_start_micros`).
     pub(crate) fn set_query_start_micros(&mut self, micros: i64) {
         self.query_start_micros = micros;

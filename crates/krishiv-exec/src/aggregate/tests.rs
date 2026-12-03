@@ -270,7 +270,7 @@ fn spec(s: &SchemaRef, group_by: Vec<usize>, aggregates: Vec<AggregateExpr>) -> 
         ansi: true,
         spill: None,
         require_unit_weights: false,
-        legacy_statistical: false,
+        moment_rules: crate::aggregate::MomentRules::default(),
         udafs: None,
     }
 }
@@ -398,7 +398,7 @@ fn two_phase_of(
 ) -> (Arc<dyn ExecNode>, Arc<PartialAggregate>) {
     first.output = AggregateOutput::Partial;
     let mut second = second_phase(&first, spill);
-    second.legacy_statistical = first.legacy_statistical;
+    second.moment_rules = first.moment_rules;
     second.ansi = first.ansi;
     let partial = PartialAggregate::new(first, policy, Some(7)).unwrap();
     let plan = node(PartialNode::new(input, Arc::clone(&partial)), second);
@@ -957,7 +957,10 @@ fn moment_oracle(b: &[Vec<ArrayRef>], keys: i64, keyed: bool, legacy: bool) -> M
         .map(|a| {
             let mut acc = Accumulator::new(a, true)
                 .unwrap()
-                .legacy_statistical(legacy);
+                .moment_rules(MomentRules {
+                    legacy,
+                    ..MomentRules::default()
+                });
             acc.resize(groups);
             acc
         })
