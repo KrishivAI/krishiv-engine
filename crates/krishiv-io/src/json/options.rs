@@ -76,6 +76,8 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         crate::text::compression_suffixes_spec();
         crate::text::java_charsets_spec(crate::text::JAVA_CHARSETS_CONF);
         crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
+        conf(EXACT_STRINGS_CONF, OptionKind::Bool, OptionDefault::Bool(true), EXACT_STRINGS_CONF, "The session's `krishiv.io.json.exactStrings` (`spark.sql.json.enableExactStringParsing`, off under the 3.5 profile): without an `encoding`, a string column takes an object, array or number as written.");
+        conf(SURROGATES_CONF, OptionKind::Bool, OptionDefault::Bool(false), SURROGATES_CONF, "The session's `krishiv.io.json.surrogates` (from its Spark profile): UTF-8 bytes that encode a surrogate are read, and so is a field name with a lone one (Spark before 4.2).");
         conf(crate::text::TIME_TYPE_CONF, OptionKind::Bool, OptionDefault::Bool(false), crate::text::TIME_TYPE_CONF, "The session's `spark.sql.timeType.enabled`: inference may give `TIME`.");
         string("timeFormat", "The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write).");
         conf(crate::text::TIME_NANOS_CONF, OptionKind::Bool, OptionDefault::Bool(true), crate::text::TIME_NANOS_CONF, "The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six.");
@@ -125,6 +127,12 @@ fn mode_spec() -> OptionSpec {
     }
 }
 
+/// The session's `krishiv.io.json.exactStrings`.
+pub(super) const EXACT_STRINGS_CONF: &str = "krishiv.io.json.exactStrings";
+
+/// The session's `krishiv.io.json.surrogates`.
+pub(super) const SURROGATES_CONF: &str = "krishiv.io.json.surrogates";
+
 /// How malformed records are handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -152,6 +160,9 @@ pub(crate) struct Syntax {
     pub non_numeric: bool,
     /// An `encoding` is named: Jackson parses characters, else bytes.
     pub named: bool,
+    /// Bytes that encode a surrogate are read, and so is a field name with a
+    /// lone one ([`SURROGATES_CONF`]).
+    pub surrogates: bool,
 }
 
 impl From<&JsonOptions> for Syntax {
@@ -165,6 +176,7 @@ impl From<&JsonOptions> for Syntax {
             unquoted_controls: o.syntax.unquoted_controls,
             non_numeric: o.syntax.non_numeric,
             named: o.syntax.named,
+            surrogates: o.syntax.surrogates,
         }
     }
 }
@@ -183,6 +195,9 @@ pub(crate) struct JsonOptions {
     pub charset: Charset,
     /// `encoding` (or `charset`) is set.
     pub charset_named: bool,
+    /// Without an `encoding`, a string column takes the text of a value that
+    /// is not a string as written ([`EXACT_STRINGS_CONF`]).
+    pub exact_strings: bool,
     pub line_sep: LineSep,
     pub drop_field_if_all_null: bool,
     pub ignore_null_fields: bool,
@@ -223,6 +238,7 @@ impl JsonOptions {
         let charset = file_charset(o, class)?;
         charset.check_scan(
             "json",
+            o.str("encoding").or_else(|| o.str("charset")),
             o.bool("multiLine").unwrap_or(false),
             writing,
             o.str("lineSep").is_some(),
@@ -249,6 +265,7 @@ impl JsonOptions {
                 unquoted_controls: o.bool("allowUnquotedControlChars").unwrap_or(false),
                 non_numeric: o.bool("allowNonNumericNumbers").unwrap_or(true),
                 named: o.str("encoding").or_else(|| o.str("charset")).is_some(),
+                surrogates: o.bool(SURROGATES_CONF).unwrap_or(false),
             },
             mode,
             corrupt_column: o
@@ -257,6 +274,7 @@ impl JsonOptions {
                 .to_owned(),
             charset,
             charset_named: o.str("encoding").or_else(|| o.str("charset")).is_some(),
+            exact_strings: o.bool(EXACT_STRINGS_CONF).unwrap_or(true),
             line_sep,
             drop_field_if_all_null: o.bool("dropFieldIfAllNull").unwrap_or(false),
             ignore_null_fields: o.bool("ignoreNullFields").unwrap_or(true),

@@ -159,7 +159,7 @@ fn render(a: &dyn Array, i: usize) -> Option<String> {
 }
 
 /// The bytes of `range` in `bytes`.
-fn slice<'a>(bytes: &'a [u8], range: &std::ops::Range<u64>) -> &'a [u8] {
+pub(super) fn slice<'a>(bytes: &'a [u8], range: &std::ops::Range<u64>) -> &'a [u8] {
     let (a, b) = (usize::try_from(range.start), usize::try_from(range.end));
     &bytes[a.expect("range")..b.expect("range")]
 }
@@ -1308,13 +1308,33 @@ fn encodings_and_line_separators() {
     let latin = [b'{', b'"', b'a', b'"', b':', b'"', 0xE9, b'"', b'}', b'\n'];
     let schema = ddl("a string");
     for (name, value) in [("encoding", "ISO-8859-1"), ("charset", "iso-8859-1")] {
-        let o = options(&serde_json::json!({name: value}));
+        let o = options(&serde_json::json!({name: value, "lineSep": "\n"}));
         let got = read(&latin, &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
         assert_eq!(rows_of(&got), [vec![Some("é".into())]]);
     }
-    let o = options(&serde_json::json!({"encoding": "US-ASCII"}));
+    let o = options(&serde_json::json!({"encoding": "US-ASCII", "lineSep": "\n"}));
     let got = read(&latin, &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
     assert_eq!(rows_of(&got), [vec![None]]);
+    // Lines in these charsets need a `lineSep`; `multiLine` and UTF-8 reads, and
+    // writes, do not (Spark 4.3.0 and 3.5.7). The message has the name as given.
+    let new = |o: serde_json::Value, writing| {
+        super::options::JsonOptions::new(&options(&o), writing).map(|_| ())
+    };
+    for name in ["US-ASCII", "ISO-8859-1", "iso-8859-1"] {
+        for key in ["encoding", "charset"] {
+            let e = new(serde_json::json!({key: name}), false).expect_err("lineSep");
+            assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
+            let text = format!("The lineSep option must be specified for the {name} encoding");
+            assert!(e.to_string().contains(&text), "{e}");
+        }
+        new(
+            serde_json::json!({"encoding": name, "multiLine": "true"}),
+            false,
+        )
+        .expect("whole");
+        new(serde_json::json!({"encoding": name}), true).expect("write");
+    }
+    new(serde_json::json!({"encoding": "utf-8"}), false).expect("UTF-8");
     let o = options(&serde_json::json!({"encoding": "EBCDIC"}));
     let e = read(b"{}\n", &o, &ScanRequest::all(Arc::clone(&schema))).expect_err("charset");
     assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);

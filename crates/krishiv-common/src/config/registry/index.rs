@@ -69,6 +69,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.blockingThreads", &IO_BLOCKING_THREADS),
     ("krishiv.io.cache.diskBytes", &IO_CACHE_DISK_BYTES),
     ("krishiv.io.footerReadBytes", &IO_FOOTER_READ_BYTES),
+    ("krishiv.io.json.surrogates", &IO_JSON_SURROGATES),
     ("krishiv.io.maxRequestBytes", &IO_MAX_REQUEST_BYTES),
     ("krishiv.optimizer.joinCost", &JOIN_COST),
     ("krishiv.python.udf.threads", &PYTHON_UDF_THREADS),
@@ -97,6 +98,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.events.file.maxFiles", &EVENTS_FILE_MAX_FILES),
     ("krishiv.events.queueCapacity", &EVENTS_QUEUE_CAPACITY),
     ("krishiv.io.cache.memoryBytes", &IO_CACHE_MEMORY_BYTES),
+    ("krishiv.io.json.exactStrings", &IO_JSON_EXACT_STRINGS),
     ("krishiv.io.text.javaCharsets", &IO_TEXT_JAVA_CHARSETS),
     ("krishiv.memory.residentGuard", &MEMORY_RESIDENT_GUARD),
     ("krishiv.resultCache.maxBytes", &RESULT_CACHE_MAX_BYTES),
@@ -701,6 +703,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.collation.schemaLevel.enabled",
         &SCHEMA_LEVEL_COLLATIONS_ENABLED,
+    ),
+    (
+        "spark.sql.json.enableExactStringParsing",
+        &IO_JSON_EXACT_STRINGS,
     ),
     (
         "spark.sql.legacy.viewSchemaCompensation",

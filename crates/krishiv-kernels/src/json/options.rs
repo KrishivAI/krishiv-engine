@@ -105,8 +105,8 @@ pub struct JsonOptions {
     pub allow_unquoted_field_names: bool,
     /// `allowUnquotedControlChars`.
     pub allow_unquoted_control_chars: bool,
-    /// `allowNonNumericNumbers` (Spark's default): the `NaN`, `Infinity`
-    /// and `INF` spellings, signed, read as floating-point numbers.
+    /// `allowNonNumericNumbers` (Spark's default): the `NaN`, signed
+    /// `Infinity`, `+INF` and `-INF` spellings read as floating-point numbers.
     pub allow_non_numeric_numbers: bool,
     /// `sortKeys` (a `to_json` writer flag).
     pub sort_keys: bool,

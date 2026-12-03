@@ -151,6 +151,8 @@ mod golden_tests;
 #[cfg(test)]
 mod infer_tests;
 #[cfg(test)]
+mod profile_tests;
+#[cfg(test)]
 mod spark_text_tests;
 #[cfg(test)]
 mod tests;

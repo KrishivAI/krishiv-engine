@@ -434,7 +434,7 @@ async fn for_each_line(
                 } else {
                     &line[..]
                 };
-                let text = WholeText::line(ctx.o, line);
+                let mut text = WholeText::line(ctx.o, line);
                 if no_record(text.text(), syntax) {
                     continue;
                 }
@@ -487,7 +487,8 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(WholeText, Option<Reservatio
         let bytes = r.take().unwrap_or_default();
         let (charset, body) = ctx.o.whole_file(&bytes);
         // The bytes and the text made of them are both held while decoding.
-        let decoded = charset.decoded_len(body);
+        let decoded = WholeText::malformed_size(ctx.o, charset, body)
+            .unwrap_or_else(|| charset.decoded_len(body));
         ctx.io
             .resize_reservation(&mut held, bytes.capacity().saturating_add(decoded))
             .await?;
@@ -600,7 +601,7 @@ pub(crate) fn infer<'a>(
             let mut part = None;
             for file in files {
                 let ctx = ctx_of(file);
-                let (text, _held) = whole_text(&ctx)
+                let (mut text, _held) = whole_text(&ctx)
                     .await
                     .map_err(|e| e.at(&ctx.file.display_path()))?;
                 // One record per file, its first value, as the reader

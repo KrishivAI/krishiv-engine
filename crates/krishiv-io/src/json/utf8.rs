@@ -12,22 +12,45 @@ pub(crate) enum Mark {
     /// A malformed sequence: the bytes up to and with the one that is not a
     /// continuation byte (a closing quote too), where Jackson reads on.
     Bad,
-    /// An encoded surrogate: an error when the string is read, not when it
-    /// is skipped.
-    Surrogate,
+    /// An encoded surrogate, this UTF-16 unit: an error when the string is
+    /// read, not when it is skipped (Spark 4.2 and later).
+    Surrogate(u32),
     /// An ASCII character in an overlong form: never a quote or an escape.
     Char(char),
 }
 
+/// The bytes of [`decode`]'s text and the number of its marks.
+pub(crate) fn sizes(bytes: &[u8]) -> (usize, usize) {
+    let (mut text, mut marks) = (0_usize, 0_usize);
+    walk(bytes, |c, mark| {
+        text = text.saturating_add(c.len_utf8());
+        marks = marks.saturating_add(usize::from(mark.is_some()));
+    });
+    (text, marks)
+}
+
 /// The text of `bytes` with its marks: their places in the text, in order.
+/// Both are built at their sizes ([`sizes`]).
 pub(crate) fn decode(bytes: &[u8]) -> (String, Vec<(usize, Mark)>) {
-    let mut out = String::with_capacity(bytes.len());
-    let mut marks = Vec::new();
+    let (text, count) = sizes(bytes);
+    let mut out = String::with_capacity(text);
+    let mut marks = Vec::with_capacity(count);
+    walk(bytes, |c, mark| {
+        if let Some(m) = mark {
+            marks.push((out.len(), m));
+        }
+        out.push(c);
+    });
+    (out, marks)
+}
+
+/// Hands the characters of `bytes` to `put`, each with its mark.
+fn walk(bytes: &[u8], mut put: impl FnMut(char, Option<Mark>)) {
     let mut rest = bytes;
     while let Some((&lead, _)) = rest.split_first() {
         let tail = match lead {
             0..0x80 => {
-                out.push(char::from(lead));
+                put(char::from(lead), None);
                 rest = &rest[1..];
                 continue;
             }
@@ -53,9 +76,11 @@ pub(crate) fn decode(bytes: &[u8]) -> (String, Vec<(usize, Mark)>) {
                 .fold(bits, |c, b| c << 6 | u32::from(b & 0x3F));
             match (tail, code) {
                 (1 | 2, 0..0x80) => char::from_u32(code).map(Mark::Char),
-                (2, 0xD800..0xE000) => Some(Mark::Surrogate),
+                (2, 0xD800..0xE000) => Some(Mark::Surrogate(code)),
                 (3, 0x1_0000..0x11_0000) | (1 | 2, _) => {
-                    out.extend(char::from_u32(code));
+                    if let Some(c) = char::from_u32(code) {
+                        put(c, None);
+                    }
                     None
                 }
                 _ => {
@@ -65,16 +90,14 @@ pub(crate) fn decode(bytes: &[u8]) -> (String, Vec<(usize, Mark)>) {
                     let high = 0xD800 | (c.cast_signed() >> 10).cast_unsigned() & 0xFFFF;
                     let low = 0xDC00 | c & 0x3FF;
                     for unit in [high, low] {
-                        out.push(char::from_u32(unit).unwrap_or('?'));
+                        put(char::from_u32(unit).unwrap_or('?'), None);
                     }
                     None
                 }
             }
         };
-        if let Some(m) = mark {
-            marks.push((out.len(), m));
-            out.push('\u{fffd}');
+        if mark.is_some() {
+            put('\u{fffd}', mark);
         }
     }
-    (out, marks)
 }

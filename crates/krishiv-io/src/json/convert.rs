@@ -5,9 +5,9 @@
 
 use arrow_schema::Field;
 use krishiv_common::error::KrishivError;
+use krishiv_kernels::json::push_json_number;
 use krishiv_kernels::text::{
-    java_double_string, java_parse_decimal, java_parse_double, java_parse_float,
-    java_parse_integral,
+    java_parse_decimal, java_parse_double, java_parse_float, java_parse_integral,
 };
 
 use super::decode::JVal;
@@ -38,7 +38,8 @@ pub(crate) fn kind_of(f: &Field) -> Result<Kind, KrishivError> {
 pub(crate) enum NonString {
     /// Its text as written.
     Exact,
-    /// Jackson's text of it (an `encoding` is named).
+    /// Jackson's text of it (an `encoding` is named, or
+    /// [`JsonOptions::exact_strings`](super::options::JsonOptions) is off).
     Compact,
     /// Not at all: the value is malformed (a UTF-16 or UTF-32 file that was
     /// detected, where Spark cannot take the text from the file's bytes).
@@ -115,8 +116,12 @@ impl JsonConverter<'_> {
             (Kind::Int(bits), JVal::Num(t, false)) => {
                 Val::I64(java_parse_integral(t, *bits).ok_or_else(bad)?)
             }
-            (Kind::F32, JVal::Num(t, _)) => Val::F32(java_parse_float(t).ok_or_else(bad)?),
-            (Kind::F64, JVal::Num(t, _)) => Val::F64(java_parse_double(t).ok_or_else(bad)?),
+            (Kind::F32, JVal::Num(t, _)) => {
+                Val::F32(java_parse_float(java_number(t)).ok_or_else(bad)?)
+            }
+            (Kind::F64, JVal::Num(t, _)) => {
+                Val::F64(java_parse_double(java_number(t)).ok_or_else(bad)?)
+            }
             (Kind::F32, JVal::Str(s)) if !s.is_empty() => {
                 let v = self
                     .non_numeric_value(s)
@@ -221,30 +226,23 @@ fn not_a_float(record: &str, name: &str, s: &str, target: &str) -> Conv {
     )
 }
 
+/// A number token as Java's parsers read it: Jackson's `+INF` and `-INF` are
+/// infinities.
+fn java_number(t: &str) -> &str {
+    match t {
+        "+INF" => "Infinity",
+        "-INF" => "-Infinity",
+        t => t,
+    }
+}
+
 /// Appends `v` as Jackson's generator writes it: no white space, numbers as
 /// Java prints them, characters above U+FFFF escaped.
 fn push_compact(v: &JVal, out: &mut String) {
     match v {
         JVal::Null | JVal::Broken(_) => out.push_str("null"),
         JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        JVal::Num(t, false) => {
-            let (sign, digits) = match t.strip_prefix('-') {
-                Some(d) => ("-", d),
-                None => ("", t.as_str()),
-            };
-            match digits.trim_start_matches('0') {
-                "" => out.push('0'),
-                d => {
-                    out.push_str(sign);
-                    out.push_str(d);
-                }
-            }
-        }
-        JVal::Num(t, true) => match java_parse_double(t) {
-            Some(d) if d.is_finite() => out.push_str(&java_double_string(d)),
-            Some(d) => push_string(&java_double_string(d), out),
-            None => out.push_str(t),
-        },
+        JVal::Num(t, is_float) => push_json_number(t, *is_float, out),
         JVal::Str(s) => push_string(s, out),
         JVal::Object(fields, _) => {
             out.push('{');

@@ -6,12 +6,19 @@
 //! `multiLine` Spark refuses `UTF-16`/`UTF-32` and asks `UTF-16LE`/`BE` for
 //! a `lineSep`; both are refused here with Spark's messages.
 
+use std::sync::Arc;
+
+use bytes::Bytes;
 use krishiv_common::error::ErrorClass;
 
+use super::JsonFormat;
 use super::options::JsonOptions;
-use super::tests::{ddl, infer, options, read, rows_of};
+use super::tests::{ddl, infer, options, read, rows_of, slice};
 use crate::csv::charset_tests::utf16;
+use crate::format::{Decoder, FileFormat, FileMetadata, Step};
+use crate::io::ByteRange;
 use crate::request::ScanRequest;
+use crate::text::{Charset, TextMetadata};
 
 const ARRAY: &str = "[{\"a\":1,\"b\":\"x\\ny\"},\n{\"a\":2,\"b\":\"é€😀\"}]\n";
 const LINES: &str = "{\"a\":1,\"b\":\"é€😀\"}\n{\"a\":2,\"b\":\"z\"}\n";
@@ -325,7 +332,9 @@ fn malformed_utf8_reads_as_jackson() {
         (b"x\xed\xa0\xbd\xed\xb8\x80y", None, None, true),
     ] {
         let json = field(v);
-        let corrupt = b.is_none().then(|| String::from_utf8_lossy(&json).into());
+        let corrupt = b
+            .is_none()
+            .then(|| Charset::Utf8.decode(&json).into_owned());
         let same = a == some("1") && b.is_some();
         let infers = infer(&json, &detected()).map(|s| s.fields().len() == 3);
         assert_eq!(infers.unwrap_or(false), same, "{v:?}");
@@ -334,7 +343,7 @@ fn malformed_utf8_reads_as_jackson() {
         let want = if skipped {
             [some("1"), some("k"), None]
         } else {
-            [None, None, Some(String::from_utf8_lossy(&json).into())]
+            [None, None, Some(Charset::Utf8.decode(&json).into_owned())]
         };
         assert_eq!(read_as(&json, columns), [want], "{v:?}");
     }
@@ -376,7 +385,7 @@ fn malformed_utf8_reads_as_jackson() {
         assert_eq!(pair(json), (a, b), "{}", json.escape_ascii());
     }
     let json = b"[{\"a\":1,\"b\":\"k\"},{\"a\":2,\"b\":\"\xc3\"},{\"a\":3,\"b\":\"z\"}]";
-    let raw = Some(String::from_utf8_lossy(json).into_owned());
+    let raw = Some(Charset::Utf8.decode(json).into_owned());
     let row = |a: &str, b: Option<&str>| [some(a), b.map(str::to_owned), raw.clone()];
     assert_eq!(
         read_as(json, columns),
@@ -474,7 +483,12 @@ fn a_string_column_takes_other_values_as_spark() {
             "[null,true,false,{},[],{}]",
         ),
         (r#"{ "x" : 1, "x" : 2 }"#, r#"{"x":1,"x":2}"#),
-        (r#"[ NaN , -Infinity ]"#, r#"["NaN","-Infinity"]"#),
+        (
+            "[ NaN , Infinity, -Infinity, +INF, -INF, +Infinity ]",
+            r#"["NaN","Infinity","-Infinity","Infinity","-Infinity","Infinity"]"#,
+        ),
+        ("+INF", "\"Infinity\""),
+        ("-INF", "\"-Infinity\""),
         ("{ 'x' : 'q' }", r#"{"x":"q"}"#),
         ("1.10", "1.1"),
         ("-0", "0"),
@@ -573,7 +587,7 @@ fn malformed_bytes_in_lines_read_as_spark() {
     let row = |json: &[u8], multi: bool, encoding: &str| {
         rows_under(json, columns, multi, encoding).remove(0)
     };
-    let raw = |json: &[u8]| Some(String::from_utf8_lossy(json).into_owned());
+    let raw = |json: &[u8]| Some(Charset::Utf8.decode(json).into_owned());
     let (one, z) = (Some("1".to_owned()), Some("z".to_owned()));
     let k = Some("k".to_owned());
     for (json, a, b) in [
@@ -611,4 +625,219 @@ fn malformed_bytes_in_lines_read_as_spark() {
         assert_eq!(got[1], [Some("2".to_owned()), k.clone(), None]);
         assert_eq!(got[0][..2], [None, None]);
     }
+}
+
+/// An encoded surrogate is one malformed sequence, whole or cut short (probes
+/// `2026-12-02-s4-r-3-json-utf8-probe.scala` and `-json-text-probe5.scala`).
+#[test]
+fn an_encoded_surrogate_is_one_replacement_character() {
+    let columns = "a bigint, b string, _corrupt_record string";
+    for (v, shown) in [
+        (&b"x\xed\xa0\x80y"[..], "x\u{fffd}y"),
+        (b"\xed\xa0\xbd\xed\xb8\x80", "\u{fffd}\u{fffd}"),
+        (b"x\xed\xa0\xbdy\xed\xb8\x80", "x\u{fffd}y\u{fffd}"),
+        (b"x\xed\xa0y", "x\u{fffd}y"),
+        (b"x\xedy", "x\u{fffd}y"),
+        (b"\xed\xa0\xed\xa0\x80", "\u{fffd}\u{fffd}"),
+        (b"\xed\xa0\x80\x80", "\u{fffd}\u{fffd}"),
+        (b"\xed\xbf\xbf\xed\x9f\xbf", "\u{fffd}\u{d7ff}"),
+        (b"x\xe0\x80\x80y", "x\u{fffd}\u{fffd}\u{fffd}y"),
+        (b"x\xf4\x90\x80\x80y", "x\u{fffd}\u{fffd}\u{fffd}\u{fffd}y"),
+    ] {
+        let json = [b"{\"a\":1,\"b\":\"", v, b"\",\"c\":2}"].concat();
+        let text = format!("{{\"a\":1,\"b\":\"{shown}\",\"c\":2}}");
+        assert_eq!(Charset::Utf8.decoded_len(&json), text.len(), "{v:?}");
+        for (multi, encoding) in MODES {
+            let row = rows_under(&json, columns, multi, encoding).remove(0);
+            let want = match (multi, encoding) {
+                (true, "UTF-8") => [Some("1".to_owned()), Some(shown.to_owned()), None],
+                (false, "UTF-8") => [None, None, Some(text.clone())],
+                // Jackson's own characters, or the corrupt record.
+                _ if row[2].is_none() => continue,
+                _ => [None, None, Some(text.clone())],
+            };
+            assert_eq!(row, want, "{v:?} {multi} {encoding}");
+        }
+    }
+}
+
+/// `allowNonNumericNumbers` (probe `2026-12-02-s4-r-3-json-text-probe4.scala`).
+#[test]
+fn non_numeric_numbers_read_as_jackson_reads_them() {
+    let columns = "a double, f float, _corrupt_record string";
+    for (token, value) in [
+        ("+INF", Some("Infinity")),
+        ("-INF", Some("-Infinity")),
+        ("+Infinity", Some("Infinity")),
+        ("-Infinity", Some("-Infinity")),
+        ("Infinity", Some("Infinity")),
+        ("INF", None),
+        ("+NaN", None),
+        ("-NaN", None),
+        ("+1", None),
+        ("+", None),
+        ("+IN", None),
+        ("-INFx", None),
+        ("+INFINITY", None),
+    ] {
+        let json = format!("{{\"a\":{token},\"f\":{token}}}");
+        for (multi, encoding) in MODES {
+            let got = rows_under(json.as_bytes(), columns, multi, encoding).remove(0);
+            let v = value.map(str::to_owned);
+            let corrupt = value.is_none().then(|| json.clone());
+            assert_eq!(got, [v.clone(), v, corrupt], "{token} {multi} {encoding}");
+        }
+        let off = options(&serde_json::json!({"allowNonNumericNumbers": "false"}));
+        let got = read(json.as_bytes(), &off, &ScanRequest::all(ddl(columns))).expect("read");
+        assert_eq!(rows_of(&got), [[None, None, Some(json)]], "{token}");
+    }
+    for columns in [
+        "a bigint, _corrupt_record string",
+        "a decimal(10,2), _corrupt_record string",
+    ] {
+        let json = "{\"a\":+INF}";
+        assert_eq!(
+            rows_under(json.as_bytes(), columns, false, ""),
+            [[None, Some(json.to_owned())]]
+        );
+    }
+}
+
+/// A string that fails at its last character leaves its closing quote
+/// behind: in a member a struct or map column reads, the columns before it
+/// stay (probes `ctlS`, `ctlM` and `2026-12-02-s4-r-3-json-text-probe5.scala`).
+#[test]
+fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
+    use arrow_schema::{DataType, Field, Schema};
+    let utf8 = |n: &str| Field::new(n, DataType::Utf8View, true);
+    let pair = DataType::Struct(vec![utf8("x"), Field::new("y", DataType::Int64, true)].into());
+    let map = |value: DataType| {
+        let entry = vec![
+            Field::new("key", DataType::Utf8View, false),
+            Field::new("value", value, true),
+        ];
+        let entries = Field::new("entries", DataType::Struct(entry.into()), false);
+        DataType::Map(Arc::new(entries), false)
+    };
+    let columns = Arc::new(Schema::new(vec![
+        Field::new("a", DataType::Int64, true),
+        utf8("b"),
+        Field::new("s", pair.clone(), true),
+        Field::new("m", map(DataType::Utf8View), true),
+        Field::new(
+            "l",
+            DataType::List(Arc::new(Field::new("element", pair.clone(), true))),
+            true,
+        ),
+        Field::new("ms", map(pair), true),
+        utf8("t"),
+        utf8("_corrupt_record"),
+    ]));
+    let rows = |json: &[u8], multi: bool, encoding: &str| {
+        let o = match encoding {
+            "" => options(&serde_json::json!({"multiLine": multi.to_string()})),
+            e => opts(e, multi),
+        };
+        rows_of(&read(json, &o, &ScanRequest::all(Arc::clone(&columns))).expect("read"))
+    };
+    for (member, cut) in [
+        (&b"\"s\":{\"x\":\"\x01\",\"y\":3}"[..], true),
+        (b"\"s\":{\"x\":\"\x01\"}", true),
+        (b"\"s\":{\"y\":3,\"x\":\"\x01\"}", true),
+        (b"\"s\":{\"x\":\"\\q\",\"y\":3}", true),
+        (b"\"s\":{\"x\":\"\x01\" ,\"y\":3}", true),
+        (b"\"s\":{\"x\":\"\x01 \",\"y\":3}", true),
+        (b"\"s\":{\"x\":\"\x01\",\"x\":\"w\"}", true),
+        (b"\"s\":{\"y\":\"\x01\",\"x\":\"w\"}", true),
+        (b"\"m\":{\"k\":\"\x01\",\"j\":\"v\"}", true),
+        (b"\"l\":[{\"x\":\"\x01\",\"y\":3}]", true),
+        (b"\"ms\":{\"k\":{\"x\":\"\x01\",\"y\":3}}", true),
+        (b"\"b\":{\"x\":\"\x01\",\"y\":3}", false),
+        (b"\"s\":{\"zz\":\"\x01\",\"y\":3}", false),
+        (b"\"s\":{\"zz\":{\"q\":\"\x01\",\"r\":1},\"y\":3}", false),
+        (b"\"zz\":{\"q\":\"\x01\",\"r\":1}", false),
+        (b"\"s\":{\"x\":\"\x01\"q,\"y\":3}", false),
+        (b"\"s\":{\"x\":\"\x01\",\"y\":\"\x01\"}", false),
+        (b"\"s\":{\"x\":\"foo\tbar\",\"y\":3}", false),
+        (b"\"s\":{\"x\":\"k\x01\\\"\",\"y\":3}", false),
+        (b"\"b\":\"\x01\",\"zz\":1", false),
+    ] {
+        let json = [b"{\"a\":1,", member, b",\"t\":\"k\"}"].concat();
+        let text = String::from_utf8(json.clone()).expect("UTF-8");
+        for (multi, encoding) in MODES {
+            let mut want = vec![None; 8];
+            want[0] = cut.then(|| "1".to_owned());
+            want[7] = Some(text.clone());
+            assert_eq!(
+                rows(&json, multi, encoding),
+                [want],
+                "{text} {multi} {encoding}"
+            );
+        }
+        // In a top-level array the whole record is lost.
+        let array = [b"[{\"a\":0},", &json[..], b"]"].concat();
+        let mut want = vec![None; 8];
+        want[7] = Some(format!("[{{\"a\":0}},{text}]"));
+        assert_eq!(rows(&array, false, ""), [want], "{text}");
+    }
+    let byte = b"{\"a\":1,\"m\":{\"k\":\"\xff\",\"j\":\"v\"},\"t\":\"k\"}";
+    for multi in [true, false] {
+        let got = rows(byte, multi, "").remove(0);
+        assert_eq!(
+            got[..7],
+            [Some("1".to_owned()), None, None, None, None, None, None]
+        );
+    }
+}
+
+/// The text and marks of a malformed file are built at the sizes reserved.
+#[test]
+fn the_marks_of_a_file_are_sized_before_they_are_built() {
+    let bytes = [&b"a\xe9 b\xff c\xc0\x80\xed\xa0\x80\xf4\x90\x80\x80 \xe2\x82"[..]; 50].concat();
+    let (text, marks) = super::utf8::decode(&bytes);
+    assert_eq!(super::utf8::sizes(&bytes), (text.len(), marks.len()));
+    assert_eq!(
+        (text.capacity(), marks.capacity()),
+        (text.len(), marks.len())
+    );
+    // The decoder asks for them with a step that needs no bytes.
+    let json = [&b"{\"a\":1,\"b\":\""[..], &bytes, b"\"}"].concat();
+    let m: Arc<dyn FileMetadata> = Arc::new(TextMetadata {
+        size: json.len() as u64,
+        codec: None,
+    });
+    let req = ScanRequest::all(ddl("a bigint, b string, _corrupt_record string"));
+    let whole = ByteRange::whole(json.len() as u64);
+    let units = JsonFormat
+        .plan_units(m.as_ref(), &whole, &req)
+        .expect("plan");
+    let mut d = super::decode::JsonDecoder::new(&m, &units, &req, &detected()).expect("open");
+    let mut peak = 0;
+    loop {
+        match d.step().expect("step") {
+            Step::NeedData(ranges) if ranges.is_empty() => {
+                let (text, marks) = super::utf8::sizes(&json);
+                let size = text + marks * std::mem::size_of::<(usize, super::utf8::Mark)>();
+                assert!(
+                    d.buffered_bytes() >= json.len() + size,
+                    "{}",
+                    d.buffered_bytes()
+                );
+                // Without the push the step asks again.
+                assert!(matches!(d.step(), Ok(Step::NeedData(r)) if r.is_empty()));
+                peak = d.buffered_bytes();
+                d.push(Vec::new()).expect("push");
+            }
+            Step::NeedData(ranges) => {
+                let data = ranges.into_iter().map(|r| {
+                    let bytes = Bytes::copy_from_slice(slice(&json, &r));
+                    (r, bytes)
+                });
+                d.push(data.collect()).expect("push");
+            }
+            Step::Batch(_) => {}
+            Step::Done => break,
+        }
+    }
+    assert!(peak > 0 && d.buffered_bytes() < peak);
 }

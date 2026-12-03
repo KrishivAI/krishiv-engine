@@ -97,22 +97,18 @@ charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
 
 A string that Spark's JSON parser cannot read makes the record corrupt, as in Spark: one that is not UTF-8 (read
 without an `encoding`), or one with an unescaped control character or an escape that is none. When the string is in an
-object a string column reads, or in a struct member the schema does not name, Spark reads on inside that object, so it
-may take later members of the object as columns of the record; Krishiv leaves the column null and does not read the
-members after it. In an array a string column reads, Spark may return a stray `]`; Krishiv returns null.
+object a string column reads, in a struct member the schema does not name, or fails at its last character in a member of
+a struct or map column, Spark reads on inside that object, so it may take later members of the object as columns of the
+record or as fields of the struct around it; Krishiv leaves the column null and does not read the members after it. In an
+array a string column reads, Spark may return a stray `]`; Krishiv returns null. A string with an encoded surrogate that
+also lacks its closing quote makes the whole record null, where Spark reads on after the surrogate.
 
 ## JSON values in a string column
 
 A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's
-compact text with one, as Spark 4.3.0. Under the 3.5 profile Krishiv does the same; Spark 3.5 always writes the compact
-text. A lone surrogate inside such a value is `?` in the compact text, where Spark writes the escape (`\uD83D`). An encoded
-surrogate read without an `encoding` makes the record corrupt under every profile; Spark 3.5 and 4.0 read `?`.
-
-## A JSON field name with a lone surrogate under the 3.5 and 4.0 profiles
-
-A `\ud800` escape without its pair reads as `?` in a JSON string value, as in Spark. In a field name read without an
-`encoding` it leaves the record malformed under every profile, as in Spark 4.2.1 and 4.3.0; Spark 3.5 and 4.0.0 accept such
-a name. With an `encoding` the name is accepted.
+compact text with one; under the 3.5 profile, or with `spark.sql.json.enableExactStringParsing` off, always the compact
+text, as in Spark. A lone surrogate inside such a value is `?` in the compact text, where Spark writes the escape
+(`\uD83D`).
 
 ## A malformed value of a Spark config key fails at `SET`
 

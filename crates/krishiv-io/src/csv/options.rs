@@ -306,7 +306,7 @@ impl CsvOptions {
         }
         let line_sep = LineSep::parse(o.str("lineSep"), charset, "csv")?;
         let multi_line = o.bool("multiLine").unwrap_or(false);
-        charset.check_scan("csv", multi_line, writing, o.str("lineSep").is_some())?;
+        charset.check_scan("csv", None, multi_line, writing, o.str("lineSep").is_some())?;
         let quote = one_char(o, "quote")?.unwrap_or(Some('"'));
         let escape = one_char(o, "escape")?.unwrap_or(Some('\\'));
         let escape_escape = match one_char(o, "charToEscapeQuoteEscaping")? {

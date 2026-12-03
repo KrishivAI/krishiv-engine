@@ -251,6 +251,30 @@ pub(crate) enum Charset {
     Utf32Be,
 }
 
+/// The valid pieces of UTF-8 `bytes`, each with whether a malformed sequence
+/// follows it. An encoded surrogate, cut short or not, is one such sequence,
+/// as in Java's decoder.
+fn utf8_pieces(bytes: &[u8]) -> impl Iterator<Item = (&str, bool)> {
+    let mut chunks = bytes.utf8_chunks().peekable();
+    std::iter::from_fn(move || {
+        let chunk = chunks.next()?;
+        if chunk.invalid() == [0xED] {
+            let mut lone = |first: u8| {
+                chunks
+                    .next_if(|c| {
+                        c.valid().is_empty()
+                            && matches!(c.invalid(), [b] if (first..=0xBF).contains(b))
+                    })
+                    .is_some()
+            };
+            if lone(0xA0) {
+                lone(0x80);
+            }
+        }
+        Some((chunk.valid(), !chunk.invalid().is_empty()))
+    })
+}
+
 impl Charset {
     /// The charset named by the option (Java names and aliases,
     /// case-insensitive).
@@ -286,7 +310,8 @@ impl Charset {
 
     /// Refuses what a CSV or JSON scan cannot read in this charset: a
     /// UTF-16 or UTF-32 file is read only with `multiLine` (as a whole) and
-    /// never written. JSON keeps Spark's messages; Spark's CSV reader splits
+    /// never written. JSON lines in any charset but UTF-8 need a `lineSep`, as
+    /// in Spark, whose message names the charset as `given`. JSON keeps Spark's messages; Spark's CSV reader splits
     /// such a file on `\n` bytes and returns damaged rows, refused here.
     ///
     /// # Errors
@@ -294,14 +319,30 @@ impl Charset {
     pub(crate) fn check_scan(
         self,
         format: &str,
+        given: Option<&str>,
         multi_line: bool,
         writing: bool,
         line_sep: bool,
     ) -> crate::error::Result<()> {
-        if self.ascii_compatible() {
-            return Ok(());
-        }
         let name = self.name();
+        let needs_line_sep = || {
+            let given = given.unwrap_or(name);
+            invalid_option(
+                format,
+                "encoding",
+                given,
+                &format!("The lineSep option must be specified for the {given} encoding"),
+            )
+        };
+        if self.ascii_compatible() {
+            let refused =
+                format == "json" && self != Self::Utf8 && !(writing || multi_line || line_sep);
+            return if refused {
+                Err(needs_line_sep())
+            } else {
+                Ok(())
+            };
+        }
         if writing {
             return Err(unsupported(format!("writing {format} files in {name}")));
         }
@@ -318,12 +359,7 @@ impl Charset {
                      disabled: UTF-16, UTF-32"
                 ),
             ),
-            ("json", _) if !line_sep => invalid_option(
-                format,
-                "encoding",
-                name,
-                &format!("The lineSep option must be specified for the {name} encoding"),
-            ),
+            ("json", _) if !line_sep => needs_line_sep(),
             _ => unsupported(format!(
                 "reading {format} files in {name} without multiLine (set multiLine to true)"
             )),
@@ -363,9 +399,9 @@ impl Charset {
         let replacement = char::REPLACEMENT_CHARACTER;
         match self {
             Self::Utf8 => {
-                for chunk in bytes.utf8_chunks() {
-                    text.push_str(chunk.valid());
-                    if !chunk.invalid().is_empty() {
+                for (valid, malformed) in utf8_pieces(bytes) {
+                    text.push_str(valid);
+                    if malformed {
                         text.push(replacement);
                     }
                 }
@@ -442,15 +478,10 @@ impl Charset {
         let high = || bytes.iter().filter(|b| !b.is_ascii()).count();
         let extra = |per_byte: usize| bytes.len().saturating_add(high().saturating_mul(per_byte));
         match self {
-            Self::Utf8 => bytes
-                .utf8_chunks()
-                .map(|c| {
-                    let bad = if c.invalid().is_empty() {
-                        0
-                    } else {
-                        replacement
-                    };
-                    c.valid().len().saturating_add(bad)
+            Self::Utf8 => utf8_pieces(bytes)
+                .map(|(valid, malformed)| {
+                    let bad = if malformed { replacement } else { 0 };
+                    valid.len().saturating_add(bad)
                 })
                 .sum(),
             Self::Latin1 => extra(1),
