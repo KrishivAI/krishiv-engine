@@ -96,6 +96,15 @@ def test_format_jdbc_is_refused_where_it_is_named(spark: krishiv.SparkSession, h
     _refused(info, "jdbc")
 
 
+def _ignored(setting: str) -> str:
+    where = "Krishiv runs in this process (or in one `krishiv server`), not on a cluster manager."
+    return f"{setting} has no effect: {where}"
+
+
+def _not_loaded(key: str) -> str:
+    return f"{key} has no effect: Krishiv loads no JARs, packages or archives."
+
+
 def test_cluster_settings_warn_and_still_start() -> None:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -106,28 +115,47 @@ def test_cluster_settings_warn_and_still_start() -> None:
         )
         session = builder.create()
     messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
-    assert any(m.startswith("spark.master=yarn has no effect") for m in messages)
-    assert any(m.startswith("spark.executor.instances=4 has no effect") for m in messages)
-    assert any(m.startswith("spark.submit.deployMode=cluster has no effect") for m in messages)
+    assert sorted(m for m in messages if "has no effect" in m) == [
+        _ignored("spark.executor.instances=4"),
+        _ignored("spark.master=yarn"),
+        _ignored("spark.submit.deployMode=cluster"),
+    ]
     assert session.range(2).count() == 2
 
 
 @pytest.mark.parametrize(
     ("setter", "expected"),
     [
-        (lambda b: b.config("spark.driver.memory", "4g"), "spark.driver.memory=4g"),
-        (lambda b: b.config("spark.dynamicAllocation.enabled", "true"), "spark.dynamicAllocation.enabled=true"),
-        (lambda b: b.master("k8s://https://host:6443"), "spark.master=k8s://https://host:6443"),
-        (lambda b: b.config(map={"spark.executor.cores": 2}), "spark.executor.cores=2"),
+        (lambda b: b.config("spark.driver.memory", "4g"), _ignored("spark.driver.memory=4g")),
+        (
+            lambda b: b.config("spark.dynamicAllocation.enabled", "true"),
+            _ignored("spark.dynamicAllocation.enabled=true"),
+        ),
+        (lambda b: b.master("k8s://https://host:6443"), _ignored("spark.master=k8s://https://host:6443")),
+        (lambda b: b.config(map={"spark.executor.cores": 2}), _ignored("spark.executor.cores=2")),
+        (lambda b: b.config("spark.jars", "/tmp/a.jar"), _not_loaded("spark.jars")),
+        (lambda b: b.config("spark.jars.packages", "g:a:1"), _not_loaded("spark.jars.packages")),
+        (lambda b: b.config("spark.archives", "env.tar.gz#env"), _not_loaded("spark.archives")),
     ],
 )
 def test_each_cluster_setting_form_warns_at_the_users_line(setter: Any, expected: str) -> None:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         setter(krishiv.SparkSession.builder)
-    ours = [w for w in caught if str(w.message).startswith(expected)]
+    ours = [w for w in caught if str(w.message) == expected]
     assert len(ours) == 1
     assert ours[0].filename == __file__
+
+
+def test_jar_and_archive_settings_say_nothing_is_loaded() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        krishiv.SparkSession.builder.config("spark.jars.packages", "g:a:1").config("spark.archives", "e.tgz").create()
+    messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+    assert sorted(m for m in messages if "has no effect" in m) == [
+        _not_loaded("spark.archives"),
+        _not_loaded("spark.jars.packages"),
+    ]
 
 
 def test_conf_set_on_a_running_session_warns_too(spark: krishiv.SparkSession) -> None:
@@ -135,7 +163,7 @@ def test_conf_set_on_a_running_session_warns_too(spark: krishiv.SparkSession) ->
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         spark.conf.set("spark.executor.extraFlag", "8g")
-    ours = [w for w in caught if str(w.message).startswith("spark.executor.extraFlag=8g has no effect")]
+    ours = [w for w in caught if str(w.message) == _ignored("spark.executor.extraFlag=8g")]
     assert len(ours) == 1
     assert ours[0].filename == __file__
 

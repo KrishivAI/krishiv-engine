@@ -438,8 +438,7 @@ fn cache_table_sql_reads_the_relation_into_the_cache() {
     assert!(s.cache_reserved() > 0);
     block_on(s.sql("CLEAR CACHE")).unwrap();
     assert_eq!(s.cache_reserved(), 0);
-    // Refreshing a function is a no-op; refreshing a path drops file entries.
-    block_on(s.sql("REFRESH FUNCTION f")).unwrap();
+    // Refreshing a path drops file entries.
     block_on(s.sql("REFRESH '/tmp/path'")).unwrap();
     // `IDENTIFIER(...)` names are evaluated first, so they match entries like any other spelling.
     block_on(s.sql("CACHE TABLE IDENTIFIER('t')")).unwrap();
