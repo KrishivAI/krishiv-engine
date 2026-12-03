@@ -409,6 +409,14 @@
           "optional": false,
           "type": "int64"
         },
+        "member_id": {
+          "jsonName": "memberId",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
         "preview": {
           "jsonName": "preview",
           "label": "singular",
@@ -1468,5 +1476,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 4
+  "revision": 5
 }

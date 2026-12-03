@@ -15,6 +15,10 @@ pub struct GetVersionResponse {
     /// True until the first release that ships admin.v1 (design D8): the surface may still change.
     #[prost(bool, tag = "3")]
     pub preview: bool,
+    /// The id of this member as whoever started the server named it (`krishiv.server.memberId`); empty
+    /// when it named none. From revision 5.
+    #[prost(string, tag = "4")]
+    pub member_id: ::prost::alloc::string::String,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetCapabilitiesRequest {}

@@ -409,6 +409,20 @@ pub static SERVER_READINESS_REQUIRED: ConfigEntry = startup(
     None,
 );
 
+/// The id of this server among the members of a cluster.
+pub static SERVER_MEMBER_ID: ConfigEntry = ConfigEntry {
+    key: "krishiv.server.memberId",
+    value_type: ValueType::String,
+    default: Some(ConfigValue::String(std::borrow::Cow::Borrowed(""))),
+    doc: "The id of this server as the program that started it names it. The admin API answers it as `member_id` in \
+          `GetVersion`, so that program can tell that a server it finds is the one it started. The engine gives it \
+          no meaning.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
 /// Core dumps of the server process.
 pub static SERVER_ALLOW_CORE_DUMPS: ConfigEntry = startup(
     "krishiv.server.allowCoreDumps",

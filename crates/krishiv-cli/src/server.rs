@@ -905,12 +905,17 @@ fn admin_router(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let member_id = config
+        .get(&krishiv_common::config::SERVER_MEMBER_ID)
+        .and_then(krishiv_common::config::ConfigValue::as_str)
+        .unwrap_or_default();
     let alias_guard = Arc::clone(&guard);
     let admin_v1 = krishiv_server::admin_v1::router(
         Arc::new(
             krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
                 .with_denials(admin_denials)
                 .with_startup_auth(startup_auth)
+                .with_member_id(member_id)
                 .with_ops(Arc::clone(ops)),
         ),
         Arc::clone(&guard),

@@ -90,6 +90,9 @@ message GetVersionResponse {
   int64 admin_v1_revision = 2;
   // True until the first release that ships admin.v1 (design D8): the surface may still change.
   bool preview = 3;
+  // The id of this member as whoever started the server named it (`krishiv.server.memberId`); empty
+  // when it named none. From revision 5.
+  string member_id = 4;
 }
 
 message GetCapabilitiesRequest {}

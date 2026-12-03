@@ -835,6 +835,7 @@ fn the_admin_v1_surface_is_served_behind_the_guard() {
         format!("krishiv.auth.tokens.v.secret=file:{}", path.display()),
         "krishiv.auth.tokens.v.principal=viewer-service".to_owned(),
         "krishiv.auth.tokens.v.role=viewer".to_owned(),
+        "krishiv.server.memberId=mbr_7".to_owned(),
     ];
     let server = start_with(dir.path(), &conf);
     let none = http_get_host(&server.admin, "/api/admin/v1/version", "localhost", None);
@@ -846,7 +847,8 @@ fn the_admin_v1_surface_is_served_behind_the_guard() {
         Some(token),
     );
     assert!(version.starts_with("HTTP/1.1 200"), "{version}");
-    assert!(version.contains("\"adminV1Revision\":\"4\""), "{version}");
+    assert!(version.contains("\"adminV1Revision\":\"5\""), "{version}");
+    assert!(version.contains("\"memberId\":\"mbr_7\""), "{version}");
     let caps = http_get_host(
         &server.admin,
         "/api/admin/v1/capabilities",
