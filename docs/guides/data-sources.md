@@ -37,6 +37,11 @@ The output above is for a `trips.csv` of `region,amount` followed by the rows `e
 `spark.read.json` and `spark.read.parquet` work the same way, and `df.write` has `parquet`, `csv`
 and `json`, with `.mode(...)` and `.option(key, value)` such as `.option("header", True)` for CSV.
 
+CSV keeps an empty string and a NULL apart only if you name a NULL marker, as Spark does. By default both
+`nullValue` and `emptyValue` are empty: the writer writes `""` for an empty string and nothing for NULL, but the
+reader reads both back as NULL. Set `.option("nullValue", "__NULL__")` on the write and the read to round-trip
+both.
+
 The save modes are Spark's:
 
 | Mode | When the path already exists |
