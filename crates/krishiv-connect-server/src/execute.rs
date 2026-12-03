@@ -15,8 +15,8 @@
 //! response the operation is admitted: it reserves its worst case
 //! (`aheadBytes` plus, reattachable, the retry buffer) of the server's
 //! response budget (`krishiv.connect.maxResponseBytes`) once, and holds it
-//! until it is closed; only a new operation waits there, never a running
-//! one. The encoder then pushes into the operation's replay buffer
+//! while it produces (once finished, only the bytes still buffered, until it
+//! is closed); only a new operation waits there, never a running one. The encoder then pushes into the operation's replay buffer
 //! (`crate::operation::replay`), each response holding its bytes of the
 //! operation's ahead budget until a sender takes it
 //! (`krishiv.connect.execute.aheadBytes`) and of the memory pool (consumer
@@ -50,8 +50,11 @@ mod catalog_call;
 #[cfg(test)]
 pub(crate) mod hooks;
 pub mod observed;
+mod pivot_values;
 pub mod schema;
+mod show_string;
 mod sql_command;
+mod statistics;
 mod write_command;
 
 use std::collections::BTreeMap;
@@ -75,7 +78,7 @@ use krishiv_connect::proto::v4_3::execute_plan_response::{
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::plan::compressed_operation::OpType as CompressedOpType;
 use krishiv_connect::translate::{
-    CachedRemoteIds, Command as RunCommand, LocalRelations, LocalRequest, TranslateConf,
+    Built, CachedRemoteIds, Command as RunCommand, LocalRelations, LocalRequest, TranslateConf,
     UdfHost as TranslateHost, cached_remote_table, cached_request, command_not_supported,
     translate_command, translate_relation_with,
 };
@@ -136,9 +139,10 @@ fn options(request: &pb::ExecutePlanRequest) -> Options {
 
 /// The server's budget of response bytes held by all operations
 /// (`krishiv.connect.maxResponseBytes`, design P3-T011a §3.8): each
-/// operation reserves its worst case once, before its first response, and
-/// returns it when it is closed (released, abandoned, its session closed,
-/// or a non-reattachable operation's stream ended). Past the cap a new
+/// operation reserves its worst case once, before its first response, keeps
+/// only its buffered bytes once its result is complete, and returns those
+/// when it is closed (released, abandoned, its session closed, or a
+/// non-reattachable operation's stream ended). Past the cap a new
 /// operation waits, cancellably, until one is closed; a running one never
 /// waits on it.
 #[derive(Debug, Clone)]
@@ -319,14 +323,17 @@ pub async fn execute_plan(
     };
     let tags = validate_tags(&request.tags)?;
     // The request's tags and trace go to the engine's queries of this operation, per request.
-    let mut query_options = QueryOptions::new()
-        .operation_id(id.as_str())
+    let mut base = QueryOptions::new()
         .tags(tags.iter())
         .inbound_trace(inbound.traceparent.as_deref(), inbound.baggage.as_deref());
     // This request's own token, not whatever a concurrent request of the session stored.
     if let Some((method, credential)) = &inbound.credential {
-        query_options = query_options.inbound_credential(*method, credential.clone());
+        base = base.inbound_credential(*method, credential.clone());
     }
+    // The queries the host runs for a pivot's values are the request's too, but the operation id
+    // names the request's own statement only (a second query under it would collide).
+    let helper_options = base.clone();
+    let query_options = base.operation_id(id.as_str());
     let opts = options(request);
     let op = Arc::new(
         Operation::new(
@@ -382,6 +389,33 @@ pub async fn execute_plan(
                     }
                     .into());
                 };
+                // `spark.sql(.., t=df)`: analyzed through the whole pre-pass, as its
+                // DataFrames may hold local relations or UDFs, and answered as it is.
+                if let Some(relation) = sql_command::referencing(&command) {
+                    let root = pb::Plan {
+                        op_type: Some(OpType::Root(Box::new(relation.clone()))),
+                    };
+                    let Executed::Relation(requested) = Box::pin(execution_plan(
+                        entry,
+                        &root,
+                        limits,
+                        &query_options,
+                        &helper_options,
+                    ))
+                    .await?
+                    else {
+                        return Err(InternalError {
+                            message: "a WithRelations command is not a relation".to_owned(),
+                        }
+                        .into());
+                    };
+                    let df = requested.frame(session, query_options.clone()).await?;
+                    df.schema_boxed().await?;
+                    return Ok(Prepared::Command(sql_command::Answer {
+                        relation,
+                        is_command: false,
+                    }));
+                }
                 let answer = sql_command::run(
                     session,
                     &command,
@@ -391,8 +425,66 @@ pub async fn execute_plan(
                 .await?;
                 return Ok(Prepared::Command(answer));
             }
+            // `df.show()`: the input runs as a query and its first rows are laid out as text.
+            // A compressed relation is unpacked first, so a compressed `show_string` takes the same path.
+            let unpacked = match (&plan.op_type, decompressed(plan, limits).await?) {
+                (Some(OpType::CompressedOperation(c)), Some(bytes))
+                    if CompressedOpType::try_from(c.op_type) == Ok(CompressedOpType::Relation) =>
+                {
+                    Some(pb::Plan {
+                        op_type: Some(OpType::Root(Box::new(
+                            (*wire::decode_relation(&bytes)?).clone(),
+                        ))),
+                    })
+                }
+                _ => None,
+            };
+            if let Some(shown) = show_string::of(unpacked.as_ref().unwrap_or(plan)) {
+                if shown.html {
+                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                        feature: "html_string (no Spark golden for its HTML escaping yet)"
+                            .to_owned(),
+                    }
+                    .into());
+                }
+                if let Some(style) = session.conf().get("spark.sql.binaryOutputStyle")
+                    && !style.is_empty()
+                {
+                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                        feature: format!("show_string with spark.sql.binaryOutputStyle = {style}"),
+                    }
+                    .into());
+                }
+                let Executed::Relation(requested) = Box::pin(execution_plan(
+                    entry,
+                    &shown.plan,
+                    limits,
+                    &query_options,
+                    &helper_options,
+                ))
+                .await?
+                else {
+                    return Err(InternalError {
+                        message: "a show_string input is not a relation".to_owned(),
+                    }
+                    .into());
+                };
+                let df = requested.frame(session, query_options).await?;
+                return Ok(Prepared::Text(
+                    shown.html,
+                    show_string::render(&df, &shown, limits.max_batch_size).await?,
+                ));
+            }
             // Decompression (up to `maxPlanSize`) runs off the async workers.
-            match Box::pin(execution_plan(entry, plan, limits, &query_options)).await? {
+            match Box::pin(execution_plan(
+                entry,
+                plan,
+                limits,
+                &query_options,
+                &helper_options,
+            ))
+            .await?
+            {
                 Executed::Relation(requested) => {
                     let df = requested.frame(session, query_options).await?;
                     let schema = df.schema_boxed().await?;
@@ -425,6 +517,15 @@ pub async fn execute_plan(
                 (Work::Command(Box::new(answer)), registered)
             }
             (Prepared::Checkpoint(id), registered) => (Work::Checkpoint(id), registered),
+            (Prepared::Text(html, text), registered) => {
+                let schema = show_string::answer_schema(html);
+                let work = Work::Text(Box::new(Shown {
+                    schema_response: schema::proto_schema(&schema)?,
+                    batch: show_string::answer_batch(html, text)?,
+                    settings: encode_settings(&conf, limits, opts.chunking),
+                }));
+                (work, registered)
+            }
             (Prepared::Done, registered) => (Work::NoResult, registered),
         }
     };
@@ -504,6 +605,8 @@ enum Prepared {
     Done,
     /// A `checkpoint_command`: the id the result frame is held under.
     Checkpoint(String),
+    /// A `show_string` / `html_string` relation, laid out: whether it is the HTML form, and the text.
+    Text(bool, String),
 }
 
 /// The producing side of `op`.
@@ -622,6 +725,10 @@ fn translate_conf(session: &krishiv_session::Session) -> TranslateConf {
             .get("spark.sql.sources.default")
             .unwrap_or_else(|| TranslateConf::default().default_data_source),
         parser: session.parser_options(),
+        case_sensitive: session
+            .conf()
+            .get("spark.sql.caseSensitive")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true")),
         local_relations: LocalRelations::default(),
         cached_remote: CachedRemoteIds::default(),
     }
@@ -643,13 +750,20 @@ async fn execution_plan(
     plan: &pb::Plan,
     limits: &ExecuteLimits,
     query_options: &QueryOptions,
+    helper_options: &QueryOptions,
 ) -> Result<Executed, KrishivError> {
     let session = entry.session();
     load_persisted_udfs(entry).await;
     let decompressed = decompressed(plan, limits).await?;
     let mut udfs = InlineUdfs::execution(entry.python());
-    let (translated, cached) =
-        translate_locals(entry, Input::Plan(plan), decompressed.as_deref(), &mut udfs).await?;
+    let (translated, cached) = translate_locals(
+        entry,
+        Input::Plan(plan),
+        decompressed.as_deref(),
+        &mut udfs,
+        helper_options,
+    )
+    .await?;
     match translated {
         Translated::Relation(logical) => {
             if udfs.seen() {
@@ -770,13 +884,20 @@ pub(crate) async fn request_plan(
     entry: &SessionEntry,
     plan: &pb::Plan,
     limits: &ExecuteLimits,
+    options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
     let session = entry.session();
     let decompressed = decompressed(plan, limits).await?;
     // Inline Python UDFs are typed, never registered: analysis runs no client code.
     let mut udfs = InlineUdfs::analysis(entry.python());
-    let (translated, cached) =
-        translate_locals(entry, Input::Plan(plan), decompressed.as_deref(), &mut udfs).await?;
+    let (translated, cached) = translate_locals(
+        entry,
+        Input::Plan(plan),
+        decompressed.as_deref(),
+        &mut udfs,
+        options,
+    )
+    .await?;
     match translated {
         Translated::Relation(logical) => Requested::bind(entry, logical, &cached),
         // A command's ADR 0046 §3b class is checked before it is refused, on every RPC that
@@ -791,15 +912,19 @@ pub(crate) async fn request_plan(
 /// [`request_plan`] for a relation the request carries as such (`AnalyzePlan`'s `persist`,
 /// `unpersist` and `get_storage_level`, which Spark reads with `transformRelation`).
 ///
+/// `options` are the request's own (a pivot's values query runs with them, never with the
+/// session's latest credential).
+///
 /// # Errors
 /// The translation errors, and `CONNECT_INVALID_PLAN.DATAFRAME_NOT_FOUND`.
 pub(crate) async fn request_relation(
     entry: &SessionEntry,
     relation: &pb::Relation,
+    options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
     let mut udfs = InlineUdfs::analysis(entry.python());
     let (translated, cached) =
-        translate_locals(entry, Input::Relation(relation), None, &mut udfs).await?;
+        translate_locals(entry, Input::Relation(relation), None, &mut udfs, options).await?;
     match translated {
         Translated::Relation(logical) => Requested::bind(entry, logical, &cached),
         Translated::Command(_) => Err(krishiv_common::error::InternalError {
@@ -856,14 +981,53 @@ async fn decompressed(
     })
 }
 
+/// Runs `f` on a big-stack thread (a deeply nested proto is built, encoded or dropped there).
+///
+/// # Errors
+/// `INTERNAL_ERROR` when the thread cannot be started.
+fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, KrishivError> {
+    krishiv_common::stack::on_big_stack(f).ok_or_else(|| {
+        krishiv_common::error::InternalError {
+            message: "cannot start a thread for a deeply nested plan".to_owned(),
+        }
+        .into()
+    })
+}
+
+/// The values of the pivots collected so far, by the encoded pivot input and column: a chain of
+/// pivots without values asks each once, not once per enclosing pivot.
+type PivotMemo = std::collections::HashMap<Vec<u8>, Vec<krishiv_plan::Literal>>;
+
 /// The plan translated, with its local relations (`createDataFrame`) built by an async pre-pass, as
 /// the translator is synchronous: a first translation records what the plan needs, the relations are
-/// built, and a second translation uses them. A plan without any is translated once.
+/// built, and a second translation uses them. A plan without any is translated once. `options` are
+/// the request's: a pivot's values query runs with them (its credential, tags and trace).
 async fn translate_locals(
     entry: &SessionEntry,
     plan: Input<'_>,
     decompressed: Option<&[u8]>,
-    udfs: &mut dyn TranslateHost,
+    udfs: &mut InlineUdfs<'_>,
+    options: &QueryOptions,
+) -> Result<(Translated, Vec<String>), KrishivError> {
+    translate_locals_memo(
+        entry,
+        plan,
+        decompressed,
+        udfs,
+        options,
+        &mut PivotMemo::new(),
+    )
+    .await
+}
+
+/// [`translate_locals`] sharing the pivot values found so far.
+async fn translate_locals_memo(
+    entry: &SessionEntry,
+    plan: Input<'_>,
+    decompressed: Option<&[u8]>,
+    udfs: &mut InlineUdfs<'_>,
+    options: &QueryOptions,
+    memo: &mut PivotMemo,
 ) -> Result<(Translated, Vec<String>), KrishivError> {
     let translate = translate_conf(entry.session());
     let cached = translate.cached_remote.clone();
@@ -893,14 +1057,59 @@ async fn translate_locals(
     drop(translated);
     let mut built = Vec::with_capacity(requests.len());
     for request in requests {
-        built.push(build_local_relation(entry, request).await?);
+        built.push(match request {
+            LocalRequest::PivotValues { input, column } => Built::PivotValues(
+                pivot_values::collect(entry, &input, &column, options, memo).await?,
+            ),
+            LocalRequest::Statistics { input, call } => {
+                Built::Relation(statistics::run(entry, &input, &call, options, memo).await?)
+            }
+            request => Built::Relation(build_local_relation(entry, request).await?),
+        });
     }
     let second = TranslateConf {
-        local_relations: LocalRelations::resolved(built),
+        local_relations: LocalRelations::resolved_with(built),
         ..translate
     };
     let translated = translate_input(plan, decompressed, &second, udfs)?;
     Ok((translated, cached.take()))
+}
+
+/// [`translate_locals`] for a relation the host synthesizes (a pivot's values query), as a
+/// bound plan. Boxed: the pre-pass recurses through the pivot's own input. The query's own
+/// Python UDFs are checked (`Usage` on `System("udf")`) and registered before it is bound: it
+/// runs now, not after the request's plan is translated.
+///
+/// # Errors
+/// The translation errors, `CONNECT_INVALID_PLAN.DATAFRAME_NOT_FOUND`, and the UDF privilege
+/// refusal.
+fn request_translated<'a>(
+    entry: &'a SessionEntry,
+    input: Input<'a>,
+    udfs: &'a mut InlineUdfs<'_>,
+    options: &'a QueryOptions,
+    memo: &'a mut PivotMemo,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Requested, KrishivError>> + Send + 'a>>
+{
+    Box::pin(async move {
+        let (translated, cached) =
+            translate_locals_memo(entry, input, None, udfs, options, memo).await?;
+        match translated {
+            Translated::Relation(logical) => {
+                // `seen`, not `has_pending`: a UDF the session already holds runs too, and the
+                // privilege may have been revoked since it was registered.
+                if udfs.seen() {
+                    crate::auth::enforce(&crate::auth::client_code(), entry.session()).await?;
+                    udfs.register_pending(entry.session())?;
+                }
+                Requested::bind(entry, logical, &cached)
+            }
+            Translated::Command(_) => Err(krishiv_common::error::InternalError {
+                message: "a relation translated to a command".to_owned(),
+            }
+            .into()),
+        }
+    })
 }
 
 /// The relation of one request of the translator's first pass: an inline one through
@@ -926,7 +1135,25 @@ async fn build_local_relation(
             };
             cached_request(&bytes, &entry.session().parser_options())?
         }
-        LocalRequest::Catalog(call) => return catalog_call::run(entry.session(), call).await,
+        // A boxed future of a named type: a catalog call runs whole statements, and the
+        // compiler's proof that this future is `Send` would otherwise run through all of them.
+        LocalRequest::Catalog(call) => {
+            let run: std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<krishiv_plan::LocalRelation, KrishivError>,
+                        > + Send
+                        + '_,
+                >,
+            > = Box::pin(catalog_call::run(entry.session(), call));
+            return run.await;
+        }
+        LocalRequest::PivotValues { .. } | LocalRequest::Statistics { .. } => {
+            return Err(krishiv_common::error::InternalError {
+                message: "a pivot or statistics request reached the relation builder".to_owned(),
+            }
+            .into());
+        }
     };
     entry
         .session()
@@ -1184,10 +1411,19 @@ enum Work {
     Command(Box<sql_command::Answer>),
     /// A `checkpoint_command`: the id its result is held under.
     Checkpoint(String),
+    /// A `show_string` / `html_string`: one batch of one string row.
+    Text(Box<Shown>),
     /// A command with no result (`ml_command.clean_cache`, a
     /// `register_function` that ran): only `result_complete`, when
     /// reattachable.
     NoResult,
+}
+
+/// The answer of a `show_string` / `html_string`.
+struct Shown {
+    schema_response: pb::DataType,
+    batch: arrow_array::RecordBatch,
+    settings: EncodeSettings,
 }
 
 /// A prepared query and how its result is encoded.
@@ -1216,6 +1452,20 @@ impl Work {
             }
             Self::Command(answer) => sql_command::produce(sender, *answer).await,
             Self::Checkpoint(id) => cache_command::produce(sender, id).await,
+            Self::Text(shown) => {
+                // A show action sends no observed metrics (Spark's show_string answers one text row and an
+                // empty `Metrics`): the show frame is built without an `ObservedSink`, unlike `produce`.
+                sender.admit().await?;
+                let mut first = sender.response(None);
+                first.schema = Some(shown.schema_response.clone());
+                sender.send(first).await?;
+                let batch = arrow::spark_batch(&shown.batch, shown.settings.time_zone.as_ref())?;
+                send_batch(sender, &batch, 0, &shown.settings).await?;
+                let mut metrics = sender.response(None);
+                metrics.metrics = Some(Metrics::default());
+                sender.send(metrics).await?;
+                complete(sender).await
+            }
             Self::NoResult => {
                 sender.admit().await?;
                 complete(sender).await

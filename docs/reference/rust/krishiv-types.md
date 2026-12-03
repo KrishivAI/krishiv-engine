@@ -2,7 +2,7 @@
 description: "Internal type representations."
 ---
 
-**Version:** 0.2.1
+**Version:** 0.3.0
 
 # Module `krishiv_types`
 
@@ -2111,6 +2111,12 @@ pub use ddl::parse_data_type;
 
 ```rust
 pub use ddl::parse_data_type_in;
+```
+
+### Re-export `parse_data_type_with`
+
+```rust
+pub use ddl::parse_data_type_with;
 ```
 
 ### Re-export `parse_metadata`

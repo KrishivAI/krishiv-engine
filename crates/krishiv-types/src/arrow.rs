@@ -170,6 +170,13 @@ pub fn is_calendar_struct(arrow: &ArrowType) -> bool {
         && *arrow == calendar_struct()
 }
 
+/// Whether `arrow` is the struct of a spatial value (`GEOMETRY` or `GEOGRAPHY`): `(srid, wkb)`, both children
+/// non-null (a NULL value holds empty ones).
+#[must_use]
+pub fn is_spatial_struct(arrow: &ArrowType) -> bool {
+    *arrow == spatial_struct()
+}
+
 /// Whether `arrow` is the struct of a variant value.
 #[must_use]
 pub fn is_variant_struct(arrow: &ArrowType) -> bool {
@@ -312,6 +319,11 @@ impl DataType {
                 Some(Arc::from(TIMESTAMP_ARROW_TIME_ZONE)),
             ),
             Self::TimestampNtz => ArrowType::Timestamp(TimeUnit::Microsecond, None),
+            Self::TimestampNanos { .. } => ArrowType::Timestamp(
+                TimeUnit::Nanosecond,
+                Some(Arc::from(TIMESTAMP_ARROW_TIME_ZONE)),
+            ),
+            Self::TimestampNtzNanos { .. } => ArrowType::Timestamp(TimeUnit::Nanosecond, None),
             Self::Time { .. } => ArrowType::Time64(TimeUnit::Nanosecond),
             Self::YearMonthInterval { .. } => ArrowType::Interval(IntervalUnit::YearMonth),
             Self::DayTimeInterval { .. } => ArrowType::Duration(TimeUnit::Microsecond),
@@ -383,6 +395,14 @@ impl DataType {
             ArrowType::Date32 => Self::Date,
             ArrowType::Timestamp(TimeUnit::Microsecond, Some(_)) => Self::Timestamp,
             ArrowType::Timestamp(TimeUnit::Microsecond, None) => Self::TimestampNtz,
+            // An Arrow nanosecond timestamp is the widest precision: a narrower one is not
+            // recoverable from the Arrow type, so the plan keeps the SQL type.
+            ArrowType::Timestamp(TimeUnit::Nanosecond, Some(_)) => Self::TimestampNanos {
+                precision: Self::TIME_MAX_PRECISION,
+            },
+            ArrowType::Timestamp(TimeUnit::Nanosecond, None) => Self::TimestampNtzNanos {
+                precision: Self::TIME_MAX_PRECISION,
+            },
             ArrowType::Time64(TimeUnit::Nanosecond) => Self::Time {
                 precision: Self::TIME_DEFAULT_PRECISION,
             },
@@ -442,6 +462,8 @@ impl DataType {
             (Self::Timestamp, ArrowType::Timestamp(..))
             | (
                 Self::Time { .. }
+                | Self::TimestampNanos { .. }
+                | Self::TimestampNtzNanos { .. }
                 | Self::Geometry { .. }
                 | Self::Geography { .. }
                 | Self::Variant
@@ -559,7 +581,9 @@ impl DataType {
                     // The tag is the engine's own `json()`, which writes INDETERMINATE as `string collate null`.
                     Self::from_canonical_json(tag)?
                 } else {
-                    crate::parse_data_type(tag)?
+                    // A tag names a type something already stored, so the nanosecond types read
+                    // whatever the session's flag says (the reader of the column decides).
+                    crate::parse_data_type_in(tag, crate::TypeGrammar::V4_3Nanos)?
                 };
                 if depth + t.nesting_depth() > Self::MAX_NESTING_DEPTH {
                     return Err(error::too_deep());

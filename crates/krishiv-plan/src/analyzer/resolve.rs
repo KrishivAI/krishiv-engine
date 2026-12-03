@@ -226,6 +226,8 @@ pub(super) struct Resolver<'a> {
     /// node's children are bound, so a nested pass marks its root.
     pub(super) secret: std::collections::HashSet<usize>,
     pub(super) secret_scope: bool,
+    /// The expression being bound sits under a conditional (see `Ctx::cond`).
+    pub(super) in_cond: bool,
     op_outer: Option<usize>,
     pub(super) root_env: Option<Arc<Env>>,
     /// Constant folding's values over this pass (see `fold::Memo`).
@@ -254,7 +256,7 @@ pub(super) struct Resolver<'a> {
     pub(super) pending_nondeterministic: Option<AnalysisError>,
     /// Binding the metrics of an `observe` (Spark checks them in `CheckAnalysis`, not as an aggregate).
     pub(super) observing: bool,
-    /// The ids front ends chose that this analysis kept so far (`Range` leaves, the Python relations'
+    /// The ids front ends chose that this analysis kept so far (the Python relations'
     /// declared columns): a later one with the same id gets a fresh one (`built_id`).
     pub(super) built_ids: std::collections::HashSet<AttrId>,
     /// The attributes that hold a `CHAR(n)` / `VARCHAR(n)` column, by id, with the catalog string they were
@@ -262,6 +264,9 @@ pub(super) struct Resolver<'a> {
     pub(super) declared: HashMap<AttrId, Arc<str>>,
     /// The attributes that carry a column comment, by id (Spark's `comment` field metadata; see `comments`).
     pub(super) comments: HashMap<AttrId, Arc<str>>,
+    /// The attributes that hold one `session_window` range per row (Spark's `spark.sessionWindow` column
+    /// metadata), by id: see `refuse_session_range`.
+    pub(super) session_ranges: std::collections::HashSet<AttrId>,
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
@@ -277,6 +282,7 @@ type Resolved = (
     Option<super::prefix::PrefixEntry>,
     bool,
     (std::collections::HashSet<u64>, bool),
+    bool,
 );
 
 pub(super) fn resolve(
@@ -311,6 +317,7 @@ pub(super) fn resolve(
         implicit_casts: std::cell::Cell::new(0),
         secret: std::collections::HashSet::new(),
         secret_scope: false,
+        in_cond: false,
         op_outer: None,
         root_env: None,
         folds: std::cell::RefCell::default(),
@@ -325,6 +332,7 @@ pub(super) fn resolve(
         built_ids: std::collections::HashSet::new(),
         declared: HashMap::new(),
         comments: HashMap::new(),
+        session_ranges: std::collections::HashSet::new(),
         saw_hint: false,
     };
     // Fresh ids start past every id the input already holds (a plan that
@@ -351,6 +359,7 @@ pub(super) fn resolve(
     // What the hints read, before they are dropped (P3-T062 review r-m1).
     // Both passes walk the whole plan, so a plan that resolved no hint skips them (a debug build checks
     // that the flag agrees with the walk).
+    let single_partition = r.saw_hint && super::hints::single_partition(&rel.plan);
     let (hinted, root, warnings) = if r.saw_hint {
         let hinted = super::reads::hint_reads(&rel.plan);
         // Hints name relations of their resolved subtree.
@@ -406,6 +415,7 @@ pub(super) fn resolve(
         entry,
         r.warm_started,
         hinted,
+        single_partition,
     ))
 }
 
@@ -464,6 +474,14 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         return Err(AnalysisError::new(FailedToParseTooComplex {}, root.origin));
     }
     Ok(next)
+}
+
+/// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
+fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
+    if let Some(id) = id {
+        Arc::make_mut(&mut r.carriers).insert(id, vec![Arc::clone(&r.out)]);
+    }
+    r
 }
 
 pub(super) fn hull(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
@@ -1120,7 +1138,9 @@ impl Resolver<'_> {
                 let root = self.b.sql.get(&addr(&**p)).cloned();
                 let env0 = self.root_env.clone();
                 match (root, env0) {
-                    (Some(root), Some(env0)) => self.rel(&root, &env0),
+                    // The `SQL` relation's `plan_id` names its query's columns: a client's
+                    // `df["k"]` on `spark.sql(..)` carries it.
+                    (Some(root), Some(env0)) => Ok(carrying(self.rel(&root, &env0)?, o.plan_id)),
                     _ => Err(unsupported("SQL text", o)),
                 }
             }
@@ -1256,13 +1276,11 @@ impl Resolver<'_> {
                 num_slices,
                 output,
             } => {
-                // A built `Range` (the DataFrame API, Spark Connect) carries
-                // an id of its builder's choosing, which two ranges of one
-                // plan share: the first keeps its id (so a plan analysed
-                // before and stored, as a temporary view's, still names it
-                // above the leaf, SQL-25), a later one with the same id gets
-                // this analysis's own fresh id (past every id the plan holds).
-                let id = self.built_id(output.id);
+                // The leaf keeps its id: a plan analysed before and stored (a temporary view's) names
+                // it above the leaf (SQL-25), and two such views over ranges both hold the id the
+                // analysis that built them gave first (BLOG1-16). Two built ranges of one plan share
+                // an id too; a join or set operation whose sides overlap renumbers one side.
+                let id = output.id;
                 let col = BoundColumn {
                     id,
                     ..output.clone()
@@ -1407,6 +1425,21 @@ impl Resolver<'_> {
                 // are: a missing relation fails the query even though no
                 // column error of the definition does.
                 self.check_unused_cte(c)?;
+                // Spark names a scalar subquery after its outer references,
+                // an unused definition's included (`scalarsubquery(id)` for
+                // `(WITH u AS (SELECT id) SELECT 1)`): keep such a
+                // definition in the plan when it resolves and reads one.
+                if !env.outer.is_empty() {
+                    let e = self.env(visible.clone(), scope, env.outer.clone());
+                    if let Ok(r) = self.rel(&c.plan, &e)
+                        && !super::exprs::outer_names(&r.plan).is_empty()
+                    {
+                        defs.push(Cte {
+                            name: c.name.clone(),
+                            plan: Arc::clone(&r.plan),
+                        });
+                    }
+                }
                 continue;
             }
             let e = self.env(visible.clone(), scope, env.outer.clone());
@@ -1420,7 +1453,7 @@ impl Resolver<'_> {
             rels.push(r);
         }
         if defs.is_empty() {
-            return self.rel(input, env);
+            return Ok(carrying(self.rel(input, env)?, o.plan_id));
         }
         let e = self.env(visible, scope, env.outer.clone());
         let i = self.rel(input, &e)?;
@@ -1432,7 +1465,7 @@ impl Resolver<'_> {
         kids.push(&i);
         let mut r = self.make(o, node, i.out.to_vec(), &kids);
         r.carriers = Arc::clone(&i.carriers);
-        Ok(r)
+        Ok(carrying(r, o.plan_id))
     }
 
     /// The tables of an unused CTE definition, checked as Spark checks

@@ -14,12 +14,12 @@ use std::sync::Arc;
 use crate::extension::{Extension, Slot, resolve};
 use krishiv_common::error::KrishivError;
 use krishiv_plan::{
-    Builtin, CastMode, ColumnRef, Expr, ExprNode, FunctionCall, Literal, NullOrdering, PlanId,
-    SortDirection, SortOrder, Star,
+    Builtin, CastMode, ColumnRef, Expr, ExprNode, FrameBound, FrameUnits, FunctionCall, Literal,
+    NullOrdering, PlanId, SortDirection, SortOrder, Star, WindowExpr, WindowSpec, WindowSpecRef,
 };
 
 use super::errors::{
-    expression_not_set, field_empty, not_set, unsupported_field, unsupported_variant,
+    expression_not_set, field_empty, invalid_enum, not_set, unsupported_field, unsupported_variant,
 };
 use super::literal::literal;
 use super::names::{parse_attribute_name, parse_multipart_identifier};
@@ -72,14 +72,67 @@ impl Translator<'_> {
                         "metadata columns",
                     ));
                 }
+                let name = parse_attribute_name(&a.unparsed_identifier)?;
+                // The analyzer binds a lambda body's names without a plan id to the lambda's
+                // parameters first (a one-part name, or the first part of `x.field`), so a
+                // captured column of that name would read the parameter instead: refused rather
+                // than answered wrongly (Spark resolves it against the plan).
+                if a.plan_id.is_none() && names_lambda_param(&self.lambda_params, &name) {
+                    return Err(lambda_capture());
+                }
                 ExprNode::Column(ColumnRef {
-                    name: parse_attribute_name(&a.unparsed_identifier)?,
+                    name,
                     plan_id: a.plan_id.map(PlanId),
                     by_identifier: false,
                 })
             }
             ExprType::UnresolvedFunction(f) => self.function(f)?,
+            ExprType::LambdaFunction(l) => {
+                // `F.transform(col, lambda x: ...)`: the client names the variables and the body
+                // reads them as `UnresolvedNamedLambdaVariable`, which are plain names to the
+                // analyzer's lambda binding, as the SQL front end's lambdas are.
+                if !(1..=3).contains(&l.arguments.len()) {
+                    return Err(
+                        krishiv_common::error::ConnectInvalidPlanLambdaFunctionArgumentCountInvalid {
+                            got: l.arguments.len().to_string(),
+                        }
+                        .into(),
+                    );
+                }
+                let mut params = Vec::with_capacity(l.arguments.len());
+                for a in &l.arguments {
+                    let [name] = a.name_parts.as_slice() else {
+                        return Err(if a.name_parts.is_empty() {
+                            krishiv_common::error::ConnectInvalidPlanUnresolvedNamedLambdaVariableRequiresNamePart {}
+                                .into()
+                        } else {
+                            super::errors::unsupported("a lambda parameter with a qualified name")
+                        });
+                    };
+                    params.push(name.clone());
+                }
+                let outer = self.lambda_params.len();
+                self.lambda_params.extend(params.iter().cloned());
+                let body = self.required_expression(l.function.as_deref());
+                self.lambda_params.truncate(outer);
+                let body = body?;
+                return Ok(Arc::new(Expr::lambda(params, (*body).clone())));
+            }
+            ExprType::UnresolvedNamedLambdaVariable(v) => {
+                if v.name_parts.is_empty() {
+                    return Err(
+                        krishiv_common::error::ConnectInvalidPlanUnresolvedNamedLambdaVariableRequiresNamePart {}
+                            .into(),
+                    );
+                }
+                ExprNode::Column(ColumnRef {
+                    name: v.name_parts.clone(),
+                    plan_id: None,
+                    by_identifier: false,
+                })
+            }
             ExprType::CallFunction(c) => self.call_function(c)?,
+            ExprType::Window(w) => self.window(w)?,
             ExprType::CommonInlineUserDefinedFunction(f) => self.inline_udf(f)?,
             ExprType::NamedArgumentExpression(_) => {
                 // Only as an argument of a function call (`call_args`); Spark's analyzer
@@ -96,12 +149,18 @@ impl Translator<'_> {
                 // own `select_expr` uses, with the session's parser options, eagerly (Spark's
                 // `parser.parseExpression` at translation). Spans index no registered source, as
                 // for the DataFrame API.
-                return krishiv_sql::parse_and_lower_named_expression(
+                let parsed = krishiv_sql::parse_and_lower_named_expression(
                     &x.expression,
                     &self.conf.parser,
                     krishiv_plan::SourceId(u32::MAX),
                 )
-                .map_err(|e| e.error);
+                .map_err(|e| e.error)?;
+                if !self.lambda_params.is_empty()
+                    && captures_lambda_param(&self.lambda_params, &parsed)
+                {
+                    return Err(lambda_capture());
+                }
+                return Ok(parsed);
             }
             ExprType::Alias(a) => {
                 if a.metadata.as_deref().is_some_and(|m| !m.is_empty()) {
@@ -189,7 +248,21 @@ impl Translator<'_> {
                 "calls of internal functions",
             ));
         }
-        let (args, arg_names) = self.call_args(&f.arguments)?;
+        let (mut args, arg_names) = self.call_args(&f.arguments)?;
+        // Spark's auxiliary constructors, as the SQL lowering writes them: `lag(x)` is
+        // `lag(x, 1, NULL)` and `lag(x, n)` is `lag(x, n, NULL)` (PySpark leaves out a `None`
+        // default), so names and the analyzer see all three arguments.
+        if matches!(
+            f.function_name.to_ascii_lowercase().as_str(),
+            "lag" | "lead"
+        ) && arg_names.is_empty()
+            && matches!(args.len(), 1 | 2)
+        {
+            let fill = [Literal::Integer(1), Literal::Null(None)];
+            for v in fill.into_iter().skip(args.len() - 1) {
+                args.push(Arc::new(Expr::new(ExprNode::Literal(v))));
+            }
+        }
         let call = |name: &str, args: Vec<Arc<Expr>>, distinct: bool| FunctionCall {
             name: name.to_owned(),
             qualifier: Vec::new(),
@@ -311,6 +384,71 @@ impl Translator<'_> {
         Ok((args, names))
     }
 
+    /// `function OVER (PARTITION BY .. ORDER BY .. frame)`, after Spark's `transformWindowExpression`. An absent
+    /// frame is Spark's unspecified one (the analyzer gives the function's own or the default); a bound
+    /// that is `unbounded` is `UNBOUNDED PRECEDING` below and `UNBOUNDED FOLLOWING` above.
+    fn window(&mut self, w: &expression::Window) -> Result<ExprNode> {
+        use expression::window::{
+            WindowFrame, window_frame::FrameType, window_frame::frame_boundary::Boundary,
+        };
+        let function = self.required_expression(w.window_function.as_deref())?;
+        let mut partition_by = Vec::with_capacity(w.partition_spec.len());
+        for e in &w.partition_spec {
+            partition_by.push(self.expression(e)?);
+        }
+        let mut order_by = Vec::with_capacity(w.order_spec.len());
+        for o in &w.order_spec {
+            order_by.push(self.sort_order(o)?);
+        }
+        let frame = match w.frame_spec.as_deref() {
+            None => None,
+            Some(WindowFrame {
+                frame_type,
+                lower,
+                upper,
+            }) => {
+                let units = match FrameType::try_from(*frame_type) {
+                    Ok(FrameType::Row) => FrameUnits::Rows,
+                    Ok(FrameType::Range) => FrameUnits::Range,
+                    _ => {
+                        return Err(invalid_enum(
+                            "spark.connect.Expression.Window.WindowFrame.FrameType",
+                            "FRAME_TYPE_UNDEFINED",
+                            *frame_type,
+                        ));
+                    }
+                };
+                let mut bound = |b: Option<&expression::window::window_frame::FrameBoundary>,
+                                 side: &str,
+                                 unbounded: FrameBound|
+                 -> Result<FrameBound> {
+                    match b.and_then(|b| b.boundary.as_ref()) {
+                        Some(Boundary::CurrentRow(true)) => Ok(FrameBound::CurrentRow),
+                        Some(Boundary::Unbounded(true)) => Ok(unbounded),
+                        Some(Boundary::Value(e)) => Ok(FrameBound::Offset(self.expression(e)?)),
+                        _ => Err(not_set(
+                            "spark.connect.Expression.Window.WindowFrame.FrameBoundary",
+                            &format!("{side}_BOUNDARY_NOT_SET"),
+                        )),
+                    }
+                };
+                Some(krishiv_plan::WindowFrame {
+                    units,
+                    lower: bound(lower.as_deref(), "LOWER", FrameBound::UnboundedPreceding)?,
+                    upper: bound(upper.as_deref(), "UPPER", FrameBound::UnboundedFollowing)?,
+                })
+            }
+        };
+        Ok(ExprNode::Window(WindowExpr {
+            function,
+            window: WindowSpecRef::Spec(WindowSpec {
+                partition_by,
+                order_by,
+                frame,
+            }),
+        }))
+    }
+
     /// A sort key. As in Spark, anything but `SORT_DIRECTION_ASCENDING` is
     /// descending and anything but `SORT_NULLS_FIRST` is nulls last, so a
     /// key that leaves them unspecified sorts `DESC NULLS LAST`.
@@ -389,4 +527,43 @@ fn collate_call(name: &str, distinct: bool, args: &[Arc<Expr>]) -> Result<Option
         collation: krishiv_types::Collation::parse(text)?,
         name: text.clone(),
     }))
+}
+
+/// Whether a column reference `name` (without a plan id) would be bound to one of the lambda parameters
+/// `params`: the analyzer matches the name, or the first part of a longer one, ignoring case unless the
+/// session is case sensitive (an extra refusal there is safe).
+fn names_lambda_param(params: &[String], name: &[String]) -> bool {
+    name.first()
+        .is_some_and(|first| params.iter().any(|p| p.eq_ignore_ascii_case(first)))
+}
+
+/// Whether `e` holds a column reference without a plan id that [`names_lambda_param`] says the analyzer
+/// would bind to a lambda parameter.
+fn captures_lambda_param(params: &[String], e: &Arc<Expr>) -> bool {
+    if let ExprNode::Column(c) = &e.node
+        && c.plan_id.is_none()
+        && names_lambda_param(params, &c.name)
+    {
+        return true;
+    }
+    // A nested lambda's own parameters shadow outer names of the same spelling (exact match: a
+    // case-insensitive one could hide a real capture in a case-sensitive session).
+    if let ExprNode::Lambda { params: inner, .. } = &e.node {
+        let outer: Vec<String> = params
+            .iter()
+            .filter(|p| !inner.iter().any(|i| i.name == **p))
+            .cloned()
+            .collect();
+        let mut found = false;
+        e.for_each_child(&mut |child| found = found || captures_lambda_param(&outer, child));
+        return found;
+    }
+    let mut found = false;
+    e.for_each_child(&mut |child| found = found || captures_lambda_param(params, child));
+    found
+}
+
+/// The refusal of a captured column named as a lambda parameter.
+fn lambda_capture() -> KrishivError {
+    super::errors::unsupported("a column in a lambda body named as a lambda parameter")
 }

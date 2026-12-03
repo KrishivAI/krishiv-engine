@@ -622,6 +622,17 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "filters":[],
 "warnings":[]}
 
+-- CreatePersistedFunction: CREATE FUNCTION f AS 'python' USING PYTHON 'f'
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"DDL",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"namespace","name":["spark_catalog","default"],"display":"namespace `spark_catalog`.`default`","privilege":"CREATE","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
 -- DropFunction: DROP FUNCTION f
 {"schema_version":"krishiv.analyze.v1",
 "statement_class":"DDL",
@@ -1387,6 +1398,18 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "partial":false,
 "securables":[{"kind":"table","name":["spark_catalog","default","t"],"display":"table `spark_catalog`.`default`.`t`","privilege":"SELECT","columns":[]},
   {"kind":"table","name":["spark_catalog","default","t"],"display":"table `spark_catalog`.`default`.`t`","privilege":"MODIFY","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- AnalyzeTables: ANALYZE TABLES IN db COMPUTE STATISTICS
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"WRITE",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"namespace","name":["spark_catalog","db"],"display":"namespace `spark_catalog`.`db`","privilege":"SELECT","columns":[]},
+  {"kind":"namespace","name":["spark_catalog","db"],"display":"namespace `spark_catalog`.`db`","privilege":"MODIFY","columns":[]}],
 "output_schema":[],
 "lineage":[],
 "filters":[],

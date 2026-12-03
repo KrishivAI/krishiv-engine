@@ -163,6 +163,9 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["binary_output_style"]
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
+    assert_eq!(message("second_offsets").features, ["second_offsets"]);
+    // Dropping the seconds is what a reader without the feature does, so it lists none.
+    assert!(message("no_second_offsets").features.is_empty());
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
@@ -547,6 +550,42 @@ fn constructs_map_to_one_feature_or_the_baseline() {
         );
     }
     for f in [
+        krishiv_exec::aggregate::AggregateFunction::KllSketchAgg {
+            ty: krishiv_exec::aggregate::KllType::Bigint,
+            k: 200,
+        },
+        krishiv_exec::aggregate::AggregateFunction::KllMergeAgg {
+            ty: krishiv_exec::aggregate::KllType::Double,
+            k: None,
+        },
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::KllSketchAggregates)
+        );
+    }
+    for f in [
+        krishiv_exec::aggregate::AggregateFunction::TupleSketchAgg {
+            integer: false,
+            lg_nom: 12,
+            mode: krishiv_exec::aggregate::TupleMode::Sum,
+        },
+        krishiv_exec::aggregate::AggregateFunction::TupleUnionAgg {
+            integer: true,
+            lg_nom: 12,
+            mode: krishiv_exec::aggregate::TupleMode::Min,
+        },
+        krishiv_exec::aggregate::AggregateFunction::TupleIntersectionAgg {
+            integer: false,
+            mode: krishiv_exec::aggregate::TupleMode::Max,
+        },
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::TupleSketchAggregates)
+        );
+    }
+    for f in [
         krishiv_exec::aggregate::AggregateFunction::ThetaSketchAgg { lg_nom: 12 },
         krishiv_exec::aggregate::AggregateFunction::ThetaUnionAgg { lg_nom: 12 },
         krishiv_exec::aggregate::AggregateFunction::ThetaIntersectionAgg,
@@ -556,6 +595,16 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             Some(Feature::ThetaSketchAggregates)
         );
     }
+    assert_eq!(
+        feature_of(Construct::AggregateFunction(
+            &krishiv_exec::aggregate::AggregateFunction::CountMinSketch {
+                depth: 3,
+                width: 4,
+                seed: 1,
+            }
+        )),
+        Some(Feature::CountMinSketchAggregate)
+    );
     assert_eq!(
         feature_of(Construct::AggregateFunction(
             &krishiv_exec::aggregate::AggregateFunction::CovarPop
@@ -729,6 +778,22 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         }
     );
     assert_eq!(ReaderFeatures::default(), ReaderFeatures::all());
+    // A reader without `second_offsets` would drop an offset's seconds.
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "second_offsets")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["second_offsets".to_owned()]
+        }
+    );
     // A reader without `partial_aggregate` refuses states computed below a
     // join.
     let bytes = encode(
@@ -1065,6 +1130,9 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
         ("aggregate_bitmaps", "bitmap_aggregates"),
         ("aggregate_hll_sketches", "hll_sketch_aggregates"),
         ("aggregate_theta_sketches", "theta_sketch_aggregates"),
+        ("aggregate_kll_sketches", "kll_sketch_aggregates"),
+        ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
+        ("aggregate_count_min_sketch", "count_min_sketch_aggregate"),
         ("aggregate_moments", "moment_aggregates"),
         ("aggregate_any_value", "any_value_by_aggregates"),
         ("aggregate_max_min_by", "any_value_by_aggregates"),
@@ -1551,6 +1619,65 @@ fn nanosecond_time_needs_its_feature() {
         decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
         CodecError::UnsupportedFeatures {
             missing: vec!["time_precision_nanos".to_owned()]
+        }
+    );
+}
+
+#[test]
+fn nanosecond_timestamps_need_their_feature() {
+    use krishiv_types::DataType;
+    // TIMESTAMP_LTZ(7..9) / TIMESTAMP_NTZ(7..9) need `timestamp_nanos_types`; an older reader
+    // refuses the plan by feature, not as a corrupt type.
+    let m = message("timestamp_nanos");
+    assert!(
+        m.features.contains(&"timestamp_nanos_types".to_owned()),
+        "{:?}",
+        m.features
+    );
+    for p in 7..=9 {
+        for t in [
+            DataType::TimestampNanos { precision: p },
+            DataType::TimestampNtzNanos { precision: p },
+        ] {
+            assert_eq!(
+                feature_of(Construct::Type(&t)),
+                Some(Feature::TimestampNanosTypes),
+                "{t:?}"
+            );
+        }
+    }
+    for t in [DataType::Timestamp, DataType::TimestampNtz] {
+        assert_eq!(feature_of(Construct::Type(&t)), None, "{t:?}");
+    }
+    for tz in [None, Some("UTC".into())] {
+        assert_eq!(
+            feature_of(Construct::ArrowType(&arrow_schema::DataType::Timestamp(
+                arrow_schema::TimeUnit::Nanosecond,
+                tz.clone(),
+            ))),
+            Some(Feature::TimestampNanosTypes)
+        );
+        assert_eq!(
+            feature_of(Construct::ArrowType(&arrow_schema::DataType::Timestamp(
+                arrow_schema::TimeUnit::Microsecond,
+                tz,
+            ))),
+            None
+        );
+    }
+    assert_eq!(Feature::TimestampNanosTypes.kind(), FeatureKind::Semantic);
+    assert_eq!(Feature::TimestampNanosTypes.legacy_level(), 6);
+    let bytes = m.encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::TimestampNanosTypes),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["timestamp_nanos_types".to_owned()]
         }
     );
 }
@@ -3086,4 +3213,27 @@ fn a_udt_whose_storage_is_too_deep_for_the_decoder_does_not_encode() {
         encode(&plan_with(udt_over(deepest + 1))),
         Err(CodecError::Unsupported(_))
     ));
+}
+
+#[test]
+fn second_offsets_absent_from_older_bytes_keeps_their_meaning() {
+    // This build writes the setting only where it matters: true for a `to_json` call under the
+    // Spark 4 default, false under the 3.5 profile, nothing for a plan without the calls.
+    let m = message("second_offsets");
+    assert_eq!(m.env.as_ref().unwrap().second_offsets, Some(true));
+    assert_eq!(
+        message("no_second_offsets").env.unwrap().second_offsets,
+        Some(false)
+    );
+    assert_eq!(message("scan").env.unwrap().second_offsets, None);
+    // Bytes written before the field: the call dropped an offset's seconds, and still does.
+    let mut older = m;
+    older.env.as_mut().unwrap().second_offsets = None;
+    older.features.clear();
+    older.min_reader_version = message("scan").min_reader_version;
+    let plan = decode(&older.encode_to_vec()).unwrap();
+    assert!(plan.env().no_second_offsets);
+    // A plan without the calls decodes to the current default, so it round-trips.
+    let plan = decode(&message("scan").encode_to_vec()).unwrap();
+    assert!(!plan.env().no_second_offsets);
 }

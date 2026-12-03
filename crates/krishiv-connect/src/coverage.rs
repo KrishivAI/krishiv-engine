@@ -17,7 +17,8 @@ pub enum Status {
     Done,
     /// Translated, with the named fields refused.
     Partial,
-    /// Not translated yet: answers `INVALID_ONE_OF_FIELD_NOT_SUPPORTED`.
+    /// Not translated yet: answers `INVALID_ONE_OF_FIELD_NOT_SUPPORTED`, unless the row's
+    /// [`Coverage::refused`] names the arm's own `KRISHIV_UNSUPPORTED_FEATURE` refusal.
     Missing,
     /// Never translated (decision 11 or a later phase): the same answer.
     OutOfScope,
@@ -47,7 +48,7 @@ pub struct Coverage {
     pub number: u32,
     /// The status.
     pub status: Status,
-    /// The fields refused, for `Partial`.
+    /// The fields refused, for `Partial`; for `Missing`, the refusal that names the feature.
     pub refused: &'static str,
     /// What the arm lowers to in the IR.
     pub target: &'static str,
@@ -103,18 +104,18 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
     SetOp => ("set_op", 6, Done, "", "SetOp / Union (by name, allow missing) / Distinct", "P3-T012", 1),
     Sort => ("sort", 7, Done, "", "Sort", "P2-T091a", 0),
     Limit => ("limit", 8, Done, "", "Limit", "P2-T091a", 0),
-    Aggregate => ("aggregate", 9, Partial, "GROUP_TYPE_PIVOT", "Aggregate; pivot → Pivot (exists)", "P3-T012", 2),
-    Sql => ("sql", 10, Partial, "DataFrame arguments (with_relations)", "Sql; the with_relations form (#41) for DataFrame arguments", "P3-T012", 4),
+    Aggregate => ("aggregate", 9, Partial, "a pivot without values over array, struct, interval, time, variant, geo or map values (Spark needs an orderable type, so it refuses map, variant and geo itself; the host has no literal for the rest yet)", "Aggregate; a pivot without values asks the host for them (`LocalRequest::PivotValues`: Spark's `collectPivotValues`, `execute/pivot_values.rs`); pivot → Project (grouping keys, the pivot column's copy, the columns the aggregates read) under Pivot (krishiv_plan::grouped_pivot, as the DataFrame API)", "P3-T012", 2),
+    Sql => ("sql", 10, Done, "", "Sql; parameters are bound into the text as literals; the with_relations form (#41) for DataFrame arguments", "P3-T012", 4),
     LocalRelation => ("local_relation", 11, Done, "", "Read(ReadSource::Local) from the Arrow IPC data plus the DDL or JSON schema (createDataFrame), built by the host before translation (TranslateConf::local_relations); no data and no schema is SCHEMA_REQUIRED_FOR_LOCAL_RELATION; the inline size is bounded by the gRPC message limit", "P3-T012a", 1),
     Sample => ("sample", 12, Partial, "with_replacement (Poisson) and deterministic_order (randomSplit)", "Sample (Bernoulli, seed or one drawn per plan, Spark's XORShiftRandom order); Poisson needs a new IR field; deterministic_order needs the per-partition sort", "P3-T012", 3),
     Offset => ("offset", 13, Done, "", "Offset", "P2-T091a", 0),
-    Deduplicate => ("deduplicate", 14, Partial, "a column subset and within_watermark", "Distinct (all columns); a subset is Aggregate with first per non-key column and needs the input columns (analyzer node); within_watermark → P4", "P3-T012", 3),
+    Deduplicate => ("deduplicate", 14, Partial, "within_watermark", "Distinct (all columns); a column subset is ColumnNames Deduplicate (analyzer: aggregate with first per non-key column); within_watermark → P4", "P3-T012", 3),
     Range => ("range", 15, Done, "", "Range", "P2-T091a", 0),
     SubqueryAlias => ("subquery_alias", 16, Done, "", "SubqueryAlias; the qualifier and the alias are the alias parts joined by ALIAS_PART_SEP", "P3-T012", 1),
     Repartition => ("repartition", 17, Partial, "the partition count (spark_partition_id, getNumPartitions)", "Hint(REPARTITION n | COALESCE n): rows pass through unchanged; the count is not applied to the plan; each call adds the warning \"Hint REPARTITION(n) has no effect in a single-node plan.\" to the plan's warnings (Spark logs nothing; whether a client sees them is not checked)", "P3-T012", 3),
     ToDf => ("to_df", 18, Done, "", "ColumnNames(ToDf): the analyzer renames by position (count mismatch is the derived-table alias error)", "P3-T012", 4),
     WithColumnsRenamed => ("with_columns_renamed", 19, Partial, "rename_columns_map when its result depends on entry order (wire order is lost on decode)", "ColumnNames(Rename): the pairs in turn, case rule of the session, unknown names ignored", "P3-T012", 4),
-    ShowString => ("show_string", 20, Missing, "", "server-side: execute, then format as Spark's Dataset.showString (truncate, vertical); returns a one-row, one-column relation", "P3-T012", 4),
+    ShowString => ("show_string", 20, Missing, "", "the translator refuses it; the server answers a ROOT show_string itself (connect-server execute/show_string.rs: runs the input, ToPrettyString cells, truncate, vertical; AnalyzePlan of it is not done): execute, then format as Spark's Dataset.showString (truncate, vertical); returns a one-row, one-column relation", "P3-T012", 4),
     Drop => ("drop", 21, Partial, "columns that are qualified or tied to a DataFrame", "ColumnNames(Drop): by name; a plain one-part column expression resolves over the input (ambiguous is an error); unknown names ignored", "P3-T012", 4),
     Tail => ("tail", 22, Done, "", "Tail (the last n rows in plan order; not Sort + Limit); a negative n is INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE from the analyzer", "P3-T012", 3),
     WithColumns => ("with_columns", 23, Partial, "Alias.metadata", "WithColumns; metadata on the column field", "P3-T012", 4),
@@ -129,13 +130,13 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
     CoGroupMap => ("co_group_map", 32, Partial, "input_sorting_expressions, other_sorting_expressions, unequal key counts, Scala/Java functions (56K00), additional_includes", "CoGroupMap (cogroup applyInPandas 206, applyInArrow 210) over the PythonUdfRef the server's UdfHost names (Usage on System(udf), as for inline UDFs); nondeterministic UDF refused at analysis; runs on the session's Python workers", "P3-T014", 6),
     WithWatermark => ("with_watermark", 33, OutOfScope, "", "P4", "", 0),
     ApplyInPandasWithState => ("apply_in_pandas_with_state", 34, OutOfScope, "", "P4", "", 0),
-    HtmlString => ("html_string", 35, Missing, "", "as show_string, HTML form", "P3-T012", 4),
+    HtmlString => ("html_string", 35, Missing, "", "as show_string, HTML form (served by the server as a ROOT, not translated)", "P3-T012", 4),
     CachedLocalRelation => ("cached_local_relation", 36, Done, "", "Read(ReadSource::Local) through the same host request as local_relation; the host reads the session's own cache/<hash> artifact (CANNOT_FIND_CACHED_LOCAL_RELATION without one) and builds it as an inline local_relation", "P3-T012", 7),
     CachedRemoteRelation => ("cached_remote_relation", 37, Done, "", "a read of the reserved table `__krishiv_cached_remote.<id>`; the server resolves the id in its session (DATAFRAME_NOT_FOUND when absent) and splices the frame's plan in (`Session::from_plan_over`); a lazy checkpoint's rows are taken by the first analysis that reads it, AnalyzePlan included (Spark runs no job on analysis: a recorded difference); tests/cache.rs", "P3-T083", 7),
-    CommonInlineUserDefinedTableFunction => ("common_inline_user_defined_table_function", 38, Missing, "", "TableFunction with a Python UDTF (T014)", "P3-T014", 6),
+    CommonInlineUserDefinedTableFunction => ("common_inline_user_defined_table_function", 38, Missing, "all of it: KRISHIV_UNSUPPORTED_FEATURE (Python table functions)", "TableFunction with a Python UDTF (T014)", "P3-T014", 6),
     AsOfJoin => ("as_of_join", 39, Partial, "using_columns, the nearest direction, tolerance", "PlanNode::AsOfJoin, shared with the ASOF JOIN SQL syntax (Spark 4.3): inner and left, backward and forward, allow_exact_matches; run as the sort-merge as-of join; refused: floating-point values, TIMESTAMP values in a session time zone whose UTC offset ever decreases (a fixed offset such as UTC, or TIMESTAMP_NTZ, runs), and an integral or inexact decimal distance without ANSI", "P3-T012", 8),
     CommonInlineUserDefinedDataSource => ("common_inline_user_defined_data_source", 40, Missing, "", "the Python data source scan (T040)", "P3-T040", 6),
-    WithRelations => ("with_relations", 41, Missing, "", "Sql with DataFrame references → WithCte/CteRef; errors INVALID_WITH_RELATION_REFERENCE, INVALID_SQL_WITH_REFERENCES; a cached_remote_relation inside a subquery or with_relations is recorded by the translator but not spliced by Session::from_plan_over (it walks plan nodes, not expression subqueries): T012 must splice it", "P3-T012", 4),
+    WithRelations => ("with_relations", 41, Partial, "references around anything but SQL text (lateral joins, subqueries)", "Sql with DataFrame references → WithCte over the text; errors INVALID_WITH_RELATION_REFERENCE; a cached_remote_relation inside a subquery is recorded by the translator but not spliced by Session::from_plan_over (it walks plan nodes, not expression subqueries): T012 must splice it", "P3-T012", 4),
     Transpose => ("transpose", 42, Missing, "", "new Transpose (output schema depends on data; Spark resolves it in the analyzer)", "P3-T012", 3),
     UnresolvedTableValuedFunction => ("unresolved_table_valued_function", 43, Missing, "", "TableFunction", "P3-T012", 4),
     LateralJoin => ("lateral_join", 44, Missing, "", "Join with a lateral right side; the IR has no lateral flag, so this is new", "P3-T012", 8),
@@ -146,9 +147,9 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
     FillNa => ("fill_na", 90, Done, "", "ColumnNames(FillNa): the analyzer projects coalesce / nanvl of the cast value in the columns the value's type reaches; NA_FILL_VALUES_EMPTY, NA_FILL_VALUES_LENGTH_MISMATCH; several values are Spark's fillMap (every named column, the last value of a repeated name); a BYTE, SHORT, INT, FLOAT or DECIMAL value is accepted where Spark's one-value fill takes only Long, Double, String, Boolean", "P3-T012", 5),
     DropNa => ("drop_na", 91, Done, "", "ColumnNames(DropNa): the analyzer filters on the count of values that are neither NULL nor NaN (min_non_nulls, else every column of the subset); a nested field in the subset (`s.a`) is UNRESOLVED_COLUMN where Spark resolves it", "P3-T012", 5),
     Replace => ("replace", 92, Done, "", "ColumnNames(Replace): the analyzer projects CASE WHEN col = old THEN new per column the first old value's kind reaches (a Spark 4.0 run); a NULL or mixed-type old value is refused; the last pair of a repeated old value wins; named columns are resolved even with no pairs", "P3-T012", 5),
-    Summary => ("summary", 100, Missing, "", "lowering as Spark's StatFunctions.summary: Aggregate then a stack to rows", "P3-T012", 5),
-    Crosstab => ("crosstab", 101, Missing, "", "lowering: Aggregate count + Pivot", "P3-T012", 5),
-    Describe => ("describe", 102, Missing, "", "as summary with the fixed statistic list", "P3-T012", 5),
+    Summary => ("summary", 100, Done, "", "the server runs the aggregates of Spark's StatFunctions.summary and answers the rows", "P3-T012", 5),
+    Crosstab => ("crosstab", 101, Done, "", "the server counts the pairs and answers the table, as Spark's eager crosstab does", "P3-T012", 5),
+    Describe => ("describe", 102, Done, "", "as summary with the fixed statistic list", "P3-T012", 5),
     Cov => ("cov", 103, Partial, "a non-numeric column is answered when its values cast to double (Spark refuses by type; a value that is not a number is an error here, never 0.0)", "Aggregate of coalesce(covar_samp over NULL-as-0.0 doubles, 0.0), as StatFunctions.calculateCov (a Spark 4.0 run)", "P3-T012", 5),
     Corr => ("corr", 104, Partial, "method other than pearson; a non-numeric column is answered when its values cast to double (Spark refuses by type; a value that is not a number is an error here, never 0.0)", "Aggregate of coalesce(corr over NULL-as-0.0 doubles, NaN); recorded difference: zero variance is NaN (Spark 4.0 ANSI: DIVIDE_BY_ZERO)", "P3-T012", 5),
     ApproxQuantile => ("approx_quantile", 105, Missing, "", "Aggregate approx_percentile with relative error", "P3-T012", 5),
@@ -170,11 +171,11 @@ oneof! { expression, EXPRESSION_ROWS, expression::ExprType, "Expression.expr_typ
     Cast => ("cast", 7, Done, "", "Cast", "P2-T091a", 0),
     UnresolvedRegex => ("unresolved_regex", 8, Missing, "", "Star { regex } (the field exists)", "P3-T012", 2),
     SortOrder => ("sort_order", 9, Missing, "", "SortOrder, only inside Sort and Window", "P3-T012", 2),
-    LambdaFunction => ("lambda_function", 10, Missing, "", "Lambda", "P3-T012", 2),
-    Window => ("window", 11, Missing, "", "ExprNode::Window (frames: LOWER_BOUND_REQUIRED_IN_WINDOW_FRAME, UPPER_BOUND_…, WINDOW_FUNCTION_REQUIRED)", "P3-T012", 2),
+    LambdaFunction => ("lambda_function", 10, Partial, "a parameter with a qualified name; a body that reads a column named like a parameter (an attribute, `x.field` or `expr()` without a plan id) is refused with KRISHIV_UNSUPPORTED_FEATURE, since the analyzer would bind it to the parameter; a DataFrame column (df['x']) with a plan id still reads the column", "Lambda (the analyzer binds it as the argument of a higher-order function)", "P3-T012", 2),
+    Window => ("window", 11, Done, "", "ExprNode::Window", "P3-T012", 0),
     UnresolvedExtractValue => ("unresolved_extract_value", 12, Missing, "", "Field", "P3-T012", 2),
     UpdateFields => ("update_fields", 13, Missing, "", "UpdateFields", "P3-T012", 2),
-    UnresolvedNamedLambdaVariable => ("unresolved_named_lambda_variable", 14, Missing, "", "lambda-scoped Column (UNRESOLVED_NAMED_LAMBDA_VARIABLE_REQUIRES_NAME_PART)", "P3-T012", 2),
+    UnresolvedNamedLambdaVariable => ("unresolved_named_lambda_variable", 14, Done, "", "Column read by the lambda's binding (CONNECT_INVALID_PLAN.UNRESOLVED_NAMED_LAMBDA_VARIABLE_REQUIRES_NAME_PART without a name)", "P3-T012", 2),
     CommonInlineUserDefinedFunction => ("common_inline_user_defined_function", 15, Partial, "scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250, additional_includes", "Function over the session's encoded name of an unregistered Python UDF (PythonUdf), its payload registered with the session's UDF workers; Usage on System(udf) before any worker starts", "P3-T014", 6),
     CallFunction => ("call_function", 16, Done, "", "Function (as #3, by name)", "P3-T012", 1),
     NamedArgumentExpression => ("named_argument_expression", 17, Partial, "outside a function call's arguments", "FunctionCall.arg_names", "P3-T012", 1),
@@ -190,12 +191,12 @@ oneof! { command, COMMAND_ROWS, command::CommandType, "Command.command_type";
     WriteOperation => ("write_operation", 2, Partial, "clustering_columns, with_schema_evolution", "krishiv-session's DataFrameWriter (write_to_with: save; write_table_with: saveAsTable, insertInto), the facade's path; save() without a path takes the path option (_LEGACY_ERROR_TEMP_2050 without one); run by the server after the Write class check", "P3-T012", 11),
     CreateDataframeView => ("create_dataframe_view", 3, Done, "", "DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`)", "P3-T012", 4),
     WriteOperationV2 => ("write_operation_v2", 4, Partial, "with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session)", "krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check", "P3-T012", 11),
-    SqlCommand => ("sql_command", 5, Partial, "input of WithRelations form (group 4; the plain SQL input is supported); named and positional arguments (the analyzer refuses SQL parameters)", "spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL relation of a query; the server runs commands (execute.rs)", "P3-T012", 1),
+    SqlCommand => ("sql_command", 5, Partial, "a command (not a query) over DataFrame arguments", "spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL or WithRelations relation of a query; the server binds parameters and runs commands (execute.rs)", "P3-T012", 1),
     WriteStreamOperationStart => ("write_stream_operation_start", 6, OutOfScope, "", "P4", "", 0),
     StreamingQueryCommand => ("streaming_query_command", 7, OutOfScope, "", "P4", "", 0),
     GetResourcesCommand => ("get_resources_command", 8, Missing, "", "an empty resource map (single node, no executors)", "P3-T012", 4),
     StreamingQueryManagerCommand => ("streaming_query_manager_command", 9, OutOfScope, "", "P4", "", 0),
-    RegisterTableFunction => ("register_table_function", 10, Missing, "", "Python UDTF (T014)", "P3-T014", 6),
+    RegisterTableFunction => ("register_table_function", 10, Missing, "all of it: KRISHIV_UNSUPPORTED_FEATURE (Python table functions)", "Python UDTF (T014)", "P3-T014", 6),
     StreamingQueryListenerBusCommand => ("streaming_query_listener_bus_command", 11, OutOfScope, "", "P4", "", 0),
     RegisterDataSource => ("register_data_source", 12, Missing, "", "T040", "P3-T040", 6),
     CreateResourceProfileCommand => ("create_resource_profile_command", 13, Missing, "", "refusal: Krishiv has no stage-level resource profiles (an unsupported row; no IR)", "P3-T012", 4),
@@ -270,8 +271,8 @@ oneof! { literal, LITERAL_ROWS, expression::literal::LiteralType, "Expression.Li
     Struct => ("struct", 24, Done, "", "Literal::{Array,KeyValueMap,Struct}; the type is the root data_type, else the message\'s own type fields", "P3-T012a", 1),
     SpecializedArray => ("specialized_array", 25, Done, "", "Literal::{Array,KeyValueMap,Struct}; the type is the root data_type, else the message\'s own type fields", "P3-T012a", 1),
     Time => ("time", 26, Missing, "", "TIME literals wait for an IR value", "P3-T012", 1),
-    TimestampNtzNanos => ("timestamp_ntz_nanos", 29, Missing, "", "no IR type for nanosecond timestamps", "P3-T012", 1),
-    TimestampLtzNanos => ("timestamp_ltz_nanos", 30, Missing, "", "no IR type for nanosecond timestamps", "P3-T012", 1),
+    TimestampNtzNanos => ("timestamp_ntz_nanos", 29, Missing, "", "nanosecond timestamp literals wait for an IR value", "P3-T012", 1),
+    TimestampLtzNanos => ("timestamp_ltz_nanos", 30, Missing, "", "nanosecond timestamp literals wait for an IR value", "P3-T012", 1),
 }
 
 oneof! { data_kind, DATA_KIND_ROWS, data_type::Kind, "DataType.kind";
@@ -303,8 +304,8 @@ oneof! { data_kind, DATA_KIND_ROWS, data_type::Kind, "DataType.kind";
     Geography => ("geography", 27, Done, "", "DataType", "P2-T091a", 1),
     Unparsed => ("unparsed", 24, Missing, "", "a type string parsed by the SQL type parser", "P3-T012", 1),
     Time => ("time", 28, Done, "", "DataType", "P2-T091a", 1),
-    TimestampNtzNanos => ("timestamp_ntz_nanos", 29, Missing, "", "no IR type for nanosecond timestamps", "P3-T012", 1),
-    TimestampLtzNanos => ("timestamp_ltz_nanos", 30, Missing, "", "no IR type for nanosecond timestamps", "P3-T012", 1),
+    TimestampNtzNanos => ("timestamp_ntz_nanos", 29, Done, "", "DataType::TimestampNtzNanos / TimestampNanos (no precision is 9; 7..9, else INVALID_TIMESTAMP_PRECISION)", "P3-T090", 1),
+    TimestampLtzNanos => ("timestamp_ltz_nanos", 30, Done, "", "DataType::TimestampNtzNanos / TimestampNanos (no precision is 9; 7..9, else INVALID_TIMESTAMP_PRECISION)", "P3-T090", 1),
 }
 
 fn quote(s: &str) -> String {

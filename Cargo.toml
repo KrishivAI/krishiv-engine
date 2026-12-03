@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 # MSRV = latest stable (1.99) minus two minor releases.
 rust-version = "1.97"
@@ -124,6 +124,8 @@ async-trait = { version = "0.1.89", default-features = false }
 # For object_store's `if_unmodified_since` precondition, and the zone type of the Delta
 # evaluator's partition timestamps (chrono 0.4.45 comes with Arrow/object_store, ADR 0028).
 chrono = { version = "0.4.42", default-features = false }
+# The Windows system zone as an IANA name (the default session zone); already in the tree through chrono's `clock`.
+iana-time-zone = { version = "0.1.65", default-features = false }
 # Hive metastore client of `krishiv-catalogs` (feature `hive`): the plain runtime only. With default features off it adds
 # `varint-rs` and a second `ordered-float` to the tree; `hive_metastore` (volo/pilota) would add 28 crates (P3-T020b).
 thrift = { version = "0.25", default-features = false }
@@ -139,6 +141,10 @@ prost-types = { version = "0.14.4", default-features = false }
 # krishiv-sim only, test infrastructure.
 turmoil = { version = "0.7.2", default-features = false }
 pyo3 = { version = "0.30.1", default-features = false }
+# Node.js bindings (krishiv-node, design/node-engine-napi.md): Node-API through napi-rs 3, MIT.
+napi = { version = "3.16.3", default-features = false }
+napi-derive = { version = "3.7.2", default-features = false }
+napi-build = { version = "2.7.0", default-features = false }
 hashbrown = { version = "0.17", default-features = false }
 foldhash = { version = "0.2", default-features = false }
 # Theta sketches of Iceberg Puffin NDV (P3-T024) and the T086 sketch functions; owner approved 0.6.0 pinned exactly (needs-owner, 2026-11-12). Features are additive per crate.
@@ -147,6 +153,7 @@ datasketches = { version = "=0.6.0", default-features = false, features = ["thet
 md5 = { package = "md-5", version = "0.11", default-features = false }
 sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
+simdutf8 = { version = "0.1.5", default-features = false }
 libm = { version = "0.2", default-features = false }
 # AES of aes_encrypt / aes_decrypt (ADR 0042); krishiv-functions only.
 aes = { version = "0.9", default-features = false, features = ["zeroize"] }
@@ -284,3 +291,24 @@ panic = "unwind"
 inherits = "release"
 lto = "thin"
 codegen-units = 1
+
+# parquet 60.2.0 with one change: `Vec<T>::pad_nulls` moves a run of valid values with one copy
+# (to be offered upstream to apache/arrow-rs after the 0.3 tag). Tag 60.2.0 plus that commit, on the KrishivAI fork
+# (ADR 0028 update 2026-11-22). The Arrow 60.2.0 crates come from the same commit, which holds
+# their 60.2.0 sources unchanged, so there is one copy of each. Remove the whole table at the
+# first parquet release that carries the change.
+[patch.crates-io]
+arrow-arith = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-array = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-buffer = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-cast = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-cmp = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-data = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-ipc = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-json = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-ord = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-row = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-schema = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-select = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+arrow-string = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+parquet = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }

@@ -29,8 +29,8 @@ In this release, the server runs scalar Python UDFs in workers. Other UDF forms 
 - Linux. The sandbox uses Landlock and seccomp, which are Linux features. On a kernel without them, a server with
   `krishiv.udf.sandbox=on` refuses the UDF instead of running it unprotected.
 - Each worker interpreter (`krishiv.python.worker.executables`) needs Python 3.11 or later, `pyspark-client`
-  (or `pyspark`) of the same version as your client, `pyarrow` and `pandas`. The worker does not need the
-  `krishiv` package.
+  (or `pyspark`) of the same version as your client, `pyarrow` 18.0.0 or later (also with a PySpark 3.5 or 4.0
+  client, whose own minimum is lower) and `pandas`. The worker does not need the `krishiv` package.
 
 ## What the sandbox allows and blocks
 
@@ -51,7 +51,7 @@ A UDF that breaks a limit gets an error, and the worker is replaced. The server 
 |---|---|
 | `PYTHON_EXCEPTION` | Your function raised an exception. The message includes the Python traceback. The worker is reused. |
 | `KRISHIV_PYTHON_WORKER_EXITED` | The worker stopped unexpectedly, through a crash, a signal, a memory limit or a protocol error. The message gives the exit code or signal and the last lines of the worker's stderr. |
-| `KRISHIV_UDF_SANDBOX_UNAVAILABLE` | The sandbox is on, but this system cannot enforce it. |
+| `KRISHIV_UDF_SANDBOX_UNAVAILABLE` | The sandbox is on, but this system cannot enforce it, or a worker could not start inside it. The server log names the step that failed. Up to 0.3.0 a worker could fail this way at random under the default `krishiv.python.worker.memoryLimit`; on those releases, set it to `8g`. |
 | `PYTHON_VERSION_MISMATCH` | The client's PySpark version does not match the worker's. |
 
 ## Settings

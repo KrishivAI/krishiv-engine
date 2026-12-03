@@ -139,6 +139,27 @@ fn job<'a>(workflow: &'a str, name: &str) -> &'a str {
     &rest[..end]
 }
 
+/// The entries of the first `build-args: |` block of a job: the lines indented
+/// deeper than its key, trimmed; empty when the job has none.
+fn build_args_list(job: &str) -> Vec<&str> {
+    let mut lines = job.lines();
+    let Some(key) = lines.find(|l| l.trim() == "build-args: |") else {
+        return Vec::new();
+    };
+    let indent = key.len() - key.trim_start().len();
+    lines
+        .take_while(|l| l.len() - l.trim_start().len() > indent && !l.trim().is_empty())
+        .map(str::trim)
+        .collect()
+}
+
+#[test]
+fn build_args_list_reads_only_its_block() {
+    let job = "      - uses: x\n        with:\n          build-args: |\n            A=1\n            B=2\n          push: true\n      - run: |\n          C=3\n";
+    assert_eq!(build_args_list(job), ["A=1", "B=2"]);
+    assert!(build_args_list("      - run: |\n          A=1\n").is_empty());
+}
+
 #[test]
 fn ci_policy_wiring() {
     let ci = read(".github/workflows/ci.yml");
@@ -201,7 +222,12 @@ fn ci_policy_wiring() {
             "{name} must not run in the merge queue"
         );
     }
-    for name in ["miri-kernels", "miri-bridges", "wheels"] {
+    for name in [
+        "miri-kernels",
+        "miri-kernels-tests",
+        "miri-bridges",
+        "wheels",
+    ] {
         let body = job(&ci, name);
         assert!(
             body.contains("github.event_name != 'merge_group'"),
@@ -288,7 +314,7 @@ fn ci_policy_wiring() {
     // Main measurement: every commit, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
     for needle in [
-        "branches: [main]",
+        "cron: \"0 23 * * *\"",
         "group: main-measure-${{ github.sha }}",
         "cancel-in-progress: false",
         "cargo xtask budgets --build-time --measure-only",
@@ -360,7 +386,6 @@ fn ci_policy_wiring() {
     for needle in [
         "TARGET_SHA_FILE",
         "git show \"$BASE_SHA:$fallback_path\"",
-        "--event push",
         "--branch \"$branch\"",
     ] {
         assert!(select.contains(needle), "main-baseline.sh lacks {needle:?}");
@@ -436,14 +461,14 @@ fn ci_policy_wiring() {
     for needle in [
         "cargo xtask wheel-sizes dist --measure-only",
         "'wheel-sizes-main' || 'wheel-sizes'",
-        "retention-days: ${{ github.event_name == 'push' && 90 || 14 }}",
+        "retention-days: ${{ (github.event_name == 'push' || inputs.main_measure) && 90 || 14 }}",
         "git rev-parse HEAD^1 > \"$RUNNER_TEMP/wheel-sizes/measured-base-sha\"",
         "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}",
         // Nightly and manual runs are gated on main's measurement; a push
         // only reports the drift.
         "WORKFLOW: main-measure.yml",
         "git merge-base HEAD origin/main",
-        "continue-on-error: ${{ github.event_name == 'push' }}",
+        "continue-on-error: ${{ (github.event_name == 'push' || inputs.main_measure) }}",
         "actions: read",
     ] {
         assert!(wheels.contains(needle), "wheels.yml lacks {needle:?}");
@@ -798,7 +823,8 @@ fn security_workflows_are_wired() {
 }
 
 /// Commands and actions that publish or release something.
-const PUBLISH_MARKERS: [&str; 10] = [
+const PUBLISH_MARKERS: [&str; 11] = [
+    "docker/login-action",
     "gh-action-pypi-publish",
     "twine",
     "maturin publish",
@@ -857,10 +883,12 @@ fn release_publishing_is_manual_and_gated() {
         publishers,
         [
             "publish-crates.yml",
+            "publish-docker.yml",
             "publish-pypi.yml",
+            "publish-release-assets.yml",
             "publish-testpypi.yml"
         ],
-        "only the three gated publishing workflows may publish"
+        "only the five gated publishing workflows may publish"
     );
 
     for (file, env) in [
@@ -961,6 +989,94 @@ fn release_publishing_is_manual_and_gated() {
             }
         }
     }
+
+    // The image (owner 2026-11-23): manual dispatch, a `v*` tag only, the `ghcr` environment, after ci.yml.
+    let docker = read(".github/workflows/publish-docker.yml");
+    let triggers: Vec<&str> = docker
+        .lines()
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch:"],
+        "publish-docker.yml must run on manual dispatch only"
+    );
+    assert!(
+        docker.contains("startsWith(github.ref, 'refs/tags/v')")
+            && !docker.contains("refs/heads/main"),
+        "publish-docker.yml: only a v* tag may publish"
+    );
+    assert!(
+        job(&docker, "ci").contains("    uses: $/.github/workflows/ci.yml\n"),
+        "publish-docker.yml: the `ci` job must call ci.yml on this ref"
+    );
+    for build in ["build-amd64", "build-arm64"] {
+        let body = job(&docker, build);
+        assert!(
+            body.contains("    needs: ci\n"),
+            "publish-docker.yml: {build} must need the `ci` job"
+        );
+        // The digest is kept under the runner's temp dir and uploaded from the same place.
+        assert!(
+            body.contains("mkdir -p \"$RUNNER_TEMP/digests\"")
+                && body.contains("touch \"$RUNNER_TEMP/digests/${DIGEST#sha256:}\"")
+                && body.contains("path: ${{ runner.temp }}/digests/*"),
+            "publish-docker.yml: {build} must keep and upload its digest under RUNNER_TEMP/digests"
+        );
+        // The image reports the release commit, and the arm64 fat-LTO link needs swap (docker.yml's image-arm64).
+        assert!(
+            // One line, or one entry of a `build-args: |` list (build-amd64 adds KRISHIV_PGO_CHECK).
+            body.contains("build-args: KRISHIV_GIT_SHA=${{ github.sha }}\n")
+                || build_args_list(body).contains(&"KRISHIV_GIT_SHA=${{ github.sha }}"),
+            "publish-docker.yml: {build} passes KRISHIV_GIT_SHA"
+        );
+        assert!(
+            build != "build-arm64" || body.contains("sudo swapon /swap-link"),
+            "publish-docker.yml: build-arm64 provisions swap before the link"
+        );
+        // Attestation permissions belong to the publish job only.
+        assert!(
+            !body.contains("id-token:") && !body.contains("attestations:"),
+            "publish-docker.yml: {build} needs no attestation permissions"
+        );
+    }
+    assert!(
+        docker.matches("environment:\n      name: ghcr\n").count() == 3
+            && !docker.contains("secrets."),
+        "publish-docker.yml: every pushing job declares the ghcr environment; the run token is the only credential"
+    );
+
+    // The CLI binaries on the GitHub Release (owner 2026-11-23): manual dispatch, a `v*` tag only, the `release`
+    // environment, after ci.yml, no secret.
+    let assets = read(".github/workflows/publish-release-assets.yml");
+    let triggers: Vec<&str> = assets
+        .lines()
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch:"],
+        "publish-release-assets.yml must run on manual dispatch only"
+    );
+    assert!(
+        assets.contains("startsWith(github.ref, 'refs/tags/v')")
+            && !assets.contains("refs/heads/main"),
+        "publish-release-assets.yml: only a v* tag may publish"
+    );
+    assert!(
+        assets.contains("    uses: $/.github/workflows/ci.yml\n")
+            && assets.contains("    needs: ci\n")
+    );
+    assert!(
+        assets.contains("environment:\n      name: release\n") && !assets.contains("secrets."),
+        "publish-release-assets.yml: the publish job declares the release environment and holds no secret"
+    );
 
     // release-plz stays a dry run until the owner changes it.
     let plz = read("release-plz.toml");
@@ -1187,5 +1303,47 @@ fn workflow_lint_rejects_a_plain_value_ending_in_a_colon() {
             !found.iter().any(|v| v.contains("ends in a colon")),
             "{found:?}"
         );
+    }
+}
+
+/// macOS runners queue for hours (owner 2026-12-03): a pull request builds on them only with the `ci:macos`
+/// label; every other event always does.
+#[test]
+fn macos_jobs_need_the_label_on_pull_requests_only() {
+    const COND: &str = "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')";
+    let mut found = 0;
+    for entry in std::fs::read_dir(root().join(".github/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let Some((_, jobs)) = text.split_once("\njobs:\n") else {
+            continue;
+        };
+        let jobs = format!("\n{jobs}");
+        let names = jobs.lines().filter_map(|l| {
+            let name = l.strip_prefix("  ")?.strip_suffix(':')?;
+            (!name.starts_with([' ', '#'])).then_some(name)
+        });
+        for name in names {
+            let body = job(&jobs, name);
+            if !body.contains("runs-on: macos-") {
+                continue;
+            }
+            found += 1;
+            assert!(
+                body.contains(COND) || body.contains("needs: [main, addon-darwin-arm64]"),
+                "{}: job {name} runs on macOS in pull requests without the `ci:macos` label",
+                path.display()
+            );
+        }
+    }
+    assert!(found >= 4, "found {found} macOS jobs");
+    let sizes = std::fs::read_to_string(root().join(".github/workflows/wheels.yml")).unwrap();
+    let sizes = job(&sizes, "sizes");
+    for needle in [
+        "!cancelled()",
+        "needs.macos-arm64.result == 'success'",
+        "needs.macos-arm64.result == 'skipped' && github.event_name == 'pull_request'",
+    ] {
+        assert!(sizes.contains(needle), "wheels.yml sizes lacks {needle:?}");
     }
 }

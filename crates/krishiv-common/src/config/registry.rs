@@ -2,18 +2,20 @@
 //! The config entries. Add new entries here and to [`REGISTRY`].
 
 use super::registry_join::{
-    EXEC_COALESCE_INPUT, EXEC_JOIN_DIRECT_INDEX, EXEC_JOIN_FUSE_PROBE_SELECT,
-    EXEC_JOIN_IDLE_SPILL_AFTER, EXEC_JOIN_ROW_LAYOUT, EXEC_JOIN_SMJ_BUFFER_BYTES,
-    EXEC_JOIN_STRATEGY, SQL_ASOF_JOIN_ENABLED, SQL_SORT_MERGE_ASOF_JOIN_ENABLED,
+    EXEC_COALESCE_INPUT, EXEC_DATAFLOW_SCHEDULING, EXEC_JOIN_DIRECT_INDEX,
+    EXEC_JOIN_FUSE_PROBE_SELECT, EXEC_JOIN_IDLE_SPILL_AFTER, EXEC_JOIN_ROW_LAYOUT,
+    EXEC_JOIN_SMJ_BUFFER_BYTES, EXEC_JOIN_STRATEGY, SQL_ASOF_JOIN_ENABLED,
+    SQL_SORT_MERGE_ASOF_JOIN_ENABLED,
 };
 use std::borrow::Cow;
 use std::time::Duration;
 
 use super::{
     ConfigEntry, ConfigValue, Scope, SettableBy, ValueType,
-    agg_output_filter::EXEC_AGG_OUTPUT_FILTER, build_projection::EXEC_JOIN_BUILD_PROJECTION,
-    direct_keys::EXEC_AGG_DIRECT_KEYS, distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
-    join_cost::JOIN_COST, partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    agg_output_filter::EXEC_AGG_OUTPUT_FILTER, agg_top_n_bound::EXEC_AGG_TOP_N_BOUND,
+    build_projection::EXEC_JOIN_BUILD_PROJECTION, direct_keys::EXEC_AGG_DIRECT_KEYS,
+    distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE, join_cost::JOIN_COST,
+    partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
     scan_instance::EXEC_SCAN_INSTANCE_PROJECTION,
 };
 
@@ -54,8 +56,8 @@ pub use connect_client::{
     LOCAL_RELATION_CHUNK_SIZE_BYTES, LOCAL_RELATION_CHUNK_SIZE_ROWS, LOCAL_RELATION_SIZE_LIMIT,
     PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY, PANDAS_INFER_DICT_AS_MAP, PANDAS_STRUCT_HANDLING_MODE,
     PYSPARK_INFER_NESTED_DICT_AS_STRUCT, PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
-    PYSPARK_LEGACY_INFER_MAP_FROM_FIRST, REPL_EAGER_EVAL_ENABLED, REPL_EAGER_EVAL_MAX_NUM_ROWS,
-    REPL_EAGER_EVAL_TRUNCATE, SQL_TIMESTAMP_TYPE,
+    PYSPARK_LEGACY_INFER_MAP_FROM_FIRST, PYSPARK_PLOTTING_MAX_ROWS, REPL_EAGER_EVAL_ENABLED,
+    REPL_EAGER_EVAL_MAX_NUM_ROWS, REPL_EAGER_EVAL_TRUNCATE, SQL_TIMESTAMP_TYPE,
 };
 pub use lakehouse::{
     CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
@@ -69,7 +71,8 @@ pub use optimizer::{
     DERIVED_KEYS_ABOVE, DISCOVER_KEYS, DISCOVER_KEYS_TIMEOUT, EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
     PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER,
-    SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    SEMI_JOIN_THROUGH_JOIN, SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES,
+    SUBQUERY_AS_WINDOW,
 };
 pub use result_cache::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
 pub use runtime_filter::{
@@ -80,14 +83,15 @@ pub use runtime_filter::{
 };
 pub use runtime_filter_bloom::{
     RUNTIME_FILTER_BLOOM_AT_SCALE, RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_EQUATED_SITES,
-    RUNTIME_FILTER_RESIDUAL_BOUNDS,
+    RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
 };
 // Every public item of `server` is a config entry (Connect, Flight SQL, server).
 pub use server::*;
 pub use sql_session::{
-    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, MAP_KEY_DEDUP_POLICY, SCHEMA_LEVEL_COLLATIONS_ENABLED,
-    SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED, STORE_ASSIGNMENT_POLICY,
-    TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_PARQUET_INFER_EMPTY_FILES,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
+    MAP_KEY_DEDUP_POLICY, SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH,
+    SQL_PATH_ENABLED, STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
 };
 pub use ui_embed::{
     UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
@@ -103,6 +107,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &REPL_EAGER_EVAL_ENABLED,
     &REPL_EAGER_EVAL_MAX_NUM_ROWS,
     &REPL_EAGER_EVAL_TRUNCATE,
+    &PYSPARK_PLOTTING_MAX_ROWS,
     &LOCAL_RELATION_CACHE_THRESHOLD,
     &LOCAL_RELATION_SIZE_LIMIT,
     &LOCAL_RELATION_CHUNK_SIZE_ROWS,
@@ -116,6 +121,12 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &ARROW_USE_LARGE_VAR_TYPES,
     &ARROW_PYSPARK_SELF_DESTRUCT_ENABLED,
     &SESSION_TIME_ZONE,
+    &IO_TEXT_TIME_NANOS,
+    &IO_TEXT_INFER_TIME,
+    &TIME_TYPE,
+    &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_TEXT_SECOND_OFFSETS,
     &SQL_PATH_ENABLED,
     &SCHEMA_LEVEL_COLLATIONS_ENABLED,
     &TIME_TRAVEL_AT_SYNTAX_ENABLED,
@@ -130,6 +141,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EXEC_AGG_DIRECT_KEYS,
     &EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
     &EXEC_AGG_OUTPUT_FILTER,
+    &EXEC_AGG_TOP_N_BOUND,
     &EXEC_DEBUG_PLAN_ROUND_TRIP,
     &EXEC_JOIN_ROW_LAYOUT,
     &EXEC_JOIN_DIRECT_INDEX,
@@ -142,6 +154,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EXEC_JOIN_SHARED_BROADCAST_BYTES,
     &EXEC_JOIN_FUSE_PROBE_SELECT,
     &EXEC_COALESCE_INPUT,
+    &EXEC_DATAFLOW_SCHEDULING,
     &EXEC_JOIN_IDLE_SPILL_AFTER,
     &SQL_ASOF_JOIN_ENABLED,
     &SQL_SORT_MERGE_ASOF_JOIN_ENABLED,
@@ -210,6 +223,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &ROLLUP_FROM_PARENT,
     &SHARE_LITERAL_INSTANCES,
     &SEMI_ANTI_JOIN_ORDER,
+    &SEMI_JOIN_THROUGH_JOIN,
     &PRESERVED_SIDE_SEMI_JOIN,
     &JOIN_PRUNE_FIRST,
     &SPILL_DIR,
@@ -225,6 +239,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
     &RUNTIME_FILTER_EQUATED_SITES,
     &RUNTIME_FILTER_RESIDUAL_BOUNDS,
+    &RUNTIME_FILTER_SMALL_TABLE_WAIT,
     &IO_STRICT_OPTIONS,
     &FILES_MAX_PARTITION_BYTES,
     &FILES_OPEN_COST_IN_BYTES,
@@ -341,6 +356,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &CONNECT_SESSION_IDLE_TIMEOUT,
     &CONNECT_SESSION_MAINTENANCE_INTERVAL,
     &CONNECT_SESSION_TOMBSTONES,
+    &CONNECT_SPARK_PROFILE,
     &CONNECT_MAX_SESSIONS,
     &CONNECT_MAX_SESSIONS_PER_PRINCIPAL,
     &CONNECT_MAX_OPERATIONS_PER_SESSION,
@@ -361,6 +377,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &CONNECT_HTTP2_MAX_HEADER_LIST_BYTES,
     &CONNECT_HTTP2_MAX_PENDING_ACCEPT_RESETS,
     &SERVER_SHUTDOWN_TIMEOUT,
+    &SERVER_SQL_SUBSTITUTE_ENVIRONMENT,
     &SERVER_READINESS_INTERVAL,
     &SERVER_READINESS_TIMEOUT,
     &SERVER_READINESS_FAILURE_THRESHOLD,
@@ -563,9 +580,15 @@ pub static MEMORY_LIMIT: ConfigEntry = ConfigEntry {
     doc: "Memory available to query execution in this process: the limit of the root memory \
           pool. Operators reserve memory before allocating and spill when the limit is reached. \
           When unset: 80% of the effective memory limit (the tightest cgroup limit, else \
-          physical memory), or 2 GiB where that cannot be determined. A value above that \
-          effective limit is not honoured (the kernel would kill the process before the engine \
-          spills): the default is used instead, with a warning.",
+          physical memory), lowered so the pool plus what the process may hold beyond it (an \
+          eighth of the pool and 64 MiB) leaves at least 384 MiB, but never under half of it \
+          (so 512 MiB in a 1 GiB container, about 1.39 GiB in 2 GiB, 80% from about 4.4 GiB), \
+          or 2 GiB where that cannot be determined. A value above that effective limit is not \
+          honoured (the kernel would kill the process before the engine spills): the default is \
+          used instead, with a warning. A value at or just under the effective limit is honoured \
+          but leaves no room for the memory the process uses \
+          outside the pool (allocator overhead, memory used without a reservation), so the \
+          kernel can still kill the process: leave headroom, as the default does.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",

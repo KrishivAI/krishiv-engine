@@ -31,6 +31,7 @@ use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
+use crate::encode_sketch::count_min_expr;
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -105,7 +106,9 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         explain,
         explain_root,
         warnings: plan.warnings().to_vec(),
-        env: Some(env(plan.env())?),
+        // `plan_features` listed `second_offsets` exactly where the plan formats offsets and the
+        // session keeps their seconds, the one case the flag is written true.
+        env: Some(env(plan.env(), features.contains(&Feature::SecondOffsets))?),
         exprs: e.exprs,
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
@@ -157,7 +160,7 @@ fn index(n: usize) -> Result<u32> {
 
 /// The wire form of `env`. A Spark version the decoder does not accept (`decode.rs`: 4.0, 4.1
 /// and 4.3; absent is 4.2) is refused here, so no writer sends bytes its reader calls corrupt.
-fn env(env: &ExprEnv) -> Result<pb::ExprEnv> {
+fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
     if let Some(line) = env.spark_version.as_deref()
         && !matches!(line, "4.0" | "4.1" | "4.3")
     {
@@ -176,6 +179,13 @@ fn env(env: &ExprEnv) -> Result<pb::ExprEnv> {
         legacy_java_charsets: env.legacy_java_charsets.then_some(true),
         legacy_coding_error_action: env.legacy_coding_error_action.then_some(true),
         legacy_time_parser: env.legacy_time_parser.then_some(true),
+        // True only where it matters and is listed as a feature; false always, so a 3.5-profile
+        // plan decodes as it was written (absent is true for a plan without the calls).
+        second_offsets: if env.no_second_offsets {
+            Some(false)
+        } else {
+            formats_offsets.then_some(true)
+        },
         binary_output_style: env.binary_output_style.as_deref().map(str::to_owned),
         spark_version: env.spark_version.as_deref().map(str::to_owned),
     })
@@ -201,7 +211,7 @@ fn layout(layout: &[AttrId]) -> Vec<u64> {
     layout.iter().map(|a| a.0).collect()
 }
 
-fn indexes(v: &[usize]) -> Vec<u64> {
+pub(crate) fn indexes(v: &[usize]) -> Vec<u64> {
     v.iter().map(|i| *i as u64).collect()
 }
 
@@ -1272,10 +1282,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         } => *accuracy <= 0 || bad_percentages(percentages),
         AggregateFunction::ApproxCountDistinct { p } => !(4..=30).contains(p),
         AggregateFunction::HistogramNumeric { nb } => *nb < 2,
-        AggregateFunction::HllSketchAgg { lg_k } => !(4..=21).contains(lg_k),
-        AggregateFunction::ThetaSketchAgg { lg_nom }
-        | AggregateFunction::ThetaUnionAgg { lg_nom } => !(4..=26).contains(lg_nom),
-        _ => false,
+        f => crate::encode_sketch::bad_parameter(f),
     };
     if invalid {
         return Err(CodecError::Unsupported(
@@ -1412,70 +1419,20 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
                 nested,
             ));
         }
-        AggregateFunction::HllSketchAgg { lg_k } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::HllSketchAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_k),
-                a,
-                nested,
-            ));
+        AggregateFunction::HllSketchAgg { .. }
+        | AggregateFunction::HllUnionAgg { .. }
+        | AggregateFunction::ThetaSketchAgg { .. }
+        | AggregateFunction::ThetaUnionAgg { .. }
+        | AggregateFunction::ThetaIntersectionAgg
+        | AggregateFunction::KllSketchAgg { .. }
+        | AggregateFunction::KllMergeAgg { .. }
+        | AggregateFunction::TupleSketchAgg { .. }
+        | AggregateFunction::TupleUnionAgg { .. }
+        | AggregateFunction::TupleIntersectionAgg { .. } => {
+            return Ok(crate::encode_sketch::sketch_expr(a, nested));
         }
-        AggregateFunction::ThetaSketchAgg { lg_nom } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaSketchAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_nom),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaUnionAgg { lg_nom } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaUnionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_nom),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaIntersectionAgg => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaIntersectionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                0,
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::HllUnionAgg { allow_different } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::HllUnionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*allow_different),
-                a,
-                nested,
-            ));
+        AggregateFunction::CountMinSketch { depth, width, seed } => {
+            return Ok(count_min_expr(*depth, *width, *seed, a, nested));
         }
         AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
         AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),
@@ -1554,7 +1511,7 @@ fn udaf_call(call: &UdafCall, nested: &Cell<bool>) -> Result<pb::UdafCall> {
     clippy::too_many_arguments,
     reason = "one call site, every folded parameter"
 )]
-fn percentile_expr(
+pub(crate) fn percentile_expr(
     function: pb::AggregateFunction,
     percentages: &[f64],
     array: bool,
@@ -1759,6 +1716,12 @@ fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
         DataType::Timestamp => (Kind::Timestamp, 0, 0, 0),
         DataType::TimestampNtz => (Kind::TimestampNtz, 0, 0, 0),
         DataType::Time { precision } => (Kind::Time, u32::from(*precision), 0, 0),
+        DataType::TimestampNanos { precision } => {
+            (Kind::TimestampNanos, u32::from(*precision), 0, 0)
+        }
+        DataType::TimestampNtzNanos { precision } => {
+            (Kind::TimestampNtzNanos, u32::from(*precision), 0, 0)
+        }
         DataType::Geometry { srid } => (Kind::Geometry, 0, 0, srid.to_i32()),
         DataType::Geography { srid } => (Kind::Geography, 0, 0, srid.to_i32()),
         DataType::Variant => (Kind::Variant, 0, 0, 0),

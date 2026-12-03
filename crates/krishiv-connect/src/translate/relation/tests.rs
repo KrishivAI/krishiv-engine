@@ -850,12 +850,71 @@ fn an_aliased_grouping_key_groups_by_the_bare_expression() {
     );
 }
 
+fn pivot_of(values: Vec<Expression>) -> Relation {
+    relation(RelType::Aggregate(Box::new(pb::Aggregate {
+        input: input(),
+        group_type: 4,
+        grouping_expressions: vec![attr("a")],
+        aggregate_expressions: vec![func("sum", vec![attr("c")])],
+        pivot: Some(pb::aggregate::Pivot {
+            col: Some(attr("b")),
+            values: values
+                .into_iter()
+                .map(|v| match v.expr_type {
+                    Some(ExprType::Literal(l)) => l,
+                    other => panic!("not a literal: {other:?}"),
+                })
+                .collect(),
+        }),
+        ..pb::Aggregate::default()
+    })))
+}
+
+#[test]
+fn a_pivot_narrows_its_input_to_the_keys_the_pivot_column_and_what_the_aggregates_read() {
+    let shown = show(&pivot_of(vec![
+        lit(LiteralType::Integer(1)),
+        lit(LiteralType::Integer(2)),
+    ]));
+    assert!(shown.starts_with("Pivot"), "{shown}");
+    assert!(
+        shown.contains("Project [a, b AS __krishiv_pivot, c]"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("+- Read t\n"), "{shown}");
+    // The explicit values stay, in order (not [2, 1], not dropped).
+    let PlanNode::Pivot { values, .. } = node(&pivot_of(vec![
+        lit(LiteralType::Integer(1)),
+        lit(LiteralType::Integer(2)),
+    ])) else {
+        panic!("not a pivot")
+    };
+    let kept: Vec<String> = values
+        .iter()
+        .map(|v| {
+            format!(
+                "{:?}",
+                v.exprs.iter().map(ToString::to_string).collect::<Vec<_>>()
+            )
+        })
+        .collect();
+    assert_eq!(kept, [r#"["1"]"#, r#"["2"]"#]);
+}
+
+#[test]
+fn a_pivot_without_values_is_refused_without_a_host() {
+    let e = fails(translate(&pivot_of(vec![])));
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(e.message().contains("pivot without values"));
+}
+
 #[test]
 fn aggregate_errors() {
     let pivot = aggregate_of(4, vec![attr("a")], vec![]);
-    let e = fails(translate(&pivot));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.message().contains("pivot"));
+    assert_eq!(
+        code(&pivot),
+        ErrorClass::ConnectInvalidPlanAggregateWithPivotRequiresPivot
+    );
     let unspecified = aggregate_of(0, vec![], vec![]);
     assert_eq!(
         code(&unspecified),
@@ -1011,7 +1070,6 @@ fn unsupported_relations_are_named() {
     for (kind, name) in [
         (RelType::ShowString(Box::default()), "SHOW_STRING(20)"),
         (RelType::Transpose(Box::default()), "TRANSPOSE(42)"),
-        (RelType::WithRelations(Box::default()), "WITH_RELATIONS(41)"),
     ] {
         let r = relation(kind);
         let e = fails(translate(&r));
@@ -1028,6 +1086,41 @@ fn unsupported_relations_are_named() {
             e.message()
         );
     }
+}
+
+#[test]
+fn sql_over_data_frames_is_a_with_definition_around_the_text() {
+    let sql = relation(RelType::Sql(pb::Sql {
+        query: "SELECT * FROM t0".to_owned(),
+        ..Default::default()
+    }));
+    let reference = relation(RelType::SubqueryAlias(Box::new(pb::SubqueryAlias {
+        input: Some(Box::new(read_table("src"))),
+        alias: "t0".to_owned(),
+        qualifier: Vec::new(),
+    })));
+    let with = |root: pb::Relation, references: Vec<pb::Relation>| {
+        relation(RelType::WithRelations(Box::new(pb::WithRelations {
+            root: Some(Box::new(root)),
+            references,
+        })))
+    };
+    let plan = translate(&with(sql.clone(), vec![reference])).expect("translates");
+    let PlanNode::WithCte { input, ctes } = &plan.root().node else {
+        panic!("{plan}");
+    };
+    assert!(matches!(input.node, PlanNode::Sql { .. }), "{plan}");
+    assert_eq!(ctes.len(), 1);
+    assert_eq!(ctes[0].name, "t0");
+    // A reference that names nothing is Spark's error.
+    let e = fails(translate(&with(sql, vec![read_table("src")])));
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::ConnectInvalidPlanInvalidWithRelationReference
+    );
+    // Only SQL text reads references.
+    let e = fails(translate(&with(read_table("src"), Vec::new())));
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
 }
 
 // ---- secrets ---------------------------------------------------------------------------------
@@ -1280,12 +1373,20 @@ fn deduplicate_over_all_columns_is_distinct() {
         code(&bad_input),
         ErrorClass::ConnectInvalidPlanDeduplicateRequiresColumnsOrAll
     );
-    for unsupported in [
-        dedup(None, &["a"], None),
-        dedup(Some(true), &[], Some(true)),
-    ] {
-        assert_eq!(code(&unsupported), ErrorClass::KrishivUnsupportedFeature);
-    }
+    // A subset is a node the analyzer lowers over the input's columns.
+    let PlanNode::ColumnNames { op, .. } = node(&dedup(None, &["a"], None)) else {
+        panic!("a subset is a ColumnNames node");
+    };
+    assert_eq!(
+        op,
+        ColumnNamesOp::Deduplicate {
+            subset: vec!["a".to_owned()]
+        }
+    );
+    assert_eq!(
+        code(&dedup(Some(true), &[], Some(true))),
+        ErrorClass::KrishivUnsupportedFeature
+    );
 }
 
 #[test]

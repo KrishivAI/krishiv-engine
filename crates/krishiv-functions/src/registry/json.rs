@@ -28,7 +28,9 @@ use krishiv_types::{
 use super::Execution;
 use super::defs::Spec;
 use super::defs::{exact, scalar};
-use crate::signature::{ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs};
+use crate::signature::{
+    ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs, SparkProfile,
+};
 
 /// Every JSON function: the schema reads as Spark's DDL (a bare field list
 /// is wrapped in `struct<...>`), the options as Spark's JSON data source
@@ -129,6 +131,25 @@ fn schema_of_json(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
         }
         .into());
     }
+    // Spark 4.3.0 types the call as `ExpectsInputTypes` (a plain `STRING`:
+    // an `INT`, a `BINARY` and a collated string are all refused); before
+    // 4.3 a foldable non-string reaches the evaluator and fails with a
+    // `ClassCastException`, which is no error class to match. A column or
+    // `NULL` is refused above, first, as Spark orders its checks.
+    if c.profile() >= SparkProfile::V4_3
+        && let Some(input) = c.data_type(0)
+        && *input != DataType::String
+    {
+        return Err(DatatypeMismatchUnexpectedInputType {
+            // Spark shows the call with its first argument only.
+            sql_expr: format!("\"schema_of_json({})\"", c.sql(0).unwrap_or_default()),
+            param_index: "first".to_owned(),
+            required_type: InputType::Exact(DataType::String).sql(),
+            input_sql: format!("\"{}\"", c.sql(0).unwrap_or_default()),
+            input_type: format!("\"{}\"", input.sql()),
+        }
+        .into());
+    }
     check_options(c, 1)?;
     super::defs::string(c)
 }
@@ -180,7 +201,7 @@ fn from_json(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
             .into());
         }
     };
-    let parsed = parse_json_schema_in(&schema, grammar_of(c.profile()))?;
+    let parsed = parse_json_schema_in(&schema, c.type_grammar())?;
     if holds_variant(&parsed) {
         // Spark reads a JSON value as a variant there; the reader does not yet.
         return Err(KrishivUnsupportedFeature {
@@ -212,7 +233,8 @@ fn from_json(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
         .into());
     }
     check_options(c, 2)?;
-    Ok(ArgType::new(parsed, true))
+    // Spark reads into `schema.asNullable`.
+    Ok(ArgType::new(parsed.as_nullable(), true))
 }
 
 /// Whether `t` is or holds a variant at any depth.
@@ -241,20 +263,10 @@ fn has_non_string_map_key(t: &DataType) -> bool {
     }
 }
 
-/// Parses a `from_json` schema: a data type, or a bare struct field list
-/// (which Spark accepts without `struct<...>`). The direct parse's error
-/// is reported when the wrapped parse fails too.
-pub(crate) fn parse_json_schema(schema: &str) -> Result<DataType, KrishivError> {
-    parse_json_schema_in(schema, TypeGrammar::default())
-}
-
-/// The type grammar of `profile` (Spark 4.3's from 4.3 on).
-pub(crate) fn grammar_of(profile: crate::signature::SparkProfile) -> TypeGrammar {
-    TypeGrammar::new(profile >= crate::signature::SparkProfile::V4_3)
-}
-
-/// [`parse_json_schema`] under `grammar` (Spark 4.2 refuses `TIME(7..=9)` and has no
-/// `TIMESTAMP_NTZ(p)`).
+/// Parses a `from_json` schema under `grammar` (Spark 4.2 refuses `TIME(7..=9)` and has no
+/// `TIMESTAMP_NTZ(p)`; 4.3 has the nanosecond types only when they are enabled): a data type, or a
+/// bare struct field list (which Spark accepts without `struct<...>`). The direct parse's error is
+/// reported when the wrapped parse fails too.
 pub(crate) fn parse_json_schema_in(
     schema: &str,
     grammar: TypeGrammar,

@@ -2,12 +2,20 @@
 //! Schema inference (Spark's `JsonInferSchema`), with `samplingRatio`
 //! reproducing Spark's row sampling.
 
+use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use bytes::Bytes;
 use futures::future::BoxFuture;
+use futures::{StreamExt, TryStreamExt};
 use krishiv_kernels::datetime_pattern::Purpose;
+use krishiv_kernels::json::decimal::{
+    LONG_DECIMAL, NumberDecimal, is_not_decimal, merge_decimals, number_decimal, string_decimal,
+};
 use krishiv_kernels::text::java_parse_long;
+use krishiv_memory::Reservation;
 
 use super::decode::{JVal, Reason, Top, parse_line, parse_next};
 use super::options::{JsonOptions, sampling_ratio};
@@ -18,6 +26,7 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
 use crate::text::Datetimes;
+use crate::text::drive::{InferPartition, infer_partition};
 use crate::text::reader::{LineReader, ReadChunk, WholeReader};
 use krishiv_common::error::{
     ColumnAlreadyExists, InvalidJsonRecordType, MalformedRecordInParsingWithoutSuggestion,
@@ -32,6 +41,10 @@ enum Ty {
     Decimal(u8, i8),
     Double,
     Timestamp,
+    /// `TIMESTAMP_NTZ`.
+    Ntz,
+    /// `TIME(6)`.
+    Time,
     Str,
     /// A struct, its fields sorted by name as Spark's `inferField` sorts
     /// them (`String.compareTo`, UTF-16 order).
@@ -49,7 +62,7 @@ fn java_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// tightest common type of numbers, structs merged field by field, arrays
 /// by element type, anything else a string.
 fn compatible(a: Ty, b: Ty) -> Ty {
-    use Ty::{Array, Decimal, Double, Long, Null, Str, Struct};
+    use Ty::{Array, Decimal, Double, Long, Ntz, Null, Str, Struct, Timestamp};
     if a == b {
         return a;
     }
@@ -58,23 +71,19 @@ fn compatible(a: Ty, b: Ty) -> Ty {
         (Struct(f1), Struct(f2)) => Struct(merge_fields(f1, f2)),
         (Array(e1), Array(e2)) => Array(Box::new(compatible(*e1, *e2))),
         (Double, Long | Decimal(_, _)) | (Long | Decimal(_, _), Double) => Double,
-        (Decimal(p, s), Decimal(q, r)) => merge_decimals(p, s, q, r),
+        (Ntz, Timestamp) | (Timestamp, Ntz) => Timestamp,
+        (Decimal(p, s), Decimal(q, r)) => decimal_or_double((p, s), (q, r)),
         // An integral type merges as the decimal that holds it (`Long` is
         // `DECIMAL(20, 0)`).
-        (Long, Decimal(p, s)) | (Decimal(p, s), Long) => merge_decimals(20, 0, p, s),
+        (Long, Decimal(p, s)) | (Decimal(p, s), Long) => decimal_or_double(LONG_DECIMAL, (p, s)),
         _ => Str,
     }
 }
 
-/// The decimal that holds both `(p, s)` and `(q, r)`, or `Double` when it
-/// would need more than 38 digits (as Spark's `findTightestCommonType`).
-fn merge_decimals(p: u8, s: i8, q: u8, r: i8) -> Ty {
-    let scale = s.max(r);
-    let range = (i16::from(p) - i16::from(s)).max(i16::from(q) - i16::from(r));
-    match u8::try_from(range + i16::from(scale)) {
-        Ok(precision) if precision <= 38 => Ty::Decimal(precision, scale),
-        _ => Ty::Double,
-    }
+/// The decimal that holds both, or `Double` when it would need more than 38
+/// digits (Spark's `compatibleType`).
+fn decimal_or_double(a: (u8, i8), b: (u8, i8)) -> Ty {
+    merge_decimals(a, b).map_or(Ty::Double, |(p, s)| Ty::Decimal(p, s))
 }
 
 /// Two name-sorted field lists merged, as Spark merges sorted structs.
@@ -148,15 +157,22 @@ impl Root<'_> {
         part: Option<Ty>,
         rec: &Result<Top, Reason>,
     ) -> FormatResult<Option<Ty>> {
-        let t = match rec {
-            Ok(Top::Object(o)) => inf.object(&o.fields),
-            Ok(Top::Array(items)) => Ty::Array(Box::new(
-                items
-                    .iter()
-                    .fold(Ty::Null, |t, v| compatible(t, inf.field(v))),
-            )),
-            Ok(Top::Other(v)) => inf.field(v),
-            Err(_) => match self.mode {
+        let typed = match rec {
+            Ok(Top::Object(o)) => inf.object(&o.fields).map(Some),
+            Ok(Top::Array(items)) => inf.array(items).map(Some),
+            Ok(Top::Other(v)) => inf.field(v).map(Some),
+            Err(_) => Ok(None),
+        };
+        // A number with no decimal form under `prefersDecimal` is a
+        // `RuntimeException` in Spark's per-record `inferField`, so the
+        // record goes to the parse mode as one that does not parse.
+        let typed = match typed {
+            Err(FormatError::Other(e)) if is_not_decimal(&e) => None,
+            other => other?,
+        };
+        let t = match typed {
+            Some(t) => t,
+            None => match self.mode {
                 Mode::Permissive => Ty::Struct(vec![(self.corrupt.to_owned(), Ty::Str)]),
                 Mode::DropMalformed => return Ok(part),
                 Mode::FailFast => {
@@ -207,137 +223,93 @@ impl Root<'_> {
     }
 }
 
-/// `new java.math.BigDecimal(s)`: precision and scale of a decimal literal.
-fn big_decimal_shape(s: &str) -> Option<(i64, i64)> {
-    let b = s.as_bytes();
-    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
-    let (mut int, mut frac) = (0_i64, 0_i64);
-    let mut digits = String::new();
-    while i < b.len() && b[i].is_ascii_digit() {
-        digits.push(char::from(b[i]));
-        int += 1;
-        i += 1;
-    }
-    if b.get(i) == Some(&b'.') {
-        i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
-            digits.push(char::from(b[i]));
-            frac += 1;
-            i += 1;
-        }
-    }
-    if int + frac == 0 {
-        return None;
-    }
-    let mut exp = 0_i64;
-    if matches!(b.get(i), Some(b'e' | b'E')) {
-        i += 1;
-        let neg = b.get(i) == Some(&b'-');
-        i += usize::from(matches!(b.get(i), Some(b'+' | b'-')));
-        let from = i;
-        let mut v = 0_i64;
-        while i < b.len() && b[i].is_ascii_digit() {
-            v = v.checked_mul(10)?.checked_add(i64::from(b[i] - b'0'))?;
-            i += 1;
-        }
-        if i == from {
-            return None;
-        }
-        exp = if neg { -v } else { v };
-    }
-    if i != b.len() {
-        return None;
-    }
-    let stripped = digits.trim_start_matches('0');
-    let precision = i64::try_from(stripped.len()).ok()?.max(1);
-    Some((precision, frac.checked_sub(exp)?))
-}
-
 struct Infer<'a> {
     prefers_decimal: bool,
     primitives_as_string: bool,
     infer_timestamp: bool,
+    /// `spark.sql.timeType.enabled`: a `TIME` may be inferred.
+    time_type: bool,
+    /// `spark.sql.timestampType = TIMESTAMP_NTZ`: a zone-less timestamp
+    /// text infers `TIMESTAMP_NTZ`.
+    default_ntz: bool,
+    /// `spark.sql.legacy.timeParserPolicy = LEGACY`.
+    legacy: bool,
     dt: &'a Datetimes,
 }
 
 impl Infer<'_> {
     /// Spark's `inferField`: the type of one value.
-    fn field(&self, v: &JVal) -> Ty {
-        match v {
+    ///
+    /// # Errors
+    /// `NEGATIVE_SCALE_DISALLOWED` for a number with a negative scale under
+    /// `prefersDecimal` (`1e3`), as Spark's `DecimalType` refuses it.
+    fn field(&self, v: &JVal) -> FormatResult<Ty> {
+        Ok(match v {
             JVal::Null => Ty::Null,
             // Empty strings infer as nulls (Spark treats them alike until
             // the fields are merged).
             JVal::Str(s) if s.is_empty() => Ty::Null,
             JVal::Str(s) => {
                 if self.prefers_decimal
-                    && let Some(t) = self.decimal_of_string(s)
+                    && let Some((p, sc)) = string_decimal(s)
                 {
-                    t
-                } else if self.infer_timestamp && matches!(self.dt.parse_timestamp(s), Ok(Some(_)))
-                {
-                    Ty::Timestamp
+                    Ty::Decimal(p, sc)
+                } else if self.infer_timestamp {
+                    self.timestamp_of_string(s)
                 } else {
                     Ty::Str
                 }
             }
             JVal::Bool(_) | JVal::Num(_, _) if self.primitives_as_string => Ty::Str,
             JVal::Bool(_) => Ty::Boolean,
-            JVal::Num(t, false) => {
-                if java_parse_long(t).is_some() {
-                    Ty::Long
-                } else {
-                    self.decimal_shape(t)
-                }
-            }
-            JVal::Num(t, true) => {
-                if self.prefers_decimal {
-                    self.decimal_shape(t)
-                } else {
-                    Ty::Double
-                }
-            }
-            JVal::Object(fields, _) => self.object(fields),
-            JVal::Array(items, _) => Ty::Array(Box::new(
-                items
-                    .iter()
-                    .fold(Ty::Null, |t, v| compatible(t, self.field(v))),
-            )),
+            JVal::Num(t, false) if java_parse_long(t).is_some() => Ty::Long,
+            JVal::Num(_, true) if !self.prefers_decimal => Ty::Double,
+            JVal::Num(t, _) => match number_decimal(t).map_err(FormatError::Other)? {
+                NumberDecimal::Decimal(p, s) => Ty::Decimal(p, s),
+                NumberDecimal::Double => Ty::Double,
+            },
+            JVal::Object(fields, _) => self.object(fields)?,
+            JVal::Array(items, _) => self.array(items)?,
+        })
+    }
+
+    /// An array of its merged element types.
+    fn array(&self, items: &[JVal]) -> FormatResult<Ty> {
+        let mut t = Ty::Null;
+        for v in items {
+            t = compatible(t, self.field(v)?);
+        }
+        Ok(Ty::Array(Box::new(t)))
+    }
+
+    /// The `inferTimestamp` arm of Spark's string inference (v4.3.0
+    /// `JsonInferSchema` lines 181-205): a `TIME` (Spark 4.3, gate on), a
+    /// `TIMESTAMP_NTZ` (default type NTZ), a `TIMESTAMP` under
+    /// `timestampFormat` without the fallback, and under LEGACY a
+    /// `TIMESTAMP` for any zone-less timestamp text (SPARK-46769). A parse
+    /// failure of any kind is no match (`allCatch`, `parseOptional`).
+    fn timestamp_of_string(&self, s: &str) -> Ty {
+        if self.time_type && matches!(self.dt.parse_time(s), Ok(Some(_))) {
+            Ty::Time
+        } else if self.default_ntz && matches!(self.dt.parse_ntz_exact(s), Ok(Some(_))) {
+            Ty::Ntz
+        } else if matches!(self.dt.parse_timestamp_exact(s), Ok(Some(_)))
+            || (self.legacy && krishiv_kernels::text::spark_string_to_timestamp_ntz(s).is_some())
+        {
+            Ty::Timestamp
+        } else {
+            Ty::Str
         }
     }
 
     /// The struct of an object's members, sorted by name.
-    fn object(&self, fields: &[(String, JVal)]) -> Ty {
-        let mut out: Vec<(String, Ty)> = fields
-            .iter()
-            .map(|(n, v)| (n.clone(), self.field(v)))
-            .collect();
+    fn object(&self, fields: &[(String, JVal)]) -> FormatResult<Ty> {
+        let mut out = Vec::with_capacity(fields.len());
+        for (n, v) in fields {
+            out.push((n.clone(), self.field(v)?));
+        }
         out.sort_by(|(a, _), (b, _)| java_cmp(a, b));
-        Ty::Struct(out)
-    }
-
-    /// A decimal literal as a `Ty`: `Double` when it cannot be a
-    /// `Decimal128` (negative scale, precision above 38).
-    fn decimal_shape(&self, t: &str) -> Ty {
-        match big_decimal_shape(t) {
-            Some((p, s)) if s >= 0 && p <= 38 && s <= 38 => {
-                let (Ok(p), Ok(s)) = (u8::try_from(p.max(s).min(38)), i8::try_from(s)) else {
-                    return Ty::Double;
-                };
-                Ty::Decimal(p.max(1), s)
-            }
-            _ => Ty::Double,
-        }
-    }
-
-    /// A string that parses as a decimal, under `prefersDecimal`: the
-    /// decimal of its precision and scale, as Spark's string branch infers
-    /// it.
-    fn decimal_of_string(&self, s: &str) -> Option<Ty> {
-        let (p, sc) = big_decimal_shape(s)?;
-        if sc < 0 || p > 38 || sc > p {
-            return None;
-        }
-        Some(Ty::Decimal(u8::try_from(p).ok()?, i8::try_from(sc).ok()?))
+        Ok(Ty::Struct(out))
     }
 }
 
@@ -394,6 +366,8 @@ fn sql_type(t: &Ty) -> String {
         Ty::Decimal(p, s) => format!("DECIMAL({p},{s})"),
         Ty::Double => "DOUBLE".to_owned(),
         Ty::Timestamp => "TIMESTAMP".to_owned(),
+        Ty::Ntz => "TIMESTAMP_NTZ".to_owned(),
+        Ty::Time => "TIME(6)".to_owned(),
         Ty::Str => "STRING".to_owned(),
         Ty::Struct(fields) => format!(
             "STRUCT<{}>",
@@ -415,6 +389,8 @@ fn arrow_type(t: &Ty) -> DataType {
         Ty::Decimal(p, s) => DataType::Decimal128(*p, *s),
         Ty::Double => DataType::Float64,
         Ty::Timestamp => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+        Ty::Ntz => DataType::Timestamp(TimeUnit::Microsecond, None),
+        Ty::Time => DataType::Time64(TimeUnit::Nanosecond),
         Ty::Struct(fields) => DataType::Struct(
             fields
                 .iter()
@@ -425,70 +401,129 @@ fn arrow_type(t: &Ty) -> DataType {
     }
 }
 
-/// The JSON records of `file` from `range`, calling `f` with each parsed
-/// object until it returns `false`.
+/// One file read whole (`multiLine`).
 struct Ctx<'a> {
     io: &'a IoContext,
     file: &'a FileRef,
     o: &'a JsonOptions,
 }
 
-/// Reads `range` of `ctx.file` record by record, calling `f` with each
-/// object until it returns `false`.
-async fn for_each_line(
-    ctx: &Ctx<'_>,
-    range: ByteRange,
+/// What every partition's type inference reads, owned so that a partition
+/// can run on a blocking thread.
+struct Shared {
+    opts: JsonOptions,
+    dt: Datetimes,
     syntax: Syntax,
-    mut f: impl FnMut(&Result<Top, Reason>) -> FormatResult<bool>,
-) -> FormatResult<()> {
-    let codec = crate::text::codec::Codec::of_path(ctx.file.path.as_ref());
-    let range = if codec.is_some() {
-        ByteRange::whole(ctx.file.size)
-    } else {
-        range
-    };
-    let mut r = LineReader::new(ctx.file.size, range, true, ctx.o.line_sep.clone())
-        .compressed(codec)
-        .lenient(ctx.o.ignore_corrupt_files);
-    loop {
-        match r.next_line().map_err(|e| e.at(&ctx.file.display_path()))? {
-            ReadChunk::End => return Ok(()),
-            ReadChunk::Line(line, at) => {
-                let line = if at == 0 {
-                    line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
-                } else {
-                    &line[..]
-                };
-                if line
-                    .iter()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                {
-                    continue;
-                }
-                let text = ctx.o.charset.decode(line).into_owned();
-                if !f(&parse_line(&text, syntax))? {
-                    return Ok(());
-                }
-            }
-            ReadChunk::NeedData(need) => {
-                let got = ctx
-                    .io
-                    .get_ranges(ctx.file, std::slice::from_ref(&need))
-                    .await?;
-                let bytes = got
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-                r.push(&need, &bytes)?;
-            }
+    time_type: bool,
+    default_ntz: bool,
+    legacy: bool,
+}
+
+impl Shared {
+    fn infer(&self) -> Infer<'_> {
+        Infer {
+            prefers_decimal: self.opts.prefers_decimal,
+            primitives_as_string: self.opts.primitives_as_string,
+            infer_timestamp: self.opts.infer_timestamp,
+            time_type: self.time_type,
+            default_ntz: self.default_ntz,
+            legacy: self.legacy,
+            dt: &self.dt,
+        }
+    }
+
+    fn root(&self) -> Root<'_> {
+        Root {
+            mode: self.opts.mode,
+            corrupt: &self.opts.corrupt_column,
         }
     }
 }
 
-/// The text of `file`, read whole (`multiLine`).
-async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<String> {
-    let mut r = WholeReader::new(ctx.file.size, ByteRange::whole(ctx.file.size))
-        .compressed(crate::text::codec::Codec::of_path(ctx.file.path.as_ref()));
+/// The type inference of one partition of line-delimited JSON: its splits'
+/// records in order, sampled as Spark samples the partition.
+struct Part {
+    /// The splits not started yet, in order.
+    splits: VecDeque<(FileRef, ByteRange)>,
+    /// The split being read and its file.
+    reading: Option<(FileRef, LineReader)>,
+    sampler: Option<Sampler>,
+    /// No type before the partition's first record ([`Root::absorb`]).
+    ty: Option<Ty>,
+}
+
+fn line_reader(file: &FileRef, range: ByteRange, o: &JsonOptions) -> LineReader {
+    let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
+    let range = if codec.is_some() {
+        ByteRange::whole(file.size)
+    } else {
+        range
+    };
+    LineReader::new(file.size, range, true, o.line_sep.clone())
+        .compressed(codec)
+        .lenient(o.ignore_corrupt_files)
+}
+
+impl InferPartition for Part {
+    type Shared = Shared;
+
+    fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+        let (inf, root) = (sh.infer(), sh.root());
+        loop {
+            let Some((file, r)) = &mut self.reading else {
+                let Some((file, range)) = self.splits.pop_front() else {
+                    return Ok(None);
+                };
+                let r = line_reader(&file, range, &sh.opts);
+                self.reading = Some((file, r));
+                continue;
+            };
+            match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+                ReadChunk::End => self.reading = None,
+                ReadChunk::NeedData(need) => return Ok(Some((file.clone(), need))),
+                ReadChunk::Line(line, at) => {
+                    let line = if at == 0 {
+                        line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
+                    } else {
+                        &line[..]
+                    };
+                    if line
+                        .iter()
+                        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+                    {
+                        continue;
+                    }
+                    if let Some(sm) = &mut self.sampler
+                        && !sm.take()
+                    {
+                        continue;
+                    }
+                    let text = sh.opts.charset.decode(line).into_owned();
+                    let rec = parse_line(&text, sh.syntax);
+                    self.ty = root.absorb(&inf, self.ty.take(), &rec)?;
+                }
+            }
+        }
+    }
+
+    fn push(&mut self, range: &Range<u64>, bytes: &Bytes) -> FormatResult<()> {
+        match &mut self.reading {
+            Some((file, r)) => r.push(range, bytes).map_err(|e| e.at(&file.display_path())),
+            None => Err(FormatError::Other(internal("bytes for no split"))),
+        }
+    }
+
+    fn buffered_bytes(&self) -> usize {
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
+    }
+}
+
+/// The text of `file`, read whole (`multiLine`), with the reservation of its
+/// bytes from the query's pool, to be held as long as the text is.
+async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)> {
+    let codec = crate::text::codec::Codec::of_path(ctx.file.path.as_ref(), ctx.o.suffixes);
+    let mut r = WholeReader::new(ctx.file.size, ByteRange::whole(ctx.file.size)).compressed(codec);
+    let mut held = ctx.io.reservation();
     loop {
         if let Some(need) = r.need() {
             let got = ctx
@@ -499,12 +534,20 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<String> {
                 .into_iter()
                 .next()
                 .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-            r.push(&need, &bytes)?;
+            r.push(&need, &bytes)
+                .map_err(|e| e.at(&ctx.file.display_path()))?;
+            ctx.io
+                .resize_reservation(&mut held, r.buffered_bytes())
+                .await?;
             continue;
         }
         let bytes = r.take().unwrap_or_default();
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        return Ok(ctx.o.charset.decode(bytes).into_owned());
+        let text = ctx.o.charset.decode(bytes).into_owned();
+        ctx.io
+            .resize_reservation(&mut held, text.capacity())
+            .await?;
+        return Ok((text, held));
     }
 }
 
@@ -578,18 +621,20 @@ pub(crate) fn infer<'a>(
     o: &'a FormatOptions,
 ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
     Box::pin(async move {
-        for f in files {
-            crate::text::check_plain(f.path.as_ref())?;
-        }
         let opts = JsonOptions::new(o, false)?;
-        let dt = Datetimes::new(o, Purpose::Parse)?;
+        for f in files {
+            crate::text::check_plain(f.path.as_ref(), opts.suffixes)?;
+        }
         let syntax = Syntax::from(&opts);
-        let inf = Infer {
-            prefers_decimal: opts.prefers_decimal,
-            primitives_as_string: opts.primitives_as_string,
-            infer_timestamp: opts.infer_timestamp,
-            dt: &dt,
-        };
+        let shared = Arc::new(Shared {
+            opts: opts.clone(),
+            dt: Datetimes::new(o, Purpose::Parse)?,
+            syntax,
+            time_type: crate::text::infers_time(o),
+            default_ntz: crate::text::default_ntz(o),
+            legacy: crate::text::legacy_parser(o),
+        });
+        let inf = shared.infer();
         let ratio = sampling_ratio(o)?;
         let ctx_of = |file: &'a FileRef| Ctx { io, file, o: &opts };
         let rm = Root {
@@ -607,7 +652,7 @@ pub(crate) fn infer<'a>(
             let mut part = None;
             for file in files {
                 let ctx = ctx_of(file);
-                let text = whole_text(&ctx)
+                let (text, _held) = whole_text(&ctx)
                     .await
                     .map_err(|e| e.at(&ctx.file.display_path()))?;
                 // One record per file, its first value, as the reader
@@ -625,28 +670,36 @@ pub(crate) fn infer<'a>(
                 .map(|f| SplitFile {
                     size: f.size,
                     // A compressed file is one split, sampled once.
-                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref()).is_none(),
+                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref(), opts.suffixes)
+                        .is_none(),
                 })
                 .collect();
             let parts = plan(&split_config(o)?, &listing);
-            for p in &parts {
-                let mut sampler = (ratio <= 0.99).then(|| Sampler::new(ratio, p.index));
-                let mut part = None;
-                for s in &p.splits {
-                    let file = &files[s.file];
-                    let ctx = ctx_of(file);
-                    for_each_line(&ctx, s.range, syntax, |rec| {
-                        if let Some(sm) = &mut sampler
-                            && !sm.take()
-                        {
-                            return Ok(true);
-                        }
-                        part = rm.absorb(&inf, part.take(), rec)?;
-                        Ok(true)
-                    })
-                    .await?;
-                }
-                root = rm.fold(std::mem::replace(&mut root, Ty::Null), part)?;
+            let jobs: Vec<Part> = parts
+                .iter()
+                .map(|p| Part {
+                    splits: p
+                        .splits
+                        .iter()
+                        .map(|s| (files[s.file].clone(), s.range))
+                        .collect(),
+                    reading: None,
+                    sampler: (ratio <= 0.99).then(|| Sampler::new(ratio, p.index)),
+                    ty: None,
+                })
+                .collect();
+            let lanes = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            // Each partition is independent (Spark's per-partition reduce):
+            // they are inferred together, folded in partition order, and the
+            // error is that of the first failing partition.
+            let mut typed = futures::stream::iter(jobs)
+                .map(|part| {
+                    let shared = Arc::clone(&shared);
+                    async move { infer_partition(io, &shared, part).await }
+                })
+                .buffered(lanes);
+            while let Some(part) = typed.try_next().await? {
+                root = rm.fold(std::mem::replace(&mut root, Ty::Null), part.ty)?;
             }
         }
         // Fields are sorted by name, as Spark's inference sorts them.

@@ -97,7 +97,7 @@ pub use write::{WriteSpec, WriteTarget, WriteV2Spec, write_spec, write_v2_spec};
 
 pub use cached::{CACHED_REMOTE_NAMESPACE, CachedRemoteIds, cached_remote_table};
 pub use catalog::{CatalogCall, CreateTable, catalog_call};
-pub use local::{LocalRelations, LocalRequest, cached_request};
+pub use local::{Built, LocalRelations, LocalRequest, StatisticsCall, cached_request};
 pub use schema::{parse_datatype_string, parse_local_schema, parse_table_schema, parse_user_type};
 
 use krishiv_common::error::{FailedToParseTooComplex, KrishivError};
@@ -120,6 +120,9 @@ pub struct TranslateConf {
     /// The session settings that change how SQL text parses; an
     /// `ExpressionString` (`expr()`, `selectExpr`) is parsed with them.
     pub parser: krishiv_sql::ParserOptions,
+    /// `spark.sql.caseSensitive`: whether column names that differ in case are different columns
+    /// (a pivot's grouping keys are told apart by it).
+    pub case_sensitive: bool,
     /// The local relations of the plan (`createDataFrame`), built by the host.
     pub local_relations: LocalRelations,
     /// Where the ids of the plan's cached remote relations are recorded (the host resolves them).
@@ -132,6 +135,7 @@ impl Default for TranslateConf {
         Self {
             default_data_source: "parquet".to_owned(),
             parser: krishiv_sql::ParserOptions::default(),
+            case_sensitive: false,
             local_relations: LocalRelations::default(),
             cached_remote: CachedRemoteIds::default(),
         }
@@ -199,18 +203,14 @@ pub fn translate_plan(plan: &pb::Plan, conf: &TranslateConf) -> Result<Plan> {
 /// runs the command; `AnalyzePlan` of a command plan stays refused by the server.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for an `input` of `WithRelations` (SQL over DataFrame
-/// arguments, Connect group 4); `CONNECT_INVALID_PLAN.SQL_COMMAND_EXPECTS_SQL_OR_WITH_RELATIONS`
-/// for any other `input` relation.
+/// `CONNECT_INVALID_PLAN.SQL_COMMAND_EXPECTS_SQL_OR_WITH_RELATIONS` for an `input` relation
+/// that is neither.
 pub fn sql_command_relation(command: &pb::SqlCommand) -> Result<pb::Relation> {
     if let Some(input) = &command.input {
         return match &input.rel_type {
-            Some(pb::relation::RelType::Sql(_)) => Ok(input.clone()),
-            Some(pb::relation::RelType::WithRelations(_)) => Err(unsupported_field(
-                "SqlCommand",
-                "input",
-                "SQL over DataFrame arguments",
-            )),
+            Some(pb::relation::RelType::Sql(_) | pb::relation::RelType::WithRelations(_)) => {
+                Ok(input.clone())
+            }
             other => Err(
                 krishiv_common::error::ConnectInvalidPlanSqlCommandExpectsSqlOrWithRelations {
                     other: other.as_ref().map_or_else(
@@ -251,11 +251,13 @@ pub fn sql_has_parameters(sql: &pb::Sql) -> bool {
 /// The refusal of a command (`Plan.command`) until the server translates
 /// commands (P3-T012): Spark's `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`
 /// naming the command's case (`SQL_COMMAND`, 56K00), or
-/// `INVALID_ONE_OF_FIELD_NOT_SET` (`COMMANDTYPE_NOT_SET`) for an empty one.
+/// `INVALID_ONE_OF_FIELD_NOT_SET` (`COMMANDTYPE_NOT_SET`) for an empty one. A
+/// `register_table_function` is `KRISHIV_UNSUPPORTED_FEATURE`, which names what is missing.
 #[must_use]
 pub fn command_not_supported(command: &pb::Command) -> KrishivError {
     match &command.command_type {
         None => not_set("spark.connect.Command", "COMMANDTYPE_NOT_SET"),
+        Some(pb::command::CommandType::RegisterTableFunction(_)) => errors::python_udtf(),
         Some(c) => {
             let v = c.variant();
             krishiv_common::error::ConnectInvalidPlanInvalidOneOfFieldNotSupported {
@@ -320,6 +322,8 @@ pub(crate) struct Translator<'c> {
     hops: usize,
     /// Local relations met so far: the ordinal of the next one's request.
     locals: usize,
+    /// The parameter names of the lambdas whose bodies are being translated, outermost first.
+    lambda_params: Vec<String>,
 }
 
 /// The most threads one translation starts for deep subtrees. A plan needs
@@ -340,6 +344,7 @@ impl<'c> Translator<'c> {
             nodes: 0,
             hops: 0,
             locals: 0,
+            lambda_params: Vec::new(),
         }
     }
 

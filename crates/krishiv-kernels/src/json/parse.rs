@@ -49,6 +49,18 @@ impl LexerFlags {
             allow_non_numeric_numbers: false,
         }
     }
+
+    /// The flags of the Jackson factory Spark's path functions share
+    /// (`get_json_object`, `json_array_length`, `json_object_keys` and
+    /// `JSON_TABLE`): single quotes and unescaped control characters, for
+    /// Hive compatibility.
+    pub(crate) const fn path_functions() -> Self {
+        Self {
+            allow_single_quotes: true,
+            allow_unquoted_control_chars: true,
+            ..Self::strict()
+        }
+    }
 }
 
 /// Why a text is not the JSON the caller wants.
@@ -71,12 +83,45 @@ pub(crate) struct RawStr<'a> {
 
 impl<'a> RawStr<'a> {
     /// The string's value, unescaped; `None` for a bad escape or a lone
-    /// surrogate (Jackson rejects those too). With
-    /// `allowBackslashEscapingAnyCharacter` any other escaped character is
-    /// the character itself (as `skip_escape` accepts it), and an escaped
-    /// single quote is a quote in any quoting.
+    /// surrogate. With `allowBackslashEscapingAnyCharacter` any other escaped
+    /// character is the character itself (as `skip_escape` accepts it). An
+    /// escaped single quote is a quote: the lexer accepted it only in a
+    /// single-quoted string, with `allowSingleQuotes` or with the flag above.
     pub(crate) fn unescape(&self, allow_backslash_escaping_any: bool) -> Option<String> {
-        unescape(self.raw, self.quote, allow_backslash_escaping_any)
+        unescape(self.raw, allow_backslash_escaping_any)
+    }
+
+    /// The string's value as UTF-16 units, as Java holds it (a lone surrogate
+    /// stays); `None` for a bad escape.
+    pub(crate) fn utf16(&self) -> Option<Vec<u16>> {
+        let body = self.raw.get(1..self.raw.len().checked_sub(1)?)?;
+        let mut out = Vec::with_capacity(body.len());
+        let mut chars = body.chars();
+        let mut buffer = [0_u16; 2];
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.extend_from_slice(c.encode_utf16(&mut buffer));
+                continue;
+            }
+            let escaped = match chars.next()? {
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    if hex.len() != 4 {
+                        return None;
+                    }
+                    out.push(u16::from_str_radix(&hex, 16).ok()?);
+                    continue;
+                }
+                other => other,
+            };
+            out.extend_from_slice(escaped.encode_utf16(&mut buffer));
+        }
+        Some(out)
     }
 }
 
@@ -563,7 +608,9 @@ fn check_escapes(raw: &str, quote: u8, flags: LexerFlags) -> Result<(), Error> {
 fn skip_escape(bytes: &[u8], i: usize, quote: u8, flags: LexerFlags) -> Result<usize, Error> {
     let esc = bytes.get(i.saturating_add(1)).copied().unwrap_or(0);
     let simple = matches!(esc, b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't')
-        || (esc == b'\'' && quote == b'\'');
+        // Jackson's `ALLOW_SINGLE_QUOTES` also allows `\'` in a
+        // double-quoted string.
+        || (esc == b'\'' && (quote == b'\'' || flags.allow_single_quotes));
     if simple {
         return Ok(i.saturating_add(2));
     }
@@ -586,17 +633,6 @@ fn skip_escape(bytes: &[u8], i: usize, quote: u8, flags: LexerFlags) -> Result<u
     Err(Error::Malformed)
 }
 
-/// Whether `raw` is a non-numeric number spelling (`NaN`, `Infinity` or
-/// `INF`, signed), which the lexer only produces with
-/// `allowNonNumericNumbers`.
-#[must_use]
-pub(crate) fn is_non_numeric_number(raw: &str) -> bool {
-    matches!(
-        raw,
-        "NaN" | "INF" | "+INF" | "-INF" | "Infinity" | "+Infinity" | "-Infinity"
-    )
-}
-
 /// The value of a non-numeric number spelling (`None` for anything else).
 #[must_use]
 pub(crate) fn non_numeric_value(raw: &str) -> Option<f64> {
@@ -608,10 +644,10 @@ pub(crate) fn non_numeric_value(raw: &str) -> Option<f64> {
     })
 }
 
-/// Unescapes `raw` (with `quote`); `None` for a bad escape or a lone
-/// surrogate. With `allow_backslash_escaping_any` any other escaped
-/// character is the character itself.
-fn unescape(raw: &str, quote: u8, allow_backslash_escaping_any: bool) -> Option<String> {
+/// Unescapes the quoted `raw`; `None` for a bad escape or a lone surrogate.
+/// With `allow_backslash_escaping_any` any other escaped character is the
+/// character itself.
+fn unescape(raw: &str, allow_backslash_escaping_any: bool) -> Option<String> {
     let bytes = raw.as_bytes();
     let body = bytes.get(1..bytes.len().saturating_sub(1))?;
     if !body.contains(&b'\\') {
@@ -634,7 +670,7 @@ fn unescape(raw: &str, quote: u8, allow_backslash_escaping_any: bool) -> Option<
             'n' => out.push('\n'),
             'r' => out.push('\r'),
             't' => out.push('\t'),
-            '\'' if quote == b'\'' || allow_backslash_escaping_any => out.push('\''),
+            '\'' => out.push('\''),
             'u' => {
                 let hex: String = chars.by_ref().take(4).collect();
                 if hex.len() != 4 {

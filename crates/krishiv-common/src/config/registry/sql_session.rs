@@ -32,6 +32,102 @@ pub static SESSION_TIME_ZONE: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.session.timeZone"),
 };
 
+/// How many fraction digits a `TIME` read from a CSV or JSON file keeps.
+pub static IO_TEXT_TIME_NANOS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.timeNanos",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a `TIME` value read from a CSV or JSON file keeps nine fraction digits (Spark \
+          4.3.0) or is cut to six (Spark 4.2 with the default `TIME` grammar; a `timeFormat` pattern keeps every digit it reads). The session \
+          sets it from its Spark profile: `true` under the 4.3 profile, `false` under older ones.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Spark's `TIME` gate (`spark.sql.timeType.enabled`, default off in 4.2 and 4.3).
+pub static TIME_TYPE: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.timeType.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether the `TIME` type is fully on, as Spark's `spark.sql.timeType.enabled`. Off, a `TIME` \
+          value is still produced, compared, combined, aggregated, grouped, sorted and shown, but the \
+          written type (a cast target, a typed `NULL`) and the time functions (`hour` or `extract` of a \
+          `TIME`, `make_time`, `to_time`, `time_diff`, `time_trunc`, `TIME + interval`, `TIME - TIME`, \
+          ...) are `UNSUPPORTED_TIME_TYPE`; CSV and JSON inference gives no `TIME`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: Some("spark.sql.timeType.enabled"),
+};
+
+/// Whether CSV and JSON file-read schema inference may give `TIME`.
+pub static IO_TEXT_INFER_TIME: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.inferTime",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether CSV and JSON file-read schema inference may \
+          give `TIME` while `spark.sql.timeType.enabled` is on (Spark 4.3.0); Spark 4.2 infers a \
+          time-only string as `TIMESTAMP` either way. The session sets it from its Spark profile: \
+          `true` under the 4.3 profile, `false` under older ones. `schema_of_csv` follows the \
+          session's Spark profile directly.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Which suffixes name the compression codec of a CSV, JSON or text file.
+pub static IO_TEXT_COMPRESSION_SUFFIXES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.compressionSuffixes",
+    value_type: ValueType::Enum(&["exact", "anyCase", "extended"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("extended"))),
+    doc: "Which file suffixes make a CSV, JSON or text read decompress a file. `exact`: `.gz`, \
+          `.deflate`, `.bz2`, `.lz4` and `.snappy` in lower case (Spark 3.5). `anyCase`: the same \
+          in any case (Spark 4.0). `extended`: also `.gzip`, `.zst` and `.zstd`, in any case \
+          (Spark 4.1 and later). A file with another suffix is read as text; a `.zst` or `.zstd` \
+          file under the first two is `KRISHIV_UNSUPPORTED_FEATURE`. The session sets it from its \
+          Spark profile.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Whether Parquet schema inference opens zero-byte files.
+pub static IO_PARQUET_INFER_EMPTY_FILES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.inferFromEmptyFiles",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether Parquet schema inference opens a zero-byte file and fails on it with \
+          `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` (Spark up to 4.2: the first file, or every \
+          file under `mergeSchema`) or leaves it out (Spark 4.3.0). No read scans a zero-byte \
+          file. The session sets it from its Spark profile: `true` under profiles before 4.3.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Whether CSV and JSON writes and `to_json` / `to_csv` / `to_xml` keep the seconds of a zone
+/// offset.
+pub static IO_TEXT_SECOND_OFFSETS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.secondOffsets",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether CSV and JSON writes, `to_json`, `to_csv` and `to_xml` of a `TIMESTAMP` with the \
+          default `timestampFormat` (outside `timeParserPolicy=LEGACY`) keep the \
+          seconds of a zone offset (`yyyy-MM-dd'T'HH:mm:ss[.SSS][XXXXX]`: `-07:52:58` for \
+          `America/Los_Angeles` before 1883, Spark 4.0 and later) or drop them (`[XXX]`: `-07:52`, \
+          Spark 3.5). The session sets it from its Spark profile: `true` from the 4.0 profile on, \
+          `false` under 3.5. Spark's `spark.sql.files.supportSecondOffsetFormat`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: Some("spark.sql.files.supportSecondOffsetFormat"),
+};
+
 /// Whether `SET PATH` is allowed.
 pub static SQL_PATH_ENABLED: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.path.enabled",

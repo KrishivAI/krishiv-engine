@@ -63,6 +63,9 @@ pub use data::{PlanData, assert_plan_data};
 #[cfg(test)]
 mod shared_tests;
 
+mod union_columns;
+pub(crate) use union_columns::same_columns;
+
 #[cfg(test)]
 pub(crate) use instantiate::node_ids;
 pub(crate) use instantiate::{
@@ -345,6 +348,11 @@ pub struct ExprEnv {
     /// functions use the `SimpleDateFormat` parser. A plan that sets it
     /// needs the `legacy_time_parser` codec feature.
     pub legacy_time_parser: bool,
+    /// `spark.sql.files.supportSecondOffsetFormat = false` (`krishiv.io.text.secondOffsets`, off
+    /// under the 3.5 profile): the default `timestampFormat` of `to_json`, `to_csv` and `to_xml`
+    /// drops the seconds of a zone offset. A plan that leaves it off and calls one of them needs
+    /// the `second_offsets` codec feature (a reader without it drops the seconds).
+    pub no_second_offsets: bool,
     /// `spark.sql.binaryOutputStyle` when it is not `HEX_DISCRETE` (what an unset config
     /// prints): `to_csv` and `to_xml` print binary fields in that style. A plan that sets it
     /// needs the `binary_output_style` codec feature.
@@ -1182,6 +1190,7 @@ plan_data!(struct ExprEnv {
     legacy_java_charsets,
     legacy_coding_error_action,
     legacy_time_parser,
+    no_second_offsets,
     binary_output_style,
     spark_version
 });
@@ -1677,6 +1686,26 @@ impl PhysicalPlan {
     /// Warnings planning produced (an ignored hint, as Spark logs it).
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// The plan with its rows gathered into one partition (`Exchange(Single)`): a write
+    /// over it runs its writer in one task with one driver, so it writes one file (Spark's
+    /// `coalesce(1)`). On one worker the exchange itself moves no rows.
+    #[must_use]
+    pub fn gathered(self) -> Self {
+        let root = Arc::unwrap_or_clone(self.root);
+        let id = next_exchange_id(&root, &self.shared);
+        Self {
+            root: Arc::new(PhysNode::Exchange(ExchangePlan {
+                id,
+                input: Box::new(root),
+                partitioning: Partitioning::Single,
+                filters: Vec::new(),
+                schema: Some(Arc::clone(&self.schema)),
+            })),
+            explain: ExplainNode::new("Exchange", "SinglePartition".to_owned(), vec![self.explain]),
+            ..self
+        }
     }
 
     /// The plan writing this plan's rows as the files `write` describes

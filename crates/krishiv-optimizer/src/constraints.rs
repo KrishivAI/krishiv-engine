@@ -229,6 +229,13 @@ fn held(side: &Arc<LogicalPlan>, pred: &Arc<Expr>, memo: &mut Memo) -> bool {
     held_under(side, Arc::clone(pred), Vec::new(), memo)
 }
 
+/// Whether `side` already enforces `pred` (spelled over `side`'s output), by
+/// [`held`] with a fresh memo: for predicate pushdown, which keeps a derived
+/// predicate it cannot move off a relation that already holds it.
+pub(crate) fn enforced_by(side: &Arc<LogicalPlan>, pred: &Arc<Expr>) -> bool {
+    held(side, pred, &mut Memo::default())
+}
+
 /// [`held`] of `pred` at `side`, below conjuncts `known` (spelled over
 /// `side`'s output).
 fn held_under(
@@ -274,6 +281,20 @@ fn held_under(
                 let passes = |e: &Arc<Expr>| references(e).iter().all(|id| !calls.contains_key(id));
                 if passes(&p) {
                     stack.push((input, substitute(&p, &defs), Vec::new()));
+                }
+            }
+            // Eager aggregation's partial aggregate outputs its key columns
+            // as they are (same ids): what holds of them below holds above.
+            PlanNode::PartialAggregate { input, keys, .. } if !keys.is_empty() => {
+                let key_ids: Attrs = keys
+                    .iter()
+                    .filter_map(|k| match &k.node {
+                        ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
+                        _ => None,
+                    })
+                    .collect();
+                if references(&p).iter().all(|id| key_ids.contains(id)) {
+                    stack.push((input, p, known));
                 }
             }
             // A positional union holds `p` when every input does, its
@@ -704,14 +725,44 @@ impl Memo {
     }
 
     /// The deterministic conjuncts known to hold of `plan`'s output, found
-    /// through filters, inner joins, column-only projections and shifts (the
-    /// walk of the implied filters of `pushdown`, plus self-join
-    /// instances), in pre-order: a node's own, then its inputs' left first.
+    /// through filters, inner joins, the preserved side of outer, semi and
+    /// anti joins, deterministic projections and grouped aggregates (their
+    /// input's constraints, plus those renamed over the columns they pass on
+    /// under an alias) and shifts (the walk of the implied filters of
+    /// `pushdown`, plus self-join instances), in pre-order: a node's own,
+    /// then its inputs' left first.
     /// A filter right above a common-subexpression projection gives its
     /// conjuncts with the `cse_*` columns replaced by what they name.
     fn constraints(&mut self, plan: &Arc<LogicalPlan>) -> Conjuncts {
         if let Some((_, c)) = self.constraints.get(&Arc::as_ptr(plan)) {
             return Arc::clone(c);
+        }
+        // Spark's `Join.validConstraints`: the preserved side's constraints
+        // hold of an outer, semi or anti join's output (its columns are
+        // never null-extended); the condition's do not (TPC-DS q78: the
+        // second left outer join reads `ss_sold_year = 2000` through the
+        // first one). A full outer join null-extends both sides: nothing.
+        // The input's conjuncts are shared, not copied.
+        let preserved = match &plan.node {
+            PlanNode::Join {
+                left,
+                kind:
+                    JoinKind::LeftOuter
+                    | JoinKind::LeftSemi
+                    | JoinKind::LeftAnti
+                    | JoinKind::Single
+                    | JoinKind::Existence(_),
+                ..
+            } => Some(left),
+            PlanNode::Join {
+                right,
+                kind: JoinKind::RightOuter,
+                ..
+            } => Some(right),
+            _ => None,
+        };
+        if let Some(side) = preserved {
+            return self.passed_whole(plan, side);
         }
         let deterministic =
             |e: &Arc<Expr>| conjuncts(e).into_iter().filter(|c| is_deterministic(c));
@@ -751,12 +802,54 @@ impl Memo {
                 out.extend(self.constraints(right).iter().cloned());
                 out
             }
+            // Spark's `Project` / `Aggregate` `validConstraints`: what holds
+            // of a column passed through (as itself or renamed by an alias)
+            // holds of the output column. A grouped aggregate renames only
+            // its key columns: each output row's key equals the key of every
+            // input row of its group (TPC-DS q78: `ss_sold_year = 2000`
+            // reaches the left outer joins on `ss_sold_year`).
+            // A projection of bare columns passes its input's constraints whole, those
+            // over columns it drops included (a transitive literal: `a = b AND b = 5`
+            // under `Project [a]` still puts `= 5` on the other key of a join on `a`;
+            // Spark's `inferAdditionalConstraints` keeps it too). One with aliases or
+            // computed columns, and a grouped aggregate, pass the renamed constraints
+            // and their input's unchanged: ids are unique, so a dropped id is never a
+            // push target, but its equalities still join classes.
             PlanNode::Project { input, exprs }
                 if exprs
                     .iter()
                     .all(|e| matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)))) =>
             {
-                self.constraints(input).to_vec()
+                return self.passed_whole(plan, input);
+            }
+            PlanNode::Project { input, exprs } if exprs.iter().all(|e| is_deterministic(e)) => {
+                let below = self.constraints(input);
+                with_input(renamed(exprs, &below, |_| true), &below)
+            }
+            PlanNode::Aggregate {
+                input,
+                grouping: Grouping::GroupBy(keys),
+                aggregates,
+            } if !keys.is_empty() && aggregates.iter().all(|e| is_deterministic(e)) => {
+                let below = self.constraints(input);
+                let key_ids: Attrs = keys
+                    .iter()
+                    .filter_map(|k| match &k.node {
+                        ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
+                        _ => None,
+                    })
+                    .collect();
+                // A bare output column of a grouped aggregate is one of its keys (the
+                // analyzer refuses any other), and `passed` keeps only the key ids anyway.
+                with_input(
+                    renamed(aggregates, &below, |id| key_ids.contains(&id)),
+                    &below,
+                )
+            }
+            // Eager aggregation's partial phase outputs its key columns as
+            // they are (same ids), as `held` reads it.
+            PlanNode::PartialAggregate { input, keys, .. } if !keys.is_empty() => {
+                return self.passed_whole(plan, input);
             }
             // A self-join instance: its constraints, renumbered as it reads.
             PlanNode::Shift { input, offset } => self
@@ -767,6 +860,14 @@ impl Memo {
             _ => Vec::new(),
         };
         let out: Conjuncts = out.into();
+        self.constraints
+            .insert(Arc::as_ptr(plan), (Arc::clone(plan), Arc::clone(&out)));
+        out
+    }
+
+    /// `input`'s constraints as `plan`'s, shared and recorded for `plan`.
+    fn passed_whole(&mut self, plan: &Arc<LogicalPlan>, input: &Arc<LogicalPlan>) -> Conjuncts {
+        let out = self.constraints(input);
         self.constraints
             .insert(Arc::as_ptr(plan), (Arc::clone(plan), Arc::clone(&out)));
         out
@@ -842,6 +943,99 @@ impl Memo {
     }
 }
 
+/// Most spellings [`renamed`] gives one constraint: the product of each read
+/// column's names. A constraint over more is passed on under none.
+const MAX_SPELLINGS: usize = 64;
+
+/// Most constraints [`renamed`] gives one node in all (after dropping
+/// repeats), so a stack of projections that each repeat a column cannot
+/// multiply them; the rest are left out.
+const MAX_NODE_CONSTRAINTS: usize = 256;
+
+/// The constraints `below` of a projection's (or a grouped aggregate's)
+/// input that read only columns `exprs` pass on (and `passed` accepts: an
+/// aggregate passes its grouping keys only), as a bare column or under
+/// an alias, spelled over the output columns. A column passed on under
+/// several names gives one copy per name (per combination of names, for a
+/// constraint over several such columns), so pruning an unread name never
+/// lets a later pass find a constraint this one did not: `x4.a AS c0, x4.a AS
+/// c1` with `c0 > 1` known holds `c1 > 1` too, which a join on `c1` reads.
+/// Spark adds the aliases' equalities instead; this module substitutes none.
+/// A constraint with more than [`MAX_SPELLINGS`] spellings is left out.
+fn renamed(
+    exprs: &[Arc<Expr>],
+    below: &[Arc<Expr>],
+    passed: impl Fn(AttrId) -> bool,
+) -> Vec<Arc<Expr>> {
+    if below.is_empty() {
+        return Vec::new();
+    }
+    let mut names: AttrMap<Vec<Arc<Expr>>> = AttrMap::default();
+    for e in exprs {
+        let (from, to) = match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) => (c.id, Arc::clone(e)),
+            ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) => match &expr.node {
+                ExprNode::Resolved(ResolvedExpr::Column(c)) => (c.id, column(output)),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if passed(from) {
+            names.entry(from).or_default().push(to);
+        }
+    }
+    let mut out = Vec::new();
+    for c in below {
+        let mut read: Vec<AttrId> = references(c).into_iter().collect();
+        read.sort_unstable();
+        let Some(choices) = read
+            .iter()
+            .map(|id| names.get(id).map(Vec::as_slice))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let spellings = choices
+            .iter()
+            .try_fold(1usize, |n, k| n.checked_mul(k.len()))
+            .filter(|n| *n <= MAX_SPELLINGS);
+        let Some(spellings) = spellings else {
+            continue;
+        };
+        for mut i in 0..spellings {
+            let mut map: AttrMap<Arc<Expr>> = AttrMap::default();
+            for (id, k) in read.iter().zip(&choices) {
+                map.insert(*id, Arc::clone(&k[i % k.len()]));
+                i /= k.len();
+            }
+            let spelled = substitute(c, &map);
+            if !out.iter().any(|o: &Arc<Expr>| same(o, &spelled)) {
+                if out.len() == MAX_NODE_CONSTRAINTS {
+                    return out;
+                }
+                out.push(spelled);
+            }
+        }
+    }
+    out
+}
+
+/// `out` (a node's renamed constraints) followed by its input's `below`
+/// unchanged, without repeats and at most [`MAX_NODE_CONSTRAINTS`] in all: a
+/// constraint over a column passed through as itself is in both, so a stack
+/// of `withColumn`-style projections would otherwise double it at each level.
+fn with_input(mut out: Vec<Arc<Expr>>, below: &[Arc<Expr>]) -> Vec<Arc<Expr>> {
+    for c in below {
+        if out.len() >= MAX_NODE_CONSTRAINTS {
+            break;
+        }
+        if !out.iter().any(|o| same(o, c)) {
+            out.push(Arc::clone(c));
+        }
+    }
+    out
+}
+
 /// `e` with every column id raised by `offset` (what a [`PlanNode::Shift`]
 /// does to its subtree's output); `None` on overflow.
 fn shift(e: &Arc<Expr>, offset: u64) -> Option<Arc<Expr>> {
@@ -854,3 +1048,6 @@ fn shift(e: &Arc<Expr>, offset: u64) -> Option<Arc<Expr>> {
     });
     out.ok()
 }
+
+#[cfg(test)]
+mod tests;

@@ -114,6 +114,9 @@ const DEPENDS: &[&str] = &[
     "hll_sketch_agg",
     // The same for `ThetaSketchAgg.update` (the collation's sort key).
     "theta_sketch_agg",
+    // The Tuple sketches hash their key the same way, so a collated key is refused until key hashing exists.
+    "tuple_sketch_agg_double",
+    "tuple_sketch_agg_integer",
     "contains",
     "startswith",
     "endswith",
@@ -370,6 +373,9 @@ fn collation_args(name: &str, n: usize) -> usize {
         "substr",
         "format_string",
         "printf",
+        // The Tuple sketch aggregates hash their key; the mode string is parsed apart from it.
+        "tuple_sketch_agg_double",
+        "tuple_sketch_agg_integer",
     ]
     .iter()
     .any(|f| name.eq_ignore_ascii_case(f))
@@ -761,8 +767,14 @@ impl Resolver<'_> {
                     .as_ref()
                     .is_some_and(DataType::contains_collation)
             })
-            && let Some(bound) = self.keyed_comparison(e, kids, n, &name, in_agg, window_fn, cx)?
+            && let Some(mut bound) =
+                self.keyed_comparison(e, kids, n, &name, in_agg, window_fn, cx)?
         {
+            // Spark's `StringPredicate` is a `BinaryExpression` (nullable with its operands); the
+            // keys are binary, whose `contains` the registry types as always nullable.
+            if KEYED_SEARCH.contains(&name.as_str()) {
+                bound.ty.nullable = kids[..n].iter().any(|k| k.ty.nullable);
+            }
             return Ok(bound);
         }
         // `nullif`, `greatest` and `least` over strings of one `UTF8_LCASE` / `_RTRIM` type pick
@@ -960,6 +972,7 @@ impl Resolver<'_> {
                 e.origin,
             ));
         }
+        self.refuse_collated_sketch_value(&name, e, &kids[..n])?;
         let mut rewrite = None;
         if let Some(c) = chosen
             && !c.is_utf8_binary()
@@ -1005,7 +1018,11 @@ impl Resolver<'_> {
                     }
                     _ => {
                         return Err(unsupported(
-                            format!("{name} over a collated string"),
+                            super::super::bind::icu_note(
+                                &format!("{name} over a collated string"),
+                                // The note says the ICU build has it: only when it would.
+                                upper.is_some() && n == 1,
+                            ),
                             e.origin,
                         ));
                     }

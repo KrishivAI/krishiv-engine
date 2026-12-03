@@ -73,9 +73,7 @@ use crate::operators::{
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
 use crate::planner::eval::{self, Compiled, EvalEnv, Input, PhysExpr};
-use crate::planner::nodes::{
-    BreakerNode, FanInNode, OperatorNode, OrderedInput, OrderedNode, SourceNode,
-};
+use crate::planner::nodes::{BreakerNode, OperatorNode, OrderedInput, OrderedNode, SourceNode};
 use crate::planner::subquery::{SubquerySink, SubqueryValue, WithSubqueries};
 use crate::shared::{Output, SharedSink, SharedSource};
 use crate::values::{
@@ -90,6 +88,7 @@ mod python_eval;
 mod python_relation;
 mod reads;
 mod table_write;
+mod union;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
@@ -491,6 +490,7 @@ fn instantiate_with_schemas(
             schemas: BTreeMap::new(),
             unit_weights: HashSet::new(),
             output_filters: HashMap::new(),
+            output_bounds: HashMap::new(),
             range_ordered: range_ordered_evals(plan.roots(), Some(plan.root())),
             salts: HashMap::new(),
             stages: HashMap::new(),
@@ -570,6 +570,8 @@ struct Instantiation<'a> {
     unit_weights: HashSet<usize>,
     /// Output filters handed down by `Filter`s, by aggregate node address.
     output_filters: HashMap<usize, aggregate::PendingFilter>,
+    /// Bounds handed down by `TopN`s, by aggregate node address.
+    output_bounds: HashMap<usize, aggregate::PendingBound>,
     /// `PythonEval` nodes (by address) keeping a `range`'s order (`order.rs`).
     range_ordered: HashSet<usize>,
     /// The first unseeded-random salt of each shared plan, as the
@@ -1253,8 +1255,11 @@ impl Instantiation<'_> {
                 limit,
                 bound,
             } => {
+                self.note_output_bound(input, keys, *limit);
+                let below = input.as_ref();
                 let input = self.node(input)?;
                 let top = top_n(&input.schema, keys, *limit)?;
+                let top = self.top_n_bound(below, &input.schema, keys, top);
                 let top = Arc::new(match bound {
                     Some(id) => top.with_bound(Arc::clone(&self.values), *id),
                     None => top,
@@ -1316,27 +1321,7 @@ impl Instantiation<'_> {
                     }),
                 })
             }
-            PhysNode::Union { inputs } => {
-                let mut nodes = Vec::with_capacity(inputs.len());
-                let mut schema: Option<SchemaRef> = None;
-                for i in inputs {
-                    let built = self.node(i)?;
-                    match &schema {
-                        None => schema = Some(built.schema),
-                        Some(s) if s.fields() != built.schema.fields() => {
-                            return Err(internal(
-                                "union inputs of different physical types".to_owned(),
-                            ));
-                        }
-                        Some(_) => {}
-                    }
-                    nodes.push(built.node);
-                }
-                Ok(Built {
-                    schema: schema.ok_or_else(|| internal("a union without inputs".to_owned()))?,
-                    node: Arc::new(FanInNode { inputs: nodes }),
-                })
-            }
+            PhysNode::Union { inputs } => self.union(inputs),
             PhysNode::WriteFiles { input, write } => self.write_files(input, write),
             PhysNode::TableWrite {
                 input,
@@ -1467,7 +1452,16 @@ impl Instantiation<'_> {
             return Err(internal("a write without a configuration".to_owned()));
         };
         let (options, _) = format.options().parse(&write.options, config)?;
-        let input = self.node(input)?;
+        // A writer over rows gathered into one partition is one task of one driver, as Spark's
+        // is: the rows go to one file (`coalesce(1)`, a global aggregate).
+        let gathered = matches!(
+            input,
+            PhysNode::Exchange(e) if matches!(e.partitioning, Partitioning::Single)
+        );
+        let mut input = self.node(input)?;
+        if gathered {
+            input.node = Arc::new(OrderedInput { inner: input.node });
+        }
         let mut fields: Vec<Arc<Field>> = input.schema.fields().to_vec();
         for (column, spark_type) in &write.column_types {
             let f = fields.get_mut(*column).ok_or_else(|| {
@@ -1486,7 +1480,7 @@ impl Instantiation<'_> {
             input.schema.metadata().clone(),
         ));
         let bucket_column = write.bucket.as_ref().map(|b| b.column);
-        let sink = Arc::new(FileWriteSink::try_new_bucketed(
+        let sink = FileWriteSink::try_new_bucketed(
             Arc::clone(&format),
             io,
             written,
@@ -1517,7 +1511,12 @@ impl Instantiation<'_> {
                     .collect::<Result<_>>()?,
             },
             bucket_column,
-        )?);
+        )?;
+        let sink = Arc::new(if gathered {
+            sink.with_one_writer()
+        } else {
+            sink
+        });
         Ok(Built {
             schema: Source::schema(sink.as_ref()),
             node: Arc::new(FileWrite {

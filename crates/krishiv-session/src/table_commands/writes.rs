@@ -292,6 +292,9 @@ impl Session {
                 _ => Err(unsupported("IDENTIFIER() column names")),
             })
             .collect::<Result<_, _>>()?;
+        let options: Vec<(String, String)> = super::options_of(&c.target_options, original)
+            .into_iter()
+            .collect();
         self.insert_rows(
             &name,
             &table,
@@ -304,6 +307,8 @@ impl Session {
                 dry,
                 options: None,
                 delta_name: delta_name.as_deref(),
+                delta_writer_options: false,
+                sql_options: &options,
             },
         )
         .await
@@ -1116,13 +1121,15 @@ impl Session {
             dry: false,
             options: Some(options),
             delta_name: None,
+            delta_writer_options: false,
+            sql_options: &[],
         };
         self.insert_rows(&name, &found, df, &target).await
     }
 
     /// Runs a [`DataFrameWriterV2`](crate::DataFrameWriterV2) request: `Create`
     /// is `CREATE TABLE name AS SELECT` over `df` (one code path, a failed
-    /// write leaves no table), `Append` is `INSERT INTO name` by position.
+    /// write leaves no table), `Append` is `INSERT INTO name BY NAME` (Spark's `AppendData.byName`).
     /// `Replace` and `CreateOrReplace` fail as `REPLACE TABLE AS SELECT` does
     /// on file-source tables; overwrites and clustered tables are unsupported,
     /// as in `INSERT` and `CREATE TABLE`. A partitioned table is created as `CREATE TABLE ... PARTITIONED BY`
@@ -1145,12 +1152,14 @@ impl Session {
                 let table = self.table_for_write(&name, "INSERT", &env)?;
                 let target = InsertTarget {
                     listed: &[],
-                    by_name: false,
+                    by_name: true,
                     overwrite: false,
                     statics: &[],
                     dry: false,
                     options: Some(&spec.options),
                     delta_name: None,
+                    delta_writer_options: true,
+                    sql_options: &[],
                 };
                 return self.insert_rows(&name, &table, df, &target).await;
             }

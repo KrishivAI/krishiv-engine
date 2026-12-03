@@ -15,8 +15,8 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Builtin, CastMode, ColumnNamesOp, Expr, ExprNode,
-    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanId, PlanNode, ReadSource,
-    SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
+    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PivotValue, PlanId, PlanNode,
+    ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
 };
 
 use super::errors::{
@@ -122,6 +122,25 @@ impl Translator<'_> {
                     self.local_relation(|| Ok(super::LocalRequest::Catalog(call)))?,
                 ))
             }
+            RelType::Describe(d) => self.statistics(
+                "StatDescribe",
+                d.input.as_deref(),
+                super::StatisticsCall::Describe(d.cols.clone()),
+            )?,
+            RelType::Summary(s) => self.statistics(
+                "StatSummary",
+                s.input.as_deref(),
+                super::StatisticsCall::Summary(s.statistics.clone()),
+            )?,
+            RelType::Crosstab(c) => self.statistics(
+                "StatCrosstab",
+                c.input.as_deref(),
+                super::StatisticsCall::Crosstab {
+                    col1: c.col1.clone(),
+                    col2: c.col2.clone(),
+                },
+            )?,
+            RelType::WithRelations(w) => self.with_relations(w)?,
             RelType::CachedRemoteRelation(c) => {
                 self.conf.cached_remote.record(&c.relation_id);
                 PlanNode::Read(ReadSource::Table {
@@ -209,6 +228,9 @@ impl Translator<'_> {
                     ));
                 }
             },
+            RelType::CommonInlineUserDefinedTableFunction(_) => {
+                return Err(super::errors::python_udtf());
+            }
             other => {
                 return Err(unsupported_variant(
                     "spark.connect.Relation",
@@ -427,16 +449,16 @@ impl Translator<'_> {
                 "dropDuplicatesWithinWatermark",
             ));
         }
+        let input = self.relation(rel)?;
         if !all {
-            return Err(unsupported_field(
-                "Deduplicate",
-                "column_names",
-                "deduplicating on a subset of columns",
-            ));
+            return Ok(PlanNode::ColumnNames {
+                input,
+                op: ColumnNamesOp::Deduplicate {
+                    subset: d.column_names.clone(),
+                },
+            });
         }
-        Ok(PlanNode::Distinct {
-            input: self.relation(rel)?,
-        })
+        Ok(PlanNode::Distinct { input })
     }
 
     /// `RepartitionByExpression` without a partition count is `DISTRIBUTE BY exprs`; a count has
@@ -694,6 +716,64 @@ impl Translator<'_> {
         let ordinal = self.locals;
         self.locals += 1;
         self.conf.local_relations.get(ordinal, request)
+    }
+
+    /// A statistics relation: the host computes its rows ([`super::LocalRequest::Statistics`]).
+    fn statistics(
+        &mut self,
+        message: &str,
+        input: Option<&Relation>,
+        call: super::StatisticsCall,
+    ) -> Result<PlanNode> {
+        let Some(input) = input else {
+            return Err(assertion(format!("{message} needs an input relation")));
+        };
+        Ok(PlanNode::Read(ReadSource::Local(self.local_relation(
+            || {
+                Ok(super::LocalRequest::Statistics {
+                    input: crate::Deep::new(input.clone()),
+                    call,
+                })
+            },
+        )?)))
+    }
+
+    /// `WithRelations` over `SQL` (`spark.sql("..{t}", t=df)`): each reference is a named
+    /// relation the text reads, a `WITH` definition around it.
+    fn with_relations(&mut self, w: &pb::WithRelations) -> Result<PlanNode> {
+        let root = w.root.as_deref();
+        if !matches!(
+            root.and_then(|r| r.rel_type.as_ref()),
+            Some(RelType::Sql(_))
+        ) {
+            return Err(unsupported_field(
+                "WithRelations",
+                "root",
+                "relation references around anything but SQL text (lateral joins, subqueries)",
+            ));
+        }
+        if w.references.is_empty() {
+            return Err(unsupported_field(
+                "WithRelations",
+                "references",
+                "an empty reference list around SQL text (Spark refuses it)",
+            ));
+        }
+        let input = self.input("WithRelations", root)?;
+        let ctes = w
+            .references
+            .iter()
+            .map(|reference| match &reference.rel_type {
+                Some(RelType::SubqueryAlias(a)) => Ok(krishiv_plan::Cte {
+                    name: a.alias.clone(),
+                    plan: self.input("SubqueryAlias", a.input.as_deref())?,
+                }),
+                _ => Err(
+                    krishiv_common::error::ConnectInvalidPlanInvalidWithRelationReference {}.into(),
+                ),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(PlanNode::WithCte { input, ctes })
     }
 
     /// The input relation of `message`, which must be set.
@@ -965,9 +1045,7 @@ impl Translator<'_> {
                     })
                     .collect::<Result<_>>()?,
             },
-            Ok(GroupType::Pivot) => {
-                return Err(unsupported("pivots (spark.connect.Aggregate.pivot)"));
-            }
+            Ok(GroupType::Pivot) => return self.pivot(a, &input, &keys, aggregates),
             Ok(GroupType::Unspecified) => {
                 return Err(invalid_enum(
                     "spark.connect.Aggregate.GroupType",
@@ -988,6 +1066,70 @@ impl Translator<'_> {
             grouping,
             aggregates: keys.into_iter().chain(aggregates).collect(),
         })
+    }
+
+    /// `Aggregate` with `GROUP_TYPE_PIVOT` (`groupBy(...).pivot(col, values).agg(...)`): the
+    /// session's pivot ([`krishiv_plan::grouped_pivot`]). Spark computes the values of a pivot
+    /// without any by running a query before planning (`collectPivotValues`); the translator
+    /// runs none, so it asks the host ([`super::LocalRequest::PivotValues`]).
+    fn pivot(
+        &mut self,
+        a: &pb::Aggregate,
+        input: &Arc<LogicalPlan>,
+        keys: &[Arc<Expr>],
+        aggregates: Vec<Arc<Expr>>,
+    ) -> Result<PlanNode> {
+        let Some(pivot) = &a.pivot else {
+            return Err(
+                krishiv_common::error::ConnectInvalidPlanAggregateWithPivotRequiresPivot {}.into(),
+            );
+        };
+        let column = self.required_expression(pivot.col.as_ref())?;
+        let values = if pivot.values.is_empty() {
+            let (Some(input), Some(col)) = (a.input.as_deref(), pivot.col.as_ref()) else {
+                return Err(assertion("Aggregate with GROUP_TYPE_PIVOT needs an input"));
+            };
+            let ordinal = self.locals;
+            self.locals += 1;
+            let request = || {
+                Ok(super::LocalRequest::PivotValues {
+                    input: crate::Deep::new(input.clone()),
+                    column: crate::Deep::new(col.clone()),
+                })
+            };
+            self.conf
+                .local_relations
+                .pivot_values(ordinal, request)?
+                .into_iter()
+                .map(|l| {
+                    Ok(PivotValue {
+                        exprs: vec![Arc::new(Expr::new(ExprNode::Literal(l)))],
+                        alias: None,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            pivot
+                .values
+                .iter()
+                .map(|v| {
+                    Ok(PivotValue {
+                        exprs: vec![self.literal_expression(v)?],
+                        alias: None,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        let keys: Vec<Expr> = keys.iter().map(|k| (**k).clone()).collect();
+        krishiv_plan::grouped_pivot(
+            input,
+            &keys,
+            &column,
+            values,
+            aggregates,
+            self.conf.case_sensitive,
+            || Origin::UNKNOWN,
+        )
     }
 
     /// `Range`: `range(start, end, step, numPartitions)`, as Spark builds
