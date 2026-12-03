@@ -144,6 +144,8 @@ at any depth, by its Arrow type.
 def columns(self) -> list[str]
 ```
 
+The column names, in order.
+
 ### `corr`
 
 ```python
@@ -527,6 +529,8 @@ Example 4: Drop rows with null and NaN values in the specified columns.
 @property
 def dtypes(self) -> list[tuple[str, str]]
 ```
+
+The `(name, type)` pair of each column, the type as its SQL name.
 
 ### `exceptAll`
 
@@ -1425,6 +1429,8 @@ Sorts each partition; the embedded engine has one partition, so this is `orderBy
 @property
 def sparkSession(self) -> SparkSession
 ```
+
+The session that created this DataFrame.
 
 ### `stat`
 

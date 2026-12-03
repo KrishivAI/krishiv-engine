@@ -125,7 +125,8 @@ first push, make the package public in its settings on GitHub. Verify:
 through `binaries.yml`, waits for the `release` environment's approval: create it with required reviewers and `v*` tags
 only). It attaches `krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krishiv-linux-aarch64`, `krishiv-macos-arm64`
 (plus `krishiv-macos-x86_64` and `krishiv-windows-x86_64.exe` when their jobs passed), one `.sha256` per binary,
-`SHA256SUMS`, the CycloneDX SBOMs, and checks the build-provenance attestation of every file before uploading
+`SHA256SUMS`, the CycloneDX SBOMs and the two installers `install.sh` and `install.ps1` (krishiv.ai/install.sh redirects to
+`releases/latest/download/install.sh`; `install-release.yml` runs the uploaded copy), and checks the build-provenance attestation of every file before uploading
 (`gh attestation verify <file> --repo KrishivAI/krishiv-engine`). musl CLI binaries are not built yet.
 
 ## Release integrity
