@@ -968,6 +968,13 @@ impl DataFrame {
         self
     }
 
+    /// Lets the errors of this frame's first analysis show the spans of that statement's text.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn with_statement_spans(mut self) -> Self {
+        self.statement_spans = true;
+        self
+    }
+
     /// Makes the statement `text` of class `class` the one this frame's executions show in
     /// `system.queries`, when its analysis has none yet (a frame a command made).
     pub(crate) fn with_statement(
