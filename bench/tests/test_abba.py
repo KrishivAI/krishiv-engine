@@ -70,6 +70,33 @@ def test_adapter_run_and_timed_run(engine: KrishivEngine):
     assert engine.build_info()["allocator"] == "mimalloc"
 
 
+def test_setup_reads_a_parquet_file_before_any_query(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The first ``pq.read_table`` of a process is slow; ``setup`` takes it, so the first timed ``run`` does not."""
+    import pyarrow.parquet as pq
+
+    read: list[str] = []
+    real = pq.read_table
+
+    def recording(source, *args, **kwargs):
+        read.append(Path(source).name)
+        return real(source, *args, **kwargs)
+
+    monkeypatch.setattr(pq, "read_table", recording)
+    binary = tmp_path / "runner"
+    binary.write_text(FAKE_RUNNER)
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    eng = KrishivEngine(binary=binary)
+    eng.timeout_s = 30
+    try:
+        eng.setup(Dataset("tpch", 1, tmp_path, ["t"]))
+        assert read == ["warm.parquet"]
+        assert not (eng._tmp / "warm.parquet").exists()
+        assert eng.run(q("select 1")) == [(1, "x"), (2, "y")]
+        assert read == ["warm.parquet", "part-0.parquet"]
+    finally:
+        eng.teardown()
+
+
 def test_adapter_error_crash_and_restart(engine: KrishivEngine):
     with pytest.raises(RunnerError, match="planning failed"):
         engine.timed_run(q("boom"))
