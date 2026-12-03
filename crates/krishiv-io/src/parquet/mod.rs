@@ -532,3 +532,5 @@ mod late_tests;
 mod nanos_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod type_matrix_tests;

@@ -53,6 +53,7 @@ use krishiv_io::{
     register, register_with_options,
 };
 use krishiv_plan::analyzer::{FileSchemaResolver, SourceKind, TableColumn};
+use krishiv_types::arrow::SPARK_TYPE_METADATA_KEY;
 use krishiv_types::{DataType, StructType};
 use object_store::path::{Path, PathPart};
 
@@ -1396,6 +1397,9 @@ fn merge_fields(
 fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<FieldRef> {
     use arrow_schema::DataType as Arrow;
     let nullable = a.is_nullable() || b.is_nullable();
+    if let Some(wider) = wider_interval(a, b) {
+        return Ok(Arc::new(wider.with_nullable(nullable)));
+    }
     let data_type = match (a.data_type(), b.data_type()) {
         // TIMESTAMP(p) and TIMESTAMP_NTZ(p) share one Arrow type and differ in field metadata;
         // Spark 4.3 merges only equal precisions (`StructType.mergeInternal`, no widening case).
@@ -1446,6 +1450,44 @@ fn wider_decimal(
     };
     let ((p, s), (q, t)) = (parts(x)?, parts(y)?);
     (s == t).then(|| if p >= q { x.clone() } else { y.clone() })
+}
+
+/// Column `a` retyped to the interval range covering both ranges, when `a` and `b` are
+/// year-month intervals or both day-time intervals (Spark's `StructType.mergeInternal`).
+/// Each family has one Arrow type, so the ranges differ only in field metadata.
+fn wider_interval(a: &FieldRef, b: &FieldRef) -> Option<arrow_schema::Field> {
+    if a.data_type() != b.data_type() {
+        return None;
+    }
+    let merged = match (
+        DataType::from_arrow_field(a).ok()?,
+        DataType::from_arrow_field(b).ok()?,
+    ) {
+        (
+            DataType::YearMonthInterval { start, end },
+            DataType::YearMonthInterval { start: s, end: e },
+        ) => DataType::YearMonthInterval {
+            start: start.min(s),
+            end: end.max(e),
+        },
+        (
+            DataType::DayTimeInterval { start, end },
+            DataType::DayTimeInterval { start: s, end: e },
+        ) => DataType::DayTimeInterval {
+            start: start.min(s),
+            end: end.max(e),
+        },
+        _ => return None,
+    };
+    let tagged = merged.to_arrow_field(a.name(), a.is_nullable());
+    let mut metadata = a.metadata().clone();
+    metadata.remove(SPARK_TYPE_METADATA_KEY);
+    for (key, value) in tagged.metadata() {
+        metadata.insert(key.clone(), value.clone());
+    }
+    let mut field = tagged;
+    field.set_metadata(metadata);
+    Some(field)
 }
 
 /// The precision of a TIMESTAMP(p) / TIMESTAMP_NTZ(p) field (`None` for any other field).
