@@ -1394,3 +1394,38 @@ esac
         "{out:?}"
     );
 }
+
+/// `coverage --partition --lcov-only` through a fake `cargo` (`$CARGO`): the test run gets
+/// the slice and only the tracefile is reported (no JSON summary).
+#[cfg(unix)]
+#[test]
+fn coverage_partition_lcov_only_runs_one_slice_and_writes_only_the_tracefile() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp("coverage-partition");
+    let fake = dir.join("cargo");
+    let calls = dir.join("calls");
+    write(&dir, "cargo", "#!/bin/sh\necho \"$*\" >> \"$FAKE_CALLS\"\n");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args([
+            "coverage",
+            "--no-branch",
+            "--lcov-only",
+            "--partition",
+            "hash:2/3",
+        ])
+        .env("CARGO", &fake)
+        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .env("FAKE_CALLS", &calls)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("lcov.info"));
+    let calls = std::fs::read_to_string(&calls).unwrap();
+    let calls: Vec<_> = calls.lines().collect();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].starts_with("llvm-cov nextest"), "{calls:?}");
+    assert!(calls[0].contains("--partition hash:2/3"), "{calls:?}");
+    assert!(calls[1].starts_with("llvm-cov report"), "{calls:?}");
+    assert!(calls[1].contains("--lcov"), "{calls:?}");
+}
