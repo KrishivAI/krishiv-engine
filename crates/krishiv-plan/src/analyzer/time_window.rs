@@ -344,12 +344,15 @@ fn written_session_keys(
                 .and_then(|n| n.checked_sub(1))
                 .and_then(|at| aggregates.get(at))
                 .filter(|a| !calls_aggregate(a)),
-            // An input column of the name comes first.
+            // An input column of the name comes first. Any item's alias is written out, not only the
+            // session's: the keys beside it also partition the sessions, below the select list. A name
+            // two items share is left for the resolver.
             ExprNode::Column(c) if names.aliases && c.name.len() == 1 => {
                 let name = &c.name[0];
-                aggregates.iter().find(|a| {
-                    is_session_item(a)
-                        && alias_of(a, name)
+                let mut named = aggregates.iter().filter(|a| alias_of(a, name));
+                named.next().filter(|a| {
+                    named.next().is_none()
+                        && !calls_aggregate(a)
                         && not_in_input(name)
                         && !reads_column(unaliased(a), name, names.case_sensitive)
                 })

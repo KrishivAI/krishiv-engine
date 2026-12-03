@@ -451,6 +451,44 @@ fn a_session_window_alias_over_a_cte_or_files_merges_sessions() -> R {
 }
 
 #[test]
+fn a_session_window_alias_beside_another_select_alias_merges_sessions() -> R {
+    // Spark 4.2.0 (UTC).
+    let s = utc()?;
+    let from = "FROM VALUES ('a', TIMESTAMP '2020-01-01 10:00:00'), \
+        ('a', TIMESTAMP '2020-01-01 10:02:00'), ('b', TIMESTAMP '2020-01-01 10:03:00'), \
+        ('A', TIMESTAMP '2020-01-01 10:04:00'), ('a', TIMESTAMP '2020-01-01 10:20:00') AS x(c, ts)";
+    let by_upper = [
+        "A\t{2020-01-01 10:00:00, 2020-01-01 10:09:00}\t3",
+        "A\t{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        "B\t{2020-01-01 10:03:00, 2020-01-01 10:08:00}\t1",
+    ];
+    // An input column of the name comes before the alias.
+    let by_column = [
+        "A\t{2020-01-01 10:00:00, 2020-01-01 10:07:00}\t2",
+        "A\t{2020-01-01 10:04:00, 2020-01-01 10:09:00}\t1",
+        "A\t{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        "B\t{2020-01-01 10:03:00, 2020-01-01 10:08:00}\t1",
+    ];
+    for (key, tail, want) in [
+        ("k", "GROUP BY k, w".to_owned(), &by_upper[..]),
+        ("k", "GROUP BY w, K".to_owned(), &by_upper[..]),
+        ("k", format!("GROUP BY k, {CALL}"), &by_upper[..]),
+        ("k", "GROUP BY k, 2".to_owned(), &by_upper[..]),
+        ("k", "GROUP BY 1, w".to_owned(), &by_upper[..]),
+        ("k", "GROUP BY ALL".to_owned(), &by_upper[..]),
+        ("c", "GROUP BY c, w".to_owned(), &by_column[..]),
+    ] {
+        let sql = format!(
+            "SELECT k, CAST(w AS STRING), CAST(n AS STRING) \
+             FROM (SELECT upper(c) AS {key}, {CALL} AS w, count(*) AS n {from} {tail}) \
+             AS q(k, w, n) ORDER BY 1, 2"
+        );
+        assert_eq!(rows(&s, &sql)?, want, "{key}: {tail}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_session_window_field_or_cast_as_the_grouping_key_does_not_merge() -> R {
     // Spark 4.2.0: one group per row's own range.
     let s = utc()?;
