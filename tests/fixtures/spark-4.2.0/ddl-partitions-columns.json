@@ -856,6 +856,28 @@
       "newDb=global_temp"
      ],
      "message": "RENAME TABLE source and destination databases do not match: 'c20' != 'global_temp'."
+    },
+    {
+     "sql": "alter view pv rename to nodb.y",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1073",
+     "sqlstate": "null",
+     "params": [
+      "db=c20",
+      "newDb=nodb"
+     ],
+     "message": "RENAME TABLE source and destination databases do not match: 'c20' != 'nodb'."
+    },
+    {
+     "sql": "alter table tbl rename to nodb.y",
+     "ok": false,
+     "class": "_LEGACY_ERROR_TEMP_1073",
+     "sqlstate": "null",
+     "params": [
+      "db=c20",
+      "newDb=nodb"
+     ],
+     "message": "RENAME TABLE source and destination databases do not match: 'c20' != 'nodb'."
     }
    ]
   },

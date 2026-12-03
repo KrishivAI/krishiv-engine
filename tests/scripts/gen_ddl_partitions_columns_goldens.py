@@ -156,6 +156,8 @@ CASES: dict[str, list[str]] = {
         "alter view TBL set tblproperties ('a'='b')",
         "alter view pv rename to global_temp.zz",
         "alter view {db}.pv rename to global_temp.zz",
+        "alter view pv rename to nodb.y",
+        "alter table tbl rename to nodb.y",
     ],
     # `GlobalTempViewManager.rename`.
     "alter_view_rename_global": [

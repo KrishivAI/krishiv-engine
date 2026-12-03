@@ -274,6 +274,12 @@ const OPEN: &[&str] = &[
     "alter_view_rename_names/6/3.5",
     "alter_view_rename_names/7/3.5",
     "alter_view_rename_names/8/3.5",
+    "alter_view_rename_names/9/3.5",
+    "alter_view_rename_names/10/3.5",
+    // 3.5 does not parse `WITH SCHEMA`; Krishiv's parser takes it under every profile.
+    "alter_view_rename_names/11/3.5",
+    "alter_view_rename_names/12/3.5",
+    "alter_view_rename_names/13/3.5",
     "alter_view_rename_plain/8/3.5",
     "alter_view_rename_plain/10/3.5",
     "view_partition_actions/1/3.5",

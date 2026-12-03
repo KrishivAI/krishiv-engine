@@ -856,6 +856,28 @@
       "newDb=`global_temp`"
      ],
      "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `c20` != `global_temp`. SQLSTATE: 3F000"
+    },
+    {
+     "sql": "alter view pv rename to nodb.y",
+     "ok": false,
+     "class": "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH",
+     "sqlstate": "3F000",
+     "params": [
+      "db=`c20`",
+      "newDb=`nodb`"
+     ],
+     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `c20` != `nodb`. SQLSTATE: 3F000"
+    },
+    {
+     "sql": "alter table tbl rename to nodb.y",
+     "ok": false,
+     "class": "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH",
+     "sqlstate": "3F000",
+     "params": [
+      "db=`c20`",
+      "newDb=`nodb`"
+     ],
+     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `c20` != `nodb`. SQLSTATE: 3F000"
     }
    ]
   },

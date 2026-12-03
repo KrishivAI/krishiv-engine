@@ -274,7 +274,7 @@ fn rename_moves_a_managed_table() {
     );
     assert_eq!(
         class(&s, "ALTER TABLE u RENAME TO nodb.y"),
-        "SCHEMA_NOT_FOUND"
+        "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH"
     );
     // A bare target stays in the source's namespace, whatever is current.
     run(&s, "CREATE TABLE d.m (a INT)");
