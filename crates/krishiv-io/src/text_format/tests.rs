@@ -17,6 +17,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::OptionValue;
 
 use super::TextFormat;
+use super::options::TextOptions;
 use crate::format::{Decoder, Encoder, FileFormat, FileMetadata, Step};
 use crate::io::{ByteRange, FileRef, IoConfig, IoScheduler, StoreId};
 use crate::options::FormatOptions;
@@ -265,6 +266,21 @@ fn wholetext_reads_one_row() {
 }
 
 #[test]
+fn strict_options_accept_an_ignored_charset() {
+    let (strict, _) = Config::from_pairs([("krishiv.io.strictOptions", "true")]).expect("config");
+    let user = BTreeMap::from([(
+        "charset".to_owned(),
+        OptionValue::from_user("charset", "ISO-8859-1"),
+    )]);
+    let (parsed, warnings) = TextFormat
+        .options()
+        .parse(&user, &strict)
+        .expect("strict mode accepts charset");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    TextOptions::new(&parsed, false).expect("read options");
+}
+
+#[test]
 fn encodings_and_line_separators() {
     use ErrorClass::KrishivUnsupportedFeature as Unsupported;
     // As Spark's text source, whatever `encoding` says: the file is read as UTF-8 and a byte that is
@@ -279,7 +295,7 @@ fn encodings_and_line_separators() {
         let got = read(&latin, &options(&opts), &ScanRequest::all(value_schema())).expect("read");
         assert_eq!(rows_of(&got), [Some("C\u{fffd}".to_owned())], "{opts}");
     }
-    // `encoding` encodes `lineSep` only; `charset` is not an option of the format.
+    // `encoding` encodes `lineSep` only; `charset` is accepted and has no effect.
     for (opts, bytes) in [
         (
             serde_json::json!({"encoding": "ISO-8859-1", "lineSep": "é"}),
