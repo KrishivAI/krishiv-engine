@@ -121,6 +121,8 @@ jobs:
 
   macos:
     name: install (macos-15)
+    # On a pull request only with the `ci:macos` label (see macos-arm64 in wheels.yml).
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
     runs-on: macos-15
     timeout-minutes: 10
     steps:
