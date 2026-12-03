@@ -16,7 +16,8 @@
 
 use krishiv_common::config::{
     Config, EAGER_AGGREGATION, EXEC_JOIN_BUILD_SIDE, EXEC_JOIN_FUSE_PROBE_SELECT,
-    LATE_FETCH_MAX_ROWS, RUNTIME_FILTER_RESIDUAL_BOUNDS, WINDOW_GROUP_LIMIT_THRESHOLD,
+    LATE_FETCH_MAX_ROWS, ROLLUP_FINALIZE_PER_SET, RUNTIME_FILTER_RESIDUAL_BOUNDS,
+    WINDOW_GROUP_LIMIT_THRESHOLD,
 };
 use krishiv_common::error::KrishivError;
 
@@ -33,6 +34,10 @@ pub fn mask_of(feature: Feature) -> Option<(&'static str, &'static str)> {
     let setting = match feature {
         // Partial aggregates below a join come from eager aggregation only.
         Feature::PartialAggregate => (EAGER_AGGREGATION.key, "false"),
+        // Merged partials finalised per row come from the rollup chain's
+        // per-set finalisation only (F-C2b); without it the chain merges the
+        // sets above the union.
+        Feature::FinalizeState => (ROLLUP_FINALIZE_PER_SET.key, "false"),
         Feature::FusedProbe => (EXEC_JOIN_FUSE_PROBE_SELECT.key, "false"),
         // The right joins come from choosing the build side by statistics
         // only (Spark's own right joins are planned as left joins).

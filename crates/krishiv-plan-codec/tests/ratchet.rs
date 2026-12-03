@@ -227,5 +227,12 @@ fn plans_for_a_reader_without_optimizations_use_none_of_them() {
     // every top-N before anything else is checked.
     let mut expected = maskable;
     expected.remove(&Feature::LateFetch);
+    // The rollup chain finalising per set needs estimates of a parent of at
+    // least 100,000 rows that does not reduce (`krishiv-optimizer`
+    // `rollup_chain::MIN_PARENT_ROWS`), which these fixtures never give; its
+    // switch is checked by the optimizer's `tests/it/rollup_chain.rs`
+    // ("finalisation off") and the rows by `krishiv-exec`
+    // `tests/planner/rollup_chain.rs`.
+    expected.remove(&Feature::FinalizeState);
     assert_eq!(seen, expected, "a maskable feature no suite query uses");
 }
