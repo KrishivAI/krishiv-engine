@@ -55,7 +55,7 @@ extend-ignore-re = [
     "'SELEC 1'",           # a deliberately misspelled statement in the classifier tests and analyze goldens
     '"abd"',               # a probed property key in the krishiv-sql map-order tests (its hash fixes the order)
     "'abd'",               # a string value of the Delta stats oracle rows (gen_delta_fixtures.py)
-    '"Bash\([^"]*\)"',     # command patterns in agent permission rules (bundled git options like -nam)
+    '"Bash\((?:[^"\\]|\\.)*\)"', # command patterns in agent permission rules (bundled git options like -nam, -nam\")
     # the zone name in LEGACY parser docs and tests
     '(`IST`|\d\d:\d\d (IST|ist)")',
     # base64 HTTP Basic credentials in the Flight SQL auth tests
