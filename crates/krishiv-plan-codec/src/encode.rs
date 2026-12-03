@@ -606,6 +606,7 @@ impl Encoder {
                 AggregateOutput::Final => pb::AggregateOutput::Final,
                 AggregateOutput::Partial => pb::AggregateOutput::Partial,
             } as i32,
+            sorted_key: plan.sorted_key.map(|k| k as u64),
         })
     }
 

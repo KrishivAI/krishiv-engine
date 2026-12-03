@@ -52,6 +52,7 @@ mod share_literal;
 mod share_scan;
 mod share_subtree;
 mod shared;
+mod sorted_runs;
 mod splits;
 mod string_encoding;
 mod sum_rewrite;

@@ -32,7 +32,7 @@ use crate::aggregate::{
     AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall, arity,
 };
 use crate::error::Result;
-use crate::physical::{AggregatePlan, PhysNode, aggregate_node, aggregate_spec};
+use crate::physical::{AggregatePlan, PhysNode, ProjectItemPlan, aggregate_node, aggregate_spec};
 
 /// One aggregate call of the output expressions.
 struct Call {
@@ -130,7 +130,7 @@ impl Planner<'_> {
         } else {
             Distribution::Clustered(&key_attrs)
         };
-        let detail = format!(
+        let mut detail = format!(
             "keys={}, functions=[{}]",
             list(keys),
             calls
@@ -146,15 +146,30 @@ impl Planner<'_> {
             output: AggregateOutput::Final,
             sorted_key: None,
         };
+        // Sort aggregation (design `P3-sortagg-morsel-runs.md` §1): a
+        // candidate only; the scan proves its key ranges at run time.
+        let sorted_key = self.sorted_runs_candidate(&input, &single);
+        if sorted_key.is_some() {
+            detail.push_str(&format!(", sorted runs candidate: {}", list(&keys[..1])));
+        }
         // Phases where rows must move (design P2-T174 §2.1): each task's
         // partial states cross the exchange instead of its rows.
         // Instantiation fuses the phases back into one aggregation on one
         // worker.
         let (input, plan) = if input.placement.satisfies(required) {
-            (input, single)
+            (
+                input,
+                AggregatePlan {
+                    sorted_key,
+                    ..single
+                },
+            )
         } else if !single.distinct.iter().any(|d| *d) {
+            // The partial carries the candidate: `fused_aggregate` copies it
+            // into the one breaker; a partial run alone ignores it (§5).
             let partial = AggregatePlan {
                 output: AggregateOutput::Partial,
+                sorted_key,
                 ..single
             };
             let plan = crate::physical::final_of(&partial)?;
@@ -256,6 +271,33 @@ impl Planner<'_> {
         // Python UDFs over keys and results run above the aggregate.
         let (agg, rewritten) = self.extract_python(agg, &rewritten)?;
         self.project(agg, &rewritten)
+    }
+
+    /// The input column of `plan`'s one grouping key when the aggregate may
+    /// run sorted (design `P3-sortagg-morsel-runs.md` §1): no distinct call,
+    /// an `Int8..Int64` key that is a plain column of a scan reached through
+    /// filters and column-only projections, `krishiv.exec.agg.sortedRuns` on
+    /// and `krishiv.deterministicOrder` off.
+    fn sorted_runs_candidate(&self, input: &Planned, plan: &AggregatePlan) -> Option<usize> {
+        use krishiv_common::config::{ConfigValue, DETERMINISTIC_ORDER, EXEC_AGG_SORTED_RUNS};
+        let flag = |entry| self.cx.config.get(entry).and_then(ConfigValue::as_bool);
+        if flag(&EXEC_AGG_SORTED_RUNS) != Some(true) || flag(&DETERMINISTIC_ORDER) == Some(true) {
+            return None;
+        }
+        let [key] = plan.group_by[..] else {
+            return None;
+        };
+        if plan.distinct.iter().any(|d| *d) {
+            return None;
+        }
+        let integer = matches!(
+            input.schema.field(key).data_type(),
+            arrow_schema::DataType::Int8
+                | arrow_schema::DataType::Int16
+                | arrow_schema::DataType::Int32
+                | arrow_schema::DataType::Int64
+        );
+        (integer && scan_column(&input.node, key)).then_some(key)
     }
 
     /// The partial phase `plan` of an aggregation over `input`: its keys keep
@@ -425,6 +467,24 @@ impl Planner<'_> {
             }
         });
         result
+    }
+}
+
+/// Whether column `column` of `node` is a top-level column of a scan, reached
+/// through `Filter`s and column-only `Project` items alone (the allow list of
+/// design `P3-sortagg-morsel-runs.md` §1: nothing that holds rows across
+/// batches, no fan-in).
+fn scan_column(node: &PhysNode, column: usize) -> bool {
+    match node {
+        PhysNode::Scan(scan) => {
+            scan.decided.is_none() && scan.projection.get(column).is_some_and(|p| p.0.len() == 1)
+        }
+        PhysNode::Filter { input, .. } => scan_column(input, column),
+        PhysNode::Project { input, items, .. } => match items.get(column) {
+            Some(ProjectItemPlan::Column { index, .. }) => scan_column(input, *index),
+            _ => false,
+        },
+        _ => false,
     }
 }
 

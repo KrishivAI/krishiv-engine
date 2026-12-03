@@ -996,6 +996,12 @@ pub struct AggregateNode {
     pub distinct: ::prost::alloc::vec::Vec<bool>,
     #[prost(enumeration = "AggregateOutput", tag = "5")]
     pub output: i32,
+    /// ignorable: the input column of the one grouping key that may run as
+    /// sorted runs (a hint; the scan proves it at run time, and a reader that
+    /// skips it runs the hash aggregate with the same result). Number 6 is
+    /// `unique_keys` (F-C2b).
+    #[prost(uint64, optional, tag = "7")]
+    pub sorted_key: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AggregateExpr {

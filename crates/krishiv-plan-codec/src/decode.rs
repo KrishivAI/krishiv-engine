@@ -1178,8 +1178,16 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
             "an aggregate whose distinct flags do not match its functions",
         ));
     }
+    let group_by = usizes(&a.group_by)?;
+    // A hint, but only ever the one grouping key: anything else is corrupt.
+    let sorted_key = a.sorted_key.map(usize_of).transpose()?;
+    if sorted_key.is_some_and(|k| group_by[..] != [k]) {
+        return Err(corrupt(
+            "a sorted-runs key that is not the aggregate's one key",
+        ));
+    }
     Ok(AggregatePlan {
-        group_by: usizes(&a.group_by)?,
+        group_by,
         aggregates: a
             .aggregates
             .iter()
@@ -1190,7 +1198,7 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
             Final => AggregateOutput::Final,
             Partial => AggregateOutput::Partial,
         })?,
-        sorted_key: None,
+        sorted_key,
     })
 }
 
