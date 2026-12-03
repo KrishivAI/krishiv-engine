@@ -216,7 +216,7 @@ pub(super) async fn bind(
     // Now the tables' columns are known: a text whose input has a column called like the alias or `all`
     // lowers again without the guess (the column comes first, so the key is no select item).
     for (key, query, args, origin, source, guards) in guarded {
-        let shadowed = time_window::shadowed(&guards, &b.tables, ctx.conf.case_sensitive);
+        let shadowed = time_window::shadowed(&guards, &b, ctx.conf.case_sensitive);
         if shadowed {
             let (root, _) = lower_sql_guarded(ctx, query, args, origin, source, false)?;
             b.sql.insert(key, root);

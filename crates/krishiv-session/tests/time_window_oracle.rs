@@ -376,6 +376,68 @@ fn a_session_window_grouped_by_position_all_or_alias_merges_sessions() -> R {
 }
 
 #[test]
+fn a_session_window_alias_over_a_cte_or_files_merges_sessions() -> R {
+    // Spark 4.3.0 (UTC): the alias is the key whatever the input is.
+    let s = utc()?;
+    let by_key = [
+        "a\t{2020-01-01 10:00:00, 2020-01-01 10:07:00}\t2",
+        "a\t{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        "b\t{2020-01-01 10:03:00, 2020-01-01 10:08:00}\t1",
+    ];
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("t").to_string_lossy().replace('\\', "/");
+    block_on(async {
+        s.sql(&format!(
+            "CREATE TABLE p USING parquet LOCATION '{path}' AS SELECT * {SESSION_ROWS}"
+        ))
+        .await?
+        .collect()
+        .await
+    })?;
+    let cte = format!("WITH s AS (SELECT * {SESSION_ROWS})");
+    for (with, from) in [
+        (cte.clone(), "s".to_owned()),
+        (
+            format!("WITH a AS (SELECT * {SESSION_ROWS}), s(c, ts) AS (SELECT * FROM a)"),
+            "s".to_owned(),
+        ),
+        // The definition's name hides the table of that name, which has no column `w` either.
+        (
+            format!("WITH p AS (SELECT * {SESSION_ROWS})"),
+            "p".to_owned(),
+        ),
+        (String::new(), format!("parquet.`{path}`")),
+    ] {
+        for tail in ["GROUP BY c, w", "GROUP BY ALL"] {
+            let sql = format!(
+                "{with} SELECT c, CAST(w AS STRING), CAST(n AS STRING) FROM \
+                 (SELECT c, {CALL} AS w, count(*) AS n FROM {from} {tail}) ORDER BY 1, 2"
+            );
+            assert_eq!(rows(&s, &sql)?, by_key, "{sql}");
+        }
+    }
+    // Definitions of one name inside each other are not followed without end: the key is then left as
+    // written, and refused.
+    let mut nested = format!("SELECT c, {CALL} AS w, count(*) FROM s GROUP BY c, w");
+    for _ in 0..12 {
+        nested = format!("WITH s AS (SELECT * FROM s) SELECT * FROM ({nested})");
+    }
+    let sql = format!("{cte} SELECT * FROM ({nested})");
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or("no error")?);
+    assert!(text.contains("session_window"), "{text}");
+    // A column of the definition comes before the alias.
+    let sql = format!(
+        "WITH s AS (SELECT c, ts, 1 AS w {SESSION_ROWS}) \
+         SELECT c, {CALL} AS w, count(*) FROM s GROUP BY c, w, ts"
+    );
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or("no error")?);
+    assert!(text.contains("MissingAggregation"), "{text}");
+    Ok(())
+}
+
+#[test]
 fn a_session_window_field_or_cast_as_the_grouping_key_does_not_merge() -> R {
     // Spark 4.2.0: one group per row's own range.
     let s = utc()?;

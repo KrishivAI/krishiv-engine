@@ -946,7 +946,11 @@ async fn finished_results_never_released_do_not_block_new_operations() {
         );
     }
     assert_eq!(run.entry().operations().all().len(), 40, "none released");
-    assert!(run.budget.cap() - run.budget.available() < 1024 * 1024);
+    // A finished stream returns its unused permits after it says it ended.
+    eventually("the finished operations hold under 1 MiB", || {
+        run.budget.cap() - run.budget.available() < 1024 * 1024
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

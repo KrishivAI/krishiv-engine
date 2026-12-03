@@ -1215,7 +1215,7 @@ async fn bind_windowed(
         Some(Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?)
     };
     let bindings = bind::bind(windowed.as_ref().unwrap_or(plan), ctx, first_source).await?;
-    if !time_window::shadowed(&guards, &bindings.tables, ctx.conf.case_sensitive) {
+    if !time_window::shadowed(&guards, &bindings, ctx.conf.case_sensitive) {
         return Ok((windowed, bindings));
     }
     drop(bindings);

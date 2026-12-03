@@ -49,7 +49,7 @@ use super::bind::unsupported;
 use super::exprs::SPARK_DOC_ROOT;
 use crate::walk::{Node, visit_distinct};
 use crate::{
-    Builtin, CastMode, Expr, ExprNode, FrameBound, FrameUnits, FunctionCall, GeneratorKind,
+    Builtin, CastMode, Cte, Expr, ExprNode, FrameBound, FrameUnits, FunctionCall, GeneratorKind,
     Grouping, Literal, LogicalPlan, NullOrdering, Plan, PlanNode, SortDirection, SortOrder, Star,
     WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
 };
@@ -148,6 +148,8 @@ pub(super) struct Guard {
     pub(super) input: Arc<LogicalPlan>,
     /// The names (an alias, or `all`) the rewrite relied on.
     pub(super) names: Vec<String>,
+    /// The `WITH` definitions of the rewritten plan, for an input that reads one by name.
+    pub(super) ctes: Vec<Cte>,
 }
 
 impl Names {
@@ -186,7 +188,28 @@ pub(super) fn rewrite_guarded(
     if !has_calls(&root) {
         return Ok((root, Vec::new()));
     }
-    rewrite_plan(root, names)
+    let (rewritten, mut guards) = rewrite_plan(Arc::clone(&root), names)?;
+    if !guards.is_empty() {
+        let ctes = definitions(&root);
+        for g in &mut guards {
+            g.ctes.clone_from(&ctes);
+        }
+    }
+    Ok((rewritten, guards))
+}
+
+/// Every `WITH` definition under `root`, whatever its scope.
+fn definitions(root: &Arc<LogicalPlan>) -> Vec<Cte> {
+    let mut found = Vec::new();
+    let _ = visit_distinct(Node::Plan(root), |n| {
+        if let Node::Plan(p) = n
+            && let PlanNode::WithCte { ctes, .. } = &p.node
+        {
+            found.extend(ctes.iter().cloned());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    found
 }
 
 fn rewrite_plan(
@@ -352,6 +375,7 @@ fn written_session_keys(
         guards.push(Guard {
             input: Arc::clone(input),
             names: relied_on,
+            ctes: Vec::new(),
         });
     }
     let grouping = match grouping {
@@ -1307,16 +1331,22 @@ fn known_names(p: &Arc<LogicalPlan>) -> Option<Vec<String>> {
     }
 }
 
-/// Whether the guess behind `guards` may be wrong: the tables Bind loaded give an input a column the rewrite
-/// took it not to have, or an input's columns cannot be listed (a CTE reference, a read of files, a
-/// generator), so nothing checked the guess. The plan is then rewritten again without it.
+/// Whether the guess behind `guards` may be wrong: what Bind loaded gives an input a column the rewrite took
+/// it not to have, or an input's columns cannot be listed (a generator, a recursive definition), so nothing
+/// checked the guess. The plan is then rewritten again without it.
 pub(super) fn shadowed(
     guards: &[Guard],
-    tables: &std::collections::HashMap<Vec<String>, super::bind::BoundTable>,
+    bound: &super::bind::Bindings,
     case_sensitive: bool,
 ) -> bool {
     guards.iter().any(|g| {
-        bound_names(&g.input, tables).is_none_or(|ns| {
+        let listing = Listing {
+            bound,
+            ctes: &g.ctes,
+            case_sensitive,
+            entered: std::cell::Cell::new(0),
+        };
+        listing.columns(&g.input, &mut Vec::new()).is_none_or(|ns| {
             g.names
                 .iter()
                 .any(|n| ns.iter().any(|c| same_name(c, n, case_sensitive)))
@@ -1324,53 +1354,96 @@ pub(super) fn shadowed(
     })
 }
 
-/// The column names of `p` as the tables Bind loaded give them, for [`Guard::names`]: `None` for what lists
-/// none (a CTE reference, a read of files, a generator, a join of such). A projection with a `*` keeps
-/// its input's names too.
-pub(super) fn bound_names(
-    p: &Arc<LogicalPlan>,
-    tables: &std::collections::HashMap<Vec<String>, super::bind::BoundTable>,
-) -> Option<Vec<String>> {
-    if let Some(input) = kept_columns_input(&p.node) {
-        return bound_names(input, tables);
-    }
-    match &p.node {
-        PlanNode::Read(crate::ReadSource::Table { name, .. }) => match tables.get(name) {
-            Some(super::bind::BoundTable::Found { meta, .. }) => {
-                Some(meta.columns.iter().map(|c| c.name.clone()).collect())
+/// How deep [`Listing::columns`] follows definitions that read definitions.
+const MAX_DEPTH: usize = 16;
+/// How many definitions one [`Listing`] enters in all: definitions of one name read each other, so the paths
+/// through them grow far faster than their number.
+const MAX_ENTERED: usize = 256;
+
+/// What lists a plan's columns after Bind: the loaded tables and files, and the `WITH` definitions.
+struct Listing<'a> {
+    bound: &'a super::bind::Bindings,
+    ctes: &'a [Cte],
+    case_sensitive: bool,
+    entered: std::cell::Cell<usize>,
+}
+
+impl Listing<'_> {
+    /// The column names `p` may have, for [`Guard::names`]: `None` for what lists none. A name read by one
+    /// part takes the columns of every definition of that name and of a loaded table of it, whichever the
+    /// scope picks: a name too many only keeps the key as written. `open` holds the definitions being
+    /// listed, which their own text does not see.
+    fn columns(&self, p: &Arc<LogicalPlan>, open: &mut Vec<usize>) -> Option<Vec<String>> {
+        if let Some(input) = kept_columns_input(&p.node) {
+            return self.columns(input, open);
+        }
+        match &p.node {
+            PlanNode::Read(source @ crate::ReadSource::Files { .. }) => self
+                .bound
+                .files
+                .iter()
+                .find(|f| f.source == *source)
+                .map(|f| f.columns.iter().map(|c| c.name.clone()).collect()),
+            PlanNode::Read(crate::ReadSource::Table { name, .. }) => self.named(name, open),
+            PlanNode::SubqueryAlias { input, columns, .. } if columns.is_empty() => {
+                self.columns(input, open)
+            }
+            PlanNode::SubqueryAlias { columns, .. } => Some(columns.clone()),
+            PlanNode::WithCte { input, .. } => self.columns(input, open),
+            PlanNode::Join { left, right, .. } => {
+                let mut all = self.columns(left, open)?;
+                all.extend(self.columns(right, open)?);
+                Some(all)
+            }
+            PlanNode::Project {
+                input,
+                exprs: items,
+            }
+            | PlanNode::Aggregate {
+                input,
+                aggregates: items,
+                ..
+            } => {
+                let mut all = Vec::new();
+                for e in items {
+                    match &e.node {
+                        ExprNode::Star(_) => all.extend(self.columns(input, open)?),
+                        ExprNode::Alias { name, .. } => all.push(name.clone()),
+                        ExprNode::Column(c) => all.push(c.name.last().cloned().unwrap_or_default()),
+                        _ => all.push(String::new()),
+                    }
+                }
+                Some(all)
             }
             _ => None,
-        },
-        PlanNode::SubqueryAlias { input, columns, .. } if columns.is_empty() => {
-            bound_names(input, tables)
         }
-        PlanNode::SubqueryAlias { columns, .. } => Some(columns.clone()),
-        PlanNode::Join { left, right, .. } => {
-            let mut all = bound_names(left, tables)?;
-            all.extend(bound_names(right, tables)?);
-            Some(all)
+    }
+
+    /// [`Self::columns`] of a read of `name`.
+    fn named(&self, name: &[String], open: &mut Vec<usize>) -> Option<Vec<String>> {
+        let mut all = Vec::new();
+        let mut listed = false;
+        if let Some(super::bind::BoundTable::Found { meta, .. }) = self.bound.tables.get(name) {
+            all.extend(meta.columns.iter().map(|c| c.name.clone()));
+            listed = true;
         }
-        PlanNode::Project {
-            input,
-            exprs: items,
-        }
-        | PlanNode::Aggregate {
-            input,
-            aggregates: items,
-            ..
-        } => {
-            let mut all = Vec::new();
-            for e in items {
-                match &e.node {
-                    ExprNode::Star(_) => all.extend(bound_names(input, tables)?),
-                    ExprNode::Alias { name, .. } => all.push(name.clone()),
-                    ExprNode::Column(c) => all.push(c.name.last().cloned().unwrap_or_default()),
-                    _ => all.push(String::new()),
+        if let [one] = name {
+            for (at, cte) in self.ctes.iter().enumerate() {
+                if open.contains(&at) || !same_name(&cte.name, one, self.case_sensitive) {
+                    continue;
                 }
+                if open.len() == MAX_DEPTH || self.entered.get() == MAX_ENTERED {
+                    return None;
+                }
+                self.entered.set(self.entered.get() + 1);
+                open.push(at);
+                let columns = self.columns(&cte.plan, open);
+                open.pop();
+                all.extend(columns?);
+                listed = true;
             }
-            Some(all)
         }
-        _ => None,
+        listed.then_some(all)
     }
 }
 
