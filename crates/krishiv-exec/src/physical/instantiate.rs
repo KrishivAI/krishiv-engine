@@ -1452,7 +1452,16 @@ impl Instantiation<'_> {
             return Err(internal("a write without a configuration".to_owned()));
         };
         let (options, _) = format.options().parse(&write.options, config)?;
-        let input = self.node(input)?;
+        // A writer over rows gathered into one partition is one task of one driver, as Spark's
+        // is: the rows go to one file (`coalesce(1)`, a global aggregate).
+        let gathered = matches!(
+            input,
+            PhysNode::Exchange(e) if matches!(e.partitioning, Partitioning::Single)
+        );
+        let mut input = self.node(input)?;
+        if gathered {
+            input.node = Arc::new(OrderedInput { inner: input.node });
+        }
         let mut fields: Vec<Arc<Field>> = input.schema.fields().to_vec();
         for (column, spark_type) in &write.column_types {
             let f = fields.get_mut(*column).ok_or_else(|| {
@@ -1471,7 +1480,7 @@ impl Instantiation<'_> {
             input.schema.metadata().clone(),
         ));
         let bucket_column = write.bucket.as_ref().map(|b| b.column);
-        let sink = Arc::new(FileWriteSink::try_new_bucketed(
+        let sink = FileWriteSink::try_new_bucketed(
             Arc::clone(&format),
             io,
             written,
@@ -1502,7 +1511,12 @@ impl Instantiation<'_> {
                     .collect::<Result<_>>()?,
             },
             bucket_column,
-        )?);
+        )?;
+        let sink = Arc::new(if gathered {
+            sink.with_one_writer()
+        } else {
+            sink
+        });
         Ok(Built {
             schema: Source::schema(sink.as_ref()),
             node: Arc::new(FileWrite {

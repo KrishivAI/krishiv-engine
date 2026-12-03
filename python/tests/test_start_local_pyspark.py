@@ -215,3 +215,164 @@ def test_leaving_the_with_block_without_spark_stop_exits_promptly(tmp_path: Any,
     assert done.returncode == 0, done.stderr
     assert "left" in done.stdout
     assert time.monotonic() - started < 30
+
+
+def test_python_table_functions_are_refused_as_unsupported(server: Any) -> None:
+    from pyspark.errors import PySparkException
+    from pyspark.sql.functions import lit, udtf
+
+    class Pair:
+        def eval(self, x: int) -> Any:
+            yield x, x + 1
+
+    spark = _remote(server.url)
+    try:
+        pair: Any = udtf(Pair, returnType="a int, b int")
+        for run in (lambda: spark.udtf.register("pair", pair), lambda: pair(lit(1)).collect()):
+            with pytest.raises(PySparkException, match=r"KRISHIV_UNSUPPORTED_FEATURE.*UDTF"):
+                run()
+    finally:
+        spark.stop()
+
+
+# The expected rows below are Spark 4.3.0's over Connect (apache/spark:4.3.0, 2026-11-30).
+def test_describe_summary_and_crosstab_match_spark(server: Any) -> None:
+    from pyspark.errors import AnalysisException, IllegalArgumentException, SparkRuntimeException
+
+    spark = _remote(server.url)
+    try:
+        df = spark.createDataFrame(
+            [(1, "a", 1.5, True, "10"), (2, "b", None, False, "x"), (3, None, 4.0, True, "30"),
+             (None, "a", 2.0, None, None)],
+            "i int, s string, d double, b boolean, n string",
+        )  # fmt: skip
+        described = df.describe()
+        assert described.columns == ["summary", "i", "s", "d", "n"]
+        assert [tuple(r) for r in described.collect()] == [
+            ("count", "3", "3", "3", "3"),
+            ("mean", "2.0", None, "2.5", "20.0"),
+            ("stddev", "1.0", None, "1.3228756555322954", "14.142135623730951"),
+            ("min", "1", "a", "1.5", "10"),
+            ("max", "3", "b", "4.0", "x"),
+        ]
+        assert [tuple(r) for r in df.describe("d", "i").collect()][:2] == [("count", "3", "3"), ("mean", "2.5", "2.0")]
+        assert [tuple(r) for r in df.select("b").summary("count", "max").collect()] == [("count",), ("max",)]
+        assert [tuple(r) for r in df.summary().collect()][4:7] == [
+            ("25%", "1", None, "1.5", "10.0"),
+            ("50%", "2", None, "2.0", "10.0"),
+            ("75%", "3", None, "4.0", "30.0"),
+        ]
+        some = df.summary("count", "count_distinct", "approx_count_distinct", "33%", "MIN", "Max")
+        assert [tuple(r) for r in some.collect()] == [
+            ("count", "3", "3", "3", "3"),
+            ("count_distinct", "3", "2", "3", "3"),
+            ("approx_count_distinct", "3", "2", "3", "3"),
+            ("33%", "1", None, "1.5", "10.0"),
+            ("MIN", "1", "a", "1.5", "10"),
+            ("Max", "3", "b", "4.0", "x"),
+        ]
+        assert [tuple(r) for r in df.limit(0).summary("count", "mean").collect()] == [
+            ("count", "0", "0", "0", "0"),
+            ("mean", None, None, None, None),
+        ]
+        for statistics, error, condition in (
+            (("foo",), IllegalArgumentException, "UNRECOGNIZED_STATISTIC"),
+            (("x%",), IllegalArgumentException, "UNRECOGNIZED_STATISTIC"),
+            (("101%",), IllegalArgumentException, "Percentiles must be in the range"),
+            (("count", "count"), SparkRuntimeException, "DUPLICATED_MAP_KEY"),
+        ):
+            with pytest.raises(error, match=condition):
+                df.summary(*statistics).collect()
+        with pytest.raises(AnalysisException, match="AMBIGUOUS_REFERENCE"):
+            df.describe("i", "i").collect()
+        with pytest.raises(AnalysisException, match="UNRESOLVED_COLUMN"):
+            df.describe("zz").collect()
+
+        pairs = spark.createDataFrame(
+            [(1, 11), (1, 11), (3, 10), (4, 8), (4, 8), (None, None), (None, 11)], "c1 int, c2 int"
+        )
+        table = pairs.crosstab("c1", "c2").sort("c1_c2")
+        assert table.schema.simpleString() == "struct<c1_c2:string,10:bigint,11:bigint,8:bigint,null:bigint>"
+        assert [tuple(r) for r in table.collect()] == [
+            ("1", 0, 2, 0, 0),
+            ("3", 1, 0, 0, 0),
+            ("4", 0, 0, 2, 0),
+            ("null", 0, 1, 0, 1),
+        ]
+        names = spark.createDataFrame([("a`b", "x`y"), ("c", "X"), ("c", "x")], "k string, v string")
+        named = names.stat.crosstab("k", "v").sort("k_v")
+        assert named.columns == ["k_v", "X", "x", "xy"]
+        assert [tuple(r) for r in named.collect()] == [("a`b", 0, 0, 1), ("c", 1, 1, 0)]
+        empty = pairs.limit(0).crosstab("c1", "c2")
+        assert (empty.columns, empty.collect()) == (["c1_c2"], [])
+    finally:
+        spark.stop()
+
+
+def test_sql_over_data_frames_and_arguments_matches_spark(server: Any) -> None:
+    from pyspark.errors import AnalysisException, NumberFormatException
+    from pyspark.sql import functions as PF
+
+    spark = _remote(server.url)
+    try:
+        t = spark.range(5)
+        values = lambda df: [tuple(r) for r in df.collect()]  # noqa: E731
+        assert values(spark.sql("select id + 1 as x from {t} where id > 2 order by x", t=t)) == [(4,), (5,)]
+        both = spark.sql("select * from {a} join {b} using (id) order by id", a=t, b=spark.range(2))
+        assert values(both) == [(0,), (1,)]
+        assert values(spark.sql("select count(*) c from {a} x, {a} y", a=t)) == [(25,)]
+        assert values(spark.sql("with q as (select * from {t}) select count(*) from q", t=t)) == [(5,)]
+        assert values(spark.sql("select {c} from {t} where {c} < 2", c=PF.col("id"), t=t)) == [(0,), (1,)]
+        reused = spark.sql("select * from {t}", t=t)
+        assert values(reused.filter(reused["id"] > 3)) == [(4,)]
+        for query, kind, fragment in (
+            ("select nope from {t}", AnalysisException, "nope"),
+            ("select cast('x' as int) + id from {t}", NumberFormatException, "cast('x' as int)"),
+        ):
+            with pytest.raises(kind) as error:
+                spark.sql(query, t=t).collect()
+            assert [c.fragment() for c in error.value.getQueryContext()] == [fragment]
+        # A bound argument longer than its marker moves the spans: the fragment is still the cast.
+        text = "select :a as a, cast(s as int) as i from values ('x') t(s)"
+        with pytest.raises(NumberFormatException) as bound:
+            spark.sql(text, args={"a": "0123456789"}).collect()
+        assert [c.fragment() for c in bound.value.getQueryContext()] == ["cast(s as int)"]
+        local = spark.createDataFrame([(7,)], "v int")
+        assert values(spark.sql("select v from {t}", t=local)) == [(7,)]
+        assert values(spark.sql("select * from {t} where id >= :m order by id", args={"m": 3}, t=t)) == [(3,), (4,)]
+
+        named = spark.sql("select :a, :a + 1 as b, :s", args={"a": 1, "s": "x'y\\z"})
+        assert named.columns == ["1", "b", "x'y\\z"]
+        assert values(named) == [(1, 2, "x'y\\z")]
+        assert values(spark.sql("select ?, ? as q", args=[1, 2.5])) == [(1, 2.5)]
+        assert values(spark.sql("select :a as a", args={"a": PF.array(PF.lit(1), PF.lit(2))})) == [([1, 2],)]
+        assert values(spark.sql("select ':a' as lit, :a as v", args={"a": 1})) == [(":a", 1)]
+        assert values(spark.sql("select 1", args={"a": 1})) == [(1,)]
+        spark.sql("create or replace temp view bound as select :a as a", args={"a": 5})
+        assert values(spark.table("bound")) == [(5,)]
+        for query, args, condition in (
+            ("select :a, :b", {"a": 1}, "UNBOUND_SQL_PARAMETER"),
+            ("select :a, ?", {"a": 1}, "INVALID_QUERY_MIXED_QUERY_PARAMETERS"),
+            ("select :a as a", {"a": PF.rand(1)}, "INVALID_SQL_ARG"),
+        ):
+            with pytest.raises(AnalysisException, match=condition):
+                spark.sql(query, args=args).collect()
+    finally:
+        spark.stop()
+
+
+def test_one_partition_writes_one_file_over_connect(server: Any, tmp_path: Any) -> None:
+    spark = _remote(server.url)
+    try:
+        union = "select 1 a union all select 2 union all select 3"
+        frames = {
+            "coalesce": spark.sql(union).coalesce(1),
+            "repartition": spark.sql(union).repartition(1),
+            "hint": spark.sql(f"select /*+ COALESCE(1) */ * from ({union})"),
+        }
+        for name, frame in frames.items():
+            out = tmp_path / name
+            frame.write.csv(str(out))
+            assert len(list(out.glob("part-*"))) == 1, name
+    finally:
+        spark.stop()
