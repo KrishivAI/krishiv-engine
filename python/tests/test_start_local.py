@@ -169,7 +169,7 @@ def test_stopping_clients_skips_dead_weak_proxies(monkeypatch: pytest.MonkeyPatc
     dead = weakref.proxy(Gone())  # its referent is collected at once
     with pytest.raises(ReferenceError):
         isinstance(dead, Client)
-    held = [dead]
+    held = [dead]  # keeps the dead proxy on the heap while the clients are scanned
     session = Session(Client("localhost:4711"))
     bare = Client("127.0.0.1:4711")
     other = Client("localhost:4712")

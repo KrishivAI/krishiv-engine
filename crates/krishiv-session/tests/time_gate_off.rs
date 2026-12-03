@@ -296,6 +296,20 @@ fn refuses_a_sql_function_that_returns_a_time_with_the_key_off() {
         );
     }
     block_on(s.sql("CREATE TEMPORARY FUNCTION krishiv_n() RETURN TIME'12:34:56'")).unwrap();
+    // Known difference (docs/concepts/known-differences.md): Spark 4.3.0 creates these with the key
+    // off and refuses only the call; Krishiv refuses the creation, with the same class.
+    for q in [
+        "CREATE TEMPORARY FUNCTION krishiv_p_off(x TIME) RETURNS INT RETURN 1",
+        "CREATE TEMPORARY FUNCTION krishiv_tab_off() RETURNS TABLE(x TIME) RETURN SELECT TIME'01:00:00'",
+    ] {
+        assert_eq!(
+            block_on(s.sql(q))
+                .map(|_| ())
+                .map_err(|e| e.error_class().name().to_owned()),
+            Err("UNSUPPORTED_TIME_TYPE".to_owned()),
+            "{q}"
+        );
+    }
     run(&s, "SET spark.sql.timeType.enabled=true").unwrap();
     block_on(s.sql("CREATE TEMPORARY FUNCTION krishiv_on() RETURNS TIME RETURN TIME'12:34:56'"))
         .unwrap();

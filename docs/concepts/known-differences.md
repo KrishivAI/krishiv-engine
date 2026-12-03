@@ -396,6 +396,14 @@ repeated one). Krishiv converts them: a skipped time of an Arrow table or of pan
 repeated time of an Arrow table is the earlier instant, and a repeated pandas time is the later one, which is Spark's
 answer for a pandas datetime column.
 
+## SQL functions over `TIME` with `spark.sql.timeType.enabled` off
+
+With the setting off, Spark 4.3.0 creates a SQL function that takes a `TIME` parameter (`f(x TIME) RETURNS INT`) or
+returns a table with a `TIME` column (`RETURNS TABLE(x TIME)`) and refuses only a call of it. Krishiv refuses the
+`CREATE` already, with the same class (`UNSUPPORTED_TIME_TYPE`). Both refuse before any value is read, so no query that
+succeeds in Spark gives another answer here. A function created while the setting was on is refused at the call, as
+in Spark. Pinned by `crates/krishiv-session/tests/time_gate_off.rs`.
+
 ## `describe`, `summary`, `freqItems` and sampling in Python
 
 - `describe`, `summary` and `freqItems` evaluate when called and return a local DataFrame (a snapshot: it is not
