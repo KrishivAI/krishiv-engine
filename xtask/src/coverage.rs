@@ -578,6 +578,10 @@ struct CoverageFlags {
     all: bool,
     html: bool,
     packages: Vec<String>,
+    /// nextest's `--partition` value: this run executes one slice of the tests.
+    partition: Option<String>,
+    /// Write only `lcov.info`: no `summary.json`, no summary.
+    lcov_only: bool,
 }
 
 impl CoverageFlags {
@@ -587,6 +591,8 @@ impl CoverageFlags {
             all: false,
             html: false,
             packages: Vec::new(),
+            partition: None,
+            lcov_only: false,
         };
         let mut it = flags.iter();
         while let Some(f) = it.next() {
@@ -594,6 +600,13 @@ impl CoverageFlags {
                 "--no-branch" => o.branch = false,
                 "--all-features" => o.all = true,
                 "--html" => o.html = true,
+                "--lcov-only" => o.lcov_only = true,
+                "--partition" => {
+                    let spec = *it
+                        .next()
+                        .ok_or("--partition needs a value such as hash:1/3")?;
+                    o.partition = Some(spec.to_owned());
+                }
                 "-p" | "--package" => {
                     let name = *it.next().ok_or("-p needs a package name")?;
                     if name.contains(['*', '?', '[']) {
@@ -606,8 +619,26 @@ impl CoverageFlags {
                 other => return Err(format!("unknown flag {other}")),
             }
         }
+        if o.lcov_only && o.html {
+            return Err("--lcov-only writes no HTML report; drop --html".to_owned());
+        }
         Ok(o)
     }
+}
+
+/// The arguments of `cargo llvm-cov nextest` after its fixed flags.
+fn test_args(packages: &[String], all: bool, branch: bool, partition: Option<&str>) -> Vec<String> {
+    let mut args = package_args(packages);
+    if all {
+        args.push("--all-features".to_owned());
+    }
+    if branch {
+        args.push("--branch".to_owned());
+    }
+    if let Some(spec) = partition {
+        args.extend(["--partition".to_owned(), spec.to_owned()]);
+    }
+    args
 }
 
 /// `--workspace`, or `-p NAME` per package.
@@ -675,10 +706,12 @@ fn coverage_toolchain() -> String {
     std::env::var("KRISHIV_COVERAGE_TOOLCHAIN").unwrap_or_else(|_| COVERAGE_NIGHTLY.to_owned())
 }
 
-/// `xtask coverage [--no-branch] [--all-features] [--html] [-p PACKAGE]...`: runs the suite
-/// under `cargo-llvm-cov`, writing `lcov.info` and `summary.json` (and an HTML
-/// report) under `<target>/coverage`. Branch coverage needs the nightly
-/// toolchain with `llvm-tools-preview`.
+/// `xtask coverage [--no-branch] [--all-features] [--html] [--partition SPEC] [--lcov-only]
+/// [-p PACKAGE]...`: runs the suite under `cargo-llvm-cov`, writing `lcov.info` and
+/// `summary.json` (and an HTML report) under `<target>/coverage`. `--partition` runs one
+/// nextest slice (CI shards the diff gate and merges the tracefiles with repeated
+/// `diff-coverage --lcov`); `--lcov-only` writes just the tracefile. Branch coverage
+/// needs the nightly toolchain with `llvm-tools-preview`.
 ///
 /// # Errors
 /// Returns an error for unknown flags or when a cargo step fails.
@@ -688,6 +721,8 @@ pub fn run_coverage(root: &Path, flags: &[&str]) -> Result<(), String> {
         all,
         html,
         packages,
+        partition,
+        lcov_only,
     } = CoverageFlags::parse(flags)?;
     let dir = coverage_dir(root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -705,13 +740,7 @@ pub fn run_coverage(root: &Path, flags: &[&str]) -> Result<(), String> {
         c
     };
     let mut test = base(&["nextest", "--locked", "--no-tests=pass", "--no-report"]);
-    test.args(package_args(&packages));
-    if all {
-        test.arg("--all-features");
-    }
-    if branch {
-        test.arg("--branch");
-    }
+    test.args(test_args(&packages, all, branch, partition.as_deref()));
     // cargo-llvm-cov's default profile name has `%p`, so nextest's one process per test leaves one profile
     // per test (about 7,300 for the workspace) and fills the disk. `%8m` merges every process's counters
     // online into at most 8 files per binary. A name set by the caller wins.
@@ -730,6 +759,10 @@ pub fn run_coverage(root: &Path, flags: &[&str]) -> Result<(), String> {
         report(&["--lcov", "--output-path"], &dir.join("lcov.info")),
         "cargo llvm-cov report --lcov",
     )?;
+    if lcov_only {
+        println!("coverage: wrote {}", dir.join("lcov.info").display());
+        return Ok(());
+    }
     run(
         report(
             &["--json", "--summary-only", "--output-path"],
@@ -933,6 +966,30 @@ mod tests {
         assert_eq!(crate_dir_names(root.path()), ["krishiv-io"]);
         let empty = tempfile::tempdir().expect("tempdir");
         assert!(crate_dir_names(empty.path()).is_empty());
+    }
+
+    #[test]
+    fn a_partitioned_lcov_only_run_slices_the_tests() {
+        let f = super::CoverageFlags::parse(&[
+            "--no-branch",
+            "--lcov-only",
+            "--partition",
+            "hash:2/3",
+            "-p",
+            "a",
+        ])
+        .unwrap();
+        assert!(f.lcov_only);
+        assert_eq!(
+            super::test_args(&f.packages, f.all, f.branch, f.partition.as_deref()),
+            ["-p", "a", "--partition", "hash:2/3"]
+        );
+        assert_eq!(
+            super::test_args(&[], true, true, None),
+            ["--workspace", "--all-features", "--branch"]
+        );
+        assert!(super::CoverageFlags::parse(&["--partition"]).is_err());
+        assert!(super::CoverageFlags::parse(&["--lcov-only", "--html"]).is_err());
     }
 
     #[test]
