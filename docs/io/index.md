@@ -55,8 +55,8 @@ session setting an unset option falls back to), so they cannot drift from the co
 | `append` | new files are added to an existing directory; an existing file at the path fails with `PATH_ALREADY_EXISTS` |
 | `overwrite` | everything under the path is replaced (with `partitionOverwriteMode=dynamic`, only the partitions the write produces); a write that fails before its commit keeps the old data where the commit log is active |
 
-A write creates a directory: `part-*` data files, a `_SUCCESS` marker and a `_krishiv_log/` directory that records each commit
-(`krishiv.sql.files.commitProtocol`, default `AUTO`; `NONE` writes without the log (a directory that already has `_krishiv_log/` keeps being written through it whatever the setting), and then a failed overwrite can leave old files
+A write creates a directory: `part-*` data files, a `_SUCCESS` marker (created best-effort: once a commit is logged, a failure to create it does not fail the write, so do not wait on it as the only completion signal) and a `_krishiv_log/` directory that records each commit
+(`krishiv.sql.files.commitProtocol`, default `AUTO`, which falls back to an unlogged write, with no `_krishiv_log/` and no logged overwrite protection, on a store without put-if-absent; `NONE` writes without the log (a directory that already has `_krishiv_log/` keeps being written through it whatever the setting), and then a failed overwrite can leave old files
 already deleted). See [known differences](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory).
 
 ## Partitioned writes and reads
@@ -76,6 +76,6 @@ spark.read.parquet("out/").filter("region = 'east'").count()
 |---|---|---|
 | Parquet | `none`, `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4`, `lz4_raw` (`lzo` is refused with `KRISHIV_UNSUPPORTED_FEATURE`) | `snappy` |
 | CSV, JSON, Text | `none`, `uncompressed`, `bzip2`, `deflate`, `gzip`, `lz4`, `snappy` | none |
-| Avro | `uncompressed`, `snappy`, `deflate`, `bzip2`, `xz`, `zstandard` | `snappy` |
+| Avro | `uncompressed`, `snappy`, `deflate`, `bzip2`, `zstandard` (`xz` is refused on write with `KRISHIV_UNSUPPORTED_FEATURE`) | `snappy` |
 
 A codec the build cannot write is refused with Spark's `CODEC_NOT_AVAILABLE`. For CSV, JSON and Text, reading detects the codec from the file name suffix; Avro reads it from the `avro.codec` header and Parquet from the file metadata.

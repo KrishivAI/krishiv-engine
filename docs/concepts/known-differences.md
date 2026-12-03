@@ -1090,7 +1090,8 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 
 - **`first`, `last`, `any_value`, `max_by` and `min_by` over nested, variant or NULL values** (QA3-22) are refused
   with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
-  before the `dropDuplicates`.
+  before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
+  retained row.
 - **Two columns of one name in `createDataFrame` over Spark Connect** (FX1-1) are an `INTERNAL_ERROR`; this blocks
   `describe` and `summary` of a column named `summary`. Rename the column.
 - **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` in the acceptance run of
