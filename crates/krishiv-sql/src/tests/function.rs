@@ -199,6 +199,125 @@ fn a_repeated_characteristic_is_duplicate_clauses() {
     }
 }
 
+/// Before Spark 4.2 a temporary function is one part: `CREATE` with a database and every longer
+/// name, or a `DROP` of two parts or more, is refused, in the SQL form and the Hive form alike.
+#[test]
+fn temporary_function_names_before_4_2_take_one_part() {
+    let before_4_2 = ParserOptions {
+        qualified_temp_functions: false,
+        ..ParserOptions::default()
+    };
+    let refused = |sql: &str| parse_statement(sql, &before_4_2).unwrap_err();
+    // A one-part name is fine, and a permanent function keeps its qualifier.
+    for sql in [
+        "CREATE TEMPORARY FUNCTION f() RETURN 1",
+        "DROP TEMPORARY FUNCTION f",
+        "CREATE FUNCTION db.f() RETURN 1",
+        "DROP FUNCTION db.f",
+    ] {
+        assert!(parse_statement(sql, &before_4_2).is_ok(), "{sql}");
+    }
+    // The Hive form of a one-part name is the JVM refusal, after the name check.
+    assert_eq!(
+        refused("CREATE TEMPORARY FUNCTION f AS 'org.example.F'")
+            .error
+            .error_class(),
+        ErrorClass::KrishivJvmFunctionUnsupported
+    );
+    // Two parts on `CREATE` name the database, in either form.
+    for sql in [
+        "CREATE TEMPORARY FUNCTION db.f() RETURN 1",
+        "CREATE TEMPORARY FUNCTION db.f AS 'org.example.F'",
+    ] {
+        let e = refused(sql);
+        assert_eq!(
+            e.error.error_class(),
+            ErrorClass::InvalidSqlSyntaxCreateTempFuncWithDatabase,
+            "{sql}"
+        );
+    }
+    // Longer names, and any qualified `DROP`, are a multi-part name.
+    for (sql, statement, name) in [
+        (
+            "CREATE TEMPORARY FUNCTION a.b.f() RETURN 1",
+            "CREATE TEMPORARY FUNCTION",
+            "`a`.`b`.`f`",
+        ),
+        (
+            "CREATE TEMPORARY FUNCTION a.b.f AS 'org.example.F'",
+            "CREATE TEMPORARY FUNCTION",
+            "`a`.`b`.`f`",
+        ),
+        (
+            "DROP TEMPORARY FUNCTION db.f",
+            "DROP TEMPORARY FUNCTION",
+            "`db`.`f`",
+        ),
+        (
+            "DROP TEMPORARY FUNCTION IF EXISTS a.b.f",
+            "DROP TEMPORARY FUNCTION",
+            "`a`.`b`.`f`",
+        ),
+    ] {
+        let e = refused(sql);
+        assert_eq!(
+            e.error.error_class(),
+            ErrorClass::InvalidSqlSyntaxMultiPartName,
+            "{sql}"
+        );
+        assert_eq!(
+            e.error.message_parameters(),
+            [
+                ("statement", statement.to_owned()),
+                ("name", name.to_owned())
+            ],
+            "{sql}"
+        );
+        assert_eq!(e.span.range(), 0..sql.len(), "{sql}");
+    }
+}
+
+/// From Spark 4.2 on a temporary function is qualified by `session` or `system.session` only,
+/// whichever statement names it; the function is the last part.
+#[test]
+fn temporary_function_names_from_4_2_take_the_session_qualifier() {
+    for sql in [
+        "CREATE TEMPORARY FUNCTION session.f() RETURN 1",
+        "DROP TEMPORARY FUNCTION session.f",
+        "DROP TEMPORARY FUNCTION system.session.f",
+    ] {
+        assert!(
+            parse_statement(sql, &ParserOptions::default()).is_ok(),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        drop_fn("DROP TEMPORARY FUNCTION session.f")
+            .name
+            .parts
+            .len(),
+        2
+    );
+    // The Hive form passes the name check and meets the JVM refusal.
+    assert_eq!(
+        fail("CREATE TEMPORARY FUNCTION system.session.f AS 'org.example.F'")
+            .error
+            .error_class(),
+        ErrorClass::KrishivJvmFunctionUnsupported
+    );
+    for sql in [
+        "CREATE TEMPORARY FUNCTION db.f AS 'org.example.F'",
+        "DROP TEMPORARY FUNCTION db.f",
+        "DROP TEMPORARY FUNCTION a.b.f",
+    ] {
+        assert_eq!(
+            fail(sql).error.error_class(),
+            ErrorClass::InvalidTempObjQualifier,
+            "{sql}"
+        );
+    }
+}
+
 #[test]
 fn temporary_function_rules() {
     let sql = "CREATE TEMPORARY FUNCTION db.f() RETURN 1";
