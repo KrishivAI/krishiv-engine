@@ -9,7 +9,7 @@ Pick the form that matches how you will use Krishiv.
 | You want | Install | Page |
 |---|---|---|
 | The engine inside your Python program | `pip install krishiv` | [Quickstart](quickstart.md) |
-| A server for PySpark, JDBC or ADBC clients | the Docker image (Spark Connect, Flight SQL, Delta, Iceberg), or the `krishiv` binary (Spark Connect only) | [Deployment](../guides/deploy.md) |
+| A server for PySpark, JDBC or ADBC clients | the Docker image or the `krishiv` binary (Spark Connect, Flight SQL, Delta, Iceberg REST, cloud stores) | [Deployment](../guides/deploy.md) |
 | The `krishiv sql` shell | the `krishiv` binary | [Run SQL from the command line](../guides/run-sql-from-the-command-line.md) |
 | Krishiv from Rust | `cargo add krishiv` | [Rust reference](../reference/rust/index.md) |
 
@@ -60,8 +60,10 @@ pip install krishiv-compat        # or: pip install krishiv
 To connect to a running Krishiv server from stock PySpark you need only the thin client, not Krishiv:
 
 ```bash
-pip install pyspark-client
+pip install pyspark-client "pandas<3"
 ```
+
+The `pandas<3` pin keeps the client from warning about an unsupported pandas; the warning comes from the client, not from Krishiv.
 
 ## Docker
 
@@ -171,13 +173,12 @@ Python 3.11 to 3.14 on every platform with a wheel. A platform marked pending sh
 | Artifact | Delta tables | Iceberg tables | Arrow Flight SQL | Cloud stores (`s3://` ...) |
 |---|---|---|---|---|
 | Docker image | yes | yes | yes | yes |
-| `krishiv` release binary (`server`, `ui`) | no | no | no | no |
-| Python wheel | yes | no | no | yes |
+| `krishiv` release binary | yes | yes | yes | yes |
+| Python wheel | yes | yes, from 0.3.1 (the 0.3.0 wheel: no) | no | yes |
 
-The release binary refuses a Delta table with `DATA_SOURCE_NOT_FOUND`; `pip install krishiv` reads and writes Delta
-tables. For Iceberg tables or ADBC and JDBC clients, use the Docker image or build the `krishiv` binary from source with
-the `iceberg`, `catalog-iceberg-rest` (Iceberg REST catalogs in the server) and `flight-sql` features, plus `delta` for
-Delta tables.
+The 0.3.0 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no
+`oidc`, no Kafka); a build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). The Python wheel
+has no Flight SQL. A source build gets the same set with those cargo features.
 
 ## Check the install
 

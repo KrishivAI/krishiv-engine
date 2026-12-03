@@ -435,7 +435,7 @@ Deduplicate values on 'name' and 'height' columns.
 def dropDuplicatesWithinWatermark(self, subset: list[str] | None=None) -> DataFrame
 ```
 
-Not available: streaming is not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming is not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `dropna`
 
@@ -2044,7 +2044,7 @@ Rename with an empty dictionary (no-op)
 def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame
 ```
 
-Not available: streaming is not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming is not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `write`
 
@@ -2062,7 +2062,7 @@ Writes this `DataFrame`'s rows to files, as `pyspark.sql.DataFrame.write`.
 def writeStream(self) -> Any
 ```
 
-Not available: streaming writes are not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming writes are not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `writeTo`
 

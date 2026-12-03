@@ -126,5 +126,5 @@ docker compose down -v     # also deletes them
 ## Next steps
 
 - Point Krishiv at your own bucket: change the `AWS_*` variables and the allowed prefix of the `krishiv` service, and
-  use `s3://your-bucket/path` ([Data sources](data-sources.md)).
+  use `s3://your-bucket/path` ([Connectors](../connectors/index.md)).
 - JDBC and ADBC clients connect to port `15002` with the Flight SQL driver ([Arrow Flight SQL](flight-sql.md)).

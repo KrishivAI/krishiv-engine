@@ -2386,15 +2386,15 @@ class DataFrame:
 
     @property
     def writeStream(self) -> Any:
-        """Not available: streaming writes are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming writes are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("DataFrame.writeStream (streaming)")
 
     def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.withWatermark (streaming)")
 
     def dropDuplicatesWithinWatermark(self, subset: list[str] | None = None) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.dropDuplicatesWithinWatermark (streaming)")
 
     @property
