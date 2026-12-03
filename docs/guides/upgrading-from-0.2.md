@@ -48,7 +48,7 @@ release may change its public API.
   `KRISHIV_UNSUPPORTED_FEATURE` and name the DataFrame way. Cluster settings (`master("yarn")`, `spark.executor.*`,
   `spark.driver.*`, `spark.submit.*`) log a warning and have no effect.
 - **`https://` reads that infer a schema are refused**, as in Spark; give an explicit schema. See
-  [Data sources](data-sources.md).
+  [Connectors](../connectors/index.md).
 
 ## Running the server (new in 0.3)
 

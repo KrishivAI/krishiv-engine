@@ -89,7 +89,59 @@ pub fn render(data: &str, report: &str) -> Result<String, String> {
             rate(passed, total)
         );
     }
+    area_table(&mut out, &report)?;
+    out.push_str(KNOWN_DIFFERENCES);
     Ok(out)
+}
+
+/// The closing section: where the page's numbers come from and where the differences are written down.
+const KNOWN_DIFFERENCES: &str = "\n## Known differences, and why\n\n\
+A statement that does not pass is one of three things: a Spark feature Krishiv does not run yet (the \"not yet\" rows above), \
+a deliberate difference (each is written down with its reason on [Known differences from Spark](known-differences.md)), \
+or a bug. Krishiv records every failing statement of the suite in a checked-in list and a test fails when a statement \
+leaves it or joins it, so the rates above cannot drift from what runs. The error-class and result-row checks compare \
+against the output Spark itself wrote for each file, not a hand-made expectation.\n\n\
+Python UDFs: the `@udf` and `pandas_udf` forms are in the User-defined functions table above; how they run in a server is \
+on [the sandbox page](../guides/python-udf-sandbox.md). Delta tables: see Lakehouse tables above.\n";
+
+/// The area of a golden file: its first directory under `inputs/`, or `general` for a file
+/// at the top.
+fn area_of(file: &str) -> &str {
+    file.split_once('/').map_or("general", |(dir, _)| dir)
+}
+
+/// Appends the pass rates per area (the report's per-file numbers, summed by directory).
+/// A report without per-file numbers adds nothing.
+fn area_table(out: &mut String, report: &serde_json::Value) -> Result<(), String> {
+    let Some(files) = report["files"].as_array() else {
+        return Ok(());
+    };
+    // area -> [parse passed, total, negative passed, total, result passed, total]
+    let mut areas: BTreeMap<&str, [u64; 6]> = BTreeMap::new();
+    for f in files {
+        let name = f["file"].as_str().ok_or("report: file name")?;
+        let row = areas.entry(area_of(name)).or_default();
+        for (i, key) in ["parse", "negative", "result"].into_iter().enumerate() {
+            row[2 * i] += count(&f[key]["passed"])?;
+            row[2 * i + 1] += count(&f[key]["total"])?;
+        }
+    }
+    out.push_str(
+        "\n## Pass rates by area\n\nThe same three checks, summed per directory of Spark's test files \
+         (`general` is the files at the top, mostly functions and basic queries). A rate of n/a means the \
+         area has no statement of that kind.\n\n\
+         | Area | Parse | Error class | Result rows |\n| --- | --- | --- | --- |\n",
+    );
+    for (area, r) in &areas {
+        let _ = writeln!(
+            out,
+            "| {area} | {} | {} | {} |",
+            rate(r[0], r[1]),
+            rate(r[2], r[3]),
+            rate(r[4], r[5])
+        );
+    }
+    Ok(())
 }
 
 fn count(v: &serde_json::Value) -> Result<u64, String> {
@@ -167,6 +219,27 @@ note = "later"
         );
         assert!(page.contains("| Result rows | 1 | 3 | 33.3% |"), "{page}");
         assert!(page.contains("Apache Spark v4.2.0"), "{page}");
+        Ok(())
+    }
+
+    #[test]
+    fn areas_sum_the_files_of_a_directory() -> Result<(), String> {
+        let report = r#"{"spark_tag":"v4.2.0","totals":{"files_run":3,"statements":10,
+            "parse":{"passed":9,"total":10},"negative":{"passed":0,"total":0},
+            "result":{"passed":1,"total":3}},
+            "files":[
+            {"file":"a.sql","parse":{"passed":1,"total":2},"negative":{"passed":0,"total":0},"result":{"passed":1,"total":1}},
+            {"file":"subquery/x.sql","parse":{"passed":1,"total":1},"negative":{"passed":0,"total":0},"result":{"passed":0,"total":1}},
+            {"file":"subquery/y.sql","parse":{"passed":1,"total":2},"negative":{"passed":0,"total":0},"result":{"passed":1,"total":1}}]}"#;
+        let page = render(DATA, report)?;
+        assert!(
+            page.contains("| general | 50.0% | n/a | 100.0% |"),
+            "{page}"
+        );
+        assert!(
+            page.contains("| subquery | 66.6% | n/a | 50.0% |"),
+            "{page}"
+        );
         Ok(())
     }
 

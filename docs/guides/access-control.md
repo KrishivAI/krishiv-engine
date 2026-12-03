@@ -15,6 +15,12 @@ In server mode, who can read or change what is decided by an **access-policy pro
 
 `external` and `roles+external` need authentication. The policy service can only allow or deny.
 
+**While the policy service does not answer, everything it decides is denied**, and a client gets the same
+`KRISHIV_INSUFFICIENT_PERMISSIONS` as for a missing privilege. `krishiv server` tells the two apart on standard error:
+`krishiv server: a call to the access policy service failed (...)` when a call fails (at most once in 10 seconds), and
+`krishiv server: the access policy service answers again` after it. With `KRISHIV_LOG=json`, each failed check is also
+a `krishiv::access` log record.
+
 **`krishiv server` does not apply object grants.** A provider list that names `grants` is refused at startup, and
 `GRANT`, `REVOKE`, `SHOW GRANTS` and role statements are refused. `GRANT` works only in a
 [library session](#grants-in-a-library-session).

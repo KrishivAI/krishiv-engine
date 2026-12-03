@@ -92,7 +92,7 @@ Every `--conf KEY=VALUE` is an engine setting; the keys are in the [configuratio
   `file:` reference to a mounted file.
 - **Cloud credentials.** When a read or write sets no credentials, Krishiv uses the standard variables of each cloud:
   `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `GOOGLE_APPLICATION_CREDENTIALS` and
-  `AZURE_STORAGE_ACCOUNT_NAME`. See [Data sources](data-sources.md#credentials-and-options).
+  `AZURE_STORAGE_ACCOUNT_NAME`. See [Object stores](../connectors/object-stores.md#credentials-and-options).
 - **Logs.** `KRISHIV_LOG_RATE` limits how fast repeated log records are written.
 
 ## Memory

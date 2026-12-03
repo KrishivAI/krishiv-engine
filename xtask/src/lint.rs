@@ -157,6 +157,21 @@ fn plain_value_ending_in_colon(line: &str) -> Option<&str> {
     (key_is_name && plain && value.ends_with(':')).then_some(key)
 }
 
+/// Whether a crate manifest can be published: `package.publish` is not `false` and not an empty
+/// registry list.
+///
+/// # Errors
+/// Returns the parse error of a manifest that is not TOML.
+pub fn is_publishable(manifest: &str) -> Result<bool, String> {
+    let table: toml::Table = manifest.parse().map_err(|e| format!("{e}"))?;
+    let publish = table.get("package").and_then(|p| p.get("publish"));
+    Ok(match publish {
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(toml::Value::Array(registries)) => !registries.is_empty(),
+        _ => true,
+    })
+}
+
 /// Whether a comment line in the first lines of `text` carries the SPDX tag.
 /// A string literal that merely contains the tag does not count.
 #[must_use]
@@ -1070,5 +1085,20 @@ mod exec_discipline_tests {
             ),
         ];
         assert!(exec_test_only_files(&files).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod publishable_tests {
+    use super::is_publishable;
+
+    #[test]
+    fn publish_false_and_an_empty_registry_list_are_not_publishable() {
+        assert_eq!(is_publishable("[package]\nname = \"a\"\n"), Ok(true));
+        assert_eq!(is_publishable("[package]\npublish = true\n"), Ok(true));
+        assert_eq!(is_publishable("[package]\npublish = false\n"), Ok(false));
+        assert_eq!(is_publishable("[package]\npublish = []\n"), Ok(false));
+        assert_eq!(is_publishable("[package]\npublish = [\"r\"]\n"), Ok(true));
+        assert!(is_publishable("[package\n").is_err());
     }
 }

@@ -163,6 +163,7 @@ class DataFrame:
 
     @property
     def sparkSession(self) -> SparkSession:
+        """The session that created this DataFrame."""
         return self._session
 
     # Analysis (no execution).
@@ -175,10 +176,12 @@ class DataFrame:
 
     @property
     def columns(self) -> list[str]:
+        """The column names, in order."""
         return [name for name, _, _ in self._df.schema()]
 
     @property
     def dtypes(self) -> list[tuple[str, str]]:
+        """The ``(name, type)`` pair of each column, the type as its SQL name."""
         return [(name, type_) for name, type_, _ in self._df.schema()]
 
     def printSchema(self, level: int | None = None) -> None:
@@ -2383,15 +2386,15 @@ class DataFrame:
 
     @property
     def writeStream(self) -> Any:
-        """Not available: streaming writes are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming writes are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("DataFrame.writeStream (streaming)")
 
     def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.withWatermark (streaming)")
 
     def dropDuplicatesWithinWatermark(self, subset: list[str] | None = None) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.dropDuplicatesWithinWatermark (streaming)")
 
     @property

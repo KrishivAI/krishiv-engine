@@ -246,13 +246,12 @@ def test_corr_and_cov_of_undefined_inputs(spark: SparkSession) -> None:
     assert empty.cov("a", "b") == 0.0
 
 
-def test_corr_of_a_constant_column_raises_under_ansi(spark: SparkSession) -> None:
+def test_corr_of_a_constant_column_is_null_from_spark_4_3(spark: SparkSession) -> None:
     df = spark.createDataFrame([(1, 5), (2, 5), (3, 5)], "a int, b int")
-    with pytest.raises(errors.ArithmeticException) as bad:
-        df.corr("a", "b")
-    assert bad.value.getCondition() == "DIVIDE_BY_ZERO"
-    spark.conf.set("spark.sql.ansi.enabled", "false")
-    assert math.isnan(df.corr("a", "b"))
+    df.createOrReplaceTempView("corr_const")
+    for ansi in ("true", "false"):
+        spark.conf.set("spark.sql.ansi.enabled", ansi)
+        assert spark.sql("SELECT corr(a, b) AS c FROM corr_const").collect()[0]["c"] is None
 
 
 def test_corr_and_cov_need_numeric_columns(spark: SparkSession) -> None:

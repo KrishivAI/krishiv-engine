@@ -1,0 +1,29 @@
+---
+description: "Read Apache Iceberg tables through a declared REST catalog: what is supported, limits and which artifact has it."
+---
+
+# Apache Iceberg tables
+
+**Source: yes. Sink: no.** Batch only. **Artifacts:** the Docker image, the `krishiv` release binary, and the Python wheel from 0.3.1 (the 0.3.0 wheel does not have it).
+
+An Iceberg table is read through a [declared REST catalog](iceberg-rest-catalog.md): there is no `read.format("iceberg").load(path)` on a
+metadata file. Point a declared catalog at an Iceberg REST catalog you run, then:
+
+```python
+spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").show()
+```
+
+| Feature | Support |
+|---|---|
+| Read, including partitioned tables | yes |
+| Position deletes, deletion vectors, equality deletes | read |
+| Schema evolution by field id, name mapping for files without ids | yes |
+| `INSERT`, `CREATE TABLE ... USING iceberg`, `DELETE`, `UPDATE`, `MERGE` | no: every table is read-only (`INSERT INTO lake.ns.t` is refused with `REQUIRES_SINGLE_PART_NAMESPACE`) |
+| Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
+| Streaming | no |
+
+**Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials
+come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
+returns (`storage = vended`).
+
+**Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.

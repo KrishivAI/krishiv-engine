@@ -1,6 +1,6 @@
 [package]
 name = "krishiv"
-description = "Spark alternative in Rust: run Spark SQL and DataFrames embedded, vectorized on Arrow, no JVM"
+description = "The compute engine for machine-generated data: Spark SQL and DataFrames embedded, vectorized on Arrow, no JVM"
 readme = "README.md"
 keywords = ["spark", "pyspark", "sql", "dataframe", "query-engine"]
 categories = ["database-implementations", "database"]

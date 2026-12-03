@@ -241,6 +241,8 @@ impl Resolver<'_> {
         let json_tuple = json_tuple_rows(arg);
         let arg = json_tuple.as_ref().unwrap_or(arg);
         let mut b = self.bind(arg, &cx)?;
+        // A column a `USING` join merged away (`t1.c1`) is read from the join's output.
+        let c = self.reveal(&c, std::slice::from_ref(&b))?;
         if json_tuple.is_some() {
             // The call is an ordinary scalar call of the kernel here (as in a select list,
             // `Resolver::generator_project`): the node leaves no generator call in the plan.
@@ -315,7 +317,7 @@ impl Resolver<'_> {
         // does not carry: an exploded array is not copied once per element.
         // A resolved node read again already has it as a column.
         let (below, arg_col) = match crate::generator_arg(&b.expr) {
-            Some(_) if resolved => (c.clone(), Arc::clone(&b.expr)),
+            Some(_) if resolved => (c, Arc::clone(&b.expr)),
             _ => {
                 let col = self.attr("_generate_arg", &b.ty);
                 let mut items: Vec<Arc<Expr>> = c
