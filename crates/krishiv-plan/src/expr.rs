@@ -620,6 +620,23 @@ pub enum ResolvedExpr {
         /// types and the result derive from it.
         raw_type: DataType,
     },
+    /// The result of aggregate call `function` computed from one row's
+    /// state columns, as the final phase computes it for a group holding
+    /// exactly those states. Only the rollup chain over merged partials
+    /// produces it, and only as (part of) a `Project` item. `function` is the
+    /// merge call with its arguments left empty (the states carry the
+    /// arguments, `FILTER` and `WITHIN GROUP`); the result type and
+    /// nullability are its.
+    FinalizeState {
+        /// The aggregate call whose final step runs, arguments empty. Boxed:
+        /// inline, it would make this the largest variant and every
+        /// expression frame bigger (deep plans overflow a small stack).
+        function: Box<ResolvedFunction>,
+        /// The state columns of the call, in order.
+        columns: Vec<Arc<Expr>>,
+        /// The type of the raw argument the states were built from.
+        raw_type: DataType,
+    },
 }
 
 impl Expr {
@@ -824,7 +841,10 @@ impl Expr {
                 within_group.iter().for_each(|o| f(&o.expr));
             }
             ExprNode::Star(s) => s.replace.iter().for_each(|(_, e)| f(e)),
-            ExprNode::Resolved(ResolvedExpr::StateInput { columns, .. }) => {
+            ExprNode::Resolved(
+                ResolvedExpr::StateInput { columns, .. }
+                | ResolvedExpr::FinalizeState { columns, .. },
+            ) => {
                 columns.iter().for_each(&mut *f);
             }
             ExprNode::Cast { expr, .. }
@@ -895,7 +915,10 @@ impl Expr {
                 within_group.iter_mut().for_each(|o| f(&mut o.expr));
             }
             ExprNode::Star(s) => s.replace.iter_mut().for_each(|(_, e)| f(e)),
-            ExprNode::Resolved(ResolvedExpr::StateInput { columns, .. }) => {
+            ExprNode::Resolved(
+                ResolvedExpr::StateInput { columns, .. }
+                | ResolvedExpr::FinalizeState { columns, .. },
+            ) => {
                 columns.iter_mut().for_each(&mut *f);
             }
             ExprNode::Cast { expr, .. }
