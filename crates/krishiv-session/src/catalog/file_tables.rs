@@ -172,10 +172,13 @@ impl QueryCatalog {
                     [table] => (
                         self.namespace()
                             .first()
-                            .map_or_else(|| "default".to_owned(), |n| n.to_lowercase()),
-                        table.to_lowercase(),
+                            .map_or_else(|| "default".to_owned(), |n| krishiv_types::fold_name(n)),
+                        krishiv_types::fold_name(table),
                     ),
-                    [.., namespace, table] => (namespace.to_lowercase(), table.to_lowercase()),
+                    [.., namespace, table] => (
+                        krishiv_types::fold_name(namespace),
+                        krishiv_types::fold_name(table),
+                    ),
                     [] => continue,
                 };
                 return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {

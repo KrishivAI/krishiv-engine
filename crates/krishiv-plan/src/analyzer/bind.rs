@@ -885,8 +885,12 @@ fn fold(ident: &TableIdent, case_sensitive: bool) -> TableIdent {
     }
     TableIdent {
         catalog: ident.catalog.clone(),
-        namespace: ident.namespace.iter().map(|s| s.to_lowercase()).collect(),
-        name: ident.name.to_lowercase(),
+        namespace: ident
+            .namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect(),
+        name: krishiv_types::fold_name(&ident.name),
     }
 }
 

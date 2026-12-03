@@ -409,7 +409,7 @@ impl Session {
             if case_sensitive {
                 s.to_owned()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let store = &self.state.catalog.store;
@@ -1306,7 +1306,7 @@ impl Session {
         let namespace = if self.query_env().analysis.conf.case_sensitive {
             namespace
         } else {
-            namespace.to_lowercase()
+            krishiv_types::fold_name(&namespace)
         };
         if !self.state.catalog.store.has_namespace(&namespace) {
             return Err(crate::catalog::schema_not_found(&namespace));

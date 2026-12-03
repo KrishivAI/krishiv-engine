@@ -338,7 +338,9 @@ impl Expander<'_> {
                 // Debug-quoted parts keep the part boundaries: `a.b` (one part) and `a`.`b` differ.
                 let key = format!(
                     "{:?}",
-                    name.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>()
+                    name.iter()
+                        .map(|p| krishiv_types::fold_name(p))
+                        .collect::<Vec<_>>()
                 );
                 if self.path.contains(&key) {
                     return Err(InternalError {
@@ -489,7 +491,10 @@ impl Expander<'_> {
         let (namespace, table_key) = if self.case_sensitive {
             (namespace, table.clone())
         } else {
-            (namespace.to_lowercase(), table.to_lowercase())
+            (
+                krishiv_types::fold_name(&namespace),
+                krishiv_types::fold_name(table),
+            )
         };
         let entry = self.catalog.store.table(&namespace, &table_key);
         let candidate = ReadCandidate {

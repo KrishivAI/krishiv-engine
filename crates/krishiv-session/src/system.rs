@@ -1396,7 +1396,7 @@ impl Catalog for SystemCatalog {
                 ident: TableIdent {
                     catalog: SYSTEM.to_owned(),
                     namespace: Vec::new(),
-                    name: id.name.to_lowercase(),
+                    name: krishiv_types::fold_name(&id.name),
                 },
                 columns,
                 version: None,

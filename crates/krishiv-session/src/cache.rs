@@ -289,7 +289,11 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
         analyzed
             .pins
             .iter()
-            .filter(|(id, _)| tables.binary_search(&id.name.to_lowercase()).is_ok())
+            .filter(|(id, _)| {
+                tables
+                    .binary_search(&krishiv_types::fold_name(&id.name))
+                    .is_ok()
+            })
             .map(|(id, v)| (id.clone(), *v))
             .collect()
     };
@@ -1048,7 +1052,7 @@ impl RelationCache {
     fn invalidate_local(&self, name: &str) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.invalidated();
-        let lowered = name.to_lowercase();
+        let lowered = krishiv_types::fold_name(name);
         let short = lowered.rsplit('.').next().unwrap_or(&lowered);
         let matches = |table: &str| table == lowered || table == short;
         let stale: Vec<CacheKey> = state
@@ -1056,7 +1060,10 @@ impl RelationCache {
             .iter()
             .filter(|(_, entry)| {
                 entry.tables.iter().any(|t| matches(t))
-                    || entry.pins.keys().any(|id| matches(&id.name.to_lowercase()))
+                    || entry
+                        .pins
+                        .keys()
+                        .any(|id| matches(&krishiv_types::fold_name(&id.name)))
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -1086,7 +1093,7 @@ impl RelationCache {
     fn forget_local(&self, name: &str) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.invalidated();
-        let lowered = name.to_lowercase();
+        let lowered = krishiv_types::fold_name(name);
         let short = lowered.rsplit('.').next().unwrap_or(&lowered);
         let matches = |table: &str| table == lowered || table == short;
         state.clears += 1;
@@ -1345,7 +1352,7 @@ pub(crate) fn read_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
                     && let ReadSource::Table { name, .. } = &s.source
                     && let Some(last) = name.last()
                 {
-                    out.push(last.to_lowercase());
+                    out.push(krishiv_types::fold_name(last));
                 }
                 p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
@@ -1380,7 +1387,7 @@ pub(crate) fn unresolved_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
                 if let PlanNode::Read(ReadSource::Table { name, .. }) = &p.node
                     && let Some(last) = name.last()
                 {
-                    out.push(last.to_lowercase());
+                    out.push(krishiv_types::fold_name(last));
                 }
                 p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));

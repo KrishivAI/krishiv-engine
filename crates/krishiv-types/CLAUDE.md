@@ -11,6 +11,7 @@ The `Batch` newtype (`batch.rs`): Arrow `RecordBatch` + `Weights` (`Const(c)` | 
 Paths are relative to this crate.
 - `src/data_type.rs` Spark data types and their renderings; `src/arrow.rs` mapping to Arrow
 - `src/nested.rs` `ArrayType`, `MapType`, `StructType`/`StructField`/`Metadata`, Spark's looser equalities
+- `src/name_fold.rs` `fold_name` (the fold of catalog, schema, table, view and function names, used by every catalog lookup) and `NAME_FOLD_VERSION`; its digest over every code point is pinned
 - `src/json.rs` Spark's JSON form of a type (`DataType.json` / `fromJson`)
 - `src/ddl.rs` type-string parsing used by `krishiv-sql`
 - `src/geo.rs` WKB validation and re-encoding for geometry/geography (goldens: `tests/fixtures/spark-4.2.0/wkb-goldens.json`,

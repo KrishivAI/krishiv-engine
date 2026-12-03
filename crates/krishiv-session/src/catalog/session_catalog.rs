@@ -82,7 +82,10 @@ impl SessionCatalog {
         for (hidden, table) in new_pins {
             tables.insert(hidden.clone(), (hidden, table));
         }
-        tables.insert(name.to_lowercase(), (name.to_owned(), Arc::new(table)));
+        tables.insert(
+            krishiv_types::fold_name(name),
+            (name.to_owned(), Arc::new(table)),
+        );
         Self::collect_garbage(&mut tables);
         self.epoch.fetch_add(1, Ordering::AcqRel);
         true
@@ -96,7 +99,7 @@ impl SessionCatalog {
     ) -> bool {
         !is_hidden_name(name)
             && tables
-                .get(&name.to_lowercase())
+                .get(&krishiv_types::fold_name(name))
                 .is_some_and(|(registered, _)| !case_sensitive || registered == name)
     }
 
@@ -131,7 +134,7 @@ impl SessionCatalog {
             return false;
         }
         let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
-        let removed = tables.remove(&name.to_lowercase()).is_some();
+        let removed = tables.remove(&krishiv_types::fold_name(name)).is_some();
         if removed {
             Self::collect_garbage(&mut tables);
             self.epoch.fetch_add(1, Ordering::AcqRel);
@@ -260,7 +263,7 @@ impl SessionCatalog {
     /// anything, and creating or dropping one behaves as missing too.
     pub(crate) fn get(&self, name: &str, case_sensitive: bool) -> Option<Arc<TempTable>> {
         let tables = self.tables.read().unwrap_or_else(PoisonError::into_inner);
-        let (registered, table) = tables.get(&name.to_lowercase())?;
+        let (registered, table) = tables.get(&krishiv_types::fold_name(name))?;
         (!case_sensitive || registered == name).then(|| Arc::clone(table))
     }
 

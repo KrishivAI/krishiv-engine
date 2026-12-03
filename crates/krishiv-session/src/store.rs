@@ -454,7 +454,7 @@ impl StoredFunctions {
     /// The function `name` of `namespace`.
     pub(crate) fn get(&self, namespace: &str, name: &str) -> Option<&StoredFunction> {
         self.entries
-            .get(&(namespace.to_owned(), name.to_lowercase()))
+            .get(&(namespace.to_owned(), krishiv_types::fold_name(name)))
     }
 
     /// Every function, by namespace and name.
@@ -950,7 +950,7 @@ impl CatalogStore for InMemoryCatalogStore {
         }
         let mut next = StoredFunctions::clone(&state.functions);
         next.entries
-            .remove(&(namespace.to_owned(), name.to_lowercase()));
+            .remove(&(namespace.to_owned(), krishiv_types::fold_name(name)));
         next.version += 1;
         state.functions = Arc::new(next);
         self.epoch.fetch_add(1, Ordering::AcqRel);

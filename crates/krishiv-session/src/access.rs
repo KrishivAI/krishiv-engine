@@ -1064,7 +1064,13 @@ impl Session {
                 let folded: Vec<String> = parts
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| if i == 0 { p.clone() } else { p.to_lowercase() })
+                    .map(|(i, p)| {
+                        if i == 0 {
+                            p.clone()
+                        } else {
+                            krishiv_types::fold_name(p)
+                        }
+                    })
                     .collect();
                 if folded != parts {
                     out.push(Securable::Namespace(folded));
@@ -1114,7 +1120,13 @@ impl Session {
                     let folded: Vec<String> = full
                         .iter()
                         .enumerate()
-                        .map(|(i, p)| if i == 0 { p.clone() } else { p.to_lowercase() })
+                        .map(|(i, p)| {
+                            if i == 0 {
+                                p.clone()
+                            } else {
+                                krishiv_types::fold_name(p)
+                            }
+                        })
                         .collect();
                     if folded != full {
                         out.push(Securable::Function(folded));
@@ -1226,8 +1238,12 @@ fn unplaceable(what: &str) -> KrishivError {
 fn folded(ident: &TableIdent) -> TableIdent {
     TableIdent {
         catalog: ident.catalog.clone(),
-        namespace: ident.namespace.iter().map(|s| s.to_lowercase()).collect(),
-        name: ident.name.to_lowercase(),
+        namespace: ident
+            .namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect(),
+        name: krishiv_types::fold_name(&ident.name),
     }
 }
 

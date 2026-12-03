@@ -488,7 +488,7 @@ impl QueryCatalog {
     /// permanent table; else the bare name of a temporary entry (a temporary
     /// view or table is found by its bare name however the scan spells it).
     fn entry_of(&self, name: &[String]) -> Option<(String, Arc<TempTable>)> {
-        let last = name.last()?.to_lowercase();
+        let last = krishiv_types::fold_name(name.last()?);
         [entry_key(name)?, last]
             .into_iter()
             .find_map(|key| self.loaded(&key).map(|t| (key, t)))
@@ -498,7 +498,7 @@ impl QueryCatalog {
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&name.to_lowercase())
+            .get(&krishiv_types::fold_name(name))
             .cloned()
     }
 
@@ -696,12 +696,12 @@ impl QueryCatalog {
                             ..
                         } => {
                             let key = if options.is_empty() {
-                                FilesKey::View(last.to_lowercase())
+                                FilesKey::View(krishiv_types::fold_name(last))
                             } else {
                                 // The key `open_files` and the provider build: the entry's own.
                                 reference_key(
                                     self.entry_of(name)
-                                        .map_or_else(|| last.to_lowercase(), |(k, _)| k),
+                                        .map_or_else(|| krishiv_types::fold_name(last), |(k, _)| k),
                                     *known,
                                     *permanent,
                                     source,
@@ -938,7 +938,7 @@ fn resolve(
     let first = loaded
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&name.to_lowercase())
+        .get(&krishiv_types::fold_name(name))
         .cloned();
     match first {
         Some(t) if !form.case_sensitive || session.get(name, true).is_some() => Some(t),
@@ -952,11 +952,11 @@ fn resolve(
 fn entry_key(name: &[String]) -> Option<String> {
     match name {
         [] => None,
-        [one] => Some(one.to_lowercase()),
+        [one] => Some(krishiv_types::fold_name(one)),
         [.., namespace, table] => Some(format!(
             "{}.{}",
-            namespace.to_lowercase(),
-            table.to_lowercase()
+            krishiv_types::fold_name(namespace),
+            krishiv_types::fold_name(table)
         )),
     }
 }
@@ -972,7 +972,10 @@ impl QueryCatalog {
         let (namespace, name) = if form.case_sensitive {
             (namespace.clone(), id.name.clone())
         } else {
-            (namespace.to_lowercase(), id.name.to_lowercase())
+            (
+                krishiv_types::fold_name(namespace),
+                krishiv_types::fold_name(&id.name),
+            )
         };
         let table = self.session.store.table(&namespace, &name)?;
         if table.view.is_some() {
@@ -998,11 +1001,15 @@ impl QueryCatalog {
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
         // Keys are lower case whatever the session's case sensitivity: `entry_key` spells scans that way.
         loaded.insert(
-            format!("{}.{}", namespace.to_lowercase(), name.to_lowercase()),
+            format!(
+                "{}.{}",
+                krishiv_types::fold_name(&namespace),
+                krishiv_types::fold_name(&name)
+            ),
             Arc::clone(&entry),
         );
         if !form.qualified {
-            loaded.insert(name.to_lowercase(), entry);
+            loaded.insert(krishiv_types::fold_name(&name), entry);
         }
         Some(TableMeta {
             ident: TableIdent {
@@ -1088,7 +1095,7 @@ impl Catalog for QueryCatalog {
                 && let Some(source) = &self.system.information
                 && let Some((columns, table)) = source.provider(&id.name).await?
             {
-                let name = id.name.to_lowercase();
+                let name = krishiv_types::fold_name(&id.name);
                 self.loaded
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1141,12 +1148,12 @@ impl Catalog for QueryCatalog {
             self.loaded
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.name.to_lowercase(), table);
+                .insert(krishiv_types::fold_name(&id.name), table);
             Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: CATALOG.to_owned(),
                     namespace: vec![NAMESPACE.to_owned()],
-                    name: id.name.to_lowercase(),
+                    name: krishiv_types::fold_name(&id.name),
                 },
                 columns,
                 version: None,
@@ -1284,7 +1291,7 @@ impl TableProviderResolver for QueryCatalog {
                     } => {
                         let key = self
                             .entry_of(name)
-                            .map_or_else(|| last.to_lowercase(), |(k, _)| k);
+                            .map_or_else(|| krishiv_types::fold_name(last), |(k, _)| k);
                         // The source `file_scans` opened: a permanent table's
                         // reference options are merged in, and for a cloud
                         // path they are part of the store's key.
@@ -1622,8 +1629,12 @@ impl Checker<'_> {
                     plan: definition, ..
                 } = &*entry
             {
-                let key = view.to_lowercase();
-                if self.stack.iter().any(|v| v.to_lowercase() == key) {
+                let key = krishiv_types::fold_name(&view);
+                if self
+                    .stack
+                    .iter()
+                    .any(|v| krishiv_types::fold_name(v) == key)
+                {
                     return Err(recursive_view(self.target, &self.stack));
                 }
                 self.stack.push(view);
@@ -1748,7 +1759,7 @@ impl Pinner<'_> {
             && let Some(last) = name.last()
         {
             if is_hidden_name(last) || is_cache_name(last) {
-                self.owned.insert(last.to_lowercase());
+                self.owned.insert(krishiv_types::fold_name(last));
                 return Ok(Arc::clone(plan));
             }
             // A `system` table is the engine's, whatever the session names
@@ -1756,7 +1767,7 @@ impl Pinner<'_> {
             if crate::system::is_system_table(name) {
                 return Ok(Arc::clone(plan));
             }
-            let key = last.to_lowercase();
+            let key = krishiv_types::fold_name(last);
             if !self.pins.contains_key(&key) {
                 let pin = match self.catalog.get(last, self.case_sensitive) {
                     Some(table)

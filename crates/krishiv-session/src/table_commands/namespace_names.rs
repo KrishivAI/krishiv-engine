@@ -76,7 +76,7 @@ impl Session {
             if env.analysis.conf.case_sensitive {
                 s.to_owned()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         match parts.as_slice() {

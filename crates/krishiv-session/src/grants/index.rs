@@ -36,7 +36,7 @@ impl CatalogIndex {
         let Some(ns) = p.get(1) else {
             return false;
         };
-        let ns = ns.to_lowercase();
+        let ns = krishiv_types::fold_name(ns);
         if self.namespaces.get(&ns).copied().unwrap_or(0) > 1 || p.len() > 4 {
             return true;
         }
@@ -45,7 +45,7 @@ impl CatalogIndex {
         };
         let spellings = self
             .relations
-            .get(&(ns, name.to_lowercase()))
+            .get(&(ns, krishiv_types::fold_name(name)))
             .map_or(&[][..], Vec::as_slice);
         if spellings.len() > 1 {
             return true;
@@ -100,11 +100,17 @@ impl IndexCache {
     fn build(&self, store: &InMemoryCatalogStore) -> CatalogIndex {
         let mut index = CatalogIndex::default();
         for (ns, _) in store.namespaces() {
-            *index.namespaces.entry(ns.to_lowercase()).or_default() += 1;
+            *index
+                .namespaces
+                .entry(krishiv_types::fold_name(&ns))
+                .or_default() += 1;
             for t in store.tables_in(&ns) {
                 index
                     .relations
-                    .entry((ns.to_lowercase(), t.name.to_lowercase()))
+                    .entry((
+                        krishiv_types::fold_name(&ns),
+                        krishiv_types::fold_name(&t.name),
+                    ))
                     .or_default()
                     .push(t.columns.iter().map(|c| c.name.clone()).collect());
                 if t.view.is_some() {

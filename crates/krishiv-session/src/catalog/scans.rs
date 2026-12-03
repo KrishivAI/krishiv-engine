@@ -152,7 +152,7 @@ impl super::Expander<'_> {
                 let (n_key, t_key) = if self.case_sensitive {
                     (n.clone(), table.to_owned())
                 } else {
-                    (n.to_lowercase(), table.to_lowercase())
+                    (krishiv_types::fold_name(n), krishiv_types::fold_name(table))
                 };
                 self.catalog.store.table(&n_key, &t_key).map(|_| n.clone())
             }
@@ -258,7 +258,7 @@ impl super::Expander<'_> {
             Some(at)
                 if crate::system::is_system_table(&[
                     crate::system::SYSTEM.to_owned(),
-                    table.to_lowercase(),
+                    krishiv_types::fold_name(table),
                 ]) =>
             {
                 &path[..at]
@@ -282,7 +282,10 @@ impl super::Expander<'_> {
         let system = path
             .iter()
             .position(|e| matches!(e.as_slice(), [c] if crate::system::is_system(c)));
-        let qualified = vec![crate::system::SYSTEM.to_owned(), bare.to_lowercase()];
+        let qualified = vec![
+            crate::system::SYSTEM.to_owned(),
+            krishiv_types::fold_name(bare),
+        ];
         let system = system?;
         if !(crate::system::is_system_table(&qualified)
             && self.path_schema_of(&path[..system], bare).is_none())
