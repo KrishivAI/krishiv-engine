@@ -108,3 +108,123 @@ fn a_candidate_returns_the_hash_plan_s_rows() {
     assert!(candidate(&mut t, ON, q));
     assert_eq!(result(&mut t, ON), result(&mut t, &[]));
 }
+
+/// A file `t` of `(k, v)` with keys `0..keys`, each `per` times, in row
+/// groups of 64 rows; `shuffle` reverses each row group's rows (ranges stay
+/// disjoint, rows are out of order inside).
+fn sorted_file(dir: &std::path::Path, name: &str, keys: std::ops::Range<i64>, shuffle: bool) {
+    use std::sync::Arc;
+
+    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema};
+    let mut k: Vec<i64> = keys.flat_map(|k| [k, k, k]).collect();
+    if shuffle {
+        k.chunks_mut(64).for_each(<[i64]>::reverse);
+    }
+    let v: Vec<i64> = k.iter().map(|k| k % 11 - 3).collect();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int64, true),
+        Field::new("v", DataType::Int64, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![Arc::new(Int64Array::from(k)), Arc::new(Int64Array::from(v))],
+    )
+    .unwrap();
+    write(dir, name, &batch);
+}
+
+/// The rows (sorted) and the aggregate's `sorted_*` counters of `q`.
+fn run_counted(
+    t: &mut Tpch,
+    mode: &[(&str, &str)],
+    q: &str,
+) -> (Vec<String>, Vec<(String, String)>) {
+    use krishiv_memory::{MemoryConfig, TreePool};
+    configured(t, mode);
+    let plan = t.plan_sql(q).unwrap();
+    let root = TreePool::new(&MemoryConfig::default());
+    let (out, query) = super::run_in(&plan, &root);
+    let mut r = rows(&out.unwrap_or_else(|e| panic!("{e}\n{plan}")));
+    r.sort_unstable();
+    let mut counters = Vec::new();
+    for entry in query.metrics().operators.values() {
+        for (name, v) in &entry.extra {
+            if name.starts_with("sorted_") {
+                counters.push((name.to_string(), format!("{v:?}")));
+            }
+        }
+    }
+    counters.sort();
+    (r, counters)
+}
+
+fn counter(c: &[(String, String)], name: &str) -> String {
+    c.iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn sorted_files_aggregate_by_runs_with_the_hash_plan_s_rows() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    sorted_file(dir.path(), "a.parquet", 0..2_000, false);
+    sorted_file(dir.path(), "b.parquet", 2_000..3_000, false);
+    sorted_file(dir.path(), "shuffled.parquet", 0..2_000, true);
+    sorted_file(dir.path(), "c.parquet", 1_000..1_500, false);
+    let sources = [
+        ("t", vec!["b.parquet".to_owned(), "a.parquet".to_owned()]),
+        ("s", vec!["shuffled.parquet".to_owned()]),
+        ("o", vec!["a.parquet".to_owned(), "c.parquet".to_owned()]),
+    ];
+    let mut t = parquet_files(dir.path(), &sources, true, &rt);
+    let cases = [
+        // Sorted row groups: most keys commit as runs.
+        (
+            "SELECT k, sum(v), count(*), max(v) FROM t GROUP BY k",
+            "on",
+            true,
+        ),
+        // A filter dropping whole row groups and rows inside others.
+        (
+            "SELECT k, sum(v) FROM t WHERE (k < 300 OR k > 900) AND v <> 2 GROUP BY k",
+            "on",
+            true,
+        ),
+        // A HAVING over the runs' values (the output filter).
+        (
+            "SELECT k, sum(v) FROM t GROUP BY k HAVING sum(v) > 18",
+            "on",
+            true,
+        ),
+        // Disjoint ranges, rows out of order: every morsel falls back.
+        ("SELECT k, sum(v) FROM s GROUP BY k", "on", false),
+        // Two files whose ranges interleave: no proof.
+        (
+            "SELECT k, sum(v) FROM o GROUP BY k",
+            "Text(\"ranges overlap\")",
+            false,
+        ),
+    ];
+    for (q, bounds, commits) in cases {
+        let (on, c) = run_counted(&mut t, ON, q);
+        let (off, _) = run_counted(&mut t, &[], q);
+        assert_eq!(on, off, "{q}");
+        let want = if bounds == "on" {
+            "Text(\"on\")".to_owned()
+        } else {
+            bounds.to_owned()
+        };
+        assert_eq!(counter(&c, "sorted_bounds"), want, "{q}: {c:?}");
+        let committed = counter(&c, "sorted_runs_committed");
+        assert_eq!(committed != "Count(0)", commits, "{q}: {c:?}");
+        if q.contains("FROM s ") {
+            assert_ne!(counter(&c, "sorted_fallback_morsels"), "Count(0)", "{c:?}");
+        }
+    }
+}

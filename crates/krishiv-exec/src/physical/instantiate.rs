@@ -495,6 +495,7 @@ fn instantiate_with_schemas(
             salts: HashMap::new(),
             stages: HashMap::new(),
             partition_ordered: HashSet::new(),
+            sorted_scans: HashMap::new(),
         };
         for root in plan.roots() {
             cx.declare_filters(root)?;
@@ -582,6 +583,8 @@ struct Instantiation<'a> {
     /// The scans a `Sample` reads through split-keeping nodes: each reads
     /// its partitions whole and tags them ([`ScanPushdowns::partition_order`]).
     partition_ordered: HashSet<ScanId>,
+    /// Key-bounds cells sorted-runs aggregates hand the scans below them.
+    sorted_scans: HashMap<ScanId, crate::operators::SortedBoundsTarget>,
 }
 
 /// A shared plan's body and the sink that keeps its rows; every reader's pipeline depends on this one.
@@ -1297,12 +1300,14 @@ impl Instantiation<'_> {
                     self.unit_weights.insert(std::ptr::from_ref(partial).addr());
                 }
                 let unit = self.unit_weights.contains(&std::ptr::from_ref(n).addr());
+                let sorted = self.note_sorted(aggregate, input);
                 let input = self.node(input)?;
                 let mut spec =
                     aggregate_spec(&input.schema, aggregate, &self.env, self.spill.clone());
                 spec.require_unit_weights = unit;
                 let schema = spec.output_schema()?;
-                let node = self.aggregate_node_of(n, input.node, spec, &aggregate.distinct)?;
+                let node =
+                    self.aggregate_node_of(n, input.node, spec, &aggregate.distinct, sorted)?;
                 Ok(Built { node, schema })
             }
             PhysNode::HashJoin(j) => self.hash_join(j),
@@ -1390,6 +1395,7 @@ impl Instantiation<'_> {
             row_id: s.row_id,
             partition_order: self.partition_ordered.contains(&s.id),
             metadata: crate::operators::scan_metadata(&s.scan),
+            sorted_bounds: self.sorted_scans.remove(&s.id),
             ..ScanPushdowns::default()
         })?;
         Ok(Built {
@@ -1577,13 +1583,18 @@ impl Instantiation<'_> {
         below: &PhysNode,
         fused: &AggregatePlan,
     ) -> Result<Built> {
+        let sorted = self.note_sorted(fused, below);
         let input = self.node(below)?;
         let spec = aggregate_spec(&input.schema, fused, &self.env, self.spill.clone());
         let schema = spec.output_schema()?;
+        let agg = self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?;
         let node = Arc::new(FusedAggregateNode {
             partial: self.ids.get(&std::ptr::from_ref(partial).addr()).copied(),
             input: input.node,
-            agg: self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?,
+            agg: match sorted {
+                Some(s) => HashAggregate::with_sorted(agg, s),
+                None => agg,
+            },
         });
         Ok(Built { node, schema })
     }
