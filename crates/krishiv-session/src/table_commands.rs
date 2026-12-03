@@ -1280,9 +1280,9 @@ impl Session {
                         None => def.data_type.clone(),
                     };
                     // Spark checks the resolved type: a table default can collate a map key.
-                    if let Ok(dt) = spec.to_data_type() {
-                        crate::collation_defaults::refuse_collated_map_key(&dt)?;
-                    }
+                    crate::collation_defaults::refuse_collated_map_key(
+                        &spec.without_char_varchar().to_data_type()?,
+                    )?;
                     let column = StoreColumn::declared(
                         ident.value.clone(),
                         &spec,

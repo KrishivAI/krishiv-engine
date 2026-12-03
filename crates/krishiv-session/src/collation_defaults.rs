@@ -23,8 +23,10 @@ fn declared(
     default: Option<&krishiv_sql::ast::ObjectName>,
 ) -> Result<DataType, KrishivError> {
     match default {
-        Some(c) => crate::table_commands::with_default_collation(spec, c).to_data_type(),
-        None => spec.to_data_type(),
+        Some(c) => crate::table_commands::with_default_collation(spec, c)
+            .without_char_varchar()
+            .to_data_type(),
+        None => spec.without_char_varchar().to_data_type(),
     }
 }
 
@@ -60,11 +62,8 @@ pub(crate) fn refuse_unhonoured(
                 return Err(UnsupportedFeatureObjectLevelCollations {}.into());
             }
             for element in &t.elements {
-                if let TableElement::Column(c) = element
-                    && let Ok(dt) = declared(&c.data_type, t.collation.as_ref())
-                    && collated_map_key(&dt)
-                {
-                    return Err(UnsupportedFeatureCollationsInMapKeys {}.into());
+                if let TableElement::Column(c) = element {
+                    refuse_collated_map_key(&declared(&c.data_type, t.collation.as_ref())?)?;
                 }
             }
             Ok(())
@@ -72,11 +71,7 @@ pub(crate) fn refuse_unhonoured(
         Statement::AlterTable(a) => match &a.action {
             AlterTableAction::AddColumns(columns) => {
                 for c in columns {
-                    if let Ok(dt) = c.data_type.to_data_type()
-                        && collated_map_key(&dt)
-                    {
-                        return Err(UnsupportedFeatureCollationsInMapKeys {}.into());
-                    }
+                    refuse_collated_map_key(&declared(&c.data_type, None)?)?;
                 }
                 Ok(())
             }

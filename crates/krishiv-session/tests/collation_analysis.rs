@@ -563,6 +563,12 @@ fn a_permanent_view_default_collation_types_its_literals() {
         value("SELECT collation(c1) FROM vd"),
         "SYSTEM.BUILTIN.UTF8_LCASE"
     );
+    // `TRY_CAST` is a written cast too (`USER_SPECIFIED_CAST`).
+    go("CREATE VIEW vt DEFAULT COLLATION UTF8_LCASE AS SELECT TRY_CAST(1 AS STRING) AS c");
+    assert_eq!(
+        value("SELECT collation(c) FROM vt"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
     // The reader's literal is its own: the view column (implicit) wins the comparison.
     assert_eq!(value("SELECT CAST(c1 = 'A' AS STRING) FROM vd"), "true");
     assert_eq!(value("SELECT collation('a')"), "SYSTEM.BUILTIN.UTF8_BINARY");
@@ -2133,6 +2139,10 @@ fn a_table_default_collation_reaches_char_columns_and_map_keys() {
     for sql in [
         "CREATE TABLE tm (m MAP<STRING, INT>) USING parquet DEFAULT COLLATION UTF8_LCASE",
         "ALTER TABLE tc ADD COLUMNS (m MAP<STRING, INT>)",
+        "ALTER TABLE tc ADD COLUMNS (h MAP<VARCHAR(2), INT>)",
+        "CREATE TABLE m1 (m MAP<CHAR(2), INT>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "CREATE TABLE m4 (s STRUCT<a: ARRAY<MAP<CHAR(1), INT>>>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "CREATE TABLE m3 (m MAP<VARCHAR(2) COLLATE UTF8_LCASE, INT>) USING parquet",
     ] {
         assert_eq!(
             class_of(&s, sql),
