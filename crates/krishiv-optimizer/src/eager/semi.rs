@@ -193,7 +193,7 @@ fn build(
 
 /// The keys of a distinct: an aggregate grouped by columns that outputs
 /// exactly those columns, in order, and nothing else.
-fn distinct_keys(p: &LogicalPlan) -> Option<Vec<BoundColumn>> {
+pub(super) fn distinct_keys(p: &LogicalPlan) -> Option<Vec<BoundColumn>> {
     let PlanNode::Aggregate {
         grouping: Grouping::GroupBy(keys),
         aggregates,
