@@ -26,7 +26,7 @@ use krishiv_types::batch::Batch;
 
 use super::accumulator::Accumulator;
 use super::sink::unit_weights;
-use super::{AggregateExpr, AggregateFunction};
+use super::{AggregateExpr, AggregateFunction, MomentRules};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{LocalState, Operator, OperatorOutput};
@@ -42,8 +42,8 @@ pub(crate) struct FinalizeCall {
     expr: AggregateExpr,
     /// `spark.sql.ansi.enabled`.
     ansi: bool,
-    /// `spark.sql.legacy.statisticalAggregate`.
-    legacy_statistical: bool,
+    /// The moment aggregates' session rules (`spark.sql.legacy.statisticalAggregate`, Spark 4.3).
+    moments: MomentRules,
     /// The result column's type and nullability.
     field: Field,
 }
@@ -59,7 +59,7 @@ impl FinalizeCall {
         states: Vec<Arc<dyn ScalarExpr>>,
         expr: AggregateExpr,
         ansi: bool,
-        legacy_statistical: bool,
+        moments: MomentRules,
         nullable: bool,
     ) -> Result<Self> {
         if matches!(expr.function, AggregateFunction::Udf(_)) || expr.args.len() != states.len() {
@@ -70,13 +70,13 @@ impl FinalizeCall {
             states,
             expr,
             ansi,
-            legacy_statistical,
+            moments,
             field,
         })
     }
 
     fn accumulator(&self) -> Result<Accumulator> {
-        Ok(Accumulator::new(&self.expr, self.ansi)?.legacy_statistical(self.legacy_statistical))
+        Ok(Accumulator::new(&self.expr, self.ansi)?.moment_rules(self.moments))
     }
 }
 

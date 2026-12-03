@@ -12,7 +12,7 @@ use krishiv_types::batch::{Batch, Weights};
 
 use super::{FinalizeCall, FinalizeItem, FinalizeProject};
 use crate::aggregate::accumulator::Accumulator;
-use crate::aggregate::{AggregateExpr, AggregateFunction};
+use crate::aggregate::{AggregateExpr, AggregateFunction, MomentRules};
 use crate::error::Result;
 use crate::operators::{ProjectItem, ScalarExpr};
 
@@ -70,7 +70,8 @@ fn project(expr: AggregateExpr, states: &[ArrayRef]) -> (Arc<FinalizeProject>, S
         .enumerate()
         .map(|(i, s)| Arc::new(Col(i + 1, s.data_type().clone())) as Arc<dyn ScalarExpr>)
         .collect();
-    let call = FinalizeCall::try_new("sum", cols, expr, false, false, true).unwrap();
+    let call =
+        FinalizeCall::try_new("sum", cols, expr, false, MomentRules::default(), true).unwrap();
     let items = vec![
         FinalizeItem::Plain(ProjectItem::column(0)),
         FinalizeItem::Finalize(Box::new(call)),
