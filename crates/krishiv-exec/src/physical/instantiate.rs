@@ -92,7 +92,11 @@ mod union;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
+mod finalize;
 mod join;
+mod merged;
+pub(crate) use finalize::project_node_op;
+pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 mod observe;
 use distributed::planned_schema_holds;
 pub(crate) use join::{hash_join, sort_merge_join};
@@ -655,6 +659,7 @@ pub(crate) fn final_of(partial: &AggregatePlan) -> Result<AggregatePlan> {
         distinct: vec![false; aggregates.len()],
         aggregates,
         output: AggregateOutput::Final,
+        unique_keys: false,
     })
 }
 
@@ -737,6 +742,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         distinct: vec![false; others.len()],
         aggregates: others,
         output: AggregateOutput::Partial,
+        unique_keys: false,
     };
     let mut at = width;
     let mut merged = Vec::with_capacity(first.aggregates.len());
@@ -750,6 +756,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         distinct: vec![false; merged.len()],
         aggregates: merged.clone(),
         output: AggregateOutput::Partial,
+        unique_keys: false,
     };
     let mut merged = merged.into_iter();
     let mut aggregates = Vec::with_capacity(single.aggregates.len());
@@ -768,6 +775,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         distinct: vec![false; aggregates.len()],
         aggregates,
         output: AggregateOutput::Final,
+        unique_keys: false,
     };
     Some([first, merge, last])
 }
@@ -828,6 +836,7 @@ pub(crate) fn fused_distinct<'p>(
         aggregates,
         distinct,
         output: AggregateOutput::Final,
+        unique_keys: false,
     };
     let phases = distinct_phases(&single)?;
     (phases[0] == *first && phases[1] == *merge && phases[2] == *last).then_some((
@@ -1088,7 +1097,7 @@ impl Instantiation<'_> {
                 nullable,
                 subqueries,
             } => self.with_subqueries(input, subqueries, |input, v| {
-                Ok(project_op(input, layout, items, nullable.as_deref(), v)? as Arc<dyn Operator>)
+                project_node_op(input, layout, items, nullable.as_deref(), v)
             }),
             PhysNode::CollectMetrics {
                 input,
@@ -1267,6 +1276,7 @@ impl Instantiation<'_> {
                 Ok(breaker(input, Arc::clone(&top) as Arc<dyn Sink>, top))
             }
             PhysNode::Aggregate { input, aggregate } => {
+                check_unique_keys(aggregate)?;
                 if self.worker.fuse_aggregates
                     && let Some((partial, below, fused)) = fused_aggregate(aggregate, input)
                 {
@@ -1290,6 +1300,11 @@ impl Instantiation<'_> {
                     // is lost: it refuses weights other than 1, as the fused
                     // plan's first phase does.
                     self.unit_weights.insert(std::ptr::from_ref(partial).addr());
+                }
+                if self.worker.fuse_aggregates
+                    && let Some((partial, below, fused)) = fused_partial_merge(aggregate, input)
+                {
+                    return self.fused(n, partial, below, &fused);
                 }
                 let unit = self.unit_weights.contains(&std::ptr::from_ref(n).addr());
                 let input = self.node(input)?;

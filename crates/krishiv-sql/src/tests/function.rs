@@ -19,6 +19,21 @@ fn create(sql: &str) -> CreateFunction {
     }
 }
 
+/// Whether the function statement `sql` is a `DROP`, whether it says `TEMPORARY`, and the parts
+/// of the name.
+fn function_name(sql: &str, options: &ParserOptions) -> (bool, bool, Vec<String>) {
+    let (drop, temporary, name) = match parse_statement(sql, options) {
+        Ok(Statement::CreateFunction(f)) => (false, f.temporary, f.name),
+        Ok(Statement::DropFunction(f)) => (true, f.temporary, f.name),
+        other => panic!("{sql}: {other:?}"),
+    };
+    (
+        drop,
+        temporary,
+        name.parts.into_iter().map(|p| p.value).collect(),
+    )
+}
+
 fn drop_fn(sql: &str) -> DropFunction {
     match parse_statement(sql, &ParserOptions::default()) {
         Ok(Statement::DropFunction(f)) => f,
@@ -199,18 +214,165 @@ fn a_repeated_characteristic_is_duplicate_clauses() {
     }
 }
 
+/// Before Spark 4.2 a temporary function is one part: `CREATE` with a database and every longer
+/// name, or a `DROP` of two parts or more, is refused, in the SQL form and the Hive form alike.
+#[test]
+fn temporary_function_names_before_4_2_take_one_part() {
+    let before_4_2 = ParserOptions {
+        qualified_temp_functions: false,
+        ..ParserOptions::default()
+    };
+    let refused = |sql: &str| parse_statement(sql, &before_4_2).unwrap_err();
+    // A one-part name is fine, and a permanent function keeps its qualifier.
+    for (sql, temporary, name) in [
+        ("CREATE TEMPORARY FUNCTION f() RETURN 1", true, &["f"][..]),
+        ("DROP TEMPORARY FUNCTION f", true, &["f"]),
+        ("CREATE FUNCTION db.f() RETURN 1", false, &["db", "f"]),
+        ("DROP FUNCTION db.f", false, &["db", "f"]),
+    ] {
+        assert_eq!(
+            function_name(sql, &before_4_2),
+            (
+                sql.starts_with("DROP"),
+                temporary,
+                name.iter().map(|p| (*p).to_owned()).collect()
+            ),
+            "{sql}"
+        );
+    }
+    // The Hive form of a one-part name is the JVM refusal, after the name check.
+    assert_eq!(
+        refused("CREATE TEMPORARY FUNCTION f AS 'org.example.F'")
+            .error
+            .error_class(),
+        ErrorClass::KrishivJvmFunctionUnsupported
+    );
+    // Two parts on `CREATE` name the database, in either form.
+    for sql in [
+        "CREATE TEMPORARY FUNCTION db.f() RETURN 1",
+        "CREATE TEMPORARY FUNCTION db.f AS 'org.example.F'",
+    ] {
+        let e = refused(sql);
+        assert_eq!(
+            e.error.error_class(),
+            ErrorClass::InvalidSqlSyntaxCreateTempFuncWithDatabase,
+            "{sql}"
+        );
+    }
+    // Longer names, and any qualified `DROP`, are a multi-part name.
+    for (sql, statement, name) in [
+        (
+            "CREATE TEMPORARY FUNCTION a.b.f() RETURN 1",
+            "CREATE TEMPORARY FUNCTION",
+            "`a`.`b`.`f`",
+        ),
+        (
+            "CREATE TEMPORARY FUNCTION a.b.f AS 'org.example.F'",
+            "CREATE TEMPORARY FUNCTION",
+            "`a`.`b`.`f`",
+        ),
+        (
+            "DROP TEMPORARY FUNCTION db.f",
+            "DROP TEMPORARY FUNCTION",
+            "`db`.`f`",
+        ),
+        (
+            "DROP TEMPORARY FUNCTION IF EXISTS a.b.f",
+            "DROP TEMPORARY FUNCTION",
+            "`a`.`b`.`f`",
+        ),
+    ] {
+        let e = refused(sql);
+        assert_eq!(
+            e.error.error_class(),
+            ErrorClass::InvalidSqlSyntaxMultiPartName,
+            "{sql}"
+        );
+        assert_eq!(
+            e.error.message_parameters(),
+            [
+                ("statement", statement.to_owned()),
+                ("name", name.to_owned())
+            ],
+            "{sql}"
+        );
+        assert_eq!(e.span.range(), 0..sql.len(), "{sql}");
+    }
+}
+
+/// From Spark 4.2 on a temporary function is qualified by `session` or `system.session` only,
+/// whichever statement names it; the function is the last part.
+#[test]
+fn temporary_function_names_from_4_2_take_the_session_qualifier() {
+    for (sql, name) in [
+        (
+            "CREATE TEMPORARY FUNCTION session.f() RETURN 1",
+            &["session", "f"][..],
+        ),
+        ("DROP TEMPORARY FUNCTION session.f", &["session", "f"]),
+        (
+            "DROP TEMPORARY FUNCTION system.session.f",
+            &["system", "session", "f"],
+        ),
+    ] {
+        assert_eq!(
+            function_name(sql, &ParserOptions::default()),
+            (
+                sql.starts_with("DROP"),
+                true,
+                name.iter().map(|p| (*p).to_owned()).collect()
+            ),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        drop_fn("DROP TEMPORARY FUNCTION session.f")
+            .name
+            .parts
+            .len(),
+        2
+    );
+    // The Hive form passes the name check and meets the JVM refusal.
+    assert_eq!(
+        fail("CREATE TEMPORARY FUNCTION system.session.f AS 'org.example.F'")
+            .error
+            .error_class(),
+        ErrorClass::KrishivJvmFunctionUnsupported
+    );
+    for sql in [
+        "CREATE TEMPORARY FUNCTION db.f AS 'org.example.F'",
+        "DROP TEMPORARY FUNCTION db.f",
+        "DROP TEMPORARY FUNCTION a.b.f",
+    ] {
+        assert_eq!(
+            fail(sql).error.error_class(),
+            ErrorClass::InvalidTempObjQualifier,
+            "{sql}"
+        );
+    }
+}
+
 #[test]
 fn temporary_function_rules() {
     let sql = "CREATE TEMPORARY FUNCTION db.f() RETURN 1";
-    let e = fail(sql);
+    // Before Spark 4.2 a temporary function takes no database.
+    let before_4_2 = ParserOptions {
+        qualified_temp_functions: false,
+        ..ParserOptions::default()
+    };
+    let e = parse_statement(sql, &before_4_2).unwrap_err();
     assert_eq!(
         e.error.error_class(),
         ErrorClass::InvalidSqlSyntaxCreateTempFuncWithDatabase
     );
     assert_eq!(
         e.error.message_parameters(),
-        [("database", "db".to_owned())]
+        [("database", "`db`".to_owned())]
     );
+    assert_eq!(e.span.range(), 0..sql.len());
+    // From 4.2 on it takes the session qualifier only.
+    let e = fail(sql);
+    assert_eq!(e.error.error_class(), ErrorClass::InvalidTempObjQualifier);
     assert_eq!(e.span.range(), 0..sql.len());
     let e = fail("CREATE TEMPORARY FUNCTION IF NOT EXISTS f() RETURN 1");
     assert_eq!(
@@ -378,7 +540,7 @@ fn drop_function_forms() {
         f.span.text(sql),
         "drop temporary function if exists `my fn`"
     );
-    let f = drop_fn("DROP TEMP FUNCTION a.b");
+    let f = drop_fn("DROP TEMP FUNCTION session.b");
     assert!(f.temporary);
     assert_eq!(f.name.parts.len(), 2);
     // The name is required; other things fail where they stand.
