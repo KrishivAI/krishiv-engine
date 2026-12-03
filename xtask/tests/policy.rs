@@ -1323,14 +1323,30 @@ fn macos_jobs_need_the_label_on_pull_requests_only() {
             let name = l.strip_prefix("  ")?.strip_suffix(':')?;
             (!name.starts_with([' ', '#'])).then_some(name)
         });
+        // Comment lines are dropped: a comment next to a job must not satisfy the check.
+        let code = |name: &str| -> String {
+            job(&jobs, name)
+                .lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let gated: Vec<&str> = names.clone().filter(|n| code(n).contains(COND)).collect();
         for name in names {
-            let body = job(&jobs, name);
+            let body = code(name);
             if !body.contains("runs-on: macos-") {
                 continue;
             }
             found += 1;
+            // Or skipped with a gated job it needs; `always()` would run it without that job's result.
+            let skipped_with_needed = !body.contains("always()")
+                && body
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("    needs: "))
+                    .flat_map(|l| l.trim_matches(['[', ']']).split(", "))
+                    .any(|needed| gated.contains(&needed));
             assert!(
-                body.contains(COND) || body.contains("needs: [main, addon-darwin-arm64]"),
+                body.contains(COND) || skipped_with_needed,
                 "{}: job {name} runs on macOS in pull requests without the `ci:macos` label",
                 path.display()
             );
