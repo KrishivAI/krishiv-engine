@@ -28,6 +28,7 @@
 mod aggregate;
 #[cfg(test)]
 pub(crate) use aggregate::distinct_holds_map;
+pub(crate) use aggregate::finalize_expr;
 mod barrier;
 mod build;
 mod build_project;
@@ -35,6 +36,7 @@ mod decide;
 pub(crate) mod eval;
 mod explain;
 mod file_table;
+mod finalize;
 mod join;
 mod key_count;
 mod late_fetch;

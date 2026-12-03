@@ -106,9 +106,10 @@ use krishiv_common::config::{
     ANSI_ENABLED, AUTO_BROADCAST_JOIN_THRESHOLD, Config, ConfigValue, DERIVED_KEYS_ABOVE,
     DETERMINISTIC_ORDER, EAGER_AGGREGATION, GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION,
     JOIN_COST, JOIN_DP_LIMIT, JOIN_ENUMERATOR, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
-    PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FROM_PARENT,
-    SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN, SESSION_TIME_ZONE, SHARE_CTE_INSTANCES,
-    SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN,
+    ROLLUP_FINALIZE_PER_SET, ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN,
+    SESSION_TIME_ZONE, SHARE_CTE_INSTANCES, SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES,
+    SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
 };
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_plan::{
@@ -1008,9 +1009,25 @@ fn run(
                     .unwrap_or(true)
             });
         let root = if rollups {
-            t.once("RollupFromParent", &root, |r| {
-                rollup_chain::chain(Arc::clone(r), stats.unwrap_or(&NoStatistics))
-            })?
+            // F-C2b: finalise each set's rows instead of merging them above.
+            let finalize = udfs.is_some_and(|(_, config)| {
+                config
+                    .get(&ROLLUP_FINALIZE_PER_SET)
+                    .and_then(ConfigValue::as_bool)
+                    .unwrap_or(true)
+            });
+            let chained = t.once("RollupFromParent", &root, |r| {
+                rollup_chain::chain(Arc::clone(r), stats.unwrap_or(&NoStatistics), finalize)
+            })?;
+            // Finalised (F-C2b), the aggregate's outputs are a projection's
+            // items, where a second optimization would extract their common
+            // subexpressions (TPC-DS q70's grouping-id arithmetic): extract
+            // them now.
+            if finalize && options.cse && !Arc::ptr_eq(&chained, &root) {
+                cse_and_prune(chained, stats, &mut t)?
+            } else {
+                chained
+            }
         } else {
             root
         };

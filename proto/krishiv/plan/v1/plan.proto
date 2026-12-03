@@ -781,11 +781,15 @@ message AggregateNode {
   repeated AggregateExpr aggregates = 3;
   repeated bool distinct = 4;
   AggregateOutput output = 5;
+  // One output row per key over the whole input (a merged partial aggregate,
+  // F-C2b); only a hash aggregate breaker runs such a plan.
+  // feature: finalize_state
+  bool unique_keys = 6;
   // The grouping columns from this position of `group_by` on keep their map
   // entry order: the distinct arguments of a DISTINCT aggregate's phases.
   // Absent sorts every key's maps.
   // feature: distinct_map_order
-  optional uint64 unsorted_map_keys_from = 6;
+  optional uint64 unsorted_map_keys_from = 7;
 }
 
 enum AggregateOutput {
@@ -1448,7 +1452,20 @@ message Expr {
     BoundColumn lambda_var = 10;
     // feature: captured_eval_mode
     EvalModeExpr eval_mode = 11;
+    // feature: finalize_state
+    FinalizeStateExpr finalize_state = 12;
   }
+}
+
+// An aggregate call's final step over one row's state columns (F-C2b): the
+// call with no arguments, its state columns (entries of the expression table)
+// and the raw argument type the states were built from. Only a whole `Project`
+// item.
+// feature: finalize_state
+message FinalizeStateExpr {
+  Function function = 1;
+  repeated uint32 columns = 2;
+  DataType raw_type = 3;
 }
 
 // An expression evaluated in ANSI mode `ansi` whatever the query's mode is: the body

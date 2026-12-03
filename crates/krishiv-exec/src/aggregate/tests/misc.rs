@@ -796,6 +796,7 @@ async fn unfused_distinct_phases_keep_map_entry_order() {
         aggregates: vec![agg(&Count, 1, &s)],
         distinct: vec![true],
         output: AggregateOutput::Final,
+        unique_keys: false,
         unsorted_map_keys_from: None,
     };
     assert!(crate::planner::distinct_holds_map(&s, &single));

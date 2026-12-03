@@ -417,6 +417,7 @@ impl Resolver<'_> {
         } else {
             self.group_keys(&c, keys, &items, env)?
         };
+        self.refuse_session_range(group.iter().map(|b| &*b.expr), p.origin)?;
         // No grouping (`HAVING` without `GROUP BY`): Spark's
         // `MISSING_GROUP_BY` for an ungrouped column.
         let global = group.is_empty();

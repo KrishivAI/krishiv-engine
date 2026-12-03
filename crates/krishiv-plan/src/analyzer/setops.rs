@@ -680,7 +680,7 @@ impl Resolver<'_> {
             condition: cond.map_or(JoinCondition::None, JoinCondition::On),
         };
         let j = self.make(Origin::UNKNOWN, node, l.out.to_vec(), &[l, r]);
-        Ok(self.distinct_rel(Origin::UNKNOWN, &j))
+        self.distinct_rel(Origin::UNKNOWN, &j)
     }
 
     /// `ALL`: each distinct row's count per side (a union of both sides
@@ -876,22 +876,23 @@ impl Resolver<'_> {
     ) -> Result<Rel, AnalysisError> {
         let c = self.child(input, env)?;
         no_map_columns(&c, p.origin)?;
-        Ok(self.distinct_rel(p.origin, &c))
+        self.distinct_rel(p.origin, &c)
     }
 
     /// `c`'s distinct rows: an aggregate grouping every column.
-    fn distinct_rel(&self, origin: Origin, c: &Rel) -> Rel {
+    fn distinct_rel(&self, origin: Origin, c: &Rel) -> Result<Rel, AnalysisError> {
         let cols: Vec<Arc<Expr>> = c
             .out
             .iter()
             .map(|a| col_expr(&a.col, Origin::UNKNOWN))
             .collect();
+        self.refuse_session_range(cols.iter().map(|e| &**e), origin)?;
         let node = PlanNode::Aggregate {
             input: Arc::clone(&c.plan),
             grouping: Grouping::GroupBy(cols.clone()),
             aggregates: cols,
         };
-        self.make(origin, node, c.out.to_vec(), &[c])
+        Ok(self.make(origin, node, c.out.to_vec(), &[c]))
     }
 
     /// A hint: rows pass through; [`super::hints::resolve`] applies it
