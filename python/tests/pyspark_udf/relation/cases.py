@@ -239,7 +239,7 @@ def _aggs(api: Api) -> dict[str, Any]:
 
     @F.pandas_udf("long")
     def not_a_scalar(v: pd.Series) -> int:
-        return v  # type: ignore[return-value]  # ty: ignore[invalid-return-type]
+        return v  # type: ignore[return-value]
 
     @F.arrow_udf("double")
     def arrow_total(v: pa.Array) -> float:
