@@ -36,7 +36,7 @@ def _literal(value: Any) -> _native.Column:
             return _native.lit(value)
         except OverflowError as e:
             raise PySparkValueError(f"integer literal out of the 64-bit range: {value}") from e
-    if isinstance(value, list | tuple):
+    if isinstance(value, list):
         return _native.call_function("array", [_operand(v) for v in value])
     text = _literal_text(value)
     if text is None:

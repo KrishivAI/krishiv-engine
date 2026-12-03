@@ -373,6 +373,12 @@ returning a result:
   of a type a literal's SQL text carries.
 - DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. Over Spark Connect, a command over one
   (`CREATE VIEW v AS SELECT * FROM {t}`) is refused, where Spark runs it; the `krishiv` package runs it.
+- With `spark.sql.parser.escapedStringLiterals=true`, a string argument that holds `${` is refused
+  (`KRISHIV_UNSUPPORTED_FEATURE`), also for Connect `args=` and `EXECUTE IMMEDIATE ... USING`; Spark accepts it.
+- A typed literal argument is one of `DATE`, `TIMESTAMP`, `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ` or `TIME`; an interval
+  argument is `INVALID_SQL_ARG`, where Spark binds it.
+- Over Spark Connect, `${...}` in the text of a query with `args=` is not substituted when the query is analyzed;
+  the `krishiv` package substitutes it, as Spark does.
 
 ## `createDataFrame` inputs in Python
 

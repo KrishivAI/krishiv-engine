@@ -173,6 +173,9 @@ def test_literals_of_python_values(spark):
     got = spark.range(1).select(F.lit(day).alias("d"), F.lit(decimal.Decimal("1.50")).alias("n"), F.lit([1, 2]))
     assert rows(got) == [(day, decimal.Decimal("1.50"), [1, 2])]
     assert [t for _, t in got.dtypes] == ["date", "decimal(3,2)", "array<int>"]
+    # only a list is an array: Spark refuses a tuple too (UNSUPPORTED_FEATURE.LITERAL_TYPE)
+    with pytest.raises(TypeError, match="NOT_EXPECTED_TYPE|should be"):
+        F.lit((1, 2))
 
 
 def test_frame_read_inside_subqueries(spark, df):
