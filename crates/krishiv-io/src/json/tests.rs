@@ -1110,6 +1110,15 @@ fn dropped_records_keep_their_row_index_across_splits() {
 }
 
 #[test]
+fn only_json_white_space_hides_a_comment_only_line() {
+    // Spark's parser skips space, tab, CR and LF: a vertical tab before a comment is a malformed record.
+    let syntax = syntax_of(&serde_json::json!({ "allowComments": "true" }));
+    assert!(super::decode::no_record(" \t\r// c", syntax));
+    assert!(!super::decode::no_record("\u{b}// c", syntax));
+    assert!(!super::decode::no_record("\u{0}", syntax));
+}
+
+#[test]
 fn comment_prefixed_arrays_number_each_row_across_splits() {
     // With allowComments a comment before a top-level array does not hide
     // it: a split that starts later counts its rows as the main loop does.

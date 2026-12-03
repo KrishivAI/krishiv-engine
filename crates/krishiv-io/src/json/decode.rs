@@ -958,7 +958,7 @@ fn parse_top(c: &mut Cur<'_>, text: &str) -> Result<Top, Reason> {
 pub(crate) fn no_record(line: &str, syntax: Syntax) -> bool {
     let mut rest = line;
     loop {
-        rest = rest.trim_start_matches(|c: char| c <= ' ');
+        rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
         if rest.is_empty() {
             return true;
         }

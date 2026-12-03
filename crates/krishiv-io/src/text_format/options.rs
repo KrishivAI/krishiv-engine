@@ -42,6 +42,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         flag("wholetext", false, "Each file is a single row holding its whole content.");
         string("lineSep", "The line separator (read: \\r, \\r\\n, \\n; write: \\n).");
         string("encoding", "The charset that encodes `lineSep` (UTF-8, ISO-8859-1 or US-ASCII). Files are read and written as UTF-8, as in Spark.");
+        string("charset", "Accepted and ignored, as by Spark's text source: set `encoding`.");
         string("compression", "Write codec: none, uncompressed, bzip2, deflate, gzip, lz4 or snappy.");
         string("codec", "Alias of `compression`.");
         crate::text::compression_suffixes_spec();

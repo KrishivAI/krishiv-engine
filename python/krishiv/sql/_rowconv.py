@@ -517,19 +517,40 @@ def _localized(array: Any, target: DataType | None, zone: str, pa: Any, pc: Any,
             targets = [None] * t.num_fields
         else:
             return array
-        children = [_localized(array.field(i), targets[i], zone, pa, pc, ambiguous) for i in range(t.num_fields)]
+        # `flatten` carries the parent's validity into each child: a null parent may hide a timestamp that no
+        # session-zone instant matches, and that must not raise.
+        parts = array.flatten() if array.null_count else [array.field(i) for i in range(t.num_fields)]
+        children = [_localized(parts[i], targets[i], zone, pa, pc, ambiguous) for i in range(t.num_fields)]
         new_type = pa.struct(
             [pa.field(t.field(i).name, c.type, nullable=t.field(i).nullable) for i, c in enumerate(children)]
         )
         return pa.Array.from_buffers(new_type, len(array), [validity], array.null_count, children=children)
     if pa.types.is_list(t) or pa.types.is_map(t):
-        offsets = pc.subtract(array.offsets, pa.scalar(0, pa.int32())).buffers()[1]
+        # A slice keeps the whole child arrays: take the part its offsets cover and rebase the offsets, so a row
+        # outside the slice is never localized.
+        bounds = array.offsets
+        low = bounds[0].as_py() if len(bounds) else 0
+        high = bounds[-1].as_py() if len(bounds) else 0
+        rebased = pc.subtract(bounds, pa.scalar(low, pa.int32()))
         if pa.types.is_list(t):
-            values = child(array.values, ArrayType, "elementType")
+            parts = [array.values.slice(low, high - low)]
+        else:
+            parts = [array.keys.slice(low, high - low), array.items.slice(low, high - low)]
+        if array.null_count:
+            # Arrow lets a null row own child values: they are no part of the logical value, so a skipped
+            # wall time among them must not raise. Drop them and close the gaps in the offsets.
+            sizes = pc.if_else(array.is_valid(), pc.subtract(rebased[1:], rebased[:-1]), pa.scalar(0, pa.int32()))
+            shape = pa.ListArray.from_arrays(rebased, pa.nulls(high - low))
+            keep = pc.take(array.is_valid(), pc.list_parent_indices(shape))
+            parts = [part.filter(keep) for part in parts]
+            rebased = pa.concat_arrays([pa.array([0], pa.int32()), pc.cumulative_sum(sizes)])
+        offsets = rebased.buffers()[1]
+        if pa.types.is_list(t):
+            values = child(parts[0], ArrayType, "elementType")
             new_type = pa.list_(pa.field(t.value_field.name, values.type, nullable=t.value_field.nullable))
         else:
-            keys = child(array.keys, MapType, "keyType")
-            items = child(array.items, MapType, "valueType")
+            keys = child(parts[0], MapType, "keyType")
+            items = child(parts[1], MapType, "valueType")
             new_type = pa.map_(keys.type, pa.field(t.item_field.name, items.type, nullable=t.item_field.nullable))
             # A kernel leaves the keys' null count unknown, and pyarrow 16 aborts on a map built from such keys.
             # Reading the count stores it.
