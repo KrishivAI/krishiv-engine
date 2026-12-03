@@ -585,6 +585,7 @@ fn canonical_states(plan: &Arc<LogicalPlan>) -> (Arc<LogicalPlan>, HashMap<AttrI
                 keys,
                 aggregates,
                 states,
+                merged,
             } = &p.node
             {
                 let states = states
@@ -604,6 +605,7 @@ fn canonical_states(plan: &Arc<LogicalPlan>) -> (Arc<LogicalPlan>, HashMap<AttrI
                         keys: keys.clone(),
                         aggregates: aggregates.clone(),
                         states,
+                        merged: *merged,
                     })
                     .with_origin(p.origin),
                 ));
