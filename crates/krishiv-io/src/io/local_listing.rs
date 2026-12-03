@@ -372,14 +372,11 @@ async fn on_blocking<T: Send + 'static>(
     }
 }
 
-/// `work` on the blocking pool, or inline when there is no Tokio runtime (as `list` does).
+/// [`on_blocking`] for work whose every failure means `None`.
 async fn run_blocking<T: Send + 'static>(
     work: impl FnOnce() -> Option<T> + Send + 'static,
 ) -> Option<T> {
-    match tokio::runtime::Handle::try_current() {
-        Ok(runtime) => runtime.spawn_blocking(work).await.ok().flatten(),
-        Err(_) => work(),
-    }
+    on_blocking(move || Ok(work())).await.ok().flatten()
 }
 
 impl SettledLocalFileSystem {
