@@ -418,7 +418,10 @@ pub fn options(fx: &dyn FormatFixture) -> SuiteResult {
 /// A value `spec` accepts.
 pub(super) fn valid_text(spec: &krishiv_io::OptionSpec) -> String {
     match spec.kind {
-        OptionKind::Bool | OptionKind::ToBoolean | OptionKind::GetBool => "true".to_owned(),
+        OptionKind::Bool
+        | OptionKind::ToBoolean
+        | OptionKind::GetBool
+        | OptionKind::SourceBoolean => "true".to_owned(),
         OptionKind::Int { min, .. } => min.to_string(),
         OptionKind::Enum(values) => values.first().map_or_else(String::new, |v| (*v).to_owned()),
         OptionKind::String | OptionKind::Secret => "x".to_owned(),

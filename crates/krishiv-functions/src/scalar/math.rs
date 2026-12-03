@@ -338,6 +338,10 @@ fn extremum(t: &DataType, kind: Extremum, n: usize) -> Option<Binding> {
         DataType::Int32 => prim!(Int32Type),
         DataType::Int64 => prim!(Int64Type),
         DataType::Date32 => prim!(Date32Type),
+        // `TIME`: nanoseconds of the day, ordered as numbers.
+        DataType::Time64(arrow_schema::TimeUnit::Nanosecond) => {
+            prim!(arrow_array::types::Time64NanosecondType)
+        }
         DataType::Timestamp(arrow_schema::TimeUnit::Nanosecond, _) => {
             prim!(arrow_array::types::TimestampNanosecondType)
         }
