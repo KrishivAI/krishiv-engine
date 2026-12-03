@@ -867,6 +867,9 @@ impl DataFrame {
             && a.env.variables_version == env.variables_version
             && a.env.cache_generation == env.cache_generation
             && a.env.functions_version == env.functions_version
+            // Both policy comparisons are needed: the first is the version before the analysis,
+            // the second the one its own stage gave after the last check. A stale answer that was
+            // the analysis' last call leaves them unequal, so no single later version matches both.
             && a.env.policy_version == env.policy_version
             && a.policy_version == env.policy_version
             && env.catalogs_at(&a.analyzed.context.catalog_epochs)

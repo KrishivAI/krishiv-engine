@@ -426,6 +426,35 @@ async fn a_version_change_after_the_prefetch_drops_its_answers() {
     assert_eq!(policy.version().0, 42);
 }
 
+/// Outside any analysis too, a check that learns of a newer policy version drops the prefetched
+/// answers left: a revoked allow is not served from them (review nit on #1154).
+#[tokio::test]
+async fn a_version_change_drops_the_outside_prefetch() {
+    let s = serve(Mode::Revoke, None).await;
+    let policy = s.access.policy();
+    let items: Vec<_> = ["t0", "t1"]
+        .iter()
+        .map(|t| (table(t), Privilege::Select))
+        .collect();
+    policy.prefetch(&ana(), &items).await;
+    assert_eq!(s.requests().len(), 1);
+    let check = |t: &'static str| {
+        let policy = &policy;
+        async move { policy.check(&ana(), &table(t), Privilege::Select).await }
+    };
+    // Answered by the prefetch (version 41).
+    assert!(allowed(&check("t0").await.unwrap()));
+    assert_eq!(s.requests().len(), 1);
+    // A pair the prefetch did not ask: the service answers under version 42.
+    assert!(!allowed(&check("t2").await.unwrap()));
+    assert_eq!(s.requests().len(), 2);
+    // t1's prefetched allow (version 41) is gone: the service is asked and revokes it.
+    let d = check("t1").await.unwrap();
+    assert!(!allowed(&d), "{d:?}");
+    assert_eq!(s.requests().len(), 3, "the check asked the service itself");
+    assert_eq!(policy.version().0, 42);
+}
+
 /// Checks that all report one version keep the version trusted.
 #[tokio::test]
 async fn checks_under_one_version_keep_it_trusted() {
