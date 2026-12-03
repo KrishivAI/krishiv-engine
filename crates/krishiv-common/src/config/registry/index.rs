@@ -599,6 +599,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &DISCOVER_KEYS_TIMEOUT,
     ),
     (
+        "krishiv.optimizer.rollupFinalizePerSet",
+        &ROLLUP_FINALIZE_PER_SET,
+    ),
+    (
         "krishiv.runtimeFilter.adaptive.minRows",
         &RUNTIME_FILTER_ADAPTIVE_MIN_ROWS,
     ),

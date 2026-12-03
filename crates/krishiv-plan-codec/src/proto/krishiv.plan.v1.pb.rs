@@ -996,6 +996,11 @@ pub struct AggregateNode {
     pub distinct: ::prost::alloc::vec::Vec<bool>,
     #[prost(enumeration = "AggregateOutput", tag = "5")]
     pub output: i32,
+    /// One output row per key over the whole input (a merged partial aggregate,
+    /// F-C2b); only a hash aggregate breaker runs such a plan.
+    /// feature: finalize_state
+    #[prost(bool, tag = "6")]
+    pub unique_keys: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AggregateExpr {
@@ -1609,7 +1614,7 @@ pub struct BoundColumn {
 pub struct Expr {
     #[prost(message, optional, tag = "1")]
     pub origin: ::core::option::Option<Origin>,
-    #[prost(oneof = "expr::Kind", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11")]
+    #[prost(oneof = "expr::Kind", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12")]
     pub kind: ::core::option::Option<expr::Kind>,
 }
 /// Nested message and enum types in `Expr`.
@@ -1640,7 +1645,24 @@ pub mod expr {
         /// feature: captured_eval_mode
         #[prost(message, tag = "11")]
         EvalMode(super::EvalModeExpr),
+        /// feature: finalize_state
+        #[prost(message, tag = "12")]
+        FinalizeState(super::FinalizeStateExpr),
     }
+}
+/// An aggregate call's final step over one row's state columns (F-C2b): the
+/// call with no arguments, its state columns (entries of the expression table)
+/// and the raw argument type the states were built from. Only a whole `Project`
+/// item.
+/// feature: finalize_state
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FinalizeStateExpr {
+    #[prost(message, optional, tag = "1")]
+    pub function: ::core::option::Option<Function>,
+    #[prost(uint32, repeated, tag = "2")]
+    pub columns: ::prost::alloc::vec::Vec<u32>,
+    #[prost(message, optional, tag = "3")]
+    pub raw_type: ::core::option::Option<DataType>,
 }
 /// An expression evaluated in ANSI mode `ansi` whatever the query's mode is: the body
 /// of a SQL function created under the other mode (T184).
