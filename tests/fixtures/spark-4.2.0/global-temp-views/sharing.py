@@ -16,7 +16,7 @@ show("s2 read g1 (local relation)", lambda: s2.sql("SELECT * FROM global_temp.g1
 show("s2 read g2", lambda: s2.table("global_temp.g2").collect())
 show("s2 show views", lambda: s2.sql("SHOW VIEWS IN global_temp").collect())
 show("s2 listTables", lambda: [(t.name,t.database,t.isTemporary) for t in s2.catalog.listTables("global_temp")])
-s1.createOrReplaceTempView("loc", ) if False else df.createOrReplaceTempView("loc")
+df.createOrReplaceTempView("loc")
 show("s2 show views w/ s1 local", lambda: s2.sql("SHOW VIEWS IN global_temp").collect())
 show("s2 dup create", lambda: s2.sql("CREATE GLOBAL TEMPORARY VIEW g2 AS SELECT 1 AS y").collect())
 show("s2 replace", lambda: s2.sql("CREATE OR REPLACE GLOBAL TEMPORARY VIEW g2 AS SELECT 7 AS y").collect())

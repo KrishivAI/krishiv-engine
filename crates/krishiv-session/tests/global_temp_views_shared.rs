@@ -260,7 +260,8 @@ async fn another_principal_has_global_views_of_its_own() {
 }
 
 /// A local DataFrame view made in `maker` over the global view `g` (over `s1`'s in-memory
-/// `loc`), then `g` changed by `changer` with `change`: the local view still reads what it read.
+/// `loc`), then `g` changed by `s1` with `change`: the local view still reads what it read.
+/// Spark 4.2.0 gives `[1, 2]` in all four cases (`global-temp-views/local-over-global.out`).
 async fn local_view_outlives_its_global_view(same_session: bool, change: &str) {
     let s1 = Session::new().expect("session");
     register_loc(&s1);
