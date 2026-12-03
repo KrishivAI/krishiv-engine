@@ -17,7 +17,8 @@ pub enum Status {
     Done,
     /// Translated, with the named fields refused.
     Partial,
-    /// Not translated yet: answers `INVALID_ONE_OF_FIELD_NOT_SUPPORTED`.
+    /// Not translated yet: answers `INVALID_ONE_OF_FIELD_NOT_SUPPORTED`, unless the row's
+    /// [`Coverage::refused`] names the arm's own `KRISHIV_UNSUPPORTED_FEATURE` refusal.
     Missing,
     /// Never translated (decision 11 or a later phase): the same answer.
     OutOfScope,
@@ -47,7 +48,7 @@ pub struct Coverage {
     pub number: u32,
     /// The status.
     pub status: Status,
-    /// The fields refused, for `Partial`.
+    /// The fields refused, for `Partial`; for `Missing`, the refusal that names the feature.
     pub refused: &'static str,
     /// What the arm lowers to in the IR.
     pub target: &'static str,
@@ -104,7 +105,7 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
     Sort => ("sort", 7, Done, "", "Sort", "P2-T091a", 0),
     Limit => ("limit", 8, Done, "", "Limit", "P2-T091a", 0),
     Aggregate => ("aggregate", 9, Partial, "a pivot without values over array, struct, interval, time, variant, geo or map values (Spark needs an orderable type, so it refuses map, variant and geo itself; the host has no literal for the rest yet)", "Aggregate; a pivot without values asks the host for them (`LocalRequest::PivotValues`: Spark's `collectPivotValues`, `execute/pivot_values.rs`); pivot → Project (grouping keys, the pivot column's copy, the columns the aggregates read) under Pivot (krishiv_plan::grouped_pivot, as the DataFrame API)", "P3-T012", 2),
-    Sql => ("sql", 10, Partial, "DataFrame arguments (with_relations)", "Sql; the with_relations form (#41) for DataFrame arguments", "P3-T012", 4),
+    Sql => ("sql", 10, Done, "", "Sql; parameters are bound into the text as literals; the with_relations form (#41) for DataFrame arguments", "P3-T012", 4),
     LocalRelation => ("local_relation", 11, Done, "", "Read(ReadSource::Local) from the Arrow IPC data plus the DDL or JSON schema (createDataFrame), built by the host before translation (TranslateConf::local_relations); no data and no schema is SCHEMA_REQUIRED_FOR_LOCAL_RELATION; the inline size is bounded by the gRPC message limit", "P3-T012a", 1),
     Sample => ("sample", 12, Partial, "with_replacement (Poisson) and deterministic_order (randomSplit)", "Sample (Bernoulli, seed or one drawn per plan, Spark's XORShiftRandom order); Poisson needs a new IR field; deterministic_order needs the per-partition sort", "P3-T012", 3),
     Offset => ("offset", 13, Done, "", "Offset", "P2-T091a", 0),
@@ -132,10 +133,10 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
     HtmlString => ("html_string", 35, Missing, "", "as show_string, HTML form (served by the server as a ROOT, not translated)", "P3-T012", 4),
     CachedLocalRelation => ("cached_local_relation", 36, Done, "", "Read(ReadSource::Local) through the same host request as local_relation; the host reads the session's own cache/<hash> artifact (CANNOT_FIND_CACHED_LOCAL_RELATION without one) and builds it as an inline local_relation", "P3-T012", 7),
     CachedRemoteRelation => ("cached_remote_relation", 37, Done, "", "a read of the reserved table `__krishiv_cached_remote.<id>`; the server resolves the id in its session (DATAFRAME_NOT_FOUND when absent) and splices the frame's plan in (`Session::from_plan_over`); a lazy checkpoint's rows are taken by the first analysis that reads it, AnalyzePlan included (Spark runs no job on analysis: a recorded difference); tests/cache.rs", "P3-T083", 7),
-    CommonInlineUserDefinedTableFunction => ("common_inline_user_defined_table_function", 38, Missing, "", "TableFunction with a Python UDTF (T014)", "P3-T014", 6),
+    CommonInlineUserDefinedTableFunction => ("common_inline_user_defined_table_function", 38, Missing, "all of it: KRISHIV_UNSUPPORTED_FEATURE (Python table functions)", "TableFunction with a Python UDTF (T014)", "P3-T014", 6),
     AsOfJoin => ("as_of_join", 39, Partial, "using_columns, the nearest direction, tolerance", "PlanNode::AsOfJoin, shared with the ASOF JOIN SQL syntax (Spark 4.3): inner and left, backward and forward, allow_exact_matches; run as the sort-merge as-of join; refused: floating-point values, TIMESTAMP values in a session time zone whose UTC offset ever decreases (a fixed offset such as UTC, or TIMESTAMP_NTZ, runs), and an integral or inexact decimal distance without ANSI", "P3-T012", 8),
     CommonInlineUserDefinedDataSource => ("common_inline_user_defined_data_source", 40, Missing, "", "the Python data source scan (T040)", "P3-T040", 6),
-    WithRelations => ("with_relations", 41, Missing, "", "Sql with DataFrame references → WithCte/CteRef; errors INVALID_WITH_RELATION_REFERENCE, INVALID_SQL_WITH_REFERENCES; a cached_remote_relation inside a subquery or with_relations is recorded by the translator but not spliced by Session::from_plan_over (it walks plan nodes, not expression subqueries): T012 must splice it", "P3-T012", 4),
+    WithRelations => ("with_relations", 41, Partial, "references around anything but SQL text (lateral joins, subqueries)", "Sql with DataFrame references → WithCte over the text; errors INVALID_WITH_RELATION_REFERENCE; a cached_remote_relation inside a subquery is recorded by the translator but not spliced by Session::from_plan_over (it walks plan nodes, not expression subqueries): T012 must splice it", "P3-T012", 4),
     Transpose => ("transpose", 42, Missing, "", "new Transpose (output schema depends on data; Spark resolves it in the analyzer)", "P3-T012", 3),
     UnresolvedTableValuedFunction => ("unresolved_table_valued_function", 43, Missing, "", "TableFunction", "P3-T012", 4),
     LateralJoin => ("lateral_join", 44, Missing, "", "Join with a lateral right side; the IR has no lateral flag, so this is new", "P3-T012", 8),
@@ -146,9 +147,9 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
     FillNa => ("fill_na", 90, Done, "", "ColumnNames(FillNa): the analyzer projects coalesce / nanvl of the cast value in the columns the value's type reaches; NA_FILL_VALUES_EMPTY, NA_FILL_VALUES_LENGTH_MISMATCH; several values are Spark's fillMap (every named column, the last value of a repeated name); a BYTE, SHORT, INT, FLOAT or DECIMAL value is accepted where Spark's one-value fill takes only Long, Double, String, Boolean", "P3-T012", 5),
     DropNa => ("drop_na", 91, Done, "", "ColumnNames(DropNa): the analyzer filters on the count of values that are neither NULL nor NaN (min_non_nulls, else every column of the subset); a nested field in the subset (`s.a`) is UNRESOLVED_COLUMN where Spark resolves it", "P3-T012", 5),
     Replace => ("replace", 92, Done, "", "ColumnNames(Replace): the analyzer projects CASE WHEN col = old THEN new per column the first old value's kind reaches (a Spark 4.0 run); a NULL or mixed-type old value is refused; the last pair of a repeated old value wins; named columns are resolved even with no pairs", "P3-T012", 5),
-    Summary => ("summary", 100, Missing, "", "lowering as Spark's StatFunctions.summary: Aggregate then a stack to rows", "P3-T012", 5),
-    Crosstab => ("crosstab", 101, Missing, "", "lowering: Aggregate count + Pivot", "P3-T012", 5),
-    Describe => ("describe", 102, Missing, "", "as summary with the fixed statistic list", "P3-T012", 5),
+    Summary => ("summary", 100, Done, "", "the server runs the aggregates of Spark's StatFunctions.summary and answers the rows", "P3-T012", 5),
+    Crosstab => ("crosstab", 101, Done, "", "the server counts the pairs and answers the table, as Spark's eager crosstab does", "P3-T012", 5),
+    Describe => ("describe", 102, Done, "", "as summary with the fixed statistic list", "P3-T012", 5),
     Cov => ("cov", 103, Partial, "a non-numeric column is answered when its values cast to double (Spark refuses by type; a value that is not a number is an error here, never 0.0)", "Aggregate of coalesce(covar_samp over NULL-as-0.0 doubles, 0.0), as StatFunctions.calculateCov (a Spark 4.0 run)", "P3-T012", 5),
     Corr => ("corr", 104, Partial, "method other than pearson; a non-numeric column is answered when its values cast to double (Spark refuses by type; a value that is not a number is an error here, never 0.0)", "Aggregate of coalesce(corr over NULL-as-0.0 doubles, NaN); recorded difference: zero variance is NaN (Spark 4.0 ANSI: DIVIDE_BY_ZERO)", "P3-T012", 5),
     ApproxQuantile => ("approx_quantile", 105, Missing, "", "Aggregate approx_percentile with relative error", "P3-T012", 5),
@@ -190,12 +191,12 @@ oneof! { command, COMMAND_ROWS, command::CommandType, "Command.command_type";
     WriteOperation => ("write_operation", 2, Partial, "clustering_columns, with_schema_evolution", "krishiv-session's DataFrameWriter (write_to_with: save; write_table_with: saveAsTable, insertInto), the facade's path; save() without a path takes the path option (_LEGACY_ERROR_TEMP_2050 without one); run by the server after the Write class check", "P3-T012", 11),
     CreateDataframeView => ("create_dataframe_view", 3, Done, "", "DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`)", "P3-T012", 4),
     WriteOperationV2 => ("write_operation_v2", 4, Partial, "with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session)", "krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check", "P3-T012", 11),
-    SqlCommand => ("sql_command", 5, Partial, "input of WithRelations form (group 4; the plain SQL input is supported); named and positional arguments (the analyzer refuses SQL parameters)", "spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL relation of a query; the server runs commands (execute.rs)", "P3-T012", 1),
+    SqlCommand => ("sql_command", 5, Partial, "a command (not a query) over DataFrame arguments", "spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL or WithRelations relation of a query; the server binds parameters and runs commands (execute.rs)", "P3-T012", 1),
     WriteStreamOperationStart => ("write_stream_operation_start", 6, OutOfScope, "", "P4", "", 0),
     StreamingQueryCommand => ("streaming_query_command", 7, OutOfScope, "", "P4", "", 0),
     GetResourcesCommand => ("get_resources_command", 8, Missing, "", "an empty resource map (single node, no executors)", "P3-T012", 4),
     StreamingQueryManagerCommand => ("streaming_query_manager_command", 9, OutOfScope, "", "P4", "", 0),
-    RegisterTableFunction => ("register_table_function", 10, Missing, "", "Python UDTF (T014)", "P3-T014", 6),
+    RegisterTableFunction => ("register_table_function", 10, Missing, "all of it: KRISHIV_UNSUPPORTED_FEATURE (Python table functions)", "Python UDTF (T014)", "P3-T014", 6),
     StreamingQueryListenerBusCommand => ("streaming_query_listener_bus_command", 11, OutOfScope, "", "P4", "", 0),
     RegisterDataSource => ("register_data_source", 12, Missing, "", "T040", "P3-T040", 6),
     CreateResourceProfileCommand => ("create_resource_profile_command", 13, Missing, "", "refusal: Krishiv has no stage-level resource profiles (an unsupported row; no IR)", "P3-T012", 4),
