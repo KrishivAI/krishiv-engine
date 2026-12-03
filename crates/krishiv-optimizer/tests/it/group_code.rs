@@ -926,13 +926,15 @@ fn the_multi_dimension_mode_codes_no_tpch_query() {
     }
 }
 
-/// The multi-dimension mode's two cost lines (design §8, from the TPC-DS SF10 A/B):
-/// a dimension with more than 100,000 groups (q24's `customer`) and an input
-/// too small to pay for the added operators (q40) are not coded there, while
-/// `krishiv.optimizer.groupKeyCode` codes both shapes. All or none: with one
-/// of two dimensions refused, the aggregate stays.
+/// The cost lines (design §8, from the TPC-DS SF10 A/Bs): a dimension with
+/// more than 100,000 groups (q24's `customer`) is coded in neither mode, nor
+/// an input too small to pay for the added operators (q40). The key-bytes
+/// line is 16 MiB where each dimension is coded on its own and 256 KiB in the
+/// multi-dimension mode, so a mid-size input (q98, q37, TPC-H q10) is coded
+/// only there. All or none: with one of two dimensions refused, the multi
+/// mode leaves the aggregate as it is.
 #[test]
-fn the_multi_dimension_mode_refuses_many_groups_and_small_inputs() {
+fn the_cost_lines_refuse_many_groups_and_small_inputs() {
     let ctx = support::ctx_over(catalog());
     let udfs = krishiv_udf_sdk::UdfLibrary::new();
     let sql = "SELECT g1, g2, h1, h2, count(*) AS n FROM f JOIN d ON fk = dk JOIN e ON ek2 = ek \
@@ -943,43 +945,48 @@ fn the_multi_dimension_mode_refuses_many_groups_and_small_inputs() {
         .set("e", "h2", Some(400));
     let mut small = Stats::new();
     small.rows("f", 3_000);
-    let mut default = krishiv_common::config::Config::new();
-    default
+    // 100,000 rows times 40 key bytes: 4 MB.
+    let mut mid = Stats::new();
+    mid.rows("f", 100_000);
+    let mut multi = krishiv_common::config::Config::new();
+    multi
         .set("krishiv.optimizer.groupKeyCodeMultiDimension", "true")
         .unwrap();
-    let mut on = krishiv_common::config::Config::new();
-    on.set("krishiv.optimizer.groupKeyCode", "true").unwrap();
+    let mut one = krishiv_common::config::Config::new();
+    one.set("krishiv.optimizer.groupKeyCode", "true").unwrap();
     let plan = support::resolve(sql, &ctx);
-    for (stats, why) in [
-        (&many, "groups in the multi-dimension mode"),
-        (&small, "key bytes"),
-    ] {
-        let (coded_on, on_steps) =
-            krishiv_optimizer::optimize_traced_with_udfs(&plan, stats, &udfs, &on).unwrap();
-        assert!(
-            coded(&coded_on.root().to_string()),
-            "{why}: the key on codes it"
-        );
-        // Both dimensions pass the plain gates, so only the mode's line refuses.
-        let on_notes: Vec<_> = on_steps
-            .iter()
-            .filter(|s| s.rule == "GroupKeyCode")
-            .map(|s| s.note.clone())
-            .collect();
-        assert!(
-            on_notes
-                .iter()
-                .any(|n| n.contains("coded [g1, g2]") && n.contains("coded [h1, h2]")),
-            "{why}: {on_notes:?}"
-        );
+    let run = |stats: &Stats, conf: &krishiv_common::config::Config| {
         let (out, steps) =
-            krishiv_optimizer::optimize_traced_with_udfs(&plan, stats, &udfs, &default).unwrap();
+            krishiv_optimizer::optimize_traced_with_udfs(&plan, stats, &udfs, conf).unwrap();
         let notes: Vec<_> = steps
             .iter()
             .filter(|s| s.rule == "GroupKeyCode" && !s.note.is_empty())
             .map(|s| s.note.clone())
             .collect();
-        assert!(!coded(&out.root().to_string()), "{why}: {notes:?}");
+        (coded(&out.root().to_string()), notes)
+    };
+    // One dimension at a time: `many` codes `d` only, `small` and `mid` neither.
+    let (is_coded, notes) = run(&many, &one);
+    assert!(is_coded, "{notes:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("coded [g1, g2]"))
+            && !notes.iter().any(|n| n.contains("coded [h1, h2]")),
+        "{notes:?}"
+    );
+    for stats in [&small, &mid] {
+        let (is_coded, notes) = run(stats, &one);
+        assert!(!is_coded, "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("key bytes, below 16777216")),
+            "{notes:?}"
+        );
+    }
+    // The multi-dimension mode: all or none.
+    for (stats, why) in [(&many, "more than 100000 groups"), (&small, "key bytes")] {
+        let (is_coded, notes) = run(stats, &multi);
+        assert!(!is_coded, "{why}: {notes:?}");
         assert!(
             notes
                 .iter()
@@ -987,6 +994,14 @@ fn the_multi_dimension_mode_refuses_many_groups_and_small_inputs() {
             "{why}: {notes:?}"
         );
     }
+    let (is_coded, notes) = run(&mid, &multi);
+    assert!(is_coded, "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("coded [g1, g2]") && n.contains("coded [h1, h2]")),
+        "{notes:?}"
+    );
 }
 
 /// CTE instances that differ only in a group key's literal still read one

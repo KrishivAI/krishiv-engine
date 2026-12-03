@@ -37,9 +37,11 @@
 //!    a string of the binary collation: grouping compares them as bytes.
 //! 4. `D` is a scan with deterministic filters and column-only projections: it
 //!    is read twice, and both reads see the same rows.
-//! 5. Statistics say it pays: `NDV(keys) <= rows(I) / 4`, `NDV(keys) <= 10^7`
-//!    (`dict` is numbered in one partition), `rows(I) >= 2 rows(D)`, and the
-//!    dropped keys are wider than 8 bytes; an unknown estimate refuses. Plain
+//! 5. Statistics say it pays: `NDV(keys) <= rows(I) / 4`, `NDV(keys) <= 10^5`
+//!    (`dict` is numbered in one sorted partition, on one thread),
+//!    `rows(I) >= 2 rows(D)`, the dropped keys are wider than 8 bytes, and
+//!    `rows(I)` times their width is at least 16 MiB (256 KiB in the
+//!    multi-dimension mode); an unknown estimate refuses. Plain
 //!    Parquet stores no distinct counts for strings, so while the rule is on the
 //!    session samples the group keys the rule could code before optimizing (when
 //!    `krishiv.optimizer.ndvSampling.enabled` is on and its time budget lasts).
@@ -80,24 +82,20 @@ use crate::stats::Statistics;
 /// The aggregate's input must have at least this many rows per group.
 const MIN_ROWS_PER_GROUP: f64 = 4.0;
 
-/// The most distinct key tuples: `dict` is numbered in one partition.
-const MAX_GROUPS: f64 = 10_000_000.0;
-
 /// The aggregate's input must have at least this many rows per row of `D`:
 /// the encoding join reads all of `D`.
 const MIN_INPUT_RATIO: f64 = 2.0;
 
 /// The name of the code column (an `int`: `dict` holds fewer than
-/// [`MAX_GROUPS`] rows by estimate, far below `2^31`).
+/// [`MAX_CODED_GROUPS`] rows by estimate, far below `2^31`).
 const CODE_NAME: &str = "krishiv_group_code";
 
-/// In the multi-dimension mode (two or more dimensions,
-/// `krishiv.optimizer.groupKeyCodeMultiDimension`, design §8) a coded
-/// dimension holds at most this many groups: `dict`'s numbering is one
-/// sorted partition, run on one thread, and with as many groups as a large
-/// dimension has rows (TPC-DS q24's `customer`, 500,000) it costs more than
-/// the code saves (q24 1.28x cycles at SF10).
-const MULTI_MAX_GROUPS: f64 = 100_000.0;
+/// A coded dimension holds at most this many groups: `dict`'s numbering is
+/// one sorted partition, run on one thread, and with as many groups as a
+/// large dimension has rows (TPC-DS q24's `customer`, 500,000) it costs more
+/// than the code saves (q24 1.28x cycles at SF10; 1.31x instructions with one
+/// dimension coded at a time).
+const MAX_CODED_GROUPS: f64 = 100_000.0;
 
 /// In the multi-dimension mode the joins must stop carrying at least this many key
 /// bytes, gross (input rows times the dropped width; the code itself adds back
@@ -105,6 +103,14 @@ const MULTI_MAX_GROUPS: f64 = 100_000.0;
 /// of operators, which a small input does not pay for (TPC-DS q40, 2,328
 /// input rows, 1.14x wall at SF10).
 const MULTI_MIN_DROPPED_BYTES: f64 = 256.0 * 1024.0;
+
+/// The same line where each dimension is coded on its own: estimated rows
+/// are its only evidence, so the bar is higher. Measured at SF10 (12 threads,
+/// instructions on/off, one dimension at a time): the inputs that paid drop
+/// 20 MiB or more (TPC-DS q47 0.83x, q57 0.82x, q31's sales 0.90x); those
+/// that lost drop 12 MiB or less (q98 1.10x, TPC-H q10 1.14x, q37 1.14x,
+/// q40 1.26x, q64 1.01x), and q14's 11 MiB paid 0.97x, within the noise.
+const MIN_DROPPED_BYTES: f64 = 16.0 * 1024.0 * 1024.0;
 
 /// The dropped keys must be wider than this many bytes (the code's width).
 const CODE_WIDTH: u64 = 8;
@@ -308,8 +314,8 @@ impl<'a> Shape<'a> {
 
     /// The coded plan and what was decided, `None` when no key comes from a
     /// dimension, or why it stays. With `min_dimensions` above 1 (the
-    /// multi-dimension mode) each dimension also meets the mode's cost lines
-    /// ([`MULTI_MAX_GROUPS`], [`MULTI_MIN_DROPPED_BYTES`]).
+    /// multi-dimension mode) each dimension meets the mode's lower key-bytes
+    /// line ([`MULTI_MIN_DROPPED_BYTES`] in place of [`MIN_DROPPED_BYTES`]).
     fn code(
         &self,
         est: &mut Estimator<'_>,
@@ -601,18 +607,12 @@ impl<'a> Shape<'a> {
         if groups * MIN_ROWS_PER_GROUP > rows_i {
             return Err(format!("[{names}]: too many groups ({gates})"));
         }
-        if groups >= MAX_GROUPS {
-            return Err(format!(
-                "[{names}]: {MAX_GROUPS:.0} groups or more ({gates})"
-            ));
-        }
         if rows_i < MIN_INPUT_RATIO * rows_d {
             return Err(format!("[{names}]: the dimension is too large ({gates})"));
         }
-        // The multi-dimension mode's two cost lines (`strict`, design §8).
-        if strict && groups > MULTI_MAX_GROUPS {
+        if groups > MAX_CODED_GROUPS {
             return Err(format!(
-                "[{names}]: more than {MULTI_MAX_GROUPS:.0} groups in the multi-dimension mode ({gates})"
+                "[{names}]: more than {MAX_CODED_GROUPS:.0} groups ({gates})"
             ));
         }
         #[expect(
@@ -620,10 +620,15 @@ impl<'a> Shape<'a> {
             reason = "a key width in bytes, far below 2^52"
         )]
         let dropped_bytes = rows_i * width as f64;
-        if strict && dropped_bytes < MULTI_MIN_DROPPED_BYTES {
+        let min_dropped = if strict {
+            MULTI_MIN_DROPPED_BYTES
+        } else {
+            MIN_DROPPED_BYTES
+        };
+        if dropped_bytes < min_dropped {
             return Err(format!(
                 "[{names}]: the joins would stop carrying {dropped_bytes:.0} key bytes, \
-                 below {MULTI_MIN_DROPPED_BYTES:.0} in the multi-dimension mode ({gates})"
+                 below {min_dropped:.0} ({gates})"
             ));
         }
         let note = format!("coded [{names}]: {gates}, {width} key bytes dropped");

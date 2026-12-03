@@ -67,7 +67,13 @@ const RULES: [(&str, Off); 11] = [
         "preserved_side_semi_join",
         Off::Option(|o| o.preserved_side_semi_join = false),
     ),
-    ("group_key_code", Off::Option(|o| o.group_key_code = false)),
+    // Forced: the measurement switch codes every aggregate whose shape
+    // qualifies, so the rewrite is checked on data far below its cost lines;
+    // unset, the rule is off.
+    (
+        "group_key_code",
+        Off::Config("krishiv.experimental.groupKeyCodeForce"),
+    ),
     (
         "subquery_as_window",
         Off::Config("krishiv.optimizer.subqueryAsWindow"),

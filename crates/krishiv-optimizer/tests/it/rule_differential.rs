@@ -24,7 +24,8 @@
 //! and TPC-DS SF1 as ignored tests), doubles within a tolerance.
 //!
 //! Rules that run only under a session configuration (`subquery_as_window`,
-//! `share_repeated_subtrees`) are switched through it: their arms optimize
+//! `share_repeated_subtrees`, and `group_key_code` through its forcing
+//! measurement switch) are switched through it: their arms optimize
 //! with `optimize_with_udfs` and a configuration that turns both on, then
 //! one off. Their rows are compared with the same all-on rows as the
 //! `Options` switches'.
@@ -80,7 +81,13 @@ const RULES: [Rule; 9] = [
         "preserved_side_semi_join",
         Off::Option(|o| o.preserved_side_semi_join = false),
     ),
-    ("group_key_code", Off::Option(|o| o.group_key_code = false)),
+    // Forced: the measurement switch codes every aggregate whose shape
+    // qualifies, so the rewrite is checked on data far below its cost lines
+    // (16 MiB of dropped key bytes); unset, the rule is off.
+    (
+        "group_key_code",
+        Off::Config("krishiv.experimental.groupKeyCodeForce"),
+    ),
     (
         "subquery_as_window",
         Off::Config("krishiv.optimizer.subqueryAsWindow"),
