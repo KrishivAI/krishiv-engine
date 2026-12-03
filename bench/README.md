@@ -858,8 +858,16 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
 * **Answers**: the driver discards what a query prints, so after an entry's run each query runs once more and its text
   is kept in `answers/<entry>/qNN.txt` (`CB_ANSWERS=0` skips this). An entry whose `benchmark.sh` sets
   `BENCH_DURABLE=no` (polars) has lost its data file by then, so this pass needs `CB_HITS` and runs `./load` again.
-  The report lists the queries where the entries printed a different number of lines. Entries print in their own
-  formats: values are not compared, and a listed query is one to read by hand.
+  The report compares each entry's answers with the base entry's (`krishiv_bench.clickbench_answers`, one reader per
+  output form: DuckDB's box, Polars' frame and Python values, the `+---+` tables of datafusion-cli and Spark, our
+  entry's row count). Per query: `same` (both print every row, equal values in any order), `rows` (equal row counts;
+  one of the two does not print every row, or prints none), `differs`, `rows N/M` (counts differ), `partial` (no count
+  printed), `unread` (no known form), `-` (no file). What it cannot see: DuckDB's and datafusion-cli's clients show
+  40 rows and Spark's `show(100)` 100, so longer answers compare by count only; Spark cuts strings at 20 characters
+  (compared on the first 17); an empty string and NULL are one value; numbers match within 1e-5 unless both are
+  integers; `differs` under `LIMIT` with ties can be two right answers. Our entry prints only its row count, so
+  against it every verdict is `rows` at best. The readers are tested on the output of the Python packages
+  (`tests/fixtures/clickbench_answers/`), not yet on the clients' own output.
 * **Report** (`samebox.md`, by `krishiv_bench.clickbench_samebox`, standard library only): cold (try 1) and hot (the
   smaller of tries 2 and 3, none unless both finished) per query and entry; per entry the finished counts, sums over
   the queries every entry finished, load time, data size, startup time; the ratio to `CB_BASE` (default

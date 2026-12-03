@@ -93,12 +93,15 @@ def _box(tmp_path: Path) -> tuple[Path, Path]:
     return checkout, out
 
 
+_BOX = "┌──────────────┐\n│ count_star() │\n│    int64     │\n├──────────────┤\n│          120 │\n└──────────────┘\n"
+
+
 def test_main_writes_the_json_and_the_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     checkout, out = _box(tmp_path)
-    for name, lines in (("duckdb-parquet", (3, 5)), ("krishiv", (3, 7))):
+    for name, texts in (("duckdb-parquet", (_BOX, _BOX)), ("krishiv", ("2\n", "1\n"))):
         (out / "answers" / name).mkdir(parents=True)
-        for q, count in enumerate(lines):
-            (out / "answers" / name / f"q{q:02d}.txt").write_text("x\n" * count)
+        for q, body in enumerate(texts):
+            (out / "answers" / name / f"q{q:02d}.txt").write_text(body)
     (out / "answers" / "krishiv" / "q01.txt").unlink()
     code = sb.main(
         [
@@ -127,7 +130,10 @@ def test_main_writes_the_json_and_the_report(tmp_path: Path, capsys: pytest.Capt
     assert f"| duckdb-parquet | results/20261110/c6a.4xlarge.json | {cold:.3f} | 2 |" in text
     assert "| krishiv | none | - | 0 | - | 0 |" in text
     assert "| q01 | 0.800 / 0.400 | - / - |" in text
-    assert "| q01 | 5 | - |" in text
+    assert "## Answers (each entry against duckdb-parquet)" in text
+    assert "| krishiv | 0 | 0 | 0 | 1 | 0 | 0 | 1 |" in text
+    assert "| q00 | rows 2/1 |" in text
+    assert "| q01 | - |" in text
     assert "No log (not run): spark." in text
 
 
@@ -136,13 +142,18 @@ def test_main_clean_run_and_no_logs(tmp_path: Path, capsys: pytest.CaptureFixtur
     (out / "krishiv.log").write_text("[0.8,0.4,0.5],\n")
     for name in ("duckdb-parquet", "krishiv"):
         (out / "answers" / name).mkdir(parents=True)
-        (out / "answers" / name / "q00.txt").write_text("x\n")
-        (out / "answers" / name / "q01.txt").write_text("y\n")
+        (out / "answers" / name / "q00.txt").write_text(_BOX if name == "duckdb-parquet" else "1\n")
+        (out / "answers" / name / "q01.txt").write_text(_BOX)
     args = ["--checkout", str(checkout), "--out", str(out), "--machine", "m", "--entries", "duckdb-parquet,krishiv"]
     assert sb.main([*args, "--answers"]) == 0
     text = capsys.readouterr().out
     assert "Fewer query lines than the longest log: krishiv." in text
-    assert "Every entry printed the same number of lines for each of the 2 queries." in text
+    assert "| krishiv | 1 | 1 | 0 | 0 | 0 | 0 | 0 |" in text
+    assert "No query of the 2 differs from duckdb-parquet in what could be compared." in text
+    assert sb.main([*args, "--answers", "--entries", "duckdb-parquet"]) == 0
+    assert "No other entry to compare." in capsys.readouterr().out
+    assert sb.main([*args, "--answers", "--base", "polars"]) == 0
+    assert "## Answers" not in capsys.readouterr().out
     assert "Calibration" not in text
     assert sb.main(["--checkout", str(checkout), "--out", str(tmp_path), "--machine", "m"]) == 2
 

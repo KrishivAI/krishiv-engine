@@ -21,8 +21,9 @@ writes no JSON. This module reads those logs and prints:
 * calibration: each entry's times here against its newest published file for one machine
   (``<entry>/results/<date>/<machine>.json``), as the same shifted geometric mean. Factors that are about equal
   across entries mean this box ranks them as the published machine does;
-* with ``--answers``, the line count of what each entry printed per query and the queries where the counts differ.
-  Entries print in their own formats, so values are not compared here.
+* with ``--answers``, each entry's kept answers against the base entry's, query by query: values where both
+  entries print every row, row counts otherwise (``krishiv_bench.clickbench_answers`` has the readers, the
+  verdict words and what a comparison cannot see).
 
 It also writes ``<out>/<entry>.json`` in the board's result form (the entry's ``template.json`` plus ``date``,
 ``machine``, ``load_time``, ``data_size``, ``result`` and the two concurrency fields).
@@ -41,6 +42,8 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from krishiv_bench import clickbench_answers
 
 # The constants of the board's page (``index.html``: ``constant_time_add``, ``missing_result_penalty``,
 # ``missing_result_time``).
@@ -177,15 +180,6 @@ def board_json(template: dict, run: Run, machine: str, date: str) -> dict:
     return rec
 
 
-def answer_lines(out: Path, entry: str, n: int) -> list[int | None]:
-    """Line count of ``<out>/answers/<entry>/qNN.txt`` per query (``None`` where the file is missing)."""
-    counts: list[int | None] = []
-    for q in range(n):
-        path = out / "answers" / entry / f"q{q:02d}.txt"
-        counts.append(len(path.read_text(errors="replace").splitlines()) if path.is_file() else None)
-    return counts
-
-
 def _s(x: float | None, digits: int = 3) -> str:
     return "-" if x is None else f"{x:.{digits}f}"
 
@@ -200,7 +194,7 @@ def render(
     base: str,
     machine: str,
     published: dict[str, tuple[str, list[Tries]]] | None = None,
-    answers: dict[str, list[int | None]] | None = None,
+    answers: dict[str, list[str]] | None = None,
 ) -> str:
     """The Markdown report of one same-box run."""
     names = list(runs)
@@ -286,23 +280,34 @@ def render(
     lines.append("")
 
     if answers is not None:
-        lines.append("## Answers (lines printed per query)")
+        lines.append(f"## Answers (each entry against {base})")
         lines.append("")
-        odd = []
-        for q in range(n):
-            seen = {answers[name][q] for name in names}
-            if len(seen) > 1:
-                odd.append(
-                    [f"q{q:02d}"] + ["-" if answers[name][q] is None else str(answers[name][q]) for name in names]
-                )
-        if odd:
-            lines += _table(["query", *names], odd)
+        if not answers:
+            lines.append("No other entry to compare.")
         else:
-            lines.append(f"Every entry printed the same number of lines for each of the {n} queries.")
+            others = list(answers)
+            words = ["same", "rows", "differs", "row counts differ", "partial", "unread", "no file"]
+            tally = []
+            for name in others:
+                kinds = ["row counts differ" if v.startswith("rows ") else "no file" if v == "-" else v
+                         for v in answers[name]]  # fmt: skip
+                tally.append([name] + [str(kinds.count(w)) for w in words])
+            lines += _table(["entry", *words], tally)
+            lines.append("")
+            odd = [
+                [f"q{q:02d}"] + [answers[name][q] for name in others]
+                for q in range(n)
+                if any(answers[name][q] not in ("same", "rows") for name in others)
+            ]
+            if odd:
+                lines += _table(["query", *others], odd)
+            else:
+                lines.append(f"No query of the {n} differs from {base} in what could be compared.")
         lines.append("")
         lines.append(
-            "Line counts include each entry's own header and frame lines, so a difference is a query to read by "
-            "hand, not yet a wrong answer; values are not compared."
+            "`same`: every row printed by both, equal values. `rows`: equal row counts, values not printed in full "
+            "by one of the two. `differs`: read the two files (ties under `LIMIT` differ rightly). `rows N/M`: "
+            "row counts differ. `partial`: a count is not printed. `unread`: not in a known form."
         )
         lines.append("")
     return "\n".join(lines)
@@ -341,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no <entry>.log in {a.out}")
         return 2
     n = max(len(r.result) for r in runs.values())
-    answers = {name: answer_lines(a.out, name, n) for name in runs} if a.answers else None
+    answers = clickbench_answers.compare(a.out, list(runs), a.base, n) if a.answers and a.base in runs else None
     print(render(runs, a.base, a.machine, published if a.published_machine else None, answers))
     if missing:
         print("No log (not run): " + ", ".join(missing) + ".")
