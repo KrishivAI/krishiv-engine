@@ -4,7 +4,7 @@ name: Wheels
 # clean environment and tested. Two flavours per target: abi3 (one wheel for
 # CPython >= 3.11, tested on 3.11 and 3.14) and the free-threaded cp314t.
 # Targets: manylinux_2_28 x86_64 and aarch64, musllinux_1_2 x86_64, macOS
-# arm64. mimalloc is linked into every wheel (P2-T012). Nothing is published
+# arm64, Windows x86_64 (MSVC, the plain x86-64 baseline: no CPU level marker, abi3 only). mimalloc is linked into every wheel (P2-T012). Nothing is published
 # (P2-T147).
 #
 # CPU level: the x86_64 wheels are built for x86-64-v3 and the Linux aarch64
@@ -20,7 +20,7 @@ name: Wheels
 # Called by ci.yml for pull requests that touch the Python package, the
 # extension crate or the packaging, and by nightly.yml; runnable by hand.
 # The size of every wheel is measured by the `sizes` job (artifact
-# `wheel-sizes`; from main-measure.yml, on a push to main, `wheel-sizes-main`,
+# `wheel-sizes`; from main-measure.yml, nightly or manual (main-measure.yml), `wheel-sizes-main`,
 # kept 90 days). On a pull request the label-aware gate `wheel-sizes` in
 # pr-policy.yml compares that measurement with the one main-measure.yml made
 # on main for the commit it was built on, so the `budget-approved` label can
@@ -31,6 +31,11 @@ name: Wheels
 # in sync.
 on:
   workflow_call:
+    inputs:
+      # Set by main-measure.yml (a nightly or manual run there is the main measurement; the same events in nightly.yml are not).
+      main_measure:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -45,10 +50,38 @@ env:
   ABI3_ARGS: --profile dist --locked
   FT_ARGS: --profile dist --locked --no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest
   # The shipped CPU levels (see README.md, "Supported CPUs").
-  X86_RUSTFLAGS: -C target-cpu=x86-64-v3
+  # The branch-alignment flag is what krishiv-bench-runner is benchmarked with (0.928x on six scan-bound queries).
+  X86_RUSTFLAGS: -C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries
   ARM_RUSTFLAGS: -C target-cpu=neoverse-n1
 
 jobs:
+  # The third-party notices every wheel carries as krishiv/THIRD-PARTY-NOTICES.txt: the crates
+  # linked into krishiv-python with the default (abi3) features, a superset of the cp314t set, for
+  # all wheel targets, Windows included (.github/scripts/third_party_notices.py). One file for every wheel.
+  notices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+      - name: Write the notices
+        run: |
+          python3 -I .github/scripts/third_party_notices.py --package krishiv-python --cargo-args "$ABI3_ARGS" \
+            --target x86_64-unknown-linux-gnu --target x86_64-unknown-linux-musl \
+            --target aarch64-unknown-linux-gnu --target aarch64-apple-darwin --target x86_64-pc-windows-msvc \
+            --title "the krishiv Python wheel" --out notices/THIRD-PARTY-NOTICES.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notices-wheel
+          path: notices/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+
   # manylinux_2_28 and musllinux_1_2 on x86_64. The wheels are built in the
   # PyPA images by maturin-action; the musllinux ones are tested inside the
   # PyPA musllinux image, the manylinux ones on the runner.
@@ -57,6 +90,7 @@ jobs:
   # images are upgraded deliberately, in their own PR, never by drift.
   linux-x86_64:
     runs-on: ubuntu-24.04
+    needs: notices
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -74,19 +108,29 @@ jobs:
           persist-credentials: false
       - name: Record the CPU level the wheel needs (checked by krishiv/_cpu.py)
         run: echo x86-64-v3 > python/krishiv/_cpu_level
+      - name: Third-party notices (from the notices job)
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: notices-wheel
+          path: python/krishiv
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
           RUSTFLAGS: ${{ env.X86_RUSTFLAGS }}
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: x86_64
           manylinux: ${{ matrix.libc == 'manylinux' && '2_28' || 'musllinux_1_2' }}
           docker-options: -e KRISHIV_GIT_SHA
           args: ${{ matrix.flavour == 'abi3' && env.ABI3_ARGS || format('{0} --interpreter python3.14t', env.FT_ARGS) }} --out ../dist
+      - name: The wheel carries the third-party notices
+        run: for w in dist/*.whl; do unzip -l "$w" | grep -q 'krishiv/THIRD-PARTY-NOTICES.txt$'; done
       - name: The wheel carries the CPU level marker
         run: |
           for w in dist/*.whl; do unzip -l "$w" | grep -q 'krishiv/_cpu_level$'; done
+      - name: The extension module is not marked STATIC_TLS
+        run: .github/scripts/wheel-tls-check.sh dist
       - uses: $/.github/actions/setup-uv
         if: matrix.libc == 'manylinux'
       # The cloud-store test reads and writes s3:// against MinIO: the bucket is a directory of its data dir.
@@ -146,6 +190,7 @@ jobs:
   # import name stays `krishiv`.
   linux-x86_64-compat:
     runs-on: ubuntu-latest
+    needs: notices
     timeout-minutes: 60
     name: wheel (manylinux x86_64 compat)
     steps:
@@ -160,16 +205,26 @@ jobs:
         run: |
           sed -i 's/^name = "krishiv"$/name = "krishiv-compat"/' python/pyproject.toml
           grep -qx 'name = "krishiv-compat"' python/pyproject.toml
+      - name: Third-party notices (from the notices job)
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: notices-wheel
+          path: python/krishiv
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: x86_64
           manylinux: 2_28
           docker-options: -e KRISHIV_GIT_SHA
           args: ${{ env.ABI3_ARGS }} --out ../dist
+      - name: The wheel carries the third-party notices
+        run: for w in dist/*.whl; do unzip -l "$w" | grep -q 'krishiv/THIRD-PARTY-NOTICES.txt$'; done
       - name: The compat wheel has no CPU level marker
         run: "! unzip -l dist/*.whl | grep -q '_cpu_level'"
+      - name: The extension module is not marked STATIC_TLS
+        run: .github/scripts/wheel-tls-check.sh dist
       - uses: $/.github/actions/setup-uv
       - name: Test
         run: |
@@ -187,6 +242,7 @@ jobs:
   # manylinux_2_28 aarch64, built and tested natively on an Arm runner.
   linux-aarch64:
     runs-on: ubuntu-24.04-arm
+    needs: notices
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -203,19 +259,29 @@ jobs:
           persist-credentials: false
       - name: Record the CPU level the wheel needs (checked by krishiv/_cpu.py)
         run: echo neoverse-n1 > python/krishiv/_cpu_level
+      - name: Third-party notices (from the notices job)
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: notices-wheel
+          path: python/krishiv
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
           RUSTFLAGS: ${{ env.ARM_RUSTFLAGS }}
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: aarch64
           manylinux: 2_28
           docker-options: -e KRISHIV_GIT_SHA
           args: ${{ matrix.flavour == 'abi3' && env.ABI3_ARGS || format('{0} --interpreter python3.14t', env.FT_ARGS) }} --out ../dist
+      - name: The wheel carries the third-party notices
+        run: for w in dist/*.whl; do unzip -l "$w" | grep -q 'krishiv/THIRD-PARTY-NOTICES.txt$'; done
       - name: The wheel carries the CPU level marker
         run: |
           for w in dist/*.whl; do unzip -l "$w" | grep -q 'krishiv/_cpu_level$'; done
+      - name: The extension module is not marked STATIC_TLS
+        run: .github/scripts/wheel-tls-check.sh dist
       - uses: $/.github/actions/setup-uv
       - name: Test
         env:
@@ -235,7 +301,10 @@ jobs:
   # macOS arm64 (11.0+), built and tested natively.
   macos-arm64:
     runs-on: macos-15
-    timeout-minutes: 60
+    needs: notices
+    # The dist-profile build alone takes 47 to 54 minutes on the macOS runner (since the Delta feature went into
+    # every wheel); 60 cancelled the abi3 job in the 2026-11-28 nightly and in #1082.
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -259,12 +328,20 @@ jobs:
           uv python install $versions
           echo "build=$(uv python find "${versions%% *}")" >> "$GITHUB_OUTPUT"
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
+      - name: Third-party notices (from the notices job)
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: notices-wheel
+          path: python/krishiv
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: aarch64-apple-darwin
           args: ${{ matrix.flavour == 'abi3' && env.ABI3_ARGS || env.FT_ARGS }} --interpreter ${{ steps.py.outputs.build }} --out ../dist
+      - name: The wheel carries the third-party notices
+        run: for w in dist/*.whl; do unzip -l "$w" | grep -q 'krishiv/THIRD-PARTY-NOTICES.txt$'; done
       - name: Test
         env:
           FLAVOUR: ${{ matrix.flavour }}
@@ -286,6 +363,99 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
+  # Windows x86_64 (MSVC), built and tested natively on the Windows runner (P3 Windows port, 0.3.1). The abi3
+  # flavour only (Python 3.11 and 3.14); the free-threaded flavour has no Windows leg yet. Built for the plain
+  # x86-64 baseline, so there is no CPU level marker and no compat twin. The scripts run in Git Bash.
+  windows-x86_64:
+    needs: notices
+    runs-on: windows-2025
+    timeout-minutes: 90
+    name: wheel (Windows x86_64 abi3)
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-uv
+      - name: Interpreters
+        id: py
+        run: |
+          uv python install 3.11 3.14
+          echo "build=$(uv python find 3.11)" >> "$GITHUB_OUTPUT"
+      - name: Third-party notices (from the notices job)
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: notices-wheel
+          path: python/krishiv
+      - name: Build
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          working-directory: python
+          target: x86_64-pc-windows-msvc
+          args: ${{ env.ABI3_ARGS }} --interpreter ${{ steps.py.outputs.build }} --out ../dist
+      - name: The wheel carries the third-party notices
+        run: |
+          for w in dist/*.whl; do
+            "$(uv python find 3.11)" -I -c 'import sys, zipfile; sys.exit("krishiv/THIRD-PARTY-NOTICES.txt" not in zipfile.ZipFile(sys.argv[1]).namelist())' "$w"
+          done
+      - name: Test
+        run: |
+          for v in 3.11 3.14; do
+            .github/scripts/wheel-test.sh "$(uv python find "$v")" dist abi3
+          done
+      # The runner's zone is UTC, which hides a session zone that ignores the system's (Windows has no
+      # /etc/localtime; review of #1061). Berlin's offset differs from UTC all year.
+      - name: Set a non-UTC system zone
+        shell: pwsh
+        run: Set-TimeZone -Id "W. Europe Standard Time"
+      - name: The default session zone is the system zone
+        run: |
+          cat > "$RUNNER_TEMP/zone.py" <<'PY'
+          from datetime import datetime
+
+          import krishiv
+
+          spark = krishiv.session()
+          zone = spark.conf.get("spark.sql.session.timeZone")
+          assert zone == "Europe/Berlin", zone
+          # The engine reads the literal in the session zone, the client shows it in the system zone (as
+          # PySpark does): both are Berlin, so the wall time comes back unchanged.
+          (t,) = spark.sql("SELECT TIMESTAMP'2024-01-02 03:04:05' AS t").collect()[0]
+          assert t == datetime(2024, 1, 2, 3, 4, 5), t
+          (s,) = spark.sql("SELECT CAST(TIMESTAMP'2024-07-01 12:00:00' AS STRING) AS s").collect()[0]
+          assert s == "2024-07-01 12:00:00", s
+          print("session zone", zone, t, s)
+          PY
+          # The pinned pyarrow and the floor of python/pyproject.toml (pyarrow>=16): both must find the IANA zones
+          # of the tzdata package on Windows by themselves.
+          for arrow in pinned 16; do
+            venv="$RUNNER_TEMP/zone-$arrow"
+            "$(uv python find 3.11)" -m venv "$venv"
+            py="$venv/Scripts/python.exe"
+            # --no-deps: the wheel's own dependencies (pyarrow, and tzdata on Windows, whose IANA zones pyarrow
+            # needs to convert a zoned timestamp) are installed next.
+            "$py" -m pip install --quiet --no-deps dist/*.whl
+            if [ "$arrow" = pinned ]; then
+              "$py" -m pip install --quiet --only-binary :all: --constraint python/ci-interop-constraints.txt pyarrow tzdata
+            else
+              "$py" -m pip install --quiet --only-binary :all: "pyarrow==16.*" "numpy<2" tzdata
+            fi
+            # Java on Windows never reads TZ (TimeZone_md.c): a TZ that differs from the system zone is ignored.
+            (cd "$RUNNER_TEMP" && TZ=America/New_York "$py" zone.py)
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-windows-x86_64-abi3
+          path: dist/*.whl
+          if-no-files-found: error
+
   # Every wheel's size, measured (artifact `wheel-sizes`; from main-measure.yml
   # `wheel-sizes-main`). On a pull request the measurement also records the main
   # commit it was made against (`measured-base-sha`). Elsewhere the sizes are
@@ -298,7 +468,7 @@ jobs:
     # request, already measured and gated there (`wheel-sizes` in pr-policy.yml).
     # A skipped job does not fail the `wheels-targets` caller or `wheels-ok`.
     if: github.event_name != 'merge_group'
-    needs: [linux-x86_64, linux-aarch64, macos-arm64]
+    needs: [linux-x86_64, linux-aarch64, macos-arm64, windows-x86_64]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -328,22 +498,23 @@ jobs:
         run: git rev-parse HEAD^1 > "$RUNNER_TEMP/wheel-sizes/measured-base-sha"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ github.event_name == 'push' && 'wheel-sizes-main' || 'wheel-sizes' }}
+          name: ${{ (github.event_name == 'push' || inputs.main_measure) && 'wheel-sizes-main' || 'wheel-sizes' }}
           path: |
             ${{ runner.temp }}/wheel-sizes/wheel-sizes.json
             ${{ runner.temp }}/wheel-sizes/measured-base-sha
-          retention-days: ${{ github.event_name == 'push' && 90 || 14 }}
+          retention-days: ${{ (github.event_name == 'push' || inputs.main_measure) && 90 || 14 }}
           if-no-files-found: error
       # A push compares with its parent commit, anything else with the
       # merge-base with main.
       - name: Select the main baseline
         id: baseline
         if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
-        continue-on-error: ${{ github.event_name == 'push' }}
+        continue-on-error: ${{ (github.event_name == 'push' || inputs.main_measure) }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          MAIN_MEASURE: ${{ inputs.main_measure }}
           BASE_SHA: ${{ github.sha }}
           ARTIFACT: wheel-sizes-main
           FILE: wheel-sizes.json
@@ -351,7 +522,7 @@ jobs:
           OUT_DIR: ${{ runner.temp }}/wheel-sizes-main
           WAIT_SECS: 600
         run: |
-          if [ "$EVENT" = push ]; then
+          if [ "$EVENT" = push ] || [ "$MAIN_MEASURE" = true ]; then
             TARGET_SHA=$(git rev-parse HEAD^1)
           else
             TARGET_SHA=$(git merge-base HEAD origin/main)
@@ -363,13 +534,14 @@ jobs:
         if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && steps.baseline.outcome == 'success'
         env:
           EVENT: ${{ github.event_name }}
+          MAIN_MEASURE: ${{ inputs.main_measure }}
           SOURCE: ${{ steps.baseline.outputs.source }}
         run: |
           if [ "$SOURCE" = main ]; then flag=--baseline; else flag=--budgets; fi
           rc=0
           cargo xtask wheel-sizes --compare "$RUNNER_TEMP/wheel-sizes/wheel-sizes.json" \
             "$flag" "$RUNNER_TEMP/wheel-sizes-main/baseline.json" || rc=$?
-          if [ "$EVENT" = push ] && [ "$rc" -ne 0 ]; then
+          if { [ "$EVENT" = push ] || [ "$MAIN_MEASURE" = true ]; } && [ "$rc" -ne 0 ]; then
             echo "::warning::wheel sizes grew past the budget on main (report only; see the summary)"
             exit 0
           fi

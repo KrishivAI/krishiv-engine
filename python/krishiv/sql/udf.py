@@ -78,8 +78,8 @@ _RUNNABLE = {
 
 
 #: The relation kinds an embedded session runs (design P3-T085 PR-48a): map, grouped map, cogrouped map and
-#: grouped aggregate. Each runs as itself (``krishiv._udf.relations``); window aggregates and scalar iterators
-#: (PR-48b) are not run yet.
+#: grouped aggregate, and the scalar iterators (task-wide: one call per task, not per batch). Each runs as
+#: itself (``krishiv._udf.relations``); window aggregates (PR-48b) are not run yet.
 _RELATION_RUNNABLE = frozenset(
     {
         PythonEvalType.SQL_GROUPED_MAP_PANDAS_UDF,
@@ -94,6 +94,8 @@ _RELATION_RUNNABLE = frozenset(
         PythonEvalType.SQL_GROUPED_AGG_PANDAS_ITER_UDF,
         PythonEvalType.SQL_GROUPED_AGG_ARROW_UDF,
         PythonEvalType.SQL_GROUPED_AGG_ARROW_ITER_UDF,
+        PythonEvalType.SQL_SCALAR_PANDAS_ITER_UDF,
+        PythonEvalType.SQL_SCALAR_ARROW_ITER_UDF,
     }
 )
 
@@ -164,7 +166,9 @@ def _engine_registration(
             messageParameters={"feature": f"Python UDFs of eval type {eval_type}"},
         )
     ddl = _engine_ddl(return_type)
-    return run, ddl, make_wrapper(func, run, _parse_datatype_string(ddl))
+    # The wrapper is built for the declared kind: a SQL_BATCHED_UDF (useArrow=False) runs Arrow-batched but
+    # keeps off the legacy pandas conversion, which Spark applies to SQL_ARROW_BATCHED_UDF only.
+    return run, ddl, make_wrapper(func, eval_type, _parse_datatype_string(ddl))
 
 
 # --- pyspark/sql/udf.py:73-85 ---
@@ -189,6 +193,7 @@ def _create_py_udf(
 ) -> Any:
     """Create a regular/Arrow-optimized Python UDF."""
     is_arrow_enabled = False
+    missing_dependency: str | None = None
     if useArrow is None:
         from krishiv.sql import session as _session
 
@@ -205,14 +210,9 @@ def _create_py_udf(
         try:
             require_minimum_pandas_version()
             require_minimum_pyarrow_version()
-        except ImportError:
+        except ImportError as missing:
             is_arrow_enabled = False
-            warnings.warn(
-                "Arrow optimization failed to enable because PyArrow or Pandas is not installed. "
-                "Falling back to a non-Arrow-optimized UDF.",
-                RuntimeWarning,
-                stacklevel=3,
-            )
+            missing_dependency = str(missing)
 
     eval_type: int | None = None
     if useArrow is None:
@@ -233,8 +233,15 @@ def _create_py_udf(
             # Fallback to Regular Python UDF
             eval_type = PythonEvalType.SQL_BATCHED_UDF
             # Krishiv: the pickled-row path is not implemented (design owner question 2).
+            # One warning: a missing optional dependency, when that is why Arrow optimization is off.
+            reason = (
+                f"Arrow optimization is off because {missing_dependency} "
+                "(install it with `pip install 'krishiv[pandas]'`). "
+                if missing_dependency
+                else ""
+            )
             warnings.warn(
-                "Krishiv runs Python UDFs on the Arrow path only: this UDF (evalType SQL_BATCHED_UDF) runs "
+                f"{reason}Krishiv runs Python UDFs on the Arrow path only: this UDF (evalType SQL_BATCHED_UDF) runs "
                 "Arrow-batched, whose result coercion differs from Spark's pickled path in some cases.",
                 UserWarning,
                 stacklevel=3,

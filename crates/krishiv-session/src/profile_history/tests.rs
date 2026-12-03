@@ -839,12 +839,14 @@ fn a_file_write_is_recorded_once_after_its_commit() {
     assert_eq!(stored[0].state, "finished");
 }
 
-/// Whether any file is under `dir`, at any depth.
-fn has_file(dir: &std::path::Path) -> bool {
+/// Whether a data file (`part-*`, staged or not) is under `dir`, at any depth. Other files, such as the
+/// put-if-absent probe, are written before the write's query is registered.
+fn has_data_file(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|e| e.file_type().is_ok_and(|t| t.is_file()) || has_file(&e.path()))
+        entries.flatten().any(|e| {
+            let data = e.file_name().to_string_lossy().contains("part-");
+            (data && e.file_type().is_ok_and(|t| t.is_file())) || has_data_file(&e.path())
+        })
     })
 }
 
@@ -872,12 +874,12 @@ fn a_dropped_file_write_is_recorded_cancelled_or_finished_never_lost_or_doubled(
         recorded_writes += 1;
     }
     // The drops above race the query's start, and on a loaded machine all of them can come first. This one waits until
-    // its write has put a file under the target, so its query is under way and the drop has an entry to cancel.
+    // its write has put a data file under the target, so its query is under way and the drop has an entry to cancel.
     let target = out.path().join("under-way");
     let df = block_on(session.sql("SELECT id FROM range(0, 50000000)")).unwrap();
     let mut write = Box::pin(df.write().parquet(target.to_str().unwrap()));
     let started = std::time::Instant::now();
-    while !has_file(&target) {
+    while !has_data_file(&target) {
         assert!(
             write.as_mut().now_or_never().is_none(),
             "the write ended before a file of it was seen"
@@ -891,24 +893,25 @@ fn a_dropped_file_write_is_recorded_cancelled_or_finished_never_lost_or_doubled(
     drop(write);
     recorded_writes += 1;
     // A write dropped before its query was registered has nothing to record, so the count is not fixed; what must hold
-    // is that no entry is doubled and none is lost once it exists. Wait until the writer has taken everything (the count
-    // holds still for a second), not for a fixed time.
+    // is that no entry is doubled and none is lost once it exists. A query queues its history entry before its
+    // `system.queries` row ends, so once every row has ended, one flush has stored every entry.
     let history = rt.profile_history.as_ref().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut last = (usize::MAX, std::time::Instant::now());
-    let stored = loop {
-        history.flush();
-        let now = read_history(dir.path()).unwrap();
-        if now.len() != last.0 {
-            last = (now.len(), std::time::Instant::now());
-        }
-        if last.1.elapsed() >= std::time::Duration::from_secs(1)
-            || std::time::Instant::now() > deadline
-        {
-            break now;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    };
+    while session
+        .state
+        .queries
+        .snapshot(true)
+        .iter()
+        .any(|q| ["queued", "running"].contains(&q.state))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a dropped write's query never ended"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    history.flush();
+    let stored = read_history(dir.path()).unwrap();
     assert!(
         stored.len() <= recorded_writes,
         "{} entries for {recorded_writes} dropped writes",
@@ -1039,6 +1042,7 @@ fn stored_keeps_hints_only_for_a_finished_entry() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                no_second_offsets: false,
                 binary_output_style: None,
                 spark_version: None,
             },

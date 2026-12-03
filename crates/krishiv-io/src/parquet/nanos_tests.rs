@@ -48,7 +48,7 @@ fn nanos_as_long_retypes_each_nanosecond_leaf_beside_an_int96_column() {
 
     let env = Env::new();
     let file = env.put("int96-nested.parquet", buf);
-    let o = env.options(&[("nanosAsLong", "true")]);
+    let o = env.options(&[("spark.sql.legacy.parquet.nanosAsLong", "true")]);
     let schema = env
         .rt
         .block_on(
@@ -104,9 +104,12 @@ fn nanos_types_known_keys_the_metadata_cache() {
             .schema();
         schema.field_with_name("n9").unwrap().data_type().clone()
     };
-    let older = n9(&[("nanosAsLong", "true"), ("nanosTypesKnown", "false")]);
+    let older = n9(&[
+        ("spark.sql.legacy.parquet.nanosAsLong", "true"),
+        ("nanosTypesKnown", "false"),
+    ]);
     assert_eq!(older, DataType::Int64);
-    let newer = n9(&[("nanosAsLong", "true")]);
+    let newer = n9(&[("spark.sql.legacy.parquet.nanosAsLong", "true")]);
     assert_eq!(
         newer,
         DataType::Timestamp(arrow_schema::TimeUnit::Nanosecond, None),

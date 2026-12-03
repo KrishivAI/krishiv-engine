@@ -1064,3 +1064,27 @@ fn random_queries_keep_their_rows_when_prune_first_is_taken() {
 
 /// The generated queries [`random_queries_keep_their_rows_when_prune_first_is_taken`] plans.
 const PRUNE_FIRST_SEEDS: u64 = 2000;
+
+/// Seed 1031692535380029038 of `random_queries_reach_the_lowest_operator`: the
+/// join's `WHERE` disjunction implies `NOT (coalesce(c1, 'z') = 'z') OR
+/// coalesce(c1, 'z') = 'y'` on `x4`, and the first pass pushes it through the
+/// aggregate onto its group key `b`. `x4` also has a common-subexpression
+/// projection (`c1 + 1`, read twice), which nothing crosses; the second pass
+/// derived the predicate again and stacked it above that projection, checking
+/// only the filters right under it. It now also asks whether the input below
+/// enforces it (`constraints::enforced_by`).
+#[test]
+fn a_predicate_enforced_below_an_aggregate_is_not_stacked_above_a_cse_projection() {
+    let seed = 1_031_692_535_380_029_038;
+    let ctx = support::ctx();
+    let sql = Gen::new(seed).top();
+    let plan = support::resolve(&sql, &ctx);
+    let optimized = optimize(&plan).unwrap();
+    let again = optimize(&optimized).unwrap();
+    assert!(
+        again.structurally_eq(&optimized),
+        "{sql}: not a fixed point:\n{}\n{}",
+        optimized.root(),
+        again.root()
+    );
+}

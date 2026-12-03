@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::error::ErrorClass;
 
+mod handled_booleans;
 mod readiness;
 
 #[test]
@@ -551,6 +552,17 @@ fn spark_aliases_map_to_krishiv_keys() {
     assert_eq!(c.set("spark.sql.ansi.enabled", "false").unwrap(), None);
     assert_eq!(c.get(&ANSI_ENABLED), Some(&ConfigValue::Bool(false)));
     assert_eq!(
+        c.get(&IO_TEXT_SECOND_OFFSETS),
+        Some(&ConfigValue::Bool(true))
+    );
+    c.set("spark.sql.files.supportSecondOffsetFormat", "false")
+        .unwrap();
+    assert_eq!(
+        c.get(&IO_TEXT_SECOND_OFFSETS),
+        Some(&ConfigValue::Bool(false))
+    );
+    assert!(c.set("krishiv.io.text.secondOffsets", "maybe").is_err());
+    assert_eq!(
         lookup("spark.sql.session.timeZone").map(|e| e.key),
         Some(SESSION_TIME_ZONE.key)
     );
@@ -954,6 +966,8 @@ mod delta;
 mod derived_keys;
 mod iceberg;
 mod optimizer_sharing;
+mod semi_through_join;
+mod time_type;
 
 #[test]
 fn semi_anti_join_order_defaults_on_and_is_user_settable() {

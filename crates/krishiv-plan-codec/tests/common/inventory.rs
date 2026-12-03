@@ -47,6 +47,7 @@ pub(crate) fn env() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        no_second_offsets: false,
         binary_output_style: None,
         spark_version: None,
     }
@@ -312,6 +313,126 @@ pub(crate) fn theta_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
             ArrowType::Binary,
         ),
         a(AggregateFunction::ThetaIntersectionAgg, ArrowType::Binary),
+    ]
+}
+
+/// The KLL aggregates, one of each element type, with and without a folded `k`.
+pub(crate) fn kll_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
+    use krishiv_exec::aggregate::KllType;
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        a(
+            AggregateFunction::KllSketchAgg {
+                ty: KllType::Bigint,
+                k: 200,
+            },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::KllSketchAgg {
+                ty: KllType::Float,
+                k: 8,
+            },
+            ArrowType::Float32,
+        ),
+        a(
+            AggregateFunction::KllSketchAgg {
+                ty: KllType::Double,
+                k: 65_535,
+            },
+            ArrowType::Float64,
+        ),
+        a(
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Bigint,
+                k: None,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Float,
+                k: Some(400),
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Double,
+                k: None,
+            },
+            ArrowType::Binary,
+        ),
+    ]
+}
+
+/// The Tuple aggregates: both summary types, each mode, with and without lgNomEntries.
+pub(crate) fn tuple_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
+    use krishiv_exec::aggregate::TupleMode as M;
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        a(
+            AggregateFunction::TupleSketchAgg {
+                integer: false,
+                lg_nom: 12,
+                mode: M::Sum,
+            },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::TupleSketchAgg {
+                integer: true,
+                lg_nom: 4,
+                mode: M::Min,
+            },
+            ArrowType::Utf8,
+        ),
+        a(
+            AggregateFunction::TupleUnionAgg {
+                integer: false,
+                lg_nom: 26,
+                mode: M::Max,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::TupleUnionAgg {
+                integer: true,
+                lg_nom: 12,
+                mode: M::AlwaysOne,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::TupleIntersectionAgg {
+                integer: false,
+                mode: M::Sum,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::TupleIntersectionAgg {
+                integer: true,
+                mode: M::Max,
+            },
+            ArrowType::Binary,
+        ),
     ]
 }
 
@@ -1485,6 +1606,54 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 },
             },
         ),
+        (
+            "aggregate_kll_sketches",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: kll_sketch_aggregate_exprs(),
+                    distinct: vec![false; 6],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
+        (
+            "aggregate_tuple_sketches",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: tuple_sketch_aggregate_exprs(),
+                    distinct: vec![false; 6],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
+        (
+            "aggregate_count_min_sketch",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: vec![AggregateExpr {
+                        function: AggregateFunction::CountMinSketch {
+                            depth: 3,
+                            width: 4,
+                            seed: 1,
+                        },
+                        args: vec![0],
+                        input: AggInput::Raw,
+                        arg_type: ArrowType::Int32,
+                        name: "x".to_owned(),
+                        mask: None,
+                        element: None,
+                    }],
+                    distinct: vec![false],
+                    output: AggregateOutput::Final,
+                },
+            },
+        ),
         ("hash_join", PhysNode::HashJoin(join_plan(JoinType::Inner))),
         (
             // A guessed build's fixed Bloom (field 10, ignorable).
@@ -2533,6 +2702,8 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
     ));
     out.push(("legacy_time_parser".to_owned(), legacy_time_parser()));
     out.push(("binary_output_style".to_owned(), binary_output_style()));
+    out.push(("no_second_offsets".to_owned(), no_second_offsets()));
+    out.push(("second_offsets".to_owned(), plan_of(second_offsets())));
     out.push(("spark_version".to_owned(), spark_version()));
     out.push(("session_zone_name".to_owned(), session_zone_name()));
     out.push(("shared_subplan".to_owned(), shared_subplan()));
@@ -2605,6 +2776,7 @@ fn legacy_charset_switches() -> PhysicalPlan {
         legacy_java_charsets: true,
         legacy_coding_error_action: true,
         legacy_time_parser: false,
+        no_second_offsets: false,
         binary_output_style: None,
         spark_version: None,
         ..env()
@@ -2619,6 +2791,49 @@ fn legacy_time_parser() -> PhysicalPlan {
         legacy_time_parser: true,
         binary_output_style: None,
         spark_version: None,
+        ..env()
+    };
+    let explain = ExplainNode::new("Root", "details", vec![]);
+    PhysicalPlan::new(PhysNode::OneRow, schema(), explain, env)
+}
+
+/// A `to_json` call under the Spark 4 default, which keeps an offset's seconds in the default
+/// write pattern (`second_offsets`).
+pub(crate) fn second_offsets() -> PhysNode {
+    let to_json = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            // The codec passes ids through; this is not the registry's.
+            id: FunctionId::Registry {
+                name: "to_json".to_owned(),
+                id: 0,
+            },
+            kind: FunctionKind::Scalar,
+            args: vec![col(1, "a", DataType::Long)],
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: DataType::String,
+            nullable: true,
+            deterministic: true,
+        },
+    ))));
+    PhysNode::Project {
+        input: boxed(scan()),
+        layout: vec![AttrId(1), AttrId(2)],
+        items: vec![ProjectItemPlan::Expr {
+            name: "json".to_owned(),
+            expr: to_json,
+        }],
+        nullable: None,
+        subqueries: Vec::new(),
+    }
+}
+
+/// A plan whose environment drops an offset's seconds from the default write pattern. It calls
+/// none of the functions the setting changes, so it lists no feature.
+fn no_second_offsets() -> PhysicalPlan {
+    let env = ExprEnv {
+        no_second_offsets: true,
         ..env()
     };
     let explain = ExplainNode::new("Root", "details", vec![]);

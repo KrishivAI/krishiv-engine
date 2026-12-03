@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Moving a value between decimal carriers (design P2-T160), and a calendar interval between its internal struct
-//! and Arrow's `Interval(MonthDayNano)` at the session edges (ADR 0009 update 2026-11-06).
+//! and Arrow's `Interval(MonthDayNano)` at the session edges (ADR 0009 update 2026-11-06), and strings and
+//! binaries onto their view carriers, nested fields under the target's names.
 
 use std::sync::Arc;
 
@@ -8,8 +9,8 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::UInt32Type;
 use arrow_array::types::{Decimal32Type, Decimal64Type, Decimal128Type};
 use arrow_array::{
-    Array, ArrayRef, FixedSizeListArray, GenericListArray, ListArray, MapArray, OffsetSizeTrait,
-    PrimitiveArray, StructArray,
+    Array, ArrayRef, BinaryViewArray, FixedSizeListArray, GenericListArray, ListArray, MapArray,
+    OffsetSizeTrait, PrimitiveArray, StringViewArray, StructArray,
 };
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::{ArrowError, DataType, FieldRef};
@@ -148,7 +149,8 @@ pub fn fixed_to_list(l: &FixedSizeListArray, item: &FieldRef) -> Result<ListArra
     .map_err(|e| arrow_error(&e))
 }
 
-/// `a` as `to`, which differs at most in decimal carriers, nested ones included, and in a vector carrier
+/// `a` as `to`, which differs at most in decimal carriers, nested ones included, in string and binary
+/// carriers moved onto views (`Utf8View`, `BinaryView`), in nested field names, and in a vector carrier
 /// (`FixedSizeList`) read as a plain list.
 ///
 /// # Errors
@@ -212,6 +214,19 @@ pub fn recarried_array(a: &ArrayRef, to: &DataType) -> Result<ArrayRef, KrishivE
             )
         }
         DataType::Struct(fields) => Arc::new(structure(a.as_struct(), fields)?),
+        // Strings and binaries onto the view carriers the analyzer types them with (a registered
+        // table's, at any depth). Built here rather than by `arrow_cast::cast`: a cast to a type
+        // known only at run time links Arrow's whole cast table into the binary (+4.4 MB, #1073).
+        DataType::Utf8View => match a.data_type() {
+            DataType::Utf8 => Arc::new(StringViewArray::from(a.as_string::<i32>())),
+            DataType::LargeUtf8 => Arc::new(StringViewArray::from(a.as_string::<i64>())),
+            from => return Err(internal(format!("no carrier change from {from} to {to}"))),
+        },
+        DataType::BinaryView => match a.data_type() {
+            DataType::Binary => Arc::new(BinaryViewArray::from(a.as_binary::<i32>())),
+            DataType::LargeBinary => Arc::new(BinaryViewArray::from(a.as_binary::<i64>())),
+            from => return Err(internal(format!("no carrier change from {from} to {to}"))),
+        },
         other => {
             return Err(internal(format!(
                 "no carrier change from {} to {other}",
