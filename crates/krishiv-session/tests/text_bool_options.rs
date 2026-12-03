@@ -22,14 +22,11 @@ fn lit(s: &str) -> String {
 
 /// Options Krishiv refuses for `entry` with `KRISHIV_UNSUPPORTED_FEATURE`
 /// when set to `true` (not implemented there; Spark formats the output with
-/// them). `false` and a value that is not a boolean still go as in Spark.
+/// them). JSON has none left: `to_json` writes `pretty` and
+/// `writeNonAsciiCharacterAsCodePoint`. `false` and a value that is not a boolean still go as in Spark.
 fn unsupported(format: &str, option: &str, entry: &str, value: &str) -> bool {
     let on = value.eq_ignore_ascii_case("true");
     match format {
-        "json" => {
-            on && entry == "to_json"
-                && matches!(option, "pretty" | "writeNonAsciiCharacterAsCodePoint")
-        }
         "xml" => {
             on && entry != "schema_of_xml"
                 && matches!(option, "excludeAttribute" | "ignoreNamespace")

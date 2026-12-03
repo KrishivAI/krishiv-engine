@@ -1608,7 +1608,7 @@ async fn a_compressed_sql_command_runs_and_unsupported_forms_are_refused() {
     };
     let r = collect(&run.channel, request(plan)).await.expect("runs");
     assert!(matches!(sql_result(&r).rel_type, Some(RelType::Sql(_))));
-    // Parameters are refused up front (golden-pending: group 4).
+    // A parameter must be a literal (or a constructor of literals).
     let mut with_args = sql_command("SELECT ?");
     if let Some(OpType::Command(c)) = &mut with_args.op_type
         && let Some(pb::command::CommandType::SqlCommand(s)) = &mut c.command_type
@@ -1619,7 +1619,7 @@ async fn a_compressed_sql_command_runs_and_unsupported_forms_are_refused() {
         }
     }
     let e = collect(&run.channel, request(with_args)).await.unwrap_err();
-    assert_eq!(error_class(&e), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert_eq!(error_class(&e), "INVALID_SQL_ARG");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

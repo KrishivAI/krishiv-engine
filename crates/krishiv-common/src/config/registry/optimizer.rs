@@ -143,6 +143,24 @@ pub static ROLLUP_FROM_PARENT: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Each grouping set computed from its parent set is finalised on its own
+/// rows, with no aggregate above the union of the sets
+/// (`krishiv.optimizer.rollupFinalizePerSet`, perf lever F-C2b).
+pub static ROLLUP_FINALIZE_PER_SET: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.rollupFinalizePerSet",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "When `krishiv.optimizer.rollupFromParent` computes the grouping sets from their parent \
+          sets, aggregate each set to one row per group and compute the results row by row, \
+          instead of merging the union of all sets again by every grouping key (TPC-DS q67). \
+          Results are the same either way; `false` turns it off. The plan it builds needs workers \
+          of 0.3.1 or later: set it to false while workers older than 0.3.1 are live.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
 /// Instances of one CTE that differ only in a group key compared with a
 /// literal share one computation over all the literals
 /// (`krishiv.optimizer.shareLiteralInstances`, perf-1 lever A).
