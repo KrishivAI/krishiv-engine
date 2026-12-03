@@ -784,6 +784,57 @@ async fn distinct_map_orders_count_alike_at_the_merge_and_in_series() {
     }
 }
 
+/// Fused from written phases with no map-order boundary (an older plan), the
+/// aggregation sorts map entries as those phases do, at the merge and in
+/// series: the two orders count once.
+#[tokio::test]
+async fn distinct_without_the_map_order_boundary_sorts_as_written() {
+    use crate::physical::{AggregatePlan, aggregate_spec, distinct_phases};
+
+    let (s, b) = two_orders();
+    let sp = spec(
+        &s,
+        vec![0],
+        vec![agg(&Count, 1, &s), AggregateExpr::count_star("c")],
+    );
+    for at_merge in [true, false] {
+        let plan = crate::aggregate::distinct_plan_keeping(
+            scan(&s, b.clone()),
+            sp.clone(),
+            &[true, false],
+            at_merge,
+            false,
+        )
+        .unwrap();
+        let o = Opts {
+            slots: 4,
+            seed: None,
+            ..Opts::default()
+        };
+        let (out, _) = exec_with(plan, o, true).await.unwrap();
+        assert_eq!(rows(&out), ["1|1|2"], "at the merge: {at_merge}");
+    }
+    // The written phases agree.
+    let single = AggregatePlan {
+        group_by: vec![0],
+        aggregates: vec![agg(&Count, 1, &s)],
+        distinct: vec![true],
+        output: AggregateOutput::Final,
+        unique_keys: false,
+        unsorted_map_keys_from: None,
+    };
+    let env =
+        crate::planner::eval::EvalEnv::new(&krishiv_common::config::Config::new(), "t".into());
+    let mut input = scan(&s, b);
+    let mut input_schema = s;
+    for phase in &distinct_phases(&single, false).unwrap() {
+        let sp = aggregate_spec(&input_schema, phase, &env, None);
+        input_schema = sp.output_schema().unwrap();
+        input = node(input, sp);
+    }
+    assert_eq!(run_rows(input).await, ["1|1"]);
+}
+
 /// The three phases a plan around an exchange runs as written also keep both
 /// orders, from the boundary the plan carries.
 #[tokio::test]

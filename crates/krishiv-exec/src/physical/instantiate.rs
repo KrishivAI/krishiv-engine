@@ -691,7 +691,11 @@ pub(crate) fn fused_aggregate<'p>(
     else {
         return None;
     };
-    if p.output != AggregateOutput::Partial || final_of(p).ok().as_ref() != Some(aggregate) {
+    // Fused, a partial keeping map entry order would not merge as `final_of`'s phase does.
+    if p.output != AggregateOutput::Partial
+        || p.unsorted_map_keys_from.is_some()
+        || final_of(p).ok().as_ref() != Some(aggregate)
+    {
         return None;
     }
     Some((
@@ -792,12 +796,12 @@ pub(crate) fn distinct_phases(
 
 /// `Final ← PartialMerge ← Exchange(Hash | Single) ← Partial`, the phases
 /// [`distinct_phases`] plans, as the one aggregation they came from: the node
-/// the partial node, the node below it and that aggregation. `None` for any
-/// other shape.
+/// the partial node, the node below it, that aggregation and whether the phases
+/// keep map entry order (the fused plan must too). `None` for any other shape.
 pub(crate) fn fused_distinct<'p>(
     last: &AggregatePlan,
     input: &'p PhysNode,
-) -> Option<(&'p PhysNode, &'p PhysNode, AggregatePlan)> {
+) -> Option<(&'p PhysNode, &'p PhysNode, AggregatePlan, bool)> {
     let PhysNode::Aggregate {
         input: exchange,
         aggregate: merge,
@@ -854,6 +858,7 @@ pub(crate) fn fused_distinct<'p>(
         partial,
         below.as_ref(),
         single,
+        first.unsorted_map_keys_from.is_some(),
     ))
 }
 
@@ -1293,17 +1298,20 @@ impl Instantiation<'_> {
                 {
                     return self.fused(n, partial, below, &fused);
                 }
-                if let Some((partial, below, single)) = fused_distinct(aggregate, input) {
+                if let Some((partial, below, single, keep_map_order)) =
+                    fused_distinct(aggregate, input)
+                {
                     if self.worker.fuse_aggregates {
                         let input = self.node(below)?;
                         let spec =
                             aggregate_spec(&input.schema, &single, &self.env, self.spill.clone());
                         let schema = spec.output_schema()?;
-                        let node = crate::aggregate::distinct_plan_with(
+                        let node = crate::aggregate::distinct_plan_keeping(
                             input.node,
                             spec,
                             &single.distinct,
                             self.worker.distinct_count_at_merge(),
+                            keep_map_order,
                         )?;
                         return Ok(Built { node, schema });
                     }

@@ -116,6 +116,7 @@ pub(crate) use finalize::{FinalizeCall, FinalizeItem, FinalizeProject};
 pub(crate) use hll::precision_for;
 pub(crate) use moments::arity;
 pub(crate) use node::distinct_count_at_merge;
+pub(crate) use node::distinct_plan_keeping;
 pub use node::{AggregateNode, PartialNode, distinct_plan, distinct_plan_with, union_distinct};
 pub(crate) use observe::{CollectMetrics, Finalizer};
 pub(crate) use output_filter::{OutputBound, OutputFilter};

@@ -66,6 +66,12 @@ fn an_ordinal_counts_added_sort_columns_when_not_prioritized() -> R {
         ("SELECT a FROM u ORDER BY 3, e, c, b", [3, 1, 2, 4]),
         ("SELECT a FROM u ORDER BY 4, e, c, b", [4, 1, 2, 3]),
         ("SELECT a FROM u ORDER BY 2, e, c", [3, 1, 2, 4]),
+        // A key over the aggregate below a `HAVING` still resolves when the
+        // ordinals fit the select list (Spark 4.2.0 local run).
+        (
+            "SELECT a FROM u GROUP BY a HAVING a > 0 ORDER BY sum(b), 1",
+            [2, 3, 1, 4],
+        ),
     ] {
         assert_eq!(first_column(&s, sql), Ok(rows.to_vec()), "{sql}");
     }
@@ -75,6 +81,10 @@ fn an_ordinal_counts_added_sort_columns_when_not_prioritized() -> R {
         ("SELECT a FROM u ORDER BY a, 2", "[1, 1]"),
         ("SELECT a FROM u ORDER BY 'b', 2", "[1, 1]"),
         ("SELECT max(a) FROM u GROUP BY b ORDER BY b, 2", "[1, 1]"),
+        (
+            "SELECT a FROM u GROUP BY a HAVING a > 0 ORDER BY sum(b), 2",
+            "[1, 1]",
+        ),
     ] {
         let (class, message) = first_column(&s, sql).expect_err(sql);
         assert_eq!(class, "ORDER_BY_POS_OUT_OF_RANGE", "{sql}");

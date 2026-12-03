@@ -124,9 +124,17 @@ fn a_validation_input_never_runs() {
 /// `rows`, under the phases [`super::distinct_phases`] plans for `single`,
 /// around a hash exchange.
 fn written(single: &super::AggregatePlan) -> (crate::physical::PhysNode, super::AggregatePlan) {
+    written_keeping(single, false)
+}
+
+/// [`written`] with the phases' map-order policy `keep_map_order`.
+fn written_keeping(
+    single: &super::AggregatePlan,
+    keep_map_order: bool,
+) -> (crate::physical::PhysNode, super::AggregatePlan) {
     use crate::physical::{ExchangeId, ExchangePlan, Partitioning, PhysNode, RangeNode};
 
-    let [first, merge, last] = super::distinct_phases(single, false).unwrap();
+    let [first, merge, last] = super::distinct_phases(single, keep_map_order).unwrap();
     let rows = PhysNode::Range(RangeNode {
         start: 0,
         end: 10,
@@ -175,7 +183,8 @@ fn single() -> super::AggregatePlan {
 fn written_distinct_phases_fuse_back_into_their_aggregation() {
     let single = single();
     let (merge, last) = written(&single);
-    let (partial, below, fused) = super::fused_distinct(&last, &merge).unwrap();
+    let (partial, below, fused, keep) = super::fused_distinct(&last, &merge).unwrap();
+    assert!(!keep);
     assert_eq!(fused, single);
     assert!(matches!(below, crate::physical::PhysNode::Range(_)));
     assert!(matches!(
@@ -189,6 +198,64 @@ fn written_distinct_phases_fuse_back_into_their_aggregation() {
     assert_eq!(merged.group_by, [0, 1]);
     assert_eq!(final_.group_by, [0]);
     assert_eq!(final_.aggregates[0].args, [1]);
+}
+
+/// The fusion reports the written phases' map-order policy, so the fused plan
+/// groups the distinct arguments as they do.
+#[test]
+fn fused_distinct_reports_the_written_map_order_policy() {
+    let single = single();
+    for keep in [false, true] {
+        let (merge, last) = written_keeping(&single, keep);
+        let (_, _, fused, kept) = super::fused_distinct(&last, &merge).unwrap();
+        assert_eq!(fused, single);
+        assert_eq!(kept, keep);
+    }
+}
+
+/// A partial phase keeping map entry order under a final phase that sorts
+/// (the only final phase [`super::final_of`] writes) is run as written: fused,
+/// the partial's grouping would keep two groups the final merges into one.
+#[test]
+fn a_partial_keeping_map_order_does_not_fuse_with_its_final() {
+    use crate::aggregate::{AggregateExpr, AggregateFunction as F, AggregateOutput};
+    use crate::physical::{ExchangeId, ExchangePlan, Partitioning, PhysNode, RangeNode};
+    use arrow_schema::DataType;
+
+    let exchange = |unsorted: Option<usize>| {
+        let partial = super::AggregatePlan {
+            unsorted_map_keys_from: unsorted,
+            group_by: vec![0],
+            aggregates: vec![AggregateExpr::new(F::Count, 0, DataType::Int64, "c")],
+            distinct: vec![false],
+            output: AggregateOutput::Partial,
+            unique_keys: false,
+        };
+        let last = super::final_of(&partial).unwrap();
+        let rows = PhysNode::Range(RangeNode {
+            start: 0,
+            end: 10,
+            step: 1,
+            num_slices: None,
+            output: krishiv_plan::AttrId(0),
+        });
+        let moved = PhysNode::Exchange(ExchangePlan {
+            id: ExchangeId(0),
+            input: Box::new(PhysNode::Aggregate {
+                input: Box::new(rows),
+                aggregate: partial,
+            }),
+            partitioning: Partitioning::Single,
+            filters: Vec::new(),
+            schema: None,
+        });
+        (moved, last)
+    };
+    let (moved, last) = exchange(None);
+    assert!(super::fused_aggregate(&last, &moved).is_some());
+    let (moved, last) = exchange(Some(0));
+    assert_eq!(last.unsorted_map_keys_from, None);
+    assert!(super::fused_aggregate(&last, &moved).is_none());
 }
 
 /// Any change to one phase is a plan instantiation runs as written.

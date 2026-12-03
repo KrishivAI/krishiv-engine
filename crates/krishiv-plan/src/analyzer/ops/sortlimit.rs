@@ -234,14 +234,21 @@ impl Resolver<'_> {
                             );
                         }
                     }
+                    // Only when an ordinal needs those columns: ordinals within the select list
+                    // count the same either way, and the key may still resolve against an
+                    // aggregate below (`HAVING ... ORDER BY sum(b), 1`), as it did before.
                     let total = c.out.len() + added.len();
-                    let fits = order.iter().all(|o| match &o.expr.node {
-                        ExprNode::Literal(Literal::Integer(n)) => {
-                            usize::try_from(*n).is_ok_and(|n| (1..=total).contains(&n))
-                        }
-                        _ => true,
-                    });
-                    if fits {
+                    let ordinal = |o: &SortOrder| match &o.expr.node {
+                        ExprNode::Literal(Literal::Integer(n)) => usize::try_from(*n).ok(),
+                        _ => None,
+                    };
+                    let fits = order
+                        .iter()
+                        .all(|o| ordinal(o).is_none_or(|n| (1..=total).contains(&n)));
+                    let needs_added = order
+                        .iter()
+                        .any(|o| ordinal(o).is_some_and(|n| n > c.out.len()));
+                    if fits && needs_added {
                         return Err(e);
                     }
                     &c.out[..]
