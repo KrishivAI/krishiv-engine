@@ -762,12 +762,12 @@ class SparkSession:
 
     @property
     def readStream(self) -> Any:
-        """Not available: streaming reads are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming reads are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("SparkSession.readStream (streaming)")
 
     @property
     def streams(self) -> Any:
-        """Not available: streaming queries are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming queries are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("SparkSession.streams (streaming)")
 
     @property

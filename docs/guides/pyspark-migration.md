@@ -124,6 +124,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`NEAREST BY` joins run as a ranked cross join](../concepts/known-differences.md#nearest-by-joins-run-as-a-ranked-cross-join) |
 | [Malformed records in `from_json` and `from_xml`](../concepts/known-differences.md#malformed-records-in-from_json-and-from_xml) |
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
+| [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
+| [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 
 ## Where it runs
 
