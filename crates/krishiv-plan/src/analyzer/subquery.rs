@@ -422,7 +422,17 @@ pub(super) fn typed(e: &Expr) -> (Option<DataType>, bool) {
         ) => (Some(c.data_type.clone()), c.nullable),
         ExprNode::Resolved(ResolvedExpr::Function(f)) => (Some(f.data_type.clone()), f.nullable),
         ExprNode::Literal(v) => (literal_type(v), matches!(v, Literal::Null(_))),
-        ExprNode::Cast { expr, to, .. } => (Some(to.clone()), typed(expr).1),
+        ExprNode::Cast { expr, to, mode } => {
+            let (from, nullable) = typed(expr);
+            let adds = from.is_some_and(|from| {
+                if *mode == crate::CastMode::Try {
+                    super::coerce::try_nullable(&from, to)
+                } else {
+                    super::coerce::force_nullable(&from, to)
+                }
+            });
+            (Some(to.clone()), nullable || adds)
+        }
         ExprNode::Window(w) => typed(&w.function),
         _ => (None, true),
     }

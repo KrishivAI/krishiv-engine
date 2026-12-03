@@ -17,6 +17,9 @@ set -euo pipefail
 bin=$1
 [ -x "$bin" ] || { echo "::error::$bin is not an executable"; exit 1; }
 work=$(mktemp -d)
+# Git Bash on Windows: `mktemp` and `pwd` give MSYS paths (`/tmp/...`, `/d/a/...`), which a native Python or uv
+# reads as another place; hand them the Windows spelling (`C:/...`). Elsewhere the paths are the same.
+native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
 pid=
 cleanup() {
   if [ -n "$pid" ]; then
@@ -64,7 +67,7 @@ code=$(curl --silent --max-time 10 -o /dev/null -w '%{http_code}' "$base/")
 [ "$code" = 200 ] || { echo "::error::GET / on the UI port answered $code"; exit 1; }
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-SMOKE_REMOTE=${connect%%\?*} SMOKE_DIR="$work" limit 300 uv run --quiet --frozen --project "$repo/bench" python -I - <<'PY'
+SMOKE_REMOTE=${connect%%\?*} SMOKE_DIR="$(native "$work")" limit 300 uv run --quiet --frozen --project "$(native "$repo/bench")" python -I - <<'PY'
 import os
 from pyspark.sql import SparkSession
 

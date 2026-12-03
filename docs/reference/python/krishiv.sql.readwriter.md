@@ -90,10 +90,11 @@ Not supported: the engine reads no ORC (`KRISHIV_UNSUPPORTED_FEATURE`).
 ### `parquet`
 
 ```python
-def parquet(self, *paths: str) -> DataFrame
+def parquet(self, *paths: str, **options: object) -> DataFrame
 ```
 
-Reads Parquet file(s) at `paths`.
+Reads Parquet file(s) at `paths`. As PySpark's: only the options below are read from
+`options`, and one given as `None` is not set.
 
 ### `schema`
 

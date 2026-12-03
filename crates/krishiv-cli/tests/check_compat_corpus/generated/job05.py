@@ -2,8 +2,9 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.kll_sketch_agg_bigint("a"), F.col("b"))
-df = df.select(F.legacy_fn_9("a"), F.col("b"))
-df = spark.sql("SELECT reflect(a) FROM t5")
-df = spark.sql("SELECT typeof(a) FROM t5")
-df = df.select(F.sinh("a"), F.col("b"))
+df = spark.sql("SELECT approx_top_k(a) FROM t5")
+df = spark.sql("SELECT xpath_int(a) FROM t5")
+df = df.select(F.java_method("a"), F.col("b"))
+df = df.select(F.regexp_count("a"), F.col("b"))
+df = df.select(F.sqrt("a"), F.col("b"))
+df = df.select(F.schema_of_avro("a"), F.col("b"))
