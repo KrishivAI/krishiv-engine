@@ -154,6 +154,9 @@ pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> St
             )
         }
         ExprNode::Resolved(ResolvedExpr::StateInput { .. }) => k.join(", "),
+        ExprNode::Resolved(ResolvedExpr::FinalizeState { function, .. }) => {
+            format!("finalize({}, {})", function.id.name(), k.join(", "))
+        }
         ExprNode::Field { name, .. } | ExprNode::Resolved(ResolvedExpr::Field { name, .. }) => {
             format!("{}.{}", k[0], name)
         }

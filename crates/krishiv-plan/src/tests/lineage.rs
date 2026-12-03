@@ -153,6 +153,7 @@ fn nodes_an_analyzed_plan_never_holds_are_internal_errors() {
             keys: Vec::new(),
             aggregates: Vec::new(),
             states: Vec::new(),
+            merged: false,
         })
     });
     let unresolved = with_root(&a, |_| {

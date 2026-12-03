@@ -71,7 +71,8 @@ pub(crate) use instantiate::node_ids;
 pub(crate) use instantiate::{
     Detached, LoopRun, Unbuilt, Values, aggregate_node, aggregate_spec, compile_all,
     distinct_phases, expand_op, filter_op, final_of, generate_op, group_limit_op, hash_join,
-    nested_loop_join, project_op, replicate_op, scan_filter, sort_merge_join, sort_op, top_n_op,
+    merge_of, nested_loop_join, project_node_op, project_op, replicate_op, scan_filter,
+    sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
     ExchangeInput, SpillScopes, TaskSpec, WorkerContext, exchange_schemas, instantiate,
@@ -914,6 +915,14 @@ pub struct AggregatePlan {
     pub distinct: Vec<bool>,
     /// Final results or partial states.
     pub output: AggregateOutput,
+    /// One output row per key over the whole input (a merged partial
+    /// aggregate, design F-C2b): set by the planner on the plan that emits
+    /// the merged rows. Only a [`HashAggregate`](crate::aggregate::HashAggregate)
+    /// breaker keeps the promise (its finalize merges the drivers' tables and
+    /// its disk phase the spilled runs by key); instantiation refuses any
+    /// other lowering of such a plan, a flushing or bypassing
+    /// [`PartialAggregate`](crate::aggregate::PartialAggregate) included.
+    pub unique_keys: bool,
 }
 
 /// The conjuncts of a join's residual filter, over probe then build
@@ -1324,7 +1333,7 @@ plan_data!(
     }
 );
 plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
-plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output });
+plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output, unique_keys });
 plan_data!(struct Residual { layout, conjuncts });
 plan_data!(struct HashJoinPlan {
     probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match,

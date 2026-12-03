@@ -1683,6 +1683,9 @@ impl Resolver<'_> {
                     Column(c) | OuterColumn(c) | LambdaVar(c) => column(c),
                     ResolvedExpr::Alias { output, .. } => column(output),
                     ResolvedExpr::Function(f) => arg_type(f.data_type.clone(), f.nullable),
+                    ResolvedExpr::FinalizeState { function, .. } => {
+                        arg_type(function.data_type.clone(), function.nullable)
+                    }
                     ResolvedExpr::StateInput { raw_type, .. } => arg_type(raw_type.clone(), true),
                     ResolvedExpr::EvalMode {
                         data_type,
