@@ -536,6 +536,22 @@ impl Resolver<'_> {
                 .find_map(|(name, expr)| is_json_tuple_call(expr).then(|| name.clone())),
             _ => None,
         });
+        // `json_tuple(..) AS (k, v)` names every output.
+        let names = exprs.iter().find_map(|e| match &e.node {
+            ExprNode::MultiAlias { names, expr } if is_json_tuple_call(expr) => Some(names.clone()),
+            _ => None,
+        });
+        if let Some(names) = &names
+            && names.len() != outputs
+        {
+            return Err(AnalysisError::new(
+                UdtfAliasNumberMismatch {
+                    aliases_size: outputs.to_string(),
+                    aliases_names: names.join(","),
+                },
+                items[index].expr.origin,
+            ));
+        }
         if let Some(name) = &alias
             && outputs != 1
         {
@@ -604,9 +620,10 @@ impl Resolver<'_> {
                 continue;
             }
             for n in 0..outputs {
-                let name = match &alias {
-                    Some(name) => name.clone(),
-                    None => format!("c{n}"),
+                let name = match (&alias, &names) {
+                    (Some(name), _) => name.clone(),
+                    (None, Some(names)) => names[n].clone(),
+                    (None, None) => format!("c{n}"),
                 };
                 let output = self.attr(
                     &name,
