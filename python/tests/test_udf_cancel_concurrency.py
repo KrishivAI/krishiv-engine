@@ -149,6 +149,39 @@ def test_cancel_while_the_udf_starts_threads_ends_the_call() -> None:
     assert done.stdout.split() == ["ok"]
 
 
+SHIELD_SCRIPT = textwrap.dedent(
+    """
+    import threading
+
+    import krishiv
+    from krishiv.sql.functions import udf
+
+    original = threading.Thread.start
+
+    def start_one(x):
+        thread = threading.Thread(target=int)
+        thread.start()
+        thread.join()
+        return str(x)
+
+    spark = krishiv.session()
+    for _ in range(2):
+        print(spark.range(1).select(udf(start_one)("id").alias("y")).collect()[0].y)
+    # Wrapped once, and a thread no UDF call runs on starts as before.
+    assert threading.Thread.start.__wrapped__ is original
+    print(start_one("main"))
+    """
+)
+
+
+def test_thread_start_is_wrapped_once_and_still_starts_threads() -> None:
+    done = subprocess.run(
+        [sys.executable, "-c", SHIELD_SCRIPT], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["0", "0", "main"]
+
+
 def test_cancel_during_submit_drops_the_queued_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     submit = ThreadPoolExecutor.submit
     submitted: list[int] = []
