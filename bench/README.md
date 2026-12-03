@@ -203,6 +203,9 @@ on generated TPC-H-shaped data, is `crates/krishiv-bench-runner/tests/spill_oper
 RUSTFLAGS='-C target-cpu=x86-64-v3 -C force-frame-pointers=yes' CARGO_PROFILE_DIST_STRIP=none \
   CARGO_PROFILE_DIST_DEBUG=line-tables-only cargo build --profile dist -p krishiv-bench-runner
 uv run krishiv-bench ledger --suite tpch --sf 10 --dataset tpch-duckdb --runner ../target/dist/krishiv-bench-runner
+```
+For the PGO release runner of the gate, `cargo xtask pgo runner --keep-symbols` builds it with symbols, line tables and frame pointers (a plain `pgo runner` is stripped and `ledger` refuses it).
+```bash
 uv run krishiv-bench ledger --suite clickbench --queries q01,q02 --previous <earlier ledger>.json
 ```
 Needs `perf` and permission to use it: `perf record -g --call-graph fp -k CLOCK_MONOTONIC` requires `kernel.perf_event_paranoid` of 1 or lower (some distributions default to 3 or 4) or `CAP_PERFMON`/root. Without it the runner never prints `READY` and each query is reported as a Krishiv failure. Per query: Krishiv on a plain process (3 `PROFILE` runs, the 2nd is the wall
