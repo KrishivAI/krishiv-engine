@@ -29,11 +29,13 @@ use krishiv_sql::{
     statement_targets,
 };
 
+mod analysis_stage;
 mod intersection;
 mod own_refusals;
 mod path_prefix;
 mod statement_context;
 
+pub use analysis_stage::{AnalysisStage, StageWatch};
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};

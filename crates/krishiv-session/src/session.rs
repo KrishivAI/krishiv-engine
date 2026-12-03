@@ -1571,7 +1571,9 @@ impl Session {
         // steps: `analyze_in` runs on the deepest stacks, where the size of
         // its own future counts.
         let (analyzed, body_views, calls) = Box::pin(async {
-            let analyzed = self.state.analyzer.analyze(&plan, analysis).await;
+            let analyzed =
+                crate::access::AnalysisStage::scope(self.state.analyzer.analyze(&plan, analysis))
+                    .await;
             (
                 analyzed,
                 self.authorize_body_reads(env).await,

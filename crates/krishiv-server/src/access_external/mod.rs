@@ -13,9 +13,10 @@
 //!   [`PREFETCH_LIFETIME`] and until the next prefetch, and asks the service on its own
 //!   otherwise. Nothing else is cached, so a change in the service applies from the next stage
 //!   of analysis. A `check` whose answer reports another policy version than the stage's earlier
-//!   answers drops the stage's prefetched answers, and until the next prefetch the session's
+//!   answers drops the stage's prefetched answers, and until the next prefetch the analysis'
 //!   `version()` is untrusted: no analysis that took allows from two versions is fingerprinted
-//!   with either.
+//!   with either. This state is kept per analysis (`krishiv_session::AnalysisStage`), so two
+//!   analyses running at once in one session never clear each other's.
 //! - The policy version is the service's (highest seen); while there is no trusted one (none
 //!   reported, a 0, or the last call failed) each `version()` is a fresh value, so no analysis or
 //!   cached relation keyed by it is reused.
@@ -50,7 +51,8 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use krishiv_access_proto as pb;
 use krishiv_session::{
-    AccessDecision, AccessPolicy, PolicyVersion, Principal, Privilege, Securable,
+    AccessDecision, AccessPolicy, AnalysisStage, PolicyVersion, Principal, Privilege, Securable,
+    StageWatch,
 };
 use tonic::transport::Channel;
 
@@ -167,9 +169,7 @@ impl ExternalAccess {
     pub fn policy(self: &Arc<Self>) -> ExternalPolicy {
         ExternalPolicy {
             access: Arc::clone(self),
-            memo: Mutex::new(HashMap::new()),
-            stage: AtomicU64::new(0),
-            answered: Mutex::new(Answered::default()),
+            stages: Mutex::new(Stages::default()),
         }
     }
 
@@ -427,16 +427,53 @@ fn principal_key(principal: &Principal) -> Vec<u8> {
 /// One session's `external` policy (see the module docs).
 pub struct ExternalPolicy {
     access: Arc<ExternalAccess>,
-    /// Prefetched decisions, each answering one `check` within [`PREFETCH_LIFETIME`].
-    memo: Mutex<HashMap<MemoKey, (bool, Instant)>>,
-    /// The latest prefetch's number, read and written under the `memo` lock: a prefetch stores
-    /// its answers only if no later one started while it waited for the service.
-    stage: AtomicU64,
-    /// The policy versions this stage's answers came from. Lock order: `memo`, then this.
-    answered: Mutex<Answered>,
+    /// The state of each analysis stage, one lock for all of it.
+    stages: Mutex<Stages>,
 }
 
-/// The policy versions of one stage's answers, reset by each prefetch.
+/// What one analysis (an [`AnalysisStage`]) has prefetched and been answered: kept per analysis,
+/// so two analyses running at once in one session never reset each other's (CodeRabbit on #1113:
+/// a second analysis' prefetch cleared the first's `mixed` between its checks and its
+/// fingerprint).
+#[derive(Debug, Default)]
+struct Stage {
+    /// Prefetched decisions, each answering one `check` within [`PREFETCH_LIFETIME`].
+    memo: HashMap<MemoKey, (bool, Instant)>,
+    /// The latest prefetch's number: a prefetch stores its answers only if no later one of the
+    /// same analysis started while it waited for the service.
+    prefetches: u64,
+    /// The policy versions the stage's answers came from.
+    answered: Answered,
+}
+
+/// The stages of one session: the one of checks made outside any analysis (a statement's write
+/// checks; reset by each prefetch made there, as the session's `fresh_access_stage` does), and
+/// one per running analysis, dropped once it ended.
+#[derive(Debug, Default)]
+struct Stages {
+    outside: Stage,
+    analyses: HashMap<u64, (StageWatch, Stage)>,
+}
+
+impl Stages {
+    /// The stage of `analysis`, made when it is first asked for; ended analyses are forgotten
+    /// then, so the map holds only the analyses still running.
+    fn of(&mut self, analysis: Option<&AnalysisStage>) -> &mut Stage {
+        let Some(analysis) = analysis else {
+            return &mut self.outside;
+        };
+        if !self.analyses.contains_key(&analysis.id()) {
+            self.analyses.retain(|_, (watch, _)| !watch.ended());
+        }
+        &mut self
+            .analyses
+            .entry(analysis.id())
+            .or_insert_with(|| (analysis.watch(), Stage::default()))
+            .1
+    }
+}
+
+/// The policy versions of one stage's answers, reset by each prefetch of that stage.
 #[derive(Debug, Default)]
 struct Answered {
     /// The version the stage's first kept answer reported.
@@ -460,40 +497,35 @@ impl ExternalPolicy {
         &self.access
     }
 
-    fn memo(&self) -> std::sync::MutexGuard<'_, HashMap<MemoKey, (bool, Instant)>> {
-        self.memo
+    fn stages(&self) -> std::sync::MutexGuard<'_, Stages> {
+        self.stages
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn answered(&self) -> std::sync::MutexGuard<'_, Answered> {
-        self.answered
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Records the version a `check` answer reported. When it differs from the stage's earlier
-    /// answers, the policy changed while the stage was analysed: the prefetched answers left (of
-    /// the replaced version) are dropped, so each later `check` asks the service, and the stage
-    /// is marked mixed until the next prefetch.
-    fn observe(&self, v: u64) {
+    /// Records the version a `check` answer of `analysis` reported. When it differs from the
+    /// stage's earlier answers, the policy changed while the stage was analysed: the prefetched
+    /// answers left (of the replaced version) are dropped, so each later `check` asks the
+    /// service, and the stage is marked mixed until its next prefetch.
+    fn observe(&self, analysis: Option<&AnalysisStage>, v: u64) {
         let changed = {
-            let mut answered = self.answered();
-            match answered.version {
+            let mut stages = self.stages();
+            let stage = stages.of(analysis);
+            match stage.answered.version {
                 None => {
-                    answered.version = Some(v);
+                    stage.answered.version = Some(v);
                     false
                 }
                 Some(seen) if seen != v => {
-                    answered.version = Some(v);
-                    answered.mixed = true;
+                    stage.answered.version = Some(v);
+                    stage.answered.mixed = true;
+                    stage.memo.clear();
                     true
                 }
                 Some(_) => false,
             }
         };
         if changed {
-            self.memo().clear();
             tracing::warn!(
                 target: "krishiv::access",
                 provider = "external",
@@ -502,9 +534,9 @@ impl ExternalPolicy {
         }
     }
 
-    /// The prefetched decision for a pair, taken (it answers once), if still fresh.
-    fn take(&self, key: &MemoKey) -> Option<bool> {
-        let (allow, at) = self.memo().remove(key)?;
+    /// The prefetched decision of `analysis` for a pair, taken (it answers once), if still fresh.
+    fn take(&self, analysis: Option<&AnalysisStage>, key: &MemoKey) -> Option<bool> {
+        let (allow, at) = self.stages().of(analysis).memo.remove(key)?;
         (at.elapsed() < PREFETCH_LIFETIME).then_some(allow)
     }
 }
@@ -523,8 +555,10 @@ impl AccessPolicy for ExternalPolicy {
     fn version(&self) -> PolicyVersion {
         self.access.refresh_version();
         // An analysis that took allows from two policy versions is fingerprinted with neither
-        // (review: one version per analysis), so it is never reused.
-        if self.answered().mixed {
+        // (review: one version per analysis), so it is never reused. Asked of the current
+        // analysis' own stage: another analysis' prefetch never clears it.
+        let analysis = AnalysisStage::current();
+        if self.stages().of(analysis.as_ref()).answered.mixed {
             return self.access.untrusted_version();
         }
         self.access.current_version()
@@ -543,14 +577,15 @@ impl AccessPolicy for ExternalPolicy {
             {
                 return Ok(decision(false));
             }
+            let analysis = AnalysisStage::current();
             let key = memo_key(&principal_key(principal), securable, privilege);
-            if let Some(allow) = self.take(&key) {
+            if let Some(allow) = self.take(analysis.as_ref(), &key) {
                 return Ok(decision(allow));
             }
             let item = [(securable.clone(), privilege)];
             let (answers, version, _) = self.access.decide_versioned(principal, &item).await;
             if let Some(v) = version {
-                self.observe(v);
+                self.observe(analysis.as_ref(), v);
             }
             Ok(decision(answers.first().copied().unwrap_or(false)))
         })
@@ -566,14 +601,20 @@ impl AccessPolicy for ExternalPolicy {
         items: &'a [(Securable, Privilege)],
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            // Each prefetch replaces what an earlier stage left: an answer never outlives the stage
-            // that fetched it (review m2), and a prefetch that a later one overtook while it
-            // waited for the service stores nothing.
-            let stage = {
-                let mut memo = self.memo();
-                memo.clear();
-                *self.answered() = Answered::default();
-                self.stage.fetch_add(1, Ordering::Relaxed) + 1
+            // Each prefetch replaces what an earlier stage of the same analysis left: an answer
+            // never outlives the stage that fetched it (review m2), and a prefetch that a later
+            // one of the analysis overtook while it waited for the service stores nothing.
+            // Another analysis' state is never touched.
+            let analysis = AnalysisStage::current();
+            let number = {
+                let mut stages = self.stages();
+                let stage = stages.of(analysis.as_ref());
+                let number = stage.prefetches + 1;
+                *stage = Stage {
+                    prefetches: number,
+                    ..Stage::default()
+                };
+                number
             };
             if !convert::known_principal(principal) {
                 return;
@@ -590,11 +631,12 @@ impl AccessPolicy for ExternalPolicy {
                 self.access.decide_versioned(principal, &asked).await;
             let id = principal_key(principal);
             let now = Instant::now();
-            let mut memo = self.memo();
-            if self.stage.load(Ordering::Relaxed) != stage {
+            let mut stages = self.stages();
+            let stage = stages.of(analysis.as_ref());
+            if stage.prefetches != number {
                 return;
             }
-            memo.clear();
+            stage.memo.clear();
             // Answers from two policy versions (the policy changed between the calls of a large
             // stage) are not kept: each `check` then asks the service itself, so no allow of a
             // replaced version authorizes an analysis fingerprinted with the new one.
@@ -606,9 +648,11 @@ impl AccessPolicy for ExternalPolicy {
                 );
                 return;
             }
-            self.answered().version = version;
+            stage.answered.version = version;
             for ((securable, privilege), allow) in asked.into_iter().zip(answers).take(MEMO_LIMIT) {
-                memo.insert(memo_key(&id, &securable, privilege), (allow, now));
+                stage
+                    .memo
+                    .insert(memo_key(&id, &securable, privilege), (allow, now));
             }
         })
     }

@@ -1038,3 +1038,100 @@ async fn the_debug_form_hides_the_token() {
     let shown = format!("{:?} {:?}", s.access, s.access.policy());
     assert!(!shown.contains("Canary-token-91c2"), "{shown}");
 }
+
+/// Two analyses running at once in one session keep their own stage (CodeRabbit on #1113): the
+/// second one's prefetch neither clears the first's mixed versions, so the first is still
+/// fingerprinted untrusted, nor takes the first's prefetched answers.
+#[tokio::test]
+async fn a_second_analysis_never_resets_the_first() {
+    let s = serve(Mode::Revoke, None).await;
+    let policy = Arc::new(s.access.policy());
+    let items: Vec<_> = ["t0", "t1"]
+        .iter()
+        .map(|t| (table(t), Privilege::Select))
+        .collect();
+    let (to_b, b_waits) = tokio::sync::oneshot::channel::<()>();
+    let (to_a, a_waits) = tokio::sync::oneshot::channel::<()>();
+    let a = {
+        let policy = Arc::clone(&policy);
+        let items = items.clone();
+        AnalysisStage::scope(async move {
+            policy.prefetch(&ana(), &items).await;
+            // Version 41 from the prefetch, then 42 from a pair it did not ask: mixed.
+            assert!(allowed(
+                &policy
+                    .check(&ana(), &table("t0"), Privilege::Select)
+                    .await
+                    .unwrap()
+            ));
+            assert!(!allowed(
+                &policy
+                    .check(&ana(), &table("t2"), Privilege::Select)
+                    .await
+                    .unwrap()
+            ));
+            let _ = to_b.send(());
+            let _ = a_waits.await;
+            // B prefetched meanwhile; A's own stage is still mixed.
+            policy.version()
+        })
+    };
+    let b = {
+        let policy = Arc::clone(&policy);
+        AnalysisStage::scope(async move {
+            let _ = b_waits.await;
+            policy.prefetch(&ana(), &items[..1]).await;
+            let v = policy.version();
+            let _ = to_a.send(());
+            v
+        })
+    };
+    let (va, vb) = tokio::join!(a, b);
+    assert_ne!(va.0 & (1 << 63), 0, "A took allows of two versions: {va:?}");
+    assert_eq!(vb.0, 42, "B's stage is one version");
+    // Outside any analysis nothing of A's or B's is seen.
+    assert_eq!(policy.version().0, 42);
+}
+
+/// A prefetch of one analysis does not serve another's checks, and an ended analysis' stage is
+/// forgotten once another one starts.
+#[tokio::test]
+async fn a_prefetch_answers_only_its_own_analysis() {
+    let s = serve(Mode::Rule, None).await;
+    let policy = s.access.policy();
+    let items = [(table("t0"), Privilege::Select)];
+    AnalysisStage::scope(async {
+        policy.prefetch(&ana(), &items).await;
+        assert_eq!(s.requests().len(), 1);
+        AnalysisStage::scope(async {
+            let d = policy
+                .check(&ana(), &table("t0"), Privilege::Select)
+                .await
+                .unwrap();
+            assert!(allowed(&d));
+            assert_eq!(
+                s.requests().len(),
+                2,
+                "another analysis asks the service itself"
+            );
+        })
+        .await;
+        let d = policy
+            .check(&ana(), &table("t0"), Privilege::Select)
+            .await
+            .unwrap();
+        assert!(allowed(&d));
+        assert_eq!(
+            s.requests().len(),
+            2,
+            "its own analysis takes the prefetched answer"
+        );
+    })
+    .await;
+    AnalysisStage::scope(async { policy.version() }).await;
+    assert_eq!(
+        policy.stages().analyses.len(),
+        1,
+        "only the analysis that started last is kept"
+    );
+}
