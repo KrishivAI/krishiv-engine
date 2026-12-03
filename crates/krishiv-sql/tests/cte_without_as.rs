@@ -43,4 +43,12 @@ fn a_column_list_still_reads_as_one() {
         ctes("WITH c (a) (SELECT 1) SELECT * FROM c"),
         [("c".into(), 1)]
     );
+    assert_eq!(
+        ctes("WITH c (select) AS (SELECT 1) SELECT * FROM c"),
+        [("c".into(), 1)]
+    );
+    assert_eq!(
+        ctes("WITH c (map, values) (SELECT 1, 2) SELECT * FROM c"),
+        [("c".into(), 2)]
+    );
 }

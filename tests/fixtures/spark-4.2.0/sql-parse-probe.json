@@ -660,6 +660,101 @@
    "conf": {}
   },
   {
+   "sql": "WITH c (SELECT 1) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c ((SELECT 1)) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (VALUES 1) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (TABLE t) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (FROM t) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (SELECT 1), d (SELECT 2) SELECT * FROM c, d",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (a) (SELECT 1) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (a, b) AS (SELECT 1, 2) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (select) AS (SELECT 1) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (values) AS (SELECT 1) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (table) AS (SELECT 1) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (from) AS (SELECT 1) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (with, map) AS (SELECT 1, 2) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (select) (SELECT 1) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (map) (SELECT 1) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "WITH c (reduce, a) AS (SELECT 1, 2) SELECT * FROM c",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "SELECT * FROM VALUES (1) AS (select)",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "SELECT * FROM VALUES (1) AS (values)",
+   "parses": true,
+   "conf": {}
+  },
+  {
+   "sql": "SELECT * FROM VALUES (1) AS t (select)",
+   "parses": true,
+   "conf": {}
+  },
+  {
    "sql": "SELECT * FROM order",
    "parses": true,
    "conf": {}

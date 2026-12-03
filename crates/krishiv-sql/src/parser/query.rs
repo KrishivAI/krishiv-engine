@@ -145,9 +145,12 @@ impl Parser<'_> {
         let ctes = self.comma_sep(|p| {
             let start = p.start();
             let name = p.name_part(true)?;
-            // `WITH c (SELECT 1)`: `AS` is optional, so a parenthesis that starts a
-            // query is the body, not a column list (ANTLR's prediction).
-            let columns = if p.sym_at(0, Sym::LParen) && !p.query_follows(1) {
+            // `AS` is optional, so a parenthesis is the body when it starts a query
+            // (`WITH c (SELECT 1)`) and is not only names (`WITH c (select) AS (..)`):
+            // ANTLR's prediction.
+            let columns = if p.sym_at(0, Sym::LParen)
+                && (p.ident_list_end_at(0).is_some() || !p.query_follows(1))
+            {
                 p.ident_list()?
             } else {
                 vec![]
@@ -1150,7 +1153,10 @@ impl Parser<'_> {
         let start = self.start();
         // `AS (columns)`: a column list without a table name, as in
         // `VALUES (1) AS (c)`.
-        if self.kw_at(0, "AS") && self.sym_at(1, Sym::LParen) && !self.query_follows(2) {
+        if self.kw_at(0, "AS")
+            && self.sym_at(1, Sym::LParen)
+            && (self.ident_list_end_at(1).is_some() || !self.query_follows(2))
+        {
             self.pos += 1;
             let columns = self.ident_list()?;
             return Ok(Some(TableAlias {
