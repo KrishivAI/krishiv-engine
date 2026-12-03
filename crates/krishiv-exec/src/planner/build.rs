@@ -1598,13 +1598,35 @@ impl<'a> Planner<'a> {
             }
             layout.push(id);
         }
-        let op = project_op(
+        let mut op = project_op(
             &input.schema,
             &input.layout,
             &items,
             None,
             &self.values(&prepared),
         )?;
+        // An output attribute the plan declares nullable is nullable in the
+        // batches too, though its expression is not: an alias that widens
+        // (the optimizer's `DropEmptyUnionInputs` keeps a union's nullable
+        // column over the non-null input left). Widening only; other
+        // projections keep the schema their expressions give.
+        let declared: Vec<bool> = exprs.iter().map(|e| declared_nullable(e)).collect();
+        let nullable = op
+            .schema()
+            .fields()
+            .iter()
+            .zip(&declared)
+            .any(|(f, d)| *d && !f.is_nullable())
+            .then_some(declared);
+        if let Some(nullable) = &nullable {
+            op = project_op(
+                &input.schema,
+                &input.layout,
+                &items,
+                Some(nullable),
+                &self.values(&prepared),
+            )?;
+        }
         // A site passes as each output that is its column (renamed) or a
         // widening cast of it.
         let types = |id: AttrId| column_type(&input, id);
@@ -1635,7 +1657,7 @@ impl<'a> Planner<'a> {
                 input,
                 layout,
                 items,
-                nullable: None,
+                nullable,
                 subqueries,
             },
         );
