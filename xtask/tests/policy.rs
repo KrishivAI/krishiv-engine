@@ -730,10 +730,10 @@ fn security_workflows_are_wired() {
         !licenses.contains(&"CC0-1.0"),
         "CC0-1.0 must stay out of deny.toml's global allow list"
     );
-    // Per-package exceptions, in two deliberate categories only: Rust crates, which must be
-    // exactly deny.toml's `[licenses] exceptions`, and GitHub Actions used only in CI
+    // Per-package exceptions, in deliberate categories only: Rust crates, which must be
+    // exactly deny.toml's `[licenses] exceptions`; GitHub Actions used only in CI
     // (tooling on the build runner, never distributed or linked), which must really be used
-    // by a workflow and never be a dependency of the workspace.
+    // by a workflow and never be a dependency of the workspace; and the two named lists below.
     let listed = sec
         .split("allow-dependencies-licenses: >-")
         .nth(1)
@@ -775,6 +775,32 @@ fn security_workflows_are_wired() {
         cargo, exception_crates,
         "pkg:cargo purls must be deny.toml's exceptions (plus the license-string list)"
     );
+    // A fourth, named category: PyPI packages of the Jupyter example image (never shipped in
+    // a Krishiv artifact) whose permissive compound license identifiers GitHub cannot match.
+    // The list is exact, and each package must really be pinned in that requirements file.
+    const EXAMPLE_PYPI: [&str; 6] = [
+        "cffi",
+        "defusedxml",
+        "parso",
+        "protobuf",
+        "typing-extensions",
+        "wcwidth",
+    ];
+    let pypi: Vec<&str> = purls
+        .iter()
+        .filter_map(|p| p.strip_prefix("pkg:pypi/"))
+        .collect();
+    assert_eq!(
+        pypi, EXAMPLE_PYPI,
+        "pkg:pypi purls must be the Jupyter example's"
+    );
+    let requirements = read("examples/docker-compose/jupyter/requirements.txt");
+    for name in EXAMPLE_PYPI {
+        assert!(
+            requirements.contains(&format!("\n{name}==")),
+            "{name} is a license exception but the Jupyter example does not pin it"
+        );
+    }
     let workflows: String = std::fs::read_dir(root().join(".github/workflows"))
         .unwrap()
         .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
@@ -787,7 +813,7 @@ fn security_workflows_are_wired() {
             );
         } else {
             assert!(
-                purl.starts_with("pkg:cargo/"),
+                purl.starts_with("pkg:cargo/") || purl.starts_with("pkg:pypi/"),
                 "unknown exception category: {purl}"
             );
         }
