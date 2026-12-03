@@ -207,6 +207,24 @@ fn q18_counts_match_independent_queries() {
     assert_eq!(sunk, big_orders);
 }
 
+/// The case the test below leaves out: drivers on every core and the dataflow
+/// scheduler under the same 1 MiB pool. About 1 run in 130 fails when several
+/// run at once on 4 CPUs (3 of 400, 2026-12-03); issue #1150 has the command.
+#[test]
+#[ignore = "known engine failure: UNABLE_TO_ACQUIRE_MEMORY instead of spilling (issue #1150)"]
+fn spilling_under_a_tight_limit_with_drivers_on_every_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let spill = dir.path().join("spill");
+    let s = Session::builder()
+        .config("krishiv.spill.dir", spill.to_str().unwrap())
+        .config("krishiv.memory.limit", "1m")
+        .build()
+        .unwrap();
+    common::register(&s, 16_000);
+    let df = block_on(s.sql(&query(18))).unwrap();
+    block_on(df.collect_with_profile()).unwrap();
+}
+
 /// Under a tight limit the profile reports spill bytes, in the metrics and in
 /// the text; without a limit it reports none.
 #[test]
@@ -216,7 +234,8 @@ fn spill_bytes_are_positive_under_a_tight_limit_and_zero_without() {
     let spill = dir.path().join("spill");
     let run = |limit: Option<&str>| {
         // One compute thread and the wave scheduler (see `session`): with drivers on every core, how much of the
-        // 1 MiB pool each holds depends on timing, and a query can then fail to acquire any (seen on CI runners).
+        // 1 MiB pool each holds depends on timing, and a query can then fail to acquire any (issue #1150, kept
+        // visible by the ignored test above). This test is about the spill metrics.
         let mut b = Session::builder()
             .executor(one_thread())
             .config("krishiv.spill.dir", spill.to_str().unwrap());

@@ -38,11 +38,12 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  # Warms the Rust cache of ci.yml's `test` job. A merge-queue run (ref gh-readonly-queue/...) can restore only
+  # Warms the Rust cache of ci.yml's test jobs. A merge-queue run (ref gh-readonly-queue/...) can restore only
   # its own ref's cache and the default branch's; ci.yml has no push trigger, so main never saved one and every
-  # queue run built every dependency cold ("No cache found", 73-108 min against 21 min warm). The job id must be
-  # `test` and the env the same as ci.yml's (both are part of the cache key). Libraries and bins only: that builds
-  # every dependency (shared with the integration tests) without the ~560 test executables.
+  # queue run built every dependency cold ("No cache found", 73-108 min against 21 min warm). It saves under the
+  # `test-shard` shared key that ci.yml's `test-shard` and `test-extra` restore (with a shared key the job id is not
+  # part of it), so the env must stay the same as theirs. Libraries and bins only: that builds every dependency
+  # (shared with the integration tests) without the ~560 test executables.
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 90

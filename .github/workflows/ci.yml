@@ -349,7 +349,7 @@ jobs:
     # tests, ld Bus errors; merge-queue ejections 2026-11-07/08). Line tables were not enough: on 2026-11-15 the job
     # started with 119 GB free and ended with 84 MB (#746, #756) or with ld killed by SIGBUS (#772). So the test
     # build carries no debug info (panic backtraces keep function names, not line numbers; no test reads DWARF),
-    # and the workspace run's test binaries are removed before the feature runs below build their own.
+    # and each stage's test binaries are removed before the next stage builds its own.
     env:
       CARGO_PROFILE_DEV_DEBUG: "false"
       CARGO_PROFILE_TEST_DEBUG: "false"
@@ -442,11 +442,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    # The whole workspace test build fills the runner's disk ("No space left on device" in the bench-runner spill
-    # tests, ld Bus errors; merge-queue ejections 2026-11-07/08). Line tables were not enough: on 2026-11-15 the job
-    # started with 119 GB free and ended with 84 MB (#746, #756) or with ld killed by SIGBUS (#772). So the test
-    # build carries no debug info (panic backtraces keep function names, not line numbers; no test reads DWARF),
-    # and the workspace run's test binaries are removed before the feature runs below build their own.
+    # The doctests and the runs with non-default features; the workspace tests are in `test-shard`. No debug info,
+    # as there, so this job shares the shards' cache and does not fill the runner's disk.
     env:
       CARGO_PROFILE_DEV_DEBUG: "false"
       CARGO_PROFILE_TEST_DEBUG: "false"
@@ -473,38 +470,9 @@ jobs:
       - uses: $/.github/actions/install-tool
         with:
           tool: cargo-nextest
-      # TPC-H SF 0.1 for the simulated two-worker cluster (krishiv-sim
-      # `tpch_sim`, design P2-T176 unit 2); without it the test reads the SF
-      # 0.01 fixture.
       - uses: $/.github/actions/setup-uv
-      - name: TPC-H SF 0.1 Parquet
-        run: uv run --frozen --project bench python -I tests/scripts/gen_tpch_parquet.py 0.1 "$RUNNER_TEMP/tpch-sf0.1"
-      # The Python UDF worker interpreter of krishiv-udf-pool's tests (P3-T014): a uv-installed CPython (a
-      # python-build-standalone build, the case the sandbox's PT_INTERP reader must handle) with what a worker
-      # needs. KRISHIV_UDF_POOL_REQUIRED makes those tests fail rather than pass with a note without it.
-      - name: UDF worker interpreter
-        run: |
-          uv venv --python 3.12 "$RUNNER_TEMP/udf-python"
-          uv pip install --python "$RUNNER_TEMP/udf-python/bin/python" --require-hashes --no-deps \
-            -r tests/udf-worker/requirements.txt
-      # Every GitHub-hosted x64 runner has x86-64-v3, so the kernel tests must
-      # run that clone, not skip it (AVX-512 varies by runner: not required).
-      # One workspace run built all ~560 test executables at once (116 GB of target on 2026-11-24, then "No space left
-      # on device" in the merge queue). The run is split by target so each stage's executables are deleted before
-      # the next: the package selection stays `--workspace`, so feature unification is the one a single run had.
-      # A `--test` glob that matches a target whose `required-features` are off is an error (a whole-workspace run
-      # skips it), so the stages name their targets: every integration test whose `required-features` the workspace
-      # resolve has on (`cargo metadata` resolve), grouped by first letter.
       - run: cargo test --workspace --doc --locked
-      # The workspace run's test executables are not reused by the feature runs below (other features, other
-      # hashes); libraries and build-script outputs stay, so those runs still reuse what they can.
-      - name: Remove the workspace run's test binaries
-        run: |
-          df -h /
-          find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
-          du -sh target 2> /dev/null || true
-          df -h /
-      # krishiv-python turns `delta` on for the whole workspace run above, so the build without it is tested alone.
+      # krishiv-python turns `delta` on for the workspace run of `test-shard`, so the build without it is tested alone.
       - run: cargo nextest run -p krishiv-session --test delta_disabled --locked
       - run: cargo nextest run -p krishiv-session --features telemetry-otlp --test otlp_collector --locked
       # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
