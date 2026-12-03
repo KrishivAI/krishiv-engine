@@ -176,6 +176,103 @@ def test_probe_reports_wall_and_entry_seconds(entry: Path, tmp_path: Path):
     assert (tmp_path / "q" / "probe2.stderr").read_text() == "broken\n"
 
 
+# A server entry: `start` leaves a process behind, `query` answers only while it is up and says whether `load` ran.
+SERVER = {
+    "start": "#!/bin/bash\nnohup sleep 60 >/dev/null 2>&1 &\necho $! > server.pid\necho started >> calls\n",
+    "check": '#!/bin/bash\n[ -f server.pid ] && kill -0 "$(cat server.pid)"\n',
+    "load": "#!/bin/bash\ncat >/dev/null\necho noise\ntouch loaded\n",
+    "stop": '#!/bin/bash\n[ -f server.pid ] && kill "$(cat server.pid)"\nrm -f server.pid loaded\necho stopped >&2\n',
+    "query": "#!/bin/bash\nread -r sql\n./check || { echo 'no server' >&2; exit 7; }\n"
+    '[ -f loaded ] && echo loaded\necho "${sql#SELECT }"\necho 0.125 >&2\n',
+}
+
+
+def server_entry(tmp_path: Path, benchmark: str) -> Path:
+    d = tmp_path / "server"
+    d.mkdir()
+    for name, text in SERVER.items():
+        (d / name).write_text(text)
+        (d / name).chmod(0o755)
+    (d / "benchmark.sh").write_text(benchmark)
+    (d / "queries.sql").write_text("SELECT 1\n")
+    return d
+
+
+@pytest.mark.parametrize(
+    ("benchmark", "want"),
+    [
+        ("export BENCH_RESTARTABLE=no\n", None),
+        ('  export BENCH_DOWNLOAD_SCRIPT=x BENCH_RESTARTABLE="no"\n', None),
+        ("# BENCH_RESTARTABLE=no would be wrong here\nexport BENCH_DURABLE=no\n", "load"),
+        ("export BENCH_DURABLE=yes\n", "keep"),
+        ("exec ../lib/benchmark-common.sh\n", "keep"),
+    ],
+)
+def test_server_mode_follows_the_boards_flags(tmp_path: Path, benchmark: str, want: str | None):
+    d = server_entry(tmp_path, benchmark)
+    assert cq.server_mode(d) == want
+    argv = cq.try_argv(d, 9)
+    if want is None:
+        assert argv == [str(d / "query")]
+    else:
+        assert argv[:2] == ["bash", "-c"]
+        assert argv[-2:] == [want, "9"]
+
+
+def test_an_entry_without_benchmark_sh_has_no_server(entry: Path):
+    assert cq.server_mode(entry) is None
+
+
+def test_a_server_entry_runs_its_whole_cycle_in_the_try(tmp_path: Path):
+    d = server_entry(tmp_path, "export BENCH_DURABLE=no\n")
+    rec = cq.run_try(d, "SELECT 7", 4 * GIB, "0-1", 30, tmp_path / "w", None, plain, no_scope)
+    assert (rec["status"], rec["seconds"]) == ("finished", 0.125)
+    assert (tmp_path / "w" / "stdout").read_text() == "loaded\n7\n"  # ./load's own output is not part of the answer
+    assert not (d / "server.pid").exists()  # stopped after the query
+    assert (d / "calls").read_text() == "started\n"
+
+    (d / "benchmark.sh").write_text("true\n")
+    kept = cq.run_try(d, "SELECT 8", 4 * GIB, "0-1", 30, tmp_path / "k", None, plain, no_scope)
+    assert (tmp_path / "k" / "stdout").read_text() == "8\n"  # a durable entry is not reloaded
+    assert kept["status"] == "finished"
+
+
+def test_a_server_entry_that_does_not_come_up_or_load_fails(tmp_path: Path):
+    d = server_entry(tmp_path, "export BENCH_DURABLE=no\n")
+    (d / "load").write_text("#!/bin/bash\nexit 1\n")
+    rec = cq.run_try(d, "SELECT 7", 4 * GIB, "0-1", 30, tmp_path / "l", None, plain, no_scope)
+    assert rec["status"] == "failed"
+    assert "./load failed" in rec["error"]
+    assert not (d / "server.pid").exists()
+
+    (d / "start").write_text("#!/bin/bash\nexit 0\n")
+    argv = cq.try_argv(d, 0)
+
+    def wrap(_cap: int, _cpus: str, _argv: list[str]) -> list[str]:
+        return argv
+
+    down = cq.run_try(d, "SELECT 7", 4 * GIB, "0-1", 30, tmp_path / "d", None, wrap, no_scope)
+    assert down["status"] == "failed"
+    assert "./check did not succeed within 0 s" in down["error"]
+
+
+def test_probe_and_report_of_a_server_entry(tmp_path: Path):
+    d = server_entry(tmp_path, "export BENCH_DURABLE=no\n")
+    p = cq.probe(d, 3, tmp_path / "p")
+    assert p == {"sql": "SELECT 1", "runs": 0, "failed": 0, "skipped": "the entry has a server"}
+    ap_args = cq.argparse.Namespace(
+        entry=str(d), queries=None, data=None, caps="4g", cpus="0-1", only=None, tries=2, timeout=30,
+        scratch=None, probe=2, out=str(tmp_path / "out"),
+    )  # fmt: skip
+    rec = cq.run(ap_args, plain, no_scope)
+    assert (rec["server"], rec["probe"]["skipped"]) == ("load", "the entry has a server")
+    assert rec["board_result"]["4g"] == [[0.125, 0.125]]
+    md = cq.render(rec)
+    assert "a new server per try inside the scope, loaded before the query" in md
+    assert "Skipped: the entry has a server." in md
+    assert "a new server per try inside the scope, cold" in cq.render(rec | {"server": "keep"})
+
+
 def _args(entry: Path, out: Path, *more: str) -> list[str]:
     return ["--entry", str(entry), "--out", str(out), "--tries", "2", "--probe", "1", *more]
 
@@ -226,7 +323,7 @@ def test_main_names_a_missing_tool(entry: Path, tmp_path: Path, monkeypatch, cap
     assert "systemd-run is not installed" in capsys.readouterr().err
 
 
-@pytest.mark.skipif(
+needs_scopes = pytest.mark.skipif(
     shutil.which("systemd-run") is None
     or shutil.which("taskset") is None
     or subprocess.run(
@@ -235,6 +332,9 @@ def test_main_names_a_missing_tool(entry: Path, tmp_path: Path, monkeypatch, cap
     != 0,
     reason="needs systemd user scopes",
 )
+
+
+@needs_scopes
 def test_main_runs_a_real_scope(entry: Path, tmp_path: Path, capsys: pytest.CaptureFixture):
     assert cq.main(_args(entry, tmp_path / "o", "--caps", "256m", "--cpus", "0", "--only", "1,3")) == 0
     out = capsys.readouterr()
@@ -243,3 +343,17 @@ def test_main_runs_a_real_scope(entry: Path, tmp_path: Path, capsys: pytest.Capt
     assert "result: " in out.err
     saved = json.loads(next((tmp_path / "o").glob("*.json")).read_text())
     assert saved["legs"]["256m"]["2"][0]["status"] == "finished"
+
+
+@needs_scopes
+def test_a_real_scope_holds_the_server(tmp_path: Path):
+    d = server_entry(tmp_path, "export BENCH_DURABLE=no\n")
+    (d / "query").write_text(
+        '#!/bin/bash\nread -r sql\ncat /proc/self/cgroup\ncat "/proc/$(cat server.pid)/cgroup"\necho 0.5 >&2\n'
+    )
+    rec = cq.run_try(d, "SELECT 1", 256 << 20, "0", 30, tmp_path / "w")
+    assert (rec["status"], rec["scope_found"]) == ("finished", True)
+    client, server = (tmp_path / "w" / "stdout").read_text().split()
+    assert client == server  # the cap is on the engine, not only on the client
+    assert server.endswith(".scope")
+    assert rec["peak_cgroup_bytes"] > 0

@@ -52,6 +52,7 @@ class Observation:
     wall_s: float
     rss_peak_bytes: int = 0  # highest sampled resident set of the tree (anon + mapped file + shmem; no page cache)
     limit_hits: int = 0  # highest `memory.events` `max` count seen: how often the scope hit its cap
+    cpu_s: float = 0.0  # last sampled `cpu.stat` `usage_usec` of the scope: a process that left the tree counts
 
 
 def classify(obs: Observation, cap_bytes: int, got_result: bool) -> str:
@@ -124,6 +125,17 @@ class Cgroup:
             return None
         return None
 
+    def cpu_seconds(self) -> float | None:
+        """CPU time the scope has used (``cpu.stat`` ``usage_usec``): every process in it, daemons included."""
+        try:
+            for line in (self.path / "cpu.stat").read_text().splitlines():
+                key, _, value = line.partition(" ")
+                if key == "usage_usec":
+                    return int(value) / 1e6
+        except (OSError, ValueError):
+            return None
+        return None
+
     def kill_all(self) -> None:
         """SIGKILLs every process in the scope (the engine's JVM and helper children included)."""
         with contextlib.suppress(OSError):
@@ -157,6 +169,7 @@ def monitor(
     peak = oom = rss_peak = tick = hits = 0
     spill: int | None = None
     timed_out = False
+    cpu = 0.0
     while True:
         rc = proc.poll()
         if cgroup is not None:
@@ -165,6 +178,7 @@ def monitor(
             oom = max(oom, o or 0)
             hits = max(hits, cgroup.limit_hits() or 0)
             rss_peak = max(rss_peak, cgroup.rss() or 0)
+            cpu = max(cpu, cgroup.cpu_seconds() or 0.0)
         if scratch is not None and tick % SPILL_EVERY == 0:
             spill = max(spill or 0, dir_size(scratch))
         tick += 1
@@ -182,7 +196,7 @@ def monitor(
     wall = clock() - t0
     if cgroup is not None:
         cgroup.kill_all()  # stragglers (a JVM that outlived its parent) must not leak into the next run
-    return Observation(rc, timed_out, peak, oom, spill, wall, rss_peak, hits)
+    return Observation(rc, timed_out, peak, oom, spill, wall, rss_peak, hits, cpu)
 
 
 def scope_command(cap_bytes: int, argv: list[str]) -> list[str]:

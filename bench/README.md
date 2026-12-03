@@ -818,8 +818,15 @@ uv run python -m krishiv_bench.clickbench_quick --entry <entry dir> --caps 4g --
 
 * **Scope**: `systemd-run --user --scope -p MemoryMax=<cap> -p MemorySwapMax=0 -- taskset -c <cpus> <entry>/query`.
   No engine memory setting is passed: the entry's defaults decide. `--timeout` is off by default, as on the board.
+* **An entry with a server** (the board's `BENCH_RESTARTABLE`, `yes` unless the entry's `benchmark.sh` sets it to
+  `no`: `polars`, every database with a daemon): `./query` is only a client there, so the scope of a try runs the
+  board's whole cold cycle, `./stop`, `./start`, `./check` until it succeeds (300 s), `./load` when the entry keeps
+  its data in memory (`BENCH_DURABLE=no`), `./query`, `./stop`. Every try has a new server, so "hot" is the page
+  cache only; the seconds are the query's (the board adds the reload to the first try of a `BENCH_DURABLE=no` entry,
+  this form leaves it in the process wall time). No startup probe for such an entry.
 * **Per try**: `finished`, `killed`, `timeout` or `failed` (the `memcap` rules; exit 0 without a time is `failed`),
-  the entry's seconds, process wall time, CPU seconds of the process tree, the scope's highest resident set and
+  the entry's seconds, process wall time, CPU seconds of the process tree (the scope's `cpu.stat` when that is
+  larger: a server that left the tree), the scope's highest resident set and
   `memory.peak`, the peak size of `--scratch` (name the engine's spill directory; nothing is sampled without it) and
   a digest of the printed result. A query whose finished tries print different text, within a cap or between caps, is
   `differs`: a wrong answer, or for an entry that prints rows an unordered `LIMIT`. Answers are not compared between

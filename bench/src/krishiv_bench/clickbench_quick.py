@@ -17,11 +17,21 @@ the scope and reclaimed under pressure, and the first try follows a ``posix_fadv
 file, not ``drop_caches`` (label ``fadvise eviction``; the entry's Python and library files stay cached).
 
 Per try: ``finished`` / ``killed`` / ``timeout`` / ``failed`` (the ``memcap`` suite's rules), the entry's seconds,
-the process wall time, CPU seconds (user + system of the try's process tree), the highest resident set of the scope,
+the process wall time, CPU seconds (user + system of the try's process tree, or the scope's own counter when
+that is larger: a server that detached from the tree), the highest resident set of the scope,
 the scope's ``memory.peak``, the peak size of ``--scratch`` (the engine's spill directory, when one is named) and a
 digest of what the query printed. A query whose finished tries print different text under different caps is marked
 ``differs``: for an entry that prints its rows that is a wrong answer or an unordered ``LIMIT``; for one that prints a
 row count only it is a wrong answer. Answers are not compared between engines here.
+
+An entry with a server (the board's ``BENCH_RESTARTABLE``, which is ``yes`` unless the entry's ``benchmark.sh`` sets it
+to ``no``: ``polars`` and every database with a daemon) answers ``./query`` from another process, so a scope around
+``./query`` alone would cap the client and leave the engine uncapped. For such an entry the scope of a try holds the
+whole cycle the board's driver runs before a cold query: ``./stop``, ``./start``, ``./check`` until it succeeds,
+``./load`` when the entry keeps its data in memory (``BENCH_DURABLE=no``), then ``./query``, then ``./stop``. Every
+try gets a new server, so the engine's own caches are empty in the later tries too and "hot" means the page cache
+only; the seconds are the query's (the board adds the reload to the first try of a ``BENCH_DURABLE=no`` entry, this
+form does not; the reload is in the process wall time). The startup probe is skipped for such an entry.
 
 The startup probe runs ``SELECT 1`` through the same script (no cap, no CPU pinning) and reports the process wall
 time and the entry's own seconds: their difference is what every one of the board's 129 timed tries pays before the
@@ -37,6 +47,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import resource
 import shutil
 import statistics
@@ -55,7 +66,62 @@ DEFAULT_CAPS = "4g,2g"
 DEFAULT_CPUS = "0-1"
 COLD_LABEL = "fadvise eviction"
 
+CHECK_TIMEOUT_S = 300  # the board's BENCH_CHECK_TIMEOUT default
+
 Wrap = Callable[[int, str, list[str]], list[str]]
+
+# One try of a server entry, run inside the scope: $1 = `load` or `keep`, $2 = seconds to wait for ./check.
+# The query text is read first so that no other script of the entry can take it from stdin; the entry's seconds stay
+# the last stderr line because everything but ./query is silenced, as in the board's driver.
+SERVER_TRY = """sql=$(cat)
+./stop >/dev/null 2>&1 </dev/null || true
+./start >/dev/null 2>&1 </dev/null || true
+deadline=$((SECONDS + $2))
+until ./check >/dev/null 2>&1 </dev/null; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    ./stop >/dev/null 2>&1 </dev/null || true
+    echo "clickbench_quick: ./check did not succeed within $2 s" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+if [ "$1" = load ] && ! ./load >/dev/null 2>&1 </dev/null; then
+  ./stop >/dev/null 2>&1 </dev/null || true
+  echo "clickbench_quick: ./load failed" >&2
+  exit 1
+fi
+printf '%s\\n' "$sql" | ./query
+status=$?
+./stop >/dev/null 2>&1 </dev/null || true
+exit $status
+"""
+
+
+def server_mode(entry: Path) -> str | None:
+    """``None`` for an entry without a server, else ``load`` (data in memory, reloaded per start) or ``keep``.
+
+    The board's rule, read from the entry's ``benchmark.sh``: ``BENCH_RESTARTABLE`` and ``BENCH_DURABLE`` are both
+    ``yes`` unless set to ``no``. An entry directory without a ``benchmark.sh`` has no server.
+    """
+    try:
+        text = (entry / "benchmark.sh").read_text(errors="replace")
+    except OSError:
+        return None
+
+    def is_no(name: str) -> bool:
+        return re.search(rf"^[^#\n]*\b{name}=[\"']?no\b", text, re.MULTILINE) is not None
+
+    if is_no("BENCH_RESTARTABLE"):
+        return None
+    return "load" if is_no("BENCH_DURABLE") else "keep"
+
+
+def try_argv(entry: Path, check_timeout_s: int = CHECK_TIMEOUT_S) -> list[str]:
+    """What a try's scope runs: ``./query``, or for a server entry the stop, start, check, load, query, stop cycle."""
+    mode = server_mode(entry)
+    if mode is None:
+        return [str(entry / "query")]
+    return ["bash", "-c", SERVER_TRY, "clickbench-quick-try", mode, str(check_timeout_s)]
 
 
 def capped_command(cap_bytes: int, cpus: str, argv: list[str]) -> list[str]:
@@ -108,10 +174,13 @@ def run_try(
     wrap: Wrap = capped_command,
     locate: Callable = find_cgroup,
 ) -> dict:
-    """One ``./query`` process under the cap. ``work`` keeps its stdout and stderr."""
+    """One ``./query`` process (a server entry: one server and its query) under the cap.
+
+    ``work`` keeps its stdout and stderr.
+    """
     work.mkdir(parents=True, exist_ok=True)
     stdout_f, stderr_f = work / "stdout", work / "stderr"
-    argv = wrap(cap_bytes, cpus, [str(entry / "query")])
+    argv = wrap(cap_bytes, cpus, try_argv(entry))
     cpu0 = _child_cpu_seconds()
     with stdout_f.open("wb") as so, stderr_f.open("wb") as se:
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=so, stderr=se, cwd=entry)
@@ -123,7 +192,7 @@ def run_try(
             except OSError:
                 pass  # the process died before it read the query; its exit status says how
         obs = monitor(proc, cgroup, scratch, timeout_s)
-    cpu_s = _child_cpu_seconds() - cpu0
+    cpu_s = max(_child_cpu_seconds() - cpu0, obs.cpu_s)
     seconds = reported_seconds(stderr_f.read_text(errors="replace"))
     status = classify(obs, cap_bytes, seconds is not None)
     out = stdout_f.read_bytes()
@@ -173,6 +242,8 @@ def run_query(
 
 def probe(entry: Path, n: int, work: Path) -> dict:
     """``SELECT 1`` ``n`` times through the entry's script, uncapped: process wall time and the entry's seconds."""
+    if server_mode(entry) is not None:
+        return {"sql": PROBE_SQL, "runs": 0, "failed": 0, "skipped": "the entry has a server"}
     walls, inner, failed = [], [], 0
     for i in range(n):
         work.mkdir(parents=True, exist_ok=True)
@@ -239,6 +310,12 @@ def _gib(x: int | None) -> str:
     return "-" if not x else f"{x / GIB:.2f}"
 
 
+def _per_try(server: str | None) -> str:
+    if server is None:
+        return "a new process per try"
+    return "a new server per try inside the scope" + (", loaded before the query" if server == "load" else "")
+
+
 def render(rec: dict) -> str:
     """The run as Markdown: one table per cap, then the count of finished queries and the probe."""
     legs: dict[str, dict[int, list[dict]]] = {
@@ -248,7 +325,7 @@ def render(rec: dict) -> str:
     lines = [
         f"# ClickBench quick form: `{rec['entry']}`",
         "",
-        f"CPUs `{rec['cpus']}`, {rec['tries']} tries per query, a new process per try, cold = {rec['cold']}. "
+        f"CPUs `{rec['cpus']}`, {rec['tries']} tries per query, {_per_try(rec.get('server'))}, cold = {rec['cold']}. "
         "A cgroup on a larger host, not a machine of that size: see the module text of `clickbench_quick`.",
     ]
     for cap, per in legs.items():
@@ -280,7 +357,9 @@ def render(rec: dict) -> str:
     p = rec.get("probe")
     if p:
         lines += ["", "## Startup probe", ""]
-        if "wall_median_s" in p:
+        if "skipped" in p:
+            lines.append(f"Skipped: {p['skipped']}.")
+        elif "wall_median_s" in p:
             lines.append(
                 f"`{p['sql']}` x {p['runs']}: process wall time median {p['wall_median_s']} s (first "
                 f"{p['wall_first_s']} s, min {p['wall_min_s']} s), the entry's own seconds median "
@@ -306,6 +385,7 @@ def run(a: argparse.Namespace, wrap: Wrap = capped_command, locate: Callable = f
         "started": stamp,
         "cpus": a.cpus,
         "tries": a.tries,
+        "server": server_mode(entry),
         "timeout_s": a.timeout or None,
         "cold": COLD_LABEL if data.exists() else "none (no data file found to evict)",
         "data": str(data),
