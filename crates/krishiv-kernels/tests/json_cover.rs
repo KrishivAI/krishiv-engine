@@ -634,8 +634,8 @@ fn escapes_numbers_and_literals() {
 
 #[test]
 fn path_wildcards_indexes_quoted_and_bad_paths() {
-    // Wildcard over object values + multiple matches render as JSON array.
-    let json = strs(&[Some("{\"a\":1,\"b\":2,\"c\":3}")]);
+    // A wildcard over an array renders its matches as a JSON array.
+    let json = strs(&[Some("[1,2,3]")]);
     let got = get_json_object(&json, &strs(&[Some("$[*]")]));
     assert_eq!(
         got.as_string::<i32>()
@@ -664,25 +664,20 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
             .collect::<Vec<_>>(),
         [Some("[10,20,30]".to_owned())]
     );
-    // Quoted names, both quote kinds, with escapes.
-    let json = strs(&[Some("{\"a.b\":1,\"c'd\":2}")]);
-    let got = get_json_object(&json, &strs(&[Some("$[\"a.b\"]")]));
-    assert_eq!(
-        got.as_string::<i32>()
-            .iter()
-            .map(|s| s.map(str::to_owned))
-            .collect::<Vec<_>>(),
-        [Some("1".to_owned())]
-    );
-    let got = get_json_object(&json, &strs(&[Some("$['c\\'d']")]));
-    // The escaped quote unescapes, so the dotted-and-quoted field matches.
-    assert_eq!(
-        got.as_string::<i32>()
-            .iter()
-            .map(|s| s.map(str::to_owned))
-            .collect::<Vec<_>>(),
-        [Some("2".to_owned())]
-    );
+    // Quoted names: single quotes only, taken as written (no escapes).
+    let json = strs(&[Some("{\"a.b\":1,\"c\\\\d\":2}")]);
+    for (p, want) in [
+        ("$['a.b']", Some("1")),
+        ("$['c\\d']", Some("2")),
+        ("$[\"a.b\"]", None),
+    ] {
+        let got = get_json_object(&json, &strs(&[Some(p)]));
+        assert_eq!(
+            got.as_string::<i32>().iter().collect::<Vec<_>>(),
+            [want],
+            "{p}"
+        );
+    }
     // Index out of range / wrong shape -> NULL.
     for (j, p) in [
         ("[1,2]", "$[5]"),
@@ -1685,11 +1680,11 @@ fn write_lists_maps_and_keys() {
     ));
     assert_eq!(
         write(&struct_map, &opts),
-        [Some("{\"[1,\\\"x\\\"]\":9}".to_owned())]
+        [Some("{\"[1,x]\":9}".to_owned())]
     );
     assert_eq!(
         write(&struct_map, &sort),
-        [Some("{\"[1,\\\"x\\\"]\":9}".to_owned())]
+        [Some("{\"[1,x]\":9}".to_owned())]
     );
     // Non-UTC zones render with their offset; custom timestamp outputs apply.
     let plus_hour = FixedOffset(3600);
@@ -1812,4 +1807,129 @@ fn read_more_map_key_shapes() {
     );
     let out = read(&[Some("{\"1e2\":1}")], &target, &opts);
     assert!(!out.as_any().downcast_ref::<MapArray>().unwrap().is_null(0));
+}
+
+#[test]
+fn a_struct_map_key_is_escaped_once_and_has_no_layout_of_its_own() {
+    // The key prints as the array of its values (no escaping, no `pretty` layout of its own);
+    // the field name is then escaped once, as `JacksonGenerator.writeMapData` writes it.
+    let key_fields = vec![
+        Field::new("a", DataType::Int32, true),
+        Field::new("b", DataType::Utf8View, true),
+    ];
+    let keys = StructArray::new(
+        key_fields.clone().into(),
+        vec![
+            Arc::new(Int32Array::from(vec![Some(1)])) as ArrayRef,
+            Arc::new(StringViewArray::from(vec![Some("\u{e9}")])) as ArrayRef,
+        ],
+        None,
+    );
+    let values: ArrayRef = Arc::new(Int32Array::from(vec![Some(9)]));
+    let entries = StructArray::new(
+        vec![
+            Field::new("key", DataType::Struct(key_fields.into()), false),
+            Field::new("value", DataType::Int32, true),
+        ]
+        .into(),
+        vec![Arc::new(keys) as ArrayRef, values],
+        None,
+    );
+    let field = Arc::new(Field::new("entries", entries.data_type().clone(), false));
+    let map: ArrayRef = Arc::new(MapArray::new(
+        field,
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 1])),
+        entries,
+        None,
+        false,
+    ));
+    let escaped = opts_map(&[("writeNonAsciiCharacterAsCodePoint", "true")]);
+    assert_eq!(
+        write(&map, &escaped),
+        [Some("{\"[1,\\u00E9]\":9}".to_owned())]
+    );
+    let pretty = opts_map(&[("pretty", "true")]);
+    let text = write(&map, &pretty).remove(0).expect("a row");
+    assert!(text.contains("\"[1,\u{e9}]\" : 9"), "{text}");
+}
+
+#[test]
+fn a_map_key_that_is_not_text_prints_as_sparks_to_string() {
+    // Spark 4.3.0: strings raw, a date as its day number, a timestamp as its microseconds,
+    // a null as `null`, NaN bare, a struct or array as `[a,b]`.
+    let key = |fields: Vec<(&str, ArrayRef)>| -> ArrayRef {
+        let fs: Vec<Field> = fields
+            .iter()
+            .map(|(n, a)| Field::new(*n, a.data_type().clone(), true))
+            .collect();
+        Arc::new(StructArray::new(
+            fs.into(),
+            fields.into_iter().map(|(_, a)| a).collect(),
+            None,
+        ))
+    };
+    let map_of_key = |keys: ArrayRef| -> ArrayRef {
+        let entries = StructArray::new(
+            vec![
+                Field::new("key", keys.data_type().clone(), false),
+                Field::new("value", DataType::Int32, true),
+            ]
+            .into(),
+            vec![keys, Arc::new(Int32Array::from(vec![Some(9)])) as ArrayRef],
+            None,
+        );
+        let field = Arc::new(Field::new("entries", entries.data_type().clone(), false));
+        Arc::new(MapArray::new(
+            field,
+            OffsetBuffer::new(ScalarBuffer::from(vec![0, 1])),
+            entries,
+            None,
+            false,
+        ))
+    };
+    let none = opts_map(&[]);
+    let k = key(vec![
+        ("a", Arc::new(Int32Array::from(vec![None])) as ArrayRef),
+        (
+            "b",
+            Arc::new(StringViewArray::from(vec![Some("x\"y")])) as ArrayRef,
+        ),
+    ]);
+    assert_eq!(
+        write(&map_of_key(k), &none),
+        [Some("{\"[null,x\\\"y]\":9}".to_owned())]
+    );
+    let k = key(vec![
+        (
+            "d",
+            Arc::new(arrow_array::Date32Array::from(vec![Some(18263)])) as ArrayRef,
+        ),
+        (
+            "f",
+            Arc::new(arrow_array::Float64Array::from(vec![Some(f64::NAN)])) as ArrayRef,
+        ),
+    ]);
+    assert_eq!(
+        write(&map_of_key(k), &none),
+        [Some("{\"[18263,NaN]\":9}".to_owned())]
+    );
+    let list: ArrayRef = Arc::new(arrow_array::ListArray::from_iter_primitive::<
+        arrow_array::types::Int32Type,
+        _,
+        _,
+    >(vec![Some(vec![Some(1), Some(2)])]));
+    let k = key(vec![
+        ("a", Arc::new(Int32Array::from(vec![Some(1)])) as ArrayRef),
+        ("b", list),
+    ]);
+    assert_eq!(
+        write(&map_of_key(k), &none),
+        [Some("{\"[1,[1,2]]\":9}".to_owned())]
+    );
+    let date_key: ArrayRef = Arc::new(arrow_array::Date32Array::from(vec![Some(18263)]));
+    let pretty = opts_map(&[("pretty", "true"), ("dateFormat", "yyyy/MM/dd")]);
+    let text = write(&map_of_key(date_key), &pretty)
+        .remove(0)
+        .expect("row");
+    assert!(text.contains("\"18263\" : 9"), "{text}");
 }

@@ -58,7 +58,7 @@ type Rule = (&'static str, Off);
 type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
 
 /// The switched rules.
-const RULES: [Rule; 9] = [
+const RULES: [Rule; 10] = [
     ("cse", Off::Option(|o| o.cse = false)),
     (
         "stats_propagation",
@@ -79,6 +79,10 @@ const RULES: [Rule; 9] = [
     (
         "preserved_side_semi_join",
         Off::Option(|o| o.preserved_side_semi_join = false),
+    ),
+    (
+        "semi_join_through_join",
+        Off::Option(|o| o.semi_join_through_join = false),
     ),
     ("group_key_code", Off::Option(|o| o.group_key_code = false)),
     (
@@ -224,8 +228,8 @@ fn tpch() -> Outcome {
     let mut sqls: Vec<(String, String)> = (1..=22)
         .map(|q| (format!("q{q:02}"), support::tpch_sql(q)))
         .collect();
-    // TPC-DS q40/q80's shape on TPC-H tables (the TPC-DS data the interpreter
-    // runs keep no rows there): a filtered dimension joined above the preserved
+    // TPC-DS shapes on TPC-H tables (the TPC-DS data the interpreter runs keep
+    // no rows there). q40/q80: a filtered dimension joined above the preserved
     // side of an outer join, for `preserved_side_semi_join`.
     for (id, sql) in [
         (
@@ -241,6 +245,15 @@ fn tpch() -> Outcome {
              RIGHT JOIN orders ON o_orderkey = l_orderkey, customer \
              WHERE o_custkey = c_custkey AND c_nationkey < 3 \
              GROUP BY o_orderkey",
+        ),
+        // TPC-DS q70's shape (an `IN` on a dimension's column that is not its join key), for
+        // `semi_join_through_join`: the TPC-DS data the interpreter runs keep no rows there.
+        (
+            "semi-dimension",
+            "SELECT n_name, sum(o_totalprice) FROM orders, customer, nation \
+             WHERE o_custkey = c_custkey AND c_nationkey = n_nationkey \
+             AND n_name IN (SELECT n_name FROM nation WHERE n_regionkey < 3) \
+             GROUP BY n_name",
         ),
     ] {
         sqls.push((id.to_owned(), sql.to_owned()));
