@@ -23,20 +23,17 @@ const BANNED_TRIGGERS: &[&str] = &["pull_request_target", "workflow_run", "issue
 const COMMENT_REVIEW_WORKFLOW: &str = "claude-review.yml";
 
 /// Whether `name` may use the banned `trigger`: only `claude-review.yml` may use `issue_comment`,
-/// and only while it checks `author_association` against OWNER, MEMBER and COLLABORATOR only.
+/// and only while its condition admits OWNER, MEMBER and COLLABORATOR comment authors only.
 fn comment_trigger_allowed(name: &str, trigger: &str, text: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name);
-    // Comments do not count: the association check has to be in the workflow itself.
-    let code = code_lines(text).collect::<Vec<_>>().join("\n");
     trigger == "issue_comment"
         && file == COMMENT_REVIEW_WORKFLOW
-        && code.contains("author_association")
-        && ["OWNER", "MEMBER", "COLLABORATOR"]
-            .iter()
-            .all(|a| code.contains(a))
-        && !code.contains("CONTRIBUTOR")
-        && !code.contains("NONE")
+        // Comments do not count: the check has to be in the workflow itself.
+        && code_lines(text).any(|l| l.contains(TRUSTED_AUTHORS_ONLY))
 }
+
+/// The condition `claude-review.yml` must carry.
+const TRUSTED_AUTHORS_ONLY: &str = r#"contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)"#;
 
 /// Whether `label` names a GitHub-hosted runner image.
 fn is_github_hosted(label: &str) -> bool {

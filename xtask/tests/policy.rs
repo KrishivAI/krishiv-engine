@@ -1375,9 +1375,10 @@ fn macos_jobs_need_the_label_on_pull_requests_only() {
 }
 
 /// The `@claude` review reads a diff an outsider may have written: it runs only on main's tree
-/// (`issue_comment`) and the model may run only the commands the review needs.
+/// (`issue_comment`), the model gets no shell or web tool, secrets are scrubbed from its
+/// subprocesses and a review that contains a secret is not posted.
 #[test]
-fn claude_review_runs_on_main_with_a_fixed_tool_list() {
+fn claude_review_runs_on_main_with_a_confined_session() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let wf = std::fs::read_to_string(root.join("../.github/workflows/claude-review.yml")).unwrap();
     let code: Vec<_> = wf
@@ -1385,13 +1386,16 @@ fn claude_review_runs_on_main_with_a_fixed_tool_list() {
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect();
     let code = code.join("\n");
+    for need in [
+        "--permission-mode dontAsk",
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: \"1\"",
+        "--disallowedTools \"Bash,WebFetch,WebSearch,Read(./.git/**),Read(//proc/**),Read(//home/runner/work/_temp/**)\"",
+        "--allowedTools \"Read(./**),Grep(./**),Glob(./**),Edit(./.review/review.md),Write(./.review/review.md)\"",
+        "grep -qF -- \"$KEY\"",
+        "grep -qF -- \"$GH_TOKEN\"",
+    ] {
+        assert!(code.contains(need), "claude-review.yml lost {need}");
+    }
     assert!(!code.contains("pull_request_review_comment"));
-    assert!(code.contains("--permission-mode default"));
-    assert!(
-        code.contains(
-            "--allowedTools \"Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review:*)\""
-        )
-    );
-    assert!(code.contains("--disallowedTools \"Edit,Write,NotebookEdit\""));
     assert!(!code.contains("issues: write"));
 }
