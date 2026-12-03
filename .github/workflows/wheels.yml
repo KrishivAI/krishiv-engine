@@ -298,8 +298,11 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # macOS arm64 (11.0+), built and tested natively.
+  # macOS arm64 (11.0+), built and tested natively. On a pull request only with the `ci:macos` label (macOS
+  # runners queue for hours; owner 2026-12-03): add the label before the run starts (labels start no run, and a
+  # re-run reads the old labels: push, or close and reopen). Every other event (nightly, release, manual) builds it.
   macos-arm64:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
     runs-on: macos-15
     needs: notices
     # The dist-profile build alone takes 47 to 54 minutes on the macOS runner (since the Delta feature went into
@@ -467,7 +470,14 @@ jobs:
     # Not on merge-queue runs: the size of a wheel is a property of the pull
     # request, already measured and gated there (`wheel-sizes` in pr-policy.yml).
     # A skipped job does not fail the `wheels-targets` caller or `wheels-ok`.
-    if: github.event_name != 'merge_group'
+    # `!cancelled()` because a skipped need would otherwise skip this job: only a pull request without
+    # `ci:macos` may be measured without the macOS wheels (the gate lists them as "not built").
+    if: >-
+      !cancelled() && github.event_name != 'merge_group'
+      && needs.linux-x86_64.result == 'success' && needs.linux-aarch64.result == 'success'
+      && needs.windows-x86_64.result == 'success'
+      && (needs.macos-arm64.result == 'success'
+      || (needs.macos-arm64.result == 'skipped' && github.event_name == 'pull_request'))
     needs: [linux-x86_64, linux-aarch64, macos-arm64, windows-x86_64]
     runs-on: ubuntu-latest
     timeout-minutes: 20
