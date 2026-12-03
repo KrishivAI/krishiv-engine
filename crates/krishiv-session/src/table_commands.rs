@@ -576,6 +576,7 @@ impl Session {
             &self.state.catalog,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(crate::view_session_refs::refusal(
                 &name.quoted(),
@@ -713,9 +714,25 @@ impl Session {
             done?;
             return self.empty_frame().await;
         }
+        let parts = crate::access::ddl_parts(&d.name, &env)?;
+        if let Some(view) = self.session_view_target(&parts, &env)? {
+            self.state.catalog.drop_table(&view.name);
+            self.state.cache.forget_table(&view.name);
+            return self.empty_frame().await;
+        }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
         self.empty_frame().await
+    }
+
+    /// The name a temporary view is created under: one part, or from Spark 4.2 on the view of
+    /// `session.view` or `system.session.view`.
+    fn own_temp_view_name<'n>(&self, parts: &'n [String]) -> Option<&'n str> {
+        match parts {
+            [name] => Some(name),
+            _ if self.session_qualifier() => crate::catalog::session_view_name(parts),
+            _ => None,
+        }
     }
 
     /// `CREATE [OR REPLACE] GLOBAL TEMPORARY VIEW name [(columns)] AS query`, kept in `global_temp`.
@@ -726,7 +743,7 @@ impl Session {
         ids: &[krishiv_sql::ast::Span],
     ) -> Result<DataFrame, KrishivError> {
         let parts = crate::access::ddl_parts(&v.name, env)?;
-        let (Some(query), [name]) = (&v.query, parts.as_slice()) else {
+        let (Some(query), Some(name)) = (&v.query, self.own_temp_view_name(&parts)) else {
             return Err(unsupported("qualified global temporary views"));
         };
         let columns = v
@@ -745,7 +762,7 @@ impl Session {
             or_replace: v.or_replace,
             if_not_exists: v.if_not_exists,
             name: Ident {
-                value: name.clone(),
+                value: name.to_owned(),
                 quoted: false,
                 span: v.span,
             },
@@ -767,7 +784,7 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let parts = crate::access::ddl_parts(&v.name, env)?;
-        let [name] = parts.as_slice() else {
+        let Some(name) = self.own_temp_view_name(&parts) else {
             return Err(unsupported("qualified datasource temporary views"));
         };
         if crate::catalog::is_reserved_view_name(name) {
@@ -1120,6 +1137,7 @@ impl Session {
                     &self.state.catalog,
                     plan.root(),
                     env.analysis.conf.case_sensitive,
+                    self.session_qualifier(),
                 ) {
                     return Err(crate::view_session_refs::refusal(
                         &name.quoted(),

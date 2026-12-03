@@ -1476,6 +1476,7 @@ impl Session {
             &self.state.catalog,
             &entry.def.body,
             self.query_env().analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(krishiv_common::error::InvalidTempObjReference {
                 obj_name: object,

@@ -11,12 +11,12 @@ use krishiv_common::error::{
 use krishiv_plan::analyzer::{
     FunctionLookup, SparkProfile, TableFunctionKind, TableFunctionLookup, TableFunctionRegistry,
 };
-use krishiv_sql::ast::{DropFunction, ObjectName};
+use krishiv_sql::ast::{DdlName, DropFunction, ObjectName};
 
 use crate::dataframe::DataFrame;
-use crate::session::{Session, internal};
+use crate::session::{QueryEnv, Session, internal};
 use crate::store::CatalogStore;
-use crate::table_commands::nested_namespace;
+use crate::table_commands::{TableName, nested_namespace};
 
 /// The schema `session` and `system.session` name from Spark 4.2 on.
 const SESSION: &str = "session";
@@ -25,8 +25,43 @@ const SYSTEM: &str = "system";
 
 impl Session {
     /// Whether the profile takes `session.` names for temporary objects (Spark 4.2 on).
-    fn session_qualifier(&self) -> bool {
+    pub(crate) fn session_qualifier(&self) -> bool {
         self.state.profile >= SparkProfile::V4_2
+    }
+
+    /// The temporary view that `parts`, written `session.view` or `system.session.view`, names in a
+    /// command (4.2 on), by its bare name; `None` where they are not written so or there is no such
+    /// view, and then they name a table of a database `session`.
+    pub(crate) fn session_view_target(
+        &self,
+        parts: &[String],
+        env: &QueryEnv,
+    ) -> Result<Option<TableName>, KrishivError> {
+        if self.session_qualifier()
+            && let Some(view) = crate::catalog::session_view_name(parts)
+            && self
+                .state
+                .catalog
+                .exists(view, env.analysis.conf.case_sensitive)
+        {
+            let bare = [view.to_owned()];
+            return TableName::resolve(&bare, &self.namespace_for(&bare, env)?, env).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// [`Self::table_name`] for a command that takes such a temporary view before a table:
+    /// `INSERT`, `DROP TABLE`, `DESCRIBE` and `SHOW COLUMNS`.
+    pub(crate) fn table_or_session_view(
+        &self,
+        name: &DdlName,
+        env: &QueryEnv,
+    ) -> Result<TableName, KrishivError> {
+        let parts = crate::access::ddl_parts(name, env)?;
+        match self.session_view_target(&parts, env)? {
+            Some(view) => Ok(view),
+            None => self.table_name(name, env),
+        }
     }
 
     /// Whether `name` is a built-in scalar, aggregate, window or generator function.

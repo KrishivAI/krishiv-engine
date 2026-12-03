@@ -122,6 +122,16 @@ impl Parser<'_> {
         if self.kw_at(0, "IF") {
             return self.fail();
         }
+        // From Spark 4.2 on, `session.` and `system.session.` name the session's own views.
+        if self.opts.qualified_temp_functions {
+            if self.kw_at(0, "SYSTEM") && self.sym_at(1, Sym::Dot) && self.kw_at(2, "SESSION") {
+                if self.sym_at(3, Sym::Dot) {
+                    self.pos += 4;
+                }
+            } else if self.kw_at(0, "SESSION") && self.sym_at(1, Sym::Dot) {
+                self.pos += 2;
+            }
+        }
         let first = self.any_ident()?;
         if self.sym_at(0, Sym::Dot) {
             return self.fail();

@@ -1459,6 +1459,7 @@ impl Session {
             env.analysis.conf.case_sensitive,
             Some(&crate::catalog::StoredViews {
                 parser: env.parser,
+                session_qualifier: self.session_qualifier(),
                 next_source: &next_source,
                 namespace: env
                     .catalog
