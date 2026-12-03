@@ -1347,3 +1347,26 @@ fn macos_jobs_need_the_label_on_pull_requests_only() {
         assert!(sizes.contains(needle), "wheels.yml sizes lacks {needle:?}");
     }
 }
+
+/// A lock file or toolchain change alone builds no npm addon on a pull request (four runners, one macOS); the
+/// nightly run calls the JavaScript dry run, so such a change is still built within a day.
+#[test]
+fn js_packages_are_built_nightly_instead_of_on_lock_changes() {
+    let read =
+        |name: &str| std::fs::read_to_string(root().join(".github/workflows").join(name)).unwrap();
+    let js = read("publish-js.yml");
+    let (triggers, _) = js.split_once("\njobs:\n").unwrap();
+    for lock in ["- Cargo.toml", "- Cargo.lock", "- rust-toolchain.toml"] {
+        assert!(
+            !triggers.contains(lock),
+            "the JavaScript dry run runs on pull requests for {lock}"
+        );
+    }
+    assert!(triggers.contains("- crates/krishiv-node/**"));
+    assert!(triggers.contains("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
+    let nightly = read("nightly.yml");
+    let (_, jobs) = nightly.split_once("\njobs:\n").unwrap();
+    let body = job(&format!("\n{jobs}"), "js-packages").to_owned();
+    assert!(body.contains("uses: $/.github/workflows/publish-js.yml"));
+    assert!(body.contains("needs: guard"));
+}

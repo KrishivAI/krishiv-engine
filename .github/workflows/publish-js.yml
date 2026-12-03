@@ -10,9 +10,11 @@ name: Publish JS (dry run)
 # Targets: linux-x64-gnu and linux-arm64-gnu built in the PyPA manylinux_2_28 images (glibc 2.28 floor, as the
 # Python wheels), linux-x64-musl in musllinux_1_2, darwin-arm64 on macos-15 (11.0+). Windows follows #1002.
 #
-# Runs by hand, when called (`workflow_call`), and on pull requests that change the packaging itself (this file,
-# the platform manifests, the pack script, the build and notices scripts, the smoke test, the addon crate or the toolchain and
-# lock files); the rest of the engine and js/src are covered by ci.yml's `js` job, which needs no LTO build.
+# Runs by hand, nightly (nightly.yml calls it) and on pull requests that change the packaging itself (this file,
+# the platform manifests, the pack script, the build and notices scripts, the smoke test or the addon crate); the rest
+# of the engine and js/src are covered by ci.yml's `js` job, which needs no LTO build. A change of only the lock or
+# toolchain files builds the addons in the next nightly run, not on its pull request (dispatch this by hand to check
+# one earlier).
 on:
   workflow_call:
   workflow_dispatch:
@@ -29,16 +31,14 @@ on:
       # The addon's own build: a change here can break the glibc 2.28, musl or macOS builds, which ci.yml's `js`
       # job (Linux x64 glibc only) does not build.
       - crates/krishiv-node/**
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
 
 permissions:
   contents: read
 
 concurrency:
   group: publish-js-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A superseded pull request run only; a nightly or manual run is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
