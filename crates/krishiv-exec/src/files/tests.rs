@@ -351,6 +351,89 @@ fn merging_timestamp_fields_of_two_precisions_is_refused() {
     assert_eq!(merged.map(|f| nanos_precision(&f)), Ok(Some(7)),);
 }
 
+/// Spark 4.2.0, 4.3.0 and 3.5.9 (`StructType.mergeInternal`) merge interval columns of one
+/// family to the range covering both, in either file order; the families do not merge.
+#[test]
+fn merged_intervals_of_one_family_cover_both_ranges() {
+    use krishiv_types::{DayTimeField as D, YearMonthField as Y};
+    let ym = |a, b| DataType::year_month_interval(a, b).unwrap();
+    let dt = |a, b| DataType::day_time_interval(a, b).unwrap();
+    let field = |t: &DataType| -> FieldRef { Arc::new(t.to_arrow_field("c", false)) };
+    let merged = |a: &FieldRef, b: &FieldRef| {
+        merge_field(a, b, true)
+            .map(|f| DataType::from_arrow_field(&f).unwrap())
+            .map_err(|e| e.error_class().name())
+    };
+    for (a, b, want) in [
+        (
+            ym(Y::Year, Y::Year),
+            ym(Y::Month, Y::Month),
+            ym(Y::Year, Y::Month),
+        ),
+        (
+            ym(Y::Year, Y::Year),
+            ym(Y::Year, Y::Month),
+            ym(Y::Year, Y::Month),
+        ),
+        (
+            ym(Y::Month, Y::Month),
+            ym(Y::Month, Y::Month),
+            ym(Y::Month, Y::Month),
+        ),
+        (
+            dt(D::Day, D::Day),
+            dt(D::Second, D::Second),
+            dt(D::Day, D::Second),
+        ),
+        (
+            dt(D::Hour, D::Minute),
+            dt(D::Day, D::Day),
+            dt(D::Day, D::Minute),
+        ),
+        (
+            dt(D::Minute, D::Minute),
+            dt(D::Second, D::Second),
+            dt(D::Minute, D::Second),
+        ),
+    ] {
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            assert_eq!(
+                merged(&field(x), &field(y)),
+                Ok(want.clone()),
+                "{x:?} {y:?}"
+            );
+        }
+        // Struct members and list elements merge the same way.
+        let nested = |t: &DataType| -> FieldRef {
+            let list = arrow_schema::DataType::List(field(t));
+            let s = arrow_schema::DataType::Struct(
+                vec![arrow_schema::Field::new("l", list, true)].into(),
+            );
+            Arc::new(arrow_schema::Field::new("s", s, true))
+        };
+        assert_eq!(
+            merge_field(&nested(&a), &nested(&b), true).ok(),
+            Some(nested(&want)),
+            "{a:?} {b:?}"
+        );
+    }
+    let refused = Err("CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE");
+    let year = field(&ym(Y::Year, Y::Year));
+    for other in [dt(D::Day, D::Day), DataType::Integer] {
+        assert_eq!(merged(&year, &field(&other)), refused, "{other:?}");
+    }
+    // Other field metadata stays with the first file's column.
+    let mut commented = dt(D::Day, D::Day).to_arrow_field("c", false);
+    let metadata = commented.metadata().clone().with("comment", "x");
+    commented.set_metadata(metadata);
+    let commented: FieldRef = Arc::new(commented);
+    let both = merge_field(&commented, &field(&dt(D::Second, D::Second)), true).unwrap();
+    assert_eq!(
+        both.metadata().get("comment").map(String::as_str),
+        Some("x")
+    );
+}
+
 #[test]
 fn merged_decimals_of_one_scale_take_the_larger_precision_and_its_carrier() {
     use arrow_schema::DataType as Arrow;
