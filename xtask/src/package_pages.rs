@@ -124,11 +124,15 @@ fn section(root: &Path) -> Result<String, String> {
     ))
 }
 
-/// The pages that are out of date, one message each.
+/// The pages that are out of date, one message each. A tree with none of the package pages (a `source-guard`
+/// fixture) has nothing to check.
 ///
 /// # Errors
 /// A missing release page, a page without Highlights or a package page without its markers.
 pub fn stale_pages(root: &Path) -> Result<Vec<String>, String> {
+    if !PAGES.iter().any(|rel| root.join(rel).is_file()) {
+        return Ok(Vec::new());
+    }
     let section = section(root)?;
     let mut stale = Vec::new();
     for rel in PAGES {
@@ -182,6 +186,17 @@ mod tests {
             vec!["- **A.** One thing.", "- **B.** Wraps over lines."]
         );
         assert_eq!(strip_links("a [b](c) d [e"), "a b d [e");
+    }
+
+    #[test]
+    fn a_tree_without_package_pages_has_nothing_stale() {
+        let root = std::env::temp_dir().join(format!("package-pages-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("python")).unwrap();
+        assert_eq!(stale_pages(&root), Ok(Vec::new()));
+        // One page is enough to demand the release notes.
+        std::fs::write(root.join(PAGES[0]), "no markers").unwrap();
+        assert!(stale_pages(&root).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
