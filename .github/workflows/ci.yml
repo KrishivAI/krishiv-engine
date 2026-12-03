@@ -293,6 +293,9 @@ jobs:
       # fails when one of them changes format, which would silently empty a column.
       - name: Parity matrix sources
         run: python3 -I tests/scripts/gen_parity_matrix.py --check
+      # IE-12: every errorClass a surface raises is in a registry, and pinned SQLSTATEs match it.
+      - name: Error contract across surfaces
+        run: python3 -I tests/scripts/check_contracts.py
 
   fmt:
     needs: changes

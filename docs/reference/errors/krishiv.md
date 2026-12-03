@@ -483,6 +483,14 @@ SQLSTATE `42501`.
 The read-only MCP server runs one read statement; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_NATIVE_ENGINE_UNAVAILABLE
+
+SQLSTATE `58030`.
+
+~~~text
+The embedded engine could not be loaded: <reason>.
+~~~
+
 ## KRISHIV_NO_OBSERVE_BEFORE_GET
 
 SQLSTATE `42K0E`.

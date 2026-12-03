@@ -368,6 +368,12 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
+    "message" : [
+      "The embedded engine could not be loaded: <reason>."
+    ],
+    "sqlState" : "58030"
+  },
   "KRISHIV_NO_OBSERVE_BEFORE_GET" : {
     "message" : [
       "The observation <name> was read before a DataFrame was observed with it. Call `DataFrame.observe` with it first. (PySpark's `NO_OBSERVE_BEFORE_GET`.)"
