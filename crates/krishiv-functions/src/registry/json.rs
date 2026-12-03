@@ -28,7 +28,9 @@ use krishiv_types::{
 use super::Execution;
 use super::defs::Spec;
 use super::defs::{exact, scalar};
-use crate::signature::{ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs};
+use crate::signature::{
+    ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs, SparkProfile,
+};
 
 /// Every JSON function: the schema reads as Spark's DDL (a bare field list
 /// is wrapped in `struct<...>`), the options as Spark's JSON data source
@@ -126,6 +128,25 @@ fn schema_of_json(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
             input_name: "`json`".to_owned(),
             input_type: format!("\"{}\"", input.sql()),
             input_expr: format!("\"{}\"", c.sql(0).unwrap_or_default()),
+        }
+        .into());
+    }
+    // Spark 4.3.0 types the call as `ExpectsInputTypes` (a plain `STRING`:
+    // an `INT`, a `BINARY` and a collated string are all refused); before
+    // 4.3 a foldable non-string reaches the evaluator and fails with a
+    // `ClassCastException`, which is no error class to match. A column or
+    // `NULL` is refused above, first, as Spark orders its checks.
+    if c.profile() >= SparkProfile::V4_3
+        && let Some(input) = c.data_type(0)
+        && *input != DataType::String
+    {
+        return Err(DatatypeMismatchUnexpectedInputType {
+            // Spark shows the call with its first argument only.
+            sql_expr: format!("\"schema_of_json({})\"", c.sql(0).unwrap_or_default()),
+            param_index: "first".to_owned(),
+            required_type: InputType::Exact(DataType::String).sql(),
+            input_sql: format!("\"{}\"", c.sql(0).unwrap_or_default()),
+            input_type: format!("\"{}\"", input.sql()),
         }
         .into());
     }

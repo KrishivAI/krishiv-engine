@@ -252,9 +252,10 @@ jobs:
             out/krishiv-linux-aarch64.THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
 
+  # On a pull request only with the `ci:macos` label (see macos-arm64 in wheels.yml).
   cli-macos-arm64:
     needs: nightly-green
-    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
+    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) }}
     name: cli (krishiv-macos-arm64)
     runs-on: macos-15
     timeout-minutes: 120
