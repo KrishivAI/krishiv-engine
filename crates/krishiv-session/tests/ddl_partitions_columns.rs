@@ -11,11 +11,10 @@ use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 
 fn session(dir: &std::path::Path) -> Session {
-    let s = Session::new().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.to_str().unwrap())
-        .unwrap();
-    s
+    Session::builder()
+        .config("spark.sql.warehouse.dir", dir.to_str().unwrap())
+        .build()
+        .unwrap()
 }
 
 fn run(s: &Session, sql: &str) {
@@ -465,9 +464,10 @@ fn replays_the_spark_goldens_for_every_version() {
                 v if v.starts_with("4.2") => SparkProfile::V4_2,
                 _ => SparkProfile::V4_3,
             };
-            let s = Session::builder().profile(profile).build().unwrap();
-            s.conf()
-                .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+            let s = Session::builder()
+                .profile(profile)
+                .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+                .build()
                 .unwrap();
             for (i, step) in case["steps"].as_array().unwrap().iter().enumerate() {
                 let key = format!("{cname}/{i}/{ver}");
