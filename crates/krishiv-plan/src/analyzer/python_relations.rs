@@ -189,7 +189,7 @@ impl Resolver<'_> {
     }
 
     /// `id` the first time this analysis meets it among the ids front ends
-    /// choose (`Range` leaves, Python relations), a fresh id after.
+    /// choose (Python relations), a fresh id after.
     pub(super) fn built_id(&mut self, id: AttrId) -> AttrId {
         if self.built_ids.insert(id) {
             id

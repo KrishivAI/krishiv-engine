@@ -15,7 +15,6 @@ import importlib.util
 import subprocess
 import sys
 import textwrap
-import time
 from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
@@ -521,16 +520,15 @@ def test_catalog_register_function_is_the_deprecated_alias_of_udf_register(spark
 
 @needs_pandas
 @pytest.mark.parametrize("kind", ["pandas", "arrow"])
-def test_vectorized_udfs_see_timestamps_in_the_session_time_zone(
-    spark: SparkSession, kind: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_vectorized_udfs_see_timestamps_in_the_session_time_zone(spark: SparkSession, kind: str) -> None:
     # Spark sends `timestamp[us, tz=<session zone>]`; the engine sends UTC, so the same instants arrive in
-    # the session zone (`pyspark/worker.py` `local_timestamp` in `ArrowBatchTransformer.to_pandas`).
+    # the session zone (`pyspark/worker.py` `local_timestamp` in `ArrowBatchTransformer.to_pandas`). An aware
+    # input names the instant whatever the client's zone, so the session zone is the only zone set (and the
+    # test runs on Windows, which has no `time.tzset`).
     spark.conf.set("spark.sql.session.timeZone", "America/Los_Angeles")
-    monkeypatch.setenv("TZ", "America/Los_Angeles")  # the Python zone of the naive datetime: the session's
-    time.tzset()
     try:
-        df = spark.createDataFrame([(datetime.datetime(2020, 2, 2, 12, 15, 16),)], ["ts"])
+        utc = datetime.datetime(2020, 2, 2, 20, 15, 16, tzinfo=datetime.UTC)  # 12:15:16 in Los Angeles
+        df = spark.createDataFrame([(utc,)], ["ts"])
         if kind == "pandas":
             f = F.pandas_udf(lambda s: s.astype(str), "string")
         else:
@@ -543,8 +541,6 @@ def test_vectorized_udfs_see_timestamps_in_the_session_time_zone(
         )
     finally:
         spark.conf.unset("spark.sql.session.timeZone")
-        monkeypatch.undo()
-        time.tzset()
 
 
 @needs_pandas

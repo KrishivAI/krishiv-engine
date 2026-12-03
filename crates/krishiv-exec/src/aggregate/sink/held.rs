@@ -18,6 +18,18 @@ pub(super) fn reserve_to(r: &mut Reservation, want: usize) -> Result<(), usize> 
     Ok(())
 }
 
+/// Grows `r` to `want` less what arbitration already granted (`granted`).
+pub(super) fn reserve_shortfall(
+    r: &mut Reservation,
+    granted: &[Reservation],
+    want: usize,
+) -> Result<(), usize> {
+    reserve_to(
+        r,
+        want.saturating_sub(granted.iter().map(Reservation::size).sum()),
+    )
+}
+
 /// Up to `bytes` taken from the end of `from`: whole reservations, then a
 /// split of the next one.
 pub(super) fn take_bytes(from: &mut Vec<Reservation>, mut bytes: usize) -> Vec<Reservation> {

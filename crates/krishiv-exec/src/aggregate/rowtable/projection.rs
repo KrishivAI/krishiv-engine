@@ -28,11 +28,7 @@ impl RowTable {
                 if !a.theta_reads_sketches(states) {
                     continue;
                 }
-                let at = match fold {
-                    Fold::States { offset } => r.start.checked_sub(offset),
-                    Fold::Raw => a.args().first().copied(),
-                };
-                if let Some(i) = at
+                if let Some(i) = Self::sketch_column(a, r, fold)
                     && let Some(c) = cols.get(i)
                     && !by_part.contains_key(&i)
                 {
@@ -42,6 +38,23 @@ impl RowTable {
                     }
                     by_part.insert(i, v);
                 }
+            }
+        }
+        // The largest sketch of each sketch column: what a fold holds decoded at once.
+        let mut largest: HashMap<usize, usize> = HashMap::new();
+        for (a, r) in self
+            .parts
+            .first()
+            .iter()
+            .flat_map(|p| p.accs.iter().zip(&self.core.ranges))
+        {
+            if a.theta_reads_sketches(states)
+                && let Some(i) = Self::sketch_column(a, r, fold)
+                && let Some(c) = cols.get(i)
+            {
+                largest
+                    .entry(i)
+                    .or_insert_with(|| largest_sketch_bytes(c.as_ref()));
             }
         }
         let parts: usize = self
@@ -56,11 +69,11 @@ impl RowTable {
                     .map(|(a, r)| {
                         // A partition with no row reads none of the column; the others each take it whole
                         // (a bound: the fold of a batch adds at most its bytes times a constant in all).
+                        let at = (n > 0 && a.theta_reads_sketches(states))
+                            .then(|| Self::sketch_column(a, r, fold))
+                            .flatten();
+                        let one = at.and_then(|i| largest.get(&i).copied()).unwrap_or(0);
                         let state_bytes = if n > 0 && a.theta_reads_sketches(states) {
-                            let at = match fold {
-                                Fold::States { offset } => r.start.checked_sub(offset),
-                                Fold::Raw => a.args().first().copied(),
-                            };
                             at.and_then(|i| {
                                 by_part
                                     .get(&i)
@@ -77,7 +90,7 @@ impl RowTable {
                         } else {
                             0
                         };
-                        a.projected_part(n, states, state_bytes)
+                        a.projected_part(n, states, state_bytes, one)
                     })
                     .sum::<usize>()
             })
@@ -105,6 +118,14 @@ impl RowTable {
                 .sum()
         });
         parts + kept
+    }
+
+    /// The column of a batch that holds the sketches the aggregate at `range` reads.
+    fn sketch_column(a: &Accumulator, range: &Range<usize>, fold: Fold) -> Option<usize> {
+        match fold {
+            Fold::States { offset } => range.start.checked_sub(offset),
+            Fold::Raw => a.args().first().copied(),
+        }
     }
 
     /// The radix partition of each input row, when a batch of sketches spreads over several partitions (so each
