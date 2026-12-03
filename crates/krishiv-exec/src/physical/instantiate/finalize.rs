@@ -60,7 +60,7 @@ pub(crate) fn project_node_op(
                     states,
                     expr,
                     v.env.ansi,
-                    v.env.legacy_statistical_aggregate,
+                    crate::aggregate::MomentRules::of(v.env),
                     function.nullable,
                 )?)));
             }
