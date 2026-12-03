@@ -1,6 +1,6 @@
 -- query 27: nope(1)
-SELECT legacy_fn_1(a, b) AS c1 FROM t27 WHERE x IN (1, 2) AND y = 'x(legacy_fn_1)';
-SELECT log2(a, b) AS c2 FROM t27 WHERE x IN (1, 2) AND y = 'x(log2)';
-SELECT acos(a, b) AS c3 FROM t27 WHERE x IN (1, 2) AND y = 'x(acos)';
-SELECT percentile(a, b) AS c4 FROM t27 WHERE x IN (1, 2) AND y = 'x(percentile)';
-SELECT tuple_union_double(a, b) AS c5 FROM t27 WHERE x IN (1, 2) AND y = 'x(tuple_union_double)';
+SELECT mean(a, b) AS c1 FROM t27 WHERE x IN (1, 2) AND y = 'x(mean)';
+SELECT approx_top_k(a, b) AS c2 FROM t27 WHERE x IN (1, 2) AND y = 'x(approx_top_k)';
+SELECT approx_top_k_combine(a, b) AS c3 FROM t27 WHERE x IN (1, 2) AND y = 'x(approx_top_k_combine)';
+SELECT percentile_disc(a, b) AS c4 FROM t27 WHERE x IN (1, 2) AND y = 'x(percentile_disc)';
+SELECT approx_count_distinct(a, b) AS c5 FROM t27 WHERE x IN (1, 2) AND y = 'x(approx_count_distinct)';

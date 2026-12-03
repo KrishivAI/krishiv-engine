@@ -226,6 +226,8 @@ pub(super) struct Resolver<'a> {
     /// node's children are bound, so a nested pass marks its root.
     pub(super) secret: std::collections::HashSet<usize>,
     pub(super) secret_scope: bool,
+    /// The expression being bound sits under a conditional (see `Ctx::cond`).
+    pub(super) in_cond: bool,
     op_outer: Option<usize>,
     pub(super) root_env: Option<Arc<Env>>,
     /// Constant folding's values over this pass (see `fold::Memo`).
@@ -311,6 +313,7 @@ pub(super) fn resolve(
         implicit_casts: std::cell::Cell::new(0),
         secret: std::collections::HashSet::new(),
         secret_scope: false,
+        in_cond: false,
         op_outer: None,
         root_env: None,
         folds: std::cell::RefCell::default(),
@@ -1415,6 +1418,21 @@ impl Resolver<'_> {
                 // are: a missing relation fails the query even though no
                 // column error of the definition does.
                 self.check_unused_cte(c)?;
+                // Spark names a scalar subquery after its outer references,
+                // an unused definition's included (`scalarsubquery(id)` for
+                // `(WITH u AS (SELECT id) SELECT 1)`): keep such a
+                // definition in the plan when it resolves and reads one.
+                if !env.outer.is_empty() {
+                    let e = self.env(visible.clone(), scope, env.outer.clone());
+                    if let Ok(r) = self.rel(&c.plan, &e)
+                        && !super::exprs::outer_names(&r.plan).is_empty()
+                    {
+                        defs.push(Cte {
+                            name: c.name.clone(),
+                            plan: Arc::clone(&r.plan),
+                        });
+                    }
+                }
                 continue;
             }
             let e = self.env(visible.clone(), scope, env.outer.clone());

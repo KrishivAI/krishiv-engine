@@ -353,8 +353,13 @@ fn as_nullable(f: &Field) -> Field {
 
 fn as_nullable_type(dt: &DataType) -> DataType {
     match dt {
-        // A variant's carrier struct is one value: only the field is nullable.
-        DataType::Struct(_) if krishiv_types::arrow::is_variant_struct(dt) => dt.clone(),
+        // A variant's or a spatial value's carrier struct is one value: only the field is nullable.
+        DataType::Struct(_)
+            if krishiv_types::arrow::is_variant_struct(dt)
+                || krishiv_types::arrow::is_spatial_struct(dt) =>
+        {
+            dt.clone()
+        }
         DataType::Struct(fs) => {
             DataType::Struct(fs.iter().map(|f| as_nullable(f)).collect::<Fields>())
         }
@@ -1707,5 +1712,29 @@ mod floor_tests {
         assert_eq!(floor(i64::MIN + 9, 10).unwrap(), i64::MIN + 8);
         assert_eq!(floor(i64::MIN, 1).unwrap(), i64::MIN);
         assert_eq!(floor(-1, 100).unwrap(), -100);
+    }
+
+    /// QA3-10: a table read makes every field nullable, but a spatial or variant value's carrier struct is one
+    /// value: its children stay as the engine builds them, so the functions over it still bind.
+    #[test]
+    fn carrier_structs_keep_their_children_when_read_as_nullable() {
+        use krishiv_types::{DataType as K, Srid};
+        let geometry = K::Geometry {
+            srid: Srid::Fixed(4326),
+        }
+        .to_arrow();
+        let geography = K::Geography {
+            srid: Srid::Fixed(4326),
+        }
+        .to_arrow();
+        let variant = K::Variant.to_arrow();
+        for carrier in [&geometry, &geography, &variant] {
+            assert_eq!(&as_nullable_type(carrier), carrier);
+        }
+        let plain = DataType::Struct(Fields::from(vec![Field::new("a", DataType::Int32, false)]));
+        let DataType::Struct(relaxed) = as_nullable_type(&plain) else {
+            panic!("a struct stays a struct");
+        };
+        assert!(relaxed[0].is_nullable());
     }
 }

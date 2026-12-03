@@ -70,6 +70,7 @@ pub mod events;
 mod execute_immediate;
 mod explain;
 mod explain_graph;
+mod function_commands;
 pub mod functions;
 pub mod grants;
 mod history;
@@ -144,7 +145,7 @@ pub mod agent;
 
 pub use cancel::CancelReason;
 pub use column::Column;
-pub use conf::RuntimeConf;
+pub use conf::{RuntimeConf, SparkConfValue};
 pub use dataframe::{
     DataFrame, DataFrameReader, DataFrameWriter, DataFrameWriterV2, ExplainMode, GroupedData,
     JoinType, ObservedSink, StorageLevel,

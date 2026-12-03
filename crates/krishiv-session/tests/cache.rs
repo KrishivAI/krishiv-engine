@@ -438,8 +438,7 @@ fn cache_table_sql_reads_the_relation_into_the_cache() {
     assert!(s.cache_reserved() > 0);
     block_on(s.sql("CLEAR CACHE")).unwrap();
     assert_eq!(s.cache_reserved(), 0);
-    // Refreshing a function is a no-op; refreshing a path drops file entries.
-    block_on(s.sql("REFRESH FUNCTION f")).unwrap();
+    // Refreshing a path drops file entries.
     block_on(s.sql("REFRESH '/tmp/path'")).unwrap();
     // `IDENTIFIER(...)` names are evaluated first, so they match entries like any other spelling.
     block_on(s.sql("CACHE TABLE IDENTIFIER('t')")).unwrap();
@@ -968,12 +967,12 @@ fn the_default_storage_level_follows_the_config() {
 /// A session whose warehouse is under `dir`, with the managed (versioned) tables `src(id)`
 /// holding 1, 2, 3 and `other(id)` holding 10.
 fn table_session(dir: &tempfile::TempDir) -> Session {
-    let s = Session::new().unwrap();
-    s.conf()
-        .set(
+    let s = Session::builder()
+        .config(
             "spark.sql.warehouse.dir",
             dir.path().join("wh").to_str().unwrap(),
         )
+        .build()
         .unwrap();
     for sql in [
         "CREATE TABLE src (id INT) USING parquet",

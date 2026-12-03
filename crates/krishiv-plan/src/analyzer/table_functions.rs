@@ -180,14 +180,18 @@ impl Resolver<'_> {
                 o,
             ));
         }
-        // Binds each argument over no input, as inline-table cells are
-        // bound: no enclosing query is visible here (a lateral reference
-        // never reaches this point; `LATERAL` fails in lowering).
+        // Binds each argument over no input. A column of the enclosing
+        // query (a `LATERAL` or correlated reference) binds and then fails
+        // to fold: `NON_FOLDABLE_ARGUMENT`, as in Spark.
         let mut bounds: Vec<Bound> = Vec::with_capacity(n);
         for arg in args {
             let cx = Self::cx(&[], &[], env, "Range");
             let mut cx = cx;
-            cx.outer = false;
+            // Inside `LATERAL` or a subquery the enclosing query's columns
+            // resolve and then fail to fold (`NON_FOLDABLE_ARGUMENT`, a
+            // Spark 4.2.0 run for a scalar subquery too); with nothing
+            // enclosing the call a name is unresolved.
+            cx.outer = !env.outer.is_empty();
             bounds.push(self.bind(arg, &cx)?);
         }
         let mut values: Vec<i64> = Vec::with_capacity(n);
