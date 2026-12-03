@@ -503,6 +503,13 @@ fn target_dir(root: &Path, env: Option<std::ffi::OsString>) -> PathBuf {
     }
 }
 
+/// Appended to the runner's `RUSTFLAGS` for `--keep-symbols`. rustc takes the
+/// last `-C strip`, so this overrides the dist profile's. It must not go through
+/// `CARGO_PROFILE_DIST_*`: cargo hashes the profile into every crate id, and the
+/// profile data would then match none of them.
+const KEEP_SYMBOLS_RUSTFLAGS: &str =
+    " -C force-frame-pointers=yes -C strip=none -C debuginfo=line-tables-only";
+
 /// Builds the profiled runner into `target` and copies it to `target/dist/`,
 /// where the bench harness looks; the build's crate ids must be the profile's.
 fn run_runner(
@@ -522,9 +529,7 @@ fn run_runner(
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .current_dir(root);
     if keep_symbols {
-        rustflags.push_str(" -C force-frame-pointers=yes");
-        cmd.env("CARGO_PROFILE_DIST_STRIP", "none")
-            .env("CARGO_PROFILE_DIST_DEBUG", "line-tables-only");
+        rustflags.push_str(KEEP_SYMBOLS_RUSTFLAGS);
     }
     cmd.env("RUSTFLAGS", rustflags);
     exec.status(&mut cmd, "profiled build of krishiv-bench-runner")?;
@@ -1022,14 +1027,7 @@ mod tests {
             }
             for (k, v) in cmd.get_envs() {
                 let k = k.to_string_lossy();
-                if [
-                    "RUSTFLAGS",
-                    "KRISHIV_KERNEL_TARGET",
-                    "LLVM_PROFILE_FILE",
-                    "CARGO_PROFILE_DIST_STRIP",
-                ]
-                .contains(&&*k)
-                {
+                if ["RUSTFLAGS", "KRISHIV_KERNEL_TARGET", "LLVM_PROFILE_FILE"].contains(&&*k) {
                     let v = v.map_or_else(|| "<unset>".into(), |v| v.to_string_lossy());
                     line.push_str(&format!(" {k}={v}"));
                 }
@@ -1296,8 +1294,7 @@ mod tests {
         let mut fake = Fake::new(root);
         run_runner(&mut fake, root, &root.join("target"), true).unwrap();
         let build = fake.log.last().unwrap();
-        assert!(build.contains("CARGO_PROFILE_DIST_STRIP=none"), "{build}");
-        assert!(build.contains("-C force-frame-pointers=yes"), "{build}");
+        assert!(build.contains(KEEP_SYMBOLS_RUSTFLAGS), "{build}");
         assert!(build.contains("-Cprofile-use="), "{build}");
     }
 
