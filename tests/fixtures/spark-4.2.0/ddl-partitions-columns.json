@@ -1092,6 +1092,472 @@
    ]
   },
   {
+   "name": "alter_view_local_temp",
+   "steps": [
+    {
+     "sql": "create temporary view ltv as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view ltv as select 3 as b",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from ltv",
+     "ok": true,
+     "rows": [
+      "3"
+     ]
+    },
+    {
+     "sql": "alter view ltv set tblproperties ('a'='b')",
+     "ok": false,
+     "class": "EXPECT_PERMANENT_VIEW_NOT_TEMP",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... SET TBLPROPERTIES",
+      "viewName=`ltv`"
+     ],
+     "message": "[EXPECT_PERMANENT_VIEW_NOT_TEMP] 'ALTER VIEW ... SET TBLPROPERTIES' expects a permanent view but `ltv` is a temp view. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view ltv unset tblproperties ('a')",
+     "ok": false,
+     "class": "EXPECT_PERMANENT_VIEW_NOT_TEMP",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... UNSET TBLPROPERTIES",
+      "viewName=`ltv`"
+     ],
+     "message": "[EXPECT_PERMANENT_VIEW_NOT_TEMP] 'ALTER VIEW ... UNSET TBLPROPERTIES' expects a permanent view but `ltv` is a temp view. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view ltv unset tblproperties if exists ('a')",
+     "ok": false,
+     "class": "EXPECT_PERMANENT_VIEW_NOT_TEMP",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... UNSET TBLPROPERTIES",
+      "viewName=`ltv`"
+     ],
+     "message": "[EXPECT_PERMANENT_VIEW_NOT_TEMP] 'ALTER VIEW ... UNSET TBLPROPERTIES' expects a permanent view but `ltv` is a temp view. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view ltv with schema binding",
+     "ok": false,
+     "class": "UNSUPPORTED_FEATURE.TEMPORARY_VIEW_WITH_SCHEMA_BINDING_MODE",
+     "sqlstate": "0A000",
+     "params": [],
+     "message": "[UNSUPPORTED_FEATURE.TEMPORARY_VIEW_WITH_SCHEMA_BINDING_MODE] The feature is not supported: Temporary views cannot be created with the WITH SCHEMA clause. Recreate the temporary view when the underlying schema changes, or use a persisted view. SQLSTATE: 0A000"
+    },
+    {
+     "sql": "alter view ltv as select * from nothing",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`nothing`",
+      "searchPath=[`system`.`builtin`, `system`.`session`, `spark_catalog`.`c25`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nothing` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c25`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 32;\n'AlterViewAsCommand `ltv`, select * from nothing, false\n+- 'Project [*]\n   +- 'UnresolvedRelation [nothing], [], false\n"
+    },
+    {
+     "sql": "select * from ltv",
+     "ok": true,
+     "rows": [
+      "3"
+     ]
+    },
+    {
+     "sql": "alter view ltv as select b + 1 as c from ltv",
+     "ok": false,
+     "class": "RECURSIVE_VIEW",
+     "sqlstate": "42K0H",
+     "params": [
+      "newPath=`ltv` -> `ltv`",
+      "viewIdent=`ltv`"
+     ],
+     "message": "[RECURSIVE_VIEW] Recursive view `ltv` detected (cycle: `ltv` -> `ltv`). SQLSTATE: 42K0H"
+    },
+    {
+     "sql": "select * from ltv",
+     "ok": true,
+     "rows": [
+      "3"
+     ]
+    },
+    {
+     "sql": "alter table ltv set tblproperties ('a'='b')",
+     "ok": false,
+     "class": "EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER TABLE ... SET TBLPROPERTIES",
+      "viewName=`ltv`"
+     ],
+     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE ... SET TBLPROPERTIES' expects a table but `ltv` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809; line 1 pos 12"
+    },
+    {
+     "sql": "alter table ltv unset tblproperties ('a')",
+     "ok": false,
+     "class": "EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER TABLE ... UNSET TBLPROPERTIES",
+      "viewName=`ltv`"
+     ],
+     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE ... UNSET TBLPROPERTIES' expects a table but `ltv` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809; line 1 pos 12"
+    },
+    {
+     "sql": "alter view LTV as select 4 as d",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from ltv",
+     "ok": true,
+     "rows": [
+      "4"
+     ]
+    },
+    {
+     "sql": "drop view ltv",
+     "ok": true,
+     "rows": []
+    }
+   ]
+  },
+  {
+   "name": "alter_view_global_temp",
+   "steps": [
+    {
+     "sql": "create global temporary view gtv as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view global_temp.gtv as select 3 as b",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from global_temp.gtv",
+     "ok": true,
+     "rows": [
+      "3"
+     ]
+    },
+    {
+     "sql": "alter view global_temp.gtv set tblproperties ('a'='b')",
+     "ok": false,
+     "class": "EXPECT_PERMANENT_VIEW_NOT_TEMP",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... SET TBLPROPERTIES",
+      "viewName=`global_temp`.`gtv`"
+     ],
+     "message": "[EXPECT_PERMANENT_VIEW_NOT_TEMP] 'ALTER VIEW ... SET TBLPROPERTIES' expects a permanent view but `global_temp`.`gtv` is a temp view. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view global_temp.gtv unset tblproperties ('a')",
+     "ok": false,
+     "class": "EXPECT_PERMANENT_VIEW_NOT_TEMP",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... UNSET TBLPROPERTIES",
+      "viewName=`global_temp`.`gtv`"
+     ],
+     "message": "[EXPECT_PERMANENT_VIEW_NOT_TEMP] 'ALTER VIEW ... UNSET TBLPROPERTIES' expects a permanent view but `global_temp`.`gtv` is a temp view. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view global_temp.gtv unset tblproperties if exists ('a')",
+     "ok": false,
+     "class": "EXPECT_PERMANENT_VIEW_NOT_TEMP",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... UNSET TBLPROPERTIES",
+      "viewName=`global_temp`.`gtv`"
+     ],
+     "message": "[EXPECT_PERMANENT_VIEW_NOT_TEMP] 'ALTER VIEW ... UNSET TBLPROPERTIES' expects a permanent view but `global_temp`.`gtv` is a temp view. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view global_temp.gtv with schema binding",
+     "ok": false,
+     "class": "UNSUPPORTED_FEATURE.TEMPORARY_VIEW_WITH_SCHEMA_BINDING_MODE",
+     "sqlstate": "0A000",
+     "params": [],
+     "message": "[UNSUPPORTED_FEATURE.TEMPORARY_VIEW_WITH_SCHEMA_BINDING_MODE] The feature is not supported: Temporary views cannot be created with the WITH SCHEMA clause. Recreate the temporary view when the underlying schema changes, or use a persisted view. SQLSTATE: 0A000"
+    },
+    {
+     "sql": "alter view global_temp.gtv as select * from nothing",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`nothing`",
+      "searchPath=[`system`.`builtin`, `system`.`session`, `spark_catalog`.`c26`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nothing` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c26`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 44;\n'AlterViewAsCommand `global_temp`.`gtv`, select * from nothing, false\n+- 'Project [*]\n   +- 'UnresolvedRelation [nothing], [], false\n"
+    },
+    {
+     "sql": "select * from global_temp.gtv",
+     "ok": true,
+     "rows": [
+      "3"
+     ]
+    },
+    {
+     "sql": "alter view global_temp.gtv as select b + 1 as c from global_temp.gtv",
+     "ok": false,
+     "class": "RECURSIVE_VIEW",
+     "sqlstate": "42K0H",
+     "params": [
+      "newPath=`global_temp`.`gtv` -> `global_temp`.`gtv`",
+      "viewIdent=`global_temp`.`gtv`"
+     ],
+     "message": "[RECURSIVE_VIEW] Recursive view `global_temp`.`gtv` detected (cycle: `global_temp`.`gtv` -> `global_temp`.`gtv`). SQLSTATE: 42K0H"
+    },
+    {
+     "sql": "select * from global_temp.gtv",
+     "ok": true,
+     "rows": [
+      "3"
+     ]
+    },
+    {
+     "sql": "alter table global_temp.gtv set tblproperties ('a'='b')",
+     "ok": false,
+     "class": "EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER TABLE ... SET TBLPROPERTIES",
+      "viewName=`global_temp`.`gtv`"
+     ],
+     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE ... SET TBLPROPERTIES' expects a table but `global_temp`.`gtv` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809; line 1 pos 12"
+    },
+    {
+     "sql": "alter table global_temp.gtv unset tblproperties ('a')",
+     "ok": false,
+     "class": "EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER TABLE ... UNSET TBLPROPERTIES",
+      "viewName=`global_temp`.`gtv`"
+     ],
+     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE ... UNSET TBLPROPERTIES' expects a table but `global_temp`.`gtv` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809; line 1 pos 12"
+    },
+    {
+     "sql": "alter view GLOBAL_TEMP.GTV as select 4 as d",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from global_temp.gtv",
+     "ok": true,
+     "rows": [
+      "4"
+     ]
+    },
+    {
+     "sql": "alter view spark_catalog.global_temp.gtv as select 5 as e",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`spark_catalog`.`global_temp`.`gtv`",
+      "searchPath=[`system`.`session`, `spark_catalog`.`c26`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `spark_catalog`.`global_temp`.`gtv` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`session`, `spark_catalog`.`c26`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 11;\n'AlterViewAs select 5 as e, false\n:- 'UnresolvedView [spark_catalog, global_temp, gtv], ALTER VIEW ... AS, true, false\n+- Project [5 AS e#428]\n   +- OneRowRelation\n"
+    },
+    {
+     "sql": "select * from global_temp.gtv",
+     "ok": true,
+     "rows": [
+      "4"
+     ]
+    },
+    {
+     "sql": "alter view global_temp.nothing as select 1",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`global_temp`.`nothing`",
+      "searchPath=[`system`.`session`, `spark_catalog`.`c26`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `global_temp`.`nothing` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`session`, `spark_catalog`.`c26`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 11;\n'AlterViewAs select 1, false\n:- 'UnresolvedView [global_temp, nothing], ALTER VIEW ... AS, true, false\n+- Project [1 AS 1#434]\n   +- OneRowRelation\n"
+    },
+    {
+     "sql": "alter view global_temp.nothing set tblproperties ('a'='b')",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`global_temp`.`nothing`",
+      "searchPath=[`system`.`session`, `spark_catalog`.`c26`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `global_temp`.`nothing` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`session`, `spark_catalog`.`c26`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 11;\n'SetViewProperties [a=b]\n+- 'UnresolvedView [global_temp, nothing], ALTER VIEW ... SET TBLPROPERTIES, false, true\n"
+    },
+    {
+     "sql": "drop view global_temp.gtv",
+     "ok": true,
+     "rows": []
+    }
+   ]
+  },
+  {
+   "name": "alter_view_temp_shadows",
+   "steps": [
+    {
+     "sql": "create view shv as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create temporary view shv as select 2 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view shv as select 3 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from shv",
+     "ok": true,
+     "rows": [
+      "3"
+     ]
+    },
+    {
+     "sql": "select * from {db}.shv",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "alter view {db}.shv as select 4 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from {db}.shv",
+     "ok": true,
+     "rows": [
+      "4"
+     ]
+    },
+    {
+     "sql": "alter view shv set tblproperties ('a'='b')",
+     "ok": false,
+     "class": "EXPECT_PERMANENT_VIEW_NOT_TEMP",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... SET TBLPROPERTIES",
+      "viewName=`shv`"
+     ],
+     "message": "[EXPECT_PERMANENT_VIEW_NOT_TEMP] 'ALTER VIEW ... SET TBLPROPERTIES' expects a permanent view but `shv` is a temp view. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "drop view shv",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from shv",
+     "ok": true,
+     "rows": [
+      "4"
+     ]
+    },
+    {
+     "sql": "drop view shv",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "drop view {db}.shv",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`spark_catalog`.`c27`.`shv`",
+      "searchPath=[`spark_catalog`.`c27`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `spark_catalog`.`c27`.`shv` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`spark_catalog`.`c27`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01"
+    }
+   ]
+  },
+  {
+   "name": "alter_view_temp_reads",
+   "steps": [
+    {
+     "sql": "create temporary view rsrc as select 7 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create view pv as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create temporary view rtv as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view rtv as select a from rsrc",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from rtv",
+     "ok": true,
+     "rows": [
+      "7"
+     ]
+    },
+    {
+     "sql": "drop view rsrc",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from rtv",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`rsrc`",
+      "searchPath=[`system`.`builtin`, `system`.`session`, `spark_catalog`.`c28`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `rsrc` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c28`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 14;\n'Project [upcast(getviewcolumnbynameandordinal(`rtv`, a, 0, 1), IntegerType) AS a#485]\n+- 'Project ['a]\n   +- 'UnresolvedRelation [rsrc], [], false\n"
+    },
+    {
+     "sql": "alter view rtv as select * from pv",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from rtv",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "drop view rtv",
+     "ok": true,
+     "rows": []
+    }
+   ]
+  },
+  {
    "name": "view_partition_actions",
    "steps": [
     {
@@ -1106,9 +1572,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... ADD PARTITION ...",
-      "viewName=`spark_catalog`.`c25`.`v`"
+      "viewName=`spark_catalog`.`c29`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... ADD PARTITION ...' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... ADD PARTITION ...' expects a table but `spark_catalog`.`c29`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v drop partition (a=1)",
@@ -1117,9 +1583,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... DROP PARTITION ...",
-      "viewName=`spark_catalog`.`c25`.`v`"
+      "viewName=`spark_catalog`.`c29`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... DROP PARTITION ...' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... DROP PARTITION ...' expects a table but `spark_catalog`.`c29`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v partition (a=1) rename to partition (a=2)",
@@ -1128,9 +1594,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... RENAME TO PARTITION",
-      "viewName=`spark_catalog`.`c25`.`v`"
+      "viewName=`spark_catalog`.`c29`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... RENAME TO PARTITION' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... RENAME TO PARTITION' expects a table but `spark_catalog`.`c29`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v set location '/tmp/x'",
@@ -1139,9 +1605,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... SET LOCATION ...",
-      "viewName=`spark_catalog`.`c25`.`v`"
+      "viewName=`spark_catalog`.`c29`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... SET LOCATION ...' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... SET LOCATION ...' expects a table but `spark_catalog`.`c29`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v set tblproperties ('k'='v')",
@@ -1150,9 +1616,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... SET TBLPROPERTIES",
-      "viewName=`spark_catalog`.`c25`.`v`"
+      "viewName=`spark_catalog`.`c29`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE ... SET TBLPROPERTIES' expects a table but `spark_catalog`.`c25`.`v` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE ... SET TBLPROPERTIES' expects a table but `spark_catalog`.`c29`.`v` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "msck repair table v",
@@ -1161,9 +1627,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=MSCK REPAIR TABLE",
-      "viewName=`spark_catalog`.`c25`.`v`"
+      "viewName=`spark_catalog`.`c29`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'MSCK REPAIR TABLE' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 18"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'MSCK REPAIR TABLE' expects a table but `spark_catalog`.`c29`.`v` is a view.  SQLSTATE: 42809; line 1 pos 18"
     },
     {
      "sql": "show partitions v",
@@ -1172,9 +1638,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=SHOW PARTITIONS",
-      "viewName=`spark_catalog`.`c25`.`v`"
+      "viewName=`spark_catalog`.`c29`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'SHOW PARTITIONS' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 16"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'SHOW PARTITIONS' expects a table but `spark_catalog`.`c29`.`v` is a view.  SQLSTATE: 42809; line 1 pos 16"
     },
     {
      "sql": "alter table v add columns (z int)",
@@ -1183,9 +1649,9 @@
      "sqlstate": "42809",
      "params": [
       "operation=ALTER TABLE ... ADD COLUMNS",
-      "viewName=`spark_catalog`.`c25`.`v`"
+      "viewName=`spark_catalog`.`c29`.`v`"
      ],
-     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... ADD COLUMNS' expects a table but `spark_catalog`.`c25`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
+     "message": "[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'ALTER TABLE ... ADD COLUMNS' expects a table but `spark_catalog`.`c29`.`v` is a view.  SQLSTATE: 42809; line 1 pos 12"
     },
     {
      "sql": "alter table v rename to w",
@@ -1210,9 +1676,9 @@
      "sqlstate": "42P01",
      "params": [
       "relationName=`nodb`.`t`",
-      "searchPath=[`system`.`session`, `spark_catalog`.`c26`]"
+      "searchPath=[`system`.`session`, `spark_catalog`.`c30`]"
      ],
-     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nodb`.`t` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`session`, `spark_catalog`.`c26`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 12;\n'RecoverPartitions\n+- 'UnresolvedTable [nodb, t], ALTER TABLE ... RECOVER PARTITIONS, false\n"
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nodb`.`t` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`session`, `spark_catalog`.`c30`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 12;\n'RecoverPartitions\n+- 'UnresolvedTable [nodb, t], ALTER TABLE ... RECOVER PARTITIONS, false\n"
     }
    ]
   },
@@ -1425,11 +1891,11 @@
      "class": "_LEGACY_ERROR_TEMP_1074",
      "sqlstate": "null",
      "params": [
-      "db=c32",
-      "newName=`c32`.`x`",
+      "db=c36",
+      "newName=`c36`.`x`",
       "oldName=`tv`"
      ],
-     "message": "RENAME TEMPORARY VIEW from '`tv`' to '`c32`.`x`': cannot specify database name 'c32' in the destination table."
+     "message": "RENAME TEMPORARY VIEW from '`tv`' to '`c36`.`x`': cannot specify database name 'c36' in the destination table."
     },
     {
      "sql": "alter view tv rename to nodb.x",
@@ -1437,10 +1903,10 @@
      "class": "_LEGACY_ERROR_TEMP_1073",
      "sqlstate": "null",
      "params": [
-      "db=c32",
+      "db=c36",
       "newDb=nodb"
      ],
-     "message": "RENAME TABLE source and destination databases do not match: 'c32' != 'nodb'."
+     "message": "RENAME TABLE source and destination databases do not match: 'c36' != 'nodb'."
     },
     {
      "sql": "alter table tw rename to tw2",
@@ -1461,9 +1927,9 @@
      "sqlstate": "42P01",
      "params": [
       "relationName=`tw`",
-      "searchPath=[`system`.`builtin`, `system`.`session`, `spark_catalog`.`c32`]"
+      "searchPath=[`system`.`builtin`, `system`.`session`, `spark_catalog`.`c36`]"
      ],
-     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `tw` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c32`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [tw], [], false\n"
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `tw` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c36`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [tw], [], false\n"
     }
    ]
   }

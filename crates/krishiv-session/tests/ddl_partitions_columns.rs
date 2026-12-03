@@ -291,6 +291,20 @@ const OPEN: &[&str] = &[
     "view_partition_actions/7/3.5",
     "view_partition_actions/8/3.5",
     "view_partition_actions/9/3.5",
+    // `ALTER VIEW|TABLE` of a temporary view: the 3.5 classes (1013, 1014) and no `WITH SCHEMA` grammar.
+    "alter_view_local_temp/3/3.5",
+    "alter_view_local_temp/4/3.5",
+    "alter_view_local_temp/5/3.5",
+    "alter_view_local_temp/6/3.5",
+    "alter_view_local_temp/11/3.5",
+    "alter_view_local_temp/12/3.5",
+    "alter_view_global_temp/3/3.5",
+    "alter_view_global_temp/4/3.5",
+    "alter_view_global_temp/5/3.5",
+    "alter_view_global_temp/6/3.5",
+    "alter_view_global_temp/11/3.5",
+    "alter_view_global_temp/12/3.5",
+    "alter_view_temp_shadows/7/3.5",
 ];
 
 fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {

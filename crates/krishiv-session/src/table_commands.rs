@@ -1094,28 +1094,16 @@ impl Session {
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
         let name = self.table_name(&a.name, &env)?;
-        if matches!(a.action, AlterViewAction::SetSchemaBinding(_))
-            && self.temp_entry_of(&name, &env)
-        {
-            return Err(
-                krishiv_common::error::UnsupportedFeatureTemporaryViewWithSchemaBindingMode {}
-                    .into(),
-            );
-        }
-        if let AlterViewAction::RenameTo { name: to, .. } = &a.action
-            && self.global_entry_of(&name, &env)
-        {
-            return self.rename_global_view(&name, to, &env).await;
-        }
-        if let AlterViewAction::RenameTo { name: to, .. } = &a.action
-            && self.temp_entry_of(&name, &env)
-        {
-            return self.rename_temp_view(&a.name, &name, to, &env).await;
+        if let Some(done) = self.alter_temp_view(a, &name, &env, original, ids).await? {
+            return Ok(done);
         }
         let Some(existing) = self.state.catalog.store.table(&name.namespace, &name.name) else {
             let path = self.search_path();
-            // `ALTER VIEW .. RENAME TO` resolves its view with a path that lacks `system.builtin` (4.2 and 4.3 runs).
-            let path = if matches!(a.action, AlterViewAction::RenameTo { .. }) {
+            // `RENAME TO`, and any action on a `global_temp` name, resolve with a path that lacks
+            // `system.builtin` (4.2 and 4.3 runs).
+            let path = if matches!(a.action, AlterViewAction::RenameTo { .. })
+                || name.namespace.ends_with(crate::catalog::GLOBAL_NAMESPACE)
+            {
                 path.replacen("`system`.`builtin`, ", "", 1)
             } else {
                 path
@@ -1294,15 +1282,8 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
-        if let AlterTableAction::RenameTo { name: to, .. } = &a.action {
-            // `AlterTableRenameCommand` renames a temporary view before it checks the table's type.
-            let name = self.table_name(&a.table, &env)?;
-            if self.global_entry_of(&name, &env) {
-                return self.rename_global_view(&name, to, &env).await;
-            }
-            if self.temp_entry_of(&name, &env) {
-                return self.rename_temp_view(&a.table, &name, to, &env).await;
-            }
+        if let Some(done) = self.alter_table_of_temp_view(a, &env).await? {
+            return Ok(done);
         }
         let (name, table) = self.altered_table(a, &env)?;
         let mut changed = (*table).clone();
@@ -1947,6 +1928,7 @@ pub(crate) fn now_ms() -> i64 {
 mod partition_fields;
 mod rename;
 mod resolve_column;
+mod temp_alter;
 use crate::catalog::TempRename;
 use partition_fields::partition_fields;
 use resolve_column::resolve_column;
