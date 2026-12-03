@@ -118,6 +118,7 @@ jobs:
         env:
           RUSTFLAGS: ${{ env.X86_RUSTFLAGS }}
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: x86_64
           manylinux: ${{ matrix.libc == 'manylinux' && '2_28' || 'musllinux_1_2' }}
@@ -212,6 +213,7 @@ jobs:
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: x86_64
           manylinux: 2_28
@@ -267,6 +269,7 @@ jobs:
         env:
           RUSTFLAGS: ${{ env.ARM_RUSTFLAGS }}
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: aarch64
           manylinux: 2_28
@@ -333,6 +336,7 @@ jobs:
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: aarch64-apple-darwin
           args: ${{ matrix.flavour == 'abi3' && env.ABI3_ARGS || env.FT_ARGS }} --interpreter ${{ steps.py.outputs.build }} --out ../dist
@@ -392,6 +396,7 @@ jobs:
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: x86_64-pc-windows-msvc
           args: ${{ env.ABI3_ARGS }} --interpreter ${{ steps.py.outputs.build }} --out ../dist
