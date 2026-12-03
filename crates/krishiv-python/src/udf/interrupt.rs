@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use pyo3::ffi;
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::sync::{MutexExt, PyOnceLock};
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyCFunction, PyDict};
 
 /// Where one call is.
@@ -78,11 +78,7 @@ thread_local! {
 fn count_start(py: Python<'_>, by: i32) {
     let current = CURRENT.with(|c| c.borrow().clone());
     if let Some(call) = current {
-        // Detaches while it waits: the holder is attached.
-        let _s = call
-            .state
-            .lock_py_attached(py)
-            .unwrap_or_else(PoisonError::into_inner);
+        let _s = call.state_attached(py);
         let depth = call.starting.load(Ordering::Relaxed);
         call.starting
             .store(depth.saturating_add_signed(by), Ordering::Relaxed);
@@ -92,8 +88,8 @@ fn count_start(py: Python<'_>, by: i32) {
 /// Replaces `threading.Thread.start`, once per process, by a function that
 /// calls it between the two [`count_start`]s. An interrupt set before the
 /// first one took the lock is raised when it returns, before `start` runs;
-/// none is set between the two. One raised there leaves the depth counted,
-/// which is harmless: the call has had its interrupt.
+/// none is set while the depth is above zero. One raised there leaves the
+/// depth counted, which is harmless: the call has had its interrupt.
 fn shield_thread_start(py: Python<'_>) -> PyResult<()> {
     static SHIELDED: PyOnceLock<()> = PyOnceLock::new();
     SHIELDED.get_or_try_init(py, || {
@@ -137,13 +133,29 @@ impl Call {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The state's lock for the pool thread, which is attached. It never
+    /// blocks on the lock while attached, and never attaches while it holds
+    /// it: the interrupter blocks on it attached ([`Call::interrupt`]), so
+    /// with a GIL either would hang the two threads, and on a free-threaded
+    /// build a blocked attached thread holds up a stop-the-world. A contended
+    /// try yields detached; the holders keep the lock only briefly.
+    fn state_attached(&self, py: Python<'_>) -> std::sync::MutexGuard<'_, State> {
+        loop {
+            match self.state.try_lock() {
+                Ok(s) => return s,
+                Err(TryLockError::Poisoned(e)) => return e.into_inner(),
+                Err(TryLockError::WouldBlock) => py.detach(std::thread::yield_now),
+            }
+        }
+    }
+
     /// On the pool thread, attached, just before the UDF's Python code runs:
     /// `false` when the call was dropped meanwhile (skip it).
     pub(crate) fn start(self: &Arc<Self>, py: Python<'_>) -> bool {
         // On failure (no `threading`) a start is still found by its frames
         // ([`must_wait`]), and the next call tries again.
         let _ = shield_thread_start(py);
-        let mut s = self.state();
+        let mut s = self.state_attached(py);
         if *s == State::Done {
             return false;
         }
@@ -159,7 +171,7 @@ impl Call {
     pub(crate) fn finish(&self, py: Python<'_>) {
         CURRENT.with(|c| c.borrow_mut().take());
         let interrupted = {
-            let mut s = self.state();
+            let mut s = self.state_attached(py);
             let was = matches!(*s, State::Interrupted(_));
             // `Done` first: no interrupt is set from here on.
             *s = State::Done;
