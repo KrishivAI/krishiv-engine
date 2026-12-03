@@ -1795,3 +1795,20 @@ fn create_function_if_not_exists_leaves_an_existing_stored_function_alone() {
     );
     assert_eq!(ok(&s, "SELECT qa39b(1)"), ["101"]);
 }
+
+#[test]
+fn group_by_a_variant_is_refused_as_spark_does() {
+    let s = session();
+    let (class, params) = class_and_params(&fails(
+        &s,
+        "SELECT i, count(*) FROM (SELECT 1 i, parse_json('1') v UNION ALL SELECT 2, parse_json('1')) GROUP BY v, i",
+    ));
+    assert_eq!(class, "GROUP_EXPRESSION_TYPE_IS_NOT_ORDERABLE");
+    assert_eq!(params["sqlExpr"], "\"v\"");
+    assert_eq!(params["dataType"], "\"VARIANT\"");
+    let (class, _) = class_and_params(&fails(
+        &s,
+        "SELECT count(*) FROM (SELECT array(parse_json('1')) a) GROUP BY a",
+    ));
+    assert_eq!(class, "GROUP_EXPRESSION_TYPE_IS_NOT_ORDERABLE");
+}

@@ -543,6 +543,16 @@ impl Resolver<'_> {
                     b.expr.origin,
                 ));
             }
+            // `ExprUtils.checkValidGroupingExprs`: a variant, however deep in the type, is no key.
+            if let Some(t) = b.ty.data_type.as_ref().filter(|t| holds_variant(t)) {
+                return Err(AnalysisError::new(
+                    GroupExpressionTypeIsNotOrderable {
+                        sql_expr: format!("\"{}\"", pretty(&b.shown(), self.ctx.conf.session_zone)),
+                        data_type: super::super::coerce::quoted_type(Some(t)),
+                    },
+                    b.expr.origin,
+                ));
+            }
             if lateral.contains(&semantic_key(&b.expr, &mut memo)) {
                 return Err(AnalysisError::new(
                     UnsupportedFeatureLateralColumnAliasInGroupBy {},
@@ -730,5 +740,16 @@ impl Resolver<'_> {
         }
         info.top = Some(top.into());
         self.aggregate_rel(origin, info, &[])
+    }
+}
+
+/// `DataType.existsRecursively(_.isInstanceOf[VariantType])`.
+fn holds_variant(t: &DataType) -> bool {
+    match t {
+        DataType::Variant => true,
+        DataType::Array(a) => holds_variant(a.element_type()),
+        DataType::Map(m) => holds_variant(m.key_type()) || holds_variant(m.value_type()),
+        DataType::Struct(s) => s.fields().iter().any(|f| holds_variant(f.data_type())),
+        _ => false,
     }
 }
