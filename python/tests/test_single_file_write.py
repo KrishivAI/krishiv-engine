@@ -42,7 +42,8 @@ def test_one_partition_writes_one_file(spark: SparkSession, tmp_path: Path, name
     _ONE_PARTITION[name](spark).write.option("header", True).csv(str(out))
     assert len(_parts(out)) == 1, _parts(out)
     frame = spark.read.option("header", True).csv(str(out))
-    assert sorted(int(r[0]) for r in frame.collect()) == [1, 2, 3]
+    expected = [2, 3, 4] if name == "coalesce_then_projection" else [1, 2, 3]
+    assert sorted(int(r[0]) for r in frame.collect()) == expected
 
 
 def test_a_one_partition_parquet_scan_writes_one_file(spark: SparkSession, tmp_path: Path) -> None:
