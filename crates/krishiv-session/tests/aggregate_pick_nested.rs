@@ -14,6 +14,41 @@ fn rows(s: &Session, sql: &str) -> R<usize> {
 }
 
 #[test]
+fn picked_nested_values_are_the_right_rows() -> R {
+    let s = Session::new()?;
+    let src = "(select * from values (1, array(1)), (1, array(2)), (2, array(3)) x(g, v))";
+    assert_eq!(
+        strings(
+            &s,
+            &format!("select cast(first(v) as string) from {src} group by g")
+        )?,
+        ["[1]", "[3]"]
+    );
+    assert_eq!(
+        strings(
+            &s,
+            &format!("select cast(last(v) as string) from {src} group by g")
+        )?,
+        ["[2]", "[3]"]
+    );
+    assert_eq!(
+        strings(
+            &s,
+            "select cast(first(v) as string) from (select 1 c, map('a', 1) v) group by c"
+        )?,
+        ["{a -> 1}"]
+    );
+    assert_eq!(
+        strings(
+            &s,
+            "select cast(first(v) as string) from (select 1 c, named_struct('a', 1) v) group by c"
+        )?,
+        ["{1}"]
+    );
+    Ok(())
+}
+
+#[test]
 fn nested_values_are_picked() -> R {
     let s = Session::new()?;
     for q in [
@@ -74,6 +109,21 @@ fn max_by_and_min_by_take_nested_values() -> R {
                      (select * from values (1, 3), (null, 8), (2, null) x(n, k))"
         )?,
         ["{null}"]
+    );
+    // A string key (the key column is a string view): not a running frame, so it works.
+    assert_eq!(
+        strings(
+            &s,
+            "select cast(max_by(v, k) as string) from (select * from values (array(1), 'a'), (array(2), 'b') x(v, k))"
+        )?,
+        ["[2]"]
+    );
+    assert_eq!(
+        strings(
+            &s,
+            "select cast(min_by(v, k) as string) from (select * from values (1, array(1), 'a'), (1, array(2), 'b'), (2, array(3), 'c') x(g, v, k)) group by g"
+        )?,
+        ["[1]", "[3]"]
     );
     // A NULL value (not a struct with a NULL field) is a NULL result.
     assert_eq!(

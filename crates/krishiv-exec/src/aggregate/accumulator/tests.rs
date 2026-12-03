@@ -58,6 +58,71 @@ fn compact_views_walks_a_large_list() {
     );
 }
 
+/// A map of strings taken out of a batch no longer shares the batch's buffers, so a `first` over
+/// many groups is not charged the whole batch once per group.
+#[test]
+fn a_picked_map_does_not_keep_its_batch() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{MapBuilder, StringViewBuilder};
+    let mut b = MapBuilder::new(None, StringViewBuilder::new(), StringViewBuilder::new());
+    let groups: Vec<u32> = (0..500).collect();
+    for i in 0..500 {
+        b.keys()
+            .append_value(format!("a key longer than twelve bytes {i}"));
+        b.values()
+            .append_value(format!("a value longer than twelve bytes {i}"));
+        b.append(true).unwrap();
+    }
+    let col: ArrayRef = Arc::new(b.finish());
+    let input = col.get_array_memory_size();
+    let t = col.data_type().clone();
+    let expr = AggregateExpr::new(
+        F::First {
+            ignore_nulls: false,
+        },
+        0,
+        t,
+        "x",
+    );
+    let mut acc = Accumulator::new(&expr, true).unwrap();
+    acc.resize(500);
+    acc.update(&groups, &[Arc::clone(&col)], &Weights::Const(1))
+        .unwrap();
+    assert!(
+        acc.size() < input * 4,
+        "accounted {} for an input of {input}",
+        acc.size()
+    );
+}
+
+/// `last` over many rows of one group keeps the final row (taken once per batch).
+#[test]
+fn last_nested_takes_the_final_row_of_a_batch() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{Int32Builder, ListBuilder};
+    let mut b = ListBuilder::new(Int32Builder::new());
+    for i in 0..1000 {
+        b.values().append_value(i);
+        b.append(true);
+    }
+    let col: ArrayRef = Arc::new(b.finish());
+    let expr = AggregateExpr::new(
+        F::Last {
+            ignore_nulls: false,
+        },
+        0,
+        col.data_type().clone(),
+        "x",
+    );
+    let mut acc = Accumulator::new(&expr, true).unwrap();
+    acc.resize(1);
+    acc.update(&vec![0_u32; 1000], &[col], &Weights::Const(1))
+        .unwrap();
+    let out = acc.evaluate(&[0]).unwrap();
+    let row = out.as_list::<i32>().value(0);
+    assert_eq!(row.as_primitive::<Int32Type>().values().to_vec(), vec![999]);
+}
+
 #[test]
 fn avg_decimal_rounds_like_spark() {
     // 5 / 3 at decimal(38,22) (Spark: 1.6666666666666666666667).
@@ -385,7 +450,7 @@ fn first_and_last_take_nested_values() {
     }
     let col: ArrayRef = Arc::new(b.finish());
     let t = col.data_type().clone();
-    // Group 0: rows 0, 1; group 1: rows 2, 3 ... and a NULL-first group 2: rows 1, 2.
+    // Group 0: row 0; group 1: row 3; and a NULL-first group 2: rows 1, 2.
     let groups = [0_u32, 2, 2, 1];
     let run = |f: F| {
         let expr = AggregateExpr::new(f, 0, t.clone(), "x");

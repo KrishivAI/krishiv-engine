@@ -351,6 +351,33 @@ pub(super) fn compact_views(a: ArrayRef) -> ArrayRef {
                 Err(_) => a,
             }
         }
+        DataType::FixedSizeList(field, size) => {
+            let l = a.as_fixed_size_list();
+            let values = compact_views(Arc::clone(l.values()));
+            match arrow_array::FixedSizeListArray::try_new(
+                Arc::clone(field),
+                *size,
+                values,
+                l.nulls().cloned(),
+            ) {
+                Ok(compacted) => Arc::new(compacted),
+                Err(_) => a,
+            }
+        }
+        DataType::Map(field, sorted) => {
+            let m = a.as_map();
+            let entries: ArrayRef = compact_views(Arc::new(m.entries().clone()));
+            match arrow_array::MapArray::try_new(
+                Arc::clone(field),
+                m.offsets().clone(),
+                entries.as_struct().clone(),
+                m.nulls().cloned(),
+                *sorted,
+            ) {
+                Ok(compacted) => Arc::new(compacted),
+                Err(_) => a,
+            }
+        }
         _ => a,
     }
 }

@@ -130,18 +130,17 @@ impl Accumulator {
             )));
         }
         if run.is_some()
-            && matches!(
+            && (matches!(
                 &self.kind,
                 Kind::By { values, keys, .. }
                     if matches!(values, Values::Bytes(_)) || matches!(keys, Values::Bytes(_))
-            )
-            || matches!(
+            ) || matches!(
                 &self.kind,
                 Kind::ByNested {
                     keys: Values::Bytes(_),
                     ..
                 }
-            )
+            ))
         {
             return Err(unsupported(format!(
                 "{:?} over strings or binaries in a running window frame",
@@ -709,30 +708,32 @@ impl Accumulator {
                 } else {
                     None
                 };
+                if run.is_none() {
+                    // The winner of each group in this batch is found first and
+                    // taken once, not copied for every row that replaces it.
+                    let mut winners: std::collections::HashMap<usize, usize> =
+                        std::collections::HashMap::new();
+                    for (i, &g) in groups.iter().enumerate() {
+                        let g = g as usize;
+                        let present = taken.map_or(valid(i) || !ignore_nulls, |t| t.value(i));
+                        if active(i) && present {
+                            if last {
+                                winners.insert(g, i);
+                            } else if !set[g] {
+                                winners.entry(g).or_insert(i);
+                            }
+                        }
+                    }
+                    for (g, i) in winners {
+                        store_nested_pick(a, i, g, valid(i), (set, null, heap, bytes, values))?;
+                    }
+                    return Ok(());
+                }
                 for (i, &g) in groups.iter().enumerate() {
                     let g = g as usize;
                     let present = taken.map_or(valid(i) || !ignore_nulls, |t| t.value(i));
                     if active(i) && present && (last || !set[g]) {
-                        set[g] = true;
-                        null[g] = !valid(i);
-                        let owned = if valid(i) {
-                            let index = u32::try_from(i).map_err(|_| {
-                                internal("a nested pick past row u32::MAX".to_owned())
-                            })?;
-                            let row = compact_views(
-                                arrow_select::take::take(a, &UInt32Array::from(vec![index]), None)
-                                    .map_err(|e| internal(e.to_string()))?,
-                            );
-                            Some(row)
-                        } else {
-                            None
-                        };
-                        let size = owned
-                            .as_ref()
-                            .map_or(0, arrow_array::Array::get_buffer_memory_size);
-                        *heap = heap.saturating_sub(bytes[g]) + size;
-                        bytes[g] = size;
-                        values[g] = owned;
+                        store_nested_pick(a, i, g, valid(i), (set, null, heap, bytes, values))?;
                     }
                     if let Some(r) = run {
                         let to = r.snapshots[i];
@@ -1214,4 +1215,40 @@ impl Accumulator {
         }
         Ok(())
     }
+}
+
+/// Makes row `i` of `a` the pick of group `g`: one row copied out of the
+/// batch, its views compacted, and the group's byte count updated.
+fn store_nested_pick(
+    a: &ArrayRef,
+    i: usize,
+    g: usize,
+    is_valid: bool,
+    (set, null, heap, bytes, values): (
+        &mut [bool],
+        &mut [bool],
+        &mut usize,
+        &mut [usize],
+        &mut [Option<ArrayRef>],
+    ),
+) -> Result<(), ExecError> {
+    set[g] = true;
+    null[g] = !is_valid;
+    let owned = if is_valid {
+        let index =
+            u32::try_from(i).map_err(|_| internal("a nested pick past row u32::MAX".to_owned()))?;
+        Some(compact_views(
+            arrow_select::take::take(a, &UInt32Array::from(vec![index]), None)
+                .map_err(|e| internal(e.to_string()))?,
+        ))
+    } else {
+        None
+    };
+    let size = owned
+        .as_ref()
+        .map_or(0, arrow_array::Array::get_buffer_memory_size);
+    *heap = heap.saturating_sub(bytes[g]) + size;
+    bytes[g] = size;
+    values[g] = owned;
+    Ok(())
 }
