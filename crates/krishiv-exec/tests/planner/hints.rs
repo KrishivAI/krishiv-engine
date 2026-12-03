@@ -225,7 +225,8 @@ fn ignored_hints_warn() {
         plan.warnings(),
         ["A join hint (strategy=broadcast) is specified but it is not part of a join relation."]
     );
-    // Partitioning hints are checked, then have no effect on one node.
+    // Partitioning hints are checked, then have no effect on one node; one partition shapes a
+    // write, so it does not warn.
     let sql = "SELECT /*+ REPARTITION(3, a), COALESCE(1), REBALANCE */ \
                /*+ REPARTITION_BY_RANGE('b') */ s FROM t";
     env.plan(sql).unwrap();
@@ -234,7 +235,6 @@ fn ignored_hints_warn() {
         [
             "Hint REPARTITION_BY_RANGE('b') has no effect in a single-node plan.",
             "Hint REBALANCE() has no effect in a single-node plan.",
-            "Hint COALESCE(1) has no effect in a single-node plan.",
             "Hint REPARTITION(3, a) has no effect in a single-node plan.",
         ]
     );

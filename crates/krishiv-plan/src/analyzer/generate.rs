@@ -12,10 +12,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    DatatypeMismatchStackColumnDiffTypes, DatatypeMismatchUnexpectedInputType,
-    DatatypeMismatchValueOutOfRange, ErrorClass, InternalError, UdtfAliasNumberMismatch,
-    UnresolvedColumnWithoutSuggestion, UnsupportedGeneratorMultiGenerator,
-    UnsupportedGeneratorNestedInExpressions,
+    DatatypeMismatchNonFoldableInput, DatatypeMismatchStackColumnDiffTypes,
+    DatatypeMismatchUnexpectedInputType, DatatypeMismatchValueOutOfRange, ErrorClass,
+    InternalError, UdtfAliasNumberMismatch, UnresolvedColumnWithoutSuggestion,
+    UnsupportedGeneratorMultiGenerator, UnsupportedGeneratorNestedInExpressions,
 };
 use krishiv_types::DataType;
 
@@ -33,6 +33,32 @@ use crate::{
 
 /// The most rows `stack` generates: its rows become expressions.
 const STACK_MAX_ROWS: usize = 4096;
+
+/// The error of a generator argument of a type the generator does not take.
+fn generator_input_error(
+    kind: GeneratorKind,
+    outer: bool,
+    shown: &str,
+    ty: Option<&DataType>,
+    origin: Origin,
+) -> AnalysisError {
+    let function = format!("{}{}", kind.name(), if outer { "_outer" } else { "" });
+    let required = match kind {
+        GeneratorKind::Inline => "\"ARRAY<STRUCT>\"",
+        GeneratorKind::VariantExplode => "\"VARIANT\"",
+        _ => "(\"ARRAY\" or \"MAP\")",
+    };
+    AnalysisError::new(
+        DatatypeMismatchUnexpectedInputType {
+            sql_expr: format!("\"{function}({shown})\""),
+            param_index: "first".to_owned(),
+            required_type: required.to_owned(),
+            input_sql: format!("\"{shown}\""),
+            input_type: quoted_type(ty),
+        },
+        origin,
+    )
+}
 
 /// The generated columns' names and types for an argument of type `ty`, or
 /// `None` when the generator does not take the type.
@@ -87,6 +113,24 @@ fn generated(kind: GeneratorKind, ty: &DataType) -> Option<Vec<(String, DataType
         },
         _ => None,
     }
+}
+
+/// `json_tuple(..)` as the array of its one struct (`array(json_tuple(..))`), the
+/// rows `inline` generates a `LATERAL VIEW`'s one row from; any other
+/// argument gives `None`.
+fn json_tuple_rows(arg: &Arc<Expr>) -> Option<Arc<Expr>> {
+    let ExprNode::Function(f) = &arg.node else {
+        return None;
+    };
+    if !f
+        .unqualified()
+        .is_some_and(|n| n.eq_ignore_ascii_case("json_tuple"))
+    {
+        return None;
+    }
+    Some(Arc::new(
+        Expr::function("array", vec![(**arg).clone()]).with_origin(arg.origin),
+    ))
 }
 
 impl Resolver<'_> {
@@ -175,10 +219,51 @@ impl Resolver<'_> {
                 })
                 .cloned()
                 .collect();
+        // `explode(collection => TABLE(v))`: a generator takes no table
+        // argument; Spark types it as the table's row and refuses that.
+        if let ExprNode::Subquery {
+            kind: crate::SubqueryKind::Table(spec),
+            plan,
+        } = &arg.node
+        {
+            let table = self.table_argument(plan, spec, env)?;
+            return Err(generator_input_error(
+                kind,
+                outer,
+                "functiontablesubqueryargumentexpression()",
+                Some(&super::python_udtf::row_type(&table.rel.out)),
+                origin,
+            ));
+        }
         let cx = Self::cx(&scope, &rels, env, "Generate");
         let arg = &self.stack_rows(arg, &cx)?;
         let arg = &self.unnest_rows(arg, &cx)?;
+        let json_tuple = json_tuple_rows(arg);
+        let arg = json_tuple.as_ref().unwrap_or(arg);
         let mut b = self.bind(arg, &cx)?;
+        if json_tuple.is_some() {
+            // The call is an ordinary scalar call of the kernel here (as in a select list,
+            // `Resolver::generator_project`): the node leaves no generator call in the plan.
+            // Only the call the wrapper introduced (the outermost generator) is demoted: a
+            // generator nested in its argument stays one, for the nested-generator check below.
+            let mut demoted = false;
+            b.expr = b.expr.transform_down(&mut |e| match &e.node {
+                ExprNode::Resolved(ResolvedExpr::Function(f))
+                    if f.kind == crate::FunctionKind::Generator && !demoted =>
+                {
+                    demoted = true;
+                    let call = crate::ResolvedFunction {
+                        kind: crate::FunctionKind::Scalar,
+                        ..f.clone()
+                    };
+                    Ok::<_, AnalysisError>(Arc::new(
+                        Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call)))
+                            .with_origin(e.origin),
+                    ))
+                }
+                _ => Ok(e),
+            })?;
+        }
         // `variant_explode` expects a VARIANT: an untyped NULL is cast to one
         // (and gives no rows), as `ExpectsInputTypes` casts it.
         if kind == GeneratorKind::VariantExplode
@@ -197,15 +282,25 @@ impl Resolver<'_> {
             };
         }
         if super::ops::has_generator(&b.expr) {
+            // A wrapped `json_tuple` is the call itself in Spark: the `array(..)` the wrapper
+            // added (and the kind name) are an engine detail that never reaches the message.
+            let wrapped = json_tuple.as_ref().and_then(|_| match &b.expr.node {
+                ExprNode::Resolved(ResolvedExpr::Function(f)) => f.args.first(),
+                _ => None,
+            });
+            let expression = match wrapped {
+                Some(call) => format!("\"{}\"", pretty(call, self.ctx.conf.session_zone)),
+                None => format!(
+                    "\"{}{}({})\"",
+                    kind.name(),
+                    if outer { "_outer" } else { "" },
+                    pretty(&b.expr, self.ctx.conf.session_zone)
+                ),
+            };
             return Err(AnalysisError::new(
                 UnsupportedGeneratorNestedInExpressions {
                     // Spark names the whole generator call, the nested one inside it.
-                    expression: format!(
-                        "\"{}{}({})\"",
-                        kind.name(),
-                        if outer { "_outer" } else { "" },
-                        pretty(&b.expr, self.ctx.conf.session_zone)
-                    ),
+                    expression,
                 },
                 b.expr.origin,
             ));
@@ -369,6 +464,12 @@ impl Resolver<'_> {
             ExprNode::Literal(Literal::Integer(n)) => Some(i64::from(*n)),
             _ => match self.fold(&count.expr, self.ctx.conf.ansi) {
                 Some(super::Constant::Integral(n)) => Some(n),
+                // A NULL count reads as 0, which Spark's range check refuses.
+                Some(super::Constant::Null) => Some(0),
+                // A count that fails to fold raises that error at the argument.
+                Some(super::Constant::Error(e)) => {
+                    return Err(AnalysisError::new(e, count.expr.origin));
+                }
                 _ => None,
             },
         };
@@ -381,6 +482,19 @@ impl Resolver<'_> {
                     value_range: "(0, 2147483647]".to_owned(),
                     current_value: n.to_string(),
                     sql_expr: shown,
+                },
+                origin,
+            ));
+        }
+        if count_value.is_none() {
+            // A count that is not a constant (a column of the outer query) is
+            // Spark's non-foldable input.
+            return Err(AnalysisError::new(
+                DatatypeMismatchNonFoldableInput {
+                    sql_expr: shown,
+                    input_name: "`n`".to_owned(),
+                    input_type: "\"INT\"".to_owned(),
+                    input_expr: format!("\"{}\"", pretty(&count.expr, self.ctx.conf.session_zone)),
                 },
                 origin,
             ));
@@ -579,22 +693,12 @@ impl Resolver<'_> {
         b: &Bound,
         names: &[String],
     ) -> Result<Vec<BoundColumn>, AnalysisError> {
-        let function = format!("{}{}", kind.name(), if outer { "_outer" } else { "" });
         let Some(cols) = b.ty.data_type.as_ref().and_then(|ty| generated(kind, ty)) else {
-            let required = match kind {
-                GeneratorKind::Inline => "\"ARRAY<STRUCT>\"".to_owned(),
-                GeneratorKind::VariantExplode => "\"VARIANT\"".to_owned(),
-                _ => "(\"ARRAY\" or \"MAP\")".to_owned(),
-            };
-            let shown = pretty(&b.expr, None);
-            return Err(AnalysisError::new(
-                DatatypeMismatchUnexpectedInputType {
-                    sql_expr: format!("\"{function}({shown})\""),
-                    param_index: "first".to_owned(),
-                    required_type: required,
-                    input_sql: format!("\"{shown}\""),
-                    input_type: quoted_type(b.ty.data_type.as_ref()),
-                },
+            return Err(generator_input_error(
+                kind,
+                outer,
+                &pretty(&b.expr, None),
+                b.ty.data_type.as_ref(),
                 origin,
             ));
         };

@@ -284,7 +284,7 @@ Calls the registry function `arrays_zip`.
 def arrow_udtf(cls: Any=None, *, returnType: Any=None) -> Any
 ```
 
-Not available: table UDFs (UDTF) are not implemented.
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `asc`
 
@@ -790,7 +790,7 @@ Calls the registry function `count_if`.
 def count_min_sketch(col: ColumnOrName, eps: Column | float, confidence: Column | float, seed: Column | int | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `count_min_sketch`.
 
 ### `counter_diff`
 
@@ -4089,7 +4089,7 @@ with a warning (a documented divergence).
 def udtf(cls: Any=None, *, returnType: Any=None, useArrow: bool | None=None) -> Any
 ```
 
-Not available: table UDFs (UDTF) are not implemented.
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `unbase64`
 

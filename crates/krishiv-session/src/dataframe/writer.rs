@@ -233,6 +233,12 @@ impl DataFrameWriter {
                     // A write reads the cache like any other action.
                     let (physical, fill) = df.physical_cached(&a).await?;
                     let _lease = fill.into_lease();
+                    // `coalesce(1)` / `repartition(1)`: one task writes, so one file.
+                    let physical = if a.analyzed.single_partition {
+                        physical.gathered()
+                    } else {
+                        physical
+                    };
                     let types: Vec<_> = a
                         .analyzed
                         .output

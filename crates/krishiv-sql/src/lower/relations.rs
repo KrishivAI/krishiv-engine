@@ -879,6 +879,17 @@ impl Lowerer {
                     .map(|a| {
                         let value = match &a.expr.kind {
                             crate::ast::ExprKind::TableArgument(t) => {
+                                // Only an unqualified generator (not `stack`) has the
+                                // one parameter name; a Python table function names its own.
+                                if name.parts.len() == 1
+                                    && !name.parts[0].value.eq_ignore_ascii_case("stack")
+                                    && krishiv_plan::GeneratorKind::of_name(
+                                        &name.parts[0].value.to_ascii_lowercase(),
+                                    )
+                                    .is_some()
+                                {
+                                    Self::check_generator_param(&name.parts[0], a)?;
+                                }
                                 arc(self.table_argument(t, a.expr.span)?)
                             }
                             _ => self.arg(&a.expr)?,
@@ -907,39 +918,21 @@ impl Lowerer {
                 // runs it as the select list `SELECT json_tuple(..)` over one
                 // row, and its alias-count error differs from a subquery's.
                 if let (Some(kind), 1) = (kind, name.parts.len()) {
-                    if let Some(a) = args
-                        .iter()
-                        .find(|a| matches!(a.expr.kind, crate::ast::ExprKind::TableArgument(_)))
-                    {
-                        return Err(unsupported("table-valued functions", a.span));
-                    }
-                    // Spark 4.3 declares one parameter per generator: `collection`
-                    // for `explode` and `posexplode` (and their `_outer` forms),
-                    // `input` for `inline` (`_outer`) and `variant_explode`. A
-                    // name is taken only as that parameter of a one-argument call.
-                    let param = match kind {
-                        krishiv_plan::GeneratorKind::Explode
-                        | krishiv_plan::GeneratorKind::PosExplode => "collection",
-                        _ => "input",
+                    // A `TABLE(...)` argument reaches the analyzer, which
+                    // types it and refuses it as Spark does.
+                    // `stack` checks its arguments in `generator_arg` first (no names, at least two).
+                    let arg = &match args.as_slice() {
+                        [a] if lname != "stack" => match &a.expr.kind {
+                            // Already lowered above (its name checked); reuse it
+                            // without the name's alias.
+                            crate::ast::ExprKind::TableArgument(_) => match &lowered[0].node {
+                                ExprNode::Alias { expr, .. } => Arc::clone(expr),
+                                _ => Arc::clone(&lowered[0]),
+                            },
+                            _ => self.generator_arg(&name.parts[0], args, tf.span)?,
+                        },
+                        _ => self.generator_arg(&name.parts[0], args, tf.span)?,
                     };
-                    let named = |a: &&crate::ast::FunctionArg| match &a.name {
-                        Some(n) => args.len() != 1 || !n.value.eq_ignore_ascii_case(param),
-                        None => false,
-                    };
-                    if let Some(a) = args.iter().find(named) {
-                        return Err(match &a.name {
-                            Some(n) if !n.value.eq_ignore_ascii_case(param) => err(
-                                UnrecognizedParameterName {
-                                    routine_name: format!("`{lname}`"),
-                                    argument_name: format!("`{}`", n.value),
-                                    proposal: format!("`{param}`"),
-                                },
-                                a.span,
-                            ),
-                            _ => unsupported("table-valued functions", a.span),
-                        });
-                    }
-                    let arg = &self.generator_arg(&name.parts[0], args, tf.span)?;
                     let one_row = self.node(PlanNode::OneRowRelation, tf.span);
                     self.node(
                         PlanNode::Generate {
@@ -1273,10 +1266,9 @@ fn json_table_path_ok(path: &str, row: bool) -> bool {
 }
 
 /// The path of a column written without one, as Spark builds it: `$['name']` (a name holding `'` makes it invalid).
-/// Spark's path parser reads the name between the quotes as is, so a backslash is a key character; the kernel's
-/// parser unescapes, so it is doubled here to select the same key.
+/// The name stands between the quotes as is, so a backslash is a key character.
 fn json_table_default_path(name: &str) -> String {
-    format!("$['{}']", name.replace('\\', "\\\\"))
+    format!("$['{name}']")
 }
 
 /// A value as Spark's `toSQLValue` prints a string: quoted, `\` and `'` escaped.
@@ -1328,6 +1320,6 @@ mod default_path_tests {
     #[test]
     fn a_backslash_in_a_column_name_stays_a_key_character() {
         assert_eq!(json_table_default_path("a"), "$['a']");
-        assert_eq!(json_table_default_path("a\\b"), "$['a\\\\b']");
+        assert_eq!(json_table_default_path("a\\b"), "$['a\\b']");
     }
 }
