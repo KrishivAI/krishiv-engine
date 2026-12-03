@@ -97,7 +97,7 @@ pub use write::{WriteSpec, WriteTarget, WriteV2Spec, write_spec, write_v2_spec};
 
 pub use cached::{CACHED_REMOTE_NAMESPACE, CachedRemoteIds, cached_remote_table};
 pub use catalog::{CatalogCall, CreateTable, catalog_call};
-pub use local::{Built, LocalRelations, LocalRequest, cached_request};
+pub use local::{Built, LocalRelations, LocalRequest, StatisticsCall, cached_request};
 pub use schema::{parse_datatype_string, parse_local_schema, parse_table_schema, parse_user_type};
 
 use krishiv_common::error::{FailedToParseTooComplex, KrishivError};
@@ -203,18 +203,14 @@ pub fn translate_plan(plan: &pb::Plan, conf: &TranslateConf) -> Result<Plan> {
 /// runs the command; `AnalyzePlan` of a command plan stays refused by the server.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for an `input` of `WithRelations` (SQL over DataFrame
-/// arguments, Connect group 4); `CONNECT_INVALID_PLAN.SQL_COMMAND_EXPECTS_SQL_OR_WITH_RELATIONS`
-/// for any other `input` relation.
+/// `CONNECT_INVALID_PLAN.SQL_COMMAND_EXPECTS_SQL_OR_WITH_RELATIONS` for an `input` relation
+/// that is neither.
 pub fn sql_command_relation(command: &pb::SqlCommand) -> Result<pb::Relation> {
     if let Some(input) = &command.input {
         return match &input.rel_type {
-            Some(pb::relation::RelType::Sql(_)) => Ok(input.clone()),
-            Some(pb::relation::RelType::WithRelations(_)) => Err(unsupported_field(
-                "SqlCommand",
-                "input",
-                "SQL over DataFrame arguments",
-            )),
+            Some(pb::relation::RelType::Sql(_) | pb::relation::RelType::WithRelations(_)) => {
+                Ok(input.clone())
+            }
             other => Err(
                 krishiv_common::error::ConnectInvalidPlanSqlCommandExpectsSqlOrWithRelations {
                     other: other.as_ref().map_or_else(
@@ -255,11 +251,13 @@ pub fn sql_has_parameters(sql: &pb::Sql) -> bool {
 /// The refusal of a command (`Plan.command`) until the server translates
 /// commands (P3-T012): Spark's `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`
 /// naming the command's case (`SQL_COMMAND`, 56K00), or
-/// `INVALID_ONE_OF_FIELD_NOT_SET` (`COMMANDTYPE_NOT_SET`) for an empty one.
+/// `INVALID_ONE_OF_FIELD_NOT_SET` (`COMMANDTYPE_NOT_SET`) for an empty one. A
+/// `register_table_function` is `KRISHIV_UNSUPPORTED_FEATURE`, which names what is missing.
 #[must_use]
 pub fn command_not_supported(command: &pb::Command) -> KrishivError {
     match &command.command_type {
         None => not_set("spark.connect.Command", "COMMANDTYPE_NOT_SET"),
+        Some(pb::command::CommandType::RegisterTableFunction(_)) => errors::python_udtf(),
         Some(c) => {
             let v = c.variant();
             krishiv_common::error::ConnectInvalidPlanInvalidOneOfFieldNotSupported {
