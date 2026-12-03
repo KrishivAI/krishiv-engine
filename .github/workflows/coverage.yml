@@ -16,6 +16,13 @@ name: Coverage
 # workspace, and a PR that changes only docs, CI, agent config or bench skips
 # the Rust run and passes.
 #
+# The Rust run is sharded: `diff-coverage-shard` runs one third of the tests each
+# (nextest `--partition hash:K/3`; every shard builds the same instrumented
+# binaries) and uploads its tracefile, and the required `diff-coverage` job merges
+# the three (a line ran when any shard ran it) and gates. As one job it spent
+# about 16 min building, 52 min testing and 12 min reporting, and was cancelled at
+# the 90 min limit (#1114, 2026-12-01).
+#
 # Python is gated by the same rule, counting executable lines as coverage.py
 # defines them: bench/src here (its pytest run is pure Python), python/krishiv
 # in the `wheels` job of ci.yml (it needs the built extension and reuses that
@@ -45,20 +52,30 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  diff-coverage:
+  diff-coverage-shard:
     # Pull requests only: the diff gate was enforced on the PR; a merge-group
-    # run reports this job as skipped, which satisfies the required check.
+    # run reports `diff-coverage` as skipped, which satisfies the required check.
     if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
+    name: diff-coverage shard ${{ matrix.shard }} of 3
     runs-on: ubuntu-latest
-    # A PR that touches krishiv-session tests most of the workspace (its dependents): #869's
-    # runs took 39, 56 and 59 minutes, and two more were cancelled at the old 60-minute limit,
-    # so the gate never reported. 90 leaves room without letting a hung run hold a runner long.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    # A PR that touches krishiv-session tests most of the workspace (its dependents): the
+    # single-job form took up to 100 minutes. A shard has a third of the tests; 90 stays as
+    # the bound on a hung run.
     timeout-minutes: 90
-    # `id-token: write` lets same-repo PRs upload to Codecov via OIDC (no
-    # secret). Fork PRs get no OIDC token and use Codecov's tokenless upload.
     permissions:
       contents: read
-      id-token: write
+    # The same for every shard (they come from the diff alone), so whichever matrix leg
+    # reports last gives the gate the right values.
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
+      bench: ${{ steps.changes.outputs.bench }}
+      cargo: ${{ steps.changes.outputs.cargo }}
+      tests: ${{ steps.scope.outputs.rust }}
+      workspace: ${{ steps.scope.outputs.workspace }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -123,11 +140,13 @@ jobs:
       # build filled the runner's disk at the post-job save on 2026-11-21 (#933, #927, #937,
       # #940: the gate passed, then `zstd: error 70`, 96 MB free).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: steps.changes.outputs.cargo == 'true'
+        if: steps.changes.outputs.rust == 'true'
         with:
           cache-targets: "false"
+          shared-key: diff-coverage
+          save-if: ${{ matrix.shard == 1 }}
       - uses: $/.github/actions/setup-mold
-        if: steps.changes.outputs.cargo == 'true'
+        if: steps.changes.outputs.rust == 'true'
       # Which packages to test: see the comment at the top of this file.
       - name: Coverage scope (touched packages and their dependents)
         id: scope
@@ -136,17 +155,6 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: cargo xtask coverage-scope --base "$BASE_SHA" --head "$HEAD_SHA"
-      # The benchmark harness tests need no built extension: plain pytest under
-      # coverage.py, writing an lcov tracefile with paths relative to bench/.
-      - uses: $/.github/actions/setup-uv
-        if: steps.changes.outputs.bench == 'true'
-      - name: bench/ tests under coverage.py
-        id: benchcov
-        if: steps.changes.outputs.bench == 'true'
-        working-directory: bench
-        run: |
-          uv sync --frozen
-          uv run --frozen --no-sync pytest -q --cov=src/krishiv_bench --cov-report="lcov:$RUNNER_TEMP/bench.lcov"
       - uses: $/.github/actions/install-tool
         if: steps.scope.outputs.rust == 'true'
         with:
@@ -163,7 +171,7 @@ jobs:
             -r tests/udf-worker/requirements.txt
       # Line coverage on the pinned stable toolchain (branch coverage needs
       # nightly and runs in the nightly job).
-      - name: Coverage run
+      - name: Coverage run, shard ${{ matrix.shard }} of 3
         if: steps.scope.outputs.rust == 'true'
         env:
           PACKAGES: ${{ steps.scope.outputs.packages }}
@@ -184,24 +192,17 @@ jobs:
           # `PACKAGES` is `-p a -p b`, or empty for the whole workspace; the
           # word splitting is intended.
           # shellcheck disable=SC2086
-          cargo xtask coverage --no-branch $PACKAGES
+          cargo xtask coverage --no-branch --lcov-only --partition "hash:${{ matrix.shard }}/3" $PACKAGES
           df -h /
-      - name: Diff coverage (gate at 90% of added lines)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.scope.outputs.rust == 'true'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: cargo xtask diff-coverage --base "$BASE_SHA" --head "$HEAD_SHA" --fail-under 90
-      - name: Diff coverage, bench/ Python (gate at 90% of added lines)
-        if: steps.changes.outputs.bench == 'true' && !cancelled() && steps.benchcov.outcome == 'success'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          # Unmapped paths match no added line, so the gate would pass vacuously.
-          grep -Eq "^SF:(src/krishiv_bench/|$GITHUB_WORKSPACE/bench/src/krishiv_bench/)" "$RUNNER_TEMP/bench.lcov" \
-            || { echo "::error::bench.lcov has no src/krishiv_bench paths"; exit 1; }
-          cargo xtask diff-coverage --base "$BASE_SHA" --head "$HEAD_SHA" --lcov "$RUNNER_TEMP/bench.lcov:bench" --fail-under 90
+        with:
+          name: diff-coverage-lcov-${{ matrix.shard }}
+          path: target/coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 3
+          # A rerun of one shard replaces its tracefile.
+          overwrite: true
       # Where the disk went, also when the run failed: the instrumented build against the
       # pooled profiles (`krishiv-%8m.profraw`, up to eight per test binary).
       - name: Coverage disk use
@@ -212,15 +213,6 @@ jobs:
           du -sh target/llvm-cov-target/debug/deps 2> /dev/null || true
           find target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' 2> /dev/null \
             | awk '{ n++; s += $1 } END { printf "profraw: %d files, %.1f GB\n", n, s / 1e9 }'
-      - name: Upload to Codecov (informational)
-        # Only a whole-workspace run uploads: a partial run would replace the carried-forward flag.
-        if: steps.scope.outputs.workspace == 'true' && !cancelled()
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          files: target/coverage/lcov.info
-          flags: rust,pr
-          use_oidc: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-          fail_ci_if_error: false
       # Last step, before the post-job cache save: drop the pooled profiles and the
       # instrumented build, so that save (and the runner's own log upload) has disk.
       - name: Free coverage artifacts
@@ -229,3 +221,95 @@ jobs:
           find target/llvm-cov-target -maxdepth 1 -name '*.profraw' -delete 2> /dev/null || true
           rm -rf target/llvm-cov-target
           df -h /
+
+  # The required check. It fails unless every shard succeeded, then gates the diff on
+  # the shards' merged tracefiles.
+  diff-coverage:
+    needs: diff-coverage-shard
+    # `always()`: a skipped required check would count as passed, so a failed or cancelled shard must reach the step below.
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # `id-token: write` lets same-repo PRs upload to Codecov via OIDC (no
+    # secret). Fork PRs get no OIDC token and use Codecov's tokenless upload.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.diff-coverage-shard.result }}
+        run: |
+          echo "shards: $RESULT"
+          [ "$RESULT" = success ]
+      # The PR head, as in the shards: the diff's line numbers must match the tracefiles'.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.diff-coverage-shard.outputs.cargo == 'true'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        if: needs.diff-coverage-shard.outputs.cargo == 'true'
+        run: rustup show active-toolchain
+      # Restores the shards' registry cache; only xtask is built here.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: needs.diff-coverage-shard.outputs.cargo == 'true'
+        with:
+          cache-targets: "false"
+          shared-key: diff-coverage
+          save-if: false
+      - uses: $/.github/actions/setup-mold
+        if: needs.diff-coverage-shard.outputs.cargo == 'true'
+      # The benchmark harness tests need no built extension: plain pytest under
+      # coverage.py, writing an lcov tracefile with paths relative to bench/.
+      - uses: $/.github/actions/setup-uv
+        if: needs.diff-coverage-shard.outputs.bench == 'true'
+      - name: bench/ tests under coverage.py
+        id: benchcov
+        if: needs.diff-coverage-shard.outputs.bench == 'true'
+        working-directory: bench
+        run: |
+          uv sync --frozen
+          uv run --frozen --no-sync pytest -q --cov=src/krishiv_bench --cov-report="lcov:$RUNNER_TEMP/bench.lcov"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: needs.diff-coverage-shard.outputs.tests == 'true'
+        with:
+          pattern: diff-coverage-lcov-*
+          path: ${{ runner.temp }}/lcov
+      - name: Diff coverage (gate at 90% of added lines)
+        if: needs.diff-coverage-shard.outputs.tests == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          lcovs=()
+          for k in 1 2 3; do
+            f="$RUNNER_TEMP/lcov/diff-coverage-lcov-$k/lcov.info"
+            [ -s "$f" ] || { echo "::error::shard $k left no tracefile"; exit 1; }
+            lcovs+=(--lcov "$f")
+          done
+          cargo xtask diff-coverage --base "$BASE_SHA" --head "$HEAD_SHA" --fail-under 90 "${lcovs[@]}"
+      - name: Diff coverage, bench/ Python (gate at 90% of added lines)
+        if: needs.diff-coverage-shard.outputs.bench == 'true' && !cancelled() && steps.benchcov.outcome == 'success'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Unmapped paths match no added line, so the gate would pass vacuously.
+          grep -Eq "^SF:(src/krishiv_bench/|$GITHUB_WORKSPACE/bench/src/krishiv_bench/)" "$RUNNER_TEMP/bench.lcov" \
+            || { echo "::error::bench.lcov has no src/krishiv_bench paths"; exit 1; }
+          cargo xtask diff-coverage --base "$BASE_SHA" --head "$HEAD_SHA" --lcov "$RUNNER_TEMP/bench.lcov:bench" --fail-under 90
+      - name: Upload to Codecov (informational)
+        # Only a whole-workspace run uploads: a partial run would replace the carried-forward flag.
+        if: needs.diff-coverage-shard.outputs.workspace == 'true' && !cancelled()
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ${{ runner.temp }}/lcov/diff-coverage-lcov-1/lcov.info,${{ runner.temp }}/lcov/diff-coverage-lcov-2/lcov.info,${{ runner.temp }}/lcov/diff-coverage-lcov-3/lcov.info
+          flags: rust,pr
+          use_oidc: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          fail_ci_if_error: false

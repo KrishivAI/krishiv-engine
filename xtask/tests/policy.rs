@@ -262,9 +262,25 @@ fn ci_policy_wiring() {
     for needle in [
         "cargo xtask coverage-scope",
         "steps.scope.outputs.packages",
-        "cargo xtask coverage --no-branch $PACKAGES",
+        "cargo xtask coverage --no-branch --lcov-only --partition \"hash:${{ matrix.shard }}/3\" $PACKAGES",
     ] {
         assert!(coverage.contains(needle), "coverage.yml lacks {needle:?}");
+    }
+    // The shards' tracefiles are gated together by the required `diff-coverage` job, which
+    // runs even when a shard failed: a skipped required check would count as passed.
+    let shards = job(&coverage, "diff-coverage-shard");
+    assert!(shards.contains("shard: [1, 2, 3]"), "{shards}");
+    let gate = job(&coverage, "diff-coverage");
+    for needle in [
+        "needs: diff-coverage-shard",
+        "if: always() && github.event_name == 'pull_request'",
+        "[ \"$RESULT\" = success ]",
+        "for k in 1 2 3; do",
+    ] {
+        assert!(
+            gate.contains(needle),
+            "the diff-coverage job lacks {needle:?}"
+        );
     }
     // Label-dependent policy lives in its own workflow so label changes never
     // restart (and cancel) the full CI run; the job name is a required check.
@@ -502,7 +518,7 @@ fn ci_policy_wiring() {
     for needle in [
         "--cov-report=\"lcov:$RUNNER_TEMP/bench.lcov\"",
         "--lcov \"$RUNNER_TEMP/bench.lcov:bench\" --fail-under 90",
-        "cargo xtask diff-coverage --base \"$BASE_SHA\" --head \"$HEAD_SHA\" --fail-under 90",
+        "cargo xtask diff-coverage --base \"$BASE_SHA\" --head \"$HEAD_SHA\" --fail-under 90 \"${lcovs[@]}\"",
     ] {
         assert!(coverage.contains(needle), "coverage.yml lacks {needle:?}");
     }
