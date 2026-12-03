@@ -6,6 +6,7 @@ use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 
 fn session(dir: &std::path::Path) -> Session {
@@ -355,4 +356,22 @@ fn a_dropped_namespace_is_left_even_when_a_directory_cannot_go() {
     run(&s, "USE gone");
     run(&s, "DROP DATABASE gone");
     assert_eq!(col0(&s, "SELECT current_database()"), ["default"]);
+}
+
+#[test]
+fn a_temp_view_rename_refuses_a_new_name_with_a_database() {
+    for (profile, expected) in [
+        (SparkProfile::V3_5, "_LEGACY_ERROR_TEMP_1074"),
+        (SparkProfile::V4_3, "RENAME_TEMP_VIEW_WITH_DATABASE"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Session::builder()
+            .profile(profile)
+            .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+            .build()
+            .unwrap();
+        run(&s, "CREATE TEMPORARY VIEW tv AS SELECT 1 AS a");
+        assert_eq!(class(&s, "ALTER VIEW tv RENAME TO default.x"), expected);
+        assert_eq!(col0(&s, "SELECT CAST(a AS STRING) FROM tv"), ["1"]);
+    }
 }
