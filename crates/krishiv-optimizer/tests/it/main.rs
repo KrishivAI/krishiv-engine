@@ -32,6 +32,7 @@ mod rollup_chain;
 mod rule_differential;
 mod rules;
 mod semi_order;
+mod semi_through_join;
 mod share_literal;
 mod share_scan;
 mod share_subtree;
