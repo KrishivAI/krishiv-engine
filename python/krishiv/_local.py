@@ -63,9 +63,13 @@ def _stop_clients_of(port: int) -> None:
     sessions = []
     clients = []
     for obj in gc.get_objects():
-        if session_type is not None and isinstance(obj, session_type):
+        # `type(obj)`, not `isinstance`: the heap holds `weakref.proxy` objects, and `isinstance`
+        # asks a proxy for its referent's `__class__`, which raises `ReferenceError` once the
+        # referent is gone (seen with pyspark-client 4.3.0) and would end the whole scan.
+        kind = type(obj)
+        if session_type is not None and issubclass(kind, session_type):
             sessions.append(obj)
-        elif isinstance(obj, client_type):
+        elif issubclass(kind, client_type):
             clients.append(obj)
     # A session's stop releases it on the server, then closes its client.
     for session in sessions:
