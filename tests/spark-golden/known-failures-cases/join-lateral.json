@@ -3,8 +3,7 @@
     "query-features": [
       39,
       99,
-      101,
-      141
+      101
     ]
   },
   "file": "join-lateral",
