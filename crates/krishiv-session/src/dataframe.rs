@@ -846,6 +846,7 @@ impl DataFrame {
             env.copy_text_from(statement);
             env.statement_class = statement.statement_class;
             env.row = Arc::clone(&statement.row);
+            env.used = Arc::clone(&statement.used);
             env.sample_salt = statement.sample_salt;
         }
         // A first analysis as another frame's statement: its errors carry
@@ -939,6 +940,7 @@ impl DataFrame {
         let plan = self.plan_with_checkpoints().await?;
         let began = std::time::Instant::now();
         let (analyzed, through_views) = self.session.analyze_in(&plan, &env, text).await?;
+        env.used.note_reads(&analyzed.securables);
         // Analysis-only paths (DESCRIBE QUERY, `schema`) never reach `open_files`: refuse a
         // time-travel clause they would otherwise describe as the current table.
         env.catalog.check_reference_options(analyzed.plan.root())?;

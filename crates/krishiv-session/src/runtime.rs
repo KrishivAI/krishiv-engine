@@ -301,6 +301,13 @@ impl EngineRuntime {
         self.history.events().compute_id()
     }
 
+    /// The runtime's event bus: a server emits its audit events here ([`crate::events::EventBus::audit`]),
+    /// beside the query events the runtime emits itself.
+    #[must_use]
+    pub fn events(&self) -> &Arc<crate::events::EventBus> {
+        self.history.events()
+    }
+
     /// Query events waiting for their sinks (`krishiv_events_queue_depth`).
     #[must_use]
     pub fn event_queue_depth(&self) -> usize {

@@ -622,3 +622,58 @@ async fn signed_assertion_from_a_delegated_principal_is_refused() {
         }
     );
 }
+
+#[test]
+fn impersonation_decisions_are_audit_events() {
+    use crate::events::{AuditEventKind, EngineEvent, EventBus, EventSink};
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<AuditEventKind>>);
+    impl EventSink for Sink {
+        fn name(&self) -> &str {
+            "s"
+        }
+        fn deliver(&self, batch: &[Arc<EngineEvent>]) {
+            let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            for e in batch {
+                if let EngineEvent::Audit(a) = &**e {
+                    all.push(a.kind.clone());
+                }
+            }
+        }
+    }
+    let auth = server(&[]);
+    let bus = Arc::new(EventBus::new("c".into(), 100, 100));
+    let sink = Arc::new(Sink::default());
+    bus.register(Arc::clone(&sink) as Arc<dyn EventSink>);
+    auth.send_events_to(Arc::clone(&bus));
+    let at =
+        |user: &str| auth.impersonate(&portal(), Surface::Connect, loopback(), &ActAs::new(user));
+    assert!(at("alice").is_ok());
+    assert!(denied(at("mallory")));
+    // Acting as itself is no impersonation: no event.
+    assert!(at("portal").is_ok());
+    bus.shutdown(std::time::Duration::from_secs(5));
+    let seen = sink
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let decisions: Vec<_> = seen
+        .iter()
+        .filter_map(|k| match k {
+            AuditEventKind::Impersonation {
+                service,
+                principal,
+                decision,
+            } => Some((service.as_str(), principal.as_str(), decision.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            ("portal", "alice", "allowed"),
+            ("portal", "mallory", "denied")
+        ]
+    );
+}

@@ -572,6 +572,8 @@ async fn run_listeners(
     // Every client's session is built from this one and none runs in it: the console does not list it.
     let template = base.id().to_owned();
     let authenticated = auth.is_enabled();
+    // Sign-ins and impersonation decisions go to the runtime's event sinks as audit events (SN3).
+    auth.send_events_to(Arc::clone(runtime.events()));
     let auth = Arc::new(auth);
     // One denial counter for the guards and every caller's session (ADR 0046 §8).
     let denials = auth.denials();

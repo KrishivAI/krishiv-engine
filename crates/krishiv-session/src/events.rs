@@ -12,8 +12,12 @@
 //! the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
 //! says for `system.queries`, then cut to `krishiv.events.textMaxBytes`.
 //!
-//! Not built yet (design §6, §3.2, §4.2): `Progress` samples, `AuditEvent`s, the OTLP logs sink, `reads` /
-//! `writes` / `profile` on a finished query, store request counters in the usage record.
+//! Audit events ([`AuditEvent`], `audit.rs`: sign-ins, impersonation, refused checks, admin actions) go on the
+//! same bus as [`EngineEvent::Audit`], with a `seq` from the same counter; [`EventBus::audit`] builds one only
+//! while a sink is registered.
+//!
+//! Not built yet (design §6, §4.2): `Progress` samples, the OTLP logs sink, `profile` on a finished query,
+//! store request counters in the usage record.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -29,6 +33,9 @@ use serde_json::{Value, json};
 
 use crate::system::{QueryRow, now_ms};
 
+mod audit;
+pub use audit::{AuditEvent, AuditEventKind};
+
 /// The `schema` member of a serialized event.
 pub const SCHEMA_NAME: &str = "krishiv.event.v1";
 
@@ -43,7 +50,7 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 1 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 2 };
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +143,12 @@ pub struct FinishedEvent {
     pub error_class: Option<String>,
     /// The statement class, when known.
     pub statement_class: Option<String>,
+    /// What the query's analysis read (the `SELECT` checks, in first-use order); empty for a query refused
+    /// before it was admitted.
+    pub reads: Vec<SecurableRef>,
+    /// What its statement writes, creates or drops (its target checks); empty for a query no SQL statement
+    /// or table writer started (a write by path).
+    pub writes: Vec<SecurableRef>,
     /// Answered from the result cache, with no execution.
     pub result_cache_hit: bool,
 }
@@ -251,6 +264,142 @@ pub struct UsageRecord {
     pub result_cache_hit: bool,
 }
 
+/// A securable a query used and the privilege it was checked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SecurableRef {
+    /// `table`, `view`, `function`, `path`, `namespace`, `system`, `secret`, `connection` or `column`.
+    pub kind: String,
+    /// Its name as a denial names it: quoted parts, a path with its credentials redacted (ADR 0038).
+    pub name: String,
+    /// `SELECT`, `MODIFY`, `CREATE`, `DROP`, ...
+    pub privilege: String,
+    /// The columns the query referenced, catalog spelling (a read of a table or view; else empty).
+    pub columns: Vec<String>,
+}
+
+impl SecurableRef {
+    /// `securable` checked for `privilege`, with `columns`.
+    #[must_use]
+    pub fn new(
+        securable: &krishiv_plan::analyzer::Securable,
+        privilege: krishiv_plan::analyzer::Privilege,
+        columns: Vec<String>,
+    ) -> Self {
+        let shown = securable.to_string();
+        // The display is `<kind> <name>`; the kind is one word.
+        let (kind, name) = shown.split_once(' ').unwrap_or(("", shown.as_str()));
+        Self {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            privilege: privilege.to_string(),
+            columns,
+        }
+    }
+
+    /// As JSON.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "kind": self.kind,
+            "name": self.name,
+            "privilege": self.privilege,
+            "columns": self.columns,
+        })
+    }
+}
+
+/// What a `system.queries` row's query used, for its `finished` event.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RowUses {
+    pub(crate) reads: Arc<[SecurableRef]>,
+    pub(crate) writes: Arc<[SecurableRef]>,
+}
+
+/// What a statement's checks asked, gathered while it is analyzed and authorized: the reads of each of its
+/// analyses, the targets of its write checks. Shared by the clones of the statement's `QueryEnv`, so a fresh
+/// analysis of its frame adds to the same list.
+#[derive(Debug, Default)]
+pub(crate) struct StatementUses {
+    inner: Mutex<(Vec<SecurableRef>, Vec<SecurableRef>)>,
+}
+
+impl StatementUses {
+    /// Adds the `SELECT` uses of an analysis (its other checks, `Usage` on a secret, `Manage` on the
+    /// cluster, are not reads), merging the columns of a securable already listed.
+    pub(crate) fn note_reads(&self, used: &[krishiv_plan::analyzer::SecurableUse]) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        for u in used
+            .iter()
+            .filter(|u| u.privilege == krishiv_plan::analyzer::Privilege::Select)
+        {
+            let r = SecurableRef::new(&u.securable, u.privilege, Vec::new());
+            match inner
+                .0
+                .iter_mut()
+                .find(|x| x.kind == r.kind && x.name == r.name)
+            {
+                Some(x) => {
+                    for c in &u.columns {
+                        if !x.columns.contains(c) {
+                            x.columns.push(c.clone());
+                        }
+                    }
+                }
+                None => inner.0.push(SecurableRef {
+                    columns: u.columns.iter().cloned().collect(),
+                    ..r
+                }),
+            }
+        }
+    }
+
+    /// Adds a target the statement's write checks asked about.
+    pub(crate) fn note_write(
+        &self,
+        securable: &krishiv_plan::analyzer::Securable,
+        privilege: krishiv_plan::analyzer::Privilege,
+    ) {
+        let r = SecurableRef::new(securable, privilege, Vec::new());
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if !inner.1.contains(&r) {
+            inner.1.push(r);
+        }
+    }
+
+    /// What was gathered so far here and in `statement` (the command this query runs for, whose checks
+    /// were made under another env), each securable once.
+    pub(crate) fn snapshot_with(&self, statement: &Self) -> RowUses {
+        let mine = self.snapshot();
+        let theirs = statement.snapshot();
+        let join = |a: &[SecurableRef], b: &[SecurableRef]| -> Arc<[SecurableRef]> {
+            let mut all = a.to_vec();
+            for r in b {
+                if !all
+                    .iter()
+                    .any(|x| x.kind == r.kind && x.name == r.name && x.privilege == r.privilege)
+                {
+                    all.push(r.clone());
+                }
+            }
+            all.into()
+        };
+        RowUses {
+            reads: join(&mine.reads, &theirs.reads),
+            writes: join(&mine.writes, &theirs.writes),
+        }
+    }
+
+    /// What was gathered so far.
+    pub(crate) fn snapshot(&self) -> RowUses {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        RowUses {
+            reads: inner.0.clone().into(),
+            writes: inner.1.clone().into(),
+        }
+    }
+}
+
 /// The kinds of event, for a sink's `accept` filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -267,6 +416,16 @@ pub enum EventKindTag {
     Finished,
     /// [`QueryEventKind::Cancelled`]
     Cancelled,
+    /// [`AuditEventKind::AuthSucceeded`]
+    AuthSucceeded,
+    /// [`AuditEventKind::AuthFailed`]
+    AuthFailed,
+    /// [`AuditEventKind::Impersonation`]
+    Impersonation,
+    /// [`AuditEventKind::AccessDenied`]
+    AccessDenied,
+    /// [`AuditEventKind::AdminOperation`]
+    AdminOperation,
 }
 
 impl EventKindTag {
@@ -280,21 +439,40 @@ impl EventKindTag {
             Self::Progress => "progress",
             Self::Finished => "finished",
             Self::Cancelled => "cancelled",
+            Self::AuthSucceeded => "auth_succeeded",
+            Self::AuthFailed => "auth_failed",
+            Self::Impersonation => "impersonation",
+            Self::AccessDenied => "access_denied",
+            Self::AdminOperation => "admin_operation",
         }
     }
 
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 11] = [
         Self::Submitted,
         Self::Queued,
         Self::Started,
         Self::Progress,
         Self::Finished,
         Self::Cancelled,
+        Self::AuthSucceeded,
+        Self::AuthFailed,
+        Self::Impersonation,
+        Self::AccessDenied,
+        Self::AdminOperation,
     ];
 
-    /// An event that ends a query: dropped only when nothing else can go.
+    /// An event dropped only when nothing else can go: the end of a query, and the audit events that are
+    /// records (a refusal, an impersonation decision, an admin action). Sign-in events are not: a flood of
+    /// failed credentials must not push query ends out (they are counted in `krishiv_auth_failed_total`).
     const fn terminal(self) -> bool {
-        matches!(self, Self::Finished | Self::Cancelled)
+        matches!(
+            self,
+            Self::Finished
+                | Self::Cancelled
+                | Self::Impersonation
+                | Self::AccessDenied
+                | Self::AdminOperation
+        )
     }
 }
 
@@ -313,12 +491,19 @@ impl QueryEventKind {
     }
 }
 
-/// Everything the bus carries (design §3.2 adds `Audit`).
+/// Everything the bus carries.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "built once per event and moved straight into the `Arc` every sink queue shares; boxing the query \
+              variant would add an allocation per query event and change the public pattern"
+)]
 pub enum EngineEvent {
     /// An event of one query.
     Query(QueryEvent),
+    /// An event of no one query: a sign-in, an impersonation, a refused check, an admin action.
+    Audit(AuditEvent),
 }
 
 impl EngineEvent {
@@ -327,6 +512,7 @@ impl EngineEvent {
     pub fn tag(&self) -> EventKindTag {
         match self {
             Self::Query(q) => q.kind.tag(),
+            Self::Audit(a) => a.kind.tag(),
         }
     }
 
@@ -335,6 +521,7 @@ impl EngineEvent {
     pub fn to_json(&self) -> Value {
         match self {
             Self::Query(q) => q.to_json(),
+            Self::Audit(a) => a.to_json(),
         }
     }
 }
@@ -429,6 +616,8 @@ impl QueryEvent {
                 "usage": f.usage.to_json(),
                 "error_class": f.error_class,
                 "statement_class": f.statement_class,
+                "reads": f.reads.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
+                "writes": f.writes.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
                 "result_cache_hit": f.result_cache_hit,
             }),
             QueryEventKind::Cancelled { reason, usage } => {
@@ -469,7 +658,7 @@ pub trait EventSink: Send + Sync + 'static {
 
 /// Counted drops of one sink, by kind.
 #[derive(Debug, Default)]
-struct Drops([AtomicU64; 6]);
+struct Drops([AtomicU64; EventKindTag::ALL.len()]);
 
 impl Drops {
     fn add(&self, kind: EventKindTag, n: u64) {
@@ -765,6 +954,22 @@ impl EventBus {
         }
     }
 
+    /// Emits the audit event `kind` (a `seq` from the bus's one counter) when a sink is registered; with
+    /// none, builds nothing. Never blocks, never fails.
+    pub fn audit(&self, kind: AuditEventKind) {
+        if !self.is_active() {
+            return;
+        }
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.emit(EngineEvent::Audit(AuditEvent {
+            version: SCHEMA_VERSION,
+            seq,
+            emitted_at_ms: now_ms(),
+            compute_id: self.compute_id.clone(),
+            kind,
+        }));
+    }
+
     /// Events of `kind` the sink named `sink` dropped.
     #[must_use]
     pub fn dropped(&self, sink: &str, kind: EventKindTag) -> u64 {
@@ -860,6 +1065,8 @@ impl EventBus {
                 usage: self.usage(row, seq),
                 error_class: row.error_class.clone(),
                 statement_class: row.statement_class.map(str::to_owned),
+                reads: row.used.reads.to_vec(),
+                writes: row.used.writes.to_vec(),
                 result_cache_hit: row.result_cache_hit,
             })),
         };

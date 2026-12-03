@@ -104,7 +104,10 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let rt = EngineRuntime::builder().build().unwrap();
+    fixture_on(EngineRuntime::builder().build().unwrap())
+}
+
+fn fixture_on(rt: Arc<EngineRuntime>) -> Fixture {
     let gate = Arc::new(Never::default());
     let app = router(
         Arc::new(SessionAdmin::new(Arc::clone(&rt))),
@@ -710,4 +713,70 @@ async fn grpc_applies_the_same_ownership_rules_as_rest() {
     cancel(2, "olga:operator").await.unwrap();
     assert!(tb.await.unwrap().is_err());
     server.abort();
+}
+
+/// Keeps the audit events of the runtime's bus.
+#[derive(Default)]
+struct AuditSink(Mutex<Vec<krishiv_session::events::AuditEventKind>>);
+
+impl krishiv_session::events::EventSink for AuditSink {
+    fn name(&self) -> &str {
+        "audit"
+    }
+
+    fn deliver(&self, batch: &[Arc<krishiv_session::events::EngineEvent>]) {
+        for e in batch {
+            if let krishiv_session::events::EngineEvent::Audit(a) = &**e {
+                self.0.lock().unwrap().push(a.kind.clone());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_mutating_call_is_an_admin_operation_audit_event() {
+    use krishiv_session::events::{AuditEventKind, EventSink};
+    let sink = Arc::new(AuditSink::default());
+    let rt = EngineRuntime::builder()
+        .event_sink(Arc::clone(&sink) as Arc<dyn EventSink>)
+        .build()
+        .unwrap();
+    let f = fixture_on(rt);
+    let b = f.session("bob");
+    let tb = f.start(&b, 3, &[]);
+    f.gate.queued(1).await;
+    let bob_session =
+        f.rt.session_infos()
+            .into_iter()
+            .find(|s| s.principal == "bob")
+            .unwrap()
+            .session_id;
+    let path = format!("/sessions/{bob_session}:kill");
+    let (status, _) = f.call("alice:viewer", "POST", &path, Some("{}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = f.call("carol:operator", "POST", &path, Some("{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(tb.await.unwrap().is_err());
+    let ops = || -> Vec<(String, String, String)> {
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|k| match k {
+                AuditEventKind::AdminOperation {
+                    principal,
+                    operation,
+                    outcome,
+                    ..
+                } => Some((principal.clone(), operation.clone(), outcome.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while ops().len() < 2 && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let to = |p: &str, o: &str| (p.to_owned(), "KillSession".to_owned(), o.to_owned());
+    assert_eq!(ops(), [to("alice", "denied"), to("carol", "allowed")]);
 }

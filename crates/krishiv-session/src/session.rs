@@ -1410,6 +1410,7 @@ impl Session {
             redacted: None,
             statement_class: None,
             row: Arc::default(),
+            used: Arc::default(),
             identifier_spans: Arc::default(),
             identifier_written: Arc::default(),
             observers: Arc::default(),

@@ -74,7 +74,20 @@ pub struct ServerAuth {
     assertions: Option<Oidc>,
     /// `krishiv_auth_impersonation_total{decision}`: allowed, denied.
     impersonations: [AtomicU64; 2],
+    /// The runtime's event bus, once the server hands it over: sign-ins and impersonation decisions
+    /// as audit events (SN3).
+    events: std::sync::OnceLock<std::sync::Arc<crate::events::EventBus>>,
+    /// When each (surface, method, principal) last had an `auth_succeeded` event.
+    pub(super) succeeded:
+        std::sync::Mutex<std::collections::HashMap<(Surface, Method, String), Instant>>,
 }
+
+/// One `auth_succeeded` event per surface, method and principal per this long: a client
+/// authenticates every request.
+const SUCCESS_EVENT_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The most (surface, method, principal) keys remembered for [`SUCCESS_EVENT_EVERY`].
+const SUCCESS_KEYS: usize = 65_536;
 
 /// The impersonation counters (`krishiv_auth_impersonation_total{decision}`, design P3-T061
 /// §5).
@@ -210,7 +223,71 @@ impl ServerAuth {
             #[cfg(feature = "oidc")]
             assertions,
             impersonations: [AtomicU64::new(0), AtomicU64::new(0)],
+            events: std::sync::OnceLock::new(),
+            succeeded: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
+    }
+
+    /// Sends this server's sign-in and impersonation audit events to `bus` (the runtime's,
+    /// [`crate::EngineRuntime::events`]) from now on. Set once; a second call changes nothing and
+    /// returns `false`.
+    pub fn send_events_to(&self, bus: std::sync::Arc<crate::events::EventBus>) -> bool {
+        self.events.set(bus).is_ok()
+    }
+
+    /// Emits the audit event `kind` when a bus with a sink is set.
+    fn audit_event(&self, kind: impl FnOnce() -> crate::events::AuditEventKind) {
+        if let Some(bus) = self.events.get().filter(|b| b.is_active()) {
+            bus.audit(kind());
+        }
+    }
+
+    /// The `auth_succeeded` event of `verdict`, at most one per [`SUCCESS_EVENT_EVERY`] for a
+    /// surface, method and principal; returns `verdict`.
+    fn succeeded(
+        &self,
+        credentials: &Credentials<'_>,
+        verdict: Result<Authenticated, AuthFailure>,
+        now: Instant,
+    ) -> Result<Authenticated, AuthFailure> {
+        let Ok(caller) = &verdict else {
+            return verdict;
+        };
+        if !self.events.get().is_some_and(|b| b.is_active()) {
+            return verdict;
+        }
+        let key = (
+            credentials.surface,
+            caller.method,
+            caller.principal.name.clone(),
+        );
+        let due = {
+            let mut seen = self
+                .succeeded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let due = seen
+                .get(&key)
+                .is_none_or(|at| now.saturating_duration_since(*at) >= SUCCESS_EVENT_EVERY);
+            if due {
+                if seen.len() >= SUCCESS_KEYS {
+                    seen.retain(|_, at| now.saturating_duration_since(*at) < SUCCESS_EVENT_EVERY);
+                }
+                // Still full of recent keys: emit, remember nothing (bounded memory over dedup).
+                if seen.len() < SUCCESS_KEYS {
+                    seen.insert(key, now);
+                }
+            }
+            due
+        };
+        if due {
+            self.audit_event(|| crate::events::AuditEventKind::AuthSucceeded {
+                surface: credentials.surface.as_str().to_owned(),
+                method: caller.method.as_str().to_owned(),
+                principal: caller.principal.name.clone(),
+            });
+        }
+        verdict
     }
 
     /// Whether any method is configured. A server with none runs with authentication off
@@ -237,7 +314,8 @@ impl ServerAuth {
             return Err(refused);
         }
         let verdict = self.authenticate_credential(credentials, now);
-        self.basic_user_agrees(credentials, verdict, now)
+        let verdict = self.basic_user_agrees(credentials, verdict, now);
+        self.succeeded(credentials, verdict, now)
     }
 
     /// [`Self::authenticate_at`] before the `Basic` user name check.
@@ -696,6 +774,15 @@ impl ServerAuth {
             remote_addr = %peer,
             "impersonation"
         );
+        // A malformed name is never carried (as the record above).
+        self.audit_event(|| crate::events::AuditEventKind::Impersonation {
+            service: caller.principal.name.clone(),
+            principal: act_as
+                .filter(|a| a.is_well_formed())
+                .map(|a| a.user.clone())
+                .unwrap_or_default(),
+            decision: outcome.to_owned(),
+        });
         match decision {
             Decision::Allowed(end_user) => Ok(end_user),
             Decision::Denied(d) => Err(d.error()),
@@ -729,6 +816,11 @@ impl ServerAuth {
             failure = failure.as_str(),
             "authentication failed"
         );
+        self.audit_event(|| crate::events::AuditEventKind::AuthFailed {
+            surface: c.surface.as_str().to_owned(),
+            method: method.as_str().to_owned(),
+            reason: failure.as_str().to_owned(),
+        });
         failure
     }
 }
@@ -761,7 +853,8 @@ impl Authenticator for ServerAuth {
                 };
                 let now = Instant::now();
                 let verdict = self.finish_oidc(credentials, token, verdict, now);
-                return self.basic_user_agrees(credentials, verdict, now);
+                let verdict = self.basic_user_agrees(credentials, verdict, now);
+                return self.succeeded(credentials, verdict, now);
             }
             self.authenticate_at(credentials, Instant::now())
         })

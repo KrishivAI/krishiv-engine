@@ -23,6 +23,14 @@ struct Command {
     /// A statement of a script. Its queries carry the script's text (the text their error positions
     /// index), and are listed under the statement's own.
     of_script: bool,
+    /// What the statement's own checks asked (its write targets): the queries it runs under another env
+    /// (an `INSERT`'s write) list them as their `writes` (SN3).
+    used: Arc<crate::events::StatementUses>,
+}
+
+/// What the checks of the command the current task runs for asked, if it runs for one.
+pub(crate) fn command_uses() -> Option<Arc<crate::events::StatementUses>> {
+    COMMAND.try_with(|c| Arc::clone(&c.used)).ok()
 }
 
 /// The command a query is listed under.
@@ -147,6 +155,7 @@ fn script_statement(text: &str, class: &'static str) -> Arc<Command> {
         // The statement's own slot: the script's failure is told by the script's row.
         row: Arc::default(),
         of_script: true,
+        used: Arc::default(),
     })
 }
 
@@ -289,6 +298,7 @@ impl Session {
             listed: std::sync::atomic::AtomicBool::new(false),
             row: Arc::clone(&env.row),
             of_script: false,
+            used: Arc::clone(&env.used),
         });
         // Boxed, as `sql_here_marked`'s future is: the scope is one more nested future level.
         let run = Box::pin(self.run_statement(statement, env, query, redacted));

@@ -805,6 +805,14 @@ impl Session {
         // The request tags join the row's tags at once, so a queued query shows them too.
         self.stamp_row(&log_id);
         *env.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());
+        // Analysis and the write checks are done by now: what the query read and writes.
+        let used = match super::ran::command_uses() {
+            Some(statement) if !Arc::ptr_eq(&statement, &env.used) => {
+                env.used.snapshot_with(&statement)
+            }
+            _ => env.used.snapshot(),
+        };
+        self.state.queries.set_used(&log_id, used);
         // The command's listed run: a failure of it is this row, and the statement gets no refused row.
         if let Some(row) = command.as_ref().and_then(|c| c.row.as_ref()) {
             *row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());

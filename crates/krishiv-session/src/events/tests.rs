@@ -63,6 +63,13 @@ fn finished(seq: u64) -> EngineEvent {
             usage: usage(seq),
             error_class: None,
             statement_class: Some("READ".into()),
+            reads: vec![SecurableRef {
+                kind: "table".into(),
+                name: "`spark_catalog`.`default`.`t`".into(),
+                privilege: "SELECT".into(),
+                columns: vec!["a".into()],
+            }],
+            writes: Vec::new(),
             result_cache_hit: false,
         })),
         seq,
@@ -265,7 +272,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 1);
+        assert_eq!(doc["minor"], 2);
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["tags"]["k"], "v");
         assert!(doc["kind"].is_string() && doc["seq"].is_u64());
@@ -296,6 +303,132 @@ fn json_has_the_v1_shape_for_every_kind() {
     );
     // No error message member exists on any kind.
     assert!(docs.iter().all(|d| d.get("error_message").is_none()));
+    // Minor 2 (SN3): what the query read and wrote.
+    assert_eq!(docs[5]["reads"][0]["kind"], "table");
+    assert_eq!(docs[5]["reads"][0]["privilege"], "SELECT");
+    assert_eq!(docs[5]["reads"][0]["columns"][0], "a");
+    assert_eq!(docs[5]["writes"], json!([]));
+}
+
+fn audit(kind: AuditEventKind, seq: u64) -> EngineEvent {
+    EngineEvent::Audit(AuditEvent {
+        version: SCHEMA_VERSION,
+        seq,
+        emitted_at_ms: 0,
+        compute_id: "c".into(),
+        kind,
+    })
+}
+
+fn denied() -> AuditEventKind {
+    AuditEventKind::AccessDenied {
+        principal: "p".into(),
+        acting_as: None,
+        delegated_by: None,
+        securable: "table `spark_catalog`.`default`.`t`".into(),
+        privilege: "SELECT".into(),
+        provider: "roles".into(),
+        session_id: Some("s".into()),
+        query_id: None,
+    }
+}
+
+#[test]
+fn audit_events_have_the_v1_shape_and_no_query_member() {
+    let kinds = [
+        AuditEventKind::AuthSucceeded {
+            surface: "connect".into(),
+            method: "token".into(),
+            principal: "p".into(),
+        },
+        AuditEventKind::AuthFailed {
+            surface: "connect".into(),
+            method: "token".into(),
+            reason: "invalid".into(),
+        },
+        AuditEventKind::Impersonation {
+            service: "svc".into(),
+            principal: "p".into(),
+            decision: "allowed".into(),
+        },
+        denied(),
+        AuditEventKind::AdminOperation {
+            principal: "admin".into(),
+            operation: "drain".into(),
+            target: None,
+            outcome: "allowed".into(),
+        },
+    ];
+    let names = [
+        "auth_succeeded",
+        "auth_failed",
+        "impersonation",
+        "access_denied",
+        "admin_operation",
+    ];
+    for (i, (k, name)) in kinds.into_iter().zip(names).enumerate() {
+        let doc = audit(k, i as u64).to_json();
+        assert_eq!(doc["schema"], SCHEMA_NAME);
+        assert_eq!(doc["minor"], 2);
+        assert_eq!(doc["kind"], name);
+        assert_eq!(doc["seq"], i as u64);
+        assert_eq!(doc["compute_id"], "c");
+        assert!(doc.get("query").is_none(), "{doc}");
+    }
+    let doc = audit(denied(), 0).to_json();
+    assert_eq!(doc["securable"], "table `spark_catalog`.`default`.`t`");
+    assert_eq!(doc["provider"], "roles");
+    assert!(doc["acting_as"].is_null() && doc["query_id"].is_null());
+}
+
+#[test]
+fn records_outlast_sign_ins_in_a_full_queue() {
+    let bus = EventBus::new("c".into(), 100, 3);
+    let gate = Gate::new();
+    bus.register(Arc::clone(&gate) as Arc<dyn EventSink>);
+    bus.emit(event(QueryEventKind::Queued, 0));
+    gate.wait_entered();
+    bus.audit(AuditEventKind::AuthFailed {
+        surface: "connect".into(),
+        method: "token".into(),
+        reason: "invalid".into(),
+    });
+    bus.audit(denied());
+    bus.emit(finished(3));
+    // Full: the failed sign-in goes first, then nothing that is a record.
+    bus.audit(denied());
+    assert_eq!(bus.dropped("gate", EventKindTag::AuthFailed), 1);
+    assert_eq!(bus.dropped("gate", EventKindTag::AccessDenied), 0);
+    // A sign-in into a queue of records only is dropped itself.
+    bus.audit(AuditEventKind::AuthSucceeded {
+        surface: "connect".into(),
+        method: "token".into(),
+        principal: "p".into(),
+    });
+    assert_eq!(bus.dropped("gate", EventKindTag::AuthSucceeded), 1);
+    gate.release();
+    bus.shutdown(Duration::from_secs(5));
+    let seen = gate.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen.iter()
+            .filter(|t| **t == EventKindTag::AccessDenied)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn an_inactive_bus_builds_no_audit_event() {
+    let bus = EventBus::new("c".into(), 100, 4);
+    bus.audit(denied());
+    assert_eq!(bus.queue_depth(), 0);
+    // Registered now: the next one is built.
+    let gate = Gate::new();
+    bus.register(Arc::clone(&gate) as Arc<dyn EventSink>);
+    gate.release();
+    bus.audit(denied());
+    bus.shutdown(Duration::from_secs(5));
+    assert_eq!(gate.seen.lock().unwrap().len(), 1);
 }
 
 #[test]

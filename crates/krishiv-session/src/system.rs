@@ -714,6 +714,8 @@ pub(crate) struct QueryRow {
     pub(crate) hints: Option<Arc<[HintRow]>>,
     /// The `seq` of the next query event of this row (P3 E9).
     pub(crate) event_seq: u64,
+    /// What its query read and its statement wrote, set at admission (SN3).
+    pub(crate) used: crate::events::RowUses,
 }
 
 /// One operator of a finished query, as `system.operators` lists it.
@@ -1012,6 +1014,7 @@ impl QueryLog {
             cancel_reason: None,
             hints: None,
             event_seq: 0,
+            used: crate::events::RowUses::default(),
         }
     }
 
@@ -1139,6 +1142,13 @@ impl QueryLog {
     pub(crate) fn set_planning_ns(&self, id: &str, ns: i64) {
         self.history.update(&self.session_id, id, |row| {
             row.planning_ns = Some(ns);
+        });
+    }
+
+    /// What row `id`'s query read and its statement wrote (SN3), for its `finished` event.
+    pub(crate) fn set_used(&self, id: &str, used: crate::events::RowUses) {
+        self.history.update(&self.session_id, id, |row| {
+            row.used = used;
         });
     }
 

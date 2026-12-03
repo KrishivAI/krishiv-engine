@@ -395,6 +395,28 @@ fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
         policy_epoch = session.state.policy.version().0,
         "access denied"
     );
+    // The same refusal as an audit event (SN3; design P3-E9 §3.2), for a host's sink.
+    let param = |name: &str| {
+        e.message_parameters()
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    session
+        .state
+        .runtime
+        .events()
+        .audit(crate::events::AuditEventKind::AccessDenied {
+            principal: session.state.principal.name.clone(),
+            acting_as,
+            delegated_by: session.state.principal.delegated_by.clone(),
+            securable: param("securable"),
+            privilege: param("privilege"),
+            provider: provider.to_owned(),
+            session_id: Some(session.state.queries.session_id().to_owned()),
+            query_id: statement_context::StatementContext::current().and_then(|c| c.query_id()),
+        });
 }
 
 impl Session {
@@ -496,6 +518,9 @@ impl Session {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
             for securable in securables {
                 reject_system_write(&securable, target.privilege).map_err(denied)?;
+                if class.is_some() {
+                    env.used.note_write(&securable, target.privilege);
+                }
                 if checked
                     .iter()
                     .any(|(s, p)| *s == securable && *p == target.privilege)

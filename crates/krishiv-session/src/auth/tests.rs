@@ -1188,3 +1188,114 @@ fn basic_binds_the_user_name_to_the_token_principal() {
         "Debug shows the user name and never the password"
     );
 }
+
+/// A sink keeping the audit events it is given.
+#[derive(Default)]
+struct AuditSink(std::sync::Mutex<Vec<crate::events::AuditEventKind>>);
+
+impl crate::events::EventSink for AuditSink {
+    fn name(&self) -> &str {
+        "audit"
+    }
+
+    fn deliver(&self, batch: &[std::sync::Arc<crate::events::EngineEvent>]) {
+        let mut all = self.0.lock().unwrap();
+        for e in batch {
+            if let crate::events::EngineEvent::Audit(a) = &**e {
+                all.push(a.kind.clone());
+            }
+        }
+    }
+}
+
+/// `auth` sending its audit events to a fresh bus; the sink, and the bus to drain.
+fn with_audit(
+    auth: &ServerAuth,
+) -> (
+    std::sync::Arc<AuditSink>,
+    std::sync::Arc<crate::events::EventBus>,
+) {
+    let bus = std::sync::Arc::new(crate::events::EventBus::new("c".into(), 100, 1_000));
+    let sink = std::sync::Arc::new(AuditSink::default());
+    bus.register(std::sync::Arc::clone(&sink) as std::sync::Arc<dyn crate::events::EventSink>);
+    assert!(auth.send_events_to(std::sync::Arc::clone(&bus)));
+    assert!(
+        !auth.send_events_to(std::sync::Arc::clone(&bus)),
+        "set once"
+    );
+    (sink, bus)
+}
+
+#[test]
+fn sign_ins_are_audit_events_one_success_a_minute_and_every_failure() {
+    use crate::events::AuditEventKind;
+    let dir = tempfile::tempdir().unwrap();
+    let auth = ServerAuth::new(&two_tokens(dir.path())).unwrap();
+    let (sink, bus) = with_audit(&auth);
+    let now = Instant::now();
+    let good = Credentials::new(peer(1), Surface::Connect).with_bearer(TOKEN_A);
+    for later in [0, 1, 59] {
+        auth.authenticate_at(&good, now + Duration::from_secs(later))
+            .unwrap();
+    }
+    // Another surface is another key; a minute later the same key again.
+    auth.authenticate_at(
+        &Credentials::new(peer(1), Surface::Metrics).with_bearer(TOKEN_A),
+        now,
+    )
+    .unwrap();
+    auth.authenticate_at(&good, now + Duration::from_secs(60))
+        .unwrap();
+    let header = format!("Bearer {}", "x".repeat(40));
+    for _ in 0..2 {
+        let wrong = Credentials::new(peer(2), Surface::Connect).with_authorization_header(&header);
+        assert!(auth.authenticate_at(&wrong, now).is_err());
+    }
+    bus.shutdown(Duration::from_secs(5));
+    let seen = sink.0.lock().unwrap().clone();
+    let succeeded: Vec<_> = seen
+        .iter()
+        .filter_map(|k| match k {
+            AuditEventKind::AuthSucceeded {
+                surface,
+                method,
+                principal,
+            } => Some((surface.as_str(), method.as_str(), principal.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        succeeded,
+        [
+            ("connect", "token", "alice"),
+            ("metrics", "token", "alice"),
+            ("connect", "token", "alice"),
+        ]
+    );
+    let failed: Vec<_> = seen
+        .iter()
+        .filter_map(|k| match k {
+            AuditEventKind::AuthFailed {
+                surface,
+                method,
+                reason,
+            } => Some((surface.as_str(), method.as_str(), reason.as_str())),
+            _ => None,
+        })
+        .collect();
+    // Never the token or a name it presented: only the surface, the method and the reason.
+    assert_eq!(failed, [("connect", "token", "invalid"); 2]);
+}
+
+#[test]
+fn without_a_bus_or_a_sink_sign_ins_build_no_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = ServerAuth::new(&two_tokens(dir.path())).unwrap();
+    let good = Credentials::new(peer(1), Surface::Connect).with_bearer(TOKEN_A);
+    assert!(auth.authenticate_at(&good, Instant::now()).is_ok());
+    // A bus with no sink: nothing remembered, so the first event after a sink arrives is not held back.
+    let bus = std::sync::Arc::new(crate::events::EventBus::new("c".into(), 100, 10));
+    auth.send_events_to(std::sync::Arc::clone(&bus));
+    assert!(auth.authenticate_at(&good, Instant::now()).is_ok());
+    assert!(auth.succeeded.lock().unwrap().is_empty());
+}
