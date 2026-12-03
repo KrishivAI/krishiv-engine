@@ -103,3 +103,18 @@ pub(crate) fn histogram_function(a: &pb::AggregateExpr) -> Result<AggregateFunct
         nb: a.histogram_bins,
     })
 }
+
+/// An aggregate's map-order boundary (`unsorted_map_keys_from`): a position in
+/// its grouping columns, so never past them.
+pub(crate) fn map_order_boundary(a: &pb::AggregateNode) -> Result<Option<usize>> {
+    let from = a
+        .unsorted_map_keys_from
+        .map(crate::decode::usize_of)
+        .transpose()?;
+    if from.is_some_and(|k| k > a.group_by.len()) {
+        return Err(corrupt(
+            "an aggregate whose map-order boundary is past its keys",
+        ));
+    }
+    Ok(from)
+}
