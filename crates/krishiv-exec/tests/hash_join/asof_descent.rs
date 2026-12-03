@@ -232,6 +232,22 @@ async fn run_case(
     group_bytes: usize,
     distance: Option<AsOfDistance>,
 ) -> Result<Vec<String>> {
+    Ok(
+        run_counted(case, left, right, batch_rows, group_bytes, distance)
+            .await?
+            .0,
+    )
+}
+
+/// [`run_case`] with the join's `groups_spilled` count.
+async fn run_counted(
+    case: Case,
+    left: &[Row],
+    right: &[Row],
+    batch_rows: usize,
+    group_bytes: usize,
+    distance: Option<AsOfDistance>,
+) -> Result<(Vec<String>, u64)> {
     let limit = 64 << 20;
     let root: Arc<TreePool> = root(limit);
     let (_manager, scope) = spill();
@@ -249,7 +265,8 @@ async fn run_case(
     let out = run(&runner_for(1, limit), plan, &q).await;
     assert_released(&root);
     assert_eq!(spill_files(&scope), 0, "spill files are deleted");
-    Ok(pairs(&out?))
+    let spilled = metric(&q, "SortMergeAsOfJoin", "groups_spilled");
+    Ok((pairs(&out?), spilled))
 }
 
 fn cases() -> Vec<Case> {
@@ -350,12 +367,19 @@ async fn the_descent_matches_the_oracle_on_edge_rows() {
         let want = case.oracle(&left, &right);
         for batch_rows in [1, 2, 3, 7, 64] {
             for group_bytes in [64, 1 << 20] {
-                let got = run_case(case, &left, &right, batch_rows, group_bytes, None)
-                    .await
-                    .unwrap();
+                let (got, spilled) =
+                    run_counted(case, &left, &right, batch_rows, group_bytes, None)
+                        .await
+                        .unwrap();
                 assert_eq!(
                     got, want,
                     "{case:?}, batches of {batch_rows}, group {group_bytes}"
+                );
+                // Key 4's 30 right rows do not fit 64 bytes: the descent reads a spilled group.
+                assert_eq!(
+                    spilled > 0,
+                    group_bytes == 64,
+                    "{case:?}, batches of {batch_rows}, group {group_bytes}: {spilled} spilled"
                 );
             }
         }

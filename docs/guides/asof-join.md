@@ -63,6 +63,9 @@ Extra conditions in `ON` are applied before the nearest row is chosen, so a righ
 
 - A forward join (`<=` or `<`) refuses a floating-point match column (`DOUBLE`, `FLOAT`), and an integral or non-exact
   decimal one when ANSI mode is off. A backward join does not apply these checks.
+- A forward join also refuses a match column of a tuple, array or struct type, and a comparison whose implicit cast
+  changes the sort order of an operand (`INT <= STRING` compares the string as a number but sorts it as text), with
+  `KRISHIV_UNSUPPORTED_FEATURE`. A backward join runs both.
 - A forward SQL join on `TIMESTAMP` values ranks the right rows by their local time in the session time zone, as Spark
   4.3.0 does: across a daylight-saving fallback, where local times repeat, a left row moves on from its first passing
   right row while the next passing row's local time is strictly earlier.

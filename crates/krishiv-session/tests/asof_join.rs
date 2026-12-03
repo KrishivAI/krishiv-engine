@@ -128,16 +128,38 @@ fn residual_filters_before_the_nearest_row() {
     );
 }
 
-/// A residual that raises only on a right row past a row's match (`10 / (r.v * l.id)` at `v = 0`)
-/// raises, forward and backward: a Spark 4.3.0 run (`local[1]`, 2026-12-03) gives
+/// A residual that raises on the right row that ends Spark's forward scan (the first passing pair
+/// whose distance does not improve: `r.t = 3`, right after the match `r.t = 2`) raises in both
+/// engines, forward and backward: a Spark 4.3.0 run (`local[1]`, 2026-12-03) gives
 /// `DIVIDE_BY_ZERO` for both queries.
 #[test]
-fn a_residual_raising_past_the_match_raises_as_spark_does() {
+fn a_residual_raising_on_sparks_stopping_row_raises() {
     let s = session();
     for cmp in ["<=", ">="] {
         let sql = format!(
             "SELECT l.id, r.v FROM VALUES (1, 1), (2, 2), (5, 5) AS l(id, t) \
              ASOF JOIN VALUES (2, 1), (3, 0), (4, 5) AS r(t, v) \
+             MATCH_CONDITION (l.t {cmp} r.t) ON 10 / (r.v * l.id) > 0"
+        );
+        assert_eq!(error(&s, &sql), "DIVIDE_BY_ZERO", "{sql}");
+    }
+}
+
+/// Known divergence: forward, a residual that raises only on a right row past the one that ends
+/// Spark's scan. Spark 4.3.0 (`local[1]`, 2026-12-03) never evaluates it there and returns `1|2`
+/// (`l.id`, the match's `r.t`) for all three; Krishiv evaluates the residual a batch of pairs at a
+/// time and raises. When the merge stops at Spark's row, these assertions flip to `["1|2"]`.
+#[test]
+fn a_residual_raising_past_sparks_stopping_row_diverges() {
+    let s = session();
+    for (cmp, right) in [
+        ("<=", "(2, 1), (3, 1), (4, 0)"),
+        ("<=", "(2, 1), (3, 1), (4, 1), (5, 0)"),
+        ("<", "(2, 1), (3, 1), (4, 0)"),
+    ] {
+        let sql = format!(
+            "SELECT l.id, r.t FROM VALUES (1, 1) AS l(id, t) \
+             ASOF JOIN VALUES {right} AS r(t, v) \
              MATCH_CONDITION (l.t {cmp} r.t) ON 10 / (r.v * l.id) > 0"
         );
         assert_eq!(error(&s, &sql), "DIVIDE_BY_ZERO", "{sql}");
@@ -1218,15 +1240,11 @@ fn each_side_sorts_by_its_operand_as_written() {
         ),
         ["11|2"]
     );
-    // U4: strict.
-    assert_eq!(
-        r(
-            "SELECT t.v, q.w FROM (SELECT * FROM VALUES (11), (25) t(v)) t LEFT ASOF JOIN \
-           (SELECT * FROM VALUES ('10'), ('2'), ('21'), ('3'), ('9') r(w)) q \
-           MATCH_CONDITION (t.v > q.w)"
-        ),
-        ["11|2", "25|9"]
-    );
+    // U4: strict. 21 equals a right value: Spark 4.3.0 gives `21|2` with `>`, `21|9` with `>=`.
+    let u4 = "SELECT t.v, q.w FROM (SELECT * FROM VALUES (11), (21), (25) t(v)) t LEFT ASOF JOIN \
+              (SELECT * FROM VALUES ('10'), ('2'), ('21'), ('3'), ('9') r(w)) q MATCH_CONDITION";
+    assert_eq!(r(&format!("{u4} (t.v > q.w)")), ["11|2", "21|2", "25|9"]);
+    assert_eq!(r(&format!("{u4} (t.v >= q.w)")), ["11|2", "21|9", "25|9"]);
     // U5, U6: widening casts keep the order (the two-pointer walk), both directions.
     let dec = "SELECT t.v, CAST(q.w AS STRING) FROM (SELECT * FROM VALUES (10), (2), (11) t(v)) t \
                LEFT ASOF JOIN (SELECT * FROM VALUES (2.5BD), (10.0BD), (10.5BD) r(w)) q \

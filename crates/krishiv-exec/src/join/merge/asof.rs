@@ -21,9 +21,13 @@
 //! right row is past its value; the best rows of the rows still open are copied out of each read
 //! chunk, reserved ([`Merge::as_of_compact`]). Values compare by their sort rows (canonical floats;
 //! structs and arrays in Spark's order). Pairs go through the residual a batch at a time, so
-//! forward evaluates it on right rows past a row's match too; a residual that raises only there
-//! (`10 / (q.v * t.id)` with a later `v = 0`) raises here, and a Spark 4.3.0 run raises it as well
-//! (session test `a_residual_raising_past_the_match_raises_as_spark_does`).
+//! forward evaluates it on right rows past a row's match too. Spark 4.3.0's
+//! `findBestForwardNearest` evaluates it up to the row that ends its scan, the first passing pair
+//! whose distance does not improve: a residual raising on that row raises in both engines, but one
+//! raising only on a later row (`10 / (r.v * l.id)` with `v = 0` two rows past the match) raises
+//! here while Spark returns the match, a known divergence (session tests
+//! `a_residual_raising_on_sparks_stopping_row_raises`,
+//! `a_residual_raising_past_sparks_stopping_row_diverges`).
 //!
 //! When the comparison casts an operand in a way that does not keep its order (`INT >= STRING`),
 //! each input sorts by its operand as written ([`AsOfMergeSpec::sort`], Spark's
