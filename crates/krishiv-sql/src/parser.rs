@@ -244,7 +244,8 @@ impl CasePart {
 
 #[cfg(test)]
 thread_local! {
-    /// The parser's work on this thread, counted in tests: every token look,
+    /// The parser's work on this thread, counted in tests: every token look
+    /// (`tok`, and through it `kind`, `text`, `kw_at`, `sym_at`; and `class`),
     /// plus the tokens a `CASE` tree copied out of the memo spans. The
     /// linear-time tests bound it instead of the wall clock, which a loaded
     /// machine stretches.
@@ -909,6 +910,8 @@ impl<'s> Parser<'s> {
 
     /// The [`classify`] bits of token `n` (0 for a non-word).
     fn class(&self, n: usize) -> u8 {
+        #[cfg(test)]
+        count_work(1);
         self.classes.get(self.pos + n).copied().unwrap_or(0)
     }
 

@@ -29,10 +29,10 @@ const BOUND: f64 = 500.0;
 /// read speculatively; a reading that reaches the depth cap falls back to the
 /// column (Codex on #761, round 2). Each term's `CASE` reading re-reads the
 /// rest of the chain with the later terms as columns, so the work is
-/// quadratic (about 21 looks per token and term); a memo hit that leaves the
-/// enclosing `CASE` part open is decided without copying its tree, which made
-/// it cubic (9.5 s alone at 300 terms, past 30 s under load: 35,776 looks
-/// per token, three times this bound).
+/// quadratic (about 21 looks per token and term). Copying the memoized tree on
+/// each memo hit that leaves the enclosing `CASE` part open made it cubic (9.5 s
+/// alone at 300 terms, past 30 s under load: 35,776 looks per token, three
+/// times this bound); the hit is now decided from the memo's end position.
 #[test]
 fn case_chains_before_a_when_parse_in_quadratic_time() {
     let n = 300;
