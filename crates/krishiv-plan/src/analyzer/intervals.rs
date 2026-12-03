@@ -231,14 +231,27 @@ impl Resolver<'_> {
         };
         let (lk, rk) = (kind(l), kind(r));
         if let Some((function, op)) = try_operator(name) {
+            // `TrySubtract` of a date and a string is `TryEval(Subtract(.., ANSI))` whatever the
+            // configuration: the string reads as a date, and one that does not is NULL.
+            let date_string = op == "-"
+                && matches!(
+                    (lk, rk),
+                    (Kind::Date, Kind::String) | (Kind::String, Kind::Date)
+                );
             let datetimes = op == "-"
                 && matches!(lk, Kind::Date | Kind::Timestamp)
                 && matches!(rk, Kind::Date | Kind::Timestamp);
+            let datetimes = datetimes || date_string;
             let calendar = lk == Kind::Calendar || rk == Kind::Calendar;
             if !ansi(lk) && !ansi(rk) && !datetimes && !calendar {
                 return Ok(None);
             }
-            let Some(inner) = self.operator(op, origin, kids, cx, true)? else {
+            let inner = if date_string {
+                Some(self.date_difference(origin, l, r, cx)?)
+            } else {
+                self.operator(op, origin, kids, cx, true)?
+            };
+            let Some(inner) = inner else {
                 return Ok(None);
             };
             let t = inner.ty.data_type.clone().unwrap_or(DataType::Null);
