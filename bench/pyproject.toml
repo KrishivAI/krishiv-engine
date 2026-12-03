@@ -17,7 +17,8 @@ dependencies = [
   "polars[rt64]==2.2.0",
   "datafusion==55.0.0",
   "pysail==0.7.3",
-  "chdb==4.4.0",
+  # chdb-core has no Windows wheel; the release smoke runs this project on Windows.
+  "chdb==4.4.0; sys_platform != 'win32'",
 ]
 
 [dependency-groups]

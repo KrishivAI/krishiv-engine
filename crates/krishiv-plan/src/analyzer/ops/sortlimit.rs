@@ -2,8 +2,6 @@
 //! ORDER BY, LIMIT and OFFSET binding.
 
 use super::*;
-use crate::Origin;
-use crate::analyzer::SparkProfile;
 
 /// Which row-count operator [`Resolver::limit_node`] binds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -126,54 +124,6 @@ impl Resolver<'_> {
         }
     }
 
-    /// The columns an `ORDER BY` ordinal counts when ordinals are not
-    /// resolved first: the select list of `c`, then the columns `wide` adds
-    /// for the sort keys. Spark 4.3 adds them in the order of the input they
-    /// come from, earlier releases in the order the keys name them (runs of
-    /// 4.0.5, 4.1.1, 4.2.1 and 4.3.0).
-    fn ordinal_columns(&self, c: &Rel, wide: &Rel, keys: &[Bound]) -> Vec<Attr> {
-        let selected: HashSet<AttrId> = c.out.iter().map(|a| a.col.id).collect();
-        let mut added: Vec<Attr> = wide
-            .out
-            .iter()
-            .filter(|a| !selected.contains(&a.col.id))
-            .cloned()
-            .collect();
-        let order: Vec<AttrId> = if self.ctx.profile >= SparkProfile::V4_3 {
-            Self::below(c).iter().map(|a| a.col.id).collect()
-        } else {
-            named_columns(keys)
-        };
-        added.sort_by_key(|a| order.iter().position(|id| *id == a.col.id));
-        c.out.iter().cloned().chain(added).collect()
-    }
-
-    /// The `ORDER_BY_POS_OUT_OF_RANGE` of the first of the `late` ordinals
-    /// no column answers when some of `keys` does not resolve.
-    fn ordinal_error(
-        &mut self,
-        c: &Rel,
-        keys: &[Arc<Expr>],
-        late: &[(usize, i32, Origin)],
-        env: &Arc<Env>,
-    ) -> Option<AnalysisError> {
-        let mut columns: HashSet<AttrId> = c.out.iter().map(|a| a.col.id).collect();
-        for (i, key) in keys.iter().enumerate() {
-            if late.iter().any(|&(at, ..)| at == i) {
-                continue;
-            }
-            if let Ok((_, wide)) =
-                self.bind_missing(c, std::slice::from_ref(key), env, "Sort", true)
-            {
-                columns.extend(wide.out.iter().map(|a| a.col.id));
-            }
-        }
-        let size = columns.len();
-        late.iter()
-            .find(|&&(_, n, _)| !usize::try_from(n).is_ok_and(|n| (1..=size).contains(&n)))
-            .map(|&(_, n, origin)| out_of_range(n, size, origin))
-    }
-
     pub(in crate::analyzer) fn sort(
         &mut self,
         p: &LogicalPlan,
@@ -221,13 +171,32 @@ impl Resolver<'_> {
         } else {
             order
         };
-        let on_aggregate = c.agg.as_ref().is_some_and(|i| !i.has_windows());
-        // With ordinals not resolved first, one past the select list may name a column
-        // another key adds to it: kept until those keys are bound.
-        // Spark has the setting, on by default, from 4.1.
-        let prioritized = self.ctx.profile >= SparkProfile::V4_1
-            && self.ctx.conf.sort_ordinals_first.unwrap_or(true);
-        let mut late: Vec<(usize, i32, Origin)> = Vec::new();
+        // With `spark.sql.prioritizeOrdinalResolutionInSort.enabled` off, Spark resolves the other keys' missing
+        // references first, so an ordinal also counts the columns they added to the select list
+        // (`SELECT a FROM t ORDER BY 2, b` sorts by `b`).
+        let is_ordinal =
+            |o: &SortOrder| matches!(o.expr.node, ExprNode::Literal(Literal::Integer(_)));
+        let widened;
+        let ordinal_out = if !self.ctx.conf.prioritize_ordinal_in_sort
+            && self.ctx.conf.order_by_ordinal
+            && c.agg.is_none()
+            && order.iter().any(is_ordinal)
+        {
+            let others: Vec<_> = order
+                .iter()
+                .filter(|o| !is_ordinal(o))
+                .map(|o| Arc::clone(&o.expr))
+                .collect();
+            match self.bind_missing(&c, &others, env, "Sort", true) {
+                Ok((_, wide)) => {
+                    widened = wide.out;
+                    &widened[..]
+                }
+                Err(_) => &c.out[..],
+            }
+        } else {
+            &c.out[..]
+        };
         let mut exprs = Vec::new();
         for o in order {
             exprs.push(match &o.expr.node {
@@ -235,15 +204,17 @@ impl Resolver<'_> {
                 ExprNode::Literal(Literal::Integer(n)) if self.ctx.conf.order_by_ordinal => {
                     let i = usize::try_from(*n)
                         .ok()
-                        .filter(|i| (1..=c.out.len()).contains(i));
-                    match i {
-                        Some(i) => col_expr(&c.out[i - 1].col, o.expr.origin),
-                        None if !prioritized && !on_aggregate => {
-                            late.push((exprs.len(), *n, o.expr.origin));
-                            Arc::clone(&o.expr)
-                        }
-                        None => return Err(out_of_range(*n, c.out.len(), o.expr.origin)),
-                    }
+                        .filter(|i| (1..=ordinal_out.len()).contains(i));
+                    let Some(i) = i else {
+                        return Err(AnalysisError::new(
+                            OrderByPosOutOfRange {
+                                index: n.to_string(),
+                                size: ordinal_out.len().to_string(),
+                            },
+                            o.expr.origin,
+                        ));
+                    };
+                    col_expr(&ordinal_out[i - 1].col, o.expr.origin)
                 }
                 _ => Arc::clone(&o.expr),
             });
@@ -299,7 +270,7 @@ impl Resolver<'_> {
                 .unwrap_or(e)
         };
         let mut no_aggregate = false;
-        let (bounds, below, extended) = if on_aggregate {
+        let (bounds, below, extended) = if c.agg.as_ref().is_some_and(|i| !i.has_windows()) {
             // The grouping attributes resolve a name the aggregate outputs
             // twice (Spark 4.2.0: `SELECT 1 AS a, 2 AS a FROM t(a) GROUP BY a
             // ORDER BY a` succeeds); with no grouping attribute of that name
@@ -312,25 +283,7 @@ impl Resolver<'_> {
             // A name the select list outputs twice is looked up below it,
             // as Spark does.
             match self.bind_missing(&c, &exprs, env, "Sort", true) {
-                Ok((mut bounds, wide)) => {
-                    let counted = if late.is_empty() {
-                        Vec::new()
-                    } else {
-                        self.ordinal_columns(&c, &wide, &bounds)
-                    };
-                    for (key, n, origin) in late {
-                        let column = usize::try_from(n)
-                            .ok()
-                            .and_then(|n| counted.get(n.checked_sub(1)?));
-                        let Some(column) = column else {
-                            return Err(out_of_range(n, counted.len(), origin));
-                        };
-                        let e = [col_expr(&column.col, origin)];
-                        let (mut found, _) = self.bind_missing(&wide, &e, env, "Sort", true)?;
-                        if let (Some(slot), Some(b)) = (bounds.get_mut(key), found.pop()) {
-                            *slot = b;
-                        }
-                    }
+                Ok((bounds, wide)) => {
                     // No aggregate below to run a call in (Spark 4.2.0:
                     // `SELECT x FROM t ORDER BY sum(x)` and a sort over
                     // `DISTRIBUTE BY` over an aggregate): refused after the
@@ -338,11 +291,6 @@ impl Resolver<'_> {
                     no_aggregate = c.agg.is_none();
                     let extended = wide.out.len() > c.out.len();
                     (bounds, wide, extended)
-                }
-                // A key that does not resolve adds no column: an ordinal past
-                // the columns the others add is reported first, as Spark does.
-                Err(e) if !late.is_empty() => {
-                    return Err(self.ordinal_error(&c, &exprs, &late, env).unwrap_or(e));
                 }
                 // `HAVING ... ORDER BY`: the sort reads the aggregate below
                 // the filter, which grows what the sort needs. Duplicates in
@@ -359,7 +307,15 @@ impl Resolver<'_> {
                             .name()
                             .starts_with("AMBIGUOUS_REFERENCE") =>
                 {
-                    let Some((layers, mut inner)) = Self::through_to_agg(&c) else {
+                    // Only a select list that repeats a name (the sort key is
+                    // ambiguous there, the grouping column is not) reads past
+                    // the projection a `HAVING` left.
+                    let repeats = c.out.iter().enumerate().any(|(i, a)| {
+                        c.out[..i]
+                            .iter()
+                            .any(|b| same(&a.col.name, &b.col.name, self.ctx.conf.case_sensitive))
+                    });
+                    let Some((layers, mut inner)) = Self::through_to_agg(&c, repeats) else {
                         return Err(reported(e));
                     };
                     // Over a `HAVING`, Spark has rewritten a metric-view aggregate already: the
@@ -376,6 +332,12 @@ impl Resolver<'_> {
                     else {
                         return Err(reported(e));
                     };
+                    // A `restore` projection among the layers hides what the
+                    // keys read: the sort goes below it.
+                    let extended = extended
+                        || layers
+                            .iter()
+                            .any(|l| matches!(l.widen.as_deref(), Some(Widen::Project { .. })));
                     let top = if extended {
                         self.rewrapped(&layers, grown)
                     } else {
@@ -460,34 +422,4 @@ impl Resolver<'_> {
             s
         })
     }
-}
-
-/// `ORDER BY n` with no `n`-th column among the `size` it counts.
-fn out_of_range(n: i32, size: usize, origin: Origin) -> AnalysisError {
-    AnalysisError::new(
-        OrderByPosOutOfRange {
-            index: n.to_string(),
-            size: size.to_string(),
-        },
-        origin,
-    )
-}
-
-/// The columns `keys` read, in the order they name them.
-fn named_columns(keys: &[Bound]) -> Vec<AttrId> {
-    let mut stack: Vec<Arc<Expr>> = keys.iter().rev().map(|b| Arc::clone(&b.expr)).collect();
-    let mut seen = HashSet::new();
-    let mut named = Vec::new();
-    while let Some(x) = stack.pop() {
-        if !seen.insert(super::super::bind::addr(&*x)) {
-            continue;
-        }
-        if let ExprNode::Resolved(ResolvedExpr::Column(col)) = &x.node {
-            named.push(col.id);
-        }
-        let mut children = Vec::new();
-        x.for_each_child(&mut |k| children.push(Arc::clone(k)));
-        stack.extend(children.into_iter().rev());
-    }
-    named
 }

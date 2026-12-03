@@ -354,10 +354,6 @@ pub struct ResolutionConf {
     pub group_by_ordinal: bool,
     /// `spark.sql.orderByOrdinal`.
     pub order_by_ordinal: bool,
-    /// `spark.sql.prioritizeOrdinalResolutionInSort.enabled`, when set. An
-    /// `ORDER BY` ordinal then reads the select list only (the default from
-    /// 4.1); off, it counts the columns the other keys add to it too.
-    pub sort_ordinals_first: Option<bool>,
     /// `spark.sql.lateralColumnAlias.enableImplicitResolution`.
     pub lateral_column_alias: bool,
     /// `spark.sql.decimalOperations.allowPrecisionLoss`: decimal
@@ -468,6 +464,9 @@ pub struct ResolutionConf {
     /// nanosecond timestamp types when on (`TIMESTAMP_NTZ(7..=9)` / `TIMESTAMP_LTZ(7..=9)`, casts,
     /// `current_timestamp(7..=9)`); off, they are `FEATURE_NOT_ENABLED`.
     pub timestamp_nanos_types: bool,
+    /// `spark.sql.prioritizeOrdinalResolutionInSort.enabled`: off, an `ORDER BY` ordinal counts the columns
+    /// the sort's other keys added to the select list (Spark's legacy order of the two rules).
+    pub prioritize_ordinal_in_sort: bool,
 }
 
 impl Default for ResolutionConf {
@@ -479,7 +478,6 @@ impl Default for ResolutionConf {
             group_by_aliases: true,
             group_by_ordinal: true,
             order_by_ordinal: true,
-            sort_ordinals_first: None,
             lateral_column_alias: true,
             decimal_precision_loss: true,
             map_key_dedup_last_win: false,
@@ -510,6 +508,7 @@ impl Default for ResolutionConf {
             decorrelate_inner_query: true,
             char_varchar_as_string: false,
             timestamp_nanos_types: false,
+            prioritize_ordinal_in_sort: true,
         }
     }
 }
@@ -627,8 +626,8 @@ impl ResolutionConf {
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             char_varchar_as_string: on(Self::KEYS[33]),
             timestamp_nanos_types: on(Self::KEYS[34]),
-            sort_ordinals_first: conf(Self::KEYS[35])
-                .map(|s| s.trim().eq_ignore_ascii_case("true")),
+            prioritize_ordinal_in_sort: conf(Self::KEYS[35])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
 
@@ -806,8 +805,7 @@ impl ContextFingerprint {
             c.decorrelate_inner_query,
             c.char_varchar_as_string,
             c.timestamp_nanos_types,
-            c.sort_ordinals_first.is_some(),
-            c.sort_ordinals_first.unwrap_or_default(),
+            c.prioritize_ordinal_in_sort,
         ];
         num(
             &mut b,

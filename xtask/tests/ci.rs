@@ -88,6 +88,9 @@ fn allowlist_matches_expected_paths() {
     assert!(is_size_excluded("docs/reference/errors/d.md"));
     assert!(!is_size_excluded("docs/reference/index.md"));
     assert!(!is_size_excluded("xtask/src/ci.rs"));
+    // The generated PGO profile; the xtask code that writes it counts.
+    assert!(is_size_excluded("pgo/krishiv-x86_64.profdata.zst"));
+    assert!(!is_size_excluded("xtask/src/pgo.rs"));
     // Data directories count only at their fixed place under a crate.
     assert!(is_size_excluded("crates/krishiv-common/vendored/x.json"));
     assert!(is_size_excluded(
@@ -205,5 +208,18 @@ fn test_code_counts_at_reduced_weight() {
     assert_eq!(
         (fixtures.counted, fixtures.test_lines, fixtures.excluded),
         (0, 0, 900)
+    );
+}
+
+#[test]
+fn a_diff_over_seventy_percent_of_the_cap_warns_until_it_fails() {
+    use xtask::ci::WARN_CHANGED_LINES;
+    assert_eq!(WARN_CHANGED_LINES, 7_000);
+    assert!(!measure_numstat(&numstat("a.rs", 7_000)).unwrap().near_cap());
+    assert!(measure_numstat(&numstat("a.rs", 7_001)).unwrap().near_cap());
+    assert!(
+        !measure_numstat(&numstat("a.rs", 10_001))
+            .unwrap()
+            .near_cap()
     );
 }

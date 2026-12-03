@@ -490,6 +490,7 @@ fn instantiate_with_schemas(
             schemas: BTreeMap::new(),
             unit_weights: HashSet::new(),
             output_filters: HashMap::new(),
+            output_bounds: HashMap::new(),
             range_ordered: range_ordered_evals(plan.roots(), Some(plan.root())),
             salts: HashMap::new(),
             stages: HashMap::new(),
@@ -569,6 +570,8 @@ struct Instantiation<'a> {
     unit_weights: HashSet<usize>,
     /// Output filters handed down by `Filter`s, by aggregate node address.
     output_filters: HashMap<usize, aggregate::PendingFilter>,
+    /// Bounds handed down by `TopN`s, by aggregate node address.
+    output_bounds: HashMap<usize, aggregate::PendingBound>,
     /// `PythonEval` nodes (by address) keeping a `range`'s order (`order.rs`).
     range_ordered: HashSet<usize>,
     /// The first unseeded-random salt of each shared plan, as the
@@ -1263,8 +1266,11 @@ impl Instantiation<'_> {
                 limit,
                 bound,
             } => {
+                self.note_output_bound(input, keys, *limit);
+                let below = input.as_ref();
                 let input = self.node(input)?;
                 let top = top_n(&input.schema, keys, *limit)?;
+                let top = self.top_n_bound(below, &input.schema, keys, top);
                 let top = Arc::new(match bound {
                     Some(id) => top.with_bound(Arc::clone(&self.values), *id),
                     None => top,
