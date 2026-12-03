@@ -1331,3 +1331,45 @@ fn workflow_lint_rejects_a_plain_value_ending_in_a_colon() {
         );
     }
 }
+
+/// macOS runners queue for hours (owner 2026-12-03): a pull request builds on them only with the `ci:macos`
+/// label; every other event always does.
+#[test]
+fn macos_jobs_need_the_label_on_pull_requests_only() {
+    const COND: &str = "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')";
+    let mut found = 0;
+    for entry in std::fs::read_dir(root().join(".github/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let Some((_, jobs)) = text.split_once("\njobs:\n") else {
+            continue;
+        };
+        let jobs = format!("\n{jobs}");
+        let names = jobs.lines().filter_map(|l| {
+            let name = l.strip_prefix("  ")?.strip_suffix(':')?;
+            (!name.starts_with([' ', '#'])).then_some(name)
+        });
+        for name in names {
+            let body = job(&jobs, name);
+            if !body.contains("runs-on: macos-") {
+                continue;
+            }
+            found += 1;
+            assert!(
+                body.contains(COND) || body.contains("needs: [main, addon-darwin-arm64]"),
+                "{}: job {name} runs on macOS in pull requests without the `ci:macos` label",
+                path.display()
+            );
+        }
+    }
+    assert!(found >= 4, "found {found} macOS jobs");
+    let sizes = std::fs::read_to_string(root().join(".github/workflows/wheels.yml")).unwrap();
+    let sizes = job(&sizes, "sizes");
+    for needle in [
+        "!cancelled()",
+        "needs.macos-arm64.result == 'success'",
+        "needs.macos-arm64.result == 'skipped' && github.event_name == 'pull_request'",
+    ] {
+        assert!(sizes.contains(needle), "wheels.yml sizes lacks {needle:?}");
+    }
+}
