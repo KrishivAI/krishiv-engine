@@ -748,9 +748,13 @@ async fn a_connect_as_of_join_coerces_its_ordering_subtraction() {
         let Err(e) = execute(&s.channel, rel).await else {
             panic!("{left} {right} nearest ran");
         };
+        assert_eq!(
+            error_class(&e),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{left} {right} nearest"
+        );
         assert!(
-            e.message().contains("KRISHIV_UNSUPPORTED_FEATURE")
-                && e.message().contains("nearest direction"),
+            e.message().contains("nearest direction"),
             "{left} {right} nearest: {e}"
         );
         for (direction, want) in [("backward", vec![want]), ("forward", Vec::new())] {

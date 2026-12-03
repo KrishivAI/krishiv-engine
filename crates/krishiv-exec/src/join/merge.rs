@@ -1383,7 +1383,9 @@ impl SortMergeJoin {
     ///
     /// # Errors
     /// As [`SortMergeJoin::try_new`]'s; `KRISHIV_UNSUPPORTED_FEATURE` for an as-of join
-    /// other than inner or left outer, or an as-of column the sort cannot order.
+    /// other than inner or left outer, or an as-of column the sort cannot order; an internal
+    /// error for a spec that plans a distance or cast check, which needs
+    /// [`SortMergeJoin::try_new_with_checks`].
     pub fn try_new_as_of(spec: JoinSpec, as_of: Option<AsOfMergeSpec>) -> Result<Self> {
         Self::try_new_with_checks(spec, as_of, AsOfChecks::default())
     }
@@ -1398,6 +1400,17 @@ impl SortMergeJoin {
         as_of: Option<AsOfMergeSpec>,
         checks: AsOfChecks,
     ) -> Result<Self> {
+        // A check the spec asks for and no compiled one would read a failed try-mode value as a
+        // plain NULL and never raise Spark's error.
+        if let Some(a) = &as_of
+            && ((a.distance.is_some() && checks.distance.is_none())
+                || (a.left_cast.is_some() && checks.left_cast.is_none())
+                || (a.right_cast.is_some() && checks.right_cast.is_none()))
+        {
+            return Err(internal(
+                "an as-of join's planned check has no compiled check".to_owned(),
+            ));
+        }
         if spec.join_type == JoinType::NullAwareAnti {
             return Err(super::unsupported("a null-aware anti sort-merge join"));
         }

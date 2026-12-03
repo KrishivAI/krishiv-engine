@@ -481,3 +481,52 @@ async fn a_left_cast_raises_at_its_first_right_row() {
         "{err:?}"
     );
 }
+
+/// A spec that plans a cast check (or a distance) is refused without its compiled check: the scan
+/// would read a failed try-mode value as a plain NULL and never raise Spark's error.
+#[test]
+fn a_planned_check_without_its_compiled_check_is_refused() {
+    let spec = || JoinSpec {
+        join_type: JoinType::Inner,
+        probe_schema: schema(),
+        build_schema: schema(),
+        probe_keys: vec![0],
+        build_keys: vec![0],
+        null_safe: vec![false],
+        filter: None,
+        single_match: false,
+        spill: None,
+    };
+    let planned = || krishiv_exec::physical::Residual {
+        layout: vec![],
+        conjuncts: vec![],
+    };
+    let as_of = AsOfMergeSpec {
+        left_column: 1,
+        right_column: 1,
+        direction: AsOfMergeDirection::Backward,
+        allow_exact: true,
+        distance: None,
+        distance_on_every_pair: false,
+        sort: Some(AsOfSortColumns {
+            left: 3,
+            right: 3,
+            monotone: false,
+        }),
+        left_cast: None,
+        right_cast: None,
+        local_zone: None,
+    };
+    for side in 0..3 {
+        let mut as_of = as_of.clone();
+        match side {
+            0 => as_of.left_cast = Some(planned()),
+            1 => as_of.right_cast = Some(planned()),
+            _ => as_of.distance = Some(planned()),
+        }
+        let Err(e) = SortMergeJoin::try_new_as_of(spec(), Some(as_of)) else {
+            panic!("check {side} without its compiled check was accepted");
+        };
+        assert!(e.to_string().contains("no compiled check"), "{side}: {e}");
+    }
+}

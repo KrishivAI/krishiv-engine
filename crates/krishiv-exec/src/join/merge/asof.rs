@@ -20,9 +20,10 @@
 //! Spark stops at it. Backward evaluates every pair the comparison allows and emits a row once a
 //! right row is past its value; the best rows of the rows still open are copied out of each read
 //! chunk, reserved ([`Merge::as_of_compact`]). Values compare by their sort rows (canonical floats;
-//! structs and arrays in Spark's order). Because pairs go through the residual a batch at a time,
-//! forward may evaluate it on right rows past the two Spark's scan stops at: a residual that
-//! raises only there (`10 / q.v` with a later `v = 0`) raises here and not in Spark.
+//! structs and arrays in Spark's order). Pairs go through the residual a batch at a time, so
+//! forward evaluates it on right rows past a row's match too; a residual that raises only there
+//! (`10 / (q.v * t.id)` with a later `v = 0`) raises here, and a Spark 4.3.0 run raises it as well
+//! (session test `a_residual_raising_past_the_match_raises_as_spark_does`).
 //!
 //! When the comparison casts an operand in a way that does not keep its order (`INT >= STRING`),
 //! each input sorts by its operand as written ([`AsOfMergeSpec::sort`], Spark's

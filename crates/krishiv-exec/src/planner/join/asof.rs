@@ -403,6 +403,14 @@ fn keeps_order(from: &DataType, to: &DataType, fixed_zone: bool) -> bool {
         | (T::Decimal(_), T::Float)
         | (T::Date, T::Timestamp | T::TimestampNtz) => true,
         (T::TimestampNtz, T::Timestamp) => fixed_zone,
+        // One interval family to a range that holds the source's fields (the analyzer's widening,
+        // `INTERVAL HOUR` to `INTERVAL DAY TO SECOND`): the same count of microseconds or months.
+        (T::DayTimeInterval { start: a, end: b }, T::DayTimeInterval { start: c, end: d }) => {
+            c <= a && d >= b
+        }
+        (T::YearMonthInterval { start: a, end: b }, T::YearMonthInterval { start: c, end: d }) => {
+            c <= a && d >= b
+        }
         // Anything else, a collation-only cast included (`Utf8View` either way, but a collated
         // STRING orders by its collation), may reorder the values.
         _ => false,
@@ -442,6 +450,9 @@ mod tests {
     /// The design's list of order-keeping coercions (unit 0), and casts that are not.
     #[test]
     fn keeps_order_follows_the_designs_list() {
+        use krishiv_types::{DayTimeField as DT, YearMonthField as YM};
+        let dti = |start, end| T::DayTimeInterval { start, end };
+        let ymi = |start, end| T::YearMonthInterval { start, end };
         let lcase = T::collated_string(Collation::parse("UTF8_LCASE").unwrap());
         let keeps = [
             (T::Integer, T::Integer, false),
@@ -460,6 +471,9 @@ mod tests {
             (T::Date, T::Timestamp, false),
             (T::Date, T::TimestampNtz, false),
             (T::TimestampNtz, T::Timestamp, true),
+            (dti(DT::Hour, DT::Hour), dti(DT::Day, DT::Second), false),
+            (dti(DT::Hour, DT::Minute), dti(DT::Hour, DT::Second), false),
+            (ymi(YM::Month, YM::Month), ymi(YM::Year, YM::Month), false),
         ];
         for (from, to, fixed) in keeps {
             assert!(keeps_order(&from, &to, fixed), "{from:?} -> {to:?}");
@@ -472,6 +486,10 @@ mod tests {
             (dec(10, 4), dec(10, 2), true),
             (dec(10, 2), dec(11, 4), true),
             (T::Timestamp, T::Date, true),
+            // A narrowing drops a field; across families the units differ.
+            (dti(DT::Day, DT::Second), dti(DT::Day, DT::Day), true),
+            (ymi(YM::Year, YM::Month), ymi(YM::Year, YM::Year), true),
+            (ymi(YM::Month, YM::Month), dti(DT::Day, DT::Day), true),
             // A region's DST gap moves local times forward.
             (T::TimestampNtz, T::Timestamp, false),
             // A collated STRING orders by its collation, not its bytes.

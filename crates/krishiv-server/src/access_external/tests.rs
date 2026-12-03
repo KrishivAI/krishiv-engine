@@ -30,6 +30,9 @@ enum Mode {
     /// The first call answers by the rule under the version; every later call denies everything
     /// under the next version (a revocation between the stage's prefetch and its checks).
     Revoke,
+    /// Answer by the rule; a call that asks about a table named `old` reports the version, every
+    /// other call the next one.
+    OldTable,
 }
 
 struct Fake {
@@ -74,7 +77,7 @@ impl AccessPolicyService for Fake {
             })
             .collect();
         match self.mode {
-            Mode::Rule | Mode::Moving => {}
+            Mode::Rule | Mode::Moving | Mode::OldTable => {}
             Mode::Revoke => {
                 if self.calls.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                     decisions.fill(pb::Decision::Deny.into());
@@ -93,6 +96,17 @@ impl AccessPolicyService for Fake {
         let policy_version = match self.mode {
             Mode::Moving => self.version + call,
             Mode::Revoke if call > 0 => self.version + 1,
+            Mode::OldTable
+                if message.items.iter().any(|i| {
+                    matches!(
+                        i.securable.as_ref().and_then(|s| s.kind.as_ref()),
+                        Some(pb::securable::Kind::Table(t)) if t.name == "old"
+                    )
+                }) =>
+            {
+                self.version
+            }
+            Mode::OldTable => self.version + 1,
             _ => self.version,
         };
         Ok(tonic::Response::new(pb::CheckResponse {
@@ -471,6 +485,41 @@ async fn a_check_during_a_prefetch_under_another_version_mixes_the_stage() {
         .await
         .unwrap();
     assert_eq!(s.access.calls(), 3, "the prefetch's answers were dropped");
+}
+
+/// A prefetch that answers under the stage's latest version keeps no allow once the stage is
+/// already mixed: two checks during the prefetch saw two versions, and a later check of a
+/// prefetched pair asks the service rather than take the prefetch's answer.
+#[tokio::test]
+async fn a_prefetch_into_a_mixed_stage_keeps_no_answer() {
+    use futures::FutureExt as _;
+    let s = serve(Mode::OldTable, None).await;
+    let policy = s.access.policy();
+    let p = ana();
+    let items = [(table("a"), Privilege::Select)];
+    let mut prefetch = policy.prefetch(&p, &items);
+    assert!(
+        (&mut prefetch).now_or_never().is_none(),
+        "the call is in flight"
+    );
+    // `old` reports the version, `b` the next one: the stage is mixed under the next version.
+    policy
+        .check(&p, &table("old"), Privilege::Select)
+        .await
+        .unwrap();
+    policy
+        .check(&p, &table("b"), Privilege::Select)
+        .await
+        .unwrap();
+    // The prefetch reports the next version too, the one the stage saw last.
+    prefetch.await;
+    assert_eq!(s.access.calls(), 3);
+    assert_ne!(policy.version().0 & (1 << 63), 0, "the stage is mixed");
+    policy
+        .check(&p, &table("a"), Privilege::Select)
+        .await
+        .unwrap();
+    assert_eq!(s.access.calls(), 4, "the prefetch's answers were dropped");
 }
 
 /// Checks that all report one version keep the version trusted.

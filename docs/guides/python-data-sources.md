@@ -106,8 +106,9 @@ instead, with `None` for the failed task's message. `mode("overwrite")` passes `
 - One `DataSource` object is created per `load` and reused by every action on that DataFrame. Spark pickles it once
   `load` has its schema (after `schema()` when the schema is inferred; with `.schema(...)` neither Spark nor Krishiv
   calls `schema()`, so state set there does not exist) and unpickles that copy for every planning: state set in
-  `__init__` (or in `schema()` when it ran) reaches the reader, and so does state the reader gets while it is planned
-  (its constructor's arguments, for example), but state set during one planning or action does not reach the next.
+  `__init__` (or in `schema()` when it ran) reaches the reader, and so does state set in the reader's own constructor,
+  but state set in `partitions()` does not reach `read()` (Spark pickles the reader before it calls `partitions()`:
+  pass such state in the partition value), nor does state set during one planning or action reach the next.
   Do not rely on state carried from one action to the next; Krishiv will behave the same once readers run on workers.
 
 The full API is in the [Python reference](../reference/python/krishiv.sql.datasource.md).

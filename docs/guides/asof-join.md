@@ -63,9 +63,11 @@ Extra conditions in `ON` are applied before the nearest row is chosen, so a righ
 
 - A forward join (`<=` or `<`) refuses a floating-point match column (`DOUBLE`, `FLOAT`), and an integral or non-exact
   decimal one when ANSI mode is off. A backward join does not apply these checks.
-- A forward join on `TIMESTAMP` values ranks the right rows by their local time in the session time zone, as Spark 4.3.0
-  does: across a daylight-saving fallback, where local times repeat, a left row moves on from its first passing right
-  row while the next passing row's local time is strictly earlier.
+- A forward SQL join on `TIMESTAMP` values ranks the right rows by their local time in the session time zone, as Spark
+  4.3.0 does: across a daylight-saving fallback, where local times repeat, a left row moves on from its first passing
+  right row while the next passing row's local time is strictly earlier.
+- A Spark Connect (DataFrame) as-of join on `TIMESTAMP` values that plans a distance is refused in a session time zone
+  whose offset ever drops (daylight saving, or a historical change); it does not do this ranking.
 - Only inner and `LEFT` (`LEFT OUTER`) as-of joins exist. `RIGHT`, `FULL`, `CROSS`, `NATURAL`, `SEMI` and `ANTI`
   before `ASOF` are a `PARSE_SYNTAX_ERROR`, as in Spark.
 - `MATCH_CONDITION` is required: an as-of join without one is a `PARSE_SYNTAX_ERROR`.

@@ -128,6 +128,42 @@ fn residual_filters_before_the_nearest_row() {
     );
 }
 
+/// A residual that raises only on a right row past a row's match (`10 / (r.v * l.id)` at `v = 0`)
+/// raises, forward and backward: a Spark 4.3.0 run (`local[1]`, 2026-12-03) gives
+/// `DIVIDE_BY_ZERO` for both queries.
+#[test]
+fn a_residual_raising_past_the_match_raises_as_spark_does() {
+    let s = session();
+    for cmp in ["<=", ">="] {
+        let sql = format!(
+            "SELECT l.id, r.v FROM VALUES (1, 1), (2, 2), (5, 5) AS l(id, t) \
+             ASOF JOIN VALUES (2, 1), (3, 0), (4, 5) AS r(t, v) \
+             MATCH_CONDITION (l.t {cmp} r.t) ON 10 / (r.v * l.id) > 0"
+        );
+        assert_eq!(error(&s, &sql), "DIVIDE_BY_ZERO", "{sql}");
+    }
+}
+
+/// Two interval types of one family meet at the wider range (`INTERVAL HOUR` against
+/// `INTERVAL DAY TO SECOND`): the cast keeps the order, so a forward join runs. Spark 4.3.0 run
+/// (2026-12-03): forward 11, backward 10, day-time and year-month alike.
+#[test]
+fn interval_widenings_keep_the_order() {
+    let s = session();
+    let dt = "SELECT l.id, r.id FROM VALUES (1, INTERVAL '5' HOUR) AS l(id, i) ASOF JOIN VALUES \
+              (10, INTERVAL '0 04:00:00' DAY TO SECOND), (11, INTERVAL '0 06:30:00' DAY TO SECOND), \
+              (12, INTERVAL '0 09:00:00' DAY TO SECOND) AS r(id, i)";
+    let ym = "SELECT l.id, r.id FROM VALUES (1, INTERVAL '5' MONTH) AS l(id, i) ASOF JOIN VALUES \
+              (10, INTERVAL '0-4' YEAR TO MONTH), (11, INTERVAL '0-7' YEAR TO MONTH), \
+              (12, INTERVAL '1-0' YEAR TO MONTH) AS r(id, i)";
+    for head in [dt, ym] {
+        for (op, want) in [("<=", "1|11"), (">=", "1|10")] {
+            let sql = format!("{head} MATCH_CONDITION (l.i {op} r.i)");
+            assert_eq!(rows(&s, &sql), [want], "{sql}");
+        }
+    }
+}
+
 #[test]
 fn no_key_and_using() {
     let s = session();
@@ -675,10 +711,14 @@ fn on_condition_passes_and_errors(s: &Session) {
         );
         let (class, params) = failure(s, &sql);
         assert_eq!(class, "ASOF_JOIN_MATCH_CONDITION_TABLE_REFERENCE", "{sql}");
-        assert_ne!(
-            params.first().map(|(_, v)| v.clone()),
-            Some(format!("\"{rewritten}\"")),
-            "{sql}: Spark's form now; move it back into the table"
+        // Krishiv names the condition as written; Spark names `rewritten`.
+        assert_eq!(
+            params.first().cloned(),
+            Some((
+                "refs1".to_owned(),
+                "\"(trade_time + (quote_time - trade_time))\"".to_owned()
+            )),
+            "{sql}: if it is Spark's `{rewritten}` now, move it back into the table"
         );
     }
     // An `ON` condition that does not resolve is the error, before the as-of checks.
@@ -955,7 +995,8 @@ fn the_distance_resolves_for_every_comparable_pair() {
         ("a.ts <= NULL", 0),
     ] {
         let sql = format!("SELECT a.k FROM a ASOF JOIN b MATCH_CONDITION ({cond}) ON a.k = b.k");
-        assert_eq!(rows(&s, &sql).len(), n, "{cond}");
+        let want: &[&str] = if n == 1 { &["1"] } else { &[] };
+        assert_eq!(rows(&s, &sql), want, "{cond}");
     }
     // Forward, a STRING against a number compares as neither side sorts, so the scan needs the
     // distance of every pair (design unit 2); until then it is refused rather than picking
@@ -1456,6 +1497,18 @@ fn a_forward_as_of_join_in_a_daylight_saving_zone_matches_spark_4_3_0() {
         ),
         ["1|11", "2|11"]
     );
+    // Left row 3 sits at 11's instant: `<=` takes 11 itself, `<` descends from 14 (02:15), whose
+    // next passing row (12, 02:25) is not earlier (Spark 4.3.0 run, 2026-12-03).
+    let with3 = "(SELECT * FROM l UNION ALL \
+                 SELECT 3, CAST(TIMESTAMP_SECONDS(1792890600) AS TIMESTAMP)) l";
+    for (op, want) in [
+        ("<=", ["1|11", "2|11", "3|11"]),
+        ("<", ["1|11", "2|11", "3|14"]),
+    ] {
+        let sql =
+            format!("SELECT l.id, r.rid FROM {with3} ASOF JOIN r MATCH_CONDITION (l.t {op} r.t)");
+        assert_eq!(rows(&s, &sql), want, "{op}");
+    }
     assert_eq!(
         rows(
             &s,

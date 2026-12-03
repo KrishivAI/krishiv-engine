@@ -619,6 +619,11 @@ impl AccessPolicy for ExternalPolicy {
             // prefetched answers are not kept, as when a later `check` sees another version.
             {
                 let mut answered = self.answered();
+                // A stage already mixed by its checks keeps no prefetched allow either: a later
+                // `check` of the same pair would take it from the memo without asking the service.
+                if answered.mixed {
+                    return;
+                }
                 match (answered.version, version) {
                     (Some(seen), Some(v)) if seen != v => {
                         answered.mixed = true;

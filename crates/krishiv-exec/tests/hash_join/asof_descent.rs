@@ -89,6 +89,17 @@ impl Predicate for Residual {
     }
 }
 
+/// `right.w <> 11`: Spark's `ON r.rid <> 11` (D3).
+#[derive(Debug)]
+struct Not11;
+
+impl Predicate for Not11 {
+    fn evaluate(&self, batch: &RecordBatch) -> Result<BooleanArray> {
+        let r = batch.column(5).as_primitive::<Int64Type>();
+        Ok(r.iter().map(|r| r.map(|r| r != 11)).collect())
+    }
+}
+
 /// A distance check that raises on a pair whose right payload is [`POISON`].
 #[derive(Debug)]
 struct Poison;
@@ -113,6 +124,8 @@ struct Case {
     join_type: JoinType,
     exact: bool,
     residual: bool,
+    /// The residual is [`Not11`] (when `residual` is not set).
+    not11: bool,
 }
 
 impl Case {
@@ -123,6 +136,7 @@ impl Case {
         l.k == r.k
             && if self.exact { rt >= lt } else { rt > lt }
             && (!self.residual || (l.w + r.w) % 3 != 0)
+            && (!self.not11 || r.w != 11)
     }
 
     /// Spark 4.3.0's forward scan: the passing rows by value (right values are distinct per
@@ -162,9 +176,13 @@ impl Case {
             probe_keys: vec![0],
             build_keys: vec![0],
             null_safe: vec![false],
-            filter: self
-                .residual
-                .then(|| Arc::new(Residual) as Arc<dyn Predicate>),
+            filter: if self.residual {
+                Some(Arc::new(Residual) as Arc<dyn Predicate>)
+            } else if self.not11 {
+                Some(Arc::new(Not11) as Arc<dyn Predicate>)
+            } else {
+                None
+            },
             single_match: false,
             spill: Some(scope),
         };
@@ -243,6 +261,7 @@ fn cases() -> Vec<Case> {
                     join_type,
                     exact,
                     residual,
+                    not11: false,
                 });
             }
         }
@@ -276,6 +295,7 @@ async fn a_forward_match_descends_to_the_nearest_local_time_as_spark_4_3_0() {
             join_type: JoinType::Inner,
             exact,
             residual: false,
+            not11: false,
         };
         // D1 (`<=`) and D2 (`<`): both left rows take 11 (local 02:10).
         for exact in [true, false] {
@@ -290,13 +310,14 @@ async fn a_forward_match_descends_to_the_nearest_local_time_as_spark_4_3_0() {
         }
     }
     // D3 (`ON r.rid <> 11`): through the residual both take 14 (local 02:15).
-    let right: Vec<Row> = right.into_iter().filter(|r| r.w != 11).collect();
     for batch_rows in [1, 2, 5] {
         let case = Case {
             join_type: JoinType::LeftOuter,
             exact: true,
             residual: false,
+            not11: true,
         };
+        assert_eq!(case.oracle(&left, &right), ["1|14", "2|14"]);
         let got = run_case(case, &left, &right, batch_rows, 1 << 20, None)
             .await
             .unwrap();
@@ -355,6 +376,7 @@ async fn the_distance_runs_on_every_row_the_descent_reads() {
         join_type: JoinType::Inner,
         exact: true,
         residual: false,
+        not11: false,
     };
     // Payload 0: the residual keeps every pair below.
     let left = vec![row(1, Some(FALLBACK - 3600), 0)];
@@ -384,11 +406,15 @@ async fn the_distance_runs_on_every_row_the_descent_reads() {
                     Some(poison()),
                 )
                 .await;
-                assert_eq!(
-                    got.is_err(),
-                    raises,
-                    "poisoned {poisoned}, residual {residual}, batches of {batch_rows}: {got:?}"
-                );
+                let at =
+                    format!("poisoned {poisoned}, residual {residual}, batches of {batch_rows}");
+                match got {
+                    Err(e) if raises => {
+                        assert!(e.to_string().contains("poisoned distance"), "{at}: {e}");
+                    }
+                    Ok(rows) if !raises => assert_eq!(rows, ["0|11"], "{at}"),
+                    other => panic!("{at}: {other:?}"),
+                }
             }
         }
     }
