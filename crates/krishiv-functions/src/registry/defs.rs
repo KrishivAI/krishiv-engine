@@ -478,7 +478,10 @@ fn extract_field(c: &CallTypes<'_>) -> Result<Option<DatePart>, KrishivError> {
     let Some(name) = extract_name(c)? else {
         return Ok(None);
     };
+    let time = matches!(c.data_type(1), Some(DataType::Time { .. }));
     DatePart::parse(name)
+        // A `TIME` holds the hour, minute and second only (Spark's `TimePart`).
+        .filter(|part| !time || is_time_field(*part))
         .map(Some)
         .ok_or_else(|| invalid_extract_field(c, name))
 }
