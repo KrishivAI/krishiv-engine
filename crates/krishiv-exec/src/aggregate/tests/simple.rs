@@ -576,7 +576,7 @@ fn types_states_and_errors() {
                 ignore_nulls: false
             },
             0,
-            DataType::Null,
+            DataType::Float16,
             "b"
         )
         .result_type()

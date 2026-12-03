@@ -685,7 +685,7 @@ impl AggregateExpr {
                 t.clone()
             }
             (F::First { .. } | F::Last { .. } | F::AnyValue { .. }, t)
-                if accumulator::min_max_supported(t) =>
+                if accumulator::min_max_supported(t) || accumulator::nested_pick_supported(t) =>
             {
                 t.clone()
             }

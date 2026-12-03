@@ -366,3 +366,68 @@ fn pow10_table_equals_the_computed_powers() {
     assert_eq!(pow10(39), pow10(38));
     assert_eq!(pow10(u8::MAX), pow10(38));
 }
+
+/// `first`, `last` and `any_value` take nested values and keep the whole row (QA3-22): per group
+/// the first (or last) row, NULL rows skipped under `ignore_nulls`, partial states merging.
+#[test]
+fn first_and_last_take_nested_values() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{Int32Builder, ListBuilder};
+    let mut b = ListBuilder::new(Int32Builder::new());
+    for row in [Some(vec![1, 2]), None, Some(vec![3]), Some(vec![4, 5, 6])] {
+        match row {
+            Some(items) => {
+                b.values().append_slice(&items);
+                b.append(true);
+            }
+            None => b.append(false),
+        }
+    }
+    let col: ArrayRef = Arc::new(b.finish());
+    let t = col.data_type().clone();
+    // Group 0: rows 0, 1; group 1: rows 2, 3 ... and a NULL-first group 2: rows 1, 2.
+    let groups = [0_u32, 2, 2, 1];
+    let run = |f: F| {
+        let expr = AggregateExpr::new(f, 0, t.clone(), "x");
+        let mut acc = Accumulator::new(&expr, true).unwrap();
+        acc.resize(3);
+        acc.update(&groups, &[Arc::clone(&col)], &Weights::Const(1))
+            .unwrap();
+        // Through the partial state, as the final phase reads it.
+        let state = acc.state(&[0, 1, 2]).unwrap();
+        let mut merged = Accumulator::new(&expr, true).unwrap();
+        merged.resize(3);
+        merged.merge(&[0, 1, 2], &state).unwrap();
+        let direct = acc.evaluate(&[0, 1, 2]).unwrap();
+        let via = merged.evaluate(&[0, 1, 2]).unwrap();
+        assert_eq!(direct.to_data(), via.to_data());
+        direct
+    };
+    let lists = |a: &ArrayRef| -> Vec<Option<Vec<i32>>> {
+        a.as_list::<i32>()
+            .iter()
+            .map(|v| v.map(|v| v.as_primitive::<Int32Type>().values().to_vec()))
+            .collect()
+    };
+    let first = run(F::First {
+        ignore_nulls: false,
+    });
+    assert_eq!(
+        lists(&first),
+        vec![Some(vec![1, 2]), Some(vec![4, 5, 6]), None]
+    );
+    let first_skip = run(F::First { ignore_nulls: true });
+    assert_eq!(
+        lists(&first_skip),
+        vec![Some(vec![1, 2]), Some(vec![4, 5, 6]), Some(vec![3])]
+    );
+    let last = run(F::Last {
+        ignore_nulls: false,
+    });
+    assert_eq!(
+        lists(&last),
+        vec![Some(vec![1, 2]), Some(vec![4, 5, 6]), Some(vec![3])]
+    );
+    let any = run(F::AnyValue { ignore_nulls: true });
+    assert_eq!(lists(&any)[0], Some(vec![1, 2]));
+}

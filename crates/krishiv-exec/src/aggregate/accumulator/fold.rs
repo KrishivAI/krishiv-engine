@@ -45,6 +45,7 @@ impl Accumulator {
                 Kind::MinMax { .. }
                     | Kind::MinMaxStruct { .. }
                     | Kind::Pick { .. }
+                    | Kind::PickNested { .. }
                     | Kind::By { .. }
                     | Kind::Moments(_)
                     | Kind::TrySumInt { .. }
@@ -677,6 +678,63 @@ impl Accumulator {
                                     vals[g] = Box::default();
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            (
+                Kind::PickNested {
+                    last,
+                    ignore_nulls,
+                    values,
+                    bytes,
+                    set,
+                    null,
+                    heap,
+                },
+                _,
+            ) => {
+                let a = args[0];
+                let (last, ignore_nulls) = (*last, *ignore_nulls);
+                let taken = if state {
+                    Some(booleans_of(args[1])?)
+                } else {
+                    None
+                };
+                for (i, &g) in groups.iter().enumerate() {
+                    let g = g as usize;
+                    let present = taken.map_or(valid(i) || !ignore_nulls, |t| t.value(i));
+                    if active(i) && present && (last || !set[g]) {
+                        set[g] = true;
+                        null[g] = !valid(i);
+                        let owned = if valid(i) {
+                            let index = u32::try_from(i).map_err(|_| {
+                                internal("a nested pick past row u32::MAX".to_owned())
+                            })?;
+                            let row = compact_views(
+                                arrow_select::take::take(a, &UInt32Array::from(vec![index]), None)
+                                    .map_err(|e| internal(e.to_string()))?,
+                            );
+                            Some(row)
+                        } else {
+                            None
+                        };
+                        let size = owned
+                            .as_ref()
+                            .map_or(0, arrow_array::Array::get_buffer_memory_size);
+                        *heap = heap.saturating_sub(bytes[g]) + size;
+                        bytes[g] = size;
+                        values[g] = owned;
+                    }
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            let (to, from) = (to as usize, r.parts[i] as usize);
+                            *heap = heap.saturating_sub(bytes[to]) + bytes[from];
+                            bytes[to] = bytes[from];
+                            values[to] = values[from].clone();
+                            set[to] = set[from];
+                            null[to] = null[from];
                         }
                     }
                 }

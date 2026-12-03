@@ -63,6 +63,14 @@ impl Accumulator {
                     ids.iter().map(|i| Some(set[pick(i)])),
                 )),
             ],
+            Kind::PickNested {
+                values, set, null, ..
+            } => vec![
+                self.struct_values(values, &self.result, |i| set[i] && !null[i], ids)?,
+                Arc::new(BooleanArray::from_iter(
+                    ids.iter().map(|i| Some(set[pick(i)])),
+                )),
+            ],
             Kind::Moments(m) => m.state(ids)?,
             Kind::Collect(c) => vec![c.state(ids, &self.result)?],
             Kind::Vector(v) => vec![v.state_sums(ids)?, v.state_count(ids)],
@@ -387,7 +395,8 @@ impl Accumulator {
             | Kind::SumFloat { .. }
             | Kind::MinMax { .. }
             | Kind::MinMaxStruct { .. }
-            | Kind::Pick { .. } => {
+            | Kind::Pick { .. }
+            | Kind::PickNested { .. } => {
                 let mut s = self.state(ids)?;
                 s.swap_remove(0)
             }
