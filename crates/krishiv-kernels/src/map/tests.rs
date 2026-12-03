@@ -167,6 +167,17 @@ fn equal_keys_cover_every_carrier() {
 }
 
 #[test]
+fn time_keys_compare_and_render_as_nanoseconds_of_the_day() {
+    use arrow_array::Time64NanosecondArray;
+    let t = Time64NanosecondArray::from(vec![45_296_000_000_000, 45_296_000_000_000, 1]);
+    assert!(supports_key(t.data_type()));
+    assert!(keys_equal(&t, 0, &t, 1).unwrap());
+    assert!(!keys_equal(&t, 0, &t, 2).unwrap());
+    assert_eq!(key_text(&t, 0).unwrap(), "45296000000000");
+    assert_eq!(key_text(&t, 2).unwrap(), "1");
+}
+
+#[test]
 fn create_map_builds_a_map_per_row() {
     let keys = [ints(&[Some(1), Some(3)]), ints(&[Some(2), Some(4)])];
     let values = [

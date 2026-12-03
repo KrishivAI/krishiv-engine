@@ -35,6 +35,7 @@ mod partition_types;
 mod registry;
 mod registry_join;
 mod scan_instance;
+mod spark_defaults;
 #[cfg(test)]
 mod ui_hosts_tests;
 
@@ -48,6 +49,9 @@ pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;
 pub use registry_join::*;
 pub use scan_instance::EXEC_SCAN_INSTANCE_PROJECTION;
+pub use spark_defaults::{
+    CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
+};
 
 /// Spark's `TIME` gate, `spark.sql.timeType.enabled` (default off): the
 /// analyzer and the CSV / JSON sources read it under this one name.
@@ -605,7 +609,23 @@ impl Config {
                         self.unregistered.insert(key.to_owned(), value.to_owned());
                         return Ok(None);
                     }
-                    legacy::Verdict::Handled | legacy::Verdict::Unknown => {}
+                    legacy::Verdict::Handled => {
+                        // The engine reads these as booleans; Spark refuses another text when it is set.
+                        if legacy::BOOLEAN_HANDLED.contains(&key)
+                            && !matches!(
+                                value.trim().to_ascii_lowercase().as_str(),
+                                "true" | "false"
+                            )
+                        {
+                            return Err(crate::error::InvalidConfValueTypeMismatch {
+                                conf_value: value.to_owned(),
+                                conf_name: key.to_owned(),
+                                conf_type: "boolean".to_owned(),
+                            }
+                            .into());
+                        }
+                    }
+                    legacy::Verdict::Unknown => {}
                 }
             }
             // One warning per key: re-setting a key already seen stays silent.

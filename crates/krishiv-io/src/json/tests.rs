@@ -410,6 +410,11 @@ fn tokenizer_options_change_the_syntax() {
         panic!("object")
     };
     assert_eq!(o.fields[0].1, JVal::Str("b'c".to_owned()));
+    // Spark's default is on (S4-R-1); an explicit false refuses them.
+    let default = syntax_of(&serde_json::json!({}));
+    assert!(parse_line("{'a':'b'}", default).is_ok());
+    let off = syntax_of(&serde_json::json!({"allowSingleQuotes": "false"}));
+    assert!(parse_line("{'a':'b'}", off).is_err());
     // Leading zeros.
     let zeros = syntax_of(&serde_json::json!({"allowNumericLeadingZeros": "true"}));
     assert!(matches!(
@@ -1445,7 +1450,8 @@ fn write_then_read_round_trips() {
         e.error_class(),
         ErrorClass::CodecNotAvailableWithAvailableCodecsSuggestion
     );
-    let e = infer_named(b"{}\n", "a.json.zst", &options(&serde_json::json!({}))).expect_err("zst");
+    let old = serde_json::json!({"krishiv.io.text.compressionSuffixes": "exact"});
+    let e = infer_named(b"{}\n", "a.json.zst", &options(&old)).expect_err("zst");
     assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
 }
 
