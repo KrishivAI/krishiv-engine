@@ -255,6 +255,33 @@ CASES: dict[str, list[str]] = {
         "select * from tw2",
         "select * from tw",
     ],
+    "alter_rename_three_parts": [
+        "create table t3(a int) using parquet",
+        "create view pv3 as select 1 as a",
+        "create temporary view tv3p as select 1 as a",
+        "alter table t3 rename to spark_catalog.{db}.y",
+        "alter view pv3 rename to spark_catalog.{db}.w",
+        "alter view tv3p rename to spark_catalog.{db}.w",
+        "alter table tv3p rename to spark_catalog.{db}.w",
+        "alter view tv3p rename to a.b.c.d",
+        "alter table t3 rename to a.b.c.d",
+        "alter table t3 rename to spark_catalog.nodb.y",
+        "alter view t3 rename to spark_catalog.{db}.x",
+        "alter table pv3 rename to spark_catalog.{db}.x",
+        "alter table nothing rename to spark_catalog.{db}.x",
+        "alter view nothing rename to a.b.c",
+        "select count(*) from t3",
+        "select count(*) from pv3",
+        "select * from tv3p",
+        "drop view tv3p",
+    ],
+    "alter_view_wrong_kind_written_database": [
+        "create table tbl(a int) using parquet",
+        "alter view {DB}.TBL set tblproperties ('a'='b')",
+        "alter view spark_catalog.{DB}.Tbl unset tblproperties ('a')",
+        "alter view {DB}.TBL as select 2",
+        "alter view {DB}.tbl rename to w",
+    ],
 }
 
 SCRIPT = r"""
@@ -290,7 +317,7 @@ for ((cname, steps) <- lines.groupBy(_._1).toList.sortBy(g => lines.indexWhere(_
         new java.io.File(new java.net.URI(p.toString + "/" + d)).mkdirs()
         "{\"ok\":true,\"rows\":[]}"
       } else {
-        val df = spark.sql(sql.replace("{db}", db))
+        val df = spark.sql(sql.replace("{db}", db).replace("{DB}", db.toUpperCase))
         val rows = df.collect().map(_.toSeq.map(v => if (v == null) "NULL" else v.toString).mkString("\t")).toSeq
         "{\"ok\":true,\"rows\":" + arr(rows) + "}"
       }

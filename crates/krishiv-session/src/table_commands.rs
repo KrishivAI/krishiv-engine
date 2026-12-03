@@ -1102,15 +1102,11 @@ impl Session {
                     .into(),
             );
         }
-        if let AlterViewAction::RenameTo { name: to, .. } = &a.action
-            && self.global_entry_of(&name, &env)
-        {
-            return self.rename_global_view(&name, to, &env).await;
-        }
-        if let AlterViewAction::RenameTo { name: to, .. } = &a.action
-            && self.temp_entry_of(&name, &env)
-        {
-            return self.rename_temp_view(&a.name, &name, to, &env).await;
+        if let AlterViewAction::RenameTo { name: to, .. } = &a.action {
+            self.check_new_name_parts(&a.name, to, &env)?;
+            if let Some(done) = self.rename_if_temporary(&a.name, &name, to, &env).await? {
+                return Ok(done);
+            }
         }
         let Some(existing) = self.state.catalog.store.table(&name.namespace, &name.name) else {
             let path = self.search_path();
@@ -1129,16 +1125,7 @@ impl Session {
             let table_name = if rename {
                 format!("`{}`", existing.name.replace('`', "``"))
             } else {
-                // The last part as written (`TBL`), not as stored.
-                match &a.name {
-                    DdlName::Parts(n) => quoted(
-                        &name.namespace,
-                        &n.parts
-                            .last()
-                            .map_or(name.name.clone(), |p| p.value.clone()),
-                    ),
-                    _ => name.quoted(),
-                }
+                written_view_target(&a.name, &name)
             };
             // One operation per action (`AstBuilder` `createUnresolvedView` callers); `AS` and
             // `WITH SCHEMA` have no `ALTER TABLE` form to point at.
@@ -1296,12 +1283,10 @@ impl Session {
         let env = self.query_env();
         if let AlterTableAction::RenameTo { name: to, .. } = &a.action {
             // `AlterTableRenameCommand` renames a temporary view before it checks the table's type.
+            self.check_new_name_parts(&a.table, to, &env)?;
             let name = self.table_name(&a.table, &env)?;
-            if self.global_entry_of(&name, &env) {
-                return self.rename_global_view(&name, to, &env).await;
-            }
-            if self.temp_entry_of(&name, &env) {
-                return self.rename_temp_view(&a.table, &name, to, &env).await;
+            if let Some(done) = self.rename_if_temporary(&a.table, &name, to, &env).await? {
+                return Ok(done);
             }
         }
         let (name, table) = self.altered_table(a, &env)?;
@@ -1949,6 +1934,7 @@ mod rename;
 mod resolve_column;
 use crate::catalog::TempRename;
 use partition_fields::partition_fields;
+use rename::written_view_target;
 use resolve_column::resolve_column;
 mod provider;
 pub(crate) use provider::short_provider;
