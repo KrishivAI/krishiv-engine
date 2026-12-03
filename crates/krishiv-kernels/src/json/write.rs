@@ -11,9 +11,10 @@
 //! zone with the options' patterns (`to_json` always supplies the timestamp
 //! one: the file writers' `commonTimestampFormat`; without one,
 //! `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`) (non-finite floats and doubles are quoted, as Spark writes
-//! them). Binary prints base64. A map key that is not a string prints
-//! as its JSON value does, except a struct key, which prints as the JSON
-//! array of its values (`{"[1,2]":...}`, as Spark does).
+//! them). Binary prints base64. A map key that is not text prints as
+//! Spark's `toString` of the value (see `write_to_string`): a string raw,
+//! a date as its day number, a timestamp as microseconds, a struct or array
+//! as `[a,b]` (`{"[1,x]":...}`).
 //!
 //! `pretty` is Jackson's `DefaultPrettyPrinter`, as Spark 4.3.0 prints it:
 //! an object opens `{`, puts each member on its own line indented two
@@ -570,9 +571,8 @@ fn write_map(
     Ok(())
 }
 
-/// One map key: strings and binary stay text, anything else prints as its
-/// JSON value does, except a struct, which prints as the array of its
-/// values.
+/// One map key: strings and binary stay text, anything else prints as Spark's `toString` of the
+/// value (see `write_to_string`).
 fn write_key(
     keys: &ArrayRef,
     index: usize,
