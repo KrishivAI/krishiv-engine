@@ -85,6 +85,11 @@ fn count_start(py: Python<'_>, by: i32) {
     }
 }
 
+/// The code object of the `Thread.start` that [`shield_thread_start`]
+/// replaced: a reference to it taken before the first UDF call still runs it,
+/// without the wrapper, and [`must_wait`] finds it by its frame.
+static REPLACED_START: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
 /// Replaces `threading.Thread.start`, once per process, by a function that
 /// calls it between the two [`count_start`]s. An interrupt set before the
 /// first one took the lock is raised when it returns, before `start` runs;
@@ -115,6 +120,11 @@ def shield(enter, leave, original):
         )?;
         let thread = py.import("threading")?.getattr("Thread")?;
         let original = thread.getattr("start")?;
+        // Without a code object (not a Python function) no frame shows it.
+        if let Ok(code) = original.getattr("__code__") {
+            // Set only here, under `SHIELDED`; a retry keeps the first.
+            let _ = REPLACED_START.set(py, code.unbind());
+        }
         let shield = scope.as_any().get_item("shield")?;
         thread.setattr("start", shield.call1((enter, leave, original))?)
     })?;
@@ -278,8 +288,8 @@ fn drain(py: Python<'_>) {
 /// after this check fails at its first frame, before it takes a lock. On a
 /// free-threaded build the thread runs meanwhile, which leaves a window from
 /// the frames' snapshot to the raise (microseconds: the walk and the state's
-/// lock). [`shield_thread_start`] closes it for `Thread.start`; for an import
-/// it remains.
+/// lock). [`shield_thread_start`] closes it for `Thread.start`; for an import,
+/// and for a call of a reference to the replaced `start`, it remains.
 ///
 /// `Thread.start` creates the new thread's state from the calling thread, and
 /// until the new thread runs, that state carries the caller's identifier. On
@@ -331,7 +341,11 @@ fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
                 break;
             }
             let code = frame.getattr(intern!(py, "f_code"))?;
-            if thread_start.is_some_and(|start| code.is(start.bind(py))) {
+            if [thread_start, REPLACED_START.get(py)]
+                .into_iter()
+                .flatten()
+                .any(|start| code.is(start.bind(py)))
+            {
                 return Ok(true);
             }
             let in_importlib = code

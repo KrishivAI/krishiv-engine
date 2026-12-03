@@ -182,6 +182,80 @@ def test_thread_start_is_wrapped_once_and_still_starts_threads() -> None:
     assert done.stdout.split() == ["0", "0", "main"]
 
 
+SAVED_START_SCRIPT = textwrap.dedent(
+    """
+    import signal, sys, threading, time
+
+    import krishiv
+    from krishiv.sql.functions import udf
+
+    # Taken before the first UDF call: it bypasses the wrapper of `Thread.start`.
+    saved_start = threading.Thread.start
+
+    spark = krishiv.session()
+
+    entered = threading.Event()
+    survived = threading.Event()
+
+    class SlowStarted(threading.Event):
+        # `start` waits on this: Python bytecode inside `start`, long enough for the cancel to arrive.
+        def wait(self, timeout=None):
+            entered.set()
+            end = time.monotonic() + 2
+            while time.monotonic() < end:
+                time.sleep(0.01)
+            survived.set()
+            return super().wait(timeout)
+
+    @udf
+    def starts_a_thread(x):
+        thread = threading.Thread(target=int)
+        thread._started = SlowStarted()
+        saved_start(thread)
+        # Only the cancel ends the call; the subprocess timeout is the failure bound.
+        while True:
+            time.sleep(0.01)
+
+    def alarm(signum, frame):
+        raise TimeoutError
+
+    def in_udf():
+        for frame in sys._current_frames().values():
+            while frame is not None:
+                if frame.f_code.co_name == "starts_a_thread":
+                    return True
+                frame = frame.f_back
+        return False
+
+    def cancel_once_in_start():
+        entered.wait()
+        signal.setitimer(signal.ITIMER_REAL, 0.05)
+
+    signal.signal(signal.SIGALRM, alarm)
+    threading.Thread(target=cancel_once_in_start, daemon=True).start()
+    try:
+        spark.range(1).select(starts_a_thread("id")).collect()
+    except TimeoutError:
+        pass
+    else:
+        sys.exit("the alarm did not cancel the query")
+    while in_udf():
+        time.sleep(0.01)
+    assert survived.is_set(), "interrupted inside the saved Thread.start"
+    print("ok")
+    """
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs SIGALRM")
+def test_cancel_waits_for_a_saved_reference_to_thread_start() -> None:
+    done = subprocess.run(
+        [sys.executable, "-c", SAVED_START_SCRIPT], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["ok"]
+
+
 def test_cancel_during_submit_drops_the_queued_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     submit = ThreadPoolExecutor.submit
     submitted: list[int] = []
