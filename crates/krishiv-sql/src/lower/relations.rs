@@ -1266,10 +1266,9 @@ fn json_table_path_ok(path: &str, row: bool) -> bool {
 }
 
 /// The path of a column written without one, as Spark builds it: `$['name']` (a name holding `'` makes it invalid).
-/// Spark's path parser reads the name between the quotes as is, so a backslash is a key character; the kernel's
-/// parser unescapes, so it is doubled here to select the same key.
+/// The name stands between the quotes as is, so a backslash is a key character.
 fn json_table_default_path(name: &str) -> String {
-    format!("$['{}']", name.replace('\\', "\\\\"))
+    format!("$['{name}']")
 }
 
 /// A value as Spark's `toSQLValue` prints a string: quoted, `\` and `'` escaped.
@@ -1321,6 +1320,6 @@ mod default_path_tests {
     #[test]
     fn a_backslash_in_a_column_name_stays_a_key_character() {
         assert_eq!(json_table_default_path("a"), "$['a']");
-        assert_eq!(json_table_default_path("a\\b"), "$['a\\\\b']");
+        assert_eq!(json_table_default_path("a\\b"), "$['a\\b']");
     }
 }
