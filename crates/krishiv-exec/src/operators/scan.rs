@@ -516,7 +516,8 @@ impl MemoryScan {
 
 /// The projection a scan is asked for: `projection`, unless `table` repeats a column name and the
 /// projection is every column in table order, which names none (a projection by name cannot tell
-/// two columns of one name apart: a Connect `createDataFrame` with a repeated name).
+/// two columns of one name apart: a Connect `createDataFrame` with a repeated name). A subset stays
+/// by name: Spark refuses a reference to a repeated name as ambiguous at analysis.
 pub(crate) fn named_projection(
     table: &Schema,
     projection: &[ColumnPath],
@@ -531,7 +532,7 @@ pub(crate) fn named_projection(
         && projection
             .iter()
             .zip(fields.iter())
-            .all(|(p, f)| p.root() == f.name().as_str());
+            .all(|(p, f)| p.0.len() == 1 && p.root() == f.name().as_str());
     if whole {
         None
     } else {
@@ -693,4 +694,47 @@ pub(crate) fn scan_metadata(scan: &krishiv_plan::Scan) -> MetadataCols {
         }
     }
     cols
+}
+
+#[cfg(test)]
+mod tests {
+    use arrow_schema::{DataType, Field, Schema};
+    use krishiv_io::ColumnPath;
+
+    use super::named_projection;
+
+    fn table(names: &[&str]) -> Schema {
+        Schema::new(
+            names
+                .iter()
+                .map(|n| Field::new(*n, DataType::Int32, true))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn paths(paths: &[&[&str]]) -> Vec<ColumnPath> {
+        paths
+            .iter()
+            .map(|p| ColumnPath(p.iter().map(|s| (*s).to_owned()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn only_a_whole_read_of_a_table_with_a_repeated_name_drops_the_names() {
+        let repeated = table(&["s", "s"]);
+        assert!(named_projection(&repeated, &paths(&[&["s"], &["s"]])).is_none());
+        for kept in [
+            paths(&[&["s", "x"], &["s"]]),
+            paths(&[&["s"]]),
+            paths(&[&["s"], &["t"]]),
+        ] {
+            assert_eq!(named_projection(&repeated, &kept), Some(kept.clone()));
+        }
+        let reordered = table(&["a", "b", "a"]);
+        let kept = paths(&[&["b"], &["a"], &["a"]]);
+        assert_eq!(named_projection(&reordered, &kept), Some(kept.clone()));
+        let unique = table(&["a", "b"]);
+        let kept = paths(&[&["a"], &["b"]]);
+        assert_eq!(named_projection(&unique, &kept), Some(kept.clone()));
+    }
 }
