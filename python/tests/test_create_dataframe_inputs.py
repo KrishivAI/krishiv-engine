@@ -536,6 +536,33 @@ def test_arrow_nested_dst_times_raise(new_york, wall, array):
         new_york.createDataFrame(pa.table({"c": array(wall)}))
 
 
+def _null_map_with_hidden_entry():
+    """A map column whose null row still owns the entry ("k", SKIPPED) in its child storage."""
+    keys, values = pa.array(["k", "ok"]), pa.array([SKIPPED, dt.datetime(2024, 3, 11, 12)])
+    return pa.MapArray.from_arrays(pa.array([0, 1, 2], pa.int32()), keys, values, mask=pa.array([True, False]))
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        lambda ok: pa.StructArray.from_arrays([pa.array([SKIPPED, ok])], names=["t"], mask=pa.array([True, False])),
+        lambda ok: pa.ListArray.from_arrays(
+            pa.array([0, 1, 2], pa.int32()), pa.array([SKIPPED, ok]), mask=pa.array([True, False])
+        ),
+        lambda ok: _null_map_with_hidden_entry(),
+        lambda ok: pa.array([[SKIPPED], [ok]]).slice(1),
+        lambda ok: pa.array([[("k", SKIPPED)], [("k", ok)]], pa.map_(pa.string(), pa.timestamp("us"))).slice(1),
+    ],
+    ids=["null struct", "null list", "null map", "sliced list", "sliced map"],
+)
+def test_arrow_hidden_skipped_times_raise(new_york, column):
+    # PySpark's Connect client localizes the whole child storage (``pyspark/sql/pandas/types.py``,
+    # ``_check_arrow_array_timestamps_localize``: ``a.values``, ``a.keys``, ``a.items``, ``a.field(i)``), so a
+    # skipped wall time under a null row, or outside a slice, raises too.
+    with pytest.raises(pa.ArrowInvalid, match="America/New_York"):
+        new_york.createDataFrame(pa.table({"c": column(dt.datetime(2024, 3, 11, 12))}))
+
+
 def test_dst_times_that_stay_timestamp_ntz_are_kept(new_york):
     table = pa.table({"t": pa.array([SKIPPED, REPEATED])})
     df = new_york.createDataFrame(table, "t timestamp_ntz")
