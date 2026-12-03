@@ -177,7 +177,10 @@ impl Catalog for UnityCatalog {
                 if form.case_sensitive {
                     (schema.clone(), id.name.clone())
                 } else {
-                    (schema.to_lowercase(), id.name.to_lowercase())
+                    (
+                        krishiv_types::fold_name(schema),
+                        krishiv_types::fold_name(&id.name),
+                    )
                 }
             }
             _ => return Box::pin(async { Ok(None) }),

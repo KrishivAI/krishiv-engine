@@ -124,7 +124,7 @@ impl PythonUdfLibrary {
     /// of that name, and returns the registration with its new version.
     #[must_use]
     pub fn register(&self, def: PythonUdfDef) -> PythonUdfEntry {
-        let key = def.name.to_lowercase();
+        let key = krishiv_types::fold_name(&def.name);
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let version = {
             let mut versions = inner
@@ -150,7 +150,7 @@ impl PythonUdfLibrary {
     /// its return type is not a struct.
     pub fn register_udtf(&self, def: PythonUdtfDef) -> Result<PythonUdtfEntry, KrishivError> {
         check_udtf_shape(&def)?;
-        let key = def.name.to_lowercase();
+        let key = krishiv_types::fold_name(&def.name);
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let version = {
             let mut versions = inner
@@ -174,7 +174,7 @@ impl PythonUdfLibrary {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .udtfs
-            .get(&name.to_lowercase())
+            .get(&krishiv_types::fold_name(name))
             .cloned()
     }
 
@@ -185,7 +185,7 @@ impl PythonUdfLibrary {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .udfs
-            .get(&name.to_lowercase())
+            .get(&krishiv_types::fold_name(name))
             .cloned()
     }
 
@@ -385,7 +385,7 @@ impl krishiv_plan::analyzer::TableFunctionRegistry for SessionTableFunctions {
         };
         Some(krishiv_plan::udtf::ResolvedUdtf {
             udf: krishiv_plan::PythonUdfRef {
-                name: def.name.to_lowercase(),
+                name: krishiv_types::fold_name(&def.name),
                 version,
                 eval_type: def.eval_type,
                 thread_safe: true,

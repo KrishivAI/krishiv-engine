@@ -43,7 +43,7 @@ pub(crate) struct FunctionMap {
 impl FunctionMap {
     /// The function `name`.
     pub(crate) fn get(&self, name: &str) -> Option<&Entry> {
-        self.entries.get(&name.to_lowercase())
+        self.entries.get(&krishiv_types::fold_name(name))
     }
 
     /// The defined functions' names, sorted (lower case).
@@ -63,7 +63,7 @@ impl FunctionMap {
     /// This map without `name`, at the next version.
     fn without(&self, name: &str) -> Self {
         let mut next = self.clone();
-        next.entries.remove(&name.to_lowercase());
+        next.entries.remove(&krishiv_types::fold_name(name));
         next.version += 1;
         next
     }
@@ -1210,7 +1210,7 @@ impl FunctionRegistry for QueryFunctions {
         // `system.session.f`, as session UDFs do; stored ones under their
         // namespace (`default.f`, `spark_catalog.default.f`), and a bare
         // name after the temporary ones, in the current namespace.
-        let lower: Vec<String> = name.iter().map(|p| p.to_lowercase()).collect();
+        let lower: Vec<String> = name.iter().map(|p| krishiv_types::fold_name(p)).collect();
         let ns = |i: usize| fold(&name[i], self.case_sensitive);
         let temporary = |f: &String| {
             self.map
@@ -1349,7 +1349,7 @@ fn fold(namespace: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         namespace.to_owned()
     } else {
-        namespace.to_lowercase()
+        krishiv_types::fold_name(namespace)
     }
 }
 

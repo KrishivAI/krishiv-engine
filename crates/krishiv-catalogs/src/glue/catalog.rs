@@ -175,7 +175,10 @@ impl Catalog for GlueCatalog {
         let (database, table) = match id.namespace.as_slice() {
             [database] if version.is_none() && !form.temporary_only => {
                 // Glue stores every name in lower case.
-                (database.to_lowercase(), id.name.to_lowercase())
+                (
+                    krishiv_types::fold_name(database),
+                    krishiv_types::fold_name(&id.name),
+                )
             }
             _ => return Box::pin(async { Ok(None) }),
         };

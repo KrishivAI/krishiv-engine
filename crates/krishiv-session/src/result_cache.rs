@@ -258,8 +258,8 @@ impl ResultCache {
             .iter()
             .flat_map(|t| {
                 [
-                    format!("{}.{}", t.namespace, t.name).to_lowercase(),
-                    t.name.to_lowercase(),
+                    krishiv_types::fold_name(&format!("{}.{}", t.namespace, t.name)),
+                    krishiv_types::fold_name(&t.name),
                 ]
             })
             .collect();
@@ -280,7 +280,7 @@ impl ResultCache {
 
     /// Drops every entry that read the table `name` (`table` or `namespace.table`, any case).
     pub(crate) fn invalidate_table(&self, name: &str) {
-        let lowered = name.to_lowercase();
+        let lowered = krishiv_types::fold_name(name);
         let short = lowered.rsplit('.').next().unwrap_or(&lowered).to_owned();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.generation.fetch_add(1, Ordering::AcqRel);

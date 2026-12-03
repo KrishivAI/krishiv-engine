@@ -334,7 +334,10 @@ impl Catalog for HiveCatalog {
                 if form.case_sensitive {
                     (database.clone(), id.name.clone())
                 } else {
-                    (database.to_lowercase(), id.name.to_lowercase())
+                    (
+                        krishiv_types::fold_name(database),
+                        krishiv_types::fold_name(&id.name),
+                    )
                 }
             }
             _ => return Box::pin(async { Ok(None) }),
@@ -627,8 +630,8 @@ fn convert(
     let meta = TableMeta {
         ident: TableIdent {
             catalog: catalog.to_owned(),
-            namespace: vec![table.db_name.to_lowercase()],
-            name: table.table_name.to_lowercase(),
+            namespace: vec![krishiv_types::fold_name(&table.db_name)],
+            name: krishiv_types::fold_name(&table.table_name),
         },
         columns,
         version: None,
