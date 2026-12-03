@@ -576,6 +576,7 @@ impl Session {
             &self.state.catalog,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(crate::view_session_refs::refusal(
                 &name.quoted(),
@@ -1120,6 +1121,7 @@ impl Session {
                     &self.state.catalog,
                     plan.root(),
                     env.analysis.conf.case_sensitive,
+                    self.session_qualifier(),
                 ) {
                     return Err(crate::view_session_refs::refusal(
                         &name.quoted(),

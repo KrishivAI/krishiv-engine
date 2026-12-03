@@ -678,6 +678,7 @@ impl QueryFunctions {
         let expansion = match &self.views {
             Some(views) => {
                 let stored = StoredViews {
+                    session_qualifier: false,
                     parser: views.parser,
                     // A body reads a view as written; schema binding modes
                     // apply to the views a query reads itself.
@@ -1323,11 +1324,13 @@ pub(crate) fn reads_temporary_view(
     catalog: &SessionCatalog,
     body: &Arc<Expr>,
     case_sensitive: bool,
+    session_qualifier: bool,
 ) -> Option<String> {
     crate::catalog::reads_temporary(
         catalog,
         &one_row_project(vec![Arc::clone(body)]),
         case_sensitive,
+        session_qualifier,
     )
 }
 

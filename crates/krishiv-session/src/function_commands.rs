@@ -25,7 +25,7 @@ const SYSTEM: &str = "system";
 
 impl Session {
     /// Whether the profile takes `session.` names for temporary objects (Spark 4.2 on).
-    fn session_qualifier(&self) -> bool {
+    pub(crate) fn session_qualifier(&self) -> bool {
         self.state.profile >= SparkProfile::V4_2
     }
 

@@ -1354,6 +1354,10 @@ pub(crate) fn expand_temp_views(
 /// What expanding a permanent view needs: its SQL is parsed again with the session's parser options.
 pub(crate) struct StoredViews<'a> {
     pub(crate) parser: krishiv_sql::ParserOptions,
+    /// Whether `session.v` and `system.session.v` in the query's own text name the temporary view
+    /// `v` (Spark 4.2 on). Never inside a stored view's text or a stored function's body, which must
+    /// not read the reader's temporary views.
+    pub(crate) session_qualifier: bool,
     pub(crate) next_source: &'a dyn Fn() -> krishiv_plan::SourceId,
     /// The current namespace as the query snapshot saw it: bare names resolve here, whatever `USE` does later.
     pub(crate) namespace: String,
@@ -1517,19 +1521,40 @@ pub(crate) fn check_view_cycle(
     .check(plan)
 }
 
+/// The view `session.view` or `system.session.view` names, if `name` is written so.
+pub(crate) fn session_view_name(name: &[String]) -> Option<&str> {
+    let (view, qualifier) = name.split_last()?;
+    let session = |q: &String| q.eq_ignore_ascii_case("session");
+    match qualifier {
+        [s] if session(s) => Some(view),
+        [system, s] if system.eq_ignore_ascii_case("system") && session(s) => Some(view),
+        _ => None,
+    }
+}
+
 /// The first temporary view or table that `plan` reads by its bare name (outside `WITH` definitions that shadow it),
-/// for the check that a permanent view reads none (Spark's `INVALID_TEMP_OBJ_REFERENCE`).
+/// for the check that a permanent view reads none (Spark's `INVALID_TEMP_OBJ_REFERENCE`). With
+/// `session_qualifier` (the profile takes it), `session.v` and `system.session.v` read one too.
 pub(crate) fn reads_temporary(
     catalog: &SessionCatalog,
     plan: &Arc<LogicalPlan>,
     case_sensitive: bool,
+    session_qualifier: bool,
 ) -> Option<String> {
     fn go(
         catalog: &SessionCatalog,
         plan: &Arc<LogicalPlan>,
         cs: bool,
+        qualifier: bool,
         scope: &mut Vec<String>,
     ) -> Option<String> {
+        if qualifier
+            && let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
+            && let Some(view) = session_view_name(name)
+            && catalog.exists(view, cs)
+        {
+            return Some(view.to_owned());
+        }
         if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
             && let [bare] = name.as_slice()
             && !scope.iter().any(|c| same_name(c, bare, cs))
@@ -1547,41 +1572,56 @@ pub(crate) fn reads_temporary(
         if let PlanNode::WithCte { input, ctes } = &plan.node {
             let outer = scope.len();
             for cte in ctes.iter() {
-                if let Some(found) = go(catalog, &cte.plan, cs, scope) {
+                if let Some(found) = go(catalog, &cte.plan, cs, qualifier, scope) {
                     return Some(found);
                 }
                 scope.push(cte.name.clone());
             }
-            let found = go(catalog, input, cs, scope);
+            let found = go(catalog, input, cs, qualifier, scope);
             scope.truncate(outer);
             return found;
         }
         let mut children = Vec::new();
         plan.for_each_child(&mut |child| children.push(Arc::clone(child)));
-        if let Some(found) = children.iter().find_map(|c| go(catalog, c, cs, scope)) {
+        if let Some(found) = children
+            .iter()
+            .find_map(|c| go(catalog, c, cs, qualifier, scope))
+        {
             return Some(found);
         }
         let mut exprs = Vec::new();
         plan.for_each_expr(&mut |expr| exprs.push(Arc::clone(expr)));
-        exprs.iter().find_map(|e| in_expr(catalog, e, cs, scope))
+        exprs
+            .iter()
+            .find_map(|e| in_expr(catalog, e, cs, qualifier, scope))
     }
     fn in_expr(
         catalog: &SessionCatalog,
         expr: &Arc<Expr>,
         cs: bool,
+        qualifier: bool,
         scope: &mut Vec<String>,
     ) -> Option<String> {
         let mut children = Vec::new();
         expr.for_each_child(&mut |child| children.push(Arc::clone(child)));
-        if let Some(found) = children.iter().find_map(|c| in_expr(catalog, c, cs, scope)) {
+        if let Some(found) = children
+            .iter()
+            .find_map(|c| in_expr(catalog, c, cs, qualifier, scope))
+        {
             return Some(found);
         }
         if let ExprNode::Subquery { plan, .. } = &expr.node {
-            return go(catalog, plan, cs, scope);
+            return go(catalog, plan, cs, qualifier, scope);
         }
         None
     }
-    go(catalog, plan, case_sensitive, &mut Vec::new())
+    go(
+        catalog,
+        plan,
+        case_sensitive,
+        session_qualifier,
+        &mut Vec::new(),
+    )
 }
 
 /// [`check_view_cycle`]: the views on the current expansion path from the

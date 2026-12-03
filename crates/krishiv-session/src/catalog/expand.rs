@@ -199,6 +199,15 @@ impl Expander<'_> {
         Err(krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into())
     }
 
+    /// The view of `session.view` or `system.session.view` in the query's own text, where the
+    /// profile takes the qualifier. The caller checks that the temporary view exists.
+    fn session_view_name<'n>(&self, name: &'n [String]) -> Option<&'n str> {
+        if self.view_namespace.is_some() || !self.stored.is_some_and(|s| s.session_qualifier) {
+            return None;
+        }
+        session_view_name(name)
+    }
+
     /// `plan` with its views inlined; `scope` holds the `WITH`
     /// definitions visible where `plan` reads.
     pub(super) fn go(
@@ -307,8 +316,12 @@ impl Expander<'_> {
             && options.is_empty()
         {
             // A bare name (not shadowed by a `WITH` definition) is a temporary view; `global_temp.name`
-            // is a global one.
+            // is a global one, and `session.name` one of the session, before a database `session`.
+            let qualified = self.session_view_name(name);
             let found = match name.as_slice() {
+                _ if qualified.is_some() => {
+                    qualified.map(|view| (view, self.catalog.get(view, self.case_sensitive)))
+                }
                 [view]
                     if !scope
                         .iter()
@@ -355,7 +368,7 @@ impl Expander<'_> {
                 self.temp_texts.push(Arc::clone(&input));
                 let columns = columns.iter().map(|c| c.name.clone()).collect();
                 // A global view's qualifier is `global_temp.v`, two parts (see `ALIAS_PART_SEP`).
-                let alias = if name.len() == 2 {
+                let alias = if name.len() == 2 && qualified.is_none() {
                     format!("{GLOBAL_NAMESPACE}{ALIAS_PART_SEP}{view}")
                 } else {
                     view.to_owned()
@@ -375,6 +388,22 @@ impl Expander<'_> {
                     .with_origin(plan.origin),
                 ));
             }
+        }
+        // A temporary table that is no view is read by its bare name. A `WITH` definition of that
+        // name would capture it, so the read then stays as written.
+        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+            && let Some(view) = self.session_view_name(name)
+            && self.catalog.exists(view, self.case_sensitive)
+            && !scope
+                .iter()
+                .any(|c| same_name(c, view, self.case_sensitive))
+        {
+            let bare = ReadSource::Table {
+                name: vec![view.to_owned()],
+                options: options.clone(),
+            };
+            let plan = Arc::new(LogicalPlan::new(PlanNode::Read(bare)).with_origin(plan.origin));
+            return self.expand_stored(plan, scope);
         }
         if let PlanNode::WithCte { input, ctes } = &plan.node {
             let (input, ctes) = (Arc::clone(input), ctes.clone());
