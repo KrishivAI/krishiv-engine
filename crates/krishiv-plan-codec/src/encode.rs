@@ -31,9 +31,10 @@ use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
+use crate::encode_sketch::count_min_expr;
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
-use crate::features::{Feature, formats_offsets, legacy_level, plan_features};
+use crate::features::{Feature, legacy_level, plan_features};
 use crate::proto as pb;
 use crate::{EPOCH, FORMAT_VERSION};
 
@@ -105,7 +106,9 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         explain,
         explain_root,
         warnings: plan.warnings().to_vec(),
-        env: Some(env(plan.env(), formats_offsets(plan.roots()))?),
+        // `plan_features` listed `second_offsets` exactly where the plan formats offsets and the
+        // session keeps their seconds, the one case the flag is written true.
+        env: Some(env(plan.env(), features.contains(&Feature::SecondOffsets))?),
         exprs: e.exprs,
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
@@ -208,7 +211,7 @@ fn layout(layout: &[AttrId]) -> Vec<u64> {
     layout.iter().map(|a| a.0).collect()
 }
 
-fn indexes(v: &[usize]) -> Vec<u64> {
+pub(crate) fn indexes(v: &[usize]) -> Vec<u64> {
     v.iter().map(|i| *i as u64).collect()
 }
 
@@ -1428,6 +1431,9 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         | AggregateFunction::TupleUnionAgg { .. }
         | AggregateFunction::TupleIntersectionAgg { .. } => {
             return Ok(crate::encode_sketch::sketch_expr(a, nested));
+        }
+        AggregateFunction::CountMinSketch { depth, width, seed } => {
+            return Ok(count_min_expr(*depth, *width, *seed, a, nested));
         }
         AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
         AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),

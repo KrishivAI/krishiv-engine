@@ -1072,6 +1072,15 @@ pub struct AggregateExpr {
     /// bins, at least 2).
     #[prost(int32, tag = "19")]
     pub histogram_bins: i32,
+    /// feature: count_min_sketch_aggregate (`count_min_sketch` only: the rows of counters).
+    #[prost(uint32, tag = "20")]
+    pub count_min_depth: u32,
+    /// feature: count_min_sketch_aggregate (`count_min_sketch` only: the counters a row).
+    #[prost(uint32, tag = "21")]
+    pub count_min_width: u32,
+    /// feature: count_min_sketch_aggregate (`count_min_sketch` only: the seed of the row hashes).
+    #[prost(int32, tag = "22")]
+    pub count_min_seed: i32,
 }
 /// The call of a session aggregate UDF: its implementation by name and
 /// version, and the columns the planner fixed for it. A worker must hold
@@ -2540,6 +2549,9 @@ pub enum AggregateFunction {
     /// `tuple_intersection_agg_integer(sketch\[, mode\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
     /// feature: tuple_sketch_aggregates
     TupleIntersectionAggInteger = 69,
+    /// `count_min_sketch(x, eps, confidence, seed)`: its folded shape and seed are `count_min_*`.
+    /// feature: count_min_sketch_aggregate
+    CountMinSketch = 70,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2622,6 +2634,7 @@ impl AggregateFunction {
             Self::TupleIntersectionAggInteger => {
                 "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER"
             }
+            Self::CountMinSketch => "AGGREGATE_FUNCTION_COUNT_MIN_SKETCH",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2711,6 +2724,7 @@ impl AggregateFunction {
             "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER" => {
                 Some(Self::TupleIntersectionAggInteger)
             }
+            "AGGREGATE_FUNCTION_COUNT_MIN_SKETCH" => Some(Self::CountMinSketch),
             _ => None,
         }
     }
