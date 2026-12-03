@@ -8433,6 +8433,12 @@ pub use column::Column;
 pub use conf::RuntimeConf;
 ```
 
+### Re-export `SparkConfValue`
+
+```rust
+pub use conf::SparkConfValue;
+```
+
 ### Re-export `DataFrame`
 
 ```rust
