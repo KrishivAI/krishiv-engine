@@ -599,11 +599,24 @@ impl<'a> Estimator<'a> {
             | PlanNode::Repartition { input, .. }
             // Rows pass through unchanged.
             | PlanNode::CollectMetrics { input, .. }
-            // A window adds columns (without statistics), never rows.
-            | PlanNode::Window { input, .. }
             // Each distinct row of an `INTERSECT ALL` / `EXCEPT ALL` count:
             // no count is known, the input's rows bound it from below.
             | PlanNode::ReplicateRows { input, .. } => RelStats::clone(&self.plan(input)),
+            // A window adds columns, never rows.
+            PlanNode::Window {
+                input,
+                exprs,
+                partition_by,
+                ..
+            } => {
+                let mut est = RelStats::clone(&self.plan(input));
+                let rows = est.rows;
+                est.cols.extend(exprs.iter().filter_map(|e| {
+                    let id = output_of(e)?.id;
+                    Some((id, window_column(e, partition_by.is_empty(), rows)))
+                }));
+                est
+            }
             // Every input row once per projection.
             PlanNode::Expand {
                 input,
@@ -1118,6 +1131,30 @@ fn expand(est: RelStats, projections: &[Vec<Arc<Expr>>], output: &[BoundColumn])
 }
 
 /// The distinct count of the column `e` reads directly.
+/// The estimate of a window's output column over `rows` rows: the guess a
+/// computed column gets, every value distinct. A `row_number()` over the
+/// whole input (no `PARTITION BY`) also has its range, `1..=rows`: the
+/// numbering `GroupKeyCode`'s dictionary joins on. Without the column, a
+/// join on it took the default selectivity, as `col = <unknown>` does,
+/// and a decode join estimated a fifth of its cross product (TPC-DS q14).
+fn window_column(e: &Arc<Expr>, whole: bool, rows: f64) -> AttrStats {
+    let mut s = AttrStats::guess(rows);
+    let ExprNode::Window(w) = &strip_alias(e).node else {
+        return s;
+    };
+    let numbers = matches!(
+        &w.function.node,
+        ExprNode::Resolved(ResolvedExpr::Function(f))
+            if matches!(f.id, FunctionId::Registry { .. }) && f.id.name() == "row_number"
+    );
+    if whole && numbers {
+        (s.min, s.max) = (Some(1.0), Some(rows.max(1.0)));
+        // The rows are an estimate: the range guides costs only.
+        s.range_estimated = true;
+    }
+    s
+}
+
 fn column_ndv(e: &Expr, est: &RelStats) -> Option<f64> {
     match &e.node {
         ExprNode::Resolved(ResolvedExpr::Column(c)) => est.cols.get(&c.id).map(|c| c.ndv),
@@ -1388,5 +1425,60 @@ mod tests {
         other.plan(&root);
         assert_eq!(other.computed(), fresh.computed());
         assert!(Memo::default().done.is_empty());
+    }
+
+    /// The first node of `root`, in pre-order, that `pick` accepts.
+    fn find(
+        root: &Arc<LogicalPlan>,
+        pick: &dyn Fn(&LogicalPlan) -> bool,
+    ) -> Option<Arc<LogicalPlan>> {
+        if pick(root) {
+            return Some(Arc::clone(root));
+        }
+        let mut found = None;
+        root.for_each_child(&mut |c| {
+            if found.is_none() {
+                found = find(c, pick);
+            }
+        });
+        found
+    }
+
+    #[test]
+    fn a_join_on_whole_input_row_numbers_matches_each_row_once() {
+        // `GroupKeyCode`'s decode join, `code = dict.code`, in its smallest
+        // form: before the window's columns had an estimate the join took
+        // the default fifth of its cross product.
+        let root = plan(
+            "SELECT * FROM (SELECT a, row_number() OVER (ORDER BY a) n FROM t) x \
+             JOIN (SELECT b, row_number() OVER (ORDER BY b) m FROM u) y ON n = m",
+        );
+        let join = find(&root, &|p| matches!(p.node, PlanNode::Join { .. })).expect("a join");
+        let window = find(&root, &|p| matches!(p.node, PlanNode::Window { .. })).expect("window");
+        let mut est = Estimator::new(&NoStatistics);
+        let rows = est.plan(&window).rows;
+        assert!((est.plan(&join).rows - rows).abs() < 1e-6 * rows);
+        let PlanNode::Window { exprs, .. } = &window.node else {
+            unreachable!("matched above")
+        };
+        let n = super::output_of(&exprs[0]).expect("an output").id;
+        let col = &est.plan(&window).cols[&n];
+        assert_eq!((col.min, col.max), (Some(1.0), Some(rows)));
+        assert!(col.range_estimated);
+    }
+
+    #[test]
+    fn a_partitioned_row_number_has_no_range() {
+        let root = plan("SELECT a, row_number() OVER (PARTITION BY a ORDER BY a) n FROM t");
+        let window = find(&root, &|p| matches!(p.node, PlanNode::Window { .. })).expect("window");
+        let PlanNode::Window { exprs, .. } = &window.node else {
+            unreachable!("matched above")
+        };
+        let n = super::output_of(&exprs[0]).expect("an output").id;
+        let mut est = Estimator::new(&NoStatistics);
+        let window_est = est.plan(&window);
+        let col = &window_est.cols[&n];
+        assert_eq!((col.min, col.max), (None, None));
+        assert!(!col.ndv_known());
     }
 }

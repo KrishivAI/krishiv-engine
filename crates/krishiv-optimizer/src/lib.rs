@@ -1200,10 +1200,11 @@ fn eager_pass(
             break;
         }
         let (again, more, fenced) = rewrite(&pruned)?;
-        t.fenced |= fenced;
         if Arc::ptr_eq(&again, &pruned) {
+            // The round's rewrite is discarded, and with it what it fenced.
             break;
         }
+        t.fenced |= fenced;
         after = again;
         notes.extend(more);
     }
