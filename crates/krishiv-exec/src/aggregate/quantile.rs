@@ -84,8 +84,10 @@ const COMPRESS_THRESHOLD: usize = 10_000;
 /// Compression keeps a pair apart while `g + g' + delta' >= 2 * N /
 /// accuracy`, which has no simple closed bound; measured, it keeps up to
 /// about `accuracy * (1 + 1.7 * log10(N))` entries (descending input, the
-/// worst order), so the bound is `accuracy * (2 + 2 * log2(N) / 3)`, twice
-/// that at every size measured (`summary_rows_bound_the_entries_kept`). At
+/// worst order), so the bound is `accuracy * (2 + 2 * log2(N) / 3)`, with
+/// room of about 1.3x at 400,000 values and 2.3x at 40,000,000
+/// (`summary_rows_bound_the_entries_kept`). Not exactly subadditive: the
+/// log term steps, so one more row can raise the bound by `accuracy`. At
 /// a high accuracy nothing merges and the bound is the values. A window
 /// cost bounds each group that folds a wide frame by it.
 pub(crate) fn summary_rows(accuracy: i64, rows: usize) -> usize {

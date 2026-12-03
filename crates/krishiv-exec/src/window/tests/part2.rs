@@ -1169,6 +1169,9 @@ fn an_in_order_summary_costs_its_rows_at_its_accuracy() {
         FrameBound::RangeInt(-5),
         FrameBound::RangeInt(5),
     );
+    // One summary entry as `Accumulator::window_sketch_bytes` charges it:
+    // `2 * size_of::<f64>() + 2 * size_of::<quantile::Stat>()` (a `Stat` is
+    // 24 bytes: a value, `g` and `delta`).
     let entry = 2 * 8 + 2 * 24;
     let window = plan(vec![(percentile(10_000), sliding)], true);
     let cost = super::super::eval::cost(&window, 300, 1, 300, 0).unwrap();
@@ -1178,4 +1181,48 @@ fn an_in_order_summary_costs_its_rows_at_its_accuracy() {
     let rows = 100_000;
     let cost = super::super::eval::cost(&window, rows, 1, rows, 0).unwrap();
     assert!(cost >= 256 * rows * entry, "{cost}");
+}
+
+/// The costs of a unit's batches cover the unit's cost for an in-order
+/// sketch whatever the batch size, below a block's 256 rows too: each batch
+/// is charged a whole block's summaries, so many small batches of a wide
+/// frame reserve no less than the block the evaluation holds.
+#[test]
+fn in_order_sketch_batch_costs_cover_their_unit() {
+    let percentile = agg(
+        AggregateFunction::PercentileApprox {
+            percentages: vec![0.5],
+            array: false,
+            accuracy: 10_000,
+        },
+        Some(3),
+    );
+    let frames = [
+        between(
+            FrameUnits::Range,
+            FrameBound::RangeInt(-100_000),
+            FrameBound::RangeInt(100_000),
+        ),
+        between(
+            FrameUnits::Rows,
+            FrameBound::Offset(-100_000),
+            FrameBound::Offset(100_000),
+        ),
+    ];
+    for frame in frames {
+        let window = plan(vec![(percentile.clone(), frame)], true);
+        let cost = |rows| super::super::eval::cost(&window, rows, 1, rows, 0).unwrap();
+        for unit in [300_usize, 50_000] {
+            let whole = cost(unit);
+            for batch in [1_usize, 8, 100] {
+                let sum = (unit / batch) * cost(batch)
+                    + if unit % batch == 0 {
+                        0
+                    } else {
+                        cost(unit % batch)
+                    };
+                assert!(sum >= whole, "unit {unit}, batch {batch}: {sum} < {whole}");
+            }
+        }
+    }
 }

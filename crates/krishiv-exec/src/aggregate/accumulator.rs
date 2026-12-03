@@ -698,7 +698,9 @@ impl Accumulator {
 
     /// The entries one `percentile_approx` group that folds `rows` values
     /// holds at most ([`quantile::summary_rows`] at its accuracy; `rows`
-    /// for the other aggregates). Subadditive in `rows`.
+    /// for the other aggregates). Subadditive in `rows` up to its steps: the
+    /// bound may grow by `accuracy` at one row more, which a batch of fewer
+    /// than about 60,000 rows never reaches.
     pub(crate) fn summary_rows(&self, rows: usize) -> usize {
         match &self.expr.function {
             AggregateFunction::PercentileApprox { accuracy, .. } => {

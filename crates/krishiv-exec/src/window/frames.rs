@@ -1240,7 +1240,8 @@ pub(super) fn cost(
 /// [`SKETCH_BLOCK_ROWS`] frames of [`in_order`], each its own live group
 /// folding its frame: no more than the rows, or a `ROWS` frame's width, and
 /// a summary's entries bounded at its accuracy
-/// ([`Accumulator::summary_rows`]). Subadditive in `rows` and `parts`.
+/// ([`Accumulator::summary_rows`]), charged for the whole block. Subadditive
+/// in `rows` and `parts` (up to the steps of [`Accumulator::summary_rows`]).
 fn sketch_cost(
     acc: &Accumulator,
     a: &AggregateExpr,
@@ -1258,11 +1259,16 @@ fn sketch_cost(
             rows,
         );
     }
+    // The summaries are charged for a whole block whatever the batch's
+    // rows: a block's groups may each fold a frame of the unit's rows, so
+    // a cost proportional to the batch's rows times its own rows would not
+    // be subadditive (eight-row batches would reserve 64 entries each for a
+    // block of 256 groups of up to `rows` values).
     let block = rows.min(SKETCH_BLOCK_ROWS);
     acc.window_sketch_bytes(
         block,
         block,
-        block.saturating_mul(acc.summary_rows(rows.min(frame_rows(&f.frame)))),
+        SKETCH_BLOCK_ROWS.saturating_mul(acc.summary_rows(rows.min(frame_rows(&f.frame)))),
     )
 }
 
