@@ -802,6 +802,56 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         (b"\"s\":{\"x\":[[\"\x01\"]],\"y\":3}", true),
         (b"\"s\":{\"x\":[\"\x01\"]}", true),
         (b"\"m\":{\"k\":[\"\x01\"]}", true),
+        // `2026-12-04-s4-r-3-json-arr-quote-scope.scala`: an array string
+        // counts against the later members of an object only when a member
+        // reaches it through arrays alone (`F1*` kept, `K*`); in a map of
+        // structs a cut value then a failed string in a later one loses the
+        // record (`F2*`).
+        (b"\"s\":{\"x\":{\"q\":[\"\x01\"]},\"y\":\"\x01\"}", true),
+        (b"\"s\":{\"x\":{\"q\":[\"\x01\"]},\"x\":\"\x01\"}", true),
+        (
+            b"\"s\":{\"x\":{\"q\":[\"\x01\",1],\"r\":2},\"y\":\"\x01\"}",
+            true,
+        ),
+        (b"\"s\":{\"x\":[{\"q\":[\"\x01\"]}],\"y\":\"\x01\"}", true),
+        (b"\"m\":{\"k\":{\"q\":[\"\x01\"]},\"j\":\"\x01\"}", true),
+        (b"\"m\":{\"k\":{\"q\":[\"\x01\"]},\"j\":[\"\x01\"]}", true),
+        (b"\"s\":{\"x\":[{\"q\":\"\x01\"}],\"y\":\"\x01\"}", true),
+        (b"\"m\":{\"k\":{\"q\":\"\x01\"},\"j\":\"\x01\"}", true),
+        (b"\"l\":[{\"x\":[\"\x01\"]},{\"x\":[\"\x01\"]}]", true),
+        (b"\"l\":[{\"x\":\"\x01\"},{\"x\":\"\x01\"}]", true),
+        (b"\"s\":{\"x\":[\"\x01\",1],\"y\":\"z\"}", true),
+        (b"\"ms\":{\"k\":{\"x\":\"\x01\"},\"k2\":{\"y\":3}}", true),
+        (b"\"ms\":{\"k\":{\"x\":[\"\x01\"]},\"k2\":{\"y\":3}}", true),
+        (b"\"s\":{\"x\":[[\"\x01\"]],\"y\":\"\x01\"}", false),
+        (
+            b"\"s\":{\"x\":{\"q\":[\"\x01\"],\"r\":\"\x01\"},\"y\":3}",
+            false,
+        ),
+        (
+            b"\"s\":{\"x\":{\"q\":\"\x01\",\"r\":[\"\x01\"]},\"y\":3}",
+            false,
+        ),
+        (b"\"s\":{\"x\":[\"\x01\",1],\"y\":\"a\x01b\"}", false),
+        (b"\"s\":{\"x\":[\"\x01\",1],\"zz\":\"\x01\"}", false),
+        (b"\"m\":{\"k\":\"\x01\",\"j\":[\"\x01\"]}", false),
+        (
+            b"\"ms\":{\"k\":{\"x\":[\"\x01\"]},\"k2\":{\"x\":[\"\x01\"]}}",
+            false,
+        ),
+        (b"\"s\":{\"x\":[\"a\x01b\",\"\x01\"],\"y\":3}", false),
+        (
+            b"\"ms\":{\"k\":{\"x\":\"\x01\"},\"k2\":{\"x\":\"\x01\"}}",
+            false,
+        ),
+        (
+            b"\"ms\":{\"k\":{\"x\":\"\x01\"},\"k2\":{\"x\":[\"\x01\"]}}",
+            false,
+        ),
+        (
+            b"\"ms\":{\"k\":{\"x\":\"\x01\"},\"k2\":{\"x\":\"a\x01b\"}}",
+            false,
+        ),
         (b"\"l\":[\"\x01\"]", false),
         // A field that is not a string does not copy the text.
         (b"\"s\":{\"y\":[\"\x01\"],\"x\":\"w\"}", false),
@@ -813,6 +863,9 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         // the struct it was cut in; the whole record is read here.
         (b"\"s\":{\"x\":\"\x01\",\"y\":3},\"zz\":\"\x01\"", false),
         (b"\"s\":{\"x\":[\"\x01\",1],\"y\":3},\"zz\":tru", false),
+        // Spark reads nothing after the object `q`'s array failed in; here the
+        // string that fails before its end stops the parse.
+        (b"\"s\":{\"x\":{\"q\":[\"\x01\"]},\"y\":\"a\x01b\"}", false),
     ] {
         let json = [b"{\"a\":1,", member, b",\"t\":\"k\"}"].concat();
         let text = String::from_utf8(json.clone()).expect("UTF-8");
@@ -839,6 +892,122 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
             got[..7],
             [Some("1".to_owned()), None, None, None, None, None, None]
         );
+    }
+}
+
+/// A struct, list or map value cut by a string that fails at its end loses
+/// the record when a later member, element or value holds a failed string
+/// (`2026-12-04-s4-r-3-json-arr-quote-scope.scala`). Where Spark keeps the
+/// record it also keeps the struct around the cut with the fields it read
+/// (`[null,null]`, `[null,3]`), a known difference ("A string that fails
+/// inside a nested value of a JSON record"): the column is null here.
+#[test]
+fn a_cut_struct_list_or_map_value_then_a_failed_string_loses_the_record() {
+    use arrow_schema::{DataType, Field, Schema};
+    let utf8 = |n: &str| Field::new(n, DataType::Utf8View, true);
+    let int = |n: &str| Field::new(n, DataType::Int64, true);
+    let pair = DataType::Struct(vec![utf8("x"), int("y")].into());
+    let pairs = DataType::List(Arc::new(Field::new("element", pair.clone(), true)));
+    let entry = vec![
+        Field::new("key", DataType::Utf8View, false),
+        Field::new("value", pairs.clone(), true),
+    ];
+    let entries = Field::new("entries", DataType::Struct(entry.into()), false);
+    let columns = Arc::new(Schema::new(vec![
+        int("a"),
+        Field::new(
+            "s3",
+            DataType::Struct(vec![Field::new("l", pairs, true), int("y")].into()),
+            true,
+        ),
+        Field::new(
+            "s4",
+            DataType::Struct(vec![Field::new("q", pair, true), int("y")].into()),
+            true,
+        ),
+        Field::new("mls", DataType::Map(Arc::new(entries), false), true),
+        utf8("t"),
+        utf8("_corrupt_record"),
+    ]));
+    for (member, kept) in [
+        // `N1`
+        (
+            &b"\"s3\":{\"l\":[{\"x\":[\"\x01\"]},{\"x\":\"\x01\"}],\"y\":3}"[..],
+            false,
+        ),
+        // `N2`
+        (
+            &b"\"s3\":{\"l\":[{\"x\":\"\x01\"},{\"x\":\"\x01\"}],\"y\":3}"[..],
+            false,
+        ),
+        // `N3`
+        (
+            &b"\"s3\":{\"l\":[{\"x\":\"\x01\"},{\"y\":3}],\"y\":3}"[..],
+            true,
+        ),
+        // `N4`
+        (
+            &b"\"s3\":{\"l\":[{\"x\":\"\x01\"}],\"y\":\"\x01\"}"[..],
+            false,
+        ),
+        // `N5`
+        (
+            &b"\"s3\":{\"l\":[{\"x\":\"\x01\"},{\"x\":\"a\x01b\"}],\"y\":3}"[..],
+            false,
+        ),
+        // `N6`
+        (&b"\"s3\":{\"l\":[{\"x\":[\"\x01\"]}],\"y\":3}"[..], true),
+        // `P1`
+        (
+            &b"\"s4\":{\"q\":{\"x\":\"\x01\"},\"y\":\"\x01\"}"[..],
+            false,
+        ),
+        // `P2`
+        (&b"\"s4\":{\"q\":{\"x\":\"\x01\"},\"y\":3}"[..], true),
+        // `P3`
+        (
+            &b"\"s4\":{\"q\":{\"x\":[\"\x01\"]},\"y\":\"\x01\"}"[..],
+            false,
+        ),
+        // `P4`
+        (&b"\"s4\":{\"q\":{\"x\":[\"\x01\"]},\"y\":3}"[..], true),
+        // `P5`
+        (&b"\"s4\":{\"y\":3,\"q\":{\"x\":\"\x01\"}}"[..], true),
+        // `P6`
+        (
+            &b"\"mls\":{\"k\":[{\"x\":\"\x01\"},{\"x\":\"\x01\"}]}"[..],
+            false,
+        ),
+        // `P7`
+        (
+            &b"\"mls\":{\"k\":[{\"x\":\"\x01\"}],\"j\":[{\"x\":\"\x01\"}]}"[..],
+            false,
+        ),
+        // `P8`
+        (&b"\"mls\":{\"k\":[{\"x\":\"\x01\"}]}"[..], true),
+        // `P9`
+        (&b"\"s3\":{\"l\":[{\"x\":\"\x01\"}]}"[..], true),
+        // `P10`
+        (&b"\"s3\":{\"y\":3,\"l\":[{\"x\":\"\x01\"}]}"[..], true),
+        // `P11`
+        (
+            &b"\"s3\":{\"l\":[{\"x\":\"\x01\",\"y\":2}],\"y\":3}"[..],
+            true,
+        ),
+    ] {
+        let json = [b"{\"a\":1,", member, b",\"t\":\"k\"}"].concat();
+        let text = String::from_utf8(json.clone()).expect("UTF-8");
+        for (multi, encoding) in MODES {
+            let o = match encoding {
+                "" => options(&serde_json::json!({"multiLine": multi.to_string()})),
+                e => opts(e, multi),
+            };
+            let got = read(&json, &o, &ScanRequest::all(Arc::clone(&columns))).expect("read");
+            let mut want = vec![None; 6];
+            want[0] = kept.then(|| "1".to_owned());
+            want[5] = Some(text.clone());
+            assert_eq!(rows_of(&got), [want], "{text} {multi} {encoding}");
+        }
     }
 }
 

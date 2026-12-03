@@ -103,8 +103,10 @@ record or as fields of the struct around it; Krishiv leaves the column null and 
 array a string column reads, Spark may return a stray `]`; Krishiv returns null. One that fails at its last character
 inside an array or object that a string field of a struct or map reads cuts the record at that member, as in Spark; when
 that struct is nested in another struct column, Spark keeps part of the outer struct, where Krishiv returns it null. Spark reads
-nothing after the struct or map it was cut in, so malformed text after that value (a second failing string, a broken
-literal) leaves the record's columns as read; Krishiv reads the whole record and returns it null. A string with an encoded surrogate that
+nothing after the struct, map or nested object it was cut in, so malformed text after that value (a second failing
+string, a broken literal, also a later member of the struct around a nested object) leaves the record's columns as read;
+Krishiv reads the whole record and returns it null. When a struct, list or map value inside a struct column is cut, Spark
+keeps the outer struct with the fields it read; Krishiv returns the column null. A string with an encoded surrogate that
 also lacks its closing quote makes the whole record null, where Spark reads on after the surrogate.
 
 ## JSON values in a string column

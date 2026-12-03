@@ -73,7 +73,7 @@ pub(crate) enum Broken {
     /// record at that member; a top-level column, a skipped member, a field
     /// of another type or a list element read as itself loses the whole
     /// record, and so does a second failed string after it in the same
-    /// struct or map (Spark 4.3.0,
+    /// struct or map when a member reaches it through arrays alone (Spark 4.3.0,
     /// `research/qa/probes/2026-12-03-s4-r-3-json-arr-quote.scala` and
     /// `2026-12-04-s4-r-3-json-arr-quote-second.scala`).
     ItemQuote,
@@ -122,31 +122,43 @@ impl JVal {
     /// Whether an object, read as a struct or map, loses its record: a
     /// member that is a [`Broken::Quote`] string with a failed string in a
     /// later member, or a failed string anywhere after a
-    /// [`Broken::ItemQuote`] one (in document order).
+    /// [`Broken::ItemQuote`] one (in document order) that a member reaches
+    /// through arrays alone. A nested object is the scope of the array
+    /// strings within it ([`Self::nested_second_failure`] checks it on its
+    /// own): Spark keeps `{"x":{"q":["\x01"]},"y":"\x01"}` and loses
+    /// `{"x":[["\x01"]],"y":"\x01"}` (Spark 4.3.0,
+    /// `research/qa/probes/2026-12-04-s4-r-3-json-arr-quote-scope.scala`).
     fn second_failure(&self) -> bool {
-        fn after_item_quote(v: &JVal, seen: &mut bool) -> bool {
+        /// `counts`: whether an [`Broken::ItemQuote`] string here is reached
+        /// from the object's member through arrays alone.
+        fn after_item_quote(v: &JVal, seen: &mut bool, counts: bool) -> bool {
             match v {
                 JVal::Broken(Broken::Surrogate) => false,
                 JVal::Broken(how) => {
                     if *seen {
                         return true;
                     }
-                    *seen = *how == Broken::ItemQuote;
+                    *seen = counts && *how == Broken::ItemQuote;
                     false
                 }
-                JVal::Object(fields, _) => fields.iter().any(|(_, v)| after_item_quote(v, seen)),
-                JVal::Array(items, _) => items.iter().any(|v| after_item_quote(v, seen)),
+                JVal::Object(fields, _) => {
+                    fields.iter().any(|(_, v)| after_item_quote(v, seen, false))
+                }
+                JVal::Array(items, _) => items.iter().any(|v| after_item_quote(v, seen, counts)),
                 _ => false,
             }
         }
         let Self::Object(members, _) = self else {
             return false;
         };
+        let mut seen = false;
         members
             .iter()
             .position(|(_, v)| *v == Self::Broken(Broken::Quote))
             .is_some_and(|i| members[i + 1..].iter().any(|(_, v)| v.broken(false)))
-            || after_item_quote(self, &mut false)
+            || members
+                .iter()
+                .any(|(_, v)| after_item_quote(v, &mut seen, true))
     }
 
     /// Whether an object within the value (the value included) loses its
@@ -231,7 +243,23 @@ enum Reads {
 }
 
 impl Reads {
+    /// How a column's value reads.
     fn of(shape: &Shape, v: &JVal) -> Self {
+        Self::within(shape, v, false)
+    }
+
+    /// How a value reads; `member` when it is a struct's field or a map's
+    /// value.
+    ///
+    /// A value of a struct, list or map shape that reads `Cut` loses the
+    /// record when a later member, element or value of the container around
+    /// it holds a failed string: Spark reads on inside the object it failed
+    /// in and fails a second time (Spark 4.3.0,
+    /// `research/qa/probes/2026-12-04-s4-r-3-json-arr-quote-scope.scala`:
+    /// `F2a`, `F2b`, `N1`, `N4`, `P1`, `P6`, `P7`). A string field cut by
+    /// copying its text does not (`F1a`, `F1e`), nor do the elements of a
+    /// list column (`K12`).
+    fn within(shape: &Shape, v: &JVal, member: bool) -> Self {
         // After a stray quote Spark skips the rest of the object, where a
         // second string that fails ends the record.
         if v.second_failure() {
@@ -241,40 +269,40 @@ impl Reads {
         // a stray quote breaks: the converter copying that text fails,
         // cutting the record there (probe 5 `Sarr`, probe 6 `Sxobj`), unless
         // an object in that text fails a second time. A field of another
-        // type does not copy the text and loses the record.
-        let member = |shape: &Shape, v: &JVal| match shape {
+        // type does not copy the text and loses the record. The second
+        // value says whether a `Cut` counts against later members.
+        let field = |shape: &Shape, v: &'_ JVal| match shape {
             Shape::Leaf(Kind::Str, _) if !matches!(v, JVal::Broken(_)) && v.quoted() => {
                 if v.nested_second_failure() {
-                    Self::Whole
+                    (Self::Whole, false)
                 } else {
-                    Self::Cut
+                    (Self::Cut, false)
                 }
             }
-            _ => Self::of(shape, v),
+            Shape::Leaf(..) => (Self::within(shape, v, true), false),
+            _ => (Self::within(shape, v, true), true),
         };
         match (shape, v) {
             (_, JVal::Broken(Broken::Surrogate | Broken::ItemQuote)) => Self::Whole,
             (_, JVal::Broken(Broken::Quote)) => Self::Cut,
-            (Shape::Struct(shapes, index), JVal::Object(members, _)) => members
-                .iter()
-                .map(|(k, v)| match index.get(k) {
-                    Some(&i) => member(&shapes[i].1, v),
-                    None if v.quoted() => Self::Whole,
-                    None if v.broken(false) => Self::Cut,
-                    None => Self::Converted,
-                })
-                .max()
-                .unwrap_or(Self::Converted),
-            (Shape::List(e), JVal::Array(items, _)) => items
-                .iter()
-                .map(|v| Self::of(e, v))
-                .max()
-                .unwrap_or(Self::Converted),
-            (Shape::Map(e), JVal::Object(members, _)) => members
-                .iter()
-                .map(|(_, v)| member(e, v))
-                .max()
-                .unwrap_or(Self::Converted),
+            (Shape::Struct(shapes, index), JVal::Object(members, _)) => {
+                Self::in_order(members.iter().map(|(k, v)| {
+                    let reads = match index.get(k) {
+                        Some(&i) => return (field(&shapes[i].1, v), v),
+                        None if v.quoted() => Self::Whole,
+                        None if v.broken(false) => Self::Cut,
+                        None => Self::Converted,
+                    };
+                    ((reads, false), v)
+                }))
+            }
+            (Shape::List(e), JVal::Array(items, _)) => {
+                let chains = member && matches!(**e, Shape::Struct(..));
+                Self::in_order(items.iter().map(|v| ((Self::of(e, v), chains), v)))
+            }
+            (Shape::Map(e), JVal::Object(members, _)) => {
+                Self::in_order(members.iter().map(|(_, v)| (field(e, v), v)))
+            }
             (Shape::Leaf(..), _) if v.quoted() => Self::Whole,
             (Shape::Leaf(..), JVal::Object(..)) if v.broken(false) => Self::Cut,
             (Shape::Leaf(..), JVal::Array(..)) if v.broken(false) => Self::Null,
@@ -283,6 +311,22 @@ impl Reads {
             _ if v.item_quote() => Self::Whole,
             _ => Self::Converted,
         }
+    }
+
+    /// How a container's members read, in order: the most of them, or
+    /// `Whole` when one that counts read `Cut` and a later one holds a
+    /// failed string.
+    fn in_order<'v>(members: impl Iterator<Item = ((Self, bool), &'v JVal)>) -> Self {
+        let mut cut = false;
+        let mut most = Self::Converted;
+        for ((reads, counts), v) in members {
+            if cut && v.broken(false) {
+                return Self::Whole;
+            }
+            cut |= counts && reads == Self::Cut;
+            most = most.max(reads);
+        }
+        most
     }
 }
 
