@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: Apache-2.0
+"""clickbench_samebox: driver log, the board's cold/hot rule and summary formula, ratios, calibration, answers."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from krishiv_bench import clickbench_samebox as sb
+
+LOG = """bench: starting
+Load time: 12.500
+Startup time: 0.021
+[0.105,0.056,0.057],
+[1.5,null,0.9],
+[null,null,null],
+Data size: 14779976446
+Concurrent QPS: null
+Concurrent error ratio: null
+"""
+
+
+def test_parse_log_reads_query_lines_and_named_lines() -> None:
+    run = sb.parse_log(LOG)
+    assert run.result == [[0.105, 0.056, 0.057], [1.5, None, 0.9], [None, None, None]]
+    assert run.values == {
+        "load_time": 12.5,
+        "startup_time": 0.021,
+        "data_size": 14779976446.0,
+        "concurrent_qps": None,
+        "concurrent_error_ratio": None,
+    }
+
+
+def test_select_follows_the_board() -> None:
+    assert sb.select([3.0, 2.0, 1.0], "cold") == 3.0
+    assert sb.select([3.0, 2.0, 1.0], "hot") == 1.0
+    # hot needs both later tries, as selectRun on the page
+    assert sb.select([3.0, None, 1.0], "hot") is None
+    assert sb.select([3.0, 2.0], "hot") is None
+    assert sb.select(None, "cold") is None
+    assert sb.column([[1.0, 2.0, 3.0]], "hot", 2) == [2.0, None]
+
+
+def test_ratio_is_the_shifted_geometric_mean_over_common_queries() -> None:
+    value, used = sb.ratio([0.99, 1.99, None], [0.49, 3.99, 1.0])
+    assert used == 2
+    assert value == pytest.approx(math.sqrt((1.0 / 0.5) * (2.0 / 4.0)))
+    assert sb.ratio([None], [1.0]) == (None, 0)
+
+
+def test_board_summary_baseline_penalty_and_skipped_query() -> None:
+    cols = {"a": [0.99, None, None], "b": [1.99, 3.99, None]}
+    got = sb.board_summary(cols)
+    # query 2: nobody finished, left out. a's missing query 1 counts as 2 * max(300, 0.99) = 600 s.
+    assert got["a"] == pytest.approx(math.sqrt(1.0 * (600.01 / 4.0)))
+    assert got["b"] == pytest.approx(math.sqrt(2.0 * 1.0))
+    # the penalty follows the entry's slowest query once that is above 300 s
+    slow = sb.board_summary({"a": [400.0, None], "b": [400.0, 1.0]})
+    assert slow["a"] == pytest.approx(math.sqrt(800.01 / 1.01))
+    assert sb.board_summary({"a": [None]}) == {"a": None}
+
+
+def test_published_file_takes_the_newest_dated_folder(tmp_path: Path) -> None:
+    for folder in ("20250101", "20261110", "notes"):
+        (tmp_path / "results" / folder).mkdir(parents=True)
+        (tmp_path / "results" / folder / "c6a.4xlarge.json").write_text("{}")
+    found = sb.published_file(tmp_path, "c6a.4xlarge")
+    assert found is not None
+    assert found.parent.name == "20261110"
+    assert sb.published_file(tmp_path, "t3a.small") is None
+    (tmp_path / "results" / "c6a.large.json").write_text("{}")
+    assert sb.published_file(tmp_path, "c6a.large") == tmp_path / "results" / "c6a.large.json"
+
+
+def _box(tmp_path: Path) -> tuple[Path, Path]:
+    checkout, out = tmp_path / "ClickBench", tmp_path / "out"
+    out.mkdir()
+    for name in ("duckdb-parquet", "krishiv"):
+        (checkout / name / "results" / "20261110").mkdir(parents=True)
+    (checkout / "duckdb-parquet" / "template.json").write_text(json.dumps({"system": "DuckDB", "tags": ["C++"]}))
+    (checkout / "duckdb-parquet" / "results" / "20261110" / "c6a.4xlarge.json").write_text(
+        json.dumps({"result": [[0.2, 0.1, 0.1], [0.4, 0.2, 0.3]]})
+    )
+    (out / "duckdb-parquet.log").write_text("Load time: 0.000\n[0.4,0.2,0.2],\n[0.8,0.4,0.6],\nData size: 5000000000\n")
+    (out / "krishiv.log").write_text("[0.8,0.4,0.5],\n[null,null,null],\n")
+    return checkout, out
+
+
+def test_main_writes_the_json_and_the_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    checkout, out = _box(tmp_path)
+    for name, lines in (("duckdb-parquet", (3, 5)), ("krishiv", (3, 7))):
+        (out / "answers" / name).mkdir(parents=True)
+        for q, count in enumerate(lines):
+            (out / "answers" / name / f"q{q:02d}.txt").write_text("x\n" * count)
+    (out / "answers" / "krishiv" / "q01.txt").unlink()
+    code = sb.main(
+        [
+            "--checkout", str(checkout), "--out", str(out), "--machine", "guest-12",
+            "--entries", "duckdb-parquet,krishiv,spark", "--published-machine", "c6a.4xlarge",
+            "--answers", "--date", "2026-12-03",
+        ]
+    )  # fmt: skip
+    text = capsys.readouterr().out
+    assert code == 1  # a try without a time, and spark has no log
+    record = json.loads((out / "duckdb-parquet.json").read_text())
+    assert record["system"] == "DuckDB"
+    assert record["machine"] == "guest-12"
+    assert record["date"] == "2026-12-03"
+    assert record["data_size"] == 5000000000.0
+    assert record["result"][1] == [0.8, 0.4, 0.6]
+    assert json.loads((out / "krishiv.json").read_text())["system"] == "krishiv"
+    assert "# ClickBench on one box: guest-12" in text
+    assert "| duckdb-parquet | 2/2 | 2/2 | 0.40 | 0.20 | 0.0 | 5.00 | - |" in text
+    assert "| krishiv | 1/2 | 1/2 | 0.80 | 0.40 | - | - | - |" in text
+    # krishiv / duckdb on q00: cold 0.81 / 0.41, hot 0.41 / 0.21
+    assert f"| krishiv | {0.81 / 0.41:.3f} | 1 | {0.41 / 0.21:.3f} | 1 |" in text
+    # calibration: duckdb here is twice its published file on both queries, shifted
+    cold = math.sqrt((0.41 / 0.21) * (0.81 / 0.41))
+    assert f"| duckdb-parquet | results/20261110/c6a.4xlarge.json | {cold:.3f} | 2 |" in text
+    assert "| krishiv | none | - | 0 | - | 0 |" in text
+    assert "| q01 | 0.800 / 0.400 | - / - |" in text
+    assert "| q01 | 5 | - |" in text
+    assert "No log (not run): spark." in text
+
+
+def test_main_clean_run_and_no_logs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    checkout, out = _box(tmp_path)
+    (out / "krishiv.log").write_text("[0.8,0.4,0.5],\n")
+    for name in ("duckdb-parquet", "krishiv"):
+        (out / "answers" / name).mkdir(parents=True)
+        (out / "answers" / name / "q00.txt").write_text("x\n")
+        (out / "answers" / name / "q01.txt").write_text("y\n")
+    args = ["--checkout", str(checkout), "--out", str(out), "--machine", "m", "--entries", "duckdb-parquet,krishiv"]
+    assert sb.main([*args, "--answers"]) == 0
+    text = capsys.readouterr().out
+    assert "Fewer query lines than the longest log: krishiv." in text
+    assert "Every entry printed the same number of lines for each of the 2 queries." in text
+    assert "Calibration" not in text
+    assert sb.main(["--checkout", str(checkout), "--out", str(tmp_path), "--machine", "m"]) == 2
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "clickbench_samebox.sh"
+
+
+def _fake_entry(checkout: Path, name: str) -> None:
+    entry = checkout / name
+    entry.mkdir(parents=True)
+    (entry / "queries.sql").write_text("SELECT 1;\nSELECT 2;\n")
+    scripts = {
+        "benchmark.sh": "#!/bin/sh\necho 'Load time: 1.000'\necho '[0.3,0.2,0.1],'\necho '[0.6,0.4,0.5],'\n"
+        "echo '0,1,0.3' > result.csv\n",
+        "start": "#!/bin/sh\n",
+        "stop": "#!/bin/sh\n",
+        "check": "#!/bin/sh\n",
+        "query": '#!/bin/sh\nread q\ncase "$q" in *2*) exit 1;; esac\necho "$q"\n',
+    }
+    for file, body in scripts.items():
+        (entry / file).write_text(body)
+        (entry / file).chmod(0o755)
+
+
+def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
+    checkout, out, fake = tmp_path / "ClickBench", tmp_path / "out", tmp_path / "bin"
+    (checkout / "lib").mkdir(parents=True)
+    (checkout / "lib" / "benchmark-common.sh").write_text("#!/bin/sh\n")
+    (checkout / "lib" / "benchmark-common.sh").chmod(0o755)
+    _fake_entry(checkout, "duckdb-parquet")
+    ours = tmp_path / "entry"
+    _fake_entry(tmp_path / "stage", "entry")
+    (tmp_path / "stage" / "entry").rename(ours)
+    fake.mkdir()
+    (fake / "sudo").write_text("#!/bin/sh\nexit 0\n")
+    (fake / "sudo").chmod(stat.S_IRWXU)
+    env = {
+        **os.environ,
+        "PATH": f"{fake}:{os.environ['PATH']}",
+        "CB_MAX_LOAD": "100000",
+        "CB_KRISHIV_ENTRY": str(ours),
+        "CB_PUBLISHED_MACHINE": "",
+        "CB_MACHINE": "test-box",
+    }
+    done = subprocess.run(
+        ["bash", str(SCRIPT), str(checkout), str(out), "duckdb-parquet", "krishiv", "absent"],
+        env=env, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert done.returncode == 1, done.stderr  # the entry "absent" has no benchmark.sh
+    report = (out / "samebox.md").read_text()
+    assert "# ClickBench on one box: test-box" in report
+    assert "| krishiv | 1.000 | 2 | 1.000 | 2 |" in report
+    assert (out / "krishiv.result.csv").read_text() == "0,1,0.3\n"
+    assert (out / "answers" / "krishiv" / "q00.txt").read_text() == "SELECT 1;\n"
+    assert not (out / "answers" / "krishiv" / "q01.txt").exists()  # a failed query leaves no file
+    log = (out / "samebox.log").read_text()
+    assert "skip entry=absent" in log
+    assert "end entry=krishiv status=0" in log
+
+    # refusals: load above the limit, no ClickBench checkout
+    busy = subprocess.run(
+        ["bash", str(SCRIPT), str(checkout), str(out)], env={**env, "CB_MAX_LOAD": "-1"},
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert busy.returncode == 3
+    assert "not a quiet box" in busy.stderr
+    other = subprocess.run(
+        ["bash", str(SCRIPT), str(tmp_path), str(out)], env=env, capture_output=True, text=True, check=False
+    )
+    assert other.returncode == 3
+    assert "not a ClickBench checkout" in other.stderr

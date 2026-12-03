@@ -1,0 +1,352 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A same-box ClickBench run as tables: several entry directories of one checkout, side by side.
+
+``bench/scripts/clickbench_samebox.sh`` runs the board's own ``benchmark.sh`` of each entry directory, one after the
+other on one machine, and keeps what each printed in ``<out>/<entry>.log``. The board's driver
+(``lib/benchmark-common.sh``) prints one ``[t1,t2,t3],`` line per query (``null`` for a try without a time) and the
+lines ``Load time:``, ``Data size:``, ``Startup time:``, ``Concurrent QPS:`` and ``Concurrent error ratio:``; it
+writes no JSON. This module reads those logs and prints:
+
+* per query the cold seconds (try 1, which follows the driver's cache drop) and the hot seconds (the smaller of
+  tries 2 and 3, and none unless both finished: the board's rule) of each entry;
+* per entry: queries with a cold and with a hot time, the two sums over the queries every entry finished, load
+  time, data size and startup time;
+* the ratio of each entry to the base entry, cold and hot: the geometric mean over the queries both finished of
+  ``(0.01 + t) / (0.01 + t_base)``;
+* the board's summary number among the entries of this run, cold and hot, computed as its page does: the baseline
+  of a query is the best time of any entry, a query without a time counts as twice the larger of 300 s and the
+  entry's slowest query, and the number is the geometric mean of ``(0.01 + t) / (0.01 + baseline)``. With five
+  entries the baseline is not the page's (which takes the best of every listed system), so the number ranks the
+  entries of this run and is not the number the page would show;
+* calibration: each entry's times here against its newest published file for one machine
+  (``<entry>/results/<date>/<machine>.json``), as the same shifted geometric mean. Factors that are about equal
+  across entries mean this box ranks them as the published machine does;
+* with ``--answers``, the line count of what each entry printed per query and the queries where the counts differ.
+  Entries print in their own formats, so values are not compared here.
+
+It also writes ``<out>/<entry>.json`` in the board's result form (the entry's ``template.json`` plus ``date``,
+``machine``, ``load_time``, ``data_size``, ``result`` and the two concurrency fields).
+
+    python -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <dir> --machine <label> \
+        [--entries duckdb-parquet,polars,datafusion,spark,krishiv] [--base duckdb-parquet] \
+        [--published-machine c6a.4xlarge] [--answers]
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import math
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# The constants of the board's page (``index.html``: ``constant_time_add``, ``missing_result_penalty``,
+# ``missing_result_time``).
+SHIFT = 0.01
+MISSING_PENALTY = 2.0
+MISSING_SECONDS = 300.0
+
+DEFAULT_ENTRIES = "duckdb-parquet,polars,datafusion,spark,krishiv"
+METRICS = ("cold", "hot")
+
+_RESULT = re.compile(r"^\[(.*)\],?$")
+_FIELDS = {
+    "Load time": "load_time",
+    "Data size": "data_size",
+    "Startup time": "startup_time",
+    "Concurrent QPS": "concurrent_qps",
+    "Concurrent error ratio": "concurrent_error_ratio",
+}
+
+Tries = list[float | None]
+
+
+@dataclass
+class Run:
+    """What one entry's ``benchmark.sh`` printed."""
+
+    result: list[Tries] = field(default_factory=list)
+    values: dict[str, float | None] = field(default_factory=dict)
+
+
+def _value(text: str) -> float | None:
+    try:
+        x = float(text)
+    except ValueError:
+        return None
+    return x if math.isfinite(x) else None
+
+
+def parse_log(text: str) -> Run:
+    """The query lines and the named lines of a driver log; any other line is skipped."""
+    run = Run()
+    for raw in text.splitlines():
+        line = raw.strip()
+        m = _RESULT.match(line)
+        if m:
+            run.result.append([_value(part.strip()) for part in m.group(1).split(",")])
+            continue
+        name, sep, rest = line.partition(":")
+        if sep and name in _FIELDS:
+            run.values[_FIELDS[name]] = _value(rest.strip())
+    return run
+
+
+def select(tries: Tries | None, metric: str) -> float | None:
+    """The board's ``selectRun``: cold is try 1; hot is the smaller of tries 2 and 3 when both have a time."""
+    if not tries:
+        return None
+    if metric == "cold":
+        return tries[0]
+    if len(tries) < 3:
+        return None
+    second, third = tries[1], tries[2]
+    return None if second is None or third is None else min(second, third)
+
+
+def column(result: list[Tries], metric: str, n: int) -> list[float | None]:
+    """One metric for queries ``0..n``; a query the log does not have is ``None``."""
+    return [select(result[q], metric) if q < len(result) else None for q in range(n)]
+
+
+def shifted_geomean(pairs: list[tuple[float, float]]) -> float | None:
+    """Geometric mean of ``(0.01 + a) / (0.01 + b)`` over the pairs; ``None`` without a pair."""
+    if not pairs:
+        return None
+    return math.exp(sum(math.log((SHIFT + a) / (SHIFT + b)) for a, b in pairs) / len(pairs))
+
+
+def ratio(ours: list[float | None], base: list[float | None]) -> tuple[float | None, int]:
+    """Shifted geometric mean of ``ours / base`` over the queries both finished, and how many those are."""
+    pairs = [(a, b) for a, b in zip(ours, base, strict=True) if a is not None and b is not None]
+    return shifted_geomean(pairs), len(pairs)
+
+
+def board_summary(columns: dict[str, list[float | None]]) -> dict[str, float | None]:
+    """The page's relative time of each entry among ``columns`` (one metric).
+
+    A query no entry finished is left out, as on the page. An entry's missing query counts as
+    ``2 * max(300, its slowest query)``.
+    """
+    names = list(columns)
+    n = max((len(c) for c in columns.values()), default=0)
+    best: list[float | None] = []
+    for q in range(n):
+        times = [t for name in names if (t := columns[name][q]) is not None]
+        best.append(min(times) if times else None)
+    out: dict[str, float | None] = {}
+    for name in names:
+        col = columns[name]
+        fallback = MISSING_PENALTY * max([MISSING_SECONDS, *[t for t in col if t is not None]])
+        pairs = []
+        for q in range(n):
+            b, t = best[q], col[q]
+            if b is not None:
+                pairs.append((fallback if t is None else t, b))
+        out[name] = shifted_geomean(pairs)
+    return out
+
+
+def published_file(entry: Path, machine: str) -> Path | None:
+    """The newest ``results/<date>/<machine>.json`` of an entry directory (``results/<machine>.json`` as a fallback)."""
+    dated = sorted(p for p in (entry / "results").glob(f"*/{machine}.json") if p.parent.name.isdigit())
+    if dated:
+        return dated[-1]
+    flat = entry / "results" / f"{machine}.json"
+    return flat if flat.is_file() else None
+
+
+def board_json(template: dict, run: Run, machine: str, date: str) -> dict:
+    """The entry's result file in the board's form."""
+    rec = dict(template)
+    rec.update(
+        {
+            "date": date,
+            "machine": machine,
+            "cluster_size": 1,
+            "load_time": run.values.get("load_time"),
+            "data_size": run.values.get("data_size"),
+            "result": run.result,
+            "concurrent_qps": run.values.get("concurrent_qps"),
+            "concurrent_error_ratio": run.values.get("concurrent_error_ratio"),
+        }
+    )
+    return rec
+
+
+def answer_lines(out: Path, entry: str, n: int) -> list[int | None]:
+    """Line count of ``<out>/answers/<entry>/qNN.txt`` per query (``None`` where the file is missing)."""
+    counts: list[int | None] = []
+    for q in range(n):
+        path = out / "answers" / entry / f"q{q:02d}.txt"
+        counts.append(len(path.read_text(errors="replace").splitlines()) if path.is_file() else None)
+    return counts
+
+
+def _s(x: float | None, digits: int = 3) -> str:
+    return "-" if x is None else f"{x:.{digits}f}"
+
+
+def _table(head: list[str], rows: list[list[str]]) -> list[str]:
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    return lines + ["| " + " | ".join(r) + " |" for r in rows]
+
+
+def render(
+    runs: dict[str, Run],
+    base: str,
+    machine: str,
+    published: dict[str, tuple[str, list[Tries]]] | None = None,
+    answers: dict[str, list[int | None]] | None = None,
+) -> str:
+    """The Markdown report of one same-box run."""
+    names = list(runs)
+    n = max((len(r.result) for r in runs.values()), default=0)
+    cols = {m: {name: column(runs[name].result, m, n) for name in names} for m in METRICS}
+    lines = [f"# ClickBench on one box: {machine}", ""]
+    lines.append(f"Entries in run order: {', '.join(names)}. Base: {base}. Queries: {n}.")
+    short = [name for name in names if len(runs[name].result) != n]
+    if short:
+        lines.append("Fewer query lines than the longest log: " + ", ".join(short) + ".")
+    lines.append("")
+
+    common = {m: [q for q in range(n) if all(cols[m][name][q] is not None for name in names)] for m in METRICS}
+    summary = {m: board_summary(cols[m]) for m in METRICS}
+    lines.append("## Per entry")
+    lines.append("")
+    head = ["entry", "cold done", "hot done", "cold sum (s)", "hot sum (s)", "load (s)", "data (GB)", "startup (s)"]
+    rows = []
+    for name in names:
+        size = runs[name].values.get("data_size")
+        rows.append(
+            [
+                name,
+                f"{sum(t is not None for t in cols['cold'][name])}/{n}",
+                f"{sum(t is not None for t in cols['hot'][name])}/{n}",
+                _s(sum(cols["cold"][name][q] or 0.0 for q in common["cold"]), 2),
+                _s(sum(cols["hot"][name][q] or 0.0 for q in common["hot"]), 2),
+                _s(runs[name].values.get("load_time"), 1),
+                _s(None if size is None else size / 1e9, 2),
+                _s(runs[name].values.get("startup_time")),
+            ]
+        )
+    lines += _table(head, rows)
+    lines.append("")
+    lines.append(
+        f"Sums are over the queries every entry finished (cold {len(common['cold'])}, hot {len(common['hot'])})."
+    )
+    lines.append("")
+
+    lines.append("## Ratios")
+    lines.append("")
+    head = ["entry", f"cold / {base}", "queries", f"hot / {base}", "queries", "summary cold", "summary hot"]
+    rows = []
+    for name in names:
+        cells = [name]
+        for m in METRICS:
+            value, used = ratio(cols[m][name], cols[m][base]) if base in runs else (None, 0)
+            cells += [_s(value), str(used)]
+        rows.append([*cells, _s(summary["cold"][name], 2), _s(summary["hot"][name], 2)])
+    lines += _table(head, rows)
+    lines.append("")
+    lines.append(
+        "A ratio is the geometric mean of (0.01 + t) / (0.01 + t of the base) over the queries both finished. "
+        "The summary is the page's formula among these entries only (best entry per query = 1; a query without a "
+        "time counts as twice the larger of 300 s and the entry's slowest query)."
+    )
+    lines.append("")
+
+    if published:
+        lines.append("## Calibration against the published files")
+        lines.append("")
+        head = ["entry", "published file", "cold here / published", "queries", "hot here / published", "queries"]
+        rows = []
+        for name in names:
+            if name not in published:
+                rows.append([name, "none", "-", "0", "-", "0"])
+                continue
+            label, result = published[name]
+            cells = [name, label]
+            for m in METRICS:
+                value, used = ratio(cols[m][name], column(result, m, n))
+                cells += [_s(value), str(used)]
+            rows.append(cells)
+        lines += _table(head, rows)
+        lines.append("")
+
+    lines.append("## Per query (cold / hot seconds)")
+    lines.append("")
+    rows = []
+    for q in range(n):
+        rows.append([f"q{q:02d}"] + [f"{_s(cols['cold'][name][q])} / {_s(cols['hot'][name][q])}" for name in names])
+    lines += _table(["query", *names], rows)
+    lines.append("")
+
+    if answers is not None:
+        lines.append("## Answers (lines printed per query)")
+        lines.append("")
+        odd = []
+        for q in range(n):
+            seen = {answers[name][q] for name in names}
+            if len(seen) > 1:
+                odd.append(
+                    [f"q{q:02d}"] + ["-" if answers[name][q] is None else str(answers[name][q]) for name in names]
+                )
+        if odd:
+            lines += _table(["query", *names], odd)
+        else:
+            lines.append(f"Every entry printed the same number of lines for each of the {n} queries.")
+        lines.append("")
+        lines.append(
+            "Line counts include each entry's own header and frame lines, so a difference is a query to read by "
+            "hand, not yet a wrong answer; values are not compared."
+        )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="a same-box ClickBench run as tables")
+    ap.add_argument("--checkout", type=Path, required=True, help="the ClickBench checkout the entries ran in")
+    ap.add_argument("--out", type=Path, required=True, help="directory with <entry>.log; the JSONs are written here")
+    ap.add_argument("--machine", required=True, help="label of this box for the JSONs and the title")
+    ap.add_argument("--entries", default=DEFAULT_ENTRIES, help="entry directories in run order, comma separated")
+    ap.add_argument("--base", default="duckdb-parquet", help="entry the ratios are taken against")
+    ap.add_argument("--published-machine", help="machine label of the published files to calibrate against")
+    ap.add_argument("--answers", action="store_true", help="add the line counts of <out>/answers/<entry>/qNN.txt")
+    ap.add_argument("--date", default=datetime.date.today().isoformat(), help="date for the JSONs")
+    a = ap.parse_args(argv)
+
+    runs: dict[str, Run] = {}
+    published: dict[str, tuple[str, list[Tries]]] = {}
+    missing = []
+    for name in [e for e in a.entries.split(",") if e]:
+        log = a.out / f"{name}.log"
+        if not log.is_file():
+            missing.append(name)
+            continue
+        runs[name] = parse_log(log.read_text(errors="replace"))
+        template = a.checkout / name / "template.json"
+        base_fields = json.loads(template.read_text()) if template.is_file() else {"system": name}
+        record = board_json(base_fields, runs[name], a.machine, a.date)
+        (a.out / f"{name}.json").write_text(json.dumps(record, indent=2) + "\n")
+        if a.published_machine:
+            path = published_file(a.checkout / name, a.published_machine)
+            if path is not None:
+                published[name] = (str(path.relative_to(a.checkout / name)), json.loads(path.read_text())["result"])
+    if not runs:
+        print(f"no <entry>.log in {a.out}")
+        return 2
+    n = max(len(r.result) for r in runs.values())
+    answers = {name: answer_lines(a.out, name, n) for name in runs} if a.answers else None
+    print(render(runs, a.base, a.machine, published if a.published_machine else None, answers))
+    if missing:
+        print("No log (not run): " + ", ".join(missing) + ".")
+    failed = bool(missing) or any(t is None for r in runs.values() for tries in r.result for t in tries)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

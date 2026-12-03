@@ -834,3 +834,35 @@ uv run python -m krishiv_bench.clickbench_quick --entry <entry dir> --caps 4g --
 * **Output**: `<out>/clickbench-quick-<ts>.json` (rewritten after every query; `board_result` holds the board's
   `[try1, try2, try3]` arrays with `null` per cap), a `.md` next to it and each try's stdout and stderr under
   `<out>/clickbench-quick-<ts>/<cap>/qNN/tryN/`.
+
+## ClickBench on one box, the board's own scripts (`clickbench_samebox`)
+The private same-box run: the board's `benchmark.sh` of several entry directories of one ClickBench checkout, one
+after the other on one machine, then one report. It is for a throwaway machine (a guest of the board's shape): the
+board's scripts install packages and drop the page cache with `sudo` before each query, and the script refuses to
+start without passwordless `sudo` or above a 1-minute load of 2 (`CB_MAX_LOAD`).
+
+```bash
+CB_KRISHIV_ENTRY=<our entry dir> CB_MACHINE=guest-12cpu-32g bench/scripts/clickbench_samebox.sh <ClickBench> <out dir>
+bench/scripts/clickbench_samebox.sh <ClickBench> <out dir> duckdb-parquet krishiv         # named entries only
+python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out dir> --machine <label> --answers
+```
+
+* **Run**: entries in `CB_ENTRIES` order (default `duckdb-parquet polars datafusion spark krishiv`), each with the
+  driver's defaults (`BENCH_*` variables pass through). Kept per entry: `<entry>.log` (the driver's output),
+  `<entry>.err`, `<entry>.result.csv`; `samebox.log` has the checkout's commit, CPUs, memory and the load before and
+  after each entry.
+* **Answers**: the driver discards what a query prints, so after an entry's run each query runs once more and its
+  text is kept in `answers/<entry>/qNN.txt` (`CB_ANSWERS=0` skips this). The report lists the queries where the
+  entries printed a different number of lines. Entries print in their own formats: values are not compared, and a
+  listed query is one to read by hand.
+* **Report** (`samebox.md`, by `krishiv_bench.clickbench_samebox`, standard library only): cold (try 1) and hot (the
+  smaller of tries 2 and 3, none unless both finished) per query and entry; per entry the finished counts, sums over
+  the queries every entry finished, load time, data size, startup time; the ratio to `CB_BASE` (default
+  `duckdb-parquet`) as the geometric mean of `(0.01 + t) / (0.01 + t_base)` over common queries; the page's summary
+  formula among these entries (best entry per query = 1; a query without a time counts as twice the larger of 300 s
+  and the entry's slowest query), which ranks this run's entries and is not the number the page shows; and the
+  calibration factor of each entry against its newest published file for `CB_PUBLISHED_MACHINE` (default
+  `c6a.4xlarge`).
+* **JSON**: `<entry>.json` is the entry's result in the board's form (`template.json` plus date, machine, load time,
+  data size, `result`). The combined metric of the page (load time and data size weighted in) is not computed.
+* The exit code is 1 when an entry's `benchmark.sh` failed, an entry was missing or a try has no time.
