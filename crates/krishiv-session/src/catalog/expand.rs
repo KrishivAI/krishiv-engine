@@ -278,6 +278,21 @@ impl Expander<'_> {
             }
             return Ok(plan);
         }
+        // Only this walk writes the temporary-table part: a read that arrives holding it is no table.
+        if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
+            && name.iter().any(|p| p == krishiv_plan::TEMPORARY_TABLE_PART)
+        {
+            return Err(TableOrViewNotFound {
+                relation_name: name.iter().map(|p| quote(p)).collect::<Vec<_>>().join("."),
+                search_path: crate::catalog::search_path_in(
+                    &self
+                        .view_namespace
+                        .clone()
+                        .unwrap_or_else(|| self.catalog.current_namespace()),
+                ),
+            }
+            .into());
+        }
         // After the reserved-name guard: a read of a hidden name is a missing table, options or not.
         self.refuse_time_travel_here(&plan, scope)?;
         // Inside a stored view a bare table name is the view's own namespace's, never a temporary view.
@@ -389,15 +404,27 @@ impl Expander<'_> {
                 ));
             }
         }
-        // A temporary table that is no view is read by its bare name. A `WITH` definition of that
-        // name would capture it, so the read then stays as written.
+        // A temporary table that is no view is read by its bare name. Where a `WITH` definition of
+        // that name would capture it, the analyzer is told it is the temporary table.
         if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
             && let Some(view) = self.session_view_name(name)
             && self.catalog.exists(view, self.case_sensitive)
-            && !scope
+        {
+            if scope
                 .iter()
                 .any(|c| same_name(c, view, self.case_sensitive))
-        {
+            {
+                let temporary = ReadSource::Table {
+                    name: vec![
+                        krishiv_plan::TEMPORARY_TABLE_PART.to_owned(),
+                        view.to_owned(),
+                    ],
+                    options: options.clone(),
+                };
+                return Ok(Arc::new(
+                    LogicalPlan::new(PlanNode::Read(temporary)).with_origin(plan.origin),
+                ));
+            }
             let bare = ReadSource::Table {
                 name: vec![view.to_owned()],
                 options: options.clone(),

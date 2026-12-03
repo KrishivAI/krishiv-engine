@@ -286,3 +286,57 @@ fn before_4_2_a_datasource_temporary_view_takes_no_database() {
         assert_eq!(class(&s, sql), "_LEGACY_ERROR_TEMP_1292", "{sql}");
     }
 }
+
+#[test]
+fn a_with_of_the_same_name_does_not_capture_a_temporary_table() {
+    for profile in [SparkProfile::V4_2, SparkProfile::V4_3] {
+        let (s, dir) = session(profile);
+        database_session(&s);
+        let file = dir.path().join("t.csv");
+        std::fs::write(&file, "5\n").unwrap();
+        rows(
+            &s,
+            &format!(
+                "CREATE TEMPORARY VIEW t (x INT) USING csv OPTIONS (path '{}')",
+                file.display()
+            ),
+        )
+        .unwrap();
+        let batch = block_on(async { s.sql("SELECT 6 AS x").await?.collect().await })
+            .unwrap()
+            .remove(0);
+        s.register_batches("m", batch.schema(), vec![batch])
+            .unwrap();
+        for (sql, expected) in [
+            ("WITH t AS (SELECT 100 AS x) SELECT * FROM session.t", [5]),
+            (
+                "WITH t AS (SELECT 100 AS x) SELECT t.x FROM system.session.t",
+                [5],
+            ),
+            ("WITH m AS (SELECT 100 AS x) SELECT m.x FROM session.m", [6]),
+            ("WITH t AS (SELECT 100 AS x) SELECT * FROM t", [100]),
+        ] {
+            assert_eq!(rows(&s, sql).unwrap(), expected, "{sql}");
+        }
+        assert_eq!(
+            rows(
+                &s,
+                "WITH t AS (SELECT 100 AS x) SELECT a.x + b.x FROM session.t a, t b"
+            )
+            .unwrap(),
+            [105]
+        );
+    }
+}
+
+#[test]
+fn the_part_that_marks_a_temporary_table_cannot_be_written() {
+    let (s, _dir) = session(SparkProfile::V4_3);
+    let batch = block_on(async { s.sql("SELECT 6 AS x").await?.collect().await })
+        .unwrap()
+        .remove(0);
+    s.register_batches("m", batch.schema(), vec![batch])
+        .unwrap();
+    let sql = format!("SELECT * FROM `{}`.m", krishiv_plan::TEMPORARY_TABLE_PART);
+    assert_eq!(class(&s, &sql), "TABLE_OR_VIEW_NOT_FOUND");
+}
