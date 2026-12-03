@@ -233,3 +233,56 @@ fn a_temporary_view_is_created_under_a_session_qualified_name() {
         assert_eq!(class(&old, &sql), class_name, "{sql}");
     }
 }
+
+#[test]
+fn a_datasource_temporary_view_is_created_under_a_session_qualified_name() {
+    let (s, dir) = session(SparkProfile::V4_3);
+    let file = dir.path().join("one.csv");
+    std::fs::write(&file, "7\n").unwrap();
+    let path = file.to_str().unwrap();
+    rows(
+        &s,
+        &format!("CREATE TEMPORARY VIEW session.v (id INT) USING csv OPTIONS (path '{path}')"),
+    )
+    .unwrap();
+    assert_eq!(rows(&s, "SELECT * FROM v").unwrap(), [7]);
+    assert_eq!(rows(&s, "SELECT * FROM session.v").unwrap(), [7]);
+}
+
+#[test]
+fn a_global_temporary_view_is_created_under_a_session_qualified_name() {
+    let (s, _dir) = session(SparkProfile::V4_2);
+    rows(
+        &s,
+        "CREATE GLOBAL TEMPORARY VIEW session.g AS SELECT 1 AS a",
+    )
+    .unwrap();
+    rows(
+        &s,
+        "CREATE GLOBAL TEMPORARY VIEW system.session.h AS SELECT 2 AS a",
+    )
+    .unwrap();
+    assert_eq!(rows(&s, "SELECT * FROM global_temp.g").unwrap(), [1]);
+    assert_eq!(rows(&s, "SELECT * FROM global_temp.h").unwrap(), [2]);
+    // No session temporary view of the name is made.
+    assert_eq!(class(&s, "SELECT * FROM g"), "TABLE_OR_VIEW_NOT_FOUND");
+    assert_eq!(
+        class(
+            &s,
+            "CREATE GLOBAL TEMPORARY VIEW global_temp.i AS SELECT 3 AS a"
+        ),
+        "INVALID_TEMP_OBJ_QUALIFIER"
+    );
+}
+
+#[test]
+fn before_4_2_a_datasource_temporary_view_takes_no_database() {
+    let (s, _dir) = session(SparkProfile::V4_1);
+    for sql in [
+        "CREATE TEMPORARY VIEW session.v (id INT) USING csv OPTIONS (path '/none')",
+        "CREATE TEMPORARY VIEW default.v (id INT) USING csv OPTIONS (path '/none')",
+        "CREATE OR REPLACE TEMPORARY VIEW session.v USING csv OPTIONS (path '/none')",
+    ] {
+        assert_eq!(class(&s, sql), "_LEGACY_ERROR_TEMP_1292", "{sql}");
+    }
+}

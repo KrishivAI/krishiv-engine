@@ -691,9 +691,10 @@ impl Checker<'_> {
             return Ok(());
         };
         let words: Vec<&str> = name.parts.iter().map(|p| p.value.as_str()).collect();
-        if v.global && v.query.is_none() {
+        if v.query.is_none() && (v.global || !self.opts.qualified_temp_functions) {
             // A global datasource view keeps its database, which Spark
-            // rejects when it builds the command.
+            // rejects when it builds the command; before 4.2 so does a
+            // session one.
             if words.len() > 1 {
                 return Err(at(
                     LegacyErrorTemp1292 {
@@ -705,7 +706,7 @@ impl Checker<'_> {
             return Ok(());
         }
         // Before Spark 4.2 a temporary view's name has one part.
-        if v.temporary && !v.global && !self.opts.qualified_temp_functions && words.len() > 1 {
+        if !v.global && !self.opts.qualified_temp_functions && words.len() > 1 {
             let shown: Vec<String> = words.iter().map(|w| quote(w)).collect();
             return Err(if words.len() == 2 {
                 error::temp_view_name_too_many_name_parts(shown.join("."), v.span)
