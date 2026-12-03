@@ -1,10 +1,10 @@
 ---
-description: "Set the session time zone and ANSI mode, and see which Spark version Krishiv follows."
+description: "Set the session time zone and ANSI mode, and see which Apache Spark version Krishiv follows."
 ---
 
 # Session settings: time zone, ANSI mode and Spark version
 
-Two Spark settings change what a query returns, and Krishiv reads both under their Spark names. Set them on the session
+Two Apache Spark settings change what a query returns, and Krishiv reads both under their Spark names. Set them on the session
 with `spark.conf.set` or in SQL with `SET`; the [configuration reference](../reference/config/index.md) lists every key
 with its `krishiv.` name.
 
@@ -24,7 +24,8 @@ SET spark.sql.session.timeZone = America/Los_Angeles;
 
 ## ANSI mode
 
-`spark.sql.ansi.enabled` (`krishiv.sql.ansi.enabled`) is `true` by default. In ANSI mode an invalid cast or an arithmetic
+`spark.sql.ansi.enabled` (`krishiv.sql.ansi.enabled`) is `true` by default for Spark 4.x behaviour; a session with Spark 3.5
+behaviour (a PySpark 3.5 client under `--spark-profile auto`) starts with it off, as in Spark 3.5. In ANSI mode an invalid cast or an arithmetic
 overflow raises an error. Set it to `false` and the same expression returns NULL, the Spark 3 behaviour:
 
 ```python
@@ -36,8 +37,11 @@ A SQL function keeps the ANSI mode of the session that created it; see
 
 ## Which Spark version
 
-The Spark version Krishiv follows is listed in [Spark compatibility](../concepts/compatibility.md), under SQL. Where
-Krishiv differs from that version, [known differences](../concepts/known-differences.md) says how.
+Each session follows one Spark release, from 3.5 to 4.3, and that release also decides the ANSI default above. On
+`krishiv server` the default `--spark-profile auto` uses the release the connecting PySpark client declares;
+`--spark-profile 3.5` to `4.3` (or `krishiv.connect.sparkProfile`) fixes one release for every session. Embedded sessions
+choose one with `SessionBuilder::profile`. The "Spark version" row of [Spark compatibility](../concepts/compatibility.md)
+has the details. Where Krishiv differs from the release, [known differences](../concepts/known-differences.md) says how.
 
 ## See also
 

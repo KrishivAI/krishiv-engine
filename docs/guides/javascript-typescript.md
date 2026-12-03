@@ -4,12 +4,15 @@ description: "Query a Krishiv server from Node.js or TypeScript with the krishiv
 
 # JavaScript and TypeScript
 
-The `krishiv` npm package (0.3.1 and later) runs SQL and DataFrame queries against a Krishiv server from Node.js 22 or
-newer. It speaks Arrow Flight SQL on the server's Spark Connect port, so it needs no native binary and no JVM. Results
-come back as Apache Arrow, or as plain objects. The embedded engine is not available from JavaScript yet; start a
-server first (see [Deployment](deploy.md) and [Securing a single-node server](single-node-server-security.md)).
+The `krishiv` npm package (0.3.1 and later) runs SQL and DataFrame queries from Node.js 22 or newer, with no JVM. It has
+two modes: **remote**, against a Krishiv server, and **embedded**, with the engine running inside your Node process.
+Results come back as Apache Arrow, or as plain objects.
 
-## Connect
+Remote mode speaks Apache Arrow Flight SQL on the server's Spark Connect port and needs no native binary; start a server
+first (see [Deployment](deploy.md) and [Securing a single-node server](single-node-server-security.md)). Embedded mode
+is described [below](#embedded-engine).
+
+## Connect to a server
 
 ```ts
 import { Session, KrishivError, col, count } from "krishiv";
@@ -72,3 +75,20 @@ try {
 
 `1/0` fails with `DIVIDE_BY_ZERO` while ANSI mode is on (see
 [Session settings](session-settings.md)).
+
+## Embedded engine
+
+`Session.builder().getOrCreate()` with no `remote()` runs the engine in your process. npm installs the engine binary for
+your machine as one optional package, at the same version as `krishiv`:
+
+| Platform | Package |
+| --- | --- |
+| Linux x64, glibc 2.28 or newer | `@krishivai/engine-linux-x64-gnu` |
+| Linux arm64, glibc 2.28 or newer | `@krishivai/engine-linux-arm64-gnu` |
+| Linux x64, musl (Alpine) | `@krishivai/engine-linux-x64-musl` |
+| macOS arm64, 11.0 or newer | `@krishivai/engine-darwin-arm64` |
+
+The engine loads only when a session uses embedded mode, never at import. Without a binary for your platform, or after
+`npm install --omit=optional`, `getOrCreate()` throws a `KrishivError` with class `KRISHIV_NATIVE_ENGINE_UNAVAILABLE`;
+use remote mode instead. Remote mode needs `@grpc/grpc-js` and `protobufjs`, which are optional dependencies too: after
+`--omit=optional`, install them with `npm install @grpc/grpc-js protobufjs`.

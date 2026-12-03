@@ -17,8 +17,8 @@ process, on one vectorized, Arrow-native engine, with no JVM. Keep the PySpark a
 | Look up **SQL** | [SQL language](reference/sql/index.md) and [functions](reference/sql/functions/index.md) |
 | Look up the **Python API** | [Python API](reference/python/index.md) and [Python package](reference/python-package.md) |
 | **Deploy** it | [Deployment](guides/deploy.md): embedded, single-node, distributed; then [securing a server](guides/single-node-server-security.md) |
-| Run it in **Docker or Kubernetes** | [The memory limit in a container](guides/deploy.md#the-memory-limit-in-a-container) (Krishiv reads the cgroup limit) |
-| Work with **Iceberg and Delta** | [Iceberg and Delta tables, and catalogs](guides/lakehouse-tables.md) and [changing rows in a Delta table](guides/delta-dml.md) |
+| Run it in **Docker or Kubernetes** | [Run Krishiv in Docker](guides/run-krishiv-in-docker.md); [the memory limit in a container](guides/deploy.md#the-memory-limit-in-a-container) (Krishiv reads the cgroup limit) |
+| Work with **Apache Iceberg and Delta Lake** | [Iceberg and Delta tables, and catalogs](guides/lakehouse-tables.md) and [changing rows in a Delta table](guides/delta-dml.md) |
 | Read **files, S3, GCS or Azure** | [Data sources](guides/data-sources.md) |
 | Get a **quick answer** | [Common questions](get-started/faq.md) |
 

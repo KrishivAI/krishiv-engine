@@ -5,7 +5,7 @@ description: "Task-by-task guides for migrating, checking, deploying and diagnos
 # Guides
 
 Each guide solves one task and is written for someone who already ran the [Quickstart](../get-started/quickstart.md).
-Moving a Spark job? Start with [Migrate a PySpark job](pyspark-migration.md) and check your functions against the
+Moving an Apache Spark job? Start with [Migrate a PySpark job](pyspark-migration.md) and check your functions against the
 list there. Choosing where Krishiv runs: [Deployment](deploy.md)
 (embedded, single-node, distributed). To work with it interactively, see
 [Run SQL from the command line](run-sql-from-the-command-line.md) and the
@@ -19,8 +19,8 @@ list there. Choosing where Krishiv runs: [Deployment](deploy.md)
 - [Migrating JVM UDFs](migrating-jvm-udfs.md).
 
 **Read and write data**
-- [Data sources](data-sources.md): Parquet and CSV files on local disk, S3, Google Cloud Storage and Azure Blob Storage.
-- [Iceberg and Delta tables, and catalogs](lakehouse-tables.md): Iceberg REST catalogs, Delta tables, idempotent writes.
+- [Data sources](data-sources.md): Apache Parquet and CSV files on local disk, S3, Google Cloud Storage and Azure Blob Storage.
+- [Apache Iceberg and Delta tables, and catalogs](lakehouse-tables.md): Iceberg REST catalogs, Delta tables, idempotent writes.
 - [Changing rows in a Delta table](delta-dml.md): UPDATE, DELETE and MERGE INTO.
 - [Python data sources](python-data-sources.md): your own formats through `spark.read.format`.
 - [Streaming: what works today](streaming.md): Structured Streaming is not available yet; what to run in batch instead.
@@ -40,6 +40,8 @@ list there. Choosing where Krishiv runs: [Deployment](deploy.md)
 
 **Run and operate**
 - [Upgrading: release notes for each version](../releases/index.md): what changed and what to check before you move to a new version.
+- [Upgrading from 0.2](upgrading-from-0.2.md): what to check when you move from a 0.2 release.
+- [Run Krishiv in Docker](run-krishiv-in-docker.md) and [a local lakehouse with docker compose](local-lakehouse-docker-compose.md).
 - [Deployment](deploy.md): embedded, single-node and distributed.
 - [Connect stock PySpark to an in-process server](embedded-connect.md) and [Arrow Flight SQL](flight-sql.md).
 - [Securing a single-node server](single-node-server-security.md), [Access control with grants](access-control.md),
