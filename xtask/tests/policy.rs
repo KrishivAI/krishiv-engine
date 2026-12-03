@@ -180,7 +180,7 @@ fn ci_policy_wiring() {
         );
     }
     // Each gate runs once (owner 2026-11-08): ci.yml has no push or schedule trigger; the nightly run is
-    // nightly.yml, which calls ci.yml; a push to main only measures (main-measure.yml, codspeed.yml).
+    // nightly.yml, which calls ci.yml; a push to main only measures (main-measure.yml after approved growth, codspeed.yml).
     let on_block: Vec<&str> = ci
         .lines()
         .skip_while(|l| *l != "on:")
@@ -311,10 +311,13 @@ fn ci_policy_wiring() {
         ),
         "budgets-measure is for pull requests"
     );
-    // Main measurement: every commit, never cancelled, 90 days.
+    // Main measurement: nightly and after approved growth, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
     for needle in [
         "cron: \"0 23 * * *\"",
+        "push:\n    branches: [main]",
+        "measure=$(.github/scripts/main-measure-needed.sh)",
+        "if: needs.needed.outputs.measure == 'true'",
         "group: main-measure-${{ github.sha }}",
         "cancel-in-progress: false",
         "cargo xtask budgets --build-time --measure-only",
@@ -542,6 +545,27 @@ fn main_baseline_script_selects_the_merge_base_measurement() {
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn a_push_to_main_is_measured_only_after_approved_growth() {
+    let script = root().join(".github/scripts/test-main-measure-needed.sh");
+    let out = Command::new("bash").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Every measuring job waits for the decision.
+    let main_measure = read(".github/workflows/main-measure.yml");
+    assert_eq!(
+        main_measure
+            .matches("if: needs.needed.outputs.measure == 'true'")
+            .count(),
+        3
     );
 }
 
