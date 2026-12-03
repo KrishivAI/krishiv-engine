@@ -34,4 +34,9 @@ fn json_strings_are_exact_without_surrogates_by_default() {
         assert_eq!(c.get(entry), Some(&ConfigValue::Bool(!default)), "{key}");
         assert!(c.set(key, "maybe").is_err());
     }
+    c.set("krishiv.io.json.exactStrings", "true").unwrap();
+    assert_eq!(
+        c.get(&IO_JSON_EXACT_STRINGS),
+        Some(&ConfigValue::Bool(true))
+    );
 }

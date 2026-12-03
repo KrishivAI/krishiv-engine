@@ -1,1 +1,0 @@
-Under the Spark 3.5 profile, `encode` and `decode` take Java's charset names Krishiv has tables for (`windows-1252`, the ISO-8859 family) and replace characters the charset cannot code, as Spark 3.5 does; before, both raised as Spark 4 does.
