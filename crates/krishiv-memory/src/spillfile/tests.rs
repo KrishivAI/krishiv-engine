@@ -1898,3 +1898,12 @@ fn a_ram_file_system_is_named_and_a_disk_one_is_not() {
         assert_eq!(dir::unsuitable_fs(here), None);
     }
 }
+
+/// A relative candidate (a relative `$XDG_CACHE_HOME`, which the XDG spec says to ignore) is never
+/// writable: it is not resolved against the working directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn relative_spill_candidate_is_not_writable() {
+    assert!(!dir::writable(Path::new("relative/krishiv/spill")));
+    assert!(dir::writable(&std::env::temp_dir()));
+}
