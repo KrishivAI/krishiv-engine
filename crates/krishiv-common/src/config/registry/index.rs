@@ -547,6 +547,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &NDV_SAMPLING_TIMEOUT,
     ),
     (
+        "krishiv.optimizer.semiJoinThroughJoin",
+        &SEMI_JOIN_THROUGH_JOIN,
+    ),
+    (
         "krishiv.sql.pyspark.plotting.max_rows",
         &PYSPARK_PLOTTING_MAX_ROWS,
     ),
