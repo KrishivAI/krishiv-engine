@@ -94,13 +94,13 @@ impl Session {
             )
     }
 
-    /// Whether all the session has under `name` is a registered UDF: no SQL temporary function
-    /// and no built-in.
+    /// Whether the session's temporary function `name` is a Python registration: not a native UDF
+    /// alone, and no SQL temporary function or built-in.
     fn is_registration_only(&self, name: &str) -> bool {
         self.state.sql_functions.snapshot().get(name).is_none()
             && !self.is_builtin_function(name)
             && !self.is_table_only_function(name)
-            && self.is_temporary_function(name)
+            && self.state.python_udfs.get(name).is_some()
     }
 
     /// Runs `DROP [TEMPORARY] FUNCTION [IF EXISTS] name`, returning an empty frame as in Spark.
