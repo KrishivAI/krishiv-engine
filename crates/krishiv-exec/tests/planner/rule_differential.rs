@@ -45,7 +45,7 @@ enum Off {
 }
 
 /// The switched rules: the optimizer differential's list.
-const RULES: [(&str, Off); 11] = [
+const RULES: [(&str, Off); 12] = [
     ("cse", Off::Option(|o| o.cse = false)),
     (
         "stats_propagation",
@@ -66,6 +66,10 @@ const RULES: [(&str, Off); 11] = [
     (
         "preserved_side_semi_join",
         Off::Option(|o| o.preserved_side_semi_join = false),
+    ),
+    (
+        "semi_join_through_join",
+        Off::Option(|o| o.semi_join_through_join = false),
     ),
     ("group_key_code", Off::Option(|o| o.group_key_code = false)),
     (
