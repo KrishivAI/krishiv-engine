@@ -113,7 +113,8 @@ def test_main_writes_the_json_and_the_report(tmp_path: Path, capsys: pytest.Capt
     assert record["system"] == "DuckDB"
     assert record["machine"] == "guest-12"
     assert record["date"] == "2026-12-03"
-    assert record["data_size"] == 5000000000.0
+    assert record["data_size"] == 5000000000
+    assert isinstance(record["data_size"], int)
     assert record["result"][1] == [0.8, 0.4, 0.6]
     assert json.loads((out / "krishiv.json").read_text())["system"] == "krishiv"
     assert "# ClickBench on one box: guest-12" in text
@@ -175,6 +176,20 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     ours = tmp_path / "entry"
     _fake_entry(tmp_path / "stage", "entry")
     (tmp_path / "stage" / "entry").rename(ours)
+    # An entry that keeps nothing: its benchmark.sh needs the data file and removes it, as the board's driver does
+    # for BENCH_DURABLE=no; its query answers only after ./load ran again with the file back in place.
+    _fake_entry(checkout, "polars")
+    memory = checkout / "polars"
+    (memory / "benchmark.sh").write_text(
+        "#!/bin/sh\nexport BENCH_DURABLE=no\ntest -f hits.parquet || exit 7\n"
+        "test $BENCH_CONCURRENT_DURATION = 0 || exit 8\necho '[0.3,0.2,0.1],'\n"
+        "echo '[0.6,0.4,0.5],'\nrm -f hits.parquet loaded\n"
+    )
+    (memory / "load").write_text("#!/bin/sh\ntest -f hits.parquet && touch loaded\n")
+    (memory / "load").chmod(0o755)
+    (memory / "query").write_text('#!/bin/sh\ntest -f loaded || exit 1\nread q\necho "$q"\n')
+    hits = tmp_path / "hits.parquet"
+    hits.write_text("data")
     fake.mkdir()
     (fake / "sudo").write_text("#!/bin/sh\nexit 0\n")
     (fake / "sudo").chmod(stat.S_IRWXU)
@@ -185,9 +200,10 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
         "CB_KRISHIV_ENTRY": str(ours),
         "CB_PUBLISHED_MACHINE": "",
         "CB_MACHINE": "test-box",
+        "CB_HITS": str(hits),
     }
     done = subprocess.run(
-        ["bash", str(SCRIPT), str(checkout), str(out), "duckdb-parquet", "krishiv", "absent"],
+        ["bash", str(SCRIPT), str(checkout), str(out), "duckdb-parquet", "polars", "krishiv", "absent"],
         env=env, capture_output=True, text=True, check=False,
     )  # fmt: skip
     assert done.returncode == 1, done.stderr  # the entry "absent" has no benchmark.sh
@@ -197,7 +213,11 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     assert (out / "krishiv.result.csv").read_text() == "0,1,0.3\n"
     assert (out / "answers" / "krishiv" / "q00.txt").read_text() == "SELECT 1;\n"
     assert not (out / "answers" / "krishiv" / "q01.txt").exists()  # a failed query leaves no file
+    assert (out / "answers" / "polars" / "q01.txt").read_text() == "SELECT 2;\n"
+    assert not list(checkout.glob("*/hits.parquet"))  # the data file is taken out of each entry again
+    assert hits.read_text() == "data"
     log = (out / "samebox.log").read_text()
+    assert "end entry=polars status=0" in log
     assert "skip entry=absent" in log
     assert "end entry=krishiv status=0" in log
 
@@ -213,3 +233,9 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     )
     assert other.returncode == 3
     assert "not a ClickBench checkout" in other.stderr
+    gone = subprocess.run(
+        ["bash", str(SCRIPT), str(checkout), str(out)], env={**env, "CB_HITS": str(tmp_path / "none")},
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert gone.returncode == 3
+    assert "is no file" in gone.stderr

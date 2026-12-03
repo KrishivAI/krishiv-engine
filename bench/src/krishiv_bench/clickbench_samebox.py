@@ -161,13 +161,14 @@ def published_file(entry: Path, machine: str) -> Path | None:
 def board_json(template: dict, run: Run, machine: str, date: str) -> dict:
     """The entry's result file in the board's form."""
     rec = dict(template)
+    size = run.values.get("data_size")
     rec.update(
         {
             "date": date,
             "machine": machine,
             "cluster_size": 1,
             "load_time": run.values.get("load_time"),
-            "data_size": run.values.get("data_size"),
+            "data_size": None if size is None else int(size),  # bytes: the published files have an integer
             "result": run.result,
             "concurrent_qps": run.values.get("concurrent_qps"),
             "concurrent_error_ratio": run.values.get("concurrent_error_ratio"),

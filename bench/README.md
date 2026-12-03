@@ -848,13 +848,18 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
 ```
 
 * **Run**: entries in `CB_ENTRIES` order (default `duckdb-parquet polars datafusion spark krishiv`), each with the
-  driver's defaults (`BENCH_*` variables pass through). Kept per entry: `<entry>.log` (the driver's output),
-  `<entry>.err`, `<entry>.result.csv`; `samebox.log` has the checkout's commit, CPUs, memory and the load before and
-  after each entry.
-* **Answers**: the driver discards what a query prints, so after an entry's run each query runs once more and its
-  text is kept in `answers/<entry>/qNN.txt` (`CB_ANSWERS=0` skips this). The report lists the queries where the
-  entries printed a different number of lines. Entries print in their own formats: values are not compared, and a
-  listed query is one to read by hand.
+  driver's defaults (`BENCH_*` variables pass through), except `BENCH_CONCURRENT_DURATION`, which defaults to 0 here:
+  the driver's 10-connection, 600 s phase is off in four of the five entries' own `benchmark.sh` and is no part of a
+  time comparison. The board's download script runs `wget --continue` in each entry's own directory, so every entry
+  downloads the 14.8 GB file again; `CB_HITS=<complete hits.parquet>` hard-links it (copies across file systems) into
+  each entry before its run and takes it out after (wget then answers "already fully retrieved"). Kept per entry:
+  `<entry>.log` (the driver's output), `<entry>.err`, `<entry>.result.csv`; `samebox.log` has the checkout's commit,
+  CPUs, memory and the load before and after each entry.
+* **Answers**: the driver discards what a query prints, so after an entry's run each query runs once more and its text
+  is kept in `answers/<entry>/qNN.txt` (`CB_ANSWERS=0` skips this). An entry whose `benchmark.sh` sets
+  `BENCH_DURABLE=no` (polars) has lost its data file by then, so this pass needs `CB_HITS` and runs `./load` again.
+  The report lists the queries where the entries printed a different number of lines. Entries print in their own
+  formats: values are not compared, and a listed query is one to read by hand.
 * **Report** (`samebox.md`, by `krishiv_bench.clickbench_samebox`, standard library only): cold (try 1) and hot (the
   smaller of tries 2 and 3, none unless both finished) per query and entry; per entry the finished counts, sums over
   the queries every entry finished, load time, data size, startup time; the ratio to `CB_BASE` (default
