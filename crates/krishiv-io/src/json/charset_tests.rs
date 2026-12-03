@@ -752,6 +752,21 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         (b"\"m\":{\"k\":\"\x01\",\"j\":\"v\"}", true),
         (b"\"l\":[{\"x\":\"\x01\",\"y\":3}]", true),
         (b"\"ms\":{\"k\":{\"x\":\"\x01\",\"y\":3}}", true),
+        // Probes 5 and 6: a string field of a struct or map over an array
+        // whose string fails at its end (`Sarr`, `Marr`, `Larr`, `MSarr`,
+        // `Sarrobj`, `Sxobjarr`, `Sxobj`, `Sxobj2`, `Mobj`); a top-level column or a skipped member
+        // over it loses the whole record (`barr`, `zzarr`).
+        (b"\"s\":{\"x\":[\"\x01\",1],\"y\":3}", true),
+        (b"\"m\":{\"k\":[\"\x01\",1],\"j\":\"v\"}", true),
+        (b"\"l\":[{\"x\":[\"\x01\"]}]", true),
+        (b"\"ms\":{\"k\":{\"x\":[\"\x01\"],\"y\":3}}", true),
+        (b"\"s\":{\"x\":[{\"q\":\"\x01\"}],\"y\":3}", true),
+        (b"\"s\":{\"x\":{\"q\":[\"\x01\"]},\"y\":3}", true),
+        (b"\"s\":{\"x\":{\"q\":\"\x01\"},\"y\":3}", true),
+        (b"\"s\":{\"x\":{\"q\":\"\x01\",\"r\":1},\"y\":3}", true),
+        (b"\"m\":{\"k\":{\"q\":\"\x01\"},\"j\":\"v\"}", true),
+        (b"\"b\":[\"\x01\",1]", false),
+        (b"\"zz\":[\"\x01\",1]", false),
         (b"\"b\":{\"x\":\"\x01\",\"y\":3}", false),
         (b"\"s\":{\"zz\":\"\x01\",\"y\":3}", false),
         (b"\"s\":{\"zz\":{\"q\":\"\x01\",\"r\":1},\"y\":3}", false),

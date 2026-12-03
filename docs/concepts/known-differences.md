@@ -100,7 +100,9 @@ without an `encoding`), or one with an unescaped control character or an escape 
 object a string column reads, in a struct member the schema does not name, or fails at its last character in a member of
 a struct or map column, Spark reads on inside that object, so it may take later members of the object as columns of the
 record or as fields of the struct around it; Krishiv leaves the column null and does not read the members after it. In an
-array a string column reads, Spark may return a stray `]`; Krishiv returns null. A string with an encoded surrogate that
+array a string column reads, Spark may return a stray `]`; Krishiv returns null. One that fails at its last character
+inside an array or object that a string field of a struct or map reads cuts the record at that member, as in Spark; when
+that struct is nested in another struct column, Spark keeps part of the outer struct, where Krishiv returns it null. A string with an encoded surrogate that
 also lacks its closing quote makes the whole record null, where Spark reads on after the surrogate.
 
 ## JSON values in a string column

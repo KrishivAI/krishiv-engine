@@ -119,8 +119,9 @@ pub static IO_JSON_EXACT_STRINGS: ConfigEntry = ConfigEntry {
     doc: "Whether a string column of a JSON file read without an `encoding` takes an object, array \
           or number as the file writes it (Spark 4.0 and later) or as Jackson writes it, without \
           white space and with Java's numbers (`1e2` is `100.0`; Spark 3.5). With an `encoding` it \
-          is always the latter. The session sets it from its Spark profile: `false` under 3.5. \
-          Spark's `spark.sql.json.enableExactStringParsing`.",
+          is always the latter. The session sets it from its Spark profile: `false` under 3.5; \
+          a value set by the user wins, so `true` under 3.5 gives the text as written, which Spark \
+          3.5 has no switch for. Spark's `spark.sql.json.enableExactStringParsing`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.3.1",

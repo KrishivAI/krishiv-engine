@@ -605,6 +605,17 @@ impl ScanStream {
                 None => missing.push(r),
             }
         }
+        if missing.is_empty() && out.is_empty() && self.gate.is_none() {
+            // A step without ranges reserves what the decoder reports it
+            // will build (`Decoder::buffered_bytes`), which a gate's share
+            // covers otherwise.
+            let grow = usize::try_from(self.held_bytes())
+                .unwrap_or(usize::MAX)
+                .saturating_sub(self.mem.size());
+            if grow > 0 {
+                self.mem.grow(grow).await?;
+            }
+        }
         if !missing.is_empty() {
             let need: u64 = missing.iter().map(|r| r.end - r.start).sum();
             // The read's coalescing gaps are held until its ranges are

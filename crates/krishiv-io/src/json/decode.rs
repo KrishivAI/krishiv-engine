@@ -68,6 +68,12 @@ pub(crate) enum Broken {
     /// As `Failed`, and the string's closing quote follows: the parser fails
     /// there a second time and reads on after the quote.
     Quote,
+    /// As `Quote`, for an array's element. A string field of a struct or map
+    /// whose text holds it (Spark copies that text) fails and cuts the
+    /// record at that member; a top-level column, a skipped member or a
+    /// list element read as itself loses the whole record (Spark 4.3.0
+    /// probe 6, `research/qa/probes/2026-12-03-s4-r-3-json-arr-quote-*`).
+    ItemQuote,
     /// An encoded surrogate, which only reading the string finds.
     Surrogate,
 }
@@ -90,6 +96,16 @@ impl JVal {
             Self::Broken(how) => *how == Broken::Quote,
             Self::Object(fields, _) => fields.iter().any(|(_, v)| v.stray_quote()),
             Self::Array(items, _) => items.iter().any(Self::stray_quote),
+            _ => false,
+        }
+    }
+
+    /// Whether the value holds a [`Broken::ItemQuote`] string.
+    fn item_quote(&self) -> bool {
+        match self {
+            Self::Broken(how) => *how == Broken::ItemQuote,
+            Self::Object(fields, _) => fields.iter().any(|(_, v)| v.item_quote()),
+            Self::Array(items, _) => items.iter().any(Self::item_quote),
             _ => false,
         }
     }
@@ -176,14 +192,25 @@ impl Reads {
         {
             return Self::Whole;
         }
+        // A struct or map member's string field over a container whose text
+        // a stray quote breaks: the converter copying that text fails,
+        // cutting the record there (probe 5 `Sarr`, probe 6 `Sxobj`).
+        let member = |shape: &Shape, v: &JVal| match shape {
+            Shape::Leaf(..)
+                if !matches!(v, JVal::Broken(_)) && (v.stray_quote() || v.item_quote()) =>
+            {
+                Self::Cut
+            }
+            _ => Self::of(shape, v),
+        };
         match (shape, v) {
-            (_, JVal::Broken(Broken::Surrogate)) => Self::Whole,
+            (_, JVal::Broken(Broken::Surrogate | Broken::ItemQuote)) => Self::Whole,
             (_, JVal::Broken(Broken::Quote)) => Self::Cut,
             (Shape::Struct(shapes, index), JVal::Object(members, _)) => members
                 .iter()
                 .map(|(k, v)| match index.get(k) {
-                    Some(&i) => Self::of(&shapes[i].1, v),
-                    None if v.stray_quote() => Self::Whole,
+                    Some(&i) => member(&shapes[i].1, v),
+                    None if v.stray_quote() || v.item_quote() => Self::Whole,
                     None if v.broken(false) => Self::Cut,
                     None => Self::Converted,
                 })
@@ -196,12 +223,15 @@ impl Reads {
                 .unwrap_or(Self::Converted),
             (Shape::Map(e), JVal::Object(members, _)) => members
                 .iter()
-                .map(|(_, v)| Self::of(e, v))
+                .map(|(_, v)| member(e, v))
                 .max()
                 .unwrap_or(Self::Converted),
-            (Shape::Leaf(..), _) if v.stray_quote() => Self::Whole,
+            (Shape::Leaf(..), _) if v.stray_quote() || v.item_quote() => Self::Whole,
             (Shape::Leaf(..), JVal::Object(..)) if v.broken(false) => Self::Cut,
             (Shape::Leaf(..), JVal::Array(..)) if v.broken(false) => Self::Null,
+            // A value its shape does not read as a container: the parse
+            // fails at the stray quote.
+            _ if v.item_quote() => Self::Whole,
             _ => Self::Converted,
         }
     }
@@ -850,13 +880,18 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
             c.skip_gap();
             // The closing quote of a member that failed at its last
             // character: Jackson fails there and reads on after it.
-            if c.at() == Some(b'"')
-                && let Frame::Object { fields, .. } = &mut *top
-                && let Some((_, JVal::Broken(how @ Broken::Failed))) = fields.last_mut()
-            {
-                *how = Broken::Quote;
-                c.pos += 1;
-                c.skip_gap();
+            if c.at() == Some(b'"') {
+                let last = match &mut *top {
+                    Frame::Object { fields, .. } => {
+                        fields.last_mut().map(|(_, v)| (v, Broken::Quote))
+                    }
+                    Frame::Array { items, .. } => items.last_mut().map(|v| (v, Broken::ItemQuote)),
+                };
+                if let Some((JVal::Broken(how @ Broken::Failed), stray)) = last {
+                    *how = stray;
+                    c.pos += 1;
+                    c.skip_gap();
+                }
             }
             match (c.at(), &mut *top) {
                 (Some(b','), Frame::Object { name, .. }) => {
@@ -1393,7 +1428,7 @@ impl JsonDecoder {
             }
             Top::Array(items) => {
                 // The rows of an array are lost with the string.
-                if self.undecoded && items.iter().any(JVal::stray_quote) {
+                if self.undecoded && items.iter().any(|v| v.stray_quote() || v.item_quote()) {
                     return self.malformed(raw, None);
                 }
                 let mut rows = Vec::with_capacity(items.len());
