@@ -131,8 +131,12 @@ def capped_command(cap_bytes: int, cpus: str, argv: list[str]) -> list[str]:
 
 
 def read_queries(path: Path) -> list[str]:
-    """The board's ``queries.sql``: one query per line, blank lines skipped."""
-    return [ln.strip() for ln in path.read_text().splitlines() if ln.strip()]
+    """The board's ``queries.sql``: one query per line, empty lines skipped.
+
+    Only an empty line is skipped, as the driver does (``[ -z "$query" ]``): a line of spaces takes a number there,
+    so it takes one here too.
+    """
+    return [ln.strip() for ln in path.read_text().splitlines() if ln]
 
 
 def parse_only(text: str | None, n: int) -> list[int]:

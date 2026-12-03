@@ -56,6 +56,9 @@ def test_capped_command_is_a_scope_around_taskset():
 
 def test_read_queries_and_only(entry: Path):
     assert cq.read_queries(entry / "queries.sql") == ["SELECT 1", "SELECT boom", "SELECT 3", "SELECT silent"]
+    spaced = entry / "spaced.sql"
+    spaced.write_text("SELECT 1\n\n  \nSELECT 2\n")
+    assert cq.read_queries(spaced) == ["SELECT 1", "", "SELECT 2"]  # the driver numbers a line of spaces too
     assert cq.parse_only(None, 4) == [0, 1, 2, 3]
     assert cq.parse_only("3, q1-2,2", 4) == [3, 1, 2]
     assert cq.parse_only("q32-q34", 43) == [32, 33, 34]

@@ -241,6 +241,15 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     )  # fmt: skip
     assert again.returncode == 0, again.stderr
     assert (checkout / "krishiv" / "query").is_file()
+    # A symbolic link to the entry is copied as the directory, not as a link.
+    link = tmp_path / "link"
+    link.symlink_to(ours.name)
+    linked = subprocess.run(
+        ["bash", str(SCRIPT), str(checkout), str(out), "krishiv"],
+        env={**env, "CB_KRISHIV_ENTRY": str(link)}, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert linked.returncode == 0, linked.stderr
+    assert not (checkout / "krishiv").is_symlink()
     # A path that is no entry is refused before the copy in the checkout is touched.
     for wrong in (tmp_path / "typo", tmp_path):
         refused = subprocess.run(

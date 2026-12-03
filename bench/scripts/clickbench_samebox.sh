@@ -79,7 +79,8 @@ if [ -n "${CB_KRISHIV_ENTRY:-}" ]; then
   if [ "$(realpath "$CB_KRISHIV_ENTRY")" != "$(realpath -m "$checkout/krishiv")" ]; then
     staged="$checkout/.krishiv.staged.$$"
     rm -rf "$staged"
-    cp -a "$CB_KRISHIV_ENTRY" "$staged"
+    # "/." copies the directory itself when the name given is a symbolic link to it.
+    cp -a "$CB_KRISHIV_ENTRY/." "$staged"
     rm -rf "$checkout/krishiv"
     mv "$staged" "$checkout/krishiv"
   fi
