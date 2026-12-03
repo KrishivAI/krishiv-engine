@@ -4,7 +4,7 @@ description: "Every file format Krishiv reads and writes, what is source and sin
 
 # Reading and writing files
 
-Krishiv reads and writes files on local disk and on object stores ([S3, GCS, Azure, HTTP and Hugging Face](../connectors/object-stores.md)).
+Krishiv reads and writes files on local disk, S3, GCS and Azure; HTTP and Hugging Face are read-only ([object stores](../connectors/object-stores.md)).
 This section lists each file format with what it can do and every option it accepts. For table formats (Delta, Iceberg) and
 systems (Kafka, catalogs) see [Connectors](../connectors/index.md).
 

@@ -1069,9 +1069,13 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 
 - **`ALTER TABLE .. RECOVER PARTITIONS` and `TRUNCATE TABLE .. PARTITION (..)`** (QA3-11) are refused. Use
   `MSCK REPAIR TABLE t`, and `ALTER TABLE t DROP PARTITION (..)` (then `ADD PARTITION` to keep the empty partition).
+  That sequence empties a partition of a managed table only: `DROP PARTITION` on an external table keeps the files,
+  so remove the data files before you add the partition again, and `MSCK REPAIR TABLE` registers existing directories.
 - **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** (R1-D-5) is refused. Set
   `spark.sql.sources.partitionOverwriteMode=dynamic` and write `insert overwrite t select ..` without the clause,
-  or use the DataFrame writer; both replace only the partitions written.
+  or use the DataFrame writer. Dynamic overwrite replaces every partition present in the input, not the one the
+  clause names, and an empty input replaces nothing (the static clause would empty `k='a'`). It matches the
+  clause only when the input holds rows for the target partition alone.
 - **When both operands of a division raise** (QA3-17), the error class can differ from Spark's. For
   `cast(s as int) % (a / b)` Spark reports `DIVIDE_BY_ZERO` and Krishiv `CAST_INVALID_INPUT`; for `(a/b) % cast(s as int)`
   the reverse. Both fail. A NULL divisor behaves as Spark.
@@ -1121,8 +1125,10 @@ Each line names what does not work and what to use instead.
   `NOT_IMPLEMENTED`. Make the module importable by the Python process itself. For a server, see
   [Python artifacts in server mode](#python-artifacts-in-server-mode). (`addTag` works; see
   [Tags and global views](#tags-and-global-views).)
-- **`spark.tvf`, `df.inputFiles()` and the XML and JDBC readers and writers** raise an error. Call table functions in
-  SQL, keep your own list of input paths, and exchange data through Parquet, CSV or JSON files.
+- **`spark.tvf`, `df.inputFiles()` (the Python API) and the XML and JDBC readers and writers** raise an error. Call
+  table functions in SQL, keep your own list of input paths, and exchange data through Parquet, CSV or JSON files.
+  A Spark Connect client's `inputFiles()` works: the server's `AnalyzePlan` `input_files` returns the scan paths as
+  written (not the files under them) and needs `Select` on them.
 - **Streaming** (`spark.readStream`, `spark.streams`, `df.writeStream`, `withWatermark`,
   `dropDuplicatesWithinWatermark`) raises `NOT_IMPLEMENTED`. Run batch queries over the data that has arrived.
 - **Python time functions** (`make_time`, `to_time`, `try_to_time`, `current_time` and the `time_*` functions) are

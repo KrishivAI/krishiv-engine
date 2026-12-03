@@ -23,6 +23,7 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | Streaming | no |
 
 **Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials
-come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`).
+come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
+returns (`storage = vended`).
 
 **Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.
