@@ -802,7 +802,8 @@ impl Resolver<'_> {
                 cx.extra = extra;
                 cx.grouping = extra.is_some();
                 cx.windows = WindowUse::Allowed;
-                self.bind(e, &cx)?
+                self.bind(e, &cx)
+                    .map_err(|err| self.nesting_before_typing(e, err))?
             };
             let written_identifier = matches!(&e.node, ExprNode::Column(c) if c.by_identifier);
             let b = Self::without_internal_identity_cast(self.named(b, !written_identifier)?, e);

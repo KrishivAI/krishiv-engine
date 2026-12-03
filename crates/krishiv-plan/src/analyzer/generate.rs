@@ -695,11 +695,65 @@ impl ExtractedGenerator {
     }
 }
 
+/// Whether an unresolved builtin generator call sits anywhere below `e`
+/// (not `e` itself).
+fn holds_generator_call(e: &Arc<Expr>) -> bool {
+    let mut seen: crate::walk::PtrSet<*const ()> = crate::walk::PtrSet::default();
+    let mut stack = Vec::new();
+    e.for_each_child(&mut |c| stack.push(Arc::clone(c)));
+    while let Some(x) = stack.pop() {
+        if !seen.insert(Arc::as_ptr(&x).cast::<()>()) {
+            continue;
+        }
+        if let ExprNode::Function(f) = &x.node
+            && f.unqualified().is_some_and(|n| {
+                is_generator_name(n)
+                    || n.eq_ignore_ascii_case("json_tuple")
+                    || n.eq_ignore_ascii_case("stack")
+            })
+        {
+            return true;
+        }
+        x.for_each_child(&mut |c| stack.push(Arc::clone(c)));
+    }
+    false
+}
+
 fn generator_kind(name: &str) -> Option<(GeneratorKind, bool)> {
     GeneratorKind::of_name(name)
 }
 
 impl Resolver<'_> {
+    /// Spark's `ExtractGenerator` runs before type checking: a select item
+    /// with a generator inside another expression reports the nesting, not
+    /// the type error the enclosing expression raised while binding.
+    pub(super) fn nesting_before_typing(
+        &self,
+        item: &Arc<Expr>,
+        err: AnalysisError,
+    ) -> AnalysisError {
+        let inner = match &item.node {
+            ExprNode::Alias { expr, .. } => expr,
+            _ => item,
+        };
+        if !err
+            .error
+            .error_class()
+            .name()
+            .starts_with("DATATYPE_MISMATCH")
+            || !holds_generator_call(inner)
+        {
+            return err;
+        }
+        let zone = self.ctx.conf.session_zone;
+        AnalysisError::new(
+            UnsupportedGeneratorNestedInExpressions {
+                expression: format!("\"{}\"", pretty(inner, zone)),
+            },
+            inner.origin,
+        )
+    }
+
     /// Replaces the one top-level generator of `items` by its argument. A
     /// generator inside another expression is
     /// `UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS`; the generators other
