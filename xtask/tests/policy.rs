@@ -1345,3 +1345,84 @@ fn workflow_lint_rejects_a_plain_value_ending_in_a_colon() {
         );
     }
 }
+
+/// macOS runners queue for hours (owner 2026-12-03): a pull request builds on them only with the `ci:macos`
+/// label; every other event always does.
+#[test]
+fn macos_jobs_need_the_label_on_pull_requests_only() {
+    const COND: &str = "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')";
+    let mut found = 0;
+    for entry in std::fs::read_dir(root().join(".github/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let Some((_, jobs)) = text.split_once("\njobs:\n") else {
+            continue;
+        };
+        let jobs = format!("\n{jobs}");
+        let names = jobs.lines().filter_map(|l| {
+            let name = l.strip_prefix("  ")?.strip_suffix(':')?;
+            (!name.starts_with([' ', '#'])).then_some(name)
+        });
+        // Comment lines are dropped: a comment next to a job must not satisfy the check.
+        let code = |name: &str| -> String {
+            job(&jobs, name)
+                .lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let gated: Vec<&str> = names.clone().filter(|n| code(n).contains(COND)).collect();
+        for name in names {
+            let body = code(name);
+            if !body.contains("runs-on: macos-") {
+                continue;
+            }
+            found += 1;
+            // Or skipped with a gated job it needs; `always()` would run it without that job's result.
+            let skipped_with_needed = !body.contains("always()")
+                && body
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("    needs: "))
+                    .flat_map(|l| l.trim_matches(['[', ']']).split(", "))
+                    .any(|needed| gated.contains(&needed));
+            assert!(
+                body.contains(COND) || skipped_with_needed,
+                "{}: job {name} runs on macOS in pull requests without the `ci:macos` label",
+                path.display()
+            );
+        }
+    }
+    assert!(found >= 4, "found {found} macOS jobs");
+    let sizes = std::fs::read_to_string(root().join(".github/workflows/wheels.yml")).unwrap();
+    let sizes = job(&sizes, "sizes");
+    for needle in [
+        "!cancelled()",
+        "needs.macos-arm64.result == 'success'",
+        "needs.macos-arm64.result == 'skipped' && github.event_name == 'pull_request'",
+    ] {
+        assert!(sizes.contains(needle), "wheels.yml sizes lacks {needle:?}");
+    }
+}
+
+/// A lock file or toolchain change alone builds no npm addon on a pull request (four runners, one macOS); the
+/// nightly run calls the JavaScript dry run, so such a change is still built within a day.
+#[test]
+fn js_packages_are_built_nightly_instead_of_on_lock_changes() {
+    let read =
+        |name: &str| std::fs::read_to_string(root().join(".github/workflows").join(name)).unwrap();
+    let js = read("publish-js.yml");
+    let (triggers, _) = js.split_once("\njobs:\n").unwrap();
+    for lock in ["- Cargo.toml", "- Cargo.lock", "- rust-toolchain.toml"] {
+        assert!(
+            !triggers.contains(lock),
+            "the JavaScript dry run runs on pull requests for {lock}"
+        );
+    }
+    assert!(triggers.contains("- crates/krishiv-node/**"));
+    assert!(triggers.contains("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
+    let nightly = read("nightly.yml");
+    let (_, jobs) = nightly.split_once("\njobs:\n").unwrap();
+    let body = job(&format!("\n{jobs}"), "js-packages").to_owned();
+    assert!(body.contains("uses: $/.github/workflows/publish-js.yml"));
+    assert!(body.contains("needs: guard"));
+}

@@ -392,6 +392,15 @@ jobs:
       pull-requests: write
     uses: $/.github/workflows/ci.yml
 
+  # The npm addons on every target, packed and smoke-tested (nothing is uploaded to a registry): pull requests that
+  # change only the lock or toolchain files do not build them.
+  js-packages:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    permissions:
+      contents: read
+    uses: $/.github/workflows/publish-js.yml
+
   loom:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
