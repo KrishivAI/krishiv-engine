@@ -1,19 +1,19 @@
 ---
-description: "Write a Python table function (UDTF), register it, and call it from SQL with FROM, TABLE arguments and LATERAL."
+description: "How Python table functions (UDTFs) behave in SQL with FROM, TABLE arguments and LATERAL; registering them from Python is not supported yet."
 ---
 
 # Python table functions (UDTFs)
 
-A Python table function returns rows, zero or more for each call, where a scalar UDF returns one value. You write it as
-in PySpark (`@udtf`, `@udtf(useArrow=True)` or `@arrow_udtf`), and call it from
-SQL. A Krishiv server runs it in a worker of the Python UDF pool, in the [sandbox](python-udf-sandbox.md). Its answers
-match PySpark 4.2.0's on the cases in `python/tests/pyspark_udf/udtf/goldens.json`, apart from the
-[known differences](../concepts/known-differences.md#python-table-functions-udtfs).
+> **Not reachable from Python in this release.** The engine runs Python table functions, but registering one from the
+> `krishiv` Python package or from a PySpark (Spark Connect) client is not supported yet: `udtf`, `arrow_udtf`,
+> `spark.udtf` and the Connect registration messages raise `KRISHIV_UNSUPPORTED_FEATURE`. Only the Rust API
+> (`Session::register_python_udtf`) registers one. The rest of this page describes how a registered function behaves.
 
-**In 0.3, Python and Spark Connect clients cannot register a UDTF** (see
-[known differences](../concepts/known-differences.md#python-table-functions-udtfs)): `spark.udtf.register` raises.
-Only an embedded Rust session registers one, with `Session::register_python_udtf`. The examples below show the class
-forms and the PySpark registration that a later release accepts.
+A Python table function returns rows, zero or more for each call, where a scalar UDF returns one value. You write it as
+in PySpark (`@udtf`, `@udtf(useArrow=True)` or `@arrow_udtf`) and call it from SQL. It runs in a worker of the Python
+UDF pool, in the [sandbox](python-udf-sandbox.md). Its answers match PySpark 4.2.0's on the cases in
+`python/tests/pyspark_udf/udtf/goldens.json`, apart from the
+[known differences](../concepts/known-differences.md#python-table-functions-udtfs).
 
 ## Write one
 
@@ -25,8 +25,6 @@ class SplitWords:
     def eval(self, text: str):
         for word in (text or "").split():
             yield word, len(word)
-
-spark.udtf.register("split_words", SplitWords)
 ```
 
 `eval` runs for each input row and yields tuples that match `returnType`. A `terminate` method, when the class has one,

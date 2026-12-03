@@ -340,10 +340,14 @@ def test_reader_table_and_text(spark: SparkSession, df, tmp_path) -> None:
 
 
 def test_orc_and_unsupported_readers_and_writers(spark: SparkSession, df, tmp_path) -> None:
-    with pytest.raises(errors.PySparkException, match="orc"):
+    # S2-3: a named refusal (whatever the path), not an AttributeError.
+    refused = r"KRISHIV_UNSUPPORTED_FEATURE.*orc"
+    with pytest.raises(errors.UnsupportedOperationException, match=refused):
         df.write.orc(str(tmp_path / "o"))
-    with pytest.raises(errors.PySparkException, match="orc"):
-        spark.read.orc(str(tmp_path / "o")).collect()
+    with pytest.raises(errors.UnsupportedOperationException, match=refused):
+        spark.read.orc(str(tmp_path / "o"))
+    with pytest.raises(errors.UnsupportedOperationException, match=refused):
+        spark.read.format("orc").load(str(tmp_path))
     with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         df.write.xml(str(tmp_path / "x"))
     with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
@@ -371,7 +375,7 @@ def test_active_session() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["readStream", "streams", "tvf", "udtf"],
+    ["readStream", "streams", "tvf"],
 )
 def test_session_properties_the_engine_lacks_are_not_implemented(spark: SparkSession, name: str) -> None:
     with pytest.raises(errors.PySparkNotImplementedError, match="NOT_IMPLEMENTED"):
@@ -385,6 +389,12 @@ def test_spark_context_is_an_unsupported_attribute(spark: SparkSession) -> None:
     with pytest.raises(errors.UnsupportedFeatureAttributeError, match="KRISHIV_UNSUPPORTED_FEATURE"):
         _ = spark.sparkContext
     assert hasattr(spark, "sparkContext") is False
+
+
+def test_session_udtf_is_an_unsupported_attribute(spark: SparkSession) -> None:
+    with pytest.raises(errors.UnsupportedFeatureAttributeError, match="KRISHIV_UNSUPPORTED_FEATURE"):
+        _ = spark.udtf
+    assert hasattr(spark, "udtf") is False
 
 
 def test_write_stream_is_an_attribute_error_too(df) -> None:
