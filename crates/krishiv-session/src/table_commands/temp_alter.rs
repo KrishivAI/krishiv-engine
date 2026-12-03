@@ -4,9 +4,9 @@
 use super::*;
 
 impl Session {
-    /// `ALTER VIEW` of a temporary view; `None` when `name` is none (4.2.0 and 4.3.0 runs, goldens
-    /// `alter_view_*_temp`): `RENAME TO` renames it, `AS query` replaces its definition, and a view's
-    /// properties and schema binding mode are refused.
+    /// `ALTER VIEW` of a temporary view other than `RENAME TO`; `None` when `name` is none (4.2.0 and 4.3.0
+    /// runs, goldens `alter_view_*_temp`): `AS query` replaces its definition, and a view's properties and
+    /// schema binding mode are refused.
     pub(super) async fn alter_temp_view(
         &self,
         a: &AlterView,
@@ -22,15 +22,6 @@ impl Session {
             return Ok(None);
         }
         let operation = match &a.action {
-            AlterViewAction::RenameTo { name: to, .. } => {
-                return if global {
-                    self.rename_global_view(name, to, env).await.map(Some)
-                } else {
-                    self.rename_temp_view(&a.name, name, to, env)
-                        .await
-                        .map(Some)
-                };
-            }
             AlterViewAction::SetQuery {
                 query,
                 schema_binding: None,
@@ -71,9 +62,8 @@ impl Session {
         .into())
     }
 
-    /// `ALTER TABLE` of a temporary view; `None` when the table is none or the action is checked elsewhere:
-    /// `AlterTableRenameCommand` renames a temporary view before it checks the table's type, and its
-    /// properties belong to `ALTER VIEW`.
+    /// `ALTER TABLE .. SET|UNSET TBLPROPERTIES` of a temporary view, which belong to `ALTER VIEW`; `None`
+    /// when the table is none or for any other action.
     pub(super) async fn alter_table_of_temp_view(
         &self,
         a: &AlterTable,
@@ -81,9 +71,7 @@ impl Session {
     ) -> Result<Option<DataFrame>, KrishivError> {
         if !matches!(
             a.action,
-            AlterTableAction::RenameTo { .. }
-                | AlterTableAction::SetTblProperties(..)
-                | AlterTableAction::UnsetTblProperties { .. }
+            AlterTableAction::SetTblProperties(..) | AlterTableAction::UnsetTblProperties { .. }
         ) {
             return Ok(None);
         }
@@ -92,18 +80,10 @@ impl Session {
         if !global && !self.temp_entry_of(&name, env) {
             return Ok(None);
         }
-        let operation = match &a.action {
-            AlterTableAction::RenameTo { name: to, .. } => {
-                return if global {
-                    self.rename_global_view(&name, to, env).await.map(Some)
-                } else {
-                    self.rename_temp_view(&a.table, &name, to, env)
-                        .await
-                        .map(Some)
-                };
-            }
-            AlterTableAction::SetTblProperties(..) => "ALTER TABLE ... SET TBLPROPERTIES",
-            _ => "ALTER TABLE ... UNSET TBLPROPERTIES",
+        let operation = if matches!(a.action, AlterTableAction::SetTblProperties(..)) {
+            "ALTER TABLE ... SET TBLPROPERTIES"
+        } else {
+            "ALTER TABLE ... UNSET TBLPROPERTIES"
         };
         Err(krishiv_common::error::ExpectTableNotViewUseAlterView {
             operation: operation.to_owned(),

@@ -305,6 +305,10 @@ const OPEN: &[&str] = &[
     "alter_view_global_temp/11/3.5",
     "alter_view_global_temp/12/3.5",
     "alter_view_temp_shadows/7/3.5",
+    "alter_view_wrong_kind_written_database/1/3.5",
+    "alter_view_wrong_kind_written_database/2/3.5",
+    "alter_view_wrong_kind_written_database/3/3.5",
+    "alter_view_wrong_kind_written_database/4/3.5",
 ];
 
 fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
@@ -314,7 +318,9 @@ fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
 /// One golden step: success and rows, or the error class and every message parameter (values included).
 fn replay_step(s: &Session, dir: &std::path::Path, step: &serde_json::Value) -> Result<(), String> {
     // `{db}` is the Spark run's own database; Krishiv's is `default`.
-    let sql = &str_field(step, "sql").replace("{db}", "default");
+    let sql = &str_field(step, "sql")
+        .replace("{db}", "default")
+        .replace("{DB}", "DEFAULT");
     if let Some(path) = sql.strip_prefix("mkdir ") {
         std::fs::create_dir_all(dir.join(path)).map_err(|e| e.to_string())?;
         return Ok(());
@@ -441,6 +447,10 @@ fn unrun_database(text: &str) -> String {
         }
     }
     out.push_str(rest);
+    // The database as a statement wrote it in upper case (`{DB}`).
+    for n in (1..100).rev() {
+        out = out.replace(&format!("`C{n}`"), "`DEFAULT`");
+    }
     // `db=c19` (before 4.3 a database parameter is not quoted).
     match out.split_once('=') {
         Some((key, db))

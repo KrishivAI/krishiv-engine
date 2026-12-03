@@ -1094,6 +1094,12 @@ impl Session {
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
         let name = self.table_name(&a.name, &env)?;
+        if let AlterViewAction::RenameTo { name: to, .. } = &a.action {
+            self.check_new_name_parts(&a.name, to, &env)?;
+            if let Some(done) = self.rename_if_temporary(&a.name, &name, to, &env).await? {
+                return Ok(done);
+            }
+        }
         if let Some(done) = self.alter_temp_view(a, &name, &env, original, ids).await? {
             return Ok(done);
         }
@@ -1117,16 +1123,7 @@ impl Session {
             let table_name = if rename {
                 format!("`{}`", existing.name.replace('`', "``"))
             } else {
-                // The last part as written (`TBL`), not as stored.
-                match &a.name {
-                    DdlName::Parts(n) => quoted(
-                        &name.namespace,
-                        &n.parts
-                            .last()
-                            .map_or(name.name.clone(), |p| p.value.clone()),
-                    ),
-                    _ => name.quoted(),
-                }
+                written_view_target(&a.name, &name)
             };
             // One operation per action (`AstBuilder` `createUnresolvedView` callers); `AS` and
             // `WITH SCHEMA` have no `ALTER TABLE` form to point at.
@@ -1282,6 +1279,14 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
+        if let AlterTableAction::RenameTo { name: to, .. } = &a.action {
+            // `AlterTableRenameCommand` renames a temporary view before it checks the table's type.
+            self.check_new_name_parts(&a.table, to, &env)?;
+            let name = self.table_name(&a.table, &env)?;
+            if let Some(done) = self.rename_if_temporary(&a.table, &name, to, &env).await? {
+                return Ok(done);
+            }
+        }
         if let Some(done) = self.alter_table_of_temp_view(a, &env).await? {
             return Ok(done);
         }
@@ -1931,6 +1936,7 @@ mod resolve_column;
 mod temp_alter;
 use crate::catalog::TempRename;
 use partition_fields::partition_fields;
+use rename::written_view_target;
 use resolve_column::resolve_column;
 mod provider;
 pub(crate) use provider::short_provider;

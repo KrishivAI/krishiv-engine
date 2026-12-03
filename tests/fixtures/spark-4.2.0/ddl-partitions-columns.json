@@ -1932,6 +1932,227 @@
      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `tw` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`builtin`, `system`.`session`, `spark_catalog`.`c36`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [tw], [], false\n"
     }
    ]
+  },
+  {
+   "name": "alter_rename_three_parts",
+   "steps": [
+    {
+     "sql": "create table t3(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create view pv3 as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "create temporary view tv3p as select 1 as a",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter table t3 rename to spark_catalog.{db}.y",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`spark_catalog`.`c37`.`y`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `spark_catalog`.`c37`.`y` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter view pv3 rename to spark_catalog.{db}.w",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`spark_catalog`.`c37`.`w`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `spark_catalog`.`c37`.`w` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter view tv3p rename to spark_catalog.{db}.w",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`spark_catalog`.`c37`.`w`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `spark_catalog`.`c37`.`w` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter table tv3p rename to spark_catalog.{db}.w",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`spark_catalog`.`c37`.`w`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `spark_catalog`.`c37`.`w` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter view tv3p rename to a.b.c.d",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`a`.`b`.`c`.`d`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `a`.`b`.`c`.`d` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter table t3 rename to a.b.c.d",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`a`.`b`.`c`.`d`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `a`.`b`.`c`.`d` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter table t3 rename to spark_catalog.nodb.y",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`spark_catalog`.`nodb`.`y`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `spark_catalog`.`nodb`.`y` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter view t3 rename to spark_catalog.{db}.x",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`spark_catalog`.`c37`.`x`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `spark_catalog`.`c37`.`x` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter table pv3 rename to spark_catalog.{db}.x",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`spark_catalog`.`c37`.`x`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `spark_catalog`.`c37`.`x` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter table nothing rename to spark_catalog.{db}.x",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`nothing`",
+      "searchPath=[`system`.`session`, `spark_catalog`.`c37`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nothing` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`session`, `spark_catalog`.`c37`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 12;\n'RenameTable [spark_catalog, c37, x], false\n+- 'UnresolvedTableOrView [nothing], ALTER TABLE ... RENAME TO, true, Ddl\n"
+    },
+    {
+     "sql": "alter view nothing rename to a.b.c",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "params": [
+      "relationName=`nothing`",
+      "searchPath=[`system`.`session`, `spark_catalog`.`c37`]"
+     ],
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nothing` cannot be found. Verify the spelling and correctness of the schema and catalog.\nSearch path: [`system`.`session`, `spark_catalog`.`c37`].\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS. SQLSTATE: 42P01; line 1 pos 11;\n'RenameTable [a, b, c], true\n+- 'UnresolvedTableOrView [nothing], ALTER VIEW ... RENAME TO, true, Ddl\n"
+    },
+    {
+     "sql": "select count(*) from t3",
+     "ok": true,
+     "rows": [
+      "0"
+     ]
+    },
+    {
+     "sql": "select count(*) from pv3",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "select * from tv3p",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "drop view tv3p",
+     "ok": true,
+     "rows": []
+    }
+   ]
+  },
+  {
+   "name": "alter_view_wrong_kind_written_database",
+   "steps": [
+    {
+     "sql": "create table tbl(a int) using parquet",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "alter view {DB}.TBL set tblproperties ('a'='b')",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... SET TBLPROPERTIES",
+      "tableName=`spark_catalog`.`C38`.`TBL`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `spark_catalog`.`C38`.`TBL` does not support ALTER VIEW ... SET TBLPROPERTIES. Please use ALTER TABLE instead. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view spark_catalog.{DB}.Tbl unset tblproperties ('a')",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... UNSET TBLPROPERTIES",
+      "tableName=`spark_catalog`.`C38`.`Tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `spark_catalog`.`C38`.`Tbl` does not support ALTER VIEW ... UNSET TBLPROPERTIES. Please use ALTER TABLE instead. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view {DB}.TBL as select 2",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... AS",
+      "tableName=`spark_catalog`.`C38`.`TBL`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE] The table `spark_catalog`.`C38`.`TBL` does not support ALTER VIEW ... AS.  SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view {DB}.tbl rename to w",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW",
+      "tableName=`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `tbl` does not support ALTER VIEW. Please use ALTER TABLE instead. SQLSTATE: 42809"
+    }
+   ]
   }
  ]
 }

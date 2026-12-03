@@ -4,6 +4,50 @@
 use super::*;
 
 impl Session {
+    /// A new name of more than two parts is refused on every `RENAME TO` whose old name exists, before the
+    /// old name's kind is looked at (runs of 3.5.7 to 4.3.0); a missing old name is reported first.
+    pub(super) fn check_new_name_parts(
+        &self,
+        from: &DdlName,
+        to: &DdlName,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
+        let DdlName::Parts(n) = to else {
+            return Ok(());
+        };
+        if n.parts.len() <= 2 {
+            return Ok(());
+        }
+        let name = self.table_name(from, env)?;
+        let stored = self.state.catalog.store.table(&name.namespace, &name.name);
+        if stored.is_none() && !self.temp_entry_of(&name, env) && !self.global_entry_of(&name, env)
+        {
+            return Ok(());
+        }
+        Err(krishiv_common::error::IdentifierTooManyNameParts {
+            identifier: written_parts(to).unwrap_or_default(),
+            limit: "2".to_owned(),
+        }
+        .into())
+    }
+
+    /// `ALTER VIEW|TABLE tv RENAME TO` of a temporary view, local or global; `None` when `name` is none.
+    pub(super) async fn rename_if_temporary(
+        &self,
+        from: &DdlName,
+        name: &TableName,
+        to: &DdlName,
+        env: &QueryEnv,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        if self.global_entry_of(name, env) {
+            return self.rename_global_view(name, to, env).await.map(Some);
+        }
+        if self.temp_entry_of(name, env) {
+            return self.rename_temp_view(from, name, to, env).await.map(Some);
+        }
+        Ok(None)
+    }
+
     /// A rename into another database: Spark 4.3 gave the error its own class and quotes both names (a run of
     /// 4.2.0 and 4.3.0); before it, `_LEGACY_ERROR_TEMP_1073`.
     pub(super) fn database_mismatch(&self, db: &str, new_db: &str) -> KrishivError {
@@ -24,7 +68,7 @@ impl Session {
 
     /// `ALTER VIEW|TABLE tv RENAME TO name` of a temporary view (`SessionCatalog.renameTable`, Spark 4.3.0): the
     /// databases are compared first, then a name written with a database is refused, then a taken name.
-    pub(super) async fn rename_temp_view(
+    async fn rename_temp_view(
         &self,
         from: &DdlName,
         name: &TableName,
@@ -76,22 +120,12 @@ impl Session {
     /// `ALTER VIEW global_temp.gv RENAME TO name` (`SessionCatalog.renameTable` reaches
     /// `GlobalTempViewManager.rename`): the new name stays in `global_temp`; one written with another database is
     /// the database mismatch, a taken name is refused.
-    pub(super) async fn rename_global_view(
+    async fn rename_global_view(
         &self,
         name: &TableName,
         to: &DdlName,
         env: &QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
-        // A global temporary view's new name takes a database at most (4.3.0 run).
-        if let DdlName::Parts(n) = to
-            && n.parts.len() > 2
-        {
-            return Err(krishiv_common::error::IdentifierTooManyNameParts {
-                identifier: written_parts(to).unwrap_or_default(),
-                limit: "2".to_owned(),
-            }
-            .into());
-        }
         let target = self.table_name(to, env)?;
         if !target.bare
             && !target
@@ -114,4 +148,16 @@ impl Session {
             .into()),
         }
     }
+}
+
+/// The table a wrong-kind `ALTER VIEW` refusal names: Spark prints the database and the table as the statement
+/// wrote them, and the current database when it wrote none.
+pub(super) fn written_view_target(written: &DdlName, name: &TableName) -> String {
+    let DdlName::Parts(n) = written else {
+        return name.quoted();
+    };
+    let mut parts = n.parts.iter().rev().map(|p| p.value.clone());
+    let table = parts.next().unwrap_or_else(|| name.name.clone());
+    let namespace = parts.next().unwrap_or_else(|| name.namespace.clone());
+    quoted(&namespace, &table)
 }
