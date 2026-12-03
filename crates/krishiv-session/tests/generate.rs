@@ -198,14 +198,13 @@ fn the_argument_must_be_an_array_or_a_map_and_the_aliases_must_fit() {
         error_of(&s, "select explode(array(1), array(2))").error_class(),
         ErrorClass::WrongNumArgsWithoutSuggestion
     );
-    // Other generators are not lowered yet.
+    // `stack` is a lateral generator too: two rows of one column per outer row.
     assert_eq!(
-        error_of(
+        rows(
             &s,
-            "select * from values (1) as t(a) lateral view stack(2, 1, 2) g"
-        )
-        .error_class(),
-        ErrorClass::KrishivUnsupportedFeature
+            "select * from values (1) as t(a) lateral view stack(2, 1, 2) g order by 2"
+        ),
+        table(&[&["1", "1"], &["1", "2"]])
     );
 }
 
