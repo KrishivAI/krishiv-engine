@@ -35,6 +35,7 @@ mod hashing;
 mod hll;
 mod hof;
 mod json;
+mod kll;
 mod leakproof;
 mod map;
 mod math;
@@ -47,6 +48,7 @@ mod text;
 mod theta;
 mod time;
 mod time_window;
+mod tuple;
 mod url;
 mod variant;
 mod vector;
@@ -224,6 +226,9 @@ pub enum Aggregate {
     /// `bitmap_and_agg(bitmap)` (Spark 4.1): the bitwise AND of the non-NULL
     /// bitmaps; never NULL (4,096 `0xFF` bytes for no input).
     BitmapAndAgg,
+    /// `count_min_sketch(x, eps, confidence, seed)`: the serialized count-min sketch of the non-NULL values;
+    /// never NULL.
+    CountMinSketch,
     /// `hll_sketch_agg(x[, lgConfigK])`: an HLL sketch of the non-NULL values; never NULL.
     HllSketchAgg,
     /// `hll_union_agg(sketch[, allowDifferentLgConfigK])`: the union of HLL sketches; never NULL.
@@ -234,6 +239,30 @@ pub enum Aggregate {
     ThetaUnionAgg,
     /// `theta_intersection_agg(sketch)` (Spark 4.1): the intersection of Theta sketches; never NULL.
     ThetaIntersectionAgg,
+    /// `kll_sketch_agg_bigint(x[, k])`: a KLL sketch of the non-NULL integral values; never NULL.
+    KllSketchAggBigint,
+    /// `kll_sketch_agg_float(x[, k])`.
+    KllSketchAggFloat,
+    /// `kll_sketch_agg_double(x[, k])`.
+    KllSketchAggDouble,
+    /// `kll_merge_agg_bigint(sketch[, k])`: the merge of the non-NULL sketches; never NULL.
+    KllMergeAggBigint,
+    /// `kll_merge_agg_float(sketch[, k])`.
+    KllMergeAggFloat,
+    /// `kll_merge_agg_double(sketch[, k])`.
+    KllMergeAggDouble,
+    /// `tuple_sketch_agg_double(key, summary[, lgNomEntries[, mode]])`: a compact Tuple sketch of double summaries; never NULL.
+    TupleSketchAggDouble,
+    /// `tuple_sketch_agg_integer(key, summary[, lgNomEntries[, mode]])`.
+    TupleSketchAggInteger,
+    /// `tuple_union_agg_double(sketch[, lgNomEntries[, mode]])`: the union of Tuple sketches; never NULL.
+    TupleUnionAggDouble,
+    /// `tuple_union_agg_integer(sketch[, lgNomEntries[, mode]])`.
+    TupleUnionAggInteger,
+    /// `tuple_intersection_agg_double(sketch[, mode])`: the intersection of Tuple sketches; never NULL.
+    TupleIntersectionAggDouble,
+    /// `tuple_intersection_agg_integer(sketch[, mode])`.
+    TupleIntersectionAggInteger,
 }
 
 /// A built-in function.
