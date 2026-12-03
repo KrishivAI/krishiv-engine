@@ -987,6 +987,62 @@ mod tests {
         }
     }
 
+    /// A native Rust UDF is no registration a persisted function is stored from.
+    #[cfg(feature = "unstable-ir")]
+    #[test]
+    fn drop_function_keeps_a_stored_function_under_a_native_udf_name() {
+        let s = crate::Session::new().unwrap();
+        let hook = Arc::new(Stored(Mutex::new(vec!["native".to_owned()])));
+        s.set_persisted_functions(Arc::clone(&hook) as Arc<dyn PersistedFunctions>);
+        s.register_udf(Native).unwrap();
+        let refused =
+            futures::executor::block_on(s.sql("DROP FUNCTION native")).expect_err("native");
+        assert_eq!(
+            refused.error_class().name(),
+            "EXPECT_PERSISTENT_FUNCTION_NOT_TEMP"
+        );
+        assert_eq!(*hook.0.lock().unwrap(), ["native"]);
+    }
+
+    #[cfg(feature = "unstable-ir")]
+    #[derive(Debug)]
+    struct Native;
+
+    #[cfg(feature = "unstable-ir")]
+    impl crate::ScalarUdf for Native {
+        fn name(&self) -> &str {
+            "native"
+        }
+
+        fn version(&self) -> u32 {
+            1
+        }
+
+        fn signature(&self) -> &crate::Signature {
+            static SIGNATURE: std::sync::OnceLock<crate::Signature> = std::sync::OnceLock::new();
+            SIGNATURE.get_or_init(|| crate::Signature::Exact(Vec::new()))
+        }
+
+        fn return_field(
+            &self,
+            _: &[crate::ArgField],
+        ) -> Result<crate::ReturnField, crate::UdfError> {
+            Ok(crate::ReturnField {
+                data_type: DataType::Integer,
+                nullable: false,
+            })
+        }
+
+        fn invoke(
+            &self,
+            _: &[crate::UdfArg<'_>],
+            rows: usize,
+            _: &crate::InvokeContext,
+        ) -> Result<arrow_array::ArrayRef, crate::UdfError> {
+            Ok(Arc::new(arrow_array::Int32Array::from(vec![1; rows])))
+        }
+    }
+
     /// An inline UDTF's encoded name carries its definition, return type nullability included; another
     /// version or a scalar kind is no UDTF name.
     #[test]
