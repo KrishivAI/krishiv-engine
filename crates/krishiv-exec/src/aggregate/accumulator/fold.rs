@@ -1217,6 +1217,15 @@ impl Accumulator {
     }
 }
 
+/// The columns of a nested pick: `set`, `null`, the heap total, bytes and values.
+type PickState<'a> = (
+    &'a mut [bool],
+    &'a mut [bool],
+    &'a mut usize,
+    &'a mut [usize],
+    &'a mut [Option<ArrayRef>],
+);
+
 /// Makes row `i` of `a` the pick of group `g`: one row copied out of the
 /// batch, its views compacted, and the group's byte count updated.
 fn store_nested_pick(
@@ -1224,14 +1233,8 @@ fn store_nested_pick(
     i: usize,
     g: usize,
     is_valid: bool,
-    (set, null, heap, bytes, values): (
-        &mut [bool],
-        &mut [bool],
-        &mut usize,
-        &mut [usize],
-        &mut [Option<ArrayRef>],
-    ),
-) -> Result<(), ExecError> {
+    (set, null, heap, bytes, values): PickState<'_>,
+) -> Result<()> {
     set[g] = true;
     null[g] = !is_valid;
     let owned = if is_valid {
