@@ -110,6 +110,12 @@ pub struct JsonOptions {
     pub allow_non_numeric_numbers: bool,
     /// `sortKeys` (a `to_json` writer flag).
     pub sort_keys: bool,
+    /// `pretty` (a `to_json` writer flag): Jackson's default pretty printer
+    /// (two-space indented objects, `" : "`, arrays on one line as `[ 1, 2 ]`).
+    pub pretty: bool,
+    /// `writeNonAsciiCharacterAsCodePoint` (a `to_json` writer flag): every
+    /// character past U+007F is written as `\uXXXX` UTF-16 escapes.
+    pub escape_non_ascii: bool,
     /// `ignoreNullFields` (a `to_json` writer flag, Spark's default):
     /// struct fields that are `NULL` are not written.
     pub ignore_null_fields: bool,
@@ -260,18 +266,8 @@ impl JsonOptions {
                 "multiline" | "useunsaferow" => {
                     flag(name, value)?;
                 }
-                // `to_json` honours these two (`JacksonGenerator`: a pretty
-                // printer, `\uXXXX` past 0x7F); not implemented, so `true`
-                // is refused for a write rather than ignored. `from_json`
-                // and `schema_of_json` never write: only the value is checked.
-                "pretty" | "writenonasciicharacterascodepoint" => {
-                    if flag(name, value)? && writing {
-                        return Err(KrishivUnsupportedFeature {
-                            feature: format!("to_json with the option {name}=true"),
-                        }
-                        .into());
-                    }
-                }
+                "pretty" => out.pretty = flag(name, value)?,
+                "writenonasciicharacterascodepoint" => out.escape_non_ascii = flag(name, value)?,
                 "mode" => {
                     out.mode = match value.to_ascii_uppercase().as_str() {
                         "FAILFAST" => ParseMode::FailFast,
@@ -335,19 +331,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn to_json_refuses_the_writer_options_it_does_not_implement() {
+    fn pretty_and_the_code_point_escape_are_writer_flags() {
         for name in ["pretty", "writeNonAsciiCharacterAsCodePoint"] {
             let on = BTreeMap::from([(name.to_owned(), "TRUE".to_owned())]);
-            let e = JsonOptions::from_map_for_write(&on, false).unwrap_err();
+            let o = JsonOptions::from_map_for_write(&on, false).unwrap();
             assert_eq!(
-                e.error_class(),
-                krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
-                "{name}"
+                (o.pretty, o.escape_non_ascii),
+                (name == "pretty", name != "pretty")
             );
-            // A read never writes; `false` is the default.
-            JsonOptions::from_map_with(&on, false).unwrap();
             let off = BTreeMap::from([(name.to_owned(), "false".to_owned())]);
-            JsonOptions::from_map_for_write(&off, false).unwrap();
+            let o = JsonOptions::from_map_for_write(&off, false).unwrap();
+            assert!(!o.pretty && !o.escape_non_ascii);
             // A value that is not a boolean fails first, as in Spark.
             let bad = BTreeMap::from([(name.to_owned(), "yes".to_owned())]);
             let e = JsonOptions::from_map_for_write(&bad, false).unwrap_err();
