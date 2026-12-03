@@ -57,10 +57,11 @@ def test_capped_command_is_a_scope_around_taskset():
 def test_read_queries_and_only(entry: Path):
     assert cq.read_queries(entry / "queries.sql") == ["SELECT 1", "SELECT boom", "SELECT 3", "SELECT silent"]
     assert cq.parse_only(None, 4) == [0, 1, 2, 3]
-    assert cq.parse_only("3, q1-2,2", 4) == [2, 0, 1]
-    assert cq.parse_only("q33-q35", 43) == [32, 33, 34]
-    for bad in ("0", "5", "3-2"):
-        with pytest.raises(ValueError, match=r"outside 1\.\.4"):
+    assert cq.parse_only("3, q1-2,2", 4) == [3, 1, 2]
+    assert cq.parse_only("q32-q34", 43) == [32, 33, 34]
+    assert cq.parse_only("0,42", 43) == [0, 42]
+    for bad in ("4", "5", "3-2"):
+        with pytest.raises(ValueError, match=r"outside 0\.\.3"):
             cq.parse_only(bad, 4)
 
 
@@ -155,9 +156,9 @@ def test_render_marks_differing_and_unlocated_tries():
         "probe": {"sql": "SELECT 1", "runs": 2, "failed": 2},
     }
     text = cq.render(rec)
-    assert "| q01 | 2.000 | 1.500 | finished | 1.00 | 2.00 | - | 0.500 |" in text
-    assert "| q02 | 1.000 | - | differs | 1.00 | 2.00 | 3.00 | 0.500 |" in text
-    assert "| q01 | - | - | killed 2/2 |" in text
+    assert "| q00 | 2.000 | 1.500 | finished | 1.00 | 2.00 | - | 0.500 |" in text
+    assert "| q01 | 1.000 | - | differs | 1.00 | 2.00 | 3.00 | 0.500 |" in text
+    assert "| q00 | - | - | killed 2/2 |" in text
     assert text.count("**1 of 2**") == 1
     assert "**0 of 2**" in text
     assert "without a located scope" in text
@@ -277,10 +278,28 @@ def _args(entry: Path, out: Path, *more: str) -> list[str]:
     return ["--entry", str(entry), "--out", str(out), "--tries", "2", "--probe", "1", *more]
 
 
+def test_a_query_has_one_name_in_both_clickbench_reports(tmp_path: Path):
+    """The quick form, the same-box report and the kept answers name a query alike: the page's number, from 0."""
+    from krishiv_bench import clickbench_answers
+
+    assert cq.query_label is clickbench_answers.query_label
+    assert [cq.query_label(q) for q in (0, 18, 42)] == ["q00", "q18", "q42"]
+    (picked,) = cq.parse_only("18", 43)
+    # The same-box side: the one answer file kept under that name is the one query `compare` can read.
+    for name in ("duckdb-parquet", "krishiv"):
+        (tmp_path / "answers" / name).mkdir(parents=True)
+        (tmp_path / "answers" / name / "q18.txt").write_text("1\n")
+    verdicts = clickbench_answers.compare(tmp_path, ["duckdb-parquet", "krishiv"], "duckdb-parquet", 43)["krishiv"]
+    assert [q for q, v in enumerate(verdicts) if v != "-"] == [picked]
+    # The quick side: the row of the query `--only 18` picked.
+    rec = {"entry": "/e", "cpus": "0-1", "tries": 1, "cold": cq.COLD_LABEL, "legs": {"4g": {str(picked): [_try()]}}}
+    assert "| q18 |" in cq.render(rec)
+
+
 def test_run_writes_json_and_markdown(entry: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(cq, "evict_page_cache", lambda p: {"files": 1, "bytes": 64})
     ap_args = cq.argparse.Namespace(
-        entry=str(entry), queries=None, data=None, caps="4g, 2g", cpus="0-1", only="1-3", tries=2, timeout=0,
+        entry=str(entry), queries=None, data=None, caps="4g, 2g", cpus="0-1", only="0-2", tries=2, timeout=0,
         scratch=str(tmp_path / "spill"), probe=1, out=str(tmp_path / "out"),
     )  # fmt: skip
     rec = cq.run(ap_args, plain, no_scope)
@@ -293,11 +312,11 @@ def test_run_writes_json_and_markdown(entry: Path, tmp_path: Path, monkeypatch: 
     assert "load_after" in saved
     assert saved["legs"]["4g"]["0"][0]["spill_bytes"] == 0
     md = Path(rec["path"]).with_suffix(".md").read_text()
-    assert "| q02 | - | - | failed 2/2 |" in md
+    assert "| q01 | - | - | failed 2/2 |" in md
     assert md.count("**2 of 3**") == 2
 
     (entry / "hits.parquet").unlink()
-    ap_args.probe, ap_args.only, ap_args.caps, ap_args.scratch = 0, "1", "1g", None
+    ap_args.probe, ap_args.only, ap_args.caps, ap_args.scratch = 0, "0", "1g", None
     ap_args.out = str(tmp_path / "out2")
     again = cq.run(ap_args, plain, no_scope)
     assert again["cold"].startswith("none")
@@ -309,7 +328,7 @@ def test_main_refuses_bad_input(entry: Path, tmp_path: Path, capsys: pytest.Capt
     for argv, word in (
         (["--entry", str(tmp_path)], "no query script"),
         (_args(entry, tmp_path, "--tries", "0"), "at least 1"),
-        (_args(entry, tmp_path / "o", "--only", "9"), "outside 1..4"),
+        (_args(entry, tmp_path / "o", "--only", "4"), "outside 0..3"),
     ):
         with pytest.raises(SystemExit):
             cq.main(argv)
@@ -336,7 +355,7 @@ needs_scopes = pytest.mark.skipif(
 
 @needs_scopes
 def test_main_runs_a_real_scope(entry: Path, tmp_path: Path, capsys: pytest.CaptureFixture):
-    assert cq.main(_args(entry, tmp_path / "o", "--caps", "256m", "--cpus", "0", "--only", "1,3")) == 0
+    assert cq.main(_args(entry, tmp_path / "o", "--caps", "256m", "--cpus", "0", "--only", "0,2")) == 0
     out = capsys.readouterr()
     assert "## Cap 256m" in out.out
     assert "**2 of 2**" in out.out

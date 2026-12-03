@@ -278,13 +278,22 @@ def verdict(ours: Answer | None, base: Answer | None) -> str:
     return "same" if rows_equal(ours.rows, base.rows, min(clips) if clips else None) else "differs"
 
 
+def query_label(q: int) -> str:
+    """The name of query ``q`` in every ClickBench report and kept file here: ``q00``..``q42``.
+
+    It is the page's number (``Q0``..``Q42``), the line of ``queries.sql`` counted from 0 with blank lines
+    skipped. The board driver's ``result.csv`` counts the same queries from 1.
+    """
+    return f"q{q:02d}"
+
+
 def compare(out: Path, entries: list[str], base: str, n: int) -> dict[str, list[str]]:
     """Per entry other than ``base``, the verdict of each of the ``n`` queries against ``base``."""
     result: dict[str, list[str]] = {name: [] for name in entries if name != base}
     for q in range(n):
         texts = {}
         for name in entries:
-            path = out / "answers" / name / f"q{q:02d}.txt"
+            path = out / "answers" / name / f"{query_label(q)}.txt"
             texts[name] = path.read_text(errors="replace") if path.is_file() else None
         base_text = texts.get(base)
         base_answer = None if base_text is None else read_answer(base, base_text)

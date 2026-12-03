@@ -86,8 +86,12 @@ if [[ ! -d $board ]]; then
 fi
 sed -i "s/^export RUN_SOLUTIONS=.*/export RUN_SOLUTIONS=\"${solutions[*]}\"/" "$board/run.conf"
 for s in "${solutions[@]}"; do
-  # Each setup script makes the solution's virtualenv <solution>/py-<solution>; one that exists is kept.
-  [[ -d $board/$s/py-$s ]] || box 4g "./$s/setup-$s.sh"
+  # A setup that ended well leaves <solution>/.setup-done and is kept. The virtualenv <solution>/py-<solution>
+  # alone does not say so: the setup scripts make it before they install, so a setup that failed half way has one.
+  if [[ ! -e $board/$s/.setup-done ]]; then
+    box 4g "./$s/setup-$s.sh"
+    touch "$board/$s/.setup-done"
+  fi
 done
 
 # one <task> <generator> <data set> <nrow,k,na,sort> <generator arguments...>

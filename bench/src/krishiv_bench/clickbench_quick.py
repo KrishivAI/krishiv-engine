@@ -37,7 +37,7 @@ The startup probe runs ``SELECT 1`` through the same script (no cap, no CPU pinn
 time and the entry's own seconds: their difference is what every one of the board's 129 timed tries pays before the
 clock of the query starts counting in our favour or not at all.
 
-    python -m krishiv_bench.clickbench_quick --entry <dir> [--caps 4g,2g] [--cpus 0-1] [--only 19,29,33-35]
+    python -m krishiv_bench.clickbench_quick --entry <dir> [--caps 4g,2g] [--cpus 0-1] [--only 18,28,32-34]
         [--tries 3] [--timeout 600] [--scratch <spill dir>] [--probe 10] [--out <dir>]
 """
 
@@ -57,6 +57,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from .clickbench_answers import query_label
 from .memcap import GIB, classify, find_cgroup, monitor, scope_command
 from .resources import evict_page_cache
 from .sizes import parse_size
@@ -135,16 +136,16 @@ def read_queries(path: Path) -> list[str]:
 
 
 def parse_only(text: str | None, n: int) -> list[int]:
-    """``"19,29,33-35"`` as zero-based indexes into ``n`` queries (numbers are the board's, from 1)."""
+    """``"18,28,32-34"`` as indexes into ``n`` queries: the page's numbers (``Q0``..``Q42``), from 0."""
     if not text:
         return list(range(n))
     picked: list[int] = []
     for part in text.split(","):
         lo, _, hi = part.strip().lower().lstrip("q").partition("-")
         first, last = int(lo), int(hi.lstrip("q") or lo)
-        if not 1 <= first <= last <= n:
-            raise ValueError(f"query range {part!r} is outside 1..{n}")
-        picked += [i - 1 for i in range(first, last + 1) if i - 1 not in picked]
+        if not 0 <= first <= last < n:
+            raise ValueError(f"query range {part!r} is outside 0..{n - 1}")
+        picked += [i for i in range(first, last + 1) if i not in picked]
     return picked
 
 
@@ -348,7 +349,7 @@ def render(rec: dict) -> str:
             peak = max(t["peak_cgroup_bytes"] for t in tries)
             spills = [t["spill_bytes"] for t in tries if t["spill_bytes"] is not None]
             lines.append(
-                f"| q{q + 1:02d} | {_s(cold)} | {_s(hot)} | {status} | {_gib(rss)} | {_gib(peak)} "
+                f"| {query_label(q)} | {_s(cold)} | {_s(hot)} | {status} | {_gib(rss)} | {_gib(peak)} "
                 f"| {_gib(max(spills)) if spills else '-'} | {_s(tries[0]['cpu_s'])} |"
             )
         lines += ["", f"Finished with one answer: **{done} of {len(per)}**."]
@@ -409,13 +410,13 @@ def run(a: argparse.Namespace, wrap: Wrap = capped_command, locate: Callable = f
                 a.cpus,
                 a.tries,
                 a.timeout or None,
-                work / cap / f"q{q + 1:02d}",
+                work / cap / query_label(q),
                 data if data.exists() else None,
                 Path(a.scratch) if a.scratch else None,
                 wrap,
                 locate,
             )
-            print(f"{cap} q{q + 1:02d}: {query_status(per[q])} {cold_hot(per[q])}", file=sys.stderr, flush=True)
+            print(f"{cap} {query_label(q)}: {query_status(per[q])} {cold_hot(per[q])}", file=sys.stderr, flush=True)
             rec["legs"][cap] = {str(k): v for k, v in per.items()}
             rec["board_result"][cap] = board_result(per, len(queries))
             path.write_text(json.dumps(rec, indent=1))  # after every query: a long run that dies keeps what it has
@@ -433,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data", help="file or directory evicted before each first try (default <entry>/hits.parquet)")
     ap.add_argument("--caps", default=DEFAULT_CAPS, help=f"memory caps, run in this order (default {DEFAULT_CAPS})")
     ap.add_argument("--cpus", default=DEFAULT_CPUS, help=f"taskset CPU list (default {DEFAULT_CPUS})")
-    ap.add_argument("--only", help="board query numbers: 19,29,33-35 (default all)")
+    ap.add_argument("--only", help="query numbers as on the page, from 0: 18,28,32-34 (default all)")
     ap.add_argument("--tries", type=int, default=3)
     ap.add_argument("--timeout", type=float, default=0, help="seconds per try; 0 = none, as the board")
     ap.add_argument("--scratch", help="the engine's spill directory, sampled for its peak size")

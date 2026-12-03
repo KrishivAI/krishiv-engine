@@ -813,9 +813,12 @@ scope:
 
 ```bash
 uv run python -m krishiv_bench.clickbench_quick --entry <entry dir> --out <dir>        # 4g then 2g, CPUs 0-1, 3 tries
-uv run python -m krishiv_bench.clickbench_quick --entry <entry dir> --caps 4g --only 19,29,33-35 --scratch <spill dir>
+uv run python -m krishiv_bench.clickbench_quick --entry <entry dir> --caps 4g --only 18,28,32-34 --scratch <spill dir>
 ```
 
+* **Query numbers** are the page's (`Q0`..`Q42`: the line of `queries.sql` counted from 0, blank lines skipped),
+  written `q00`..`q42` in the report, the directories and `--only`. `clickbench_samebox` and its kept answers use the
+  same names. The board driver's `result.csv` counts the same queries from 1.
 * **Scope**: `systemd-run --user --scope -p MemoryMax=<cap> -p MemorySwapMax=0 -- taskset -c <cpus> <entry>/query`.
   No engine memory setting is passed: the entry's defaults decide. `--timeout` is off by default, as on the board.
 * **An entry with a server** (the board's `BENCH_RESTARTABLE`, `yes` unless the entry's `benchmark.sh` sets it to
@@ -863,7 +866,8 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
   `<entry>.log` (the driver's output), `<entry>.err`, `<entry>.result.csv`; `samebox.log` has the checkout's commit,
   CPUs, memory and the load before and after each entry.
 * **Answers**: the driver discards what a query prints, so after an entry's run each query runs once more and its text
-  is kept in `answers/<entry>/qNN.txt` (`CB_ANSWERS=0` skips this). An entry whose `benchmark.sh` sets
+  is kept in `answers/<entry>/qNN.txt` (`q00`..`q42`, the page's `Q0`..`Q42`, as in the report and in
+  `clickbench_quick`; `CB_ANSWERS=0` skips this). An entry whose `benchmark.sh` sets
   `BENCH_DURABLE=no` (polars) has lost its data file by then, so this pass needs `CB_HITS` and runs `./load` again.
   The report compares each entry's answers with the base entry's (`krishiv_bench.clickbench_answers`, one reader per
   output form: DuckDB's box, Polars' frame and Python values, the `+---+` tables of datafusion-cli and Spark, our

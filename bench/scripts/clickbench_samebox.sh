@@ -15,6 +15,8 @@
 #   CB_ENTRIES            entries in run order (default: duckdb-parquet polars datafusion spark krishiv); the
 #                         arguments after <out dir> replace it
 #   CB_KRISHIV_ENTRY      our entry directory; copied into the checkout as krishiv/ before the run
+#                         (refused unless it has an executable benchmark.sh and query; the checkout's own
+#                         krishiv/ may be named and is then used as it is)
 #   CB_MACHINE            label of this box in the JSONs and the report (default: samebox)
 #   CB_PUBLISHED_MACHINE  published files to calibrate against (default: c6a.4xlarge; empty: no calibration)
 #   CB_BASE               entry the ratios are taken against (default: duckdb-parquet)
@@ -68,8 +70,19 @@ if awk -v l="$load" -v m="$max_load" 'BEGIN { exit !(l > m) }'; then
 fi
 
 if [ -n "${CB_KRISHIV_ENTRY:-}" ]; then
-  rm -rf "$checkout/krishiv"
-  cp -a "$CB_KRISHIV_ENTRY" "$checkout/krishiv"
+  # Checked before anything in the checkout is touched: a mistyped path must not cost the copy already there.
+  if [ ! -d "$CB_KRISHIV_ENTRY" ] || [ ! -x "$CB_KRISHIV_ENTRY/benchmark.sh" ] || [ ! -x "$CB_KRISHIV_ENTRY/query" ]; then
+    echo "CB_KRISHIV_ENTRY=$CB_KRISHIV_ENTRY is not an entry directory (benchmark.sh and query, executable): nothing was run" >&2
+    exit 3
+  fi
+  # The entry may already be the checkout's own krishiv/ (a second run): then there is nothing to copy.
+  if [ "$(realpath "$CB_KRISHIV_ENTRY")" != "$(realpath -m "$checkout/krishiv")" ]; then
+    staged="$checkout/.krishiv.staged.$$"
+    rm -rf "$staged"
+    cp -a "$CB_KRISHIV_ENTRY" "$staged"
+    rm -rf "$checkout/krishiv"
+    mv "$staged" "$checkout/krishiv"
+  fi
 fi
 
 export BENCH_CONCURRENT_DURATION=${BENCH_CONCURRENT_DURATION:-0}
@@ -110,6 +123,8 @@ answers() {
     ./load >/dev/null 2>&1 || note "answers entry=$entry load failed"
   fi
   while IFS= read -r query || [ -n "$query" ]; do
+    # The driver skips blank lines, so they take no number here either.
+    [ -z "$query" ] && continue
     local file
     file=$(printf '%s/q%02d.txt' "$dir" "$n")
     printf '%s\n' "$query" | ./query >"$file" 2>/dev/null || rm -f "$file"

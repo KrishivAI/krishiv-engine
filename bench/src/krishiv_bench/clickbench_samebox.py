@@ -275,7 +275,8 @@ def render(
     lines.append("")
     rows = []
     for q in range(n):
-        rows.append([f"q{q:02d}"] + [f"{_s(cols['cold'][name][q])} / {_s(cols['hot'][name][q])}" for name in names])
+        times = [f"{_s(cols['cold'][name][q])} / {_s(cols['hot'][name][q])}" for name in names]
+        rows.append([clickbench_answers.query_label(q), *times])
     lines += _table(["query", *names], rows)
     lines.append("")
 
@@ -295,7 +296,7 @@ def render(
             lines += _table(["entry", *words], tally)
             lines.append("")
             odd = [
-                [f"q{q:02d}"] + [answers[name][q] for name in others]
+                [clickbench_answers.query_label(q)] + [answers[name][q] for name in others]
                 for q in range(n)
                 if any(answers[name][q] not in ("same", "rows") for name in others)
             ]
@@ -321,7 +322,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--entries", default=DEFAULT_ENTRIES, help="entry directories in run order, comma separated")
     ap.add_argument("--base", default="duckdb-parquet", help="entry the ratios are taken against")
     ap.add_argument("--published-machine", help="machine label of the published files to calibrate against")
-    ap.add_argument("--answers", action="store_true", help="add the line counts of <out>/answers/<entry>/qNN.txt")
+    ap.add_argument(
+        "--answers", action="store_true", help="compare <out>/answers/<entry>/qNN.txt with the base entry's values"
+    )
     ap.add_argument("--date", default=datetime.date.today().isoformat(), help="date for the JSONs")
     a = ap.parse_args(argv)
 

@@ -187,6 +187,7 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     ours = tmp_path / "entry"
     _fake_entry(tmp_path / "stage", "entry")
     (tmp_path / "stage" / "entry").rename(ours)
+    (ours / "queries.sql").write_text("SELECT 1;\n\nSELECT 2;\nSELECT 3;\n")  # the driver skips the blank line
     # An entry that keeps nothing: its benchmark.sh needs the data file and removes it, as the board's driver does
     # for BENCH_DURABLE=no; its query answers only after ./load ran again with the file back in place.
     _fake_entry(checkout, "polars")
@@ -224,6 +225,7 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     assert (out / "krishiv.result.csv").read_text() == "0,1,0.3\n"
     assert (out / "answers" / "krishiv" / "q00.txt").read_text() == "SELECT 1;\n"
     assert not (out / "answers" / "krishiv" / "q01.txt").exists()  # a failed query leaves no file
+    assert (out / "answers" / "krishiv" / "q02.txt").read_text() == "SELECT 3;\n"  # not q03: blank lines take no number
     assert (out / "answers" / "polars" / "q01.txt").read_text() == "SELECT 2;\n"
     assert not list(checkout.glob("*/hits.parquet"))  # the data file is taken out of each entry again
     assert hits.read_text() == "data"
@@ -231,6 +233,24 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     assert "end entry=polars status=0" in log
     assert "skip entry=absent" in log
     assert "end entry=krishiv status=0" in log
+
+    # A second run names the checkout's own copy: it is used as it is, not deleted before the copy.
+    again = subprocess.run(
+        ["bash", str(SCRIPT), str(checkout), str(out), "krishiv"],
+        env={**env, "CB_KRISHIV_ENTRY": str(checkout / "krishiv")}, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert again.returncode == 0, again.stderr
+    assert (checkout / "krishiv" / "query").is_file()
+    # A path that is no entry is refused before the copy in the checkout is touched.
+    for wrong in (tmp_path / "typo", tmp_path):
+        refused = subprocess.run(
+            ["bash", str(SCRIPT), str(checkout), str(out), "krishiv"],
+            env={**env, "CB_KRISHIV_ENTRY": str(wrong)}, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        assert refused.returncode == 3
+        assert "is not an entry directory" in refused.stderr
+        assert (checkout / "krishiv" / "query").is_file()
+    assert not list(checkout.glob(".krishiv.staged.*"))
 
     # refusals: load above the limit, no ClickBench checkout
     busy = subprocess.run(
