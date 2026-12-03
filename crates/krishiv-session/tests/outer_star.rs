@@ -88,11 +88,12 @@ fn a_local_struct_column_wins_over_the_outer_relation() -> R {
 #[test]
 fn an_outer_star_over_a_file_table_skips_the_metadata_column() -> R {
     let dir = tempfile::tempdir()?;
-    let s = Session::new()?;
-    s.conf().set(
-        "spark.sql.warehouse.dir",
-        dir.path().to_str().unwrap_or_default(),
-    )?;
+    let s = Session::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().to_str().unwrap_or_default(),
+        )
+        .build()?;
     for sql in [
         "create table p (k int) using parquet",
         "insert into p values (1)",
@@ -144,5 +145,20 @@ fn a_null_in_subquery_keeps_its_written_column_name() -> R {
     let name = schema.field(0).name().to_lowercase();
     assert!(name.contains(" in "), "{name}");
     assert!(!name.contains("exists"), "{name}");
+    Ok(())
+}
+
+/// A star of the enclosing relation as a call's argument expands to the
+/// outer columns (golden selectExcept#41).
+#[test]
+fn an_outer_star_as_a_call_argument_reads_the_enclosing_relation() -> R {
+    let s = Session::new()?;
+    let batches = block_on(async {
+        s.sql("select (select coalesce(t1.*)) from values (7) as t1(c)")
+            .await?
+            .collect()
+            .await
+    })?;
+    assert_eq!(batches[0].column(0).as_primitive::<Int32Type>().value(0), 7);
     Ok(())
 }

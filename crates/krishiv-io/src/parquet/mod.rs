@@ -75,7 +75,9 @@ static OPTIONS: OptionSchema = OptionSchema {
     format: "parquet",
     options: &[
         OptionSpec {
-            name: "binaryAsString",
+            // Spark reads the session conf only and ignores a read option
+            // `binaryAsString` (Spark 4.2.1 and 4.3.0 runs, `file-bool-options.json`).
+            name: "spark.sql.parquet.binaryAsString",
             kind: OptionKind::Bool,
             default: OptionDefault::Bool(false),
             conf_fallback: Some("spark.sql.parquet.binaryAsString"),
@@ -83,7 +85,9 @@ static OPTIONS: OptionSchema = OptionSchema {
             doc: "Read BINARY columns without a STRING annotation as strings.",
         },
         OptionSpec {
-            name: "int96AsTimestamp",
+            // Spark reads the session conf only and ignores a read option
+            // `int96AsTimestamp` (Spark 4.2.1 and 4.3.0 runs, `file-bool-options.json`).
+            name: "spark.sql.parquet.int96AsTimestamp",
             kind: OptionKind::Bool,
             default: OptionDefault::Bool(true),
             conf_fallback: Some("spark.sql.parquet.int96AsTimestamp"),
@@ -91,7 +95,9 @@ static OPTIONS: OptionSchema = OptionSchema {
             doc: "Read INT96 columns as timestamps.",
         },
         OptionSpec {
-            name: "nanosAsLong",
+            // Spark reads the session conf only and ignores a read option
+            // `nanosAsLong` (Spark 4.2.1 and 4.3.0 runs, `file-bool-options.json`).
+            name: "spark.sql.legacy.parquet.nanosAsLong",
             kind: OptionKind::Bool,
             default: OptionDefault::Bool(false),
             conf_fallback: Some("spark.sql.legacy.parquet.nanosAsLong"),
@@ -254,12 +260,14 @@ pub struct ParquetFormat;
 impl ParquetFormat {
     fn schema_options(o: &FormatOptions) -> SchemaOptions {
         SchemaOptions {
-            binary_as_string: o.bool("binaryAsString").unwrap_or(false),
-            int96_as_timestamp: o.bool("int96AsTimestamp").unwrap_or(true),
+            binary_as_string: o.bool("spark.sql.parquet.binaryAsString").unwrap_or(false),
+            int96_as_timestamp: o.bool("spark.sql.parquet.int96AsTimestamp").unwrap_or(true),
             legacy_rebase: o
                 .str("datetimeRebaseMode")
                 .is_some_and(|m| m.eq_ignore_ascii_case("LEGACY")),
-            nanos_as_long: o.bool("nanosAsLong").unwrap_or(false),
+            nanos_as_long: o
+                .bool("spark.sql.legacy.parquet.nanosAsLong")
+                .unwrap_or(false),
             nanos_types_known: o.bool("nanosTypesKnown").unwrap_or(true),
         }
     }
@@ -288,7 +296,9 @@ impl ParquetFormat {
                 .into(),
             ));
         }
-        if o.bool("nanosAsLong").unwrap_or(false) {
+        if o.bool("spark.sql.legacy.parquet.nanosAsLong")
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         let descr = m.reader.metadata().file_metadata().schema_descr();

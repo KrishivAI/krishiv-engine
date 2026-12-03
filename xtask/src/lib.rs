@@ -26,6 +26,7 @@ pub mod layering;
 pub mod lint;
 pub mod map;
 pub mod metrics_gate;
+pub mod pgo;
 pub mod policy;
 pub mod precheck;
 pub mod profile;

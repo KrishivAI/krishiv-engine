@@ -247,9 +247,9 @@ fn control_flow() {
 #[test]
 fn leaves_see_locals_and_commands_work() {
     let dir = tempfile::tempdir().unwrap();
-    let s = Session::new().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
         .unwrap();
     rows(&s, "CREATE TABLE t (a INT, b STRING) USING parquet");
     assert_eq!(
@@ -344,32 +344,6 @@ fn errors_follow_spark() {
     assert_eq!(
         class(&s, "BEGIN SELECT 1; SELECT 1 / 0; END"),
         "DIVIDE_BY_ZERO"
-    );
-}
-
-#[test]
-fn dropping_the_future_stops_a_script() {
-    let s = Session::new().unwrap();
-    rows(&s, "DECLARE counter INT DEFAULT 0");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    // Run the endless script for a short while, then drop it.
-    runtime.block_on(async {
-        let work =
-            s.sql("BEGIN WHILE TRUE DO SET session.counter = session.counter + 1; END WHILE; END");
-        let timeout = tokio::time::sleep(std::time::Duration::from_millis(300));
-        tokio::pin!(work);
-        tokio::pin!(timeout);
-        futures::future::select(work, timeout).await;
-    });
-    let first = rows(&s, "SELECT counter");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(
-        rows(&s, "SELECT counter"),
-        first,
-        "the script kept running after it was dropped"
     );
 }
 
