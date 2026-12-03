@@ -1688,6 +1688,26 @@ impl PhysicalPlan {
         &self.warnings
     }
 
+    /// The plan with its rows gathered into one partition (`Exchange(Single)`): a write
+    /// over it runs its writer in one task with one driver, so it writes one file (Spark's
+    /// `coalesce(1)`). On one worker the exchange itself moves no rows.
+    #[must_use]
+    pub fn gathered(self) -> Self {
+        let root = Arc::unwrap_or_clone(self.root);
+        let id = next_exchange_id(&root, &self.shared);
+        Self {
+            root: Arc::new(PhysNode::Exchange(ExchangePlan {
+                id,
+                input: Box::new(root),
+                partitioning: Partitioning::Single,
+                filters: Vec::new(),
+                schema: Some(Arc::clone(&self.schema)),
+            })),
+            explain: ExplainNode::new("Exchange", "SinglePartition".to_owned(), vec![self.explain]),
+            ..self
+        }
+    }
+
     /// The plan writing this plan's rows as the files `write` describes
     /// (`df.write`): its result is one row per file written (`path`,
     /// `size`, `rows`), the commit message. The worker it runs on builds
