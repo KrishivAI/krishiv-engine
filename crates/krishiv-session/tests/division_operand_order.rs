@@ -357,3 +357,25 @@ fn operators_over_constants_stay_constant() {
         }
     }
 }
+
+/// QA3-17: when both operands would raise, the divisor's error wins, with the operands from a `VALUES` row
+/// (Spark 4.3.0: `DIVIDE_BY_ZERO` / `REMAINDER_BY_ZERO` for the first four, `CAST_INVALID_INPUT` for the last).
+#[test]
+fn a_raising_divisor_goes_before_a_raising_left_operand() {
+    let s = Session::new().unwrap();
+    let cases = [
+        ("CAST(s AS INT) % (a / b)", "DIVIDE_BY_ZERO"),
+        ("CAST(s AS INT) / (a % b)", "REMAINDER_BY_ZERO"),
+        ("CAST(s AS INT) div (a % b)", "REMAINDER_BY_ZERO"),
+        ("mod(CAST(s AS INT), a / b)", "DIVIDE_BY_ZERO"),
+        ("(a / b) % CAST(s AS INT)", "CAST_INVALID_INPUT"),
+    ];
+    for (expr, class) in cases {
+        let sql = format!("SELECT {expr} FROM VALUES ('a', 1, 0) v(s, a, b)");
+        let got = match futures::executor::block_on(async { s.sql(&sql).await?.collect().await }) {
+            Ok(_) => "OK".to_owned(),
+            Err(e) => e.error_class().name().to_owned(),
+        };
+        assert_eq!(got, class, "{expr}");
+    }
+}

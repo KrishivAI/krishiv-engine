@@ -316,6 +316,11 @@ impl PhysExpr for RightThenLeft {
         self.op.data_type()
     }
 
+    /// Two constant operands stay one constant (`aes_encrypt` folds constant arguments to one IV).
+    fn is_constant(&self) -> bool {
+        self.left.is_constant() && self.right.is_constant()
+    }
+
     fn nullable(&self) -> bool {
         self.op.nullable()
     }

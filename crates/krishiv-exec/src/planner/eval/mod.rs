@@ -808,16 +808,15 @@ fn divides_right_first(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: b
     let division = match &f.id {
         FunctionId::Builtin(Builtin::Divide) => !has_interval_left(args),
         FunctionId::Builtin(b) => matches!(b, Builtin::Remainder | Builtin::IntegralDivide),
-        FunctionId::Registry { name, .. } => name == "pmod",
+        FunctionId::Registry { name, .. } => name == "pmod" || name == "mod",
         _ => false,
     };
     division
         && matches!(
             (args, f.args.as_slice()),
-            ([left, right], [left_ir, _])
-                // Two constants stay one constant (`is_constant`): `aes_encrypt` folds constant arguments to one IV.
-                if !(left.is_constant() && right.is_constant())
-                    && krishiv_plan::is_deterministic(left_ir)
+            ([_, _], [left_ir, _])
+                // Two constants stay one constant: `RightThenLeft::is_constant`.
+                if krishiv_plan::is_deterministic(left_ir)
                     && krishiv_plan::may_raise(left_ir, ansi)
         )
 }
