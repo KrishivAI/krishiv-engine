@@ -149,6 +149,13 @@ CASES: dict[str, list[str]] = {
         "alter view tbl set tblproperties ('a'='b')",
         "alter table {db}.pv rename to w",
         "alter table PV rename to w",
+        "alter view tbl unset tblproperties ('a')",
+        "alter view tbl unset tblproperties if exists ('a')",
+        "alter view tbl with schema binding",
+        "alter view tbl with schema evolution",
+        "alter view TBL set tblproperties ('a'='b')",
+        "alter view pv rename to global_temp.zz",
+        "alter view {db}.pv rename to global_temp.zz",
     ],
     # `GlobalTempViewManager.rename`.
     "alter_view_rename_global": [
@@ -162,6 +169,13 @@ CASES: dict[str, list[str]] = {
         "select * from global_temp.gv",
         "alter view global_temp.gv2 rename to global_temp.gv3",
         "select * from global_temp.gv3",
+        "alter table global_temp.gv3 rename to gw",
+        "alter table global_temp.gv3 rename to {db}.x",
+        "alter table global_temp.gv3 rename to gt1",
+        "select * from global_temp.gt1",
+        "alter view global_temp.gt1 rename to spark_catalog.global_temp.gv10",
+        "alter view global_temp.gt1 rename to `a.b`",
+        "select * from global_temp.`a.b`",
     ],
     "alter_view_rename_cross_db": [
         "create database other",

@@ -1129,28 +1129,44 @@ impl Session {
             let table_name = if rename {
                 format!("`{}`", existing.name.replace('`', "``"))
             } else {
-                name.quoted()
-            };
-            if matches!(a.action, AlterViewAction::SetQuery { .. }) {
-                return Err(krishiv_common::error::ExpectViewNotTableNoAlternative {
-                    table_name,
-                    operation: "ALTER VIEW ... AS".to_owned(),
+                // The last part as written (`TBL`), not as stored.
+                match &a.name {
+                    DdlName::Parts(n) => quoted(
+                        &name.namespace,
+                        &n.parts
+                            .last()
+                            .map_or(name.name.clone(), |p| p.value.clone()),
+                    ),
+                    _ => name.quoted(),
                 }
-                .into());
-            }
-            let operation = if matches!(
-                a.action,
-                AlterViewAction::SetTblProperties(..) | AlterViewAction::UnsetTblProperties { .. }
-            ) {
-                "ALTER VIEW ... SET TBLPROPERTIES"
-            } else {
-                "ALTER VIEW"
             };
-            return Err(krishiv_common::error::ExpectViewNotTableUseAlterTable {
-                table_name,
-                operation: operation.to_owned(),
-            }
-            .into());
+            // One operation per action (`AstBuilder` `createUnresolvedView` callers); `AS` and
+            // `WITH SCHEMA` have no `ALTER TABLE` form to point at.
+            let (no_alternative, operation) = match &a.action {
+                AlterViewAction::SetQuery { .. } => (true, "ALTER VIEW ... AS"),
+                AlterViewAction::SetSchemaBinding(_) => (true, "ALTER VIEW ... WITH SCHEMA ..."),
+                AlterViewAction::SetTblProperties(..) => {
+                    (false, "ALTER VIEW ... SET TBLPROPERTIES")
+                }
+                AlterViewAction::UnsetTblProperties { .. } => {
+                    (false, "ALTER VIEW ... UNSET TBLPROPERTIES")
+                }
+                _ => (false, "ALTER VIEW"),
+            };
+            let operation = operation.to_owned();
+            return Err(if no_alternative {
+                krishiv_common::error::ExpectViewNotTableNoAlternative {
+                    table_name,
+                    operation,
+                }
+                .into()
+            } else {
+                krishiv_common::error::ExpectViewNotTableUseAlterTable {
+                    table_name,
+                    operation,
+                }
+                .into()
+            });
         }
         if let AlterViewAction::RenameTo { name: to, .. } = &a.action {
             // A view keeps its kind, text and column metadata under the new name (a metric view: 4.2.1
@@ -1281,6 +1297,9 @@ impl Session {
         if let AlterTableAction::RenameTo { name: to, .. } = &a.action {
             // `AlterTableRenameCommand` renames a temporary view before it checks the table's type.
             let name = self.table_name(&a.table, &env)?;
+            if self.global_entry_of(&name, &env) {
+                return self.rename_global_view(&name, to, &env).await;
+            }
             if self.temp_entry_of(&name, &env) {
                 return self.rename_temp_view(&a.table, &name, to, &env).await;
             }
@@ -1665,12 +1684,13 @@ impl Session {
         if to.bare {
             to.namespace.clone_from(&table.namespace);
         }
-        check_new_name(&to.namespace)?;
-        check_new_name(&to.name)?;
-        self.check_namespace(&to)?;
+        // `SessionCatalog.renameTable` compares the databases before it looks the new one up.
         if to.namespace != table.namespace {
             return Err(self.database_mismatch(&table.namespace, &to.namespace));
         }
+        check_new_name(&to.namespace)?;
+        check_new_name(&to.name)?;
+        self.check_namespace(&to)?;
         if self
             .state
             .catalog

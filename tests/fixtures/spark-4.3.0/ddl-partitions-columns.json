@@ -779,6 +779,83 @@
       "viewName=`pv`"
      ],
      "message": "[EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW] 'ALTER TABLE' expects a table but `pv` is a view. Please use ALTER VIEW instead. SQLSTATE: 42809"
+    },
+    {
+     "sql": "alter view tbl unset tblproperties ('a')",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... UNSET TBLPROPERTIES",
+      "tableName=`spark_catalog`.`c20`.`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `spark_catalog`.`c20`.`tbl` does not support ALTER VIEW ... UNSET TBLPROPERTIES. Please use ALTER TABLE instead. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view tbl unset tblproperties if exists ('a')",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... UNSET TBLPROPERTIES",
+      "tableName=`spark_catalog`.`c20`.`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `spark_catalog`.`c20`.`tbl` does not support ALTER VIEW ... UNSET TBLPROPERTIES. Please use ALTER TABLE instead. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view tbl with schema binding",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... WITH SCHEMA ...",
+      "tableName=`spark_catalog`.`c20`.`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE] The table `spark_catalog`.`c20`.`tbl` does not support ALTER VIEW ... WITH SCHEMA ....  SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view tbl with schema evolution",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... WITH SCHEMA ...",
+      "tableName=`spark_catalog`.`c20`.`tbl`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE] The table `spark_catalog`.`c20`.`tbl` does not support ALTER VIEW ... WITH SCHEMA ....  SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view TBL set tblproperties ('a'='b')",
+     "ok": false,
+     "class": "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE",
+     "sqlstate": "42809",
+     "params": [
+      "operation=ALTER VIEW ... SET TBLPROPERTIES",
+      "tableName=`spark_catalog`.`c20`.`TBL`"
+     ],
+     "message": "[EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE] The table `spark_catalog`.`c20`.`TBL` does not support ALTER VIEW ... SET TBLPROPERTIES. Please use ALTER TABLE instead. SQLSTATE: 42809; line 1 pos 11"
+    },
+    {
+     "sql": "alter view pv rename to global_temp.zz",
+     "ok": false,
+     "class": "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH",
+     "sqlstate": "3F000",
+     "params": [
+      "db=`c20`",
+      "newDb=`global_temp`"
+     ],
+     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `c20` != `global_temp`. SQLSTATE: 3F000"
+    },
+    {
+     "sql": "alter view {db}.pv rename to global_temp.zz",
+     "ok": false,
+     "class": "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH",
+     "sqlstate": "3F000",
+     "params": [
+      "db=`c20`",
+      "newDb=`global_temp`"
+     ],
+     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `c20` != `global_temp`. SQLSTATE: 3F000"
     }
    ]
   },
@@ -856,6 +933,62 @@
     },
     {
      "sql": "select * from global_temp.gv3",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "alter table global_temp.gv3 rename to gw",
+     "ok": false,
+     "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+     "sqlstate": "42P07",
+     "params": [
+      "relationName=`gw`"
+     ],
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `gw` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects. SQLSTATE: 42P07"
+    },
+    {
+     "sql": "alter table global_temp.gv3 rename to {db}.x",
+     "ok": false,
+     "class": "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH",
+     "sqlstate": "3F000",
+     "params": [
+      "db=`global_temp`",
+      "newDb=`c21`"
+     ],
+     "message": "[RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH] RENAME TABLE source and destination databases do not match: `global_temp` != `c21`. SQLSTATE: 3F000"
+    },
+    {
+     "sql": "alter table global_temp.gv3 rename to gt1",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from global_temp.gt1",
+     "ok": true,
+     "rows": [
+      "1"
+     ]
+    },
+    {
+     "sql": "alter view global_temp.gt1 rename to spark_catalog.global_temp.gv10",
+     "ok": false,
+     "class": "IDENTIFIER_TOO_MANY_NAME_PARTS",
+     "sqlstate": "42601",
+     "params": [
+      "identifier=`spark_catalog`.`global_temp`.`gv10`",
+      "limit=2"
+     ],
+     "message": "[IDENTIFIER_TOO_MANY_NAME_PARTS] `spark_catalog`.`global_temp`.`gv10` is not a valid identifier as it has more than 2 name parts. SQLSTATE: 42601"
+    },
+    {
+     "sql": "alter view global_temp.gt1 rename to `a.b`",
+     "ok": true,
+     "rows": []
+    },
+    {
+     "sql": "select * from global_temp.`a.b`",
      "ok": true,
      "rows": [
       "1"

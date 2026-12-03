@@ -82,6 +82,16 @@ impl Session {
         to: &DdlName,
         env: &QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
+        // A global temporary view's new name takes a database at most (4.3.0 run).
+        if let DdlName::Parts(n) = to
+            && n.parts.len() > 2
+        {
+            return Err(krishiv_common::error::IdentifierTooManyNameParts {
+                identifier: written_parts(to).unwrap_or_default(),
+                limit: "2".to_owned(),
+            }
+            .into());
+        }
         let target = self.table_name(to, env)?;
         if !target.bare
             && !target
