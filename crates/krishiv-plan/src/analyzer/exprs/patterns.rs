@@ -254,16 +254,31 @@ impl Resolver<'_> {
         &mut self,
         e: &Arc<Expr>,
         kids: &[Bound],
+        in_agg: bool,
+        window_fn: bool,
+        cx: &Cx<'_>,
     ) -> Result<Bound, AnalysisError> {
         let origin = e.origin;
+        let collated = |k: &Bound| {
+            k.ty.data_type
+                .as_ref()
+                .is_some_and(DataType::contains_collation)
+        };
         let mut parts = Vec::with_capacity(kids.len());
-        for pair in kids[1..].chunks(2) {
+        for (i, pair) in kids[1..].chunks(2).enumerate() {
             if let [search, result] = pair {
-                let cond = self.operator_call(
-                    Builtin::EqNullSafe,
-                    origin,
-                    &[kids[0].clone(), search.clone()],
-                )?;
+                let operands = [kids[0].clone(), search.clone()];
+                // A collated comparison is made as a written `<=>` is: on collation keys.
+                let cond = if operands.iter().any(collated) {
+                    let args = [0, 1 + 2 * i].map(|a| match &e.node {
+                        ExprNode::Function(f) => Expr::clone(&f.args[a]),
+                        _ => Expr::new(ExprNode::Literal(Literal::Null(None))),
+                    });
+                    let eq = Expr::function("<=>", args.into()).with_origin(origin);
+                    self.expr_node(&Arc::new(eq), &operands, in_agg, window_fn, cx)?
+                } else {
+                    self.operator_call(Builtin::EqNullSafe, origin, &operands)?
+                };
                 parts.push(cond);
                 parts.push(result.clone());
             } else {
@@ -288,7 +303,14 @@ impl Resolver<'_> {
                 shown: None,
             });
         }
-        let mut b = self.operator_call(Builtin::When, origin, &parts)?;
+        // Collated results meet one collation as a written `CASE`'s do.
+        let mut b = if kids.iter().any(collated) {
+            let args = parts.iter().map(|p| Expr::clone(&p.expr)).collect();
+            let case = Expr::function("when", args).with_origin(origin);
+            self.expr_node(&Arc::new(case), &parts, in_agg, window_fn, cx)?
+        } else {
+            self.operator_call(Builtin::When, origin, &parts)?
+        };
         b.carry_markers(kids);
         b.shown = Some(with_children(e, kids.iter().map(Bound::shown).collect()));
         Ok(b)

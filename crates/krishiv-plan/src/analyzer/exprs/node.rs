@@ -1226,7 +1226,7 @@ impl Resolver<'_> {
                 if is_builtin_entry(&entry)
                     && let Some(which) = Conditional::of(lookup_name, n)
                 {
-                    return self.conditional_call(which, &entry, e, f, kids);
+                    return self.conditional_call(which, &entry, e, f, kids, in_agg, window_fn, cx);
                 }
                 // A cast-named function (`float(x)`, `int(x)`, ...) is a
                 // cast, never a call: the plan only ever holds the `Cast`

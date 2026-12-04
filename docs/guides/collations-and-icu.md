@@ -40,5 +40,6 @@ With ICU on:
 
 ## Things to know
 
-- A collated operand of `decode` is refused.
+- `decode(expr, search, result, ...)` compares `expr` with each `search` by collation and takes the collation of its
+  results.
 - A cast to `STRING` ends the collation: the collation is not carried over to the result.

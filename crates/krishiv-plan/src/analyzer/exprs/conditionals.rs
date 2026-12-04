@@ -129,6 +129,10 @@ impl Resolver<'_> {
     /// zero, and `nullif` / `nullifzero` become a same-typed `nullif` the
     /// evaluator runs once. `coalesce` keeps its name (the evaluator lowers
     /// it lazily), as does `nanvl` (both sides are `float`/`double`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments of `expr_node`, plus the call's"
+    )]
     pub(super) fn conditional_call(
         &mut self,
         which: Conditional,
@@ -136,6 +140,9 @@ impl Resolver<'_> {
         e: &Arc<Expr>,
         f: &FunctionCall,
         kids: &[Bound],
+        in_agg: bool,
+        window_fn: bool,
+        cx: &Cx<'_>,
     ) -> Result<Bound, AnalysisError> {
         let n = f.args.len();
         if matches!(which, Conditional::Decode) {
@@ -154,7 +161,7 @@ impl Resolver<'_> {
                     ));
                 }
             }
-            return self.decode_case(e, &kids[..n]);
+            return self.decode_case(e, &kids[..n], in_agg, window_fn, cx);
         }
         // The arity and the input checks quote the call as written.
         let (mut call_kids, ty) = self.typed_call(entry, e, &kids[..n])?;
@@ -289,7 +296,7 @@ impl Resolver<'_> {
                     call_kids.get(n).map(|k| Arc::clone(&k.expr)),
                 )
             }
-            Conditional::Decode => return self.decode_case(e, &kids[..n]),
+            Conditional::Decode => return self.decode_case(e, &kids[..n], in_agg, window_fn, cx),
         };
         let mut lateral: Vec<AttrId> = Vec::new();
         for id in kids.iter().flat_map(|k| k.lateral.iter()) {
