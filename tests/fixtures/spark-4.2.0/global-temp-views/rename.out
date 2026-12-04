@@ -1,0 +1,4 @@
+s2 renames g to h -> []
+s1 reads h -> [1]
+s1 reads g -> ERR AnalysisException [TABLE_OR_VIEW_NOT_FOUND] The table or view `global_temp`.`g` cannot be found. Verify the spelling and correctness of the schema and catalog.
+s1 renames h to taken -> ERR AnalysisException [TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `taken` because it already exists.

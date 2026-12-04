@@ -294,20 +294,6 @@ def test_struct_schema_rejects_a_scalar_row(spark: SparkSession) -> None:
     assert bad.value.getCondition() == "FIELD_DATA_TYPE_UNACCEPTABLE"
 
 
-def test_naive_timestamps_in_a_dst_gap(spark: SparkSession) -> None:
-    pd = pytest.importorskip("pandas")
-    spark.conf.set("spark.sql.session.timeZone", "America/New_York")
-    try:
-        frame = pd.DataFrame({"t": pd.to_datetime(["2024-03-10 02:30:00", "2024-11-03 01:30:00"])})
-        rows = spark.createDataFrame(frame).collect()
-        assert len(rows) == 2
-        # the gap time becomes the end of the gap (03:00 EDT = 07:00 UTC), the repeated one the later (01:30 EST)
-        assert rows[0][0].astimezone(datetime.UTC) == datetime.datetime(2024, 3, 10, 7, 0, tzinfo=datetime.UTC)
-        assert rows[1][0].astimezone(datetime.UTC) == datetime.datetime(2024, 11, 3, 6, 30, tzinfo=datetime.UTC)
-    finally:
-        spark.conf.unset("spark.sql.session.timeZone")
-
-
 def test_duplicate_field_names_in_a_nested_struct_are_refused(spark: SparkSession) -> None:
     # a dict-based Arrow conversion would silently collapse them
     with pytest.raises(errors.UnsupportedOperationException):

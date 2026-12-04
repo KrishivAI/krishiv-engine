@@ -1488,7 +1488,15 @@ impl Sink for BuildSink {
             // Largest first: the last partitions to start are the small ones,
             // so the pool's threads finish close together.
             jobs.sort_by_key(|j| std::cmp::Reverse(j.bytes));
-            // Nothing in memory is spillable any more.
+            // Nothing in memory is spillable any more, until the tables
+            // are an idle finished output (`IdleBuild`, set below): until
+            // then another driver's round that cannot spill enough waits for
+            // this finalize instead of failing its request. Dropped at the
+            // end, after the idle hook is offered.
+            let _finishing = s
+                .spill
+                .is_some()
+                .then(|| ctx.consumer().consumer().finishing());
             ctx.consumer().signal().set_spillable_bytes(0);
             // One blocking task per partition (the executor's blocking pool
             // bounds how many run at once), each started only once its tails'
