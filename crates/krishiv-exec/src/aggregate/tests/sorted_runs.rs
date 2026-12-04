@@ -470,6 +470,72 @@ async fn held_rows_spill_before_pending_runs() {
     }
 }
 
+/// `sum(v) % 500 == 0` over the sum column (output column 1 of
+/// [`sorted_spec`]): few groups pass.
+fn few_pass() -> OutputFilter {
+    let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "sum",
+        DataType::Int64,
+        true,
+    )]));
+    let predicate = crate::operators::FnPredicate(|b: &RecordBatch| {
+        Ok(b.column(0)
+            .as_primitive::<arrow_array::types::Int64Type>()
+            .iter()
+            .map(|v| v.map(|v| v % 500 == 0))
+            .collect::<BooleanArray>())
+    });
+    OutputFilter::new(Arc::new(predicate), vec![1], schema)
+}
+
+#[tokio::test]
+async fn a_drivers_run_table_is_offered_to_its_spill() {
+    // An output filter keeps one group in 500, so nothing much is held;
+    // two drivers under a limit where the hash path spills. A driver's
+    // memory sits in its run table while its hash table holds only the
+    // row groups' end keys: its self-spill must be offered the run table
+    // (moved to the hash table and written), or a hash apply's refusal
+    // fails the query where the hash path finishes. Failed at 192 KiB and
+    // 256 KiB before the run table was published as spillable.
+    const KEYS: i64 = 120_000;
+    const GROUP: usize = 2_000;
+    let rows: Vec<_> = (0..KEYS).map(|k| (Some(k), k)).collect();
+    let step = i64::try_from(GROUP).unwrap();
+    let ranges: Vec<(i64, i64)> = (0..KEYS)
+        .step_by(GROUP)
+        .map(|k| (k, k + step - 1))
+        .collect();
+    let filtered = |bounds, spill| {
+        let s = input_schema();
+        let batches = rows
+            .chunks(500)
+            .map(|c| {
+                let k = i64s(&c.iter().map(|r| r.0).collect::<Vec<_>>());
+                let v = i64s(&c.iter().map(|r| Some(r.1)).collect::<Vec<_>>());
+                Batch::new(RecordBatch::try_new(Arc::clone(&s), vec![k, v]).unwrap())
+            })
+            .collect();
+        let input: Arc<dyn ExecNode> =
+            Arc::new(Scan(Arc::new(MemoryScan::try_new(s, batches).unwrap())));
+        let mut agg = HashAggregate::new(sorted_spec(spill)).unwrap();
+        agg = HashAggregate::with_output_filter(agg, few_pass());
+        if let Some(cell) = bounds {
+            agg = HashAggregate::with_sorted(agg, SortedRuns::new(cell, 0));
+        }
+        (AggregateNode::new(input, Arc::clone(&agg)), agg)
+    };
+    let (hash, _) = filtered(None, None);
+    let want = run_cut(hash, 1, 1 << 30, 500, GROUP).await.unwrap();
+    assert_eq!(want.len(), 240, "{want:?}");
+    for limit in [192 << 10, 256 << 10] {
+        let (_dir, scope) = spill_dir();
+        let (plan, agg) = filtered(Some(cell(&ranges)), Some(scope));
+        let got = run_cut(plan, 2, limit, 500, GROUP).await.unwrap();
+        assert_eq!(got, want, "limit {limit}");
+        assert!(sink_metric(&agg, "spill_runs") > 0, "limit {limit}");
+    }
+}
+
 #[tokio::test]
 async fn a_one_key_row_group_takes_the_hash_path() {
     // Each row group holds one key (min == max), as a table sorted on a
@@ -478,6 +544,47 @@ async fn a_one_key_row_group_takes_the_hash_path() {
     let agg = same_as_hash(&rows, &[(1, 1), (2, 2), (3, 3), (4, 4)]).await;
     assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
     assert_eq!(sink_metric(&agg, "sorted_out_of_bounds"), 0);
+}
+
+#[tokio::test]
+async fn a_fused_aggregates_exchange_counts_the_committed_groups() {
+    // A fused aggregate's exchange report counts every group once: those
+    // its runs committed (reported at the commit) and those left in the
+    // hash table (reported at the combine). One driver, so no group is in
+    // two drivers' reports.
+    let rows = repeated(1..=40, 2);
+    let ranges: Vec<(i64, i64)> = (1..=40).step_by(4).map(|k| (k, k + 3)).collect();
+    let fused = |bounds| {
+        let s = input_schema();
+        let batches = rows
+            .chunks(BATCH)
+            .map(|c| {
+                let k = i64s(&c.iter().map(|r| r.0).collect::<Vec<_>>());
+                let v = i64s(&c.iter().map(|r| Some(r.1)).collect::<Vec<_>>());
+                Batch::new(RecordBatch::try_new(Arc::clone(&s), vec![k, v]).unwrap())
+            })
+            .collect();
+        let input: Arc<dyn ExecNode> =
+            Arc::new(Scan(Arc::new(MemoryScan::try_new(s, batches).unwrap())));
+        let mut agg = HashAggregate::fused(sorted_spec(None)).unwrap();
+        if let Some(cell) = bounds {
+            agg = HashAggregate::with_sorted(agg, SortedRuns::new(cell, 0));
+        }
+        (AggregateNode::new(input, Arc::clone(&agg)), agg)
+    };
+    let (hash, hash_agg) = fused(None);
+    let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+    let (plan, agg) = fused(Some(cell(&ranges)));
+    let got = run_sorted(plan, 1, 1 << 30).await.unwrap();
+    assert_eq!(got, want);
+    assert!(sink_metric(&agg, "sorted_runs_committed") > 0);
+    let (hash_stats, stats) = (
+        hash_agg.exchange_stats().unwrap(),
+        agg.exchange_stats().unwrap(),
+    );
+    assert_eq!(hash_stats.rows(), 40);
+    assert_eq!(stats.rows(), 40);
+    assert_eq!(stats.map_tasks(), hash_stats.map_tasks());
 }
 
 /// Keeps the rows whose key (column 0) `keep` accepts; `empty` passes a

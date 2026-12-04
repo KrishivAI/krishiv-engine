@@ -33,7 +33,6 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, UnableToAcquireMemory};
 use krishiv_memory::{
     ConsumerHandle, Reservation, SpillFile, SpillReader, SpillScope, SpillSignal, SpillWriter,
-    Spillable as _,
 };
 use krishiv_types::batch::{Batch, Weights};
 
@@ -485,6 +484,12 @@ impl HashAggregate {
         // transient bytes may use it.
         let want = l.table.projected(&p)? + self.headroom().max(l.table.transient(&p));
         if let Err(bytes) = reserve_to(&mut l.reservation, want) {
+            // The direct path's scratch is a cost choice: refused, the
+            // table frees it and the batch is applied hashed (its key map is
+            // a batch's only, so nothing the table holds depends on it).
+            if l.table.release_direct() {
+                return self.apply_slice(input, l);
+            }
             // The driver's self-spill reads this signal: tables other
             // drivers combined since the last apply (charged to a consumer
             // whose spill hook has gone with its driver) count now, or a
@@ -508,32 +513,6 @@ impl HashAggregate {
         shrink_to(&mut l.reservation, l.table.memory_size() + self.headroom());
         self.publish_spillable(l)?;
         Ok(None)
-    }
-
-    /// Publishes what this driver's spill frees: its table and the tables
-    /// finished drivers combined (`spill` writes both).
-    fn publish_spillable(&self, l: &Local) -> Result<()> {
-        if self.core.spec.spill.is_some() {
-            let combined = global(&l.global)?.combined.load(AtomicOrdering::Relaxed);
-            l.signal
-                .set_spillable_bytes(l.table.memory_size() + combined);
-        }
-        Ok(())
-    }
-
-    /// Whether the driver's self-spill would free the `missing` bytes a
-    /// slice was refused: a spilling aggregate whose table and combined
-    /// tables (what that spill writes, as the refusal published them on
-    /// its signal) hold at least that much spills rather than applies smaller slices. A
-    /// table a spill would not shrink (a global aggregate's one group) slices.
-    fn spill_makes_room(&self, l: &Local, missing: usize) -> bool {
-        if self.core.spec.spill.is_none() || l.table.not_worth_spilling() {
-            return false;
-        }
-        // What the refused slice published: one read of `combined`, so a
-        // combine in between cannot make the driver ask for a spill its
-        // signal does not offer.
-        l.signal.spillable_bytes() >= missing
     }
 
     fn spiller(&self, ctx: &TaskContext) -> Option<Spiller> {
@@ -1705,19 +1684,36 @@ impl Sink for HashAggregate {
             let pre = match global(&l.global)?.finished.as_ref() {
                 Some(f) => match Arc::clone(f).spill_first(target).await? {
                     Some(freed) => freed,
-                    // Another write of them just freed memory: retry first.
-                    None => return Ok(0),
+                    // Another write of them just ended. Retry first only when
+                    // the pool now grants the target: `reserve_with` asks a
+                    // driver's own consumer once, never in arbitration, so a
+                    // write that freed too little (few held rows, or the
+                    // writer's retry took them) leaves this driver's runs and
+                    // table to spill now. The probe goes to the pool, not to
+                    // the consumer's credit, as the retry does.
+                    None => {
+                        let c = ctx.consumer().consumer();
+                        if c.pool().try_reserve(c.id(), target).is_ok() {
+                            c.pool().release(c.id(), target);
+                            return Ok(0);
+                        }
+                        0
+                    }
                 },
                 None => 0,
             };
+            // `spill_unread` writes every held batch whatever the target, so
+            // `pre` is all the held rows freed, never a partial write.
             if pre > 0 && pre >= target {
                 return Ok(pre);
             }
-            // The run table's reservation is released by the move; its
-            // states join the table, which may pass its reservation until
-            // the write below (by at most one row group's keys).
-            let pre = pre + l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+            // The pending runs' states join the table. What the move frees: the run table's bytes less what the
+            // table's reservation grew by (all of them when the table
+            // took them over, counted below as the table's).
+            let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+            let before = l.reservation.size();
             self.spill_runs(l)?;
+            let pre = pre + runs.saturating_sub(l.reservation.size().saturating_sub(before));
             let g = global(&l.global)?;
             let mut combined = {
                 let mut inner = lock(&g.inner);

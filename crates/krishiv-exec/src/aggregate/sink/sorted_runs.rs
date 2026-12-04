@@ -481,9 +481,9 @@ impl HashAggregate {
                 .try_grow(want - runs.reservation.size())
                 .is_err()
         {
-            return Ok(Some(SinkStatus::NeedMemory {
-                bytes: want - runs.reservation.size(),
-            }));
+            let bytes = want - runs.reservation.size();
+            self.publish_spillable(l)?;
+            return Ok(Some(SinkStatus::NeedMemory { bytes }));
         }
         let (run_rows, hash) = if on_runs == input.num_rows() {
             (input.data().clone(), None)
@@ -524,6 +524,8 @@ impl HashAggregate {
             s.rows.fetch_add(on_runs as u64, AtomicOrdering::Relaxed);
             s.outside.fetch_add(w.outside, AtomicOrdering::Relaxed);
         }
+        // Another driver's round may ask this one to spill its runs.
+        self.publish_spillable(l)?;
         Ok(None)
     }
 
@@ -605,6 +607,7 @@ impl HashAggregate {
             let bytes = out.get_array_memory_size();
             let mut r = l.consumer.reservation();
             if r.try_grow(bytes).is_err() {
+                self.publish_spillable(l)?;
                 return Ok(Some(SinkStatus::NeedMemory { bytes }));
             }
             held = Some((out, r));
@@ -676,7 +679,8 @@ impl HashAggregate {
         let states = Batch::new(batch(&self.core.state_schema, cols, n)?);
         let p = l.table.prepare(&states, true)?;
         let want = l.table.projected(&p)? + self.headroom();
-        if let Err(bytes) = reserve_to(&mut l.reservation, want)
+        let short = reserve_to(&mut l.reservation, want).err();
+        if let Some(bytes) = short
             && ask
         {
             return Ok(Some(SinkStatus::NeedMemory { bytes }));
@@ -686,6 +690,13 @@ impl HashAggregate {
         runs.accs = fresh(&self.core)?;
         runs.keys = Vec::new();
         runs.maxes = Vec::new();
+        if short.is_some() {
+            // Refused (a spill or the input's end): the states now in the
+            // table keep the run table's bytes, so a spill's write can lend
+            // them to its scratch as it lends a table's headroom.
+            let moved = runs.reservation.split(runs.reservation.size());
+            l.reservation.absorb(moved).map_err(KrishivError::from)?;
+        }
         runs.reservation.shrink(runs.reservation.size());
         // The morsel's later rows of these keys must follow them.
         runs.fell_back = true;

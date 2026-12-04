@@ -504,6 +504,15 @@ impl Table {
         Ok(None)
     }
 
+    /// Frees a row table's direct-path scratch (`RowTable::release_direct`);
+    /// `true` when it freed something.
+    pub(crate) fn release_direct(&self) -> bool {
+        match self {
+            Self::Keys(_) => false,
+            Self::Rows(t) => t.release_direct(),
+        }
+    }
+
     pub(crate) fn not_worth_spilling(&self) -> bool {
         match self {
             Self::Keys(t) => t.not_worth_spilling(),
