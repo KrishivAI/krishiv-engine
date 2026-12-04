@@ -47,6 +47,7 @@ mod stores;
 
 /// Whether this build has the cloud store builders (the `cloud` feature). Another crate in the
 /// build can turn the feature on, so a dependent's own `cloud` feature does not decide it.
+#[doc(hidden)]
 pub const CLOUD_BUILDERS: bool = cfg!(feature = "cloud");
 
 pub use credentials::{

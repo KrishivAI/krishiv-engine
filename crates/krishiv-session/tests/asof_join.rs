@@ -708,6 +708,11 @@ fn on_condition_passes_and_errors(s: &Session) {
             "t.k = q.k AND convert_timezone('UTC', t.trade_time) > q.n",
             rewritten,
         ),
+        // `to_char` of a DATE or TIMESTAMP_NTZ is shown as `date_format` and delays the pass; of a
+        // TIMESTAMP it does not (Spark 4.3.0 run, review of 0069c89e6 nit 2).
+        ("t.k = q.k AND to_char(t.d, 'yyyy') = q.s", rewritten),
+        ("t.k = q.k AND to_char(t.n, 'yyyy') = q.s", rewritten),
+        ("t.k = q.k AND to_char(t.trade_time, 'yyyy') = q.s", written),
         // A condition that resolves and is not a boolean fails a later check, after the as-of one.
         ("t.k + q.k", written),
     ] {
@@ -1317,9 +1322,7 @@ fn each_side_sorts_by_its_operand_as_written() {
 }
 
 /// Without ANSI a STRING that does not cast is a NULL comparison, which ends the scan once a best
-/// row exists (Spark 4.3.0: `u0n.sql` N1-N3, `d3.sql` NULLSTOP). Operators' implicit string casts
-/// with ANSI off are not built yet (open-issues: P2-T071d), so each statement is refused for now;
-/// the rows are Spark's, for the assertion that replaces the refusal when they are.
+/// row exists (Spark 4.3.0: `u0n.sql` N1-N3, `d3.sql` NULLSTOP); the rows are Spark's.
 #[test]
 fn a_null_comparison_ends_the_scan_without_ansi() {
     let s = session();
