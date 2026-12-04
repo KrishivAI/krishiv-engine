@@ -118,6 +118,15 @@ const SPARK: &[(&str, &str)] = &[
     ("substring_index('a',n,cast(s as int))", "NULL"),
 ];
 
+/// Expectations from Spark 4.2.0's source (`StringLocate.eval`), not yet from a run (CodeRabbit on
+/// #1128; the run is owed, `ops/scripts/spark-local.sh`): `locate` reads its start first and returns
+/// 0 at a NULL one without evaluating `substr` or `str`.
+#[rustfmt::skip]
+const SPARK_SOURCE: &[(&str, &str)] = &[
+    ("locate(cast(cast(s as int) as string), 'a', null)", "0"),
+    ("locate('a', cast(cast(s as int) as string), cast(null as int))", "0"),
+];
+
 fn session() -> Session {
     let s = Session::new().unwrap();
     s.conf().set("spark.sql.ansi.enabled", "true").unwrap();
@@ -202,10 +211,30 @@ fn a_null_argument_stops_the_later_ones() {
     let s = session();
     let different: Vec<String> = SPARK
         .iter()
+        .chain(SPARK_SOURCE)
         .filter_map(|(expr, spark)| {
             let ours = answer(&s, expr);
             (ours != *spark).then(|| format!("{expr}: Spark {spark}, Krishiv {ours}"))
         })
         .collect();
     assert!(different.is_empty(), "{}", different.join("\n"));
+}
+
+/// A nondeterministic first argument that is NULL on a row still stops the later arguments there
+/// (Spark 4.2.0's `Substring` is null-intolerant and code-generated left to right; from source, the run
+/// is owed; CodeRabbit on #1128). Selected once: two copies would share `CAST(s AS INT)` as a common
+/// subexpression, which `rand` keeps out of the whole call.
+#[test]
+fn a_nondeterministic_null_first_argument_stops_the_later_ones() {
+    let s = session();
+    let batches = block_on(
+        block_on(s.sql("select substring(if(rand(7) < 2, n, 'a'), cast(s as int), 1) from t"))
+            .unwrap()
+            .collect(),
+    )
+    .unwrap();
+    let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+    assert_eq!(rows, 1);
+    let b = batches.iter().find(|b| b.num_rows() > 0).unwrap();
+    assert!(b.column(0).is_null(0));
 }

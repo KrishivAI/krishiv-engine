@@ -493,6 +493,33 @@ pub(super) fn value_bytes(a: &ArrayRef) -> usize {
     }
 }
 
+/// An upper bound of the buffer bytes a one-row array of type `t` holds beyond its values' bytes:
+/// every level's validity, offsets (or views) and values buffers, each at least one 64-byte
+/// allocation.
+pub(super) fn one_row_overhead(t: &DataType) -> usize {
+    const BUFFER: usize = 64;
+    let children: usize = match t {
+        DataType::List(f)
+        | DataType::LargeList(f)
+        | DataType::ListView(f)
+        | DataType::LargeListView(f)
+        | DataType::FixedSizeList(f, _)
+        | DataType::Map(f, _) => one_row_overhead(f.data_type()),
+        DataType::Struct(fs) => fs.iter().map(|f| one_row_overhead(f.data_type())).sum(),
+        DataType::Union(fs, _) => fs
+            .iter()
+            .map(|(_, f)| one_row_overhead(f.data_type()))
+            .sum(),
+        DataType::Dictionary(k, v) => one_row_overhead(k) + one_row_overhead(v),
+        DataType::RunEndEncoded(r, v) => {
+            one_row_overhead(r.data_type()) + one_row_overhead(v.data_type())
+        }
+        _ => 0,
+    };
+    // Validity, offsets or views, values; a view array's compacted data buffer.
+    4 * BUFFER + children
+}
+
 /// Spark ordering of doubles: NaN is the largest and equals itself; `-0.0`
 /// equals `0.0`.
 pub(super) fn float_lt(a: f64, b: f64) -> bool {

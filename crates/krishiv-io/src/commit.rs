@@ -566,14 +566,24 @@ impl DirectoryWrite {
         // A logged overwrite replaces only what its base snapshot shows: another writer's task files
         // (written, not yet committed) are never in it, so a concurrent append's files survive it. The unlogged-file sweep can still take an append's files older than
         // its grace; that append's commit is then refused (`refuse_if_files_swept`).
+        // A static partition overwrite (`under`) empties its directory as Spark does: the hidden files
+        // there (checksums, markers) go too, though the log never lists them (they stay out of its
+        // `remove`). Other partitions' hidden files are never listed here.
+        let mut hidden_under: Vec<Path> = Vec::new();
         let replaced: Vec<Path> = match &self.log {
             Some(state) => {
                 let visible: std::collections::HashSet<&str> =
                     state.visible.iter().map(String::as_str).collect();
-                replaced
-                    .into_iter()
-                    .filter(|p| visible.contains(self.relative(p).as_str()))
-                    .collect()
+                let mut kept = Vec::new();
+                for p in replaced {
+                    let rel = self.relative(&p);
+                    if visible.contains(rel.as_str()) {
+                        kept.push(p);
+                    } else if self.under.is_some() && is_old_hidden(&rel) {
+                        hidden_under.push(p);
+                    }
+                }
+                kept
             }
             None => replaced,
         };
@@ -683,6 +693,7 @@ impl DirectoryWrite {
         let deletes: Vec<_> = replaced
             .iter()
             .chain(swept)
+            .chain(&hidden_under)
             .filter(|p| !new.contains(p))
             .map(|p| io.delete(&self.store, p))
             .collect();

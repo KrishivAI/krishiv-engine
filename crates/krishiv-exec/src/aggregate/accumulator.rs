@@ -924,7 +924,16 @@ impl Accumulator {
                 values, keys, heap, ..
             } => {
                 let bytes = |v: &Values, a: Option<&ArrayRef>| match v {
-                    Values::Bytes(_) | Values::Nested(_) => a.map_or(0, value_bytes),
+                    Values::Bytes(_) => a.map_or(0, value_bytes),
+                    // Each winner is an owned one-row array (`Values::put`): its own buffers, each
+                    // rounded up to Arrow's 64-byte allocation, beside its share of the values. A
+                    // batch replaces at most one value per row (CodeRabbit on #1128).
+                    Values::Nested(_) => a.map_or(0, |a| {
+                        value_bytes(a).saturating_add(
+                            a.len()
+                                .saturating_mul(helpers::one_row_overhead(a.data_type())),
+                        )
+                    }),
                     _ => 0,
                 };
                 heap + bytes(values, arg) + bytes(keys, key)

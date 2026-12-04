@@ -116,7 +116,12 @@ fn missing_table_error(
 ) -> Option<KrishivError> {
     use delta_kernel::StorageHandler as _;
     let url = url::Url::parse(root).ok()?;
-    if url.scheme() == "file" && url.to_file_path().is_ok_and(|p| !p.exists()) {
+    // `try_exists`: a root whose metadata cannot be read (a parent without traversal rights) is not
+    // "missing"; the snapshot's own error stands then.
+    if url.scheme() == "file"
+        && let Ok(p) = url.to_file_path()
+        && !p.try_exists().ok()?
+    {
         return Some(
             PathNotFound {
                 path: hadoop_path(&url),

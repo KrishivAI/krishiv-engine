@@ -496,6 +496,46 @@ fn a_partition_overwrite_whose_listing_fails_removes_its_new_files() {
     assert_eq!(env.names("t"), before);
 }
 
+/// A logged static partition overwrite empties its partition as Spark does, hidden files included
+/// (CodeRabbit on #1128), and leaves the other partitions' files and hidden files alone.
+#[test]
+fn a_logged_partition_overwrite_removes_the_partitions_hidden_files() {
+    let env = Env::memory();
+    for f in [
+        "t/p=1/a.parquet",
+        "t/p=1/.a.parquet.crc",
+        "t/p=2/b.parquet",
+        "t/p=2/.b.parquet.crc",
+    ] {
+        env.put(f);
+    }
+    let w = env
+        .begin_dynamic("t", SaveMode::Overwrite, "new", true)
+        .unwrap()
+        .unwrap()
+        .replacing_under("p=1")
+        .unwrap();
+    let w = env.rt.block_on(w.logged(&env.io)).unwrap();
+    let files = task_files(&env, &w, 3);
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    env.rt
+        .block_on(w.commit(&env.io, &ParquetFormat, schema(), &o, files))
+        .unwrap();
+    let names = env.names("t");
+    for gone in ["t/p=1/a.parquet", "t/p=1/.a.parquet.crc"] {
+        assert!(!names.iter().any(|n| n == gone), "{gone} in {names:?}");
+    }
+    for kept in ["t/p=2/b.parquet", "t/p=2/.b.parquet.crc"] {
+        assert!(names.iter().any(|n| n == kept), "{kept} not in {names:?}");
+    }
+    let visible = env.visible("t");
+    assert!(visible.contains(&"p=2/b.parquet".to_owned()), "{visible:?}");
+    assert!(
+        !visible.iter().any(|v| v.starts_with("p=1/")),
+        "{visible:?}"
+    );
+}
+
 #[test]
 fn a_stopped_writer_opens_no_more_files() {
     let env = Env::memory();

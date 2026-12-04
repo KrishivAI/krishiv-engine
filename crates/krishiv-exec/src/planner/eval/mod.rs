@@ -652,6 +652,18 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 };
                 *first = nested_cast::interval_leaves(Arc::clone(first), from);
             }
+            // Spark's `StringLocate.eval` reads `start` first and returns 0 at a NULL one without
+            // evaluating `substr` or `str` (an ANSI error there never shows).
+            if let FunctionId::Registry { name, .. } = &f.id
+                && name == "locate"
+                && let Some(start) = args.get(2)
+                && start.is_constant()
+                && start.nullable()
+            {
+                return Ok(Arc::new(Lit {
+                    value: Arc::new(arrow_array::Int32Array::from(vec![0])),
+                }));
+            }
             // Evaluated once, the operator then sees its arguments as the
             // columns of a batch of their values.
             let order = argument_order(f, &args, input.env.ansi);
@@ -757,11 +769,14 @@ fn argument_order(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: bool) 
         .iter()
         .skip(stop + 1)
         .any(|a| krishiv_plan::may_raise(a, ansi));
-    // Splitting evaluates the arguments up to the raising one over their own rows.
+    // Splitting evaluates the later arguments up to the stopping one over their own rows, so those
+    // must be deterministic; the first is evaluated over the whole batch, as it would be unsplit
+    // (a nondeterministic first argument keeps its stream, CodeRabbit on #1128).
     let deterministic = f
         .args
         .iter()
         .take(stop + 1)
+        .skip(1)
         .all(|a| krishiv_plan::is_deterministic(a));
     (raises && deterministic).then_some(order)
 }
