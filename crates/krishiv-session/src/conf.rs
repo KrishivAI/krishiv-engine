@@ -6,8 +6,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use krishiv_common::config::{
     ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_PARQUET_INFER_EMPTY_FILES,
     IO_PARQUET_VARIANT_ANNOTATE, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
-    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE,
-    Scope, ValueType, lookup,
+    IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, PYTHON_UDTF_ARROW_ENABLED,
+    SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -48,7 +48,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 8] = [
+static PROFILE_KEYS: [&ConfigEntry; 9] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -57,6 +57,7 @@ static PROFILE_KEYS: [&ConfigEntry; 8] = [
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_COMPRESSION_SUFFIXES,
     &IO_PARQUET_VARIANT_ANNOTATE,
+    &IO_TEXT_JAVA_CHARSETS,
 ];
 
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
@@ -78,6 +79,10 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
             _ => return None,
         };
         return Some(ConfigValue::String(rules.into()));
+    }
+    // Spark 3.5 takes any Java charset name for a CSV or JSON file; from 4.0 only Spark's own.
+    if entry.key == IO_TEXT_JAVA_CHARSETS.key {
+        return (profile < SparkProfile::V4_0).then_some(ConfigValue::Bool(true));
     }
     // Up to 4.2, Parquet schema inference opens zero-byte files too.
     if entry.key == IO_PARQUET_INFER_EMPTY_FILES.key {

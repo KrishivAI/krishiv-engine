@@ -95,6 +95,22 @@ pub static IO_TEXT_COMPRESSION_SUFFIXES: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Whether CSV and JSON files take Java's charset names.
+pub static IO_TEXT_JAVA_CHARSETS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.javaCharsets",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether `encoding` of a CSV or JSON read or write takes any alias of a supported charset \
+          (Spark 3.5) or only Spark 4's names (`iso-8859-1`, `us-ascii`, `utf-8`, in any case), \
+          raising `INVALID_PARAMETER_VALUE.CHARSET` for another. The session sets it from its Spark \
+          profile: `true` under the 3.5 profile. `spark.sql.legacy.javaCharsets` turns the aliases \
+          on under any profile.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
 /// Whether Parquet schema inference opens zero-byte files.
 pub static IO_PARQUET_INFER_EMPTY_FILES: ConfigEntry = ConfigEntry {
     key: "krishiv.io.parquet.inferFromEmptyFiles",
