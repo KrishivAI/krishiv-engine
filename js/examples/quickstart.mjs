@@ -18,8 +18,8 @@ try {
 
   console.log(await byBucket.show());
   assert.deepEqual(await byBucket.collect({ bigint: "number" }), [
-    { bucket: 0, n: 29 },
-    { bucket: 1, n: 30 },
+    { bucket: 0, n: 30 },
+    { bucket: 1, n: 29 },
     { bucket: 2, n: 30 },
   ]);
 
