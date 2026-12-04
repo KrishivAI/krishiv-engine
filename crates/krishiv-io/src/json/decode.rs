@@ -893,9 +893,19 @@ fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
     }
     loop {
         let name = member_name(c, text)?;
-        let value = parse_value(c, text, 1)?;
-        fields.push((name, value));
+        let mut value = parse_value(c, text, 1)?;
         c.skip_gap();
+        // The closing quote of a member that failed at its last character:
+        // Jackson fails there and reads on after it, so the replay decides
+        // whether the record's converter ever reaches the member.
+        if c.at() == Some(b'"')
+            && let JVal::Broken(how @ Broken::Failed) = &mut value
+        {
+            *how = Broken::Quote;
+            c.pos += 1;
+            c.skip_gap();
+        }
+        fields.push((name, value));
         match c.at() {
             Some(b',') => c.pos += 1,
             Some(b'}') => {

@@ -858,10 +858,21 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         (b"\"s\":{\"y\":[\"\x01\"]}", false),
         (b"\"s\":{\"x\":\"w\",\"y\":[\"\x01\"]}", false),
         (b"\"s\":{\"y\":{\"q\":\"\x01\"},\"x\":\"w\"}", false),
+        // Spark 4.3.0 (review of #1155 at bff0c838e, rerun 12-04): a record
+        // member whose string fails at its end is never read once the
+        // record's converter ended in an earlier struct or map, so the
+        // record is kept; the converter reading it loses the record.
+        (b"\"s\":{\"x\":\"\x01\",\"y\":3},\"zz\":\"\x01\"", true),
+        (b"\"s\":{\"y\":3,\"x\":\"\x01\"},\"zz\":\"\x01\"", true),
+        (b"\"s\":{\"x\":\"\x01\"},\"b\":\"\x01\"", true),
+        (b"\"s\":{\"x\":\"ok\",\"y\":\"\x01\"},\"b\":\"\x01\"", true),
+        (b"\"m\":{\"k\":\"\x01\"},\"b\":\"\x01\"", true),
+        (b"\"s\":{\"x\":\"\x01\"},\"zz\":{\"r\":\"\x01\"}", true),
+        (b"\"zz\":\"\x01\"", false),
+        (b"\"b\":\"\x01\",\"zz\":\"\x01\"", false),
         // Known difference ("A string that fails inside a nested value of a
-        // JSON record"): Spark keeps these rows, as it reads nothing after
-        // the struct it was cut in; the whole record is read here.
-        (b"\"s\":{\"x\":\"\x01\",\"y\":3},\"zz\":\"\x01\"", false),
+        // JSON record"): Spark keeps this row, as it reads nothing after
+        // the struct it was cut in; the broken literal stops the parse here.
         (b"\"s\":{\"x\":[\"\x01\",1],\"y\":3},\"zz\":tru", false),
         // `2026-12-04-s4-r-3-json-arr-quote-scope-depth.scala`: a failed
         // string inside a nested object ends what counts for the outer one

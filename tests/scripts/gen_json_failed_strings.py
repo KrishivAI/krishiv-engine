@@ -4,9 +4,10 @@
 (docker `apache/spark:4.3.0`, local[1], PERMISSIVE, line mode, no options).
 
 Generates records `{"a":1,<one member>,"t":"k"}` with one to three strings `"\\x01"` at any depth of the schema
-below (seeded, so the same seeds give the same records), reads them with Spark and writes whether each record is
-kept (`a` is 1) or lost (every column null). `krishiv-io`'s `json::charset_tests` reads every record in four modes
-and checks the same.
+below (seeds 1 and 2), and records with two column members, sometimes a member `u` the schema lacks and the members
+shuffled, with one to four such strings (seeds 3 and 4); seeded, so the same seeds give the same records. Reads them
+with Spark and writes whether each record is kept (`a` is 1) or lost (every column null). `krishiv-io`'s
+`json::failed_strings_tests` reads every record in two modes (`multiLine` false and true) and checks the same.
 
     python3 tests/scripts/gen_json_failed_strings.py tests/fixtures/spark-4.3.0/json-failed-strings.json
 """
@@ -20,6 +21,7 @@ import tempfile
 
 IMAGE = "apache/spark:4.3.0"
 SEEDS = (1, 2)
+WIDE_SEEDS = (3, 4)
 PER_SEED = 800
 PAIR = "struct<x:string,y:bigint>"
 SCHEMA = (
@@ -37,8 +39,9 @@ System.exit(0)
 """
 
 
-def records(seed: int, n: int) -> list[str]:
-    """The records of one seed (the generator of the #1155 review at 72a33240f)."""
+def records(seed: int, n: int, wide: bool = False) -> list[str]:
+    """The records of one seed: one column member (the generator of the #1155 review at 72a33240f), or with
+    `wide` two column members, sometimes `u`, sometimes shuffled (the shape of the review at bff0c838e)."""
     rnd = random.Random(seed)
     q = '"\x01"'
 
@@ -113,12 +116,24 @@ def records(seed: int, n: int) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
     while len(out) < n:
-        c = rnd.choice(list(cols))
-        v = cols[c]()
-        k = v.count("\x01")
-        if k < 1 or k > 3 or (k == 1 and rnd.random() < 0.7):
-            continue
-        r = f'{{"a":1,"{c}":{v},"t":"k"}}'
+        if wide:
+            ms = [(c, cols[c]()) for c in rnd.sample(list(cols), 2)]
+            if rnd.random() < 0.3:
+                ms.append(("u", rnd.choice([q, '{"r":' + q + "}", "[" + q + "]", "1"])))
+            ms.append(("t", '"k"'))
+            if rnd.random() < 0.2:
+                rnd.shuffle(ms)
+            r = members([("a", "1"), *ms])
+            k = r.count("\x01")
+            if k < 1 or k > 4 or (k == 1 and rnd.random() < 0.7):
+                continue
+        else:
+            c = rnd.choice(list(cols))
+            v = cols[c]()
+            k = v.count("\x01")
+            if k < 1 or k > 3 or (k == 1 and rnd.random() < 0.7):
+                continue
+            r = f'{{"a":1,"{c}":{v},"t":"k"}}'
         if r in seen:
             continue
         seen.add(r)
@@ -129,6 +144,7 @@ def records(seed: int, n: int) -> list[str]:
 def main() -> None:
     out = pathlib.Path(sys.argv[1])
     recs = [r for seed in SEEDS for r in records(seed, PER_SEED)]
+    recs += [r for seed in WIDE_SEEDS for r in records(seed, PER_SEED, wide=True)]
     work = pathlib.Path(tempfile.mkdtemp(prefix="krishiv-failed-strings-"))
     (work / "records.txt").write_bytes(("\n".join(recs) + "\n").encode())
     (work / "probe.scala").write_text(SCALA % SCHEMA)
@@ -155,7 +171,10 @@ def write(out: pathlib.Path, recs: list[str], kept: list[bool]) -> None:
     """The golden, one record per line."""
     head = {
         "spark": IMAGE,
-        "generator": f"tests/scripts/gen_json_failed_strings.py, seeds {list(SEEDS)}, {PER_SEED} records each",
+        "generator": (
+            f"tests/scripts/gen_json_failed_strings.py, seeds {list(SEEDS)} and wide seeds {list(WIDE_SEEDS)}, "
+            f"{PER_SEED} records each"
+        ),
         "schema": SCHEMA,
     }
     rows = ",\n".join(json.dumps({"record": r, "kept": k}) for r, k in zip(recs, kept, strict=True))

@@ -97,8 +97,8 @@ charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
 
 A string that Spark's JSON parser cannot read makes the record corrupt, as in Spark: one that is not UTF-8 (read
 without an `encoding`), or one with an unescaped control character or an escape that is none. Whether the record keeps
-the columns read before the string, or is all null, is as in Spark at any depth when the string fails at its last
-character. Spark reads on inside the object the string failed in, taking that object's later members as fields of the
+the columns read before the string, or is all null, is as in Spark at any depth, a member of the record itself
+included, when the string fails at its last character. Spark reads on inside the object the string failed in, taking that object's later members as fields of the
 struct around it, or as columns of the record when their names match; Krishiv returns the failed column null and does
 not read members out of their place. In an array a string column reads, Spark may return a stray `]`; Krishiv returns
 null. Where Spark keeps part of a struct, map or list column (`[null,3]`), Krishiv returns the column null. Spark stops

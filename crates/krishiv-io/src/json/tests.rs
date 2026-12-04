@@ -27,7 +27,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_kernels::text::{java_double_string, java_float_string32};
 
 use super::JsonFormat;
-use super::decode::{JVal, Top, parse_line, parse_next};
+use super::decode::{Broken, JVal, Top, parse_line, parse_next};
 use super::encode::JsonEncoder;
 use super::options::Syntax;
 use crate::format::{Decoder, Encoder, FileFormat, FileMetadata, Step};
@@ -445,11 +445,19 @@ fn tokenizer_options_change_the_syntax() {
         panic!("object")
     };
     assert_eq!(o.fields[0].1, JVal::Str("qA".to_owned()));
-    assert!(parse_line("{\"a\":\"\\q\"}", syntax_of(&serde_json::json!({}))).is_err());
+    // Without it the string fails at `q`, its last character: a broken
+    // member whose closing quote is stray (the record step decides).
+    let strict = syntax_of(&serde_json::json!({}));
+    let failed_member = |text: &str| match parse_line(text, strict) {
+        Ok(Top::Object(o)) => o.fields[0].1 == JVal::Broken(Broken::Quote),
+        _ => false,
+    };
+    assert!(failed_member("{\"a\":\"\\q\"}"));
+    assert!(parse_line("{\"a\":\"\\qz\"}", strict).is_err());
     // Unquoted control characters.
     let controls = syntax_of(&serde_json::json!({"allowUnquotedControlChars": "true"}));
     assert!(parse_line("{\"a\":\"\u{1}\"}", controls).is_ok());
-    assert!(parse_line("{\"a\":\"\u{1}\"}", syntax_of(&serde_json::json!({}))).is_err());
+    assert!(failed_member("{\"a\":\"\u{1}\"}"));
     // `multiLine` splits top-level values across lines and comments.
     let text = "{\n \"a\" : 1 ,\n \"b\" : [1,\n2]\n}\n{\"a\":2}\n";
     let pos = 0;

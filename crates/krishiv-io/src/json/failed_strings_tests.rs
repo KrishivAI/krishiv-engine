@@ -71,7 +71,7 @@ fn columns() -> SchemaRef {
 fn records_with_failed_strings_are_kept_or_lost_as_spark_does() {
     let golden: serde_json::Value = serde_json::from_str(GOLDEN).expect("golden");
     let rows = golden["rows"].as_array().expect("rows");
-    assert_eq!(rows.len(), 1600);
+    assert_eq!(rows.len(), 3200);
     let columns = columns();
     let mut differ = Vec::new();
     for row in rows {
@@ -85,10 +85,12 @@ fn records_with_failed_strings_are_kept_or_lost_as_spark_does() {
                 &ScanRequest::all(Arc::clone(&columns)),
             )
             .expect("read");
-            let got = rows_of(&got);
+            // Only `a` and the corrupt record: a kept record may hold
+            // nested values the text renderer does not show.
             let width = columns.fields().len();
+            let got = rows_of(&[got[0].project(&[0, width - 1]).expect("project")]);
             // Every record holds a failed string: it is malformed either way.
-            assert_eq!(got[0][width - 1].as_deref(), Some(record), "{record:?}");
+            assert_eq!(got[0][1].as_deref(), Some(record), "{record:?}");
             if (got[0][0].as_deref() == Some("1")) != kept {
                 differ.push(format!("{multi} kept={kept} {record:?}"));
             }
