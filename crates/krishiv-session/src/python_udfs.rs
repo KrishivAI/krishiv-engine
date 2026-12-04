@@ -336,6 +336,8 @@ pub(crate) fn decode_anonymous(name: &str) -> Option<(PythonUdfDef, u32)> {
 #[derive(Clone)]
 pub(crate) struct SessionTableFunctions {
     pub(crate) builtins: krishiv_plan::analyzer::BuiltinTableFunctions,
+    /// The session's functions, for the built-ins it dropped.
+    pub(crate) session: Arc<crate::sql_functions::FunctionMap>,
     pub(crate) library: Arc<PythonUdfLibrary>,
     pub(crate) runtime: Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>,
     /// The policy the analysis asks (`AnalysisContext::policy`: the session's, or a trial's
@@ -365,6 +367,9 @@ impl krishiv_plan::analyzer::TableFunctionRegistry for SessionTableFunctions {
         name: &str,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> krishiv_plan::analyzer::TableFunctionLookup {
+        if self.session.dropped_table(name) {
+            return krishiv_plan::analyzer::TableFunctionLookup::NotFound;
+        }
         self.builtins.lookup(name, profile)
     }
 
@@ -695,8 +700,17 @@ impl crate::Session {
 
     /// The table functions a query of this session resolves.
     pub(crate) fn table_functions(&self) -> Arc<SessionTableFunctions> {
+        self.table_functions_over(self.state.sql_functions.snapshot())
+    }
+
+    /// [`Self::table_functions`] over `functions`, the snapshot a query already took.
+    pub(crate) fn table_functions_over(
+        &self,
+        functions: Arc<crate::sql_functions::FunctionMap>,
+    ) -> Arc<SessionTableFunctions> {
         Arc::new(SessionTableFunctions {
             builtins: krishiv_plan::analyzer::BuiltinTableFunctions::new(),
+            session: functions,
             library: Arc::clone(&self.state.python_udfs),
             runtime: self
                 .state
@@ -897,6 +911,136 @@ mod tests {
         assert_eq!(hook.0.lock().unwrap().len(), before + 1);
         run("DROP FUNCTION f").unwrap();
         run("DROP FUNCTION IF EXISTS f").unwrap();
+        // The registration a persisted function is stored from does not keep `DROP` from it.
+        s.register_python_udf(PythonUdfDef {
+            name: "p".to_owned(),
+            eval_type: PythonEvalType::ScalarPandas,
+            return_type: DataType::Integer,
+            deterministic: true,
+            thread_safe: true,
+        });
+        run("CREATE FUNCTION p AS 'python' USING PYTHON 'p'").unwrap();
+        assert_eq!(*hook.0.lock().unwrap(), ["p"]);
+        run("DROP FUNCTION p").unwrap();
+        assert!(hook.0.lock().unwrap().is_empty());
+        // With nothing stored under the name, the registration is a temporary function.
+        let err = run("DROP FUNCTION p").unwrap_err();
+        assert_eq!(
+            err.error_class().name(),
+            "EXPECT_PERSISTENT_FUNCTION_NOT_TEMP",
+            "{err}"
+        );
+    }
+
+    /// Only the registration a persisted function is stored from lets a bare `DROP FUNCTION`
+    /// past the temporary function of its name; every other refusal leaves the store alone.
+    #[cfg(feature = "unstable-ir")]
+    #[test]
+    fn drop_function_passes_only_the_registration_of_a_stored_function() {
+        use krishiv_plan::analyzer::SparkProfile;
+        for profile in [SparkProfile::V4_1, SparkProfile::V4_2, SparkProfile::V4_3] {
+            let s = crate::Session::builder().profile(profile).build().unwrap();
+            let hook = Arc::new(Stored(Mutex::new(Vec::new())));
+            s.set_persisted_functions(Arc::clone(&hook) as Arc<dyn PersistedFunctions>);
+            let run = |q: &str| futures::executor::block_on(s.sql(q));
+            let refused = |q: &str| run(q).expect_err(q).error_class().name().to_owned();
+            let stored = || hook.0.lock().unwrap().clone();
+            let temporary = if profile >= SparkProfile::V4_3 {
+                "EXPECT_PERSISTENT_FUNCTION_NOT_TEMP"
+            } else {
+                "_LEGACY_ERROR_TEMP_1017"
+            };
+            let builtin = if profile >= SparkProfile::V4_2 {
+                "FORBIDDEN_OPERATION"
+            } else {
+                "_LEGACY_ERROR_TEMP_1017"
+            };
+
+            // A SQL temporary function and built-ins keep their refusals.
+            hook.0
+                .lock()
+                .unwrap()
+                .extend(["q", "abs", "range"].map(str::to_owned));
+            run("CREATE TEMPORARY FUNCTION q() RETURNS INT RETURN 1").unwrap();
+            assert_eq!(refused("DROP FUNCTION q"), temporary, "{profile:?}");
+            assert_eq!(refused("DROP FUNCTION IF EXISTS q"), temporary);
+            assert_eq!(refused("DROP FUNCTION abs"), builtin, "{profile:?}");
+            assert_eq!(refused("DROP FUNCTION range"), builtin, "{profile:?}");
+            assert_eq!(stored(), ["q", "abs", "range"]);
+            hook.0.lock().unwrap().clear();
+
+            // Past the registration, a SQL function of the catalog goes first, as without one.
+            s.register_python_udf(PythonUdfDef {
+                name: "p".to_owned(),
+                eval_type: PythonEvalType::ScalarPandas,
+                return_type: DataType::Integer,
+                deterministic: true,
+                thread_safe: true,
+            });
+            run("CREATE FUNCTION p AS 'python' USING PYTHON 'p'").unwrap();
+            run("CREATE FUNCTION p() RETURNS INT RETURN 2").unwrap();
+            run("DROP FUNCTION p").unwrap();
+            assert_eq!(stored(), ["p"], "{profile:?}");
+            run("DROP FUNCTION p").unwrap();
+            assert!(stored().is_empty());
+            assert_eq!(refused("DROP FUNCTION p"), temporary, "{profile:?}");
+        }
+    }
+
+    /// A native Rust UDF is no registration a persisted function is stored from.
+    #[cfg(feature = "unstable-ir")]
+    #[test]
+    fn drop_function_keeps_a_stored_function_under_a_native_udf_name() {
+        let s = crate::Session::new().unwrap();
+        let hook = Arc::new(Stored(Mutex::new(vec!["native".to_owned()])));
+        s.set_persisted_functions(Arc::clone(&hook) as Arc<dyn PersistedFunctions>);
+        s.register_udf(Native).unwrap();
+        let refused =
+            futures::executor::block_on(s.sql("DROP FUNCTION native")).expect_err("native");
+        assert_eq!(
+            refused.error_class().name(),
+            "EXPECT_PERSISTENT_FUNCTION_NOT_TEMP"
+        );
+        assert_eq!(*hook.0.lock().unwrap(), ["native"]);
+    }
+
+    #[cfg(feature = "unstable-ir")]
+    #[derive(Debug)]
+    struct Native;
+
+    #[cfg(feature = "unstable-ir")]
+    impl crate::ScalarUdf for Native {
+        fn name(&self) -> &str {
+            "native"
+        }
+
+        fn version(&self) -> u32 {
+            1
+        }
+
+        fn signature(&self) -> &crate::Signature {
+            static SIGNATURE: std::sync::OnceLock<crate::Signature> = std::sync::OnceLock::new();
+            SIGNATURE.get_or_init(|| crate::Signature::Exact(Vec::new()))
+        }
+
+        fn return_field(
+            &self,
+            _: &[crate::ArgField],
+        ) -> Result<crate::ReturnField, crate::UdfError> {
+            Ok(crate::ReturnField {
+                data_type: DataType::Integer,
+                nullable: false,
+            })
+        }
+
+        fn invoke(
+            &self,
+            _: &[crate::UdfArg<'_>],
+            rows: usize,
+            _: &crate::InvokeContext,
+        ) -> Result<arrow_array::ArrayRef, crate::UdfError> {
+            Ok(Arc::new(arrow_array::Int32Array::from(vec![1; rows])))
+        }
     }
 
     /// An inline UDTF's encoded name carries its definition, return type nullability included; another
