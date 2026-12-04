@@ -43,6 +43,7 @@ pub mod parquet;
 pub mod protobuf;
 mod registry;
 
+pub mod key_bounds;
 pub mod partition;
 mod request;
 pub mod runtime_filter;
