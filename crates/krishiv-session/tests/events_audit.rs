@@ -156,13 +156,17 @@ fn a_query_reads_only_what_its_own_analysis_read() {
         .filter(|f| f.statement_class.as_deref() == Some("READ"))
         .collect();
     assert_eq!(ends.len(), 2, "{ends:#?}");
-    let join = read_names(&ends[0]);
+    // Told apart by their reads, not by delivery order.
+    let mut reads: Vec<_> = ends.iter().map(read_names).collect();
+    reads.sort_by_key(Vec::len);
+    let [last, join] = reads.as_slice() else {
+        panic!("{ends:#?}");
+    };
     assert_eq!(join.len(), 2, "{join:?}");
     assert!(
         join[0].ends_with("`a`") && join[1].ends_with("`b`"),
         "{join:?}"
     );
-    let last = read_names(&ends[1]);
     assert_eq!(last.len(), 1, "{last:?}");
     assert!(last[0].ends_with("`a`"), "{last:?}");
 }

@@ -77,9 +77,6 @@ impl DeniedCounts {
         }
     }
 
-    /// Counts one denial on `surface` of the privilege named as `Privilege`'s `Display` writes it
-    /// (the `privilege` parameter of `KRISHIV_INSUFFICIENT_PERMISSIONS`); an unknown name counts
-    /// nothing.
     /// Sends the audit events of guard refusals to `bus` from now on (normally through
     /// [`crate::auth::ServerAuth::send_events_to`]). Set once; a second call changes nothing and returns `false`.
     pub fn send_events_to(&self, bus: Arc<EventBus>) -> bool {
@@ -126,6 +123,7 @@ impl DeniedCounts {
     /// A transport's refusal of act-as metadata it decides nothing about (authentication off, or no
     /// impersonation configured), by `service`: an `impersonation` audit event with decision
     /// `denied` and no end user (the metadata was never read). Not counted: no privilege was asked.
+    /// Sent only once a bus is set ([`Self::send_events_to`]); with none, nothing goes out.
     pub fn impersonation_refused(&self, service: &str) {
         if let Some(bus) = self.events.get().filter(|b| b.is_active()) {
             bus.audit(AuditEventKind::Impersonation {
@@ -136,6 +134,9 @@ impl DeniedCounts {
         }
     }
 
+    /// Counts one denial on `surface` of the privilege named as `Privilege`'s `Display` writes it
+    /// (the `privilege` parameter of `KRISHIV_INSUFFICIENT_PERMISSIONS`); an unknown name counts
+    /// nothing.
     pub(crate) fn record_named(&self, surface: Surface, privilege: &str) {
         if let Some(p) = PRIVILEGES.iter().find(|p| p.to_string() == privilege) {
             self.record(surface, *p);
