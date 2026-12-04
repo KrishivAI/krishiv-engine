@@ -100,6 +100,7 @@ fn retain_last_below_one_and_a_disabled_gc_are_refused() {
             &clock(),
             1 << 30,
             &args(Some(0)),
+            None,
         ))
         .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivIcebergProcedureArgument);
@@ -118,6 +119,7 @@ fn retain_last_below_one_and_a_disabled_gc_are_refused() {
                 &clock(),
                 1 << 30,
                 &args(Some(1)),
+                None,
             ))
             .unwrap_err();
         assert_eq!(
@@ -238,6 +240,7 @@ fn a_replaced_table_stops_the_expire() {
                 &clock(),
                 1 << 30,
                 &args(Some(1)),
+                None,
             ))
             .unwrap_err();
         let want = if unknown {
@@ -264,6 +267,7 @@ fn expire_commits_and_deletes_only_what_no_kept_snapshot_reaches() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap();
     let after = catalog.metadata();
@@ -286,6 +290,7 @@ fn expire_commits_and_deletes_only_what_no_kept_snapshot_reaches() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap();
     assert_eq!(
@@ -306,6 +311,7 @@ fn retain_last_two_keeps_two_snapshots() {
             &clock(),
             1 << 30,
             &args(Some(2)),
+            None,
         ))
         .unwrap();
     // Five snapshots, two kept: exactly the three removed snapshots' manifest lists go.
@@ -465,6 +471,7 @@ fn a_spec_a_kept_manifest_names_is_kept() {
             &clock(),
             1 << 30,
             &cleaning(Some(1), FAR),
+            None,
         ))
         .unwrap();
     let after = catalog.metadata();
@@ -485,6 +492,7 @@ fn an_unreached_spec_is_removed() {
             &clock(),
             1 << 30,
             &cleaning(None, 0),
+            None,
         ))
         .unwrap();
     let after = catalog.metadata();
@@ -545,7 +553,14 @@ fn refusing(catalog: std::sync::Arc<Catalog>, unknown: bool, fail_reload: bool) 
 
 fn run_expire(env: &Env, table: &Refusing, a: &ExpireArgs) -> KrishivError {
     env.rt
-        .block_on(expire(table, &env.reg.file_io(), &clock(), 1 << 30, a))
+        .block_on(expire(
+            table,
+            &env.reg.file_io(),
+            &clock(),
+            1 << 30,
+            a,
+            None,
+        ))
         .unwrap_err()
 }
 
@@ -678,6 +693,7 @@ fn a_snapshot_list_that_differs_from_its_metadata_file_is_refused() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap_err();
     assert_eq!(
@@ -703,6 +719,7 @@ fn a_snapshot_list_that_differs_from_its_metadata_file_is_refused() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap();
     assert!(done.deleted.manifest_lists >= 1, "{:?}", done.deleted);
@@ -755,6 +772,7 @@ fn an_unknown_answer_that_landed_cleans_up_against_the_reload() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap();
     assert_eq!(catalog.metadata().snapshots().count(), 1);
@@ -829,6 +847,7 @@ fn a_conflict_replans_on_the_reload() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap();
     let after = catalog.metadata();
@@ -865,6 +884,7 @@ fn a_shared_puffin_file_stays_while_a_kept_snapshot_names_it() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap();
     assert_eq!(catalog.metadata().snapshots().count(), 1);
@@ -932,6 +952,7 @@ fn gc_turned_off_during_the_retries_stops_the_expire() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap_err();
     assert_eq!(
@@ -989,6 +1010,7 @@ fn the_checked_metadata_file_decides_over_the_answer() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap_err();
     assert_eq!(
@@ -1084,6 +1106,7 @@ fn the_cleanup_reads_the_start_and_the_committed_base() {
                 &clock(),
                 1 << 30,
                 &args(Some(1)),
+                None,
             ))
             .unwrap();
         let after = catalog.metadata();
@@ -1143,6 +1166,7 @@ fn an_answer_whose_uuid_is_not_its_files_is_refused() {
             &clock(),
             1 << 30,
             &args(Some(1)),
+            None,
         ))
         .unwrap_err();
     assert_eq!(
@@ -1155,4 +1179,531 @@ fn an_answer_whose_uuid_is_not_its_files_is_refused() {
         "{e}"
     );
     assert_eq!(catalog.metadata().snapshots().count(), 5);
+}
+
+/// The files under a `file:` location, as `Table::list_under` returns them.
+fn walk_local(location: &str) -> Vec<(String, i64, String)> {
+    fn rec(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                rec(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let root = std::path::PathBuf::from(location.strip_prefix("file://").unwrap_or(location));
+    let mut files = Vec::new();
+    rec(&root, &mut files);
+    files
+        .into_iter()
+        .map(|p| {
+            let rel = p
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let ms = p
+                .metadata()
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            (
+                format!(
+                    "file:{}/{rel}",
+                    root.to_string_lossy().trim_end_matches('/')
+                ),
+                i64::try_from(ms).unwrap(),
+                rel,
+            )
+        })
+        .collect()
+}
+
+fn orphan_args(dry_run: bool) -> super::maintenance::orphans::OrphanArgs {
+    super::maintenance::orphans::OrphanArgs {
+        older_than_ms: Some(FAR - 2 * 86_400_000),
+        location: None,
+        dry_run,
+        max_concurrent_deletes: None,
+        equivalences: super::maintenance::paths::Equivalences::defaults(),
+        mode: super::maintenance::orphans::Mode::Error,
+        stream_results: false,
+        siblings: None,
+    }
+}
+
+#[test]
+fn remove_orphan_files_deletes_only_what_no_snapshot_names() {
+    use super::maintenance::orphans::remove;
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let location = catalog.metadata().location().to_owned();
+    let root = location.strip_prefix("file://").unwrap_or(&location);
+    let stray = std::path::Path::new(root).join("data/stray.parquet");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, b"x").unwrap();
+    let hidden = std::path::Path::new(root).join("data/_hidden/y.parquet");
+    std::fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+    std::fs::write(&hidden, b"y").unwrap();
+    let list = |l: String| async move { Ok(walk_local(&l)) };
+    let run = |dry| {
+        env.rt
+            .block_on(remove(
+                &*catalog,
+                &env.reg.file_io(),
+                &clock(),
+                &list,
+                1 << 30,
+                None,
+                &orphan_args(dry),
+            ))
+            .unwrap()
+    };
+    let dry = run(true);
+    assert_eq!(dry.orphans.len(), 1, "{:?}", dry.orphans);
+    assert!(dry.orphans[0].ends_with("data/stray.parquet"));
+    assert!(stray.exists(), "a dry run deletes nothing");
+    let done = run(false);
+    assert_eq!(done.orphans, dry.orphans);
+    assert!(!stray.exists());
+    assert!(hidden.exists(), "hidden paths are never listed");
+    // Everything the table names is still there.
+    assert_eq!(read_back(&env, &catalog), expected(5..40));
+    assert!(run(false).orphans.is_empty());
+}
+
+#[test]
+fn remove_orphan_files_refuses_a_short_interval_and_a_foreign_location() {
+    use super::maintenance::orphans::remove;
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let list = |_: String| async { panic!("refused before listing") };
+    let go = |a: &super::maintenance::orphans::OrphanArgs| {
+        env.rt
+            .block_on(remove(
+                &*catalog,
+                &env.reg.file_io(),
+                &clock(),
+                &list,
+                1 << 30,
+                None,
+                a,
+            ))
+            .unwrap_err()
+            .to_string()
+    };
+    let mut a = orphan_args(true);
+    a.location = Some("file:///elsewhere/t".to_owned());
+    assert!(go(&a).contains("nor under one of them"));
+    a.location = None;
+    a.older_than_ms = None;
+    let near = TestClock {
+        now: AtomicI64::new(1_000),
+        waits: Mutex::new(Vec::new()),
+        max_jitter: AtomicBool::new(false),
+    };
+    let e = env
+        .rt
+        .block_on(remove(
+            &*catalog,
+            &env.reg.file_io(),
+            &near,
+            &list,
+            1 << 30,
+            None,
+            &super::maintenance::orphans::OrphanArgs {
+                older_than_ms: Some(900),
+                ..orphan_args(true)
+            },
+        ))
+        .map(|_| ());
+    // The default is three days before `near`, which is fine; a given one is not:
+    assert!(e.unwrap_err().to_string().contains("less than 24 hours"));
+}
+
+#[test]
+fn the_cleanup_path_sets_are_charged_and_a_refusing_pool_deletes_nothing() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    // Roomy pool: the same result as without one, and the charge is released at the end.
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let pool: std::sync::Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let done = env
+        .rt
+        .block_on(expire(
+            &*catalog,
+            &env.reg.file_io(),
+            &clock(),
+            1 << 30,
+            &args(Some(1)),
+            Some(&pool),
+        ))
+        .unwrap();
+    assert_eq!(done.deleted.manifest_lists, 4);
+    assert!(pool.peak_reserved() > 0, "the path sets were charged");
+    assert_eq!(pool.reserved(), 0, "the charge is released at the end");
+
+    // A pool too small for them: the snapshots are removed, no file is deleted, the memory error.
+    let env = super::provider_tests::env();
+    let catalog = five_snapshots(&env);
+    let lists: Vec<String> = catalog
+        .metadata()
+        .snapshots()
+        .map(|s| s.manifest_list().to_owned())
+        .collect();
+    let small: std::sync::Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+        limit: Some(64),
+        ..MemoryConfig::default()
+    });
+    let e = env
+        .rt
+        .block_on(expire(
+            &*catalog,
+            &env.reg.file_io(),
+            &clock(),
+            1 << 30,
+            &args(Some(1)),
+            Some(&small),
+        ))
+        .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
+    assert_eq!(
+        catalog.metadata().snapshots().count(),
+        1,
+        "the snapshots are removed"
+    );
+    assert_eq!(lists.len(), 5);
+    for l in &lists {
+        let p = l.strip_prefix("file://").unwrap_or(l);
+        assert!(std::path::Path::new(p).exists(), "{l} is kept");
+    }
+}
+
+/// Review of #1059, finding 2: `remove_orphan_files` holds one charge over its valid set, listing
+/// and identity map for the whole call; a roomy pool sees it and gets it back, a small one
+/// refuses the call before any delete.
+#[test]
+fn the_orphan_path_sets_are_charged_for_the_whole_call() {
+    use super::maintenance::orphans::remove;
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let location = catalog.metadata().location().to_owned();
+    let root = location.strip_prefix("file://").unwrap_or(&location);
+    let stray = std::path::Path::new(root).join("data/stray.parquet");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, b"x").unwrap();
+    let list = |l: String| async move { Ok(walk_local(&l)) };
+    let run = |pool: &std::sync::Arc<dyn MemoryPool>| {
+        env.rt.block_on(remove(
+            &*catalog,
+            &env.reg.file_io(),
+            &clock(),
+            &list,
+            1 << 30,
+            Some(pool),
+            &orphan_args(false),
+        ))
+    };
+    // Every listed file is charged as well as the valid set: more than the valid set alone.
+    let files = walk_local(&location).len();
+    let small: std::sync::Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+        limit: Some(64 * files),
+        ..MemoryConfig::default()
+    });
+    let e = run(&small).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
+    assert!(stray.exists(), "a refused call deletes nothing");
+    assert_eq!(small.reserved(), 0);
+
+    let pool: std::sync::Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let done = run(&pool).unwrap();
+    assert_eq!(done.orphans.len(), 1);
+    assert!(!stray.exists());
+    // The listing, the identity map and the orphans on top of the valid set.
+    assert!(
+        pool.peak_reserved() > 4 * 64 * files,
+        "{}",
+        pool.peak_reserved()
+    );
+    assert_eq!(pool.reserved(), 0, "the charge is released at the end");
+    assert_eq!(read_back(&env, &catalog), expected(5..40));
+}
+
+/// Review of #1059, finding 1: the real listing (not `walk_local`) names a file by its own name, on
+/// object_store's `LocalFileSystem` and on krishiv-io's `SettledLocalFileSystem`, for names with
+/// `%20`, `#`, `+`, `~`, `[`, a space and non-ASCII text; `remove` finds exactly those strays and
+/// deletes the very files.
+#[test]
+fn a_real_listing_keeps_escaped_names() {
+    use super::maintenance::orphans::remove;
+    let names = [
+        "data/p=a%20b/x.parquet",
+        "data/p=a#b/x.parquet",
+        "data/p=a+b/x.parquet",
+        "data/p=a~1[0]/x.parquet",
+        "data/p=a b/x.parquet",
+        "data/p=é/x.parquet",
+    ];
+    let stores: [std::sync::Arc<dyn object_store::ObjectStore>; 2] = [
+        std::sync::Arc::new(object_store::local::LocalFileSystem::new()),
+        std::sync::Arc::new(krishiv_io::SettledLocalFileSystem::new()),
+    ];
+    for store in stores {
+        let env = super::provider_tests::env_on(store, krishiv_io::IoConfig::default());
+        let catalog = five_snapshots(&env);
+        let location = catalog.metadata().location().to_owned();
+        let root = std::path::PathBuf::from(location.strip_prefix("file://").unwrap_or(&location));
+        for n in names {
+            let p = root.join(n);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+        }
+        let registered = env.reg.registered().unwrap();
+        let mut listed: Vec<String> = env
+            .rt
+            .block_on(super::table::list_under(&registered, &location))
+            .unwrap()
+            .into_iter()
+            .map(|(uri, _, rel)| {
+                // Qualified as Hadoop's `listStatus` qualifies it: `file:///a` lists `file:/a/...`.
+                let bare = location.strip_prefix("file://").unwrap_or(&location);
+                assert_eq!(uri, format!("file:{}/{rel}", bare.trim_end_matches('/')));
+                rel
+            })
+            .collect();
+        let mut walked: Vec<String> = walk_local(&location)
+            .into_iter()
+            .map(|(_, _, r)| r)
+            .collect();
+        listed.sort();
+        walked.sort();
+        assert_eq!(
+            listed, walked,
+            "the listing names every file by its own name"
+        );
+
+        let list = |l: String| {
+            let r = &registered;
+            async move { super::table::list_under(r, &l).await }
+        };
+        let run = |dry| {
+            env.rt
+                .block_on(remove(
+                    &*catalog,
+                    &env.reg.file_io(),
+                    &clock(),
+                    &list,
+                    1 << 30,
+                    None,
+                    &orphan_args(dry),
+                ))
+                .unwrap()
+        };
+        let mut want: Vec<String> = names
+            .iter()
+            .map(|n| format!("file:{}/{n}", root.to_string_lossy().trim_end_matches('/')))
+            .collect();
+        want.sort();
+        let mut dry = run(true).orphans;
+        dry.sort();
+        assert_eq!(dry, want, "only the strays, under their own names");
+        assert!(
+            names.iter().all(|n| root.join(n).exists()),
+            "a dry run deletes nothing"
+        );
+        run(false);
+        assert!(
+            names.iter().all(|n| !root.join(n).exists()),
+            "the very files are deleted"
+        );
+        assert_eq!(read_back(&env, &catalog), expected(5..40));
+        assert!(run(true).orphans.is_empty());
+    }
+}
+
+/// The catalog side of a `CALL`: hands out the table loaded for it, committing through its catalog.
+#[derive(Debug)]
+struct OneTable {
+    table: Mutex<Option<super::table::IcebergTable>>,
+    siblings: Option<super::maintenance::SiblingLocations>,
+}
+
+impl super::maintenance::ProcedureTables for OneTable {
+    fn open<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<super::table::IcebergTable, KrishivError>>
+    {
+        let t = self
+            .table
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one open per call");
+        Box::pin(async move { Ok(t) })
+    }
+
+    fn sibling_locations<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<Option<super::maintenance::SiblingLocations>, KrishivError>,
+    > {
+        Box::pin(async move { Ok(self.siblings.clone()) })
+    }
+}
+
+/// A `CALL` without a sibling listing: the trait's default answers `None`.
+#[derive(Debug)]
+struct NoListing(OneTable);
+
+impl super::maintenance::ProcedureTables for NoListing {
+    fn open<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<super::table::IcebergTable, KrishivError>>
+    {
+        self.0.open(name)
+    }
+}
+
+#[test]
+fn the_procedure_entry_parses_its_arguments_and_lists_the_orphans() {
+    use krishiv_plan::procedure::{ProcedureContext, ProcedureValue as V};
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let location = catalog.metadata().location().to_owned();
+    let root = std::path::PathBuf::from(location.strip_prefix("file://").unwrap_or(&location));
+    let stray = root.join("data/stray.parquet");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, b"x").unwrap();
+    let ten_days = std::time::Duration::from_secs(10 * 86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(&stray)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - ten_days)
+        .unwrap();
+    let ctx = ProcedureContext::new("cat".to_owned(), None);
+    let tables = |siblings| OneTable {
+        table: Mutex::new(Some(
+            env.rt
+                .block_on(super::table::IcebergTable::load(
+                    &env.reg,
+                    &catalog.location(),
+                    "db",
+                    "t",
+                ))
+                .unwrap()
+                .with_committer(std::sync::Arc::clone(&catalog) as std::sync::Arc<dyn CommitTable>),
+        )),
+        siblings,
+    };
+    let p = super::maintenance::procedure("remove_orphan_files", std::sync::Arc::new(tables(None)))
+        .unwrap();
+    assert!(!p.modifies_table());
+    // table, older_than, location, dry_run, max_concurrent_deletes, file_list_view,
+    // equal_schemes, equal_authorities, prefix_mismatch_mode, prefix_listing, stream_results.
+    let two_days_ago_us = (std::time::SystemTime::now()
+        - std::time::Duration::from_secs(2 * 86_400))
+    .duration_since(std::time::UNIX_EPOCH)
+    .unwrap()
+    .as_micros();
+    let call = |p: &std::sync::Arc<dyn krishiv_plan::procedure::Procedure>, args: Vec<V>| {
+        env.rt.block_on(p.call(&ctx, args))
+    };
+    let dry = vec![
+        V::String("db.t".to_owned()),
+        V::TimestampMicros(i64::try_from(two_days_ago_us).unwrap()),
+        V::String(location),
+        V::Boolean(true),
+        V::Long(2),
+        V::Boolean(false),
+        V::StringMap(vec![("s3a".to_owned(), "s3".to_owned())]),
+        V::StringMap(Vec::new()),
+        V::String("error".to_owned()),
+        V::Null,
+        V::Boolean(true),
+    ];
+    let batch = call(&p, dry).unwrap();
+    assert_eq!(batch.schema().field(0).name(), "orphan_file_location");
+    let col = batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    assert_eq!(batch.num_rows(), 1);
+    assert!(
+        col.value(0).ends_with("data/stray.parquet"),
+        "{:?}",
+        col.value(0)
+    );
+    assert!(stray.exists(), "a dry run deletes nothing");
+
+    // The default sibling listing (none) and the default older_than (three days) also run.
+    let defaults = super::maintenance::procedure(
+        "remove_orphan_files",
+        std::sync::Arc::new(NoListing(tables(None))),
+    )
+    .unwrap();
+    let batch = call(&defaults, vec![V::String("db.t".to_owned())]).unwrap();
+    assert_eq!(batch.num_rows(), 1);
+    assert!(!stray.exists(), "the stray is deleted");
+    assert_eq!(read_back(&env, &catalog), expected(5..40));
+
+    // A sibling listing that names no nested table changes nothing.
+    let listed = super::maintenance::procedure(
+        "remove_orphan_files",
+        std::sync::Arc::new(tables(Some(vec![(
+            "db.u".to_owned(),
+            "file:///elsewhere/u".to_owned(),
+        )]))),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&listed, vec![V::String("db.t".to_owned())])
+            .unwrap()
+            .num_rows(),
+        0
+    );
+
+    // Refusals: an empty table name, a bad mode, a bad concurrency, the unsupported options.
+    let class = |args: Vec<V>| call(&p, args).unwrap_err().error_class();
+    assert_eq!(
+        class(vec![V::String(String::new())]),
+        ErrorClass::KrishivIcebergProcedureArgument
+    );
+    assert_eq!(
+        class(Vec::new()),
+        ErrorClass::KrishivIcebergProcedureArgument
+    );
+    let with = |i: usize, v: V| {
+        let mut a = vec![V::Null; 11];
+        a[0] = V::String("db.t".to_owned());
+        a[i] = v;
+        a
+    };
+    assert_eq!(
+        class(with(4, V::Long(0))),
+        ErrorClass::KrishivIcebergProcedureArgument
+    );
+    assert_eq!(
+        class(with(8, V::String("sometimes".to_owned()))),
+        ErrorClass::KrishivIcebergProcedureArgument
+    );
+    assert_eq!(
+        class(with(5, V::String("v".to_owned()))),
+        ErrorClass::KrishivUnsupportedFeature
+    );
+    assert_eq!(
+        class(with(9, V::Boolean(true))),
+        ErrorClass::KrishivUnsupportedFeature
+    );
 }
