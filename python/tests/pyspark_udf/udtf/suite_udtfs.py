@@ -8,10 +8,10 @@ pickles them for the replay in ``crates/krishiv-udf-pool/tests/udtf_goldens.rs``
 #: (registered name, class name, declared return type or None for ``analyze``, source), in Spark's order.
 UDTFS: tuple[tuple[str, str, str | None, str], ...] = (
     (
-        'udtf',
-        'TestUDTF',
-        'x int, y int',
-        r'''class TestUDTF:
+        "udtf",
+        "TestUDTF",
+        "x int, y int",
+        r"""class TestUDTF:
     def eval(self, a: int, b: int):
         if a > 0 and b > 0:
             yield a, a - b
@@ -21,13 +21,13 @@ UDTFS: tuple[tuple[str, str, str | None, str], ...] = (
         else:
             ...
 
-''',
+""",
     ),
     (
-        'UDTFCountSumLast',
-        'UDTFCountSumLast',
+        "UDTFCountSumLast",
+        "UDTFCountSumLast",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFCountSumLast:
     def __init__(self):
@@ -51,13 +51,13 @@ class UDTFCountSumLast:
     def terminate(self):
         yield self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFLastString',
-        'UDTFLastString',
+        "UDTFLastString",
+        "UDTFLastString",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import Row, StringType, StructType
 class UDTFLastString:
     def __init__(self):
@@ -75,13 +75,13 @@ class UDTFLastString:
     def terminate(self):
         yield self._last,
 
-''',
+""",
     ),
     (
-        'UDTFWithSinglePartition',
-        'UDTFWithSinglePartition',
+        "UDTFWithSinglePartition",
+        "UDTFWithSinglePartition",
         None,
-        r'''import json
+        r"""import json
 from dataclasses import dataclass
 from pyspark.sql.functions import AnalyzeResult, OrderingColumn
 from pyspark.sql.types import IntegerType, Row, StructType
@@ -123,13 +123,13 @@ class UDTFWithSinglePartition:
     def terminate(self):
         yield self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFPartitionByOrderBy',
-        'UDTFPartitionByOrderBy',
+        "UDTFPartitionByOrderBy",
+        "UDTFPartitionByOrderBy",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFPartitionByOrderBy:
@@ -154,7 +154,7 @@ class UDTFPartitionByOrderBy:
                 OrderingColumn("input")
             ],
             select=[
-                
+
             ])
 
     def eval(self, row: Row):
@@ -166,13 +166,13 @@ class UDTFPartitionByOrderBy:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFInvalidOrderByAscKeyword',
-        'UDTFInvalidOrderByAscKeyword',
+        "UDTFInvalidOrderByAscKeyword",
+        "UDTFInvalidOrderByAscKeyword",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFInvalidOrderByAscKeyword:
@@ -197,7 +197,7 @@ class UDTFInvalidOrderByAscKeyword:
                 OrderingColumn("partition_col ASC")
             ],
             select=[
-                
+
             ])
 
     def eval(self, row: Row):
@@ -209,13 +209,13 @@ class UDTFInvalidOrderByAscKeyword:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFInvalidOrderByStringList',
-        'UDTFInvalidOrderByStringList',
+        "UDTFInvalidOrderByStringList",
+        "UDTFInvalidOrderByStringList",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFInvalidOrderByStringList:
@@ -240,7 +240,7 @@ class UDTFInvalidOrderByStringList:
                 "partition_col"
             ],
             select=[
-                
+
             ])
 
     def eval(self, row: Row):
@@ -252,13 +252,13 @@ class UDTFInvalidOrderByStringList:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFInvalidSelectExprParseError',
-        'UDTFInvalidSelectExprParseError',
+        "UDTFInvalidSelectExprParseError",
+        "UDTFInvalidSelectExprParseError",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFInvalidSelectExprParseError:
@@ -295,13 +295,13 @@ class UDTFInvalidSelectExprParseError:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFInvalidSelectExprStringValue',
-        'UDTFInvalidSelectExprStringValue',
+        "UDTFInvalidSelectExprStringValue",
+        "UDTFInvalidSelectExprStringValue",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFInvalidSelectExprStringValue:
@@ -338,13 +338,13 @@ class UDTFInvalidSelectExprStringValue:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFInvalidComplexSelectExprMissingAlias',
-        'UDTFInvalidComplexSelectExprMissingAlias',
+        "UDTFInvalidComplexSelectExprMissingAlias",
+        "UDTFInvalidComplexSelectExprMissingAlias",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFInvalidComplexSelectExprMissingAlias:
@@ -381,13 +381,13 @@ class UDTFInvalidComplexSelectExprMissingAlias:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFInvalidPartitionByAndWithSinglePartition',
-        'UDTFInvalidPartitionByAndWithSinglePartition',
+        "UDTFInvalidPartitionByAndWithSinglePartition",
+        "UDTFInvalidPartitionByAndWithSinglePartition",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, PartitioningColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFInvalidPartitionByAndWithSinglePartition:
     def __init__(self):
@@ -409,13 +409,13 @@ class UDTFInvalidPartitionByAndWithSinglePartition:
     def terminate(self):
         yield self._last,
 
-''',
+""",
     ),
     (
-        'UDTFInvalidPartitionByOrderByParseError',
-        'UDTFInvalidPartitionByOrderByParseError',
+        "UDTFInvalidPartitionByOrderByParseError",
+        "UDTFInvalidPartitionByOrderByParseError",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFInvalidPartitionByOrderByParseError:
@@ -440,7 +440,7 @@ class UDTFInvalidPartitionByOrderByParseError:
                 OrderingColumn("input")
             ],
             select=[
-                
+
             ])
 
     def eval(self, row: Row):
@@ -452,13 +452,13 @@ class UDTFInvalidPartitionByOrderByParseError:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFInvalidOrderByWithoutPartitionBy',
-        'UDTFInvalidOrderByWithoutPartitionBy',
+        "UDTFInvalidOrderByWithoutPartitionBy",
+        "UDTFInvalidOrderByWithoutPartitionBy",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFInvalidOrderByWithoutPartitionBy:
     def __init__(self):
@@ -479,13 +479,13 @@ class UDTFInvalidOrderByWithoutPartitionBy:
     def terminate(self):
         yield self._last,
 
-''',
+""",
     ),
     (
-        'UDTFForwardStateFromAnalyze',
-        'UDTFForwardStateFromAnalyze',
+        "UDTFForwardStateFromAnalyze",
+        "UDTFForwardStateFromAnalyze",
         None,
-        r'''from dataclasses import dataclass
+        r"""from dataclasses import dataclass
 from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import StringType, StructType
 
@@ -511,13 +511,13 @@ class UDTFForwardStateFromAnalyze:
     def terminate(self):
         yield self._analyze_result.buffer,
 
-''',
+""",
     ),
     (
-        'UDTFForwardStateFromAnalyzeWithKwargs',
-        'UDTFForwardStateFromAnalyzeWithKwargs',
+        "UDTFForwardStateFromAnalyzeWithKwargs",
+        "UDTFForwardStateFromAnalyzeWithKwargs",
         None,
-        r'''from dataclasses import dataclass
+        r"""from dataclasses import dataclass
 from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import StringType, StructType
 
@@ -548,13 +548,13 @@ class UDTFForwardStateFromAnalyzeWithKwargs:
     def terminate(self):
         yield self._analyze_result.buffer,
 
-''',
+""",
     ),
     (
-        'UDTFPartitionByOrderByComplexExpr',
-        'UDTFPartitionByOrderByComplexExpr',
+        "UDTFPartitionByOrderByComplexExpr",
+        "UDTFPartitionByOrderByComplexExpr",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFPartitionByOrderByComplexExpr:
@@ -579,7 +579,7 @@ class UDTFPartitionByOrderByComplexExpr:
                 OrderingColumn("RANDOM(42)")
             ],
             select=[
-                
+
             ])
 
     def eval(self, row: Row):
@@ -591,13 +591,13 @@ class UDTFPartitionByOrderByComplexExpr:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFPartitionByOrderBySelectExpr',
-        'UDTFPartitionByOrderBySelectExpr',
+        "UDTFPartitionByOrderBySelectExpr",
+        "UDTFPartitionByOrderBySelectExpr",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFPartitionByOrderBySelectExpr:
@@ -634,13 +634,13 @@ class UDTFPartitionByOrderBySelectExpr:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFPartitionByOrderBySelectComplexExpr',
-        'UDTFPartitionByOrderBySelectComplexExpr',
+        "UDTFPartitionByOrderBySelectComplexExpr",
+        "UDTFPartitionByOrderBySelectComplexExpr",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFPartitionByOrderBySelectComplexExpr:
@@ -677,13 +677,13 @@ class UDTFPartitionByOrderBySelectComplexExpr:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFPartitionByOrderBySelectExprOnlyPartitionColumn',
-        'UDTFPartitionByOrderBySelectExprOnlyPartitionColumn',
+        "UDTFPartitionByOrderBySelectExprOnlyPartitionColumn",
+        "UDTFPartitionByOrderBySelectExprOnlyPartitionColumn",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
+        r"""from pyspark.sql.functions import AnalyzeResult, OrderingColumn, PartitioningColumn
 from pyspark.sql.functions import SelectedColumn
 from pyspark.sql.types import IntegerType, Row, StructType
 class UDTFPartitionByOrderBySelectExprOnlyPartitionColumn:
@@ -720,13 +720,13 @@ class UDTFPartitionByOrderBySelectExprOnlyPartitionColumn:
     def terminate(self):
         yield self._partition_col, self._count, self._sum, self._last
 
-''',
+""",
     ),
     (
-        'UDTFPartitionByIndexingBug',
-        'UDTFPartitionByIndexingBug',
+        "UDTFPartitionByIndexingBug",
+        "UDTFPartitionByIndexingBug",
         None,
-        r'''from pyspark.sql.functions import (
+        r"""from pyspark.sql.functions import (
     AnalyzeArgument,
     AnalyzeResult,
     PartitioningColumn,
@@ -764,13 +764,13 @@ class UDTFPartitionByIndexingBug:
                 "double_col": 1.0,
             }
 
-''',
+""",
     ),
     (
-        'InvalidAnalyzeMethodReturnsNonStructTypeSchema',
-        'InvalidAnalyzeMethodReturnsNonStructTypeSchema',
+        "InvalidAnalyzeMethodReturnsNonStructTypeSchema",
+        "InvalidAnalyzeMethodReturnsNonStructTypeSchema",
         None,
-        r'''from dataclasses import dataclass
+        r"""from dataclasses import dataclass
 from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import StringType, StructType
 
@@ -786,13 +786,13 @@ class InvalidAnalyzeMethodReturnsNonStructTypeSchema:
     def terminate(self):
         yield 42,
 
-''',
+""",
     ),
     (
-        'InvalidAnalyzeMethodWithSinglePartitionNoInputTable',
-        'InvalidAnalyzeMethodWithSinglePartitionNoInputTable',
+        "InvalidAnalyzeMethodWithSinglePartitionNoInputTable",
+        "InvalidAnalyzeMethodWithSinglePartitionNoInputTable",
         None,
-        r'''from dataclasses import dataclass
+        r"""from dataclasses import dataclass
 from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import StringType, StructType
 
@@ -810,13 +810,13 @@ class InvalidAnalyzeMethodWithSinglePartitionNoInputTable:
     def terminate(self):
         yield 42,
 
-''',
+""",
     ),
     (
-        'InvalidAnalyzeMethodWithPartitionByNoInputTable',
-        'InvalidAnalyzeMethodWithPartitionByNoInputTable',
+        "InvalidAnalyzeMethodWithPartitionByNoInputTable",
+        "InvalidAnalyzeMethodWithPartitionByNoInputTable",
         None,
-        r'''from dataclasses import dataclass
+        r"""from dataclasses import dataclass
 from pyspark.sql.functions import AnalyzeResult, PartitioningColumn
 from pyspark.sql.types import StringType, StructType
 
@@ -836,13 +836,13 @@ class InvalidAnalyzeMethodWithPartitionByNoInputTable:
     def terminate(self):
         yield 42,
 
-''',
+""",
     ),
     (
-        'InvalidAnalyzeMethodWithPartitionByListOfStrings',
-        'InvalidAnalyzeMethodWithPartitionByListOfStrings',
+        "InvalidAnalyzeMethodWithPartitionByListOfStrings",
+        "InvalidAnalyzeMethodWithPartitionByListOfStrings",
         None,
-        r'''from dataclasses import dataclass
+        r"""from dataclasses import dataclass
 from pyspark.sql.functions import AnalyzeResult, PartitioningColumn
 from pyspark.sql.types import StringType, StructType
 
@@ -862,13 +862,13 @@ class InvalidAnalyzeMethodWithPartitionByListOfStrings:
     def terminate(self):
         yield 42,
 
-''',
+""",
     ),
     (
-        'InvalidForwardStateFromAnalyzeTooManyInitArgs',
-        'InvalidForwardStateFromAnalyzeTooManyInitArgs',
+        "InvalidForwardStateFromAnalyzeTooManyInitArgs",
+        "InvalidForwardStateFromAnalyzeTooManyInitArgs",
         None,
-        r'''from dataclasses import dataclass
+        r"""from dataclasses import dataclass
 from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import StringType, StructType
 
@@ -893,13 +893,13 @@ class InvalidForwardStateFromAnalyzeTooManyInitArgs:
     def terminate(self):
         yield self._analyze_result.buffer,
 
-''',
+""",
     ),
     (
-        'InvalidNotForwardStateFromAnalyzeTooManyInitArgs',
-        'InvalidNotForwardStateFromAnalyzeTooManyInitArgs',
+        "InvalidNotForwardStateFromAnalyzeTooManyInitArgs",
+        "InvalidNotForwardStateFromAnalyzeTooManyInitArgs",
         None,
-        r'''class InvalidNotForwardStateFromAnalyzeTooManyInitArgs:
+        r"""class InvalidNotForwardStateFromAnalyzeTooManyInitArgs:
     def __init__(self, other_argument):
         pass
 
@@ -909,13 +909,13 @@ class InvalidForwardStateFromAnalyzeTooManyInitArgs:
     def terminate(self):
         yield 'abc',
 
-''',
+""",
     ),
     (
-        'InvalidEvalReturnsNoneToNonNullableColumnScalarType',
-        'InvalidEvalReturnsNoneToNonNullableColumnScalarType',
+        "InvalidEvalReturnsNoneToNonNullableColumnScalarType",
+        "InvalidEvalReturnsNoneToNonNullableColumnScalarType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import StringType, StructType
 
 class InvalidEvalReturnsNoneToNonNullableColumnScalarType:
@@ -932,13 +932,13 @@ class InvalidEvalReturnsNoneToNonNullableColumnScalarType:
     def eval(self, *args):
         yield None,
 
-''',
+""",
     ),
     (
-        'InvalidEvalReturnsNoneToNonNullableColumnArrayType',
-        'InvalidEvalReturnsNoneToNonNullableColumnArrayType',
+        "InvalidEvalReturnsNoneToNonNullableColumnArrayType",
+        "InvalidEvalReturnsNoneToNonNullableColumnArrayType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import ArrayType, IntegerType, StringType, StructType
 
 class InvalidEvalReturnsNoneToNonNullableColumnArrayType:
@@ -955,13 +955,13 @@ class InvalidEvalReturnsNoneToNonNullableColumnArrayType:
     def eval(self, *args):
         yield None,
 
-''',
+""",
     ),
     (
-        'InvalidEvalReturnsNoneToNonNullableColumnArrayElementType',
-        'InvalidEvalReturnsNoneToNonNullableColumnArrayElementType',
+        "InvalidEvalReturnsNoneToNonNullableColumnArrayElementType",
+        "InvalidEvalReturnsNoneToNonNullableColumnArrayElementType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import ArrayType, IntegerType, StringType, StructType
 
 class InvalidEvalReturnsNoneToNonNullableColumnArrayElementType:
@@ -978,13 +978,13 @@ class InvalidEvalReturnsNoneToNonNullableColumnArrayElementType:
     def eval(self, *args):
         yield [1, 2, None, 3],
 
-''',
+""",
     ),
     (
-        'InvalidEvalReturnsNoneToNonNullableColumnStructType',
-        'InvalidEvalReturnsNoneToNonNullableColumnStructType',
+        "InvalidEvalReturnsNoneToNonNullableColumnStructType",
+        "InvalidEvalReturnsNoneToNonNullableColumnStructType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import IntegerType, Row, StringType, StructType
 
 class InvalidEvalReturnsNoneToNonNullableColumnStructType:
@@ -1001,13 +1001,13 @@ class InvalidEvalReturnsNoneToNonNullableColumnStructType:
     def eval(self, *args):
         yield Row(field=None),
 
-''',
+""",
     ),
     (
-        'InvalidEvalReturnsNoneToNonNullableColumnMapType',
-        'InvalidEvalReturnsNoneToNonNullableColumnMapType',
+        "InvalidEvalReturnsNoneToNonNullableColumnMapType",
+        "InvalidEvalReturnsNoneToNonNullableColumnMapType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import IntegerType, MapType, StringType, StructType
 
 class InvalidEvalReturnsNoneToNonNullableColumnMapType:
@@ -1024,13 +1024,13 @@ class InvalidEvalReturnsNoneToNonNullableColumnMapType:
     def eval(self, *args):
         yield {42: None},
 
-''',
+""",
     ),
     (
-        'InvalidTerminateReturnsNoneToNonNullableColumnScalarType',
-        'InvalidTerminateReturnsNoneToNonNullableColumnScalarType',
+        "InvalidTerminateReturnsNoneToNonNullableColumnScalarType",
+        "InvalidTerminateReturnsNoneToNonNullableColumnScalarType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import StringType, StructType
 
 class InvalidTerminateReturnsNoneToNonNullableColumnScalarType:
@@ -1050,13 +1050,13 @@ class InvalidTerminateReturnsNoneToNonNullableColumnScalarType:
     def terminate(self):
         yield None,
 
-''',
+""",
     ),
     (
-        'InvalidTerminateReturnsNoneToNonNullableColumnArrayType',
-        'InvalidTerminateReturnsNoneToNonNullableColumnArrayType',
+        "InvalidTerminateReturnsNoneToNonNullableColumnArrayType",
+        "InvalidTerminateReturnsNoneToNonNullableColumnArrayType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import ArrayType, IntegerType, StringType, StructType
 
 class InvalidTerminateReturnsNoneToNonNullableColumnArrayType:
@@ -1076,13 +1076,13 @@ class InvalidTerminateReturnsNoneToNonNullableColumnArrayType:
     def terminate(self):
         yield None,
 
-''',
+""",
     ),
     (
-        'InvalidTerminateReturnsNoneToNonNullableColumnArrayElementType',
-        'InvalidTerminateReturnsNoneToNonNullableColumnArrayElementType',
+        "InvalidTerminateReturnsNoneToNonNullableColumnArrayElementType",
+        "InvalidTerminateReturnsNoneToNonNullableColumnArrayElementType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import ArrayType, IntegerType, StringType, StructType
 
 class InvalidTerminateReturnsNoneToNonNullableColumnArrayElementType:
@@ -1102,13 +1102,13 @@ class InvalidTerminateReturnsNoneToNonNullableColumnArrayElementType:
     def terminate(self):
         yield [1, 2, None, 3],
 
-''',
+""",
     ),
     (
-        'InvalidTerminateReturnsNoneToNonNullableColumnStructType',
-        'InvalidTerminateReturnsNoneToNonNullableColumnStructType',
+        "InvalidTerminateReturnsNoneToNonNullableColumnStructType",
+        "InvalidTerminateReturnsNoneToNonNullableColumnStructType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import IntegerType, Row, StringType, StructType
 
 class InvalidTerminateReturnsNoneToNonNullableColumnStructType:
@@ -1128,13 +1128,13 @@ class InvalidTerminateReturnsNoneToNonNullableColumnStructType:
     def terminate(self):
        yield Row(field=None),
 
-''',
+""",
     ),
     (
-        'InvalidTerminateReturnsNoneToNonNullableColumnMapType',
-        'InvalidTerminateReturnsNoneToNonNullableColumnMapType',
+        "InvalidTerminateReturnsNoneToNonNullableColumnMapType",
+        "InvalidTerminateReturnsNoneToNonNullableColumnMapType",
         None,
-        r'''from pyspark.sql.functions import AnalyzeResult
+        r"""from pyspark.sql.functions import AnalyzeResult
 from pyspark.sql.types import IntegerType, MapType, StringType, StructType
 
 class InvalidTerminateReturnsNoneToNonNullableColumnMapType:
@@ -1154,6 +1154,6 @@ class InvalidTerminateReturnsNoneToNonNullableColumnMapType:
     def terminate(self):
         yield {42: None},
 
-''',
+""",
     ),
 )
