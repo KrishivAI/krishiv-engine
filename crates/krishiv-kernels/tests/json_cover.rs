@@ -854,7 +854,9 @@ fn read_every_scalar_type() {
 
     for (ty, json, check) in [
         (DataType::Int8, "{\"a\":127}", true),
-        (DataType::Int8, "{\"a\":128}", false),
+        // Jackson's byte range: up to 255, wrapping.
+        (DataType::Int8, "{\"a\":128}", true),
+        (DataType::Int8, "{\"a\":256}", false),
         (DataType::Int16, "{\"a\":32000}", true),
         (DataType::Int16, "{\"a\":99999}", false),
         (DataType::Int32, "{\"a\":2147483647}", true),
@@ -867,6 +869,16 @@ fn read_every_scalar_type() {
         let st = out.as_any().downcast_ref::<StructArray>().unwrap();
         assert_eq!(!st.column(0).is_null(0), check, "{ty:?} {json}");
     }
+    // 128 wraps to -128 in a byte.
+    let target = struct_of(vec![Field::new("a", DataType::Int8, true)]);
+    let out = read(&[Some("{\"a\":128}")], &target, &opts);
+    let st = out.as_any().downcast_ref::<StructArray>().unwrap();
+    assert_eq!(
+        st.column(0)
+            .as_primitive::<arrow_array::types::Int8Type>()
+            .value(0),
+        -128
+    );
     // Float/double via integers and floats; float narrowing.
     let t = struct_of(vec![
         Field::new("f", DataType::Float32, true),
@@ -1236,8 +1248,8 @@ fn read_nested_lists_structs_and_failfast() {
             "{text}"
         );
     }
-    // Struct: non-object values read as structs of NULLs (row valid);
-    // JSON null is a row NULL.
+    // Struct: non-object values, JSON null included, read as structs of
+    // NULLs (row valid).
     let target = struct_of(vec![
         Field::new("a", DataType::Int32, true),
         Field::new("b", DataType::Int32, true),
@@ -1245,7 +1257,7 @@ fn read_nested_lists_structs_and_failfast() {
     for (text, is_null_row) in [
         ("1", false),
         ("[1]", false),
-        ("null", true),
+        ("null", false),
         ("{\"a\":1,\"a\":2}", false),
     ] {
         let out = read(&[Some(text)], &target, &opts);
@@ -1736,7 +1748,8 @@ fn write_lists_maps_and_keys() {
 #[test]
 fn read_write_nulls_and_void() {
     let opts = JsonOptions::new();
-    // Empty input and JSON null are NULL for every shaped target.
+    // Empty input is NULL for every shaped target, as is JSON null for any
+    // but a struct (a malformed record, a struct of NULLs).
     for target in [
         struct_of(vec![Field::new("a", DataType::Int32, true)]),
         list_of(Arc::new(Field::new("element", DataType::Int32, true))),
@@ -1748,7 +1761,12 @@ fn read_write_nulls_and_void() {
         DataType::Utf8View,
     ] {
         let out = read(&[Some(""), Some("null"), None], &target, &opts);
-        assert_eq!(out.null_count(), 3, "{target:?}");
+        let nulls = if matches!(target, DataType::Struct(_)) {
+            2
+        } else {
+            3
+        };
+        assert_eq!(out.null_count(), nulls, "{target:?}");
     }
     // SQL NULL rows append NULL to every scalar builder.
     for target in [

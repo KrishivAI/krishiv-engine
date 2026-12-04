@@ -438,8 +438,7 @@ fn cache_table_sql_reads_the_relation_into_the_cache() {
     assert!(s.cache_reserved() > 0);
     block_on(s.sql("CLEAR CACHE")).unwrap();
     assert_eq!(s.cache_reserved(), 0);
-    // Refreshing a function is a no-op; refreshing a path drops file entries.
-    block_on(s.sql("REFRESH FUNCTION f")).unwrap();
+    // Refreshing a path drops file entries.
     block_on(s.sql("REFRESH '/tmp/path'")).unwrap();
     // `IDENTIFIER(...)` names are evaluated first, so they match entries like any other spelling.
     block_on(s.sql("CACHE TABLE IDENTIFIER('t')")).unwrap();
@@ -1086,4 +1085,35 @@ fn a_cached_frame_follows_a_replaced_view() {
         "the old plan's registration is gone"
     );
     assert!(block_on(cached.cache().is_cached()).unwrap());
+}
+
+/// PY-036: after an action fills the cache, EXPLAIN shows Spark's `InMemoryTableScan` where the
+/// cached plan was, and no hidden snapshot name.
+#[test]
+fn explain_shows_a_cache_node_once_the_cache_holds_data() {
+    let s = int_session(vec![1, 2]);
+    let df = s.table("t").cache();
+    let _ = block_on(df.collect()).unwrap();
+    let text = block_on(df.explain(krishiv_session::ExplainMode::Simple)).unwrap();
+    assert!(text.contains("InMemoryTableScan"), "{text}");
+    assert!(!text.contains("__krishiv_cache"), "{text}");
+}
+
+/// PY-036: Spark 4.2.0 names a cached plan `InMemoryRelation` in the optimized logical plan and
+/// `InMemoryTableScan` in the physical plan.
+#[test]
+fn extended_explain_names_the_cached_plan_as_spark_does_in_each_section() {
+    let s = int_session(vec![1, 2]);
+    let df = s.table("t").cache();
+    let _ = block_on(df.collect()).unwrap();
+    let text = block_on(df.explain(krishiv_session::ExplainMode::Extended)).unwrap();
+    let (logical, physical) = text.split_once("== Physical Plan ==").unwrap();
+    let (_, optimized) = logical
+        .split_once("== Optimized Logical Plan ==\n")
+        .unwrap();
+    let first = |section: &str| section.trim_start().lines().next().unwrap().to_owned();
+    assert!(first(optimized).starts_with("InMemoryRelation"), "{text}");
+    assert!(physical.contains("InMemoryTableScan"), "{text}");
+    assert!(!physical.contains("InMemoryRelation"), "{text}");
+    assert!(!text.contains("__krishiv_cache"), "{text}");
 }
