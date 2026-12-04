@@ -724,3 +724,66 @@ fn spark_4_0_fails_on_the_annotated_file() {
         "300 rows"
     );
 }
+
+/// Array and map read schemas over a variant group, against Spark 4.1.0's and
+/// 4.2.0's lines in `annotation-reads-<version>.txt`. Where Spark fails with
+/// `_LEGACY_ERROR_TEMP_3071`, Krishiv gives the same message. Where Spark
+/// fails with an internal error (`NullPointerException`, `ClassCastException`,
+/// `AssertionError`), Krishiv fails with
+/// `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`, or with 3071 for an
+/// array of structs over an annotated group with the key off
+/// (known-differences.md).
+#[test]
+fn array_and_map_reads_of_a_variant_group_fail_as_in_spark() {
+    const MISMATCH: &str = "FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH";
+    const INTERNAL: [&str; 3] = [
+        "NullPointerException",
+        "ClassCastException",
+        "AssertionError",
+    ];
+    for version in ["4.1.0", "4.2.0"] {
+        for (file, ignore) in [
+            ("spark-4.2.0-written", false),
+            ("spark-4.2.0-written", true),
+            ("spark-4.0.0-written", false),
+            ("spark-4.0.0-written", true),
+        ] {
+            for ddl in [
+                "k BIGINT, v ARRAY<BINARY>",
+                "k BIGINT, v MAP<STRING, BINARY>",
+                "k BIGINT, v ARRAY<STRUCT<value: BINARY>>",
+            ] {
+                let spark = golden_read(version, file, ignore, ddl);
+                let ours = read_as(&format!("{file}.parquet"), ddl, ignore);
+                let case = format!("{version} {file} ignore={ignore} {ddl}");
+                if let Some(msg) = spark.strip_prefix(
+                    "ERROR SparkException[FAILED_READ_FILE.NO_HINT] <- \
+                     AnalysisException[_LEGACY_ERROR_TEMP_3071]: ",
+                ) {
+                    let msg = msg.replace("\\n", "\n");
+                    assert_eq!(
+                        ours,
+                        format!("FAILED_READ_FILE.NO_HINT <- _LEGACY_ERROR_TEMP_3071: {msg}"),
+                        "{case}"
+                    );
+                    continue;
+                }
+                assert!(
+                    INTERNAL.iter().any(|e| spark.contains(e)),
+                    "{case}: {spark}"
+                );
+                if file == "spark-4.2.0-written" && !ignore {
+                    assert!(
+                        ours.starts_with(
+                            "FAILED_READ_FILE.NO_HINT <- _LEGACY_ERROR_TEMP_3071: Invalid Spark read \
+                             type: expected required group v (VARIANT(1)) {"
+                        ),
+                        "{case}: {ours}"
+                    );
+                } else {
+                    assert_eq!(ours, MISMATCH, "{case}");
+                }
+            }
+        }
+    }
+}

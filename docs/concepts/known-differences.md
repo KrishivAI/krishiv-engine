@@ -375,8 +375,13 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 - A `string` read of a variant group with no annotation, or of an annotated one with `ignoreVariantAnnotation` on,
   fails in Spark with an internal `ClassCastException` or `NullPointerException`; Krishiv fails with
   `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
-- An `array` of structs read over an annotated variant group fails in Spark with an internal `AssertionError` whether or
-  not `ignoreVariantAnnotation` is set; with it off, Krishiv fails with the error of any other non-variant read.
+- An `array` or `map` read of a variant group (no annotation, or annotated with `ignoreVariantAnnotation` on) fails in
+  Spark with an internal `ClassCastException`, `NullPointerException` or `AssertionError`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`. An `array` of structs over an annotated group with the key off
+  fails in Spark with an internal `AssertionError`; Krishiv fails with `_LEGACY_ERROR_TEMP_3071`, as Spark does for an
+  `array` of binary or a `map` there.
+- In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
+  of the printed group; Spark prints it as its Parquet form.
 
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 

@@ -374,7 +374,7 @@ fn converted_types_print_as_their_logical_types() {
             ConvertedType::TIMESTAMP_MILLIS,
             "TIMESTAMP(MILLIS,true)",
         ),
-        // parquet-java has no logical type for these and prints the converted name.
+        // parquet-java's logical types for these print the same name.
         (PhysicalType::BYTE_ARRAY, ConvertedType::ENUM, "ENUM"),
         (PhysicalType::BYTE_ARRAY, ConvertedType::JSON, "JSON"),
     ] {
