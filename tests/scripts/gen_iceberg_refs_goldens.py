@@ -6,15 +6,19 @@ The oracle of ``krishiv-internal/design/0.4-iceberg-branches-tags.md`` §9 (ADR 
 is one SQL statement (or a DataFrame read, a DataFrame write or a Java API step) run after its group's setup; the
 output records the result's schema (name, ``simpleString`` type, nullability) and rows, or the error (PySpark's class,
 the error class when Spark has one, the message). Spark versions differ in texts (design R3), so the same script runs
-per profile:
+per profile. It runs as the image's own user (uid 185): ``--user "$(id -u)"`` fails Hadoop's login, so the output
+goes to a directory anyone can write, then is copied in. Iceberg 1.12.0 is Java 17 bytecode, so Spark 3.5 runs from
+its ``java17`` image:
 
-    for p in "4.1.0 4.1_2.13" "4.0.0 4.0_2.13" "3.5.7 3.5_2.12"; do set -- $p
-      docker run --rm --user "$(id -u)" -e HOME=/tmp -e TZ=UTC \\
-        -v "$PWD/tests/scripts:/scripts:ro" -v "$PWD/tests/fixtures/iceberg-1.12.0:/out" \\
-        --entrypoint /opt/spark/bin/spark-submit "apache/spark:$1" \\
+    out=$(mktemp -d); chmod 777 "$out"
+    for p in "4.1.0 4.1_2.13 4.1.0" "4.0.0 4.0_2.13 4.0.0" "3.5.7 3.5_2.12 3.5.7-java17-python3"; do set -- $p
+      docker run --rm -e HOME=/tmp -e TZ=UTC \\
+        -v "$PWD/tests/scripts:/scripts:ro" -v "$out:/out" \\
+        --entrypoint /opt/spark/bin/spark-submit "apache/spark:$3" \\
         --packages "org.apache.iceberg:iceberg-spark-runtime-$2:1.12.0" --conf spark.jars.ivy=/tmp/ivy \\
         /scripts/gen_iceberg_refs_goldens.py "/out/refs-spark-$1.json"
     done
+    cp "$out"/refs-spark-*.json tests/fixtures/iceberg-1.12.0/
 
 Determinism: snapshot ids and commit times are random, so the SQL of a case names them as placeholders that the run
 fills in: ``{S1}`` is the first snapshot the group committed (in commit order, over all of the group's tables),
