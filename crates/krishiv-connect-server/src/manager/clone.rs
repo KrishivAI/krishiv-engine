@@ -139,11 +139,7 @@ impl SessionManager {
             // copy longer than the idle timeout must not get the clone
             // swept as soon as it is published.
             entry.last_access.store(self.now_ms(), Ordering::Relaxed);
-            inner.live.insert(key.clone(), Arc::clone(&entry));
-            inner
-                .owners
-                .insert(key.session_id.clone(), key.owner.clone());
-            *inner.per_principal.entry(key.owner.clone()).or_insert(0) += 1;
+            Self::add_locked(&mut inner, &key, &entry);
         }
         let _published = pending.publish();
         Ok(entry)
