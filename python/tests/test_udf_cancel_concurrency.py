@@ -191,6 +191,23 @@ SAVED_START_SCRIPT = textwrap.dedent(
 
     # Taken before the first UDF call: it bypasses the wrapper of `Thread.start`.
     saved_start = threading.Thread.start
+    if sys.argv[1] == "replaced":
+        # Replaced by user code before the first UDF call: the shield then wraps this one.
+        def replaced(self):
+            saved_start(self)
+
+        threading.Thread.start = replaced
+
+    # The interrupter reads the frames once per try (it looks the function up at its first one):
+    # counting its reads shows that the cancel was tried while `start` waited.
+    current_frames = sys._current_frames
+    tries = []
+
+    def counted_frames():
+        tries.append(None)
+        return current_frames()
+
+    sys._current_frames = counted_frames
 
     spark = krishiv.session()
 
@@ -198,13 +215,15 @@ SAVED_START_SCRIPT = textwrap.dedent(
     survived = threading.Event()
 
     class SlowStarted(threading.Event):
-        # `start` waits on this: Python bytecode inside `start`, long enough for the cancel to arrive.
+        # `start` waits on this: Python bytecode inside `start`, until the cancel was tried again.
         def wait(self, timeout=None):
             entered.set()
-            end = time.monotonic() + 2
-            while time.monotonic() < end:
+            # An interrupt raised by the first try lands in this loop; the bound only ends a failure.
+            end = time.monotonic() + 30
+            while len(tries) < 3 and time.monotonic() < end:
                 time.sleep(0.01)
-            survived.set()
+            if len(tries) >= 3:
+                survived.set()
             return super().wait(timeout)
 
     @udf
@@ -220,7 +239,7 @@ SAVED_START_SCRIPT = textwrap.dedent(
         raise TimeoutError
 
     def in_udf():
-        for frame in sys._current_frames().values():
+        for frame in current_frames().values():
             while frame is not None:
                 if frame.f_code.co_name == "starts_a_thread":
                     return True
@@ -248,9 +267,14 @@ SAVED_START_SCRIPT = textwrap.dedent(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs SIGALRM")
-def test_cancel_waits_for_a_saved_reference_to_thread_start() -> None:
+@pytest.mark.parametrize("thread_start", ["original", "replaced"])
+def test_cancel_waits_for_a_saved_reference_to_thread_start(thread_start: str) -> None:
     done = subprocess.run(
-        [sys.executable, "-c", SAVED_START_SCRIPT], capture_output=True, text=True, timeout=60, check=False
+        [sys.executable, "-c", SAVED_START_SCRIPT, thread_start],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.split() == ["ok"]

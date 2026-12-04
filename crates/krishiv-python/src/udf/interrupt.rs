@@ -85,11 +85,6 @@ fn count_start(py: Python<'_>, by: i32) {
     }
 }
 
-/// The code object of the `Thread.start` that [`shield_thread_start`]
-/// replaced: a reference to it taken before the first UDF call still runs it,
-/// without the wrapper, and [`must_wait`] finds it by its frame.
-static REPLACED_START: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-
 /// Replaces `threading.Thread.start`, once per process, by a function that
 /// calls it between the two [`count_start`]s. An interrupt set before the
 /// first one took the lock is raised when it returns, before `start` runs;
@@ -120,11 +115,6 @@ def shield(enter, leave, original):
         )?;
         let thread = py.import("threading")?.getattr("Thread")?;
         let original = thread.getattr("start")?;
-        // Without a code object (not a Python function) no frame shows it.
-        if let Ok(code) = original.getattr("__code__") {
-            // Set only here, under `SHIELDED`; a retry keeps the first.
-            let _ = REPLACED_START.set(py, code.unbind());
-        }
         let shield = scope.as_any().get_item("shield")?;
         thread.setattr("start", shield.call1((enter, leave, original))?)
     })?;
@@ -304,27 +294,27 @@ fn drain(py: Python<'_>) {
 /// (frozen too): a call inside those waits as well, at most until it leaves
 /// them. A frame whose file name cannot be read counts as not importlib; a
 /// stack that cannot be read at all counts as neither (the interrupt is raised
-/// as before). So does `Thread.start` if its code object cannot be read. A thread started with
-/// `_thread.start_new_thread` directly has no `Thread.start` frame and is not covered.
+/// as before). `Thread.start` is found as a function named `start` in `threading`'s file, not by its
+/// code object: a reference to it saved before it was replaced (by [`shield_thread_start`], or by
+/// user code before that) runs it too. It is not found if that file name cannot be read. A thread
+/// started with `_thread.start_new_thread` directly has no such frame and is not covered.
 fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
     /// Frames walked at most: deeper stacks are taken as not importing.
     const MAX_DEPTH: usize = 2048;
     // `sys._current_frames`, looked up once (each import goes through `__import__` once; a user hook
     // that replaces it with Python code is not consulted again).
     static CURRENT_FRAMES: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-    static THREAD_START: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    static THREADING_FILE: PyOnceLock<String> = PyOnceLock::new();
     let frames = || -> PyResult<bool> {
         // Only a `threading` already imported: importing it here would run import machinery on the
         // interrupter path. Without it no `Thread.start` can be running.
-        let thread_start = THREAD_START
+        let threading_file = THREADING_FILE
             .get_or_try_init(py, || {
                 py.import(intern!(py, "sys"))?
                     .getattr(intern!(py, "modules"))?
                     .get_item(intern!(py, "threading"))?
-                    .getattr(intern!(py, "Thread"))?
-                    .getattr(intern!(py, "start"))?
-                    .getattr(intern!(py, "__code__"))
-                    .map(Bound::unbind)
+                    .getattr(intern!(py, "__file__"))?
+                    .extract::<String>()
             })
             .ok();
         let current = CURRENT_FRAMES.get_or_try_init(py, || {
@@ -341,18 +331,17 @@ fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
                 break;
             }
             let code = frame.getattr(intern!(py, "f_code"))?;
-            if [thread_start, REPLACED_START.get(py)]
-                .into_iter()
-                .flatten()
-                .any(|start| code.is(start.bind(py)))
-            {
-                return Ok(true);
-            }
-            let in_importlib = code
+            let Ok(file) = code
                 .getattr(intern!(py, "co_filename"))
                 .and_then(|file| file.extract::<String>())
-                .is_ok_and(|file| file.starts_with("<frozen importlib"));
-            if in_importlib {
+            else {
+                frame = frame.getattr(intern!(py, "f_back"))?;
+                continue;
+            };
+            if file.starts_with("<frozen importlib")
+                || (threading_file == Some(&file)
+                    && code.getattr(intern!(py, "co_name"))?.extract::<String>()? == "start")
+            {
                 return Ok(true);
             }
             frame = frame.getattr(intern!(py, "f_back"))?;
