@@ -118,7 +118,8 @@ by that uid (`chown 10001:10001 data`), and the key and token files must be read
 `krishiv.spill.dir` to a mounted local volume if the container's own disk is small.
 
 With `docker run --read-only` the home directory and `/var/tmp` cannot be written, so spill files go to the temporary
-directory (`$TMPDIR`, else `/tmp`), as Spark's do; mount one there (`--tmpfs /tmp`, or better a volume, since a tmpfs
+directory (`$TMPDIR`, else `/tmp`), as Spark's do (from 0.3.1; on 0.3.0 the server keeps the unwritable home
+directory and spilling fails, so set `krishiv.spill.dir` to a writable directory); mount one there (`--tmpfs /tmp`, or better a volume, since a tmpfs
 holds spilled data in memory) or set `krishiv.spill.dir`. A volume at `/tmp` must be writable by uid `10001` (owned by
 it, or mode `1777` like `/tmp` itself); a root-owned `755` mount is not, and spilling then fails. The spill directory
 itself must belong to the server's user and not be writable by group or others: a directory made with `mkdir` under

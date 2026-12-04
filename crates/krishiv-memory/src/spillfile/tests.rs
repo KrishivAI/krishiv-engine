@@ -1864,8 +1864,13 @@ fn the_default_candidates_ignore_empty_cache_and_home_values() {
     // Empty XDG falls back to HOME/.cache.
     let c = dir::candidates_for("u", os(""), os("/h"));
     assert_eq!(first(c), PathBuf::from("/h/.cache/krishiv/spill"));
-    // Both empty or unset: no cache candidate, only the temporary ones.
-    for (xdg, home) in [(os(""), os("")), (None, None)] {
+    // A relative XDG value ("." included) is ignored (XDG spec): HOME/.cache, never `./krishiv/spill`.
+    for xdg in [".", "rel", "./cache"] {
+        let c = dir::candidates_for("u", os(xdg), os("/h"));
+        assert_eq!(first(c), PathBuf::from("/h/.cache/krishiv/spill"), "{xdg}");
+    }
+    // Both empty, relative or unset: no cache candidate, only the temporary ones.
+    for (xdg, home) in [(os(""), os("")), (None, None), (os("."), os("."))] {
         let c = dir::candidates_for("u", xdg, home);
         assert!(c.iter().all(|p| !p.ends_with("krishiv/spill")), "{c:?}");
         assert!(c.last().unwrap().ends_with("krishiv-spill-u"));

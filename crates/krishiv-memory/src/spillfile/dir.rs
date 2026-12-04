@@ -575,9 +575,9 @@ pub(crate) fn writable(path: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{Access, access};
-        // A relative path (a relative `$XDG_CACHE_HOME`, which the XDG spec says to ignore) ends
-        // in the empty path, which does not exist: it is skipped, not resolved against the
-        // working directory.
+        // `candidates_for` drops relative values; a relative path that reaches here anyway ends in
+        // the empty path, which does not exist, so it is skipped unless an ancestor such as `.`
+        // exists.
         let Some(existing) = path.ancestors().find(|p| p.exists()) else {
             return false;
         };
@@ -608,19 +608,18 @@ fn default_candidates() -> Vec<PathBuf> {
     )
 }
 
-/// The candidates for `user` given the `XDG_CACHE_HOME` and `HOME` values (an empty value counts as unset).
+/// The candidates for `user` given the `XDG_CACHE_HOME` and `HOME` values. An empty or relative
+/// value counts as unset (the XDG spec says to ignore a relative `XDG_CACHE_HOME`), so a spill
+/// directory is never resolved against the working directory.
 pub(crate) fn candidates_for(
     user: &str,
     xdg_cache_home: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
 ) -> Vec<PathBuf> {
+    let absolute = |p: std::ffi::OsString| Some(PathBuf::from(p)).filter(|p| p.is_absolute());
     let cache = xdg_cache_home
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            home.filter(|p| !p.is_empty())
-                .map(|h| PathBuf::from(h).join(".cache"))
-        });
+        .and_then(absolute)
+        .or_else(|| home.and_then(absolute).map(|h| h.join(".cache")));
     let mut out = Vec::new();
     if let Some(cache) = cache {
         out.push(cache.join("krishiv").join("spill"));
