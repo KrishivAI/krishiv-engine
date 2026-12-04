@@ -211,6 +211,13 @@ impl PySession {
         }
     }
 
+    /// `text` as a SQL expression under this session's parser options, its `${name}`s
+    /// substituted from this session's settings (`F.expr` of the active session).
+    fn expr(&self, py: Python<'_>, text: &str) -> PyResult<PyColumn> {
+        let column = self.inner.expr(text).map_err(|e| to_py(py, &e))?;
+        Ok(PyColumn::wrap(column))
+    }
+
     /// Runs the SQL query `query` through analysis; its DataFrame.
     fn sql(&self, py: Python<'_>, query: &str) -> PyResult<PyDataFrame> {
         let (session, owned) = (self.inner.clone(), query.to_owned());

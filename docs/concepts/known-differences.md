@@ -384,8 +384,10 @@ returning a result:
   (`KRISHIV_UNSUPPORTED_FEATURE`), also for Connect `args=` and `EXECUTE IMMEDIATE ... USING`; Spark accepts it.
 - A typed literal argument is one of `DATE`, `TIMESTAMP`, `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ` or `TIME`; an interval
   argument is `INVALID_SQL_ARG`, where Spark binds it.
-- `F.expr("...")` in the embedded `krishiv` package parses the string without a session, so `${...}` in it is not
-  substituted; Spark substitutes it from the settings of the session that runs the query.
+- `F.expr("...")` in the embedded `krishiv` package reads the string when it is called, with the `${...}`
+  substitution and parser settings of the active session at that moment; Spark reads it when a query uses the column,
+  with the settings of the session that runs the query. A setting changed in between, or a column built under one
+  session and used in another, gives a different value.
 
 ## `createDataFrame` inputs in Python
 

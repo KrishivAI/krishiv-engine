@@ -141,10 +141,14 @@ def lit(col: Any) -> Column:
 
 def expr(str: str) -> Column:
     """Parses the expression string into the column that it represents, as ``pyspark.sql.functions.expr``
-    (names resolve against the DataFrame's columns when the query is analyzed)."""
+    (names resolve against the DataFrame's columns when the query is analyzed). The string is read now, with the
+    active session's parser settings and ``${name}`` substitution; without an active session, with the defaults."""
     if not isinstance(str, _str):
         raise not_expected_type("str", "str", str)
-    return Column(_native.expr(str))
+    from krishiv.sql.session import SparkSession
+
+    session = SparkSession.getActiveSession()
+    return Column(_native.expr(str) if session is None else session._native.expr(str))
 
 
 def call_function(funcName: str, *cols: Any) -> Column:

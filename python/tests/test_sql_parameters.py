@@ -206,3 +206,26 @@ def test_session_features_apply_to_a_query_over_a_frame(spark, df):
     finally:
         spark.conf.unset("my.column")
         spark.sql("drop temporary variable offset_by")
+
+
+def test_f_expr_substitutes_from_the_active_session(spark):
+    spark.conf.set("my.fexpr", "one")
+    try:
+        assert rows(spark.range(1).select(F.expr("'${my.fexpr}'"))) == [("one",)]
+        assert spark.range(1).select(F.expr("'${my.fexpr}'")).columns == ["one"]
+        spark.conf.set("spark.sql.variable.substitute", "false")
+        assert rows(spark.range(1).select(F.expr("'${my.fexpr}'"))) == [("${my.fexpr}",)]
+    finally:
+        spark.conf.unset("spark.sql.variable.substitute")
+        spark.conf.unset("my.fexpr")
+
+
+def test_f_expr_reads_under_the_sessions_parser_settings(spark):
+    spark.conf.set("spark.sql.ansi.enabled", "true")
+    spark.conf.set("spark.sql.ansi.doubleQuotedIdentifiers", "true")
+    try:
+        assert rows(spark.range(1).select(F.expr('"id"'))) == [(0,)]
+    finally:
+        spark.conf.unset("spark.sql.ansi.doubleQuotedIdentifiers")
+        spark.conf.unset("spark.sql.ansi.enabled")
+    assert rows(spark.range(1).select(F.expr('"id"'))) == [("id",)]
