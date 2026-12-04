@@ -87,13 +87,16 @@ limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the fil
 
 ## UTF-16 and other character sets in CSV and JSON
 
-Krishiv reads and writes CSV and JSON as UTF-8, ISO-8859-1 or US-ASCII. The `encoding` (`charset`) option takes
-Spark's names: from the 4.0 profile `iso-8859-1`, `us-ascii` and `utf-8` in any case, with
-`INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`). UTF-16 and UTF-32 fail with
-`KRISHIV_UNSUPPORTED_FEATURE`: Spark 4.3.0 reads a UTF-16 file with `multiLine`; without it, Spark refuses such a
-JSON file and returns damaged rows for CSV. Convert the file to UTF-8 first. Under the 3.5 profile, or with
-`spark.sql.legacy.javaCharsets`, the three supported charsets are also taken by their Java aliases; Spark takes every
-Java charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
+Krishiv reads and writes CSV and JSON as UTF-8, ISO-8859-1 or US-ASCII, and with `multiLine` reads UTF-16, UTF-16LE,
+UTF-16BE and UTF-32 files as Spark does (a JSON file that starts with a byte order mark is a corrupt record under
+`UTF-16LE` and `UTF-16BE`, and under a named `UTF-8`, as in Spark; without an `encoding`, the JSON reader detects UTF-16 and UTF-32; a UTF-32 value above
+U+10FFFF anywhere in such a file makes it a corrupt record, where Spark reads only as far as its buffer). The `encoding` (`charset`) option takes Spark's names: from the 4.0 profile
+those seven, in any case, with `INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`).
+Without `multiLine` a UTF-16 or UTF-32 read fails: for JSON with Spark's message, and for CSV with
+`KRISHIV_UNSUPPORTED_FEATURE`, where Spark returns damaged rows. A JSON read in UTF-16LE or UTF-16BE with a `lineSep`,
+which Spark reads line by line, fails too, as do writes in these charsets. Under the 3.5 profile, or with
+`spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
+charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
 
 ## A JSON field name with a lone surrogate under the 3.5 profile
 
@@ -615,10 +618,18 @@ tag, or made on another thread, is not cancelled by `spark.interruptTag(tag)`, a
 it after `removeTag`. Frames derived from it (`filter`, `select`, ...) keep it. In Spark, the tags are those of the
 thread that runs the action. `removeTag` of a tag the thread does not have does nothing, as in Spark 4.3.
 
-Global temporary views (`createGlobalTempView`, `CREATE GLOBAL TEMPORARY VIEW`) belong to the session that
-made them: another session, `spark.newSession()` included, does not see `global_temp.<name>`. In Spark they are
-shared by every session of the application. Sharing them across `newSession()` on a server would cross principals,
-so it stays per session.
+Global temporary views (`createGlobalTempView`, `CREATE GLOBAL TEMPORARY VIEW`) are shared by the sessions of one
+principal on an engine: `spark.newSession()`, a cloned session and every Spark Connect session of the same user read,
+replace and drop the same `global_temp.<name>`, as in Spark. In Spark they are shared by every session of the
+application, whoever runs it; Krishiv keeps a separate `global_temp` per principal, so on a server one user never
+sees, replaces or drops another user's global views. A view made from a DataFrame keeps the in-memory data it read
+(a `createDataFrame` table, a checkpoint), so another session reads it even after the first one drops its own names.
+
+A global view, and the in-memory data it pins, lives until it is dropped or replaced or the engine stops, as Spark's
+live until the application ends. It stays after every session of its principal has closed. Limit: a server does not
+yet bound or expire a principal's global views, so a user who makes global views over `createDataFrame` data and
+disconnects leaves that memory held, with no session to charge it to, until someone of that principal drops them or
+the server restarts.
 
 ## ORC files
 
@@ -727,8 +738,7 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   current catalog and namespace, and the session's artifacts (charged to the clone's
   `krishiv.connect.artifacts.maxBytes` and to `maxTotalBytes`; a copy that does not fit fails with
   `KRISHIV_ARTIFACT_LIMIT` and creates no session). Differences from Spark: Rust UDFs (`register_udf`) are shared
-  with the clone rather than copied; global temporary views are per session in Krishiv, so the clone gets a copy and
-  the two diverge (Spark shares them); cached relations are not copied (Spark's cache is shared by both sessions); a
+  with the clone rather than copied; cached relations are not copied (Spark's cache is shared by both sessions); a
   clone counts against `krishiv.connect.maxSessions` and `maxSessionsPerPrincipal` (`KRISHIV_SESSION_LIMIT`), which
   Spark does not check; a target id another principal holds answers `INVALID_HANDLE.SESSION_NOT_FOUND`; and a
   target created by a racing request while the clone is made fails with

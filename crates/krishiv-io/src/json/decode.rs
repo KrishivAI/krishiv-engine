@@ -32,7 +32,7 @@ use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
 use crate::text::reader::{LineReader, ReadChunk, WholeReader};
-use crate::text::{BATCH_ROWS, Datetimes, TextMetadata};
+use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata};
 
 /// Why a record is not a flat object: always the record's defect, never a
 /// bug, so every arm maps to malformed-record handling.
@@ -728,7 +728,10 @@ enum Source {
 /// The next record of a source: its top-level value (or why it has none)
 /// with the raw text of the record.
 enum Next {
-    Record(Result<Top, Reason>, String),
+    /// The parsed record, the text its spans index, and the text the
+    /// corrupt column shows when that differs (a whole file read in
+    /// another charset shows its bytes as UTF-8, as Spark's).
+    Record(Result<Top, Reason>, String, Option<String>),
     NeedData(Range<u64>),
     End,
 }
@@ -906,26 +909,34 @@ impl JsonDecoder {
                             continue;
                         }
                         let parsed = parse_line(&line, self.syntax);
-                        return Ok(Next::Record(parsed, line));
+                        return Ok(Next::Record(parsed, line, None));
                     }
                 },
                 Source::Whole { reader, text, done } => {
                     // The file is one record: its first value, as Spark's
                     // `JacksonParser` reads one root from the whole stream;
                     // whatever follows it is not read. The record's text
-                    // (the corrupt column) is the whole file, as Spark's:
-                    // the text moves into the record, never copied.
+                    // (the corrupt column) is the whole file's bytes as
+                    // UTF-8, as Spark's: the decoded text when that is the
+                    // same, else its own text, made only when it can be shown.
                     if *done {
                         return Ok(Next::End);
                     }
+                    let mut raw = None;
                     if text.is_none() {
                         if let Some(r) = reader.need() {
                             return Ok(Next::NeedData(r));
                         }
                         match reader.take() {
                             Some(bytes) => {
-                                let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-                                *text = Some(self.o.charset.decode(bytes).into_owned());
+                                let (charset, body) = self.o.whole_file(&bytes);
+                                let same = charset == Charset::Utf8 && body.len() == bytes.len();
+                                let shown = self.o.mode == Mode::FailFast
+                                    || self.outs.iter().any(|o| matches!(o, Out::Corrupt));
+                                if shown && !same {
+                                    raw = Some(Charset::Utf8.decode(&bytes).into_owned());
+                                }
+                                *text = Some(charset.decode(body).into_owned());
                             }
                             None => return Ok(Next::End),
                         }
@@ -936,8 +947,8 @@ impl JsonDecoder {
                     *done = true;
                     return Ok(match parse_next(&t, 0, self.syntax) {
                         Ok(None) => Next::End,
-                        Ok(Some((top, _))) => Next::Record(Ok(top), t),
-                        Err(reason) => Next::Record(Err(reason), t),
+                        Ok(Some((top, _))) => Next::Record(Ok(top), t, raw),
+                        Err(reason) => Next::Record(Err(reason), raw.unwrap_or(t), None),
                     });
                 }
             }
@@ -946,13 +957,21 @@ impl JsonDecoder {
 
     /// One record into the builders: an object is a row, a top-level
     /// array a row per element (Spark reads arrays of objects as rows).
-    fn add(&mut self, raw: &str, parsed: &Result<Top, Reason>) -> FormatResult<()> {
+    /// `text` is what the record's spans index; `shown`, when given, is the
+    /// corrupt column's text instead of `text`.
+    fn add(
+        &mut self,
+        text: &str,
+        shown: Option<&str>,
+        parsed: &Result<Top, Reason>,
+    ) -> FormatResult<()> {
+        let raw = shown.unwrap_or(text);
         let Ok(top) = parsed else {
             return self.malformed(raw, None);
         };
         match top {
             Top::Object(o) => {
-                let (vals, bad) = self.row(&o.fields, raw)?;
+                let (vals, bad) = self.row(&o.fields, text)?;
                 match bad {
                     Some(cause) => self.malformed_with(raw, cause, vals),
                     None => {
@@ -972,7 +991,7 @@ impl JsonDecoder {
                     let JVal::Object(fields, _) = item else {
                         return self.malformed(raw, root_cause(item));
                     };
-                    let (vals, b) = self.row(fields, raw)?;
+                    let (vals, b) = self.row(fields, text)?;
                     if let Some(cause) = b
                         && bad.is_none()
                     {
@@ -1204,8 +1223,8 @@ impl Decoder for JsonDecoder {
             };
             match next {
                 Next::NeedData(r) => return Ok(Step::NeedData(vec![r])),
-                Next::Record(parsed, raw) => {
-                    self.add(&raw, &parsed)?;
+                Next::Record(parsed, text, shown) => {
+                    self.add(&text, shown.as_deref(), &parsed)?;
                     self.drain_pending()?;
                     if self.rows >= BATCH_ROWS {
                         return Ok(Step::Batch(self.batch()?));
