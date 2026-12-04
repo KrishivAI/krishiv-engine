@@ -2,15 +2,20 @@
 //! Schema inference (Spark's `JsonInferSchema`), with `samplingRatio`
 //! reproducing Spark's row sampling.
 
+use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use bytes::Bytes;
 use futures::future::BoxFuture;
+use futures::{StreamExt, TryStreamExt};
 use krishiv_kernels::datetime_pattern::Purpose;
 use krishiv_kernels::json::decimal::{
     LONG_DECIMAL, NumberDecimal, is_not_decimal, merge_decimals, number_decimal, string_decimal,
 };
 use krishiv_kernels::text::java_parse_long;
+use krishiv_memory::Reservation;
 
 use super::decode::{JVal, Reason, Top, parse_line, parse_next};
 use super::options::{JsonOptions, sampling_ratio};
@@ -21,6 +26,7 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
 use crate::text::Datetimes;
+use crate::text::drive::{InferPartition, infer_partition};
 use crate::text::reader::{LineReader, ReadChunk, WholeReader};
 use krishiv_common::error::{
     ColumnAlreadyExists, InvalidJsonRecordType, MalformedRecordInParsingWithoutSuggestion,
@@ -395,70 +401,129 @@ fn arrow_type(t: &Ty) -> DataType {
     }
 }
 
-/// The JSON records of `file` from `range`, calling `f` with each parsed
-/// object until it returns `false`.
+/// One file read whole (`multiLine`).
 struct Ctx<'a> {
     io: &'a IoContext,
     file: &'a FileRef,
     o: &'a JsonOptions,
 }
 
-/// Reads `range` of `ctx.file` record by record, calling `f` with each
-/// object until it returns `false`.
-async fn for_each_line(
-    ctx: &Ctx<'_>,
-    range: ByteRange,
+/// What every partition's type inference reads, owned so that a partition
+/// can run on a blocking thread.
+struct Shared {
+    opts: JsonOptions,
+    dt: Datetimes,
     syntax: Syntax,
-    mut f: impl FnMut(&Result<Top, Reason>) -> FormatResult<bool>,
-) -> FormatResult<()> {
-    let codec = crate::text::codec::Codec::of_path(ctx.file.path.as_ref());
-    let range = if codec.is_some() {
-        ByteRange::whole(ctx.file.size)
-    } else {
-        range
-    };
-    let mut r = LineReader::new(ctx.file.size, range, true, ctx.o.line_sep.clone())
-        .compressed(codec)
-        .lenient(ctx.o.ignore_corrupt_files);
-    loop {
-        match r.next_line().map_err(|e| e.at(&ctx.file.display_path()))? {
-            ReadChunk::End => return Ok(()),
-            ReadChunk::Line(line, at) => {
-                let line = if at == 0 {
-                    line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
-                } else {
-                    &line[..]
-                };
-                if line
-                    .iter()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                {
-                    continue;
-                }
-                let text = ctx.o.charset.decode(line).into_owned();
-                if !f(&parse_line(&text, syntax))? {
-                    return Ok(());
-                }
-            }
-            ReadChunk::NeedData(need) => {
-                let got = ctx
-                    .io
-                    .get_ranges(ctx.file, std::slice::from_ref(&need))
-                    .await?;
-                let bytes = got
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-                r.push(&need, &bytes)?;
-            }
+    time_type: bool,
+    default_ntz: bool,
+    legacy: bool,
+}
+
+impl Shared {
+    fn infer(&self) -> Infer<'_> {
+        Infer {
+            prefers_decimal: self.opts.prefers_decimal,
+            primitives_as_string: self.opts.primitives_as_string,
+            infer_timestamp: self.opts.infer_timestamp,
+            time_type: self.time_type,
+            default_ntz: self.default_ntz,
+            legacy: self.legacy,
+            dt: &self.dt,
+        }
+    }
+
+    fn root(&self) -> Root<'_> {
+        Root {
+            mode: self.opts.mode,
+            corrupt: &self.opts.corrupt_column,
         }
     }
 }
 
-/// The text of `file`, read whole (`multiLine`).
-async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<String> {
-    let mut r = WholeReader::new(ctx.file.size, ByteRange::whole(ctx.file.size))
-        .compressed(crate::text::codec::Codec::of_path(ctx.file.path.as_ref()));
+/// The type inference of one partition of line-delimited JSON: its splits'
+/// records in order, sampled as Spark samples the partition.
+struct Part {
+    /// The splits not started yet, in order.
+    splits: VecDeque<(FileRef, ByteRange)>,
+    /// The split being read and its file.
+    reading: Option<(FileRef, LineReader)>,
+    sampler: Option<Sampler>,
+    /// No type before the partition's first record ([`Root::absorb`]).
+    ty: Option<Ty>,
+}
+
+fn line_reader(file: &FileRef, range: ByteRange, o: &JsonOptions) -> LineReader {
+    let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
+    let range = if codec.is_some() {
+        ByteRange::whole(file.size)
+    } else {
+        range
+    };
+    LineReader::new(file.size, range, true, o.line_sep.clone())
+        .compressed(codec)
+        .lenient(o.ignore_corrupt_files)
+}
+
+impl InferPartition for Part {
+    type Shared = Shared;
+
+    fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+        let (inf, root) = (sh.infer(), sh.root());
+        loop {
+            let Some((file, r)) = &mut self.reading else {
+                let Some((file, range)) = self.splits.pop_front() else {
+                    return Ok(None);
+                };
+                let r = line_reader(&file, range, &sh.opts);
+                self.reading = Some((file, r));
+                continue;
+            };
+            match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+                ReadChunk::End => self.reading = None,
+                ReadChunk::NeedData(need) => return Ok(Some((file.clone(), need))),
+                ReadChunk::Line(line, at) => {
+                    let line = if at == 0 {
+                        line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
+                    } else {
+                        &line[..]
+                    };
+                    if line
+                        .iter()
+                        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+                    {
+                        continue;
+                    }
+                    if let Some(sm) = &mut self.sampler
+                        && !sm.take()
+                    {
+                        continue;
+                    }
+                    let text = sh.opts.charset.decode(line).into_owned();
+                    let rec = parse_line(&text, sh.syntax);
+                    self.ty = root.absorb(&inf, self.ty.take(), &rec)?;
+                }
+            }
+        }
+    }
+
+    fn push(&mut self, range: &Range<u64>, bytes: &Bytes) -> FormatResult<()> {
+        match &mut self.reading {
+            Some((file, r)) => r.push(range, bytes).map_err(|e| e.at(&file.display_path())),
+            None => Err(FormatError::Other(internal("bytes for no split"))),
+        }
+    }
+
+    fn buffered_bytes(&self) -> usize {
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
+    }
+}
+
+/// The text of `file`, read whole (`multiLine`), with the reservation of its
+/// bytes from the query's pool, to be held as long as the text is.
+async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)> {
+    let codec = crate::text::codec::Codec::of_path(ctx.file.path.as_ref(), ctx.o.suffixes);
+    let mut r = WholeReader::new(ctx.file.size, ByteRange::whole(ctx.file.size)).compressed(codec);
+    let mut held = ctx.io.reservation();
     loop {
         if let Some(need) = r.need() {
             let got = ctx
@@ -469,12 +534,20 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<String> {
                 .into_iter()
                 .next()
                 .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-            r.push(&need, &bytes)?;
+            r.push(&need, &bytes)
+                .map_err(|e| e.at(&ctx.file.display_path()))?;
+            ctx.io
+                .resize_reservation(&mut held, r.buffered_bytes())
+                .await?;
             continue;
         }
         let bytes = r.take().unwrap_or_default();
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        return Ok(ctx.o.charset.decode(bytes).into_owned());
+        let text = ctx.o.charset.decode(bytes).into_owned();
+        ctx.io
+            .resize_reservation(&mut held, text.capacity())
+            .await?;
+        return Ok((text, held));
     }
 }
 
@@ -548,21 +621,20 @@ pub(crate) fn infer<'a>(
     o: &'a FormatOptions,
 ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
     Box::pin(async move {
-        for f in files {
-            crate::text::check_plain(f.path.as_ref())?;
-        }
         let opts = JsonOptions::new(o, false)?;
-        let dt = Datetimes::new(o, Purpose::Parse)?;
+        for f in files {
+            crate::text::check_plain(f.path.as_ref(), opts.suffixes)?;
+        }
         let syntax = Syntax::from(&opts);
-        let inf = Infer {
-            prefers_decimal: opts.prefers_decimal,
-            primitives_as_string: opts.primitives_as_string,
-            infer_timestamp: opts.infer_timestamp,
+        let shared = Arc::new(Shared {
+            opts: opts.clone(),
+            dt: Datetimes::new(o, Purpose::Parse)?,
+            syntax,
             time_type: crate::text::infers_time(o),
             default_ntz: crate::text::default_ntz(o),
             legacy: crate::text::legacy_parser(o),
-            dt: &dt,
-        };
+        });
+        let inf = shared.infer();
         let ratio = sampling_ratio(o)?;
         let ctx_of = |file: &'a FileRef| Ctx { io, file, o: &opts };
         let rm = Root {
@@ -580,7 +652,7 @@ pub(crate) fn infer<'a>(
             let mut part = None;
             for file in files {
                 let ctx = ctx_of(file);
-                let text = whole_text(&ctx)
+                let (text, _held) = whole_text(&ctx)
                     .await
                     .map_err(|e| e.at(&ctx.file.display_path()))?;
                 // One record per file, its first value, as the reader
@@ -598,28 +670,36 @@ pub(crate) fn infer<'a>(
                 .map(|f| SplitFile {
                     size: f.size,
                     // A compressed file is one split, sampled once.
-                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref()).is_none(),
+                    splittable: crate::text::codec::Codec::of_path(f.path.as_ref(), opts.suffixes)
+                        .is_none(),
                 })
                 .collect();
             let parts = plan(&split_config(o)?, &listing);
-            for p in &parts {
-                let mut sampler = (ratio <= 0.99).then(|| Sampler::new(ratio, p.index));
-                let mut part = None;
-                for s in &p.splits {
-                    let file = &files[s.file];
-                    let ctx = ctx_of(file);
-                    for_each_line(&ctx, s.range, syntax, |rec| {
-                        if let Some(sm) = &mut sampler
-                            && !sm.take()
-                        {
-                            return Ok(true);
-                        }
-                        part = rm.absorb(&inf, part.take(), rec)?;
-                        Ok(true)
-                    })
-                    .await?;
-                }
-                root = rm.fold(std::mem::replace(&mut root, Ty::Null), part)?;
+            let jobs: Vec<Part> = parts
+                .iter()
+                .map(|p| Part {
+                    splits: p
+                        .splits
+                        .iter()
+                        .map(|s| (files[s.file].clone(), s.range))
+                        .collect(),
+                    reading: None,
+                    sampler: (ratio <= 0.99).then(|| Sampler::new(ratio, p.index)),
+                    ty: None,
+                })
+                .collect();
+            let lanes = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            // Each partition is independent (Spark's per-partition reduce):
+            // they are inferred together, folded in partition order, and the
+            // error is that of the first failing partition.
+            let mut typed = futures::stream::iter(jobs)
+                .map(|part| {
+                    let shared = Arc::clone(&shared);
+                    async move { infer_partition(io, &shared, part).await }
+                })
+                .buffered(lanes);
+            while let Some(part) = typed.try_next().await? {
+                root = rm.fold(std::mem::replace(&mut root, Ty::Null), part.ty)?;
             }
         }
         // Fields are sorted by name, as Spark's inference sorts them.

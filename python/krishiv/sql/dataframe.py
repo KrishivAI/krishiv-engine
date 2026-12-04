@@ -163,6 +163,7 @@ class DataFrame:
 
     @property
     def sparkSession(self) -> SparkSession:
+        """The session that created this DataFrame."""
         return self._session
 
     # Analysis (no execution).
@@ -175,10 +176,12 @@ class DataFrame:
 
     @property
     def columns(self) -> list[str]:
+        """The column names, in order."""
         return [name for name, _, _ in self._df.schema()]
 
     @property
     def dtypes(self) -> list[tuple[str, str]]:
+        """The ``(name, type)`` pair of each column, the type as its SQL name."""
         return [(name, type_) for name, type_, _ in self._df.schema()]
 
     def printSchema(self, level: int | None = None) -> None:
@@ -1675,8 +1678,9 @@ class DataFrame:
     def repartition(self, numPartitions: int | ColumnOrName, *cols: ColumnOrName) -> DataFrame:
         """Returns a new :class:`DataFrame` partitioned by the given partitioning expressions.
 
-        .. note:: Embedded Krishiv runs on one node: the partitioning is accepted and ignored,
-            and the rows never change. ``spark_partition_id`` is not available.
+        .. note:: Embedded Krishiv runs on one node: the rows never change and
+            ``spark_partition_id`` is not available. One partition shapes a write (one output
+            file); other counts and the columns are accepted and ignored.
 
         Parameters
         ----------
@@ -1703,13 +1707,15 @@ class DataFrame:
                 raise not_expected_type("cols", "Column or str", c)
         if isinstance(numPartitions, int):
             _check_partitions(numPartitions)
+            if numPartitions == 1:
+                return self.hint("REPARTITION", 1)
         return self._new(self._df)
 
     def coalesce(self, numPartitions: int) -> DataFrame:
         """Returns a new :class:`DataFrame` with exactly ``numPartitions`` partitions.
 
-        .. note:: Embedded Krishiv runs on one node: the partition count is accepted and
-            ignored, and the rows never change.
+        .. note:: Embedded Krishiv runs on one node: the rows never change. A count of 1
+            shapes a write (one output file); other counts are accepted and ignored.
 
         Parameters
         ----------
@@ -1723,6 +1729,8 @@ class DataFrame:
         if not isinstance(numPartitions, int):
             raise not_expected_type("numPartitions", "int", numPartitions)
         _check_partitions(numPartitions)
+        if numPartitions == 1:
+            return self.hint("COALESCE", 1)
         return self._new(self._df)
 
     def hint(self, name: str, *parameters: Any) -> DataFrame:
@@ -1743,8 +1751,9 @@ class DataFrame:
         Notes
         -----
         A hint the engine cannot follow (an unknown hint, a hint naming no relation, or a
-        partitioning hint, which has no effect on one node) comes back as a warning, as Spark
-        logs it; the rows never change. Use ``explain`` to see the recorded hint.
+        partitioning hint other than one partition, which only shapes a write) comes back as
+        a warning, as Spark logs it; the rows never change. Use ``explain`` to see the
+        recorded hint.
         """
         params: Sequence[Any] = (
             parameters[0] if len(parameters) == 1 and isinstance(parameters[0], list) else parameters
@@ -2028,14 +2037,15 @@ class DataFrame:
 
     def toArrow(self) -> Any:
         """The result as a ``pyarrow.Table`` (needs pyarrow). As PySpark's Connect client, it refuses a year-month or
-        calendar interval at any depth, by its Spark type."""
+        calendar interval at any depth, by its Spark type. Strings and binaries are ``string`` and ``binary``
+        columns, as in PySpark; ``__arrow_c_stream__`` hands out the engine's own types, which may be Arrow views."""
         table = self._arrow()
         if any(_convert.not_collectable_arrow(f.type) for f in table.schema):
             raise PySparkTypeError(
                 errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION",
                 messageParameters={"data_type": repr(_convert.not_collectable(self.schema))},
             )
-        return table
+        return _convert.without_views(table)
 
     def _arrow(self, action: str = "toArrow") -> Any:
         """The result as a ``pyarrow.Table``, whatever its types; ``action`` names the caller in the
@@ -2376,15 +2386,15 @@ class DataFrame:
 
     @property
     def writeStream(self) -> Any:
-        """Not available: streaming writes are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming writes are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("DataFrame.writeStream (streaming)")
 
     def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.withWatermark (streaming)")
 
     def dropDuplicatesWithinWatermark(self, subset: list[str] | None = None) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.dropDuplicatesWithinWatermark (streaming)")
 
     @property

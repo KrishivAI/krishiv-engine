@@ -4,12 +4,12 @@ build-backend = "maturin"
 
 [project]
 name = "krishiv"
-description = "Spark alternative in Rust: PySpark and Spark SQL without the JVM"
+description = "The compute engine for machine-generated data: PySpark and Spark SQL without the JVM"
 readme = "PYPI.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 keywords = ["spark", "pyspark", "spark-alternative", "sql", "dataframe", "arrow", "rust", "etl", "big-data"]
-dependencies = ["pyarrow>=16"]
+dependencies = ["pyarrow>=16", "tzdata; sys_platform == 'win32'"]
 dynamic = ["version"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -147,6 +147,7 @@ include = [
     "tests/test_pyspark_relation_arms.py",
     "tests/pyspark_udf/relation/cases.py",
     "tests/pyspark_udf/relation/gen_goldens.py",
+    "tests/test_connect_plot.py",
 ]
 
 [tool.ty.overrides.rules]

@@ -4,12 +4,13 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use krishiv_common::config::{
-    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS,
-    IO_TEXT_TIME_NANOS, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
+    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_PARQUET_INFER_EMPTY_FILES,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
-    InvalidConfValueTimeZone, KrishivError,
+    InvalidConfValueTimeZone, InvalidConfValueTypeMismatch, KrishivError,
 };
 use krishiv_common::redact::{REDACTED, is_redacted_option, is_redacted_setting};
 use krishiv_kernels::cast::FixedOffset;
@@ -46,12 +47,14 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 5] = [
+static PROFILE_KEYS: [&ConfigEntry; 7] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
     &IO_TEXT_INFER_TIME,
     &IO_TEXT_SECOND_OFFSETS,
+    &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_TEXT_COMPRESSION_SUFFIXES,
 ];
 
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
@@ -63,6 +66,20 @@ static PROFILE_KEYS: [&ConfigEntry; 5] = [
 fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigValue> {
     // Spark 4.2 reads a `TIME` of a CSV or JSON file in the default grammar as microseconds; 4.3 keeps
     // nanoseconds (a `timeFormat` pattern keeps every digit in both). Only 4.3's text inference gives `TIME`.
+    // Which suffixes name a text file's codec: 3.5 knows the lower-case ones, 4.0 any case, 4.1
+    // `.gzip`, `.zst` and `.zstd` too (the registry's default).
+    if entry.key == IO_TEXT_COMPRESSION_SUFFIXES.key {
+        let rules = match profile {
+            SparkProfile::V3_5 => "exact",
+            SparkProfile::V4_0 => "anyCase",
+            _ => return None,
+        };
+        return Some(ConfigValue::String(rules.into()));
+    }
+    // Up to 4.2, Parquet schema inference opens zero-byte files too.
+    if entry.key == IO_PARQUET_INFER_EMPTY_FILES.key {
+        return (profile < SparkProfile::V4_3).then_some(ConfigValue::Bool(true));
+    }
     let off = if entry.key == ANSI_ENABLED.key {
         profile < SparkProfile::V4_0
     } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
@@ -331,14 +348,41 @@ impl ConfStore {
 /// The zone Java's `TimeZone.getDefault` gives on this host, which is the
 /// default of `spark.sql.session.timeZone`.
 pub(crate) fn local_zone() -> String {
-    let tz = std::env::var("TZ").ok();
+    let tz = zone_env(cfg!(windows), std::env::var("TZ").ok());
     let link = std::fs::read_link("/etc/localtime").ok();
     let file = std::fs::read_to_string("/etc/timezone").ok();
+    let system = system_zone();
     local_zone_from(
         tz.as_deref(),
         link.as_deref().and_then(std::path::Path::to_str),
         file.as_deref(),
+        system.as_deref(),
     )
+}
+
+/// The `TZ` that decides the zone: none on Windows, where the JDK reads the
+/// zone Windows is set to (`GetDynamicTimeZoneInformation` mapped through
+/// `tzmappings`, `TimeZone_md.c`) and never `TZ`. From the JDK source, not a
+/// Spark run on Windows; the Windows wheel job sets a `TZ` that differs from
+/// the system zone and checks the system zone wins.
+fn zone_env(windows: bool, tz: Option<String>) -> Option<String> {
+    tz.filter(|_| !windows)
+}
+
+/// The IANA name of the zone Windows is set to (Windows has no
+/// `/etc/localtime`). Java maps the Windows zone through its own
+/// `tzmappings`, so for the same zone and region the name can differ from
+/// Java's (a legacy alias such as `Asia/Calcutta`, or another city of the
+/// same zone); [`java_zone_id`] keeps or drops the name as it is.
+#[cfg(windows)]
+fn system_zone() -> Option<String> {
+    iana_time_zone::get_timezone().ok()
+}
+
+/// Unix hosts name their zone through `/etc/localtime` or `/etc/timezone`.
+#[cfg(not(windows))]
+fn system_zone() -> Option<String> {
+    None
 }
 
 /// [`local_zone`] with its inputs as arguments. Checked against Spark 4.2.0
@@ -347,8 +391,14 @@ pub(crate) fn local_zone() -> String {
 /// links to (without `posix/`). Java compares a non-link `/etc/localtime` with the zoneinfo
 /// files; this reads `/etc/timezone` instead, else `UTC`. Java asks libc for
 /// the offset of a `TZ` it does not know, which reads POSIX strings
-/// ([`posix_zone_id`]).
-fn local_zone_from(tz: Option<&str>, link: Option<&str>, file: Option<&str>) -> String {
+/// ([`posix_zone_id`]). `system` is the platform's own zone name where it has
+/// no such files (Windows), read last.
+fn local_zone_from(
+    tz: Option<&str>,
+    link: Option<&str>,
+    file: Option<&str>,
+    system: Option<&str>,
+) -> String {
     if let Some(tz) = tz.filter(|tz| !tz.is_empty()) {
         let name = tz.strip_prefix(':').unwrap_or(tz);
         let name = name.strip_prefix("posix/").unwrap_or(name);
@@ -359,6 +409,7 @@ fn local_zone_from(tz: Option<&str>, link: Option<&str>, file: Option<&str>) -> 
     link.and_then(|link| link.rsplit_once("zoneinfo/"))
         .map(|(_, zone)| zone.strip_prefix("posix/").unwrap_or(zone))
         .or_else(|| file.map(str::trim))
+        .or(system)
         .and_then(java_zone_id)
         .unwrap_or_else(|| "UTC".to_owned())
 }
@@ -474,6 +525,172 @@ pub enum SparkConfValue {
     NoValue,
     /// `SQL_CONF_NOT_FOUND`: no entry registers the key and it is unset.
     NotFound,
+    /// An entry that falls back to a core key, and the value set for that key does not convert to the entry's
+    /// type: `INVALID_CONF_VALUE.TYPE_MISMATCH` ([`SparkConfValue::into_error`]).
+    Invalid {
+        /// The core key that holds the value.
+        conf_name: String,
+        /// The value, as set.
+        conf_value: String,
+        /// The type Spark names: `int`, `boolean`, `time in SECONDS` or `bytes in BYTE`.
+        conf_type: &'static str,
+        /// Set when the value converts but the core entry's check refuses it
+        /// (`INVALID_CONF_VALUE.REQUIREMENT`): the message, and `conf_value` is the converted text.
+        requirement: Option<&'static str>,
+    },
+}
+
+impl SparkConfValue {
+    /// Spark's error for [`SparkConfValue::Invalid`]; `None` for the other answers.
+    #[must_use]
+    pub fn into_error(self) -> Option<KrishivError> {
+        match self {
+            Self::Invalid {
+                conf_name,
+                conf_value,
+                conf_type: _,
+                requirement: Some(conf_requirement),
+            } => Some(
+                InvalidConfValueRequirement {
+                    conf_value,
+                    conf_name,
+                    conf_requirement: conf_requirement.to_owned(),
+                }
+                .into(),
+            ),
+            Self::Invalid {
+                conf_name,
+                conf_value,
+                conf_type,
+                requirement: None,
+            } => Some(
+                InvalidConfValueTypeMismatch {
+                    // The error repeats the value: hide a credential-like one as `set` does.
+                    conf_value: if is_redacted_setting(&conf_name, Some(&conf_value)) {
+                        REDACTED.to_owned()
+                    } else {
+                        conf_value
+                    },
+                    conf_name,
+                    conf_type: conf_type.to_owned(),
+                }
+                .into(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// Why a core key's text is refused: it does not convert (the type name Spark reports), or it converts and the
+/// entry's check refuses it (the converted text and Spark's message).
+enum CoreError {
+    Type(&'static str),
+    Requirement(String, &'static str),
+}
+
+/// The check of a core entry (`checkValue`): `(core key, smallest accepted value, message)`.
+const CORE_CHECKS: &[(&str, i128, &str)] = &[
+    (
+        "spark.python.worker.idleTimeoutSeconds",
+        0,
+        "The idle timeout should be 0 or positive.",
+    ),
+    (
+        "spark.python.worker.tracebackDumpIntervalSeconds",
+        0,
+        "The interval should be 0 or positive.",
+    ),
+    (
+        "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+        1,
+        "The threshold should be positive.",
+    ),
+    (
+        "spark.buffer.size",
+        0,
+        "The buffer size must not be negative",
+    ),
+];
+
+/// The text of a core key's value read through the converter of the entry that falls back to it
+/// (`ConfigEntry.stringConverter` of the entry's `valueConverter`, then its check), or why Spark refuses it.
+fn convert_core(core: &str, raw: &str, ty: CoreType) -> Result<String, CoreError> {
+    let (number, text) = match ty {
+        CoreType::Text => return Ok(raw.to_owned()),
+        CoreType::Bool => {
+            return match raw.trim().to_ascii_lowercase().as_str() {
+                "true" => Ok("true".to_owned()),
+                "false" => Ok("false".to_owned()),
+                _ => Err(CoreError::Type("boolean")),
+            };
+        }
+        CoreType::Int => {
+            let n = raw
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| CoreError::Type("int"))?;
+            (i128::from(n), n.to_string())
+        }
+        CoreType::TimeSeconds => {
+            // `JavaUtils.timeStringAs(str, SECONDS)`, truncating, then printed in milliseconds
+            // (`TimeUnit.convert` saturates at the 64-bit limits).
+            let mismatch = || CoreError::Type("time in SECONDS");
+            let (n, unit) = split_unit(raw).ok_or_else(mismatch)?;
+            let seconds = match unit.as_str() {
+                "us" => n / 1_000_000,
+                "ms" => n / 1000,
+                "" | "s" => n,
+                "m" | "min" => n.saturating_mul(60),
+                "h" => n.saturating_mul(3600),
+                "d" => n.saturating_mul(86_400),
+                _ => return Err(mismatch()),
+            };
+            let seconds = seconds.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+            let ms = seconds
+                .saturating_mul(1000)
+                .clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+            (ms, format!("{ms}ms"))
+        }
+        CoreType::Bytes => {
+            // `JavaUtils.byteStringAs`: a bare number is bytes; `k`, `m`, `g`, `t`, `p` take an optional `b`.
+            let mismatch = || CoreError::Type("bytes in BYTE");
+            let (n, unit) = split_unit(raw).ok_or_else(mismatch)?;
+            let shift: u32 = match unit.as_str() {
+                "" | "b" => 0,
+                "k" | "kb" => 10,
+                "m" | "mb" => 20,
+                "g" | "gb" => 30,
+                "t" | "tb" => 40,
+                "p" | "pb" => 50,
+                _ => return Err(mismatch()),
+            };
+            let bytes = n.checked_mul(1_i128 << shift).ok_or_else(mismatch)?;
+            if bytes > i128::from(i64::MAX) || bytes < i128::from(i64::MIN) {
+                return Err(mismatch());
+            }
+            (bytes, format!("{bytes}b"))
+        }
+    };
+    match CORE_CHECKS.iter().find(|(k, ..)| *k == core) {
+        Some((_, least, message)) if number < *least => Err(CoreError::Requirement(text, message)),
+        _ => Ok(text),
+    }
+}
+
+/// `<number><unit>` of a Spark time or size string (the unit lower-cased, possibly empty; the number may be
+/// negative and must fit 64 bits).
+fn split_unit(raw: &str) -> Option<(i128, String)> {
+    let t = raw.trim().to_ascii_lowercase();
+    let digits = t.strip_prefix('-').unwrap_or(&t);
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    if end == 0 {
+        return None;
+    }
+    let sign = t.len() - digits.len();
+    let n = t[..sign + end].parse::<i64>().ok()?;
+    Some((i128::from(n), t[sign + end..].to_owned()))
 }
 
 /// The runtime configuration of a session (Spark's `spark.conf`). Changes
@@ -530,7 +747,7 @@ impl RuntimeConf {
         let mut at = key;
         // A fallback chain is a few entries long (the table's test checks each ends); the bound only stops a
         // cycle a later release could add.
-        for hop in 0..8 {
+        for hop in 0..krishiv_common::config::MAX_FALLBACK_HOPS {
             if let Some(v) = self.get(at) {
                 return SparkConfValue::Value(v);
             }
@@ -545,6 +762,30 @@ impl RuntimeConf {
                 SparkDefault::Value(v) => return SparkConfValue::Value(v.to_owned()),
                 SparkDefault::NoValue => return SparkConfValue::NoValue,
                 SparkDefault::Fallback(next) => at = next,
+                SparkDefault::CoreFallback(core, unset, ty) => {
+                    return match self.get(core) {
+                        Some(raw) => match convert_core(core, &raw, ty) {
+                            Ok(v) => SparkConfValue::Value(v),
+                            Err(CoreError::Type(conf_type)) => SparkConfValue::Invalid {
+                                conf_name: core.to_owned(),
+                                conf_value: raw,
+                                conf_type,
+                                requirement: None,
+                            },
+                            Err(CoreError::Requirement(converted, message)) => {
+                                SparkConfValue::Invalid {
+                                    conf_name: core.to_owned(),
+                                    conf_value: converted,
+                                    conf_type: "",
+                                    requirement: Some(message),
+                                }
+                            }
+                        },
+                        None => unset.map_or(SparkConfValue::NoValue, |v| {
+                            SparkConfValue::Value(v.to_owned())
+                        }),
+                    };
+                }
             }
         }
         SparkConfValue::NoValue
@@ -715,7 +956,7 @@ mod tests {
 
     use krishiv_common::config::Config;
 
-    use super::{ConfStore, get, local_zone_from};
+    use super::{ConfStore, get, local_zone_from, zone_env};
     use krishiv_common::config::{ANSI_ENABLED, PYTHON_UDTF_ARROW_ENABLED};
     use krishiv_plan::analyzer::SparkProfile;
 
@@ -848,7 +1089,7 @@ mod tests {
     /// Every expected value comes from a Spark 4.2.0 run with that `TZ`.
     #[test]
     fn the_local_zone_is_the_one_java_picks() {
-        let tz = |tz| local_zone_from(Some(tz), Some("/x/zoneinfo/Asia/Dubai"), None);
+        let tz = |tz| local_zone_from(Some(tz), Some("/x/zoneinfo/Asia/Dubai"), None, None);
         for (input, expected) in [
             ("Asia/Kolkata", "Asia/Kolkata"),
             (":Asia/Tokyo", "Asia/Tokyo"),
@@ -880,22 +1121,69 @@ mod tests {
     #[test]
     fn without_tz_the_local_zone_comes_from_the_system() {
         let link = "/usr/share/zoneinfo/Europe/Berlin";
-        assert_eq!(local_zone_from(None, Some(link), None), "Europe/Berlin");
         assert_eq!(
-            local_zone_from(None, Some("/usr/share/zoneinfo/posix/Asia/Tokyo"), None),
+            local_zone_from(None, Some(link), None, None),
+            "Europe/Berlin"
+        );
+        assert_eq!(
+            local_zone_from(
+                None,
+                Some("/usr/share/zoneinfo/posix/Asia/Tokyo"),
+                None,
+                None
+            ),
             "Asia/Tokyo"
         );
         assert_eq!(
-            local_zone_from(None, Some("../usr/share/zoneinfo/Etc/UTC"), None),
+            local_zone_from(None, Some("../usr/share/zoneinfo/Etc/UTC"), None, None),
             "Etc/UTC"
         );
         assert_eq!(
-            local_zone_from(None, None, Some("Asia/Tokyo\n")),
+            local_zone_from(None, None, Some("Asia/Tokyo\n"), None),
             "Asia/Tokyo"
         );
-        assert_eq!(local_zone_from(None, Some("/opt/oddity"), None), "UTC");
-        assert_eq!(local_zone_from(None, None, Some("Mars/Base\n")), "UTC");
-        assert_eq!(local_zone_from(None, None, None), "UTC");
+        assert_eq!(
+            local_zone_from(None, Some("/opt/oddity"), None, None),
+            "UTC"
+        );
+        assert_eq!(
+            local_zone_from(None, None, Some("Mars/Base\n"), None),
+            "UTC"
+        );
+        assert_eq!(local_zone_from(None, None, None, None), "UTC");
+    }
+
+    /// Windows has neither file; its own zone comes last, after `TZ`.
+    #[test]
+    fn without_zone_files_the_platform_zone_decides() {
+        let berlin = Some("Europe/Berlin");
+        assert_eq!(local_zone_from(None, None, None, berlin), "Europe/Berlin");
+        assert_eq!(
+            local_zone_from(Some("Asia/Tokyo"), None, None, berlin),
+            "Asia/Tokyo"
+        );
+        assert_eq!(
+            local_zone_from(Some(""), None, None, berlin),
+            "Europe/Berlin"
+        );
+        let link = Some("/usr/share/zoneinfo/Asia/Dubai");
+        assert_eq!(local_zone_from(None, link, None, berlin), "Asia/Dubai");
+        assert_eq!(local_zone_from(None, None, None, Some("Mars/Base")), "UTC");
+    }
+
+    #[test]
+    fn windows_ignores_tz_like_the_jdk() {
+        let ny = || Some("America/New_York".to_owned());
+        assert_eq!(zone_env(true, ny()), None);
+        assert_eq!(zone_env(false, ny()).as_deref(), Some("America/New_York"));
+        assert_eq!(zone_env(false, None), None);
+        // A Windows host set to Berlin with an inherited TZ: Berlin, as Java.
+        let berlin = Some("Europe/Berlin");
+        let tz = zone_env(true, ny());
+        assert_eq!(
+            local_zone_from(tz.as_deref(), None, None, berlin),
+            "Europe/Berlin"
+        );
     }
 
     #[test]

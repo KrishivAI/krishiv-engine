@@ -327,7 +327,7 @@ def test_dataframe_is_a_stream_for_duckdb_twice(df: DataFrame) -> None:
 
 
 def test_requested_schema_and_capsule(df: DataFrame) -> None:
-    own = df.toArrow().schema
+    own = pa.RecordBatchReader.from_stream(df).schema  # the engine's types, which may be views
     wanted = pa.schema([(name, own.field(i).type) for i, name in enumerate("abc")])
     capsule = df.__arrow_c_stream__(wanted.__arrow_c_schema__())
     got = pa.RecordBatchReader._import_from_c_capsule(capsule).read_all()
@@ -506,3 +506,66 @@ def test_session_zone_accepts_java_zone_id_forms() -> None:
         "Europe/Paris": "14:00:00",
     }.items():
         assert noon.astimezone(session_zone(name)).strftime("%H:%M:%S") == expected, name
+
+
+def test_to_arrow_returns_plain_string_columns_and_the_stream_keeps_views(spark: SparkSession, big: Any) -> None:
+    df = spark.createDataFrame(big).select("name")
+    assert df.toArrow().schema.field("name").type in (pa.string(), pa.large_string())
+    assert pa.table(df).schema.field("name").type == pa.string_view()
+
+
+def _view_types(t: Any) -> list[Any]:
+    """The ``string_view`` / ``binary_view`` types in the Arrow type ``t``, at any depth."""
+    if pa.types.is_string_view(t) or pa.types.is_binary_view(t):
+        return [t]
+    if pa.types.is_struct(t):
+        children = [t.field(i).type for i in range(t.num_fields)]
+    elif pa.types.is_map(t):
+        children = [t.key_type, t.item_type]
+    elif pa.types.is_list(t) or pa.types.is_large_list(t) or pa.types.is_fixed_size_list(t):
+        children = [t.value_type]
+    else:
+        return []
+    return [v for c in children for v in _view_types(c)]
+
+
+@pytest.mark.parametrize("file_format", ["parquet", "csv"])
+def test_to_arrow_of_a_file_source_aggregate_returns_plain_strings(
+    spark: SparkSession, tmp_path: Path, file_format: str
+) -> None:
+    path = tmp_path / f"t.{file_format}"
+    if file_format == "parquet":
+        pq.write_table(pa.table({"name": ["a long enough name to leave the view", "b", "b"]}), path)
+        source = spark.read.parquet(str(path))
+    else:
+        path.write_text("name\na long enough name to leave the view\nb\nb\n")
+        source = spark.read.csv(str(path), header=True)
+    df = source.groupBy("name").agg(F.count("*").alias("n"))
+    table = df.toArrow()
+    assert table.schema.field("name").type == pa.string()
+    assert sorted(table.column("name").to_pylist()) == ["a long enough name to leave the view", "b"]
+
+
+def test_to_arrow_returns_plain_strings_at_any_depth(spark: SparkSession, tmp_path: Path) -> None:
+    long = "a long enough value to leave the view"
+    kinds = pa.schema(
+        [
+            ("s", pa.struct([("name", pa.string()), ("raw", pa.binary())])),
+            ("a", pa.list_(pa.string())),
+            ("m", pa.map_(pa.string(), pa.binary())),
+            ("deep", pa.list_(pa.struct([("tags", pa.list_(pa.string()))]))),
+        ]
+    )
+    rows = [
+        {"s": {"name": long, "raw": b"x"}, "a": [long, None], "m": [(long, b"y")], "deep": [{"tags": [long]}]},
+        {"s": None, "a": None, "m": None, "deep": []},
+    ]
+    path = tmp_path / "nested.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=kinds), path)
+    df = spark.read.parquet(str(path))
+    # The stream keeps the views, so there is something for toArrow to convert.
+    assert any(_view_types(f.type) for f in pa.table(df).schema)
+    table = df.toArrow()
+    assert [v for f in table.schema for v in _view_types(f.type)] == []
+    table.validate(full=True)
+    assert table.to_pylist() == rows

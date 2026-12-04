@@ -10,7 +10,7 @@ description: "Run a Spark Connect server inside your Python process and connect 
 
 ```python
 import krishiv
-from pyspark.sql import SparkSession  # pip install pyspark-client
+from pyspark.sql import SparkSession  # pip install pyspark-client "pandas<3"
 
 with krishiv.start_local() as server:
     spark = SparkSession.builder.remote(server.url).create()
@@ -22,6 +22,8 @@ with krishiv.start_local() as server:
 
 `server.url` is `sc://localhost:<port>/;token=<token>`. The client sends the token with every request (`authorization: Bearer <token>`), and the server refuses a connection that does not carry it. The token is made for each `start_local()` call, so another local process that finds the port cannot use it.
 
+`pyspark-client` 4.3 warns "PySpark does not yet fully support pandas >= 3.0.0" when pandas 3 is installed, and pip picks pandas 3 when it is free to. The warning is the client's, not an engine failure; install `"pandas<3"` (2.3 was checked) to avoid it.
+
 The host name is `localhost` on purpose: `pyspark-client` sends a token over a plain connection only to that name, and wants TLS for any other. The server listens on `127.0.0.1` and `[::1]` (the two addresses `localhost` can mean, so that no other process can hold one of them and receive the token) and on no other address.
 
 `spark.sql(...)` through the client works, and so does the DataFrame API (`range`, `select`, `join`, `groupBy`, `agg`).
@@ -31,6 +33,10 @@ The host name is `localhost` on purpose: `pyspark-client` sends a token over a p
 Stop the client before the server. If an error leaves the `with` block while the client is still open, the server stops, and then PySpark's exit hook calls the stopped server and retries with backoff, so the process hangs for a long time after the traceback. Keep `spark.stop()` in a `finally` as above.
 
 `server.stop()` closes the listener and waits for the server's thread, so the port is free when it returns. Leaving the `with` block does the same, and so does the end of the interpreter if you forget. Stopping a stopped server does nothing.
+
+## Plotting
+
+`DataFrame.plot` (Spark 4.0+, needs `plotly` and `pandas` in the client) runs in the client against Krishiv's server. `line`, `bar`, `barh`, `scatter`, `area`, `pie` and `kde` work. The client reads `spark.sql.pyspark.plotting.max_rows` (default 1000; the Krishiv key is `krishiv.sql.pyspark.plotting.max_rows`) and shows at most that many rows: a top-n plot (`bar`, `barh`, `pie`) fetches one row more to tell whether it was cut, then trims to the first rows up to the limit; a sampled plot (`line`, `scatter`, `area`) takes a random sample of about that size, and when the sample comes out larger the client keeps the first rows of it in input order, so a small table (say eight rows with `max_rows=7`) shows its first seven rows, not an unbiased sample; `kde` does not apply the setting. `hist` and `box` are refused for now: `hist` needs a generator (`posexplode`) in a Connect select list with two output names, and the internal function `array_binary_search`; `box` sends a `WithRelations` plan.
 
 ## What it is, and what it is not
 

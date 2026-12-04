@@ -51,6 +51,9 @@ use super::args::{Inputs, internal, is_string, is_timestamp, to_utf8, unsupporte
 use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
 
 mod time_format;
+mod zone_arg;
+
+use self::zone_arg::{ZoneArg, unknown_zone, zone_arg};
 
 /// Every name this family binds.
 pub(super) const NAMES: &[&str] = &[
@@ -246,27 +249,6 @@ fn unit_arg(args: &[BindArg]) -> Result<TimestampUnit, KrishivError> {
     }
     TimestampUnit::parse(text.value(0))
         .ok_or_else(|| unsupported("a datetime unit that is not a keyword".to_owned()))
-}
-
-/// A zone argument: a literal is resolved when the call is bound (`None` is
-/// a NULL zone), a column at each invocation.
-enum ZoneArg {
-    Literal(Option<ZoneRef>),
-    Column,
-}
-
-fn zone_arg(args: &[BindArg], i: usize) -> Result<ZoneArg, KrishivError> {
-    let arg = args
-        .get(i)
-        .ok_or_else(|| internal(format!("missing zone argument {i}")))?;
-    let BindArg::Literal(a) = arg else {
-        return Ok(ZoneArg::Column);
-    };
-    let text = to_utf8(a.as_ref())?;
-    if text.is_null(0) {
-        return Ok(ZoneArg::Literal(None));
-    }
-    resolve_zone(text.value(0)).map(|z| ZoneArg::Literal(Some(z)))
 }
 
 /// Memory-tracked scratch, reporting allocation failure as
@@ -1138,6 +1120,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                         Some(ZoneArg::Literal(None)) => {
                             return Ok(Arc::new(null_instants(x.rows())) as ArrayRef);
                         }
+                        Some(ZoneArg::Unknown(n)) => return Err(unknown_zone(n)),
                         Some(ZoneArg::Column) => {
                             names = column_zones(&x.strings(2)?)?;
                             Some(Zones::PerRow(&names))
@@ -1196,12 +1179,13 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                         Some(ZoneArg::Literal(None)) => {
                             return Ok(Arc::new(null_instants(x.rows())) as ArrayRef);
                         }
+                        Some(ZoneArg::Unknown(n)) => return Err(unknown_zone(n)),
                         Some(ZoneArg::Column) => {
                             names = column_zones(&x.strings(6)?)?;
                             Some(Zones::PerRow(&names))
                         }
                     };
-                    let out = make_timestamp(fields, zones.as_ref(), fail)?;
+                    let out = make_timestamp(fields, zones.as_ref(), fail, ctx.spark_version())?;
                     Ok(Arc::new(if ntz { out } else { out.with_timezone("UTC") }) as ArrayRef)
                 },
             )
@@ -1275,9 +1259,22 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             })
         }
         ("from_utc_timestamp" | "to_utc_timestamp", [t, z]) if is_timestamp(t) && is_string(z) => {
+            // An unknown literal zone raises when a row is read, so an empty input is not an error (as Spark
+            // 4.2.0 with codegen off; with codegen on it also raises for a stage whose filter keeps no row).
             let zone = match zone_arg(args, 1) {
                 Ok(z) => z,
-                Err(e) => return Some((listed, Err(e))),
+                Err(e) => match args.get(1) {
+                    Some(BindArg::Literal(a)) => {
+                        let name = to_utf8(a.as_ref()).ok().map(|t| t.value(0).to_owned());
+                        match name {
+                            // Only this arm builds `Unknown`: the other zone functions' `Unknown` arms
+                            // are defensive and never reached (they fail at bind on a bad literal).
+                            Some(name) => ZoneArg::Unknown(name),
+                            None => return Some((listed, Err(e))),
+                        }
+                    }
+                    _ => return Some((listed, Err(e))),
+                },
             };
             let (ntz, from) = (*t == ntz_type(), listed == "from_utc_timestamp");
             let ansi = opts.ansi;
@@ -1287,6 +1284,12 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 // resolves each row (runs of equal names once).
                 let out = match &zone {
                     ZoneArg::Literal(None) => null_instants(x.rows()),
+                    ZoneArg::Unknown(name) => {
+                        if x.rows() > 0 {
+                            return Err(unknown_zone(name));
+                        }
+                        null_instants(x.rows())
+                    }
                     ZoneArg::Literal(Some(one)) => {
                         let zones = Zones::One(one);
                         (if from {
@@ -1337,6 +1340,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                     ZoneArg::Literal(None) => {
                         return Ok(Arc::new(null_wall_clocks(x.rows())) as ArrayRef);
                     }
+                    ZoneArg::Unknown(n) => return Err(unknown_zone(n)),
                     ZoneArg::Column => {
                         target_vec = column_zones(&x.strings(target_index)?)?;
                         Zones::PerRow(&target_vec)
@@ -1349,6 +1353,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                         ZoneArg::Literal(None) => {
                             return Ok(Arc::new(null_wall_clocks(x.rows())) as ArrayRef);
                         }
+                        ZoneArg::Unknown(n) => return Err(unknown_zone(n)),
                         ZoneArg::Column => {
                             source_vec = column_zones(&x.strings(0)?)?;
                             Zones::PerRow(&source_vec)

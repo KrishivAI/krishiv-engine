@@ -58,7 +58,8 @@ entries
     val (kind, value) = e.getClass.getSimpleName match {
       case "FallbackConfigEntry" =>
         val toKey = String.valueOf(call(field(e, "fallback"), "key"))
-        if (sqlKeys.contains(toKey)) ("fallback", toKey) else answer(key)
+        if (sqlKeys.contains(toKey)) ("fallback", toKey)
+        else { val (k, v) = answer(key); ("core-" + k + ":" + toKey, v) }
       case "ConfigEntryWithDefaultFunction" => ("function", answer(key)._2)
       case _ => answer(key)
     }
@@ -66,15 +67,19 @@ entries
   }
   .sortBy(_._1)
   .foreach { case (k, kind, v, s) => println("@@E\t" + k + "\t" + kind + "\t" + clean(v) + "\t" + s) }
-spark.range(1).collect()
-val contains = c.getMethod("containsConfigKey", classOf[String])
-val known = Class.forName("org.apache.spark.internal.config.ConfigEntry$")
-val knownMod = known.getField("MODULE$").get(null)
-val knownField = known.getDeclaredFields.find(_.getName.endsWith("knownConfigs")).get
-knownField.setAccessible(true)
-knownField.get(knownMod).asInstanceOf[java.util.Map[String, AnyRef]].keySet.asScala.toSeq
-  .filterNot(k => contains.invoke(mod, k).asInstanceOf[Boolean])
-  .sorted
-  .foreach(k => println("@@C\t" + k))
-println("@@END")
-System.exit(0)
+// One block: a failed warm-up query must not let the REPL go on to print the marker (the generator takes
+// `@@END` as success), so any failure exits non-zero.
+try {
+  spark.range(1).collect()
+  val contains = c.getMethod("containsConfigKey", classOf[String])
+  val known = Class.forName("org.apache.spark.internal.config.ConfigEntry$")
+  val knownMod = known.getField("MODULE$").get(null)
+  val knownField = known.getDeclaredFields.find(_.getName.endsWith("knownConfigs")).get
+  knownField.setAccessible(true)
+  knownField.get(knownMod).asInstanceOf[java.util.Map[String, AnyRef]].keySet.asScala.toSeq
+    .filterNot(k => contains.invoke(mod, k).asInstanceOf[Boolean])
+    .sorted
+    .foreach(k => println("@@C\t" + k))
+  println("@@END")
+  System.exit(0)
+} catch { case e: Throwable => e.printStackTrace(); System.exit(1) }

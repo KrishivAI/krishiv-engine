@@ -20,6 +20,7 @@ use std::sync::Arc;
 use arrow_schema::Field;
 use krishiv_functions::registry::{Lookup, builtins};
 use krishiv_functions::signature::SparkProfile;
+use krishiv_functions::sketch::count_min;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, Literal,
     NullOrdering, ResolvedExpr, ResolvedFunction, SortDirection,
@@ -31,7 +32,7 @@ use crate::aggregate::{
     AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall, arity,
 };
 use crate::error::Result;
-use crate::physical::{AggregatePlan, PhysNode, aggregate_node, aggregate_spec};
+use crate::physical::{AggregatePlan, PhysNode, aggregate_node, aggregate_spec, merge_of};
 
 /// One aggregate call of the output expressions.
 struct Call {
@@ -143,6 +144,7 @@ impl Planner<'_> {
             aggregates,
             distinct,
             output: AggregateOutput::Final,
+            unique_keys: false,
         };
         // Phases where rows must move (design P2-T174 §2.1): each task's
         // partial states cross the exchange instead of its rows.
@@ -296,16 +298,21 @@ impl Planner<'_> {
         })
     }
 
-    /// Collects the aggregate calls of `e`.
     /// The partial phase of an aggregation: the keys, which keep their
-    /// attributes, then `states`. It needs no distribution: a later aggregate
-    /// merges what each task's rows left.
+    /// attributes, then `states`. Unmerged, it needs no distribution: a later
+    /// aggregate merges what each task's rows left. `merged` (design F-C2b),
+    /// it has one row per key over the whole input: one aggregation where the
+    /// input's placement already clusters the keys, else the partial phase,
+    /// an exchange on the keys and a merge phase ([`merge_of`]); the plan
+    /// emitting the merged rows carries
+    /// [`unique_keys`](crate::physical::AggregatePlan::unique_keys).
     pub(crate) fn partial_aggregate(
         &mut self,
         input: Planned,
         keys: &[Arc<Expr>],
         calls: &[Arc<Expr>],
         states: &[BoundColumn],
+        merged: bool,
     ) -> Result<Planned> {
         if keys.iter().any(|k| column_of(k).is_none()) {
             return Err(internal("a partial aggregate key that is not a column"));
@@ -347,11 +354,25 @@ impl Planner<'_> {
                 None => aggregate_expr(function, args, None, &input.schema, name.clone())?,
             });
         }
+        let key_attrs: Vec<AttrId> = columns[..k]
+            .iter()
+            .map(|c| input.column_attr(*c))
+            .collect::<Result<_>>()?;
+        let clustered = if k == 0 {
+            Distribution::Single
+        } else {
+            Distribution::Clustered(&key_attrs)
+        };
+        // Merged over input already clustered on the keys: rows equal on
+        // every key are in one partition, so one breaker's finalize merges
+        // them.
+        let single_phase = merged && input.placement.satisfies(clustered);
         let plan = AggregatePlan {
             group_by: columns[..k].to_vec(),
             distinct: vec![false; aggregates.len()],
             aggregates,
             output: AggregateOutput::Partial,
+            unique_keys: single_phase,
         };
         let spec = aggregate_spec(&input.schema, &plan, &self.env, None);
         let schema = spec.output_schema()?;
@@ -372,9 +393,20 @@ impl Planner<'_> {
                 schema.fields()
             )));
         }
+        let detail = format!("keys={}, functions=[{}]", list(keys), names.join(", "));
+        if merged && !single_phase {
+            let merge = merge_of(&plan)?;
+            let partial = self.partial_node(input, plan, "PartialHashAggregate", &detail)?;
+            let moved = self.require(partial, clustered)?;
+            let mut out = self.partial_node(moved, merge, "PartialMergeHashAggregate", &detail)?;
+            // The merge phase's states are the plan's declared columns.
+            out.layout.truncate(k);
+            out.layout.extend(states.iter().map(|c| c.id));
+            out.placement = out.placement.restrict(&out.layout);
+            return Ok(out);
+        }
         let mut layout: Vec<AttrId> = columns[..k].iter().map(|c| input.layout[*c]).collect();
         layout.extend(states.iter().map(|c| c.id));
-        let detail = format!("keys={}, functions=[{}]", list(keys), names.join(", "));
         let sites = super::runtime_filter::kept(&input.sites, &layout[..k]);
         let placement = input.placement.clone().restrict(&layout);
         Ok(Planned {
@@ -501,7 +533,69 @@ pub(super) fn check_constants(f: &ResolvedFunction) -> Result<()> {
         };
         krishiv_functions::sketch::theta::check_lg_nom(i32::try_from(v).unwrap_or(i32::MAX), name)?;
     }
+    if matches!(f.id, FunctionId::Registry { .. })
+        && f.id.name() == "count_min_sketch"
+        && let (Some(eps), Some(confidence)) = (
+            f.args.get(1).and_then(|a| double_literal(a)),
+            f.args.get(2).and_then(|a| double_literal(a)),
+        )
+        && count_min::serialized_len(count_min::depth(confidence), count_min::width(eps)).is_none()
+    {
+        return Err(crate::aggregate::unsupported(
+            "a count_min_sketch of more than 2 GiB (eps is too small)".to_owned(),
+        ));
+    }
     Ok(())
+}
+
+/// The value of a `double` literal.
+fn double_literal(e: &Expr) -> Option<f64> {
+    match &e.node {
+        ExprNode::Literal(krishiv_plan::Literal::Double(v)) => Some(*v),
+        _ => None,
+    }
+}
+
+/// The element type of a KLL aggregate's name.
+fn kll_type(name: &str) -> Option<krishiv_functions::sketch::kll::KllType> {
+    use krishiv_functions::sketch::kll::KllType;
+    match name.rsplit('_').next()? {
+        "bigint" => Some(KllType::Bigint),
+        "float" => Some(KllType::Float),
+        "double" => Some(KllType::Double),
+        _ => None,
+    }
+}
+
+/// The folded `k` of a KLL aggregate call: `Some(Some(k))` given, `Some(None)` omitted; `None` when it is not a
+/// literal in `8..=65535` (the analyzer checked it).
+fn kll_k(f: &ResolvedFunction) -> Option<Option<u16>> {
+    match f.args.get(1) {
+        None => Some(None),
+        Some(e) => u16::try_from(integer_literal(e)?).ok().map(Some),
+    }
+}
+
+/// The `lgNomEntries` and mode of a Tuple aggregate call (the analyzer checked them): `lg_at` and `mode_at` are their
+/// argument positions; an omitted one takes Spark's default (12, `sum`). `None` when one is not a literal.
+fn tuple_constants(
+    f: &ResolvedFunction,
+    lg_at: Option<usize>,
+    mode_at: usize,
+) -> Option<(u8, krishiv_functions::sketch::tuple::Mode)> {
+    use krishiv_functions::sketch::tuple::Mode;
+    let lg = match lg_at.and_then(|i| f.args.get(i)) {
+        None => 12,
+        Some(e) => u8::try_from(integer_literal(e)?).ok()?,
+    };
+    let mode = match f.args.get(mode_at) {
+        None => Mode::Sum,
+        Some(e) => match &e.node {
+            ExprNode::Literal(Literal::String(m)) => Mode::parse(m, f.id.name()).ok()?,
+            _ => return None,
+        },
+    };
+    Some((lg, mode))
 }
 
 /// `None` for a function the executor does not run as an aggregate.
@@ -597,6 +691,19 @@ pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
         "bit_and" if f.args.len() == 1 => (AggregateFunction::BitAnd, f.args.clone()),
         "bit_or" if f.args.len() == 1 => (AggregateFunction::BitOr, f.args.clone()),
         "bit_xor" if f.args.len() == 1 => (AggregateFunction::BitXor, f.args.clone()),
+        "count_min_sketch" if f.args.len() == 4 => {
+            // The analyzer folded the constants and checked their ranges.
+            let (eps, confidence) = (double_literal(&f.args[1])?, double_literal(&f.args[2])?);
+            let seed = i32::try_from(integer_literal(&f.args[3])?).ok()?;
+            (
+                AggregateFunction::CountMinSketch {
+                    depth: count_min::depth(confidence),
+                    width: count_min::width(eps),
+                    seed,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
         "bitmap_construct_agg" if f.args.len() == 1 => {
             (AggregateFunction::BitmapConstructAgg, f.args.clone())
         }
@@ -626,6 +733,65 @@ pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
         }
         "theta_intersection_agg" if f.args.len() == 1 => {
             (AggregateFunction::ThetaIntersectionAgg, f.args.clone())
+        }
+        "kll_sketch_agg_bigint" | "kll_sketch_agg_float" | "kll_sketch_agg_double"
+            if matches!(f.args.len(), 1 | 2) =>
+        {
+            let k = kll_k(f)?.unwrap_or(krishiv_functions::sketch::kll::DEFAULT_K);
+            (
+                AggregateFunction::KllSketchAgg {
+                    ty: kll_type(f.id.name())?,
+                    k,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "kll_merge_agg_bigint" | "kll_merge_agg_float" | "kll_merge_agg_double"
+            if matches!(f.args.len(), 1 | 2) =>
+        {
+            (
+                AggregateFunction::KllMergeAgg {
+                    ty: kll_type(f.id.name())?,
+                    k: kll_k(f)?,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "tuple_sketch_agg_double" | "tuple_sketch_agg_integer"
+            if (2..=4).contains(&f.args.len()) =>
+        {
+            let (lg_nom, mode) = tuple_constants(f, Some(2), 3)?;
+            (
+                AggregateFunction::TupleSketchAgg {
+                    integer: f.id.name().ends_with("integer"),
+                    lg_nom,
+                    mode,
+                },
+                vec![Arc::clone(&f.args[0]), Arc::clone(&f.args[1])],
+            )
+        }
+        "tuple_union_agg_double" | "tuple_union_agg_integer" if (1..=3).contains(&f.args.len()) => {
+            let (lg_nom, mode) = tuple_constants(f, Some(1), 2)?;
+            (
+                AggregateFunction::TupleUnionAgg {
+                    integer: f.id.name().ends_with("integer"),
+                    lg_nom,
+                    mode,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "tuple_intersection_agg_double" | "tuple_intersection_agg_integer"
+            if matches!(f.args.len(), 1 | 2) =>
+        {
+            let (_, mode) = tuple_constants(f, None, 1)?;
+            (
+                AggregateFunction::TupleIntersectionAgg {
+                    integer: f.id.name().ends_with("integer"),
+                    mode,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
         }
         "hll_union_agg" if f.args.len() == 2 => {
             // A NULL flag reads as false (Spark's `null.asInstanceOf[Boolean]`).
@@ -953,6 +1119,56 @@ fn merging_expr(
         )));
     }
     Ok(expr)
+}
+
+/// The aggregate a [`ResolvedExpr::FinalizeState`] runs over its state
+/// columns, which are the columns `0..columns.len()` of `schema`: the merge
+/// call `function(StateInput(columns))` lowered as the final phase lowers it
+/// (design F-C2b (b): one source of truth for the final step). Refuses an
+/// aggregate UDF (its states never merge) and a result type other than the
+/// analyzer's, as the final aggregate does.
+pub(crate) fn finalize_expr(
+    function: &ResolvedFunction,
+    columns: &[Arc<Expr>],
+    raw_type: &krishiv_types::DataType,
+    schema: &arrow_schema::Schema,
+) -> Result<AggregateExpr> {
+    if function.kind != FunctionKind::Aggregate || function.distinct || function.filter.is_some() {
+        return Err(internal(&format!(
+            "{} cannot finalize states",
+            function.id.name()
+        )));
+    }
+    let mut f = function.clone();
+    f.args = vec![Arc::new(Expr::new(ExprNode::Resolved(
+        ResolvedExpr::StateInput {
+            columns: columns.to_vec(),
+            raw_type: raw_type.clone(),
+        },
+    )))];
+    check_constants(&f)?;
+    let l =
+        lower(&f).ok_or_else(|| unsupported(&format!("the aggregate function {}", f.id.name())))?;
+    if matches!(l.function, AggregateFunction::Udf(_)) {
+        return Err(unsupported("merging the states of an aggregate UDF"));
+    }
+    let name = format!("finalize({})", f.id.name());
+    let agg = merging_expr(
+        l.function,
+        (0..columns.len()).collect(),
+        raw_type,
+        schema,
+        name,
+    )?;
+    let want = f.data_type.to_arrow();
+    if agg.result_type()? != want {
+        return Err(internal(&format!(
+            "{} computes {} where the analyzer typed {want}",
+            agg.name,
+            agg.result_type()?
+        )));
+    }
+    Ok(agg)
 }
 
 pub(super) fn aggregate_expr(

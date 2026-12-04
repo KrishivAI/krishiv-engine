@@ -216,6 +216,7 @@ pub(crate) fn partial_aggregate() -> PhysNode {
             distinct: vec![false; aggregate_exprs().len()],
             aggregates: aggregate_exprs(),
             output: AggregateOutput::Partial,
+            unique_keys: false,
         },
     }
 }
@@ -313,6 +314,126 @@ pub(crate) fn theta_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
             ArrowType::Binary,
         ),
         a(AggregateFunction::ThetaIntersectionAgg, ArrowType::Binary),
+    ]
+}
+
+/// The KLL aggregates, one of each element type, with and without a folded `k`.
+pub(crate) fn kll_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
+    use krishiv_exec::aggregate::KllType;
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        a(
+            AggregateFunction::KllSketchAgg {
+                ty: KllType::Bigint,
+                k: 200,
+            },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::KllSketchAgg {
+                ty: KllType::Float,
+                k: 8,
+            },
+            ArrowType::Float32,
+        ),
+        a(
+            AggregateFunction::KllSketchAgg {
+                ty: KllType::Double,
+                k: 65_535,
+            },
+            ArrowType::Float64,
+        ),
+        a(
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Bigint,
+                k: None,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Float,
+                k: Some(400),
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::KllMergeAgg {
+                ty: KllType::Double,
+                k: None,
+            },
+            ArrowType::Binary,
+        ),
+    ]
+}
+
+/// The Tuple aggregates: both summary types, each mode, with and without lgNomEntries.
+pub(crate) fn tuple_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
+    use krishiv_exec::aggregate::TupleMode as M;
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        a(
+            AggregateFunction::TupleSketchAgg {
+                integer: false,
+                lg_nom: 12,
+                mode: M::Sum,
+            },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::TupleSketchAgg {
+                integer: true,
+                lg_nom: 4,
+                mode: M::Min,
+            },
+            ArrowType::Utf8,
+        ),
+        a(
+            AggregateFunction::TupleUnionAgg {
+                integer: false,
+                lg_nom: 26,
+                mode: M::Max,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::TupleUnionAgg {
+                integer: true,
+                lg_nom: 12,
+                mode: M::AlwaysOne,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::TupleIntersectionAgg {
+                integer: false,
+                mode: M::Sum,
+            },
+            ArrowType::Binary,
+        ),
+        a(
+            AggregateFunction::TupleIntersectionAgg {
+                integer: true,
+                mode: M::Max,
+            },
+            ArrowType::Binary,
+        ),
     ]
 }
 
@@ -1155,6 +1276,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     distinct: vec![false; aggregate_exprs().len()],
                     aggregates: aggregate_exprs(),
                     output: AggregateOutput::Partial,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1300,6 +1422,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: vec![AggregateExpr::count_star("n")],
                     distinct: vec![true],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1331,6 +1454,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         },
                     ],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1343,6 +1467,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: collect_aggregate_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1355,6 +1480,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: vector_aggregate_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1367,6 +1493,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: mode_regr_bit_listagg_exprs(),
                     distinct: vec![false; 17],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1379,6 +1506,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: moment_aggregate_exprs(),
                     distinct: vec![false; 9],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1391,6 +1519,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: any_value_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1403,6 +1532,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: max_min_by_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1415,6 +1545,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: listagg_aggregate_exprs(),
                     distinct: vec![false; 1],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1427,6 +1558,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: percentile_aggregate_exprs(),
                     distinct: vec![false; 5],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1447,6 +1579,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     }],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1459,6 +1592,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: bitmap_aggregate_exprs(),
                     distinct: vec![false; 3],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1471,6 +1605,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: hll_sketch_aggregate_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -1483,6 +1618,58 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     aggregates: theta_sketch_aggregate_exprs(),
                     distinct: vec![false; 3],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                },
+            },
+        ),
+        (
+            "aggregate_kll_sketches",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: kll_sketch_aggregate_exprs(),
+                    distinct: vec![false; 6],
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
+                },
+            },
+        ),
+        (
+            "aggregate_tuple_sketches",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: tuple_sketch_aggregate_exprs(),
+                    distinct: vec![false; 6],
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
+                },
+            },
+        ),
+        (
+            "aggregate_count_min_sketch",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: vec![AggregateExpr {
+                        function: AggregateFunction::CountMinSketch {
+                            depth: 3,
+                            width: 4,
+                            seed: 1,
+                        },
+                        args: vec![0],
+                        input: AggInput::Raw,
+                        arg_type: ArrowType::Int32,
+                        name: "x".to_owned(),
+                        mask: None,
+                        element: None,
+                    }],
+                    distinct: vec![false],
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -2043,6 +2230,7 @@ pub(crate) fn collect_metrics() -> PhysNode {
                     distinct: vec![false],
                     aggregates,
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             }),
             layout: vec![AttrId(9)],
@@ -2336,6 +2524,7 @@ pub(crate) fn udaf_call_typed(arg_types: Vec<DataType>) -> PhysNode {
                 distinct: vec![false],
                 aggregates: vec![raw],
                 output: AggregateOutput::Partial,
+                unique_keys: false,
             },
         }),
         aggregate: AggregatePlan {
@@ -2343,6 +2532,7 @@ pub(crate) fn udaf_call_typed(arg_types: Vec<DataType>) -> PhysNode {
             distinct: vec![false],
             aggregates: vec![merged],
             output: AggregateOutput::Final,
+            unique_keys: false,
         },
     }
 }
@@ -2367,6 +2557,62 @@ pub(crate) fn captured_eval_mode() -> PhysNode {
             name: "inverse".to_owned(),
             expr: pinned,
         }],
+        nullable: None,
+        subqueries: Vec::new(),
+    }
+}
+
+/// A merged partial aggregate (`unique_keys`) and a projection finalising
+/// its `sum` state per row (`ResolvedExpr::FinalizeState`, design F-C2b).
+pub(crate) fn finalize_state() -> PhysNode {
+    let merged = PhysNode::Aggregate {
+        input: boxed(scan()),
+        aggregate: AggregatePlan {
+            group_by: vec![0],
+            aggregates: vec![AggregateExpr::new(
+                AggregateFunction::Sum,
+                1,
+                ArrowType::Int64,
+                "s",
+            )],
+            distinct: vec![false],
+            output: AggregateOutput::Partial,
+            unique_keys: true,
+        },
+    };
+    let sum = ResolvedFunction {
+        // The codec passes ids through; this is not the registry's.
+        id: FunctionId::Registry {
+            name: "sum".to_owned(),
+            id: 0,
+        },
+        kind: FunctionKind::Aggregate,
+        args: Vec::new(),
+        distinct: false,
+        filter: None,
+        within_group: Vec::new(),
+        data_type: DataType::Long,
+        nullable: true,
+        deterministic: true,
+    };
+    let finalized = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::FinalizeState {
+        function: Box::new(sum),
+        columns: vec![col(20, "s", DataType::Long)],
+        raw_type: DataType::Long,
+    })));
+    PhysNode::Project {
+        input: boxed(merged),
+        layout: vec![AttrId(1), AttrId(20)],
+        items: vec![
+            ProjectItemPlan::Column {
+                index: 0,
+                name: None,
+            },
+            ProjectItemPlan::Expr {
+                name: "sum".to_owned(),
+                expr: finalized,
+            },
+        ],
         nullable: None,
         subqueries: Vec::new(),
     }
@@ -2515,6 +2761,7 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
                     )],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
             legacy,
@@ -2525,6 +2772,7 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
         "captured_eval_mode".to_owned(),
         plan_of(captured_eval_mode()),
     ));
+    out.push(("finalize_state".to_owned(), plan_of(finalize_state())));
     out.push(("lambda_functions".to_owned(), plan_of(lambda_functions())));
     out.push(("struct_field".to_owned(), plan_of(struct_field())));
     out.push(("map_key_dedup_policy".to_owned(), map_key_dedup_policy()));
@@ -3093,6 +3341,7 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                     aggregates: vec![interval_percentiles()],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -3115,6 +3364,7 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                     }],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -3141,6 +3391,7 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                     }],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),
@@ -3168,6 +3419,7 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                     aggregates: collated_min_max_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
                 },
             },
         ),

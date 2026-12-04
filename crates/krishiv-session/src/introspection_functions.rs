@@ -100,12 +100,14 @@ impl Session {
             other => other,
         };
         self.refuse_nested_name(parts)?;
-        // A built-in the session's Spark profile does not have resolves as an unknown name.
+        // A built-in the session's Spark profile does not have, or the session dropped, resolves
+        // as an unknown name.
         let in_profile = |name: &str| {
-            !matches!(
-                krishiv_functions::registry::builtins().lookup(name, self.state.profile),
-                krishiv_functions::registry::Lookup::NotFound
-            )
+            !self.state.sql_functions.snapshot().dropped_table(name)
+                && !matches!(
+                    krishiv_functions::registry::builtins().lookup(name, self.state.profile),
+                    krishiv_functions::registry::Lookup::NotFound
+                )
         };
         if let [one] = parts
             && in_profile(one)

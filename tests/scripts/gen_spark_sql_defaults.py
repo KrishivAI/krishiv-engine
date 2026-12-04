@@ -34,6 +34,7 @@ Output is deterministic.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -64,13 +65,22 @@ Row = tuple[str, str, str, bool]
 def read_release(image: str) -> tuple[list[Row], list[str]]:
     """(key, kind, value, static) rows of the SQL entries, and the keys of the other entries. The script goes in
     on stdin (`-I` runs silently on 4.x); a cold container can stall, so it is tried twice."""
-    cmd = ["docker", "run", "--rm", "-i", "--entrypoint", "", "-e", "HOME=/tmp", "-e", "TZ=UTC", image]
-    cmd += ["/opt/spark/bin/spark-shell", "--master", "local[1]"]
     stderr = ""
-    for _ in range(2):
-        done = subprocess.run(
-            cmd, input=SCALA.read_text(encoding="utf-8"), capture_output=True, text=True, check=False, timeout=900
-        )
+    for attempt in range(2):
+        # A named container: on a timeout `subprocess.run` kills the Docker CLI, not the JVM, so the attempt's
+        # container is removed by name before the retry.
+        name = f"krishiv-sparkdefaults-{os.getpid()}-{attempt}"
+        cmd = ["docker", "run", "--rm", "-i", "--name", name, "--entrypoint", ""]
+        cmd += ["-e", "HOME=/tmp", "-e", "TZ=UTC", image]
+        cmd += ["/opt/spark/bin/spark-shell", "--master", "local[1]"]
+        try:
+            done = subprocess.run(
+                cmd, input=SCALA.read_text(encoding="utf-8"), capture_output=True, text=True, check=False, timeout=900
+            )
+        except subprocess.TimeoutExpired:
+            stderr = "timed out after 900 s"
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+            continue
         stderr = done.stderr
         # the REPL echoes a prompt before a line (`scala> @@END`)
         lines = [ln[ln.index("@@") :] for ln in done.stdout.splitlines() if "@@" in ln]
@@ -106,10 +116,43 @@ def rust_str(s: str) -> str:
     return '"' + esc.replace("\r", "\\r") + '"'
 
 
+# The value type of each core key an entry falls back to, read from Spark 4.2/4.3 `config/package.scala` and
+# `SparkConf` (the unit comes with the entry: `timeConf(SECONDS)`, `bytesConf(BYTE)`). A core key not listed
+# stops the generator: its converter must be read from Spark, never guessed from the text of its default.
+# A core key with a `checkValue` also needs its entry in CORE_CHECKS (crates/krishiv-session/src/conf.rs).
+CORE_TYPES = {
+    "spark.buffer.size": "Int",
+    "spark.memory.offHeap.enabled": "Bool",
+    "spark.python.daemon.killWorkerOnFlushFailure": "Bool",
+    "spark.python.worker.faulthandler.enabled": "Bool",
+    "spark.python.worker.idleTimeoutSeconds": "TimeSeconds",
+    "spark.python.worker.killOnIdleTimeout": "Bool",
+    "spark.python.worker.tracebackDumpIntervalSeconds": "TimeSeconds",
+    "spark.redaction.string.regex": "Text",
+    "spark.shuffle.spill.maxSizeInBytesForSpillThreshold": "Bytes",
+}
+
+
+def core_type(target: str) -> str:
+    """The converter of an entry that falls back to the core key `target`."""
+    try:
+        return CORE_TYPES[target]
+    except KeyError:
+        raise SystemExit(
+            f"core key {target!r} has no converter in CORE_TYPES: read its entry in Spark "
+            "(and add its checkValue to CORE_CHECKS in crates/krishiv-session/src/conf.rs)"
+        ) from None
+
+
 def entry(key: str, kind: str, value: str, static: bool) -> str:
     """The Rust `(SparkDefault, static)` of a row."""
     if kind == "fallback":
         d = f"SparkDefault::Fallback({rust_str(value)})"
+    elif kind.startswith("core-"):
+        # `core-value:<target>` / `core-none:<target>`: a fallback to an entry that is not a SQL one.
+        answer, target = kind.removeprefix("core-").split(":", 1)
+        unset = f"Some({rust_str(value)})" if answer == "value" else "None"
+        d = f"SparkDefault::CoreFallback({rust_str(target)}, {unset}, CoreType::{core_type(target)})"
     elif kind == "none" or key in HOST_DEFAULTS:
         d = "SparkDefault::NoValue"
     else:

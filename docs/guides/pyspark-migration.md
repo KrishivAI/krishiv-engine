@@ -34,7 +34,7 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).
 
-## Spark functions Krishiv does not run yet (67)
+## Spark functions Krishiv does not run yet (21)
 
 A name that is not in the data is reported as unknown and is not supported. A workaround is given only where one exists;
 an empty cell means there is none yet.
@@ -46,59 +46,13 @@ an empty cell means there is none yet.
 | [`approx_top_k_combine`](../reference/sql/functions/approx_top_k_combine.md) | not yet |  |
 | [`approx_top_k_estimate`](../reference/sql/functions/approx_top_k_estimate.md) | not yet |  |
 | [`collations`](../reference/sql/functions/collations.md) | not yet |  |
-| [`count_min_sketch`](../reference/sql/functions/count_min_sketch.md) | not yet |  |
 | [`java_method`](../reference/sql/functions/java_method.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
-| [`kll_merge_agg_bigint`](../reference/sql/functions/kll_merge_agg_bigint.md) | not yet |  |
-| [`kll_merge_agg_double`](../reference/sql/functions/kll_merge_agg_double.md) | not yet |  |
-| [`kll_merge_agg_float`](../reference/sql/functions/kll_merge_agg_float.md) | not yet |  |
-| [`kll_sketch_agg_bigint`](../reference/sql/functions/kll_sketch_agg_bigint.md) | not yet | percentile_approx(col, p) returns the quantile directly; serialized KLL sketches are not available |
-| [`kll_sketch_agg_double`](../reference/sql/functions/kll_sketch_agg_double.md) | not yet | percentile_approx(col, p) returns the quantile directly; serialized KLL sketches are not available |
-| [`kll_sketch_agg_float`](../reference/sql/functions/kll_sketch_agg_float.md) | not yet | percentile_approx(col, p) returns the quantile directly; serialized KLL sketches are not available |
-| [`kll_sketch_get_n_bigint`](../reference/sql/functions/kll_sketch_get_n_bigint.md) | not yet |  |
-| [`kll_sketch_get_n_double`](../reference/sql/functions/kll_sketch_get_n_double.md) | not yet |  |
-| [`kll_sketch_get_n_float`](../reference/sql/functions/kll_sketch_get_n_float.md) | not yet |  |
-| [`kll_sketch_get_quantile_bigint`](../reference/sql/functions/kll_sketch_get_quantile_bigint.md) | not yet | percentile_approx(col, p) over the raw column returns the quantile; serialized KLL sketches are not available |
-| [`kll_sketch_get_quantile_double`](../reference/sql/functions/kll_sketch_get_quantile_double.md) | not yet | percentile_approx(col, p) over the raw column returns the quantile; serialized KLL sketches are not available |
-| [`kll_sketch_get_quantile_float`](../reference/sql/functions/kll_sketch_get_quantile_float.md) | not yet | percentile_approx(col, p) over the raw column returns the quantile; serialized KLL sketches are not available |
-| [`kll_sketch_get_rank_bigint`](../reference/sql/functions/kll_sketch_get_rank_bigint.md) | not yet |  |
-| [`kll_sketch_get_rank_double`](../reference/sql/functions/kll_sketch_get_rank_double.md) | not yet |  |
-| [`kll_sketch_get_rank_float`](../reference/sql/functions/kll_sketch_get_rank_float.md) | not yet |  |
-| [`kll_sketch_merge_bigint`](../reference/sql/functions/kll_sketch_merge_bigint.md) | not yet |  |
-| [`kll_sketch_merge_double`](../reference/sql/functions/kll_sketch_merge_double.md) | not yet |  |
-| [`kll_sketch_merge_float`](../reference/sql/functions/kll_sketch_merge_float.md) | not yet |  |
-| [`kll_sketch_to_string_bigint`](../reference/sql/functions/kll_sketch_to_string_bigint.md) | not yet |  |
-| [`kll_sketch_to_string_double`](../reference/sql/functions/kll_sketch_to_string_double.md) | not yet |  |
-| [`kll_sketch_to_string_float`](../reference/sql/functions/kll_sketch_to_string_float.md) | not yet |  |
 | [`python_worker_logs`](../reference/sql/functions/python_worker_logs.md) | not yet |  |
 | [`reflect`](../reference/sql/functions/reflect.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
 | [`schema_of_avro`](../reference/sql/functions/schema_of_avro.md) | not yet |  |
 | [`schema_of_variant_agg`](../reference/sql/functions/schema_of_variant_agg.md) | not yet |  |
 | [`sentences`](../reference/sql/functions/sentences.md) | not yet | for the words of one sentence: regexp_extract_all(str, '[A-Za-z0-9_]+', 0); Spark's sentence and word break rules are not reproduced |
 | [`try_reflect`](../reference/sql/functions/try_reflect.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
-| [`tuple_difference_double`](../reference/sql/functions/tuple_difference_double.md) | not yet |  |
-| [`tuple_difference_integer`](../reference/sql/functions/tuple_difference_integer.md) | not yet |  |
-| [`tuple_difference_theta_double`](../reference/sql/functions/tuple_difference_theta_double.md) | not yet |  |
-| [`tuple_difference_theta_integer`](../reference/sql/functions/tuple_difference_theta_integer.md) | not yet |  |
-| [`tuple_intersection_agg_double`](../reference/sql/functions/tuple_intersection_agg_double.md) | not yet |  |
-| [`tuple_intersection_agg_integer`](../reference/sql/functions/tuple_intersection_agg_integer.md) | not yet |  |
-| [`tuple_intersection_double`](../reference/sql/functions/tuple_intersection_double.md) | not yet |  |
-| [`tuple_intersection_integer`](../reference/sql/functions/tuple_intersection_integer.md) | not yet |  |
-| [`tuple_intersection_theta_double`](../reference/sql/functions/tuple_intersection_theta_double.md) | not yet |  |
-| [`tuple_intersection_theta_integer`](../reference/sql/functions/tuple_intersection_theta_integer.md) | not yet |  |
-| [`tuple_sketch_agg_double`](../reference/sql/functions/tuple_sketch_agg_double.md) | not yet |  |
-| [`tuple_sketch_agg_integer`](../reference/sql/functions/tuple_sketch_agg_integer.md) | not yet |  |
-| [`tuple_sketch_estimate_double`](../reference/sql/functions/tuple_sketch_estimate_double.md) | not yet |  |
-| [`tuple_sketch_estimate_integer`](../reference/sql/functions/tuple_sketch_estimate_integer.md) | not yet |  |
-| [`tuple_sketch_summary_double`](../reference/sql/functions/tuple_sketch_summary_double.md) | not yet |  |
-| [`tuple_sketch_summary_integer`](../reference/sql/functions/tuple_sketch_summary_integer.md) | not yet |  |
-| [`tuple_sketch_theta_double`](../reference/sql/functions/tuple_sketch_theta_double.md) | not yet |  |
-| [`tuple_sketch_theta_integer`](../reference/sql/functions/tuple_sketch_theta_integer.md) | not yet |  |
-| [`tuple_union_agg_double`](../reference/sql/functions/tuple_union_agg_double.md) | not yet |  |
-| [`tuple_union_agg_integer`](../reference/sql/functions/tuple_union_agg_integer.md) | not yet |  |
-| [`tuple_union_double`](../reference/sql/functions/tuple_union_double.md) | not yet |  |
-| [`tuple_union_integer`](../reference/sql/functions/tuple_union_integer.md) | not yet |  |
-| [`tuple_union_theta_double`](../reference/sql/functions/tuple_union_theta_double.md) | not yet |  |
-| [`tuple_union_theta_integer`](../reference/sql/functions/tuple_union_theta_integer.md) | not yet |  |
 | [`xpath`](../reference/sql/functions/xpath.md) | not yet |  |
 | [`xpath_boolean`](../reference/sql/functions/xpath_boolean.md) | not yet |  |
 | [`xpath_double`](../reference/sql/functions/xpath_double.md) | not yet |  |
@@ -122,11 +76,17 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`EXPLAIN FORMAT JSON`, `EXPLAIN ANALYZE`, `EXPLAIN VERBOSE` (Krishiv extensions)](../concepts/known-differences.md#explain-format-json-explain-analyze-explain-verbose-krishiv-extensions) |
 | [Writers leave a `_krishiv_log` directory](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory) |
 | [An unset `spark.sql.warehouse.dir` has no value](../concepts/known-differences.md#an-unset-sparksqlwarehousedir-has-no-value) |
+| [Zstandard text files under the Spark 3.5 and 4.0 profiles](../concepts/known-differences.md#zstandard-text-files-under-the-spark-35-and-40-profiles) |
+| [A compressed text chunk that inflates past 128 MiB](../concepts/known-differences.md#a-compressed-text-chunk-that-inflates-past-128-mib) |
+| [`TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory](../concepts/known-differences.md#truncate-table--partition-of-a-partition-outside-the-tables-directory) |
 | [A malformed value of a Spark config key fails at `SET`](../concepts/known-differences.md#a-malformed-value-of-a-spark-config-key-fails-at-set) |
+| [JARs, archives and ORC](../concepts/known-differences.md#jars-archives-and-orc) |
 | [`DISTRIBUTE BY` under a `LIMIT`, and partition numbers](../concepts/known-differences.md#distribute-by-under-a-limit-and-partition-numbers) |
+| [`repartition(n)`, `coalesce(n)` and the files a write makes](../concepts/known-differences.md#repartitionn-coalescen-and-the-files-a-write-makes) |
 | [`TABLESAMPLE` rows follow the input's partitions](../concepts/known-differences.md#tablesample-rows-follow-the-inputs-partitions) |
 | [`histogram_numeric` bins depend on where partial histograms merge](../concepts/known-differences.md#histogram_numeric-bins-depend-on-where-partial-histograms-merge) |
 | [`SELECT *` next to `window(..)` or `session_window(..)`](../concepts/known-differences.md#select--next-to-window-or-session_window) |
+| [Grouping a `session_window` column](../concepts/known-differences.md#grouping-a-session_window-column) |
 | [`session_window` over a string time column](../concepts/known-differences.md#session_window-over-a-string-time-column) |
 | [Filters move below only their deterministic prefix](../concepts/known-differences.md#filters-move-below-only-their-deterministic-prefix) |
 | [PySpark's `VariantVal`](../concepts/known-differences.md#pysparks-variantval) |
@@ -136,6 +96,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
+| [`spark.sql` with arguments or DataFrames over Spark Connect](../concepts/known-differences.md#sparksql-with-arguments-or-dataframes-over-spark-connect) |
+| [`createDataFrame` inputs in Python](../concepts/known-differences.md#createdataframe-inputs-in-python) |
 | [`describe`, `summary`, `freqItems` and sampling in Python](../concepts/known-differences.md#describe-summary-freqitems-and-sampling-in-python) |
 | [Inferred join filters differ from Spark's](../concepts/known-differences.md#inferred-join-filters-differ-from-sparks) |
 | [A multi-table `INSERT` that fails while it runs keeps the clauses written before](../concepts/known-differences.md#a-multi-table-insert-that-fails-while-it-runs-keeps-the-clauses-written-before) |
@@ -149,6 +111,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`remote("local")` is not supported](../concepts/known-differences.md#remotelocal-is-not-supported) |
 | [A declared schema on a Delta read](../concepts/known-differences.md#a-declared-schema-on-a-delta-read) |
 | [Tags and global views](../concepts/known-differences.md#tags-and-global-views) |
+| [ORC files](../concepts/known-differences.md#orc-files) |
+| [Window pandas UDFs in an embedded session](../concepts/known-differences.md#window-pandas-udfs-in-an-embedded-session) |
 | [`krishiv server` (Spark Connect)](../concepts/known-differences.md#krishiv-server-spark-connect) |
 | [Declared catalogs (`krishiv.catalog.<name>.*`, `spark.sql.catalog.<name>`)](../concepts/known-differences.md#declared-catalogs-krishivcatalogname-sparksqlcatalogname) |
 | [`Dataset.observe`: where the counts differ from Spark's (follow-up P3-T084c)](../concepts/known-differences.md#datasetobserve-where-the-counts-differ-from-sparks-follow-up-p3-t084c) |
@@ -159,7 +123,10 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Metric views (`CREATE VIEW .. WITH METRICS LANGUAGE YAML`)](../concepts/known-differences.md#metric-views-create-view--with-metrics-language-yaml) |
 | [Pattern matching over collated strings (`LIKE`, `RLIKE`)](../concepts/known-differences.md#pattern-matching-over-collated-strings-like-rlike) |
 | [`NEAREST BY` joins run as a ranked cross join](../concepts/known-differences.md#nearest-by-joins-run-as-a-ranked-cross-join) |
+| [Malformed records in `from_json` and `from_xml`](../concepts/known-differences.md#malformed-records-in-from_json-and-from_xml) |
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
+| [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
+| [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 
 ## Where it runs
 

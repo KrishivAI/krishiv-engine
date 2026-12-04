@@ -65,14 +65,6 @@
       "reason": "SELECT stack(2, 1, TIMESTAMP'2024-02-29 12:34:56.123456', 3) | int not null where Spark has int"
     },
     {
-      "id": "stack#4498286ef6d4/ansi_on",
-      "reason": "SELECT stack(CAST(NULL AS int), 1, 2, 3) | KRISHIV_UNSUPPORTED_FEATURE: stack with a row count that is no INT literal from 1 to 4096 where Spark has DATATYPE_MISMATCH.VALUE_OUT_OF_RANGE"
-    },
-    {
-      "id": "stack#4498286ef6d4/ansi_off",
-      "reason": "SELECT stack(CAST(NULL AS int), 1, 2, 3) | KRISHIV_UNSUPPORTED_FEATURE: stack with a row count that is no INT literal from 1 to 4096 where Spark has DATATYPE_MISMATCH.VALUE_OUT_OF_RANGE"
-    },
-    {
       "id": "stack#60d118076f9a/ansi_on",
       "reason": "SELECT stack(2, 1, 'abc', 3) | int not null where Spark has int"
     },

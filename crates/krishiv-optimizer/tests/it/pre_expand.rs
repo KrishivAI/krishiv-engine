@@ -232,7 +232,7 @@ fn a_grouping_expression_groups_by_its_value() {
     let r = assert_fires("SELECT c % 2 AS p, s, count(*) FROM h GROUP BY ROLLUP(c % 2, s)");
     let text = r.on.root().to_string();
     assert!(
-        text.contains("PartialAggregate [s#2, (c % 2)#8], "),
+        text.contains("PartialAggregate[merged] [s#2, (c % 2)#8], "),
         "{text}"
     );
 }
@@ -273,6 +273,11 @@ fn a_floating_point_sum_stays() {
     assert_refuses(
         "SELECT c, sum(k) FROM h GROUP BY ROLLUP(c)",
         "can depend on the order",
+    );
+    // The reason names the type as SQL does, not as a Rust value.
+    assert_refuses(
+        "SELECT c, sum(k) FROM h GROUP BY ROLLUP(c)",
+        "sum over double can depend",
     );
 }
 
@@ -362,9 +367,11 @@ fn a_nondeterministic_key_is_computed_once_below_the_partial_aggregate() {
     assert_eq!(text.matches("rand(7)").count(), 1, "{text}");
     let line = text
         .lines()
-        .find(|l| l.contains("PartialAggregate ["))
+        .find(|l| l.contains("PartialAggregate"))
         .expect(&text);
-    let keys = &line[line.find('[').unwrap()..line.find(']').unwrap()];
+    // The keys: the first bracket after the `[merged]` mark (F-C2b, the rollup chain's sets).
+    let unmarked = line.replacen("[merged]", "", 1);
+    let keys = &unmarked[unmarked.find('[').unwrap()..unmarked.find(']').unwrap()];
     assert!(keys.contains("c#") && keys.contains("r#"), "{text}");
     let partial = text.find(line).unwrap();
     assert!(text[partial..].contains("rand(7)"), "{text}");

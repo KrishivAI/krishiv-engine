@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The AST helpers other crates walk with: `Expr::for_each_child` (including
 //! the expressions of an inline window specification), the span of a script
-//! element, and the temporary function name check.
+//! element, and the temporary function name checks.
 #![expect(clippy::panic, reason = "test code")]
 
-use krishiv_sql::ast::{Expr, Ident, ObjectName, ScriptStatement, Span, Statement};
-use krishiv_sql::{
-    ParserOptions, check_temporary_function_name, parse_named_expression, parse_statement,
-};
+use krishiv_sql::ast::{Expr, ScriptStatement, Statement};
+use krishiv_sql::{ParserOptions, parse_named_expression, parse_statement};
 
 /// The source text of each direct child of the expression `sql`.
 fn children(sql: &str) -> Vec<String> {
@@ -63,24 +61,60 @@ fn a_script_element_spans_its_source_text() {
 
 #[test]
 fn a_temporary_function_name_takes_no_database() {
-    let ident = |value: &str| Ident {
-        value: value.to_string(),
-        quoted: false,
-        span: Span::new(0, value.len()),
+    let refusal = |sql: &str, options: &ParserOptions| {
+        parse_statement(sql, options)
+            .err()
+            .map(|e| e.error.error_class().name().to_owned())
     };
-    let name = |parts: &[&str]| ObjectName {
-        parts: parts.iter().map(|p| ident(p)).collect(),
-        span: Span::new(0, 4),
+    let new = ParserOptions::default();
+    let old = ParserOptions {
+        qualified_temp_functions: false,
+        ..ParserOptions::default()
     };
-    let qualified = name(&["db", "f"]);
-    let err = check_temporary_function_name(&qualified, qualified.span).unwrap_err();
-    assert!(
-        format!("{err:?}").contains("InvalidTempObjQualifier"),
-        "{err:?}"
+    // From Spark 4.2 on the session's own qualifier is allowed, and no other.
+    let sql = "DROP TEMPORARY FUNCTION db.f";
+    assert_eq!(
+        refusal(sql, &new).as_deref(),
+        Some("INVALID_TEMP_OBJ_QUALIFIER")
     );
-    let bare = name(&["f"]);
-    assert!(check_temporary_function_name(&bare, bare.span).is_ok());
-    // The session's own qualifier is allowed.
-    let session = name(&["session", "f"]);
-    assert!(check_temporary_function_name(&session, session.span).is_ok());
+    // The name parts of an accepted `DROP TEMPORARY FUNCTION`.
+    let dropped = |sql: &str, options: &ParserOptions| match parse_statement(sql, options) {
+        Ok(Statement::DropFunction(f)) if f.temporary => f
+            .name
+            .parts
+            .into_iter()
+            .map(|p| p.value)
+            .collect::<Vec<_>>(),
+        other => panic!("{sql}: {other:?}"),
+    };
+    assert_eq!(dropped("DROP TEMPORARY FUNCTION f", &new), ["f"]);
+    assert_eq!(
+        dropped("DROP TEMPORARY FUNCTION session.f", &new),
+        ["session", "f"]
+    );
+    assert_eq!(
+        dropped("DROP TEMPORARY FUNCTION System.Session.f", &new),
+        ["System", "Session", "f"]
+    );
+    // Before it, a temporary function's name has one part.
+    for sql in [
+        sql,
+        "DROP TEMPORARY FUNCTION session.f",
+        "CREATE TEMPORARY FUNCTION a.b.f() RETURNS INT RETURN 1",
+    ] {
+        assert_eq!(
+            refusal(sql, &old).as_deref(),
+            Some("INVALID_SQL_SYNTAX.MULTI_PART_NAME"),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        refusal(
+            "CREATE TEMPORARY FUNCTION db.f() RETURNS INT RETURN 1",
+            &old
+        )
+        .as_deref(),
+        Some("INVALID_SQL_SYNTAX.CREATE_TEMP_FUNC_WITH_DATABASE")
+    );
+    assert_eq!(dropped("DROP TEMPORARY FUNCTION f", &old), ["f"]);
 }

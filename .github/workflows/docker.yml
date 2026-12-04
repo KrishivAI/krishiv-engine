@@ -16,13 +16,17 @@ on:
       - .github/scripts/docker-smoke.sh
       - examples/docker-compose/**
       - crates/krishiv-cli/Cargo.toml
+      - pgo/**
+      - xtask/src/pgo.rs
+      - .github/scripts/pgo-check-mode.sh
 
 permissions:
   contents: read
 
 concurrency:
-  group: docker-${{ github.ref }}
-  cancel-in-progress: true
+  group: docker-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.run_id) || '' }}
+  # Only a pull request run is superseded by a newer push; main, merge-queue, release and nightly runs are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   image-amd64:
@@ -37,13 +41,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # pgo-check-mode.sh compares the PR's merge commit with its base.
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
       - name: Build
         env:
           SHA: ${{ github.sha }}
         run: |
+          mode=$(.github/scripts/pgo-check-mode.sh)
+          VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           docker buildx build --platform linux/amd64 -f docker/Dockerfile \
-            --build-arg "KRISHIV_GIT_SHA=$SHA" --load -t krishiv:ci .
+            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg "KRISHIV_VERSION=$VERSION" --build-arg "KRISHIV_PGO_CHECK=$mode" --load -t krishiv:ci .
+          # The labels GHCR reads (docker/Dockerfile).
+          for want in source=https://github.com/KrishivAI/krishiv-engine licenses=Apache-2.0 "version=$VERSION" "revision=$SHA"; do
+            got=$(docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.${want%%=*}\"}}" krishiv:ci)
+            [ "$got" = "${want#*=}" ] || { echo "::error::label ${want%%=*} is '$got', want '${want#*=}'"; exit 1; }
+          done
       - name: Smoke test
         timeout-minutes: 20
         run: |
@@ -85,8 +98,9 @@ jobs:
           # Memory and swap use once a minute, so a failed link shows what it ran out of.
           (while sleep 60; do free -m | sed -n '2,3p'; done) &
           trap 'kill $!' EXIT
+          VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           docker buildx build --platform linux/arm64 -f docker/Dockerfile \
-            --build-arg "KRISHIV_GIT_SHA=$SHA" --load -t krishiv:ci .
+            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg "KRISHIV_VERSION=$VERSION" --load -t krishiv:ci .
       - name: Smoke test
         timeout-minutes: 20
         run: |

@@ -671,6 +671,9 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "aggregate_bitmaps"
             | "aggregate_hll_sketches"
             | "aggregate_theta_sketches"
+            | "aggregate_kll_sketches"
+            | "aggregate_tuple_sketches"
+            | "aggregate_count_min_sketch"
             | "options_map_literal"
             | "nested_literals"
             | "file_source_schema"
@@ -705,6 +708,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "window_range_months"
             | "window_range_day_time"
             | "captured_eval_mode"
+            | "finalize_state"
             | "write_files_bucketed"
             | "write_files_with_plan" => POST_MIGRATION_READER_VERSION,
             n if n.starts_with("generate_") || n.starts_with("union_loop") => 6,
@@ -1500,6 +1504,7 @@ fn any_value_max_by_and_min_by_round_trip_in_aggregates_and_windows() {
                 aggregates: vec![e.clone()],
                 distinct: vec![false],
                 output: AggregateOutput::Final,
+                unique_keys: false,
             },
         }));
         round_trips(&plan_of(PhysNode::Window {

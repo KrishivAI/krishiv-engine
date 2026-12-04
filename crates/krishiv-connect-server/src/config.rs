@@ -288,11 +288,13 @@ pub(crate) async fn config(
                 let value = match value {
                     SparkConfValue::Value(v) if !is_redacted(key, Some(&v)) => Some(v),
                     SparkConfValue::NoValue if !is_redacted(key, None) => None,
-                    _ => {
-                        return Err(SqlConfNotFound {
-                            sql_conf: format!("\"{key}\""),
-                        }
-                        .into());
+                    other => {
+                        return Err(other.into_error().unwrap_or_else(|| {
+                            SqlConfNotFound {
+                                sql_conf: format!("\"{key}\""),
+                            }
+                            .into()
+                        }));
                     }
                 };
                 out.pairs.push(pair(key, value));
@@ -324,13 +326,22 @@ pub(crate) async fn config(
         Some(OpType::GetOption(g)) => {
             for key in &g.keys {
                 // Spark's `getOption` is `Option(get(key))`: an unset key Spark registers answers its default.
-                let value = capabilities_key(key).or_else(|| {
-                    match conf.get_as_spark(key) {
-                        SparkConfValue::Value(v) => Some(v),
+                let value = match capabilities_key(key) {
+                    Some(v) => Some(v),
+                    None => match conf.get_as_spark(key) {
+                        SparkConfValue::Value(v) if !is_redacted(key, Some(&v)) => Some(v),
+                        invalid @ SparkConfValue::Invalid { .. } => {
+                            // Spark's `get` fails on a value that does not convert.
+                            return Err(invalid.into_error().unwrap_or_else(|| {
+                                SqlConfNotFound {
+                                    sql_conf: format!("\"{key}\""),
+                                }
+                                .into()
+                            }));
+                        }
                         _ => None,
-                    }
-                    .filter(|v| !is_redacted(key, Some(v)))
-                });
+                    },
+                };
                 out.pairs.push(pair(key, value));
                 out.warnings.extend(warning(key));
             }
