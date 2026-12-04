@@ -197,6 +197,9 @@ SAVED_START_SCRIPT = textwrap.dedent(
             saved_start(self)
 
         threading.Thread.start = replaced
+    if sys.argv[1] == "sourceless":
+        # A sourceless or zip loader leaves the code objects' file name unlike `__file__`.
+        threading.__file__ += "c"
 
     # The interrupter reads the frames once per try (it looks the function up at its first one):
     # counting its reads shows that the cancel was tried while `start` waited.
@@ -267,7 +270,7 @@ SAVED_START_SCRIPT = textwrap.dedent(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs SIGALRM")
-@pytest.mark.parametrize("thread_start", ["original", "replaced"])
+@pytest.mark.parametrize("thread_start", ["original", "replaced", "sourceless"])
 def test_cancel_waits_for_a_saved_reference_to_thread_start(thread_start: str) -> None:
     done = subprocess.run(
         [sys.executable, "-c", SAVED_START_SCRIPT, thread_start],

@@ -295,9 +295,13 @@ fn drain(py: Python<'_>) {
 /// them. A frame whose file name cannot be read counts as not importlib; a
 /// stack that cannot be read at all counts as neither (the interrupt is raised
 /// as before). `Thread.start` is found as a function named `start` in `threading`'s file, not by its
-/// code object: a reference to it saved before it was replaced (by [`shield_thread_start`], or by
-/// user code before that) runs it too. It is not found if that file name cannot be read. A thread
-/// started with `_thread.start_new_thread` directly has no such frame and is not covered.
+/// code object: a reference to it saved before it was replaced (by
+/// [`shield_thread_start`], or by user code before that) runs it too. The file
+/// is the one another function of `threading` was compiled with, not the
+/// module's `__file__`, which a sourceless or zip loader does not copy into
+/// the code objects. It is not found if that name cannot be read. A thread
+/// started with `_thread.start_new_thread` directly has no such frame and is
+/// not covered.
 fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
     /// Frames walked at most: deeper stacks are taken as not importing.
     const MAX_DEPTH: usize = 2048;
@@ -313,7 +317,9 @@ fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
                 py.import(intern!(py, "sys"))?
                     .getattr(intern!(py, "modules"))?
                     .get_item(intern!(py, "threading"))?
-                    .getattr(intern!(py, "__file__"))?
+                    .getattr(intern!(py, "current_thread"))?
+                    .getattr(intern!(py, "__code__"))?
+                    .getattr(intern!(py, "co_filename"))?
                     .extract::<String>()
             })
             .ok();
