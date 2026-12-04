@@ -2,6 +2,7 @@
 //! Parsing CREATE and DROP statements: tables, columns, constraints, partitions, row formats and namespaces.
 
 use super::*;
+use crate::ast::ChangeColumnAction;
 
 impl Parser<'_> {
     /// `CREATE ...`: a temporary view, a table (or `TABLE ... LIKE`), a
@@ -669,6 +670,15 @@ impl Parser<'_> {
     /// `name type [NOT NULL] [DEFAULT ...] [GENERATED ...] [COMMENT '...']
     /// [constraints]`.
     pub(super) fn table_column(&mut self) -> PR<ColumnDef> {
+        self.table_column_at(None)
+    }
+
+    /// A column definition; with `position` (`ALTER TABLE .. ADD COLUMNS`) a `FIRST` or `AFTER column` is one of
+    /// the descriptors, in any order (Spark's `colDefinitionDescriptorWithPosition`); a second one is a repeat.
+    pub(super) fn table_column_at(
+        &mut self,
+        mut position: Option<&mut Option<ChangeColumnAction>>,
+    ) -> PR<ColumnDef> {
         let start = self.start();
         let name = self.column_name()?;
         let data_type = self.data_type()?;
@@ -681,7 +691,10 @@ impl Parser<'_> {
         let mut seen: Vec<&'static str> = Vec::new();
         let mut duplicate_descriptor = None;
         loop {
-            let descriptor = if self.kw_at(0, "NOT") {
+            let positioned = position.is_some() && self.any_kw_at(0, &["FIRST", "AFTER"]);
+            let descriptor = if positioned {
+                Some("FIRST|AFTER")
+            } else if self.kw_at(0, "NOT") {
                 Some("NOT NULL")
             } else if self.kw_at(0, "DEFAULT") {
                 Some("DEFAULT")
@@ -703,7 +716,19 @@ impl Parser<'_> {
                     seen.push(d);
                 }
             }
-            if self.eat_kw("NOT") {
+            if positioned {
+                let this = if self.eat_kw("FIRST") {
+                    ChangeColumnAction::First
+                } else {
+                    self.pos += 1;
+                    ChangeColumnAction::After(self.column_name()?)
+                };
+                if let Some(slot) = position.as_deref_mut()
+                    && slot.is_none()
+                {
+                    *slot = Some(this);
+                }
+            } else if self.eat_kw("NOT") {
                 not_null = true;
                 if !self.eat_kw("NULL") {
                     // ANTLR inserts the missing `NULL` when what follows

@@ -1,6 +1,8 @@
 {
   "index": "Introduction",
   "get-started": "Get started",
+  "io": "Reading and writing files",
+  "connectors": "Connectors",
   "guides": "Guides",
   "reference": "Reference",
   "concepts": "Concepts",
