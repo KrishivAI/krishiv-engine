@@ -429,25 +429,6 @@ fn rejects_invalid_options_and_nested_types() {
     .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
     assert!(err.to_string().contains("noSuchOption"), "{err}");
-    // A bad mode is unsupported (analysis would have caught a non-map, but
-    // the value check lives at bind).
-    let opts = map_lit(&[("mode", "WEIRD")]);
-    let schema_arr: ArrayRef = Arc::new(StringArray::from(vec![Some("a INT")]));
-    let err = bind_scalar(
-        "from_csv",
-        &[
-            BindArg::Column {
-                ty: DataType::Utf8,
-                nullable: true,
-            },
-            BindArg::Literal(schema_arr),
-            BindArg::Literal(opts),
-        ],
-        &BindOptions::new(),
-    )
-    .unwrap_err();
-    assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    assert!(err.to_string().contains("mode=WEIRD"), "{err}");
     // A nested field type is rejected.
     let csv = strs(&[Some("1")]);
     let schema_arr: ArrayRef = Arc::new(StringArray::from(vec![Some("a ARRAY<INT>")]));
@@ -969,5 +950,34 @@ fn csv_boolean_flags_take_only_true_or_false() {
                 assert_eq!(e.to_string(), "preferDate flag can be true or false.");
             }
         }
+    }
+}
+
+/// Spark's `ParseMode.fromString`: any text it does not know reads as PERMISSIVE (Spark 3.5.9 to
+/// 4.3.0), a leading space included.
+#[test]
+fn from_csv_reads_an_unknown_mode_as_permissive() {
+    for mode in ["WEIRD", "", " FAILFAST", "FAIL_FAST"] {
+        let csv = strs(&[Some("x")]);
+        let schema: ArrayRef = Arc::new(StringArray::from(vec![Some("a INT")]));
+        let opts = map_lit(&[("mode", mode)]);
+        let f = bind_scalar(
+            "from_csv",
+            &[
+                BindArg::Column {
+                    ty: csv.data_type().clone(),
+                    nullable: true,
+                },
+                BindArg::Literal(Arc::clone(&schema)),
+                BindArg::Literal(Arc::clone(&opts)),
+            ],
+            &BindOptions::new(),
+        )
+        .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+        let out = f
+            .invoke(&[col(&csv), lit(&schema), lit(&opts)], 1)
+            .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+        let st = out.as_any().downcast_ref::<StructArray>().unwrap();
+        assert!(st.column(0).is_null(0), "{mode:?}");
     }
 }

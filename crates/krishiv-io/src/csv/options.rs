@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use crate::error::Result;
 use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
-use crate::text::{Charset, LineSep, invalid_option, write_codec};
+use crate::text::{Charset, LineSep, file_charset, invalid_option, parse_mode, write_codec};
 use krishiv_kernels::csv::{Eol, Unescaped};
 pub(crate) use krishiv_kernels::csv::{ParseMode as Mode, Syntax};
 
@@ -46,9 +46,6 @@ fn flag(name: &'static str, default: Option<bool>, doc: &'static str) -> OptionS
         doc,
     }
 }
-
-/// The parse modes.
-const MODES: &[&str] = &["PERMISSIVE", "DROPMALFORMED", "FAILFAST"];
 
 /// The `unescapedQuoteHandling` values.
 const UNESCAPED: &[&str] = &[
@@ -128,6 +125,8 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         // A string: under `LEGACY` Spark never reads it, so any value goes; `text::prefer_date` reads it with `getBool` otherwise.
         string("preferDate", "Inference: try a DATE (and a TIME) before a TIMESTAMP (default true; always off under `timeParserPolicy=LEGACY`, where any value is accepted).");
         crate::text::compression_suffixes_spec();
+        crate::text::java_charsets_spec(crate::text::JAVA_CHARSETS_CONF);
+        crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
         conf(crate::text::TIME_TYPE_CONF, OptionKind::Bool, OptionDefault::Bool(false), crate::text::TIME_TYPE_CONF, "The session's `spark.sql.timeType.enabled`: inference may give `TIME`.");
         string("timeFormat", "The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write).");
         conf(crate::text::TIME_NANOS_CONF, OptionKind::Bool, OptionDefault::Bool(true), crate::text::TIME_NANOS_CONF, "The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six.");
@@ -185,7 +184,7 @@ fn unescaped_spec() -> OptionSpec {
 fn mode_spec() -> OptionSpec {
     OptionSpec {
         name: "mode",
-        kind: OptionKind::Enum(MODES),
+        kind: OptionKind::String,
         default: OptionDefault::Str("PERMISSIVE"),
         conf_fallback: None,
         metadata_key: false,
@@ -296,7 +295,7 @@ impl CsvOptions {
         if writing {
             write_codec(o)?;
         }
-        let charset = Charset::parse(o.str("encoding").or_else(|| o.str("charset")))?;
+        let charset = file_charset(o, "CSVOptions")?;
         if let Some(l) = o.str("locale")
             && !l.trim().eq_ignore_ascii_case("en-US")
             && !l.trim().eq_ignore_ascii_case("en_US")
@@ -326,11 +325,7 @@ impl CsvOptions {
             .filter(|n| *n >= 0)
             .and_then(|n| usize::try_from(n).ok());
         let empty_default = if writing { "\"\"" } else { "" };
-        let mode = match o.str("mode") {
-            Some("DROPMALFORMED") => Mode::DropMalformed,
-            Some("FAILFAST") => Mode::FailFast,
-            _ => Mode::Permissive,
-        };
+        let mode = parse_mode("csv", o.str("mode"));
         Ok(Self {
             header: o.bool("header").unwrap_or(false),
             syntax: Syntax {
