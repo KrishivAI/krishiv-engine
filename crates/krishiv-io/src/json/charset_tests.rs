@@ -873,7 +873,7 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         // Known difference ("A string that fails inside a nested value of a
         // JSON record"): Spark keeps this row, as it reads nothing after
         // the struct it was cut in; the broken literal stops the parse here.
-        (b"\"s\":{\"x\":[\"\x01\",1],\"y\":3},\"zz\":tru", false),
+        (b"\"s\":{\"x\":[\"\x01\",1],\"y\":3},\"zz\":tr", false),
         // `2026-12-04-s4-r-3-json-arr-quote-scope-depth.scala`: a failed
         // string inside a nested object ends what counts for the outer one
         // (`J1`-`J4`).
