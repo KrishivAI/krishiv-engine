@@ -457,6 +457,11 @@ def test_report_shows_the_clock_and_warns_on_a_mix():
     assert mixed[0] == "- Clock: duckdb engine, krishiv harness"
     assert any("not comparable" in line for line in mixed)
     assert clock_lines({"old": {}}) == ["- Clock: old harness"]  # results from before the record had the key
+    # An h2o result was always engine-timed, also the ones written before its record had the key.
+    old_h2o = {"suite": "h2o-groupby"}
+    assert clock_lines({"duckdb": old_h2o, "krishiv": old_h2o | {"timed_run": True}}) == [
+        "- Clock: duckdb engine, krishiv engine"
+    ]
 
 
 def test_a_cpu_delta_needs_a_reading_taken_after_the_baseline():

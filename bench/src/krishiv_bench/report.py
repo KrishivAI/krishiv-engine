@@ -45,8 +45,14 @@ def cache_mode_lines(results: dict[str, dict]) -> list[str]:
 
 def clock_lines(results: dict[str, dict]) -> list[str]:
     """The clock of each result: the engine's own timed call (``run``'s default) or the harness's clock around the
-    row fetch (``--no-timed-run``, and every result from before the record had the key). Warns on a mix."""
-    clocks = {e: ("engine" if r.get("timed_run") else "harness") for e, r in results.items()}
+    row fetch (``--no-timed-run``, and every result from before the record had the key). An h2o result is
+    engine-timed with or without the key: that suite has only ever timed ``timed_run``. Warns on a mix."""
+    from . import h2o
+
+    def engine_timed(r: dict) -> bool:
+        return bool(r.get("timed_run", h2o.is_h2o(r.get("suite", ""))))
+
+    clocks = {e: ("engine" if engine_timed(r) else "harness") for e, r in results.items()}
     lines = ["- Clock: " + ", ".join(f"{e} {c}" for e, c in clocks.items())]
     if len(set(clocks.values())) > 1:
         lines += [

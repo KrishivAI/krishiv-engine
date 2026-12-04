@@ -65,10 +65,10 @@ def runner_binary(explicit: Path | str | None = None) -> Path:
 def warm_result_reader(tmp: Path) -> None:
     """Reads one throwaway Parquet file, so that pyarrow's reader is started before anything is timed.
 
-    ``run`` hands the result back through a Parquet file, and the generic suite runner times ``run``. The first
-    ``pq.read_table`` of a process starts pyarrow's Parquet reader, its dataset layer and thread pools: 0.3-0.5 s,
-    which would land in the first query's time (a cold run with no warm-up: q01 of every suite) and in no other
-    engine's.
+    ``run`` hands the result back through a Parquet file, and with ``--no-timed-run`` the generic suite runner times
+    ``run``. The first ``pq.read_table`` of a process starts pyarrow's Parquet reader, its dataset layer and thread
+    pools: 0.3-0.5 s, which would land in the first query's time (a cold run with no warm-up: q01 of every suite)
+    and in no other engine's.
     """
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -316,8 +316,12 @@ class KrishivEngine(Engine):
                 k, sep, v = line.strip().partition("=")
                 if sep and k not in given:
                     self.conf.append((k, v))
-        warm_result_reader(self._tmp)
         self._start()
+
+    def warm_harness(self) -> None:
+        """The first Parquet read of this process, taken before ``setup`` so that it is not in ``setup_s`` either."""
+        self._tmp.mkdir(parents=True, exist_ok=True)
+        warm_result_reader(self._tmp)
 
     def timed_run(self, query: Query) -> tuple[int, float]:
         """Executes to completion; returns the row count and the runner-measured seconds.

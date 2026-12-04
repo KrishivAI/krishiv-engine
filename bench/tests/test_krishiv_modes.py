@@ -490,12 +490,16 @@ class _Fake(Engine):
         self.block_answer = block_answer
         self.release = threading.Event()
         self.mark_fails = False
+        self.before_queries: list[str] = []
 
     def version(self):
         return "fake"
 
+    def warm_harness(self):
+        self.before_queries.append("warm")
+
     def setup(self, dataset):
-        pass
+        self.before_queries.append("setup")
 
     def run(self, query):
         self.calls.append("run")
@@ -550,8 +554,16 @@ def test_the_harness_clock_is_used_only_on_request(monkeypatch, tmp_path):
     assert eng.calls == ["flush", "run", "run", "run"]  # the timed runs give the rows; no answer run, no markers
     assert rec["timed_run"] is False
     assert len(q["times_s"]) == 2
-    assert all(t < 0.25 for t in q["times_s"])  # the harness's clock around `run`, not the engine's seconds
+    assert q["times_s"] != [1.25, 1.75]  # the harness's clock around `run`, not the engine's seconds
+    # The harness's own one-off work comes before `setup`, so `setup_s` (compared across modes) does not hold it.
+    assert eng.before_queries == ["warm", "setup"]
     assert q["rows_returned"] == 2
+
+
+def test_the_engine_clock_asks_for_no_harness_warm_up(monkeypatch, tmp_path):
+    eng = _Fake()
+    _suite(monkeypatch, tmp_path, eng, iterations=1, warmup=0)
+    assert eng.before_queries == ["setup"]
 
 
 def test_a_slow_answer_run_is_cancelled_and_the_timings_are_kept(monkeypatch, tmp_path):

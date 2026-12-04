@@ -324,6 +324,8 @@ def run_suite(
     }
     rows_store: dict[str, list] = {}
     MAX_STORED_ROWS = 1_000_000
+    if not timed_run:
+        eng.warm_harness()  # outside `setup_s`: the modes are compared on it, and only this clock needs the read
     t_setup = time.perf_counter()
     eng.setup(ds)
     record["setup_s"] = time.perf_counter() - t_setup
