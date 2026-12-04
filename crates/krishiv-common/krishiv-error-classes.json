@@ -548,6 +548,12 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
+    "message" : [
+      "requirement failed: Percentiles must be in the range [0, 1]"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_TIME_TRAVEL_NOT_FOUND" : {
     "message" : [
       "<message>"

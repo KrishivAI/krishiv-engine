@@ -105,6 +105,18 @@ impl Planner<'_> {
         input: &Arc<LogicalPlan>,
         exprs: &[Arc<Expr>],
     ) -> Result<Planned> {
+        if exprs
+            .iter()
+            .any(|e| krishiv_plan::contains_finalize_state(e))
+        {
+            // Finalisations on a projection of their own (`finalize.rs`); no
+            // expression of this one moves below a join.
+            self.demand = super::build::node_demand(node);
+            let planned = self.plan(input)?;
+            let (planned, exprs) = self.finalize_states(planned, exprs)?;
+            let (planned, exprs) = self.extract_python(planned, &exprs)?;
+            return self.project(planned, &exprs);
+        }
         if !exprs.iter().all(|e| is_column(e)) {
             self.request_moves(node, input, exprs, false, Vec::new());
         }

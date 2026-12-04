@@ -57,6 +57,8 @@ pub struct FileWriteSink {
     output: SchemaRef,
     /// The files of the finished write, with their statistics.
     files: Mutex<Vec<WrittenFileInfo>>,
+    /// Every driver writes through one writer ([`FileWriteSink::with_one_writer`]).
+    one_writer: bool,
 }
 
 impl std::fmt::Debug for FileWriteSink {
@@ -74,9 +76,32 @@ struct Writer {
     keep: oneshot::Sender<bool>,
 }
 
+/// The one writer of a [`FileWriteSink::with_one_writer`] sink, between its drivers.
+/// Dropped without `finalize` (a failed or cancelled query), it aborts the writer: the
+/// commit channel closes unsent.
+struct Shared {
+    batches: mpsc::Sender<RecordBatch>,
+    commit: Option<oneshot::Sender<()>>,
+    writer: Option<Writer>,
+    failed: Arc<Mutex<Option<KrishivError>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Shared {
+    /// A query that ends without `finalize` stops the writer before its next file instead of
+    /// writing the queued rows, as a driver's own writer does.
+    fn drop(&mut self) {
+        if self.commit.is_some() {
+            self.stop.store(true, Ordering::Release);
+        }
+    }
+}
+
 struct WriteGlobal {
     /// File numbers of the task, shared by its drivers' writers.
     file_numbers: Arc<AtomicU32>,
+    /// The writer every driver sends to, when the sink has one.
+    shared: Mutex<Option<Shared>>,
     writers: Mutex<Vec<Writer>>,
     written: Mutex<Vec<WrittenFileInfo>>,
 }
@@ -160,6 +185,15 @@ impl WriterTask {
 }
 
 impl FileWriteSink {
+    /// The sink with one writer for all of its drivers, so one open file at a time: the
+    /// write of a plan gathered into one partition (Spark's `coalesce(1)`), whose pipelines
+    /// (the branches of a `UNION ALL`) each have a driver of their own.
+    #[must_use]
+    pub fn with_one_writer(mut self) -> Self {
+        self.one_writer = true;
+        self
+    }
+
     /// Writes batches of `schema` in `format` with `options` (one task:
     /// its drivers share the task number and the file counter).
     ///
@@ -225,6 +259,7 @@ impl FileWriteSink {
             bucket_column,
             output,
             files: Mutex::new(Vec::new()),
+            one_writer: false,
         })
     }
 
@@ -285,21 +320,9 @@ impl FileWriteSink {
     }
 }
 
-impl Sink for FileWriteSink {
-    fn name(&self) -> &'static str {
-        "FileWrite"
-    }
-
-    fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
-        Ok(Arc::new(WriteGlobal {
-            file_numbers: Arc::new(AtomicU32::new(0)),
-            writers: Mutex::new(Vec::new()),
-            written: Mutex::new(Vec::new()),
-        }))
-    }
-
-    fn local_state(&self, ctx: &TaskContext, global: &GlobalState) -> Result<LocalState> {
-        let g = global_ref::<WriteGlobal>(global, "FileWrite")?;
+impl FileWriteSink {
+    /// A new writer task, as the state of the driver that drives it.
+    fn start_writer(&self, ctx: &TaskContext, g: &WriteGlobal) -> Result<WriteLocal> {
         let writer = FileWriter::new_bucketed(
             &self.io,
             Arc::clone(&self.format),
@@ -341,7 +364,7 @@ impl Sink for FileWriteSink {
             &crate::console::io_task_name("file-write"),
             Box::pin(task.run()),
         ));
-        Ok(Box::new(WriteLocal {
+        Ok(WriteLocal {
             batches: batches_tx,
             commit: Some(commit_tx),
             writer: Some(Writer {
@@ -350,6 +373,49 @@ impl Sink for FileWriteSink {
             }),
             failed,
             stop,
+        })
+    }
+}
+
+impl Sink for FileWriteSink {
+    fn name(&self) -> &'static str {
+        "FileWrite"
+    }
+
+    fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
+        Ok(Arc::new(WriteGlobal {
+            shared: Mutex::new(None),
+            file_numbers: Arc::new(AtomicU32::new(0)),
+            writers: Mutex::new(Vec::new()),
+            written: Mutex::new(Vec::new()),
+        }))
+    }
+
+    fn local_state(&self, ctx: &TaskContext, global: &GlobalState) -> Result<LocalState> {
+        let g = global_ref::<WriteGlobal>(global, "FileWrite")?;
+        if !self.one_writer {
+            return Ok(Box::new(self.start_writer(ctx, g)?));
+        }
+        let mut slot = g.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let shared = match &mut *slot {
+            Some(shared) => shared,
+            empty => {
+                let mut first = self.start_writer(ctx, g)?;
+                empty.insert(Shared {
+                    batches: first.batches.clone(),
+                    commit: first.commit.take(),
+                    writer: first.writer.take(),
+                    failed: Arc::clone(&first.failed),
+                    stop: Arc::clone(&first.stop),
+                })
+            }
+        };
+        Ok(Box::new(WriteLocal {
+            batches: shared.batches.clone(),
+            commit: None,
+            writer: None,
+            failed: Arc::clone(&shared.failed),
+            stop: Arc::clone(&shared.stop),
         }))
     }
 
@@ -380,6 +446,14 @@ impl Sink for FileWriteSink {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
                 .unwrap_or_else(|| internal("the file writer ended early".to_owned()))),
+            // Another driver of a shared writer filled the queue first: wait with the batch.
+            // A closed channel is reported by the next batch, or by `finalize`.
+            Err(mpsc::error::TrySendError::Full(data)) if self.one_writer => {
+                let tx = local.batches.clone();
+                Ok(SinkStatus::Blocked(Box::pin(async move {
+                    drop(tx.send(data).await);
+                })))
+            }
             Err(mpsc::error::TrySendError::Full(_)) => Err(internal(
                 "the file writer's queue was full after a wait".to_owned(),
             )),
@@ -411,8 +485,20 @@ impl Sink for FileWriteSink {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let g = global_ref::<WriteGlobal>(global, "FileWrite")?;
-            let writers =
+            let mut writers =
                 std::mem::take(&mut *g.writers.lock().unwrap_or_else(PoisonError::into_inner));
+            let shared = g
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(mut shared) = shared {
+                // Every driver has combined: the queued batches are the last ones.
+                if let Some(commit) = shared.commit.take() {
+                    let _ = commit.send(());
+                }
+                writers.extend(shared.writer.take());
+            }
             let mut keeps = Vec::with_capacity(writers.len());
             let mut files = Vec::new();
             let mut first_error = None;
@@ -517,5 +603,28 @@ impl ExecNode for FileWrite {
         )?;
         b.set_breaker_source(Arc::clone(&self.sink) as Arc<dyn Source>, sink)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_writer_dropped_before_finalize_stops() {
+        for committed in [false, true] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (batches, _rows) = mpsc::channel(1);
+            let (commit, _committed) = oneshot::channel();
+            let shared = Shared {
+                batches,
+                commit: (!committed).then_some(commit),
+                writer: None,
+                failed: Arc::new(Mutex::new(None)),
+                stop: Arc::clone(&stop),
+            };
+            drop(shared);
+            assert_eq!(stop.load(Ordering::Acquire), !committed);
+        }
     }
 }

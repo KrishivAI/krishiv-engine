@@ -514,7 +514,7 @@ def read(self) -> DataFrameReader
 def readStream(self) -> Any
 ```
 
-Not available: streaming reads are not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming reads are not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `removeTag`
 
@@ -556,7 +556,7 @@ Ends this session; the next `getOrCreate` makes a new one.
 def streams(self) -> Any
 ```
 
-Not available: streaming queries are not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming queries are not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `table`
 
@@ -589,7 +589,7 @@ The `UDFRegistration` of this session (`spark.udf.register(name, f, returnType)`
 def udtf(self) -> Any
 ```
 
-Not available: user-defined table functions (`NOT_IMPLEMENTED`).
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `version`
 

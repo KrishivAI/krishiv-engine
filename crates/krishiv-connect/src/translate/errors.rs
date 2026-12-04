@@ -22,6 +22,12 @@ pub(crate) fn unsupported(feature: impl Into<String>) -> KrishivError {
     .into()
 }
 
+/// A Python table function sent by a Spark Connect client (`register_table_function`, the inline
+/// UDTF relation): refused by name, not as an unknown plan node (the feature is P3-T014).
+pub(crate) fn python_udtf() -> KrishivError {
+    unsupported("Python table functions (UDTF) over Spark Connect")
+}
+
 /// A `oneof` variant that is not translated: Spark's `INVALID_ONE_OF_FIELD_NOT_SUPPORTED`
 /// (SQLSTATE 56K00, decision 6), built as `InvalidInputErrors.invalidOneOfField` does: `parent`
 /// is the message's full name (`spark.connect.Relation`), the name is the field name upper-cased
