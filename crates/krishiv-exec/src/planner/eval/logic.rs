@@ -191,11 +191,21 @@ impl PhysExpr for InOrder {
         let rows = batch.num_rows();
         // The rows no earlier argument has made NULL; `None` is all of them.
         let mut set: Option<BooleanBuffer> = None;
+        // The rows of `set`, taken once and kept while the set does not shrink.
+        let mut chosen: Option<RecordBatch> = None;
         let mut columns = Vec::with_capacity(self.args.len());
         for arg in &self.args {
             let value = match &set {
                 None => arg.eval(batch, partition)?,
-                Some(set) => Value::Array(super::eval_where(arg.as_ref(), batch, set, partition)?),
+                Some(set) => {
+                    let rows_of_set = match chosen.take() {
+                        Some(c) => c,
+                        None => super::select_rows(batch, set)?,
+                    };
+                    let v = super::eval_chosen(arg.as_ref(), &rows_of_set, set, partition)?;
+                    chosen = Some(rows_of_set);
+                    Value::Array(v)
+                }
             };
             let nulls = value.array().logical_nulls().filter(|n| n.null_count() > 0);
             if let Some(nulls) = nulls {
@@ -205,10 +215,17 @@ impl PhysExpr for InOrder {
                 } else {
                     nulls.inner().clone()
                 };
-                set = Some(match set {
-                    Some(set) => &set & &valid,
+                let next = match set.take() {
+                    Some(set) => {
+                        let next = &set & &valid;
+                        if next.count_set_bits() != set.count_set_bits() {
+                            chosen = None;
+                        }
+                        next
+                    }
                     None => valid,
-                });
+                };
+                set = Some(next);
             }
             columns.push(value.into_array(rows)?);
         }
@@ -225,18 +242,24 @@ impl PhysExpr for InOrder {
 /// `op` (an `IN` over its own value and list) only where `value` is not
 /// NULL: Spark's `In.eval` returns NULL without evaluating the list. The list
 /// stays inside `op`, which evaluates an item only while a row has no match.
+/// `value` is evaluated once: `op` reads it as the column after the input's.
 #[derive(Debug)]
 struct WhereValueSet {
     value: Arc<dyn PhysExpr>,
     op: Arc<dyn PhysExpr>,
+    /// The input's width: the value's column index in `op`.
+    width: usize,
 }
 
-/// `op` over the rows where `value`, its own first argument, is not NULL.
+/// `op` over the rows where `value` is not NULL; `op` reads `value` as the
+/// column after `input`'s.
 pub(super) fn where_value_set(
     value: Arc<dyn PhysExpr>,
     op: Arc<dyn PhysExpr>,
+    input: &SchemaRef,
 ) -> Arc<dyn PhysExpr> {
-    Arc::new(WhereValueSet { value, op })
+    let width = input.fields().len();
+    Arc::new(WhereValueSet { value, op, width })
 }
 
 impl PhysExpr for WhereValueSet {
@@ -249,22 +272,52 @@ impl PhysExpr for WhereValueSet {
     }
 
     fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
+        let rows = batch.num_rows();
+        if batch.num_columns() != self.width {
+            return Err(internal("an IN evaluated over a batch of another width"));
+        }
         let value = self.value.eval(batch, partition)?;
-        let nulls = value.array().logical_nulls().filter(|n| n.null_count() > 0);
-        let Some(nulls) = nulls else {
-            return self.op.eval(batch, partition);
-        };
-        let set = if value.is_scalar() {
-            BooleanBuffer::new_unset(batch.num_rows())
-        } else {
-            nulls.inner().clone()
-        };
-        Ok(Value::Array(super::eval_where(
-            self.op.as_ref(),
-            batch,
-            &set,
-            partition,
-        )?))
+        let set = value
+            .array()
+            .logical_nulls()
+            .filter(|n| n.null_count() > 0)
+            .map(|nulls| {
+                if value.is_scalar() {
+                    BooleanBuffer::new_unset(rows)
+                } else {
+                    nulls.inner().clone()
+                }
+            });
+        if set.as_ref().is_some_and(|set| set.count_set_bits() == 0) {
+            return Ok(Value::Array(arrow_array::new_null_array(
+                self.op.data_type(),
+                rows,
+            )));
+        }
+        let values = value.into_array(rows)?;
+        let mut fields: Vec<Arc<Field>> = batch.schema_ref().fields().iter().cloned().collect();
+        fields.push(Arc::new(Field::new(
+            "in_value",
+            values.data_type().clone(),
+            true,
+        )));
+        let mut columns = batch.columns().to_vec();
+        columns.push(values);
+        let with_value = RecordBatch::try_new_with_options(
+            Arc::new(Schema::new(fields)),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(|e| internal(&e.to_string()))?;
+        match set {
+            None => self.op.eval(&with_value, partition),
+            Some(set) => Ok(Value::Array(super::eval_where(
+                self.op.as_ref(),
+                &with_value,
+                &set,
+                partition,
+            )?)),
+        }
     }
 }
 

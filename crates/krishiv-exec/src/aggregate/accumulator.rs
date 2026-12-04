@@ -157,6 +157,12 @@ impl Values {
         }
     }
 
+    /// Whether a value is an owned array taken from its batch (worth taking
+    /// only for a batch's last winner of a group).
+    fn is_nested(&self) -> bool {
+        matches!(self, Self::Nested(_))
+    }
+
     /// Stores row `i` of `src` as group `g`'s value, keeping `heap` (the
     /// bytes of `Bytes` values) current.
     fn put(&mut self, g: usize, src: &Col<'_>, i: usize, heap: &mut usize) -> Result<()> {

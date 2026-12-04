@@ -118,13 +118,14 @@ const SPARK: &[(&str, &str)] = &[
     ("substring_index('a',n,cast(s as int))", "NULL"),
 ];
 
-/// Expectations from Spark 4.2.0's source (`StringLocate.eval`), not yet from a run (CodeRabbit on
-/// #1128; the run is owed, `ops/scripts/spark-local.sh`): `locate` reads its start first and returns
-/// 0 at a NULL one without evaluating `substr` or `str`.
+/// From a Spark 4.2.0 run (`StringLocate.eval`; CodeRabbit on #1128): `locate` reads its start first
+/// and returns 0 at a NULL one without evaluating `substr` or `str`; a non-NULL start does not stop
+/// them.
 #[rustfmt::skip]
-const SPARK_SOURCE: &[(&str, &str)] = &[
+const LOCATE_START: &[(&str, &str)] = &[
     ("locate(cast(cast(s as int) as string), 'a', null)", "0"),
     ("locate('a', cast(cast(s as int) as string), cast(null as int))", "0"),
+    ("locate(cast(cast(s as int) as string), 'a', 1)", "ERR:CAST_INVALID_INPUT"),
 ];
 
 fn session() -> Session {
@@ -211,7 +212,7 @@ fn a_null_argument_stops_the_later_ones() {
     let s = session();
     let different: Vec<String> = SPARK
         .iter()
-        .chain(SPARK_SOURCE)
+        .chain(LOCATE_START)
         .filter_map(|(expr, spark)| {
             let ours = answer(&s, expr);
             (ours != *spark).then(|| format!("{expr}: Spark {spark}, Krishiv {ours}"))
@@ -221,8 +222,8 @@ fn a_null_argument_stops_the_later_ones() {
 }
 
 /// A nondeterministic first argument that is NULL on a row still stops the later arguments there
-/// (Spark 4.2.0's `Substring` is null-intolerant and code-generated left to right; from source, the run
-/// is owed; CodeRabbit on #1128). Selected once: two copies would share `CAST(s AS INT)` as a common
+/// (Spark 4.2.0's `Substring` is null-intolerant and code-generated left to right; a Spark 4.2.0 run
+/// gives NULL; CodeRabbit on #1128). Selected once: two copies would share `CAST(s AS INT)` as a common
 /// subexpression, which `rand` keeps out of the whole call.
 #[test]
 fn a_nondeterministic_null_first_argument_stops_the_later_ones() {
