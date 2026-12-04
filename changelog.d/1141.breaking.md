@@ -1,0 +1,1 @@
+The container image is smaller and runs on distroless Debian 12: no shell, `curl` or `openssl`. The entrypoint and the health check are part of the binary (`krishiv health`); a first-start certificate is now ECDSA P-256. Scripts that ran a shell inside the image need the debug variant (see `docker/README.md`).
