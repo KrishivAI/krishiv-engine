@@ -280,3 +280,27 @@ fn a_detected_files_corrupt_record_is_its_bytes() {
     let got = read(&utf16(bad, false, false), &detected(), &req).expect("read");
     assert_eq!(rows_of(&got), [[None, Some("y".to_owned()), Some(nuls)]]);
 }
+
+/// With a corrupt column shown, a record that reads is still converted from
+/// its decoded text: an object or a list read into a string column is its
+/// own text, as in a UTF-8 file (review of #1140: the spans of the decoded
+/// text were taken from the file's bytes read as UTF-8).
+#[test]
+fn a_nested_value_read_as_a_string_is_its_text_with_a_corrupt_column() {
+    let text = "{\"a\":1,\"b\":{\"x\":[1,\"é\"]}}";
+    let list = "[{\"a\":2,\"b\":[{\"y\":\"€\"},null]}]";
+    let req = ScanRequest::all(ddl("a bigint, b string, _corrupt_record string"));
+    for doc in [text, list] {
+        let want = rows_of(&read(doc.as_bytes(), &opts("UTF-8", true), &req).expect("utf-8"));
+        assert!(want.iter().all(|r| r[2].is_none()), "{doc}: {want:?}");
+        for (bytes, encoding) in [
+            (utf16(doc, false, false), "UTF-16BE"),
+            (utf16(doc, true, false), "UTF-16LE"),
+            (utf16(doc, true, true), "UTF-16"),
+            (utf32(doc, false, false), "UTF-32"),
+        ] {
+            let got = read(&bytes, &opts(encoding, true), &req).expect("read");
+            assert_eq!(rows_of(&got), want, "{doc} {encoding}");
+        }
+    }
+}

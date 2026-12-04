@@ -728,7 +728,10 @@ enum Source {
 /// The next record of a source: its top-level value (or why it has none)
 /// with the raw text of the record.
 enum Next {
-    Record(Result<Top, Reason>, String),
+    /// The parsed record, the text its spans index, and the text the
+    /// corrupt column shows when that differs (a whole file read in
+    /// another charset shows its bytes as UTF-8, as Spark's).
+    Record(Result<Top, Reason>, String, Option<String>),
     NeedData(Range<u64>),
     End,
 }
@@ -906,7 +909,7 @@ impl JsonDecoder {
                             continue;
                         }
                         let parsed = parse_line(&line, self.syntax);
-                        return Ok(Next::Record(parsed, line));
+                        return Ok(Next::Record(parsed, line, None));
                     }
                 },
                 Source::Whole { reader, text, done } => {
@@ -944,8 +947,8 @@ impl JsonDecoder {
                     *done = true;
                     return Ok(match parse_next(&t, 0, self.syntax) {
                         Ok(None) => Next::End,
-                        Ok(Some((top, _))) => Next::Record(Ok(top), raw.unwrap_or(t)),
-                        Err(reason) => Next::Record(Err(reason), raw.unwrap_or(t)),
+                        Ok(Some((top, _))) => Next::Record(Ok(top), t, raw),
+                        Err(reason) => Next::Record(Err(reason), raw.unwrap_or(t), None),
                     });
                 }
             }
@@ -954,13 +957,21 @@ impl JsonDecoder {
 
     /// One record into the builders: an object is a row, a top-level
     /// array a row per element (Spark reads arrays of objects as rows).
-    fn add(&mut self, raw: &str, parsed: &Result<Top, Reason>) -> FormatResult<()> {
+    /// `text` is what the record's spans index; `shown`, when given, is the
+    /// corrupt column's text instead of `text`.
+    fn add(
+        &mut self,
+        text: &str,
+        shown: Option<&str>,
+        parsed: &Result<Top, Reason>,
+    ) -> FormatResult<()> {
+        let raw = shown.unwrap_or(text);
         let Ok(top) = parsed else {
             return self.malformed(raw, None);
         };
         match top {
             Top::Object(o) => {
-                let (vals, bad) = self.row(&o.fields, raw)?;
+                let (vals, bad) = self.row(&o.fields, text)?;
                 match bad {
                     Some(cause) => self.malformed_with(raw, cause, vals),
                     None => {
@@ -980,7 +991,7 @@ impl JsonDecoder {
                     let JVal::Object(fields, _) = item else {
                         return self.malformed(raw, root_cause(item));
                     };
-                    let (vals, b) = self.row(fields, raw)?;
+                    let (vals, b) = self.row(fields, text)?;
                     if let Some(cause) = b
                         && bad.is_none()
                     {
@@ -1212,8 +1223,8 @@ impl Decoder for JsonDecoder {
             };
             match next {
                 Next::NeedData(r) => return Ok(Step::NeedData(vec![r])),
-                Next::Record(parsed, raw) => {
-                    self.add(&raw, &parsed)?;
+                Next::Record(parsed, text, shown) => {
+                    self.add(&text, shown.as_deref(), &parsed)?;
                     self.drain_pending()?;
                     if self.rows >= BATCH_ROWS {
                         return Ok(Step::Batch(self.batch()?));

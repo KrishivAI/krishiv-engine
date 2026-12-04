@@ -86,7 +86,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         conf("ignoreCorruptFiles", OptionKind::Bool, OptionDefault::Bool(false), "spark.sql.files.ignoreCorruptFiles", "Inference: a compressed file that breaks counts the lines decoded before the break, as the scan does (`spark.sql.files.ignoreCorruptFiles`).");
         conf("timeZone", OptionKind::String, OptionDefault::Str("UTC"), "spark.sql.session.timeZone", "The time zone of timestamps without an offset.");
         string("locale", "The locale of decimals and dates (only en-US).");
-        string("encoding", "The charset: UTF-8, ISO-8859-1, US-ASCII, or (with multiLine) UTF-16, UTF-16LE, UTF-16BE, UTF-32.");
+        string("encoding", "The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (writes in those are refused).");
         string("charset", "Alias of `encoding`.");
         string("lineSep", "The line separator (read: \\r, \\r\\n, \\n; write: \\n).");
         string("samplingRatio", "The fraction of records inference reads (default 1.0).");
