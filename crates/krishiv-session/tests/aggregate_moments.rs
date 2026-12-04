@@ -499,6 +499,59 @@ fn a_constant_column_has_no_spread_in_spark_4_3() -> R {
     Ok(())
 }
 
+/// Moments past `f64::MAX` (an infinite `m2`, or `m3` and `m4`): Spark 4.3.0 still evaluates its whole
+/// merge with an empty side (`n1 * m2.right` is `0 * Infinity`), so `skewness` and `kurtosis` are NaN
+/// while `var_pop` stays infinite (real runs of 4.3.0: one partition, two with one empty, grouped).
+#[test]
+fn an_infinite_second_moment_merges_as_spark_4_3() -> R {
+    let s = Session::builder().profile(SparkProfile::V4_3).build()?;
+    for (q, want) in [
+        (
+            "SELECT skewness(v), kurtosis(v), var_pop(v) \
+             FROM VALUES (1e200D), (-1e200D), (3e200D) AS t(v)",
+            "NaN\tNaN\tinf",
+        ),
+        (
+            "SELECT skewness(v), kurtosis(v), var_pop(v) FROM (SELECT CASE WHEN id = 0 THEN 1e200D \
+             WHEN id = 1 THEN -1e200D ELSE 3e200D END v FROM range(0, 3, 1, 2))",
+            "NaN\tNaN\tinf",
+        ),
+        (
+            "SELECT g, skewness(v), kurtosis(v) \
+             FROM VALUES (1, 1e200D), (1, -1e200D), (1, 3e200D) AS t(g, v) GROUP BY g",
+            "1\tNaN\tNaN",
+        ),
+        (
+            "SELECT skewness(v), kurtosis(v) FROM VALUES (1e110D), (-1e110D), (3*1e110D), (0D) AS t(v)",
+            "NaN\tNaN",
+        ),
+        (
+            "SELECT skewness(v), kurtosis(v) FROM VALUES (1e120D), (-1e120D), (3*1e120D), (0D) AS t(v)",
+            "NaN\tNaN",
+        ),
+        (
+            "SELECT skewness(v), kurtosis(v) FROM VALUES (1e140D), (-1e140D), (3*1e140D), (0D) AS t(v)",
+            "NaN\tNaN",
+        ),
+        (
+            "SELECT skewness(v), kurtosis(v) FROM VALUES (1e150D), (-1e150D), (3*1e150D), (0D) AS t(v)",
+            "NaN\tNaN",
+        ),
+        (
+            "SELECT skewness(v), kurtosis(v) FROM VALUES (1e80D), (-1e80D), (3*1e80D), (0D) AS t(v)",
+            "0.0\tNaN",
+        ),
+        (
+            "SELECT skewness(v), kurtosis(v) FROM VALUES (1e100D), (-1e100D), (3*1e100D), (0D) AS t(v)",
+            "0.0\tNaN",
+        ),
+    ] {
+        let (schema, batches) = run(&s, q)?;
+        assert_eq!(render(&schema, &batches).1, [want], "{q}");
+    }
+    Ok(())
+}
+
 /// Variance and standard deviation as window aggregates over the whole
 /// partition: Spark 4.2 values (`testData` rows with neither column NULL).
 #[test]

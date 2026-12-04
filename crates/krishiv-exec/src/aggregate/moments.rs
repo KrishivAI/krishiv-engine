@@ -249,27 +249,28 @@ fn update(family: Family, s: &mut Row, x: f64, y: f64) {
 /// the left buffer, `b` the right one).
 ///
 /// An empty side: since Spark 4.3 the deviations are zero and the means are the other side's, so a
-/// constant column keeps sums of exactly zero through any merge. Before, the arithmetic below runs
-/// as it is and can round the mean of a lone buffer (`(1.0 / 49) * 49`).
-/// Known gap: keeping the other side's buffer whole equals Spark's expressions except when that
-/// side's `m2` is infinite (squares past `f64::MAX`): Spark still evaluates
-/// `3.0 * deltaN * (n1 * m2.right - n2 * m2.left)` with `n1 = 0`, a NaN, so its `m3` and `m4`, and
-/// `skewness` and `kurtosis`, are NaN where these stay as they were.
+/// constant column keeps sums of exactly zero through any merge. The rest of the arithmetic still
+/// runs, as Spark's does: an infinite `m2` (or `m3`) on the other side makes `n1 * m2.right` a
+/// `0 * Infinity`, so `m3` (or `m4`) is NaN. Before 4.3 the arithmetic runs as it is and can round
+/// the mean of a lone buffer (`(1.0 / 49) * 49`).
 fn merge(family: Family, a: &mut Row, b: &Row, rules: MomentRules) {
-    if rules.spark_4_3 && (a[0] == 0.0 || b[0] == 0.0) {
-        if a[0] == 0.0 {
-            *a = *b;
-        }
-        return;
-    }
+    let (left_empty, right_empty) = (a[0] == 0.0, b[0] == 0.0);
+    let one_empty = rules.spark_4_3 && (left_empty || right_empty);
+    // Spark 4.3's `If(isEmptyLeft, right, If(isEmptyRight, left, left + deltaN * n2))`.
+    let mean = |left: f64, right: f64, delta_n: f64, n2: f64| match (one_empty, left_empty) {
+        (true, true) => right,
+        (true, false) => left,
+        (false, _) => left + delta_n * n2,
+    };
+    let deviation = |left: f64, right: f64| if one_empty { 0.0 } else { right - left };
     let new_n = a[0] + b[0];
     match family {
         Family::Central(order) => {
             let [n1, avg1, m2_1, m3_1, m4_1, _] = *a;
             let [n2, avg2, m2_2, m3_2, m4_2, _] = *b;
-            let delta = avg2 - avg1;
+            let delta = deviation(avg1, avg2);
             let delta_n = if new_n == 0.0 { 0.0 } else { delta / new_n };
-            let new_avg = avg1 + delta_n * n2;
+            let new_avg = mean(avg1, avg2, delta_n, n2);
             let new_m2 = m2_1 + m2_2 + delta * delta_n * n1 * n2;
             let new_m3 = if order >= 3 {
                 m3_1 + m3_2
@@ -291,12 +292,12 @@ fn merge(family: Family, a: &mut Row, b: &Row, rules: MomentRules) {
         Family::Pair { marginals, .. } => {
             let [n1, x_avg1, y_avg1, ck1, x_mk1, y_mk1] = *a;
             let [n2, x_avg2, y_avg2, ck2, x_mk2, y_mk2] = *b;
-            let dx = x_avg2 - x_avg1;
+            let dx = deviation(x_avg1, x_avg2);
             let dx_n = if new_n == 0.0 { 0.0 } else { dx / new_n };
-            let dy = y_avg2 - y_avg1;
+            let dy = deviation(y_avg1, y_avg2);
             let dy_n = if new_n == 0.0 { 0.0 } else { dy / new_n };
-            let new_x_avg = x_avg1 + dx_n * n2;
-            let new_y_avg = y_avg1 + dy_n * n2;
+            let new_x_avg = mean(x_avg1, x_avg2, dx_n, n2);
+            let new_y_avg = mean(y_avg1, y_avg2, dy_n, n2);
             let new_ck = ck1 + ck2 + dx * dy_n * n1 * n2;
             let (new_x_mk, new_y_mk) = if marginals {
                 (

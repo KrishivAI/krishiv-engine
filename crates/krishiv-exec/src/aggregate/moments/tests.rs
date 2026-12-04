@@ -711,6 +711,58 @@ fn a_constant_column_keeps_no_spread_through_merges_in_spark_4_3() {
     }
 }
 
+/// Spark 4.3.0's merge with an empty side, to the bit: the deviations are zero and the mean is the
+/// other side's, and the rest of `CentralMomentAgg.mergeExpressions` still runs, so an infinite
+/// `m2` (or `m3`) on the other side gives a NaN `m3` (or `m4`), on either side.
+#[test]
+fn an_empty_side_merges_with_sparks_whole_expression_in_spark_4_3() {
+    let rules = MomentRules {
+        legacy: false,
+        spark_4_3: true,
+    };
+    let empty = [0.0; super::WIDTH];
+    let merged = |family, left: [f64; super::WIDTH], right: [f64; super::WIDTH]| {
+        let mut a = left;
+        super::merge(family, &mut a, &right, rules);
+        a
+    };
+    let order4 = super::Family::Central(4);
+    let finite = [3.0, 0.1, 2.5, -1.5, 7.0, 0.0];
+    for got in [merged(order4, empty, finite), merged(order4, finite, empty)] {
+        assert_eq!(got.map(f64::to_bits), finite.map(f64::to_bits));
+    }
+    let m2_inf = [3.0, 0.1, f64::INFINITY, -1.5, 7.0, 0.0];
+    let m3_inf = [3.0, 0.1, 2.5, f64::INFINITY, 7.0, 0.0];
+    for (left, right) in [(empty, m2_inf), (m2_inf, empty)] {
+        let got = merged(order4, left, right);
+        assert_eq!(got[..3], [3.0, 0.1, f64::INFINITY]);
+        assert!(got[3].is_nan() && got[4].is_nan(), "{got:?}");
+    }
+    for (left, right) in [(empty, m3_inf), (m3_inf, empty)] {
+        let got = merged(order4, left, right);
+        assert_eq!(got[..4], [3.0, 0.1, 2.5, f64::INFINITY]);
+        assert!(got[4].is_nan(), "{got:?}");
+    }
+    // Before 4.3 the deviation is the other mean itself: `(1.0 / 49) * 49` rounds.
+    let mut old = empty;
+    super::merge(
+        order4,
+        &mut old,
+        &[49.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        MomentRules::default(),
+    );
+    assert_ne!(old[1].to_bits(), 1.0f64.to_bits());
+    // A pair buffer: the zero deviations keep the other side's sums exactly.
+    let pair = super::Family::Pair {
+        marginals: true,
+        mode: super::Pairing::Pearson,
+    };
+    let sums = [3.0, 0.1, -2.0, f64::INFINITY, 4.0, 1e300];
+    for got in [merged(pair, empty, sums), merged(pair, sums, empty)] {
+        assert_eq!(got.map(f64::to_bits), sums.map(f64::to_bits));
+    }
+}
+
 #[test]
 fn groups_are_independent() {
     let xs = some(&[1.0, 10.0, 2.0, 20.0, 3.0, 30.0, 5.0]);
