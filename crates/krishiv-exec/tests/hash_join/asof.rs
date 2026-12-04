@@ -645,15 +645,29 @@ async fn the_distance_raises_where_spark_raises() {
 
 /// A spilled group's file is opened and finished on a blocking thread, never in the driver's poll:
 /// with both made slower than the stall threshold (a disk under pressure: `File::create`, the
-/// `fdatasync` at finish), the query still runs and reports no stall.
+/// `fdatasync` at finish), the query still runs and reports no stall. Also over the residual path
+/// (`a_residual_over_a_spilled_group` stalled on a loaded server through the same open and finish).
 #[tokio::test]
 async fn a_slow_spill_file_open_or_finish_is_not_a_stall() {
-    let pause = std::time::Duration::from_millis(150);
+    let residual = Case {
+        join_type: JoinType::LeftOuter,
+        backward: true,
+        exact: false,
+        residual: true,
+        sparse: false,
+    };
+    for case in [cases()[0], residual] {
+        let run = slow_spill_file_open_and_finish(case).await;
+        assert!(run.is_ok(), "{case:?}: no stall, got {run:?}");
+    }
+}
+
+async fn slow_spill_file_open_and_finish(case: Case) -> Result<()> {
+    let pause = std::time::Duration::from_millis(1000);
     let left: Vec<Row> = (0..12).map(|i| row(Some(1), Some(i * 2), i)).collect();
     let right: Vec<Row> = (0..12)
         .map(|i| row(Some(1), Some(i * 3), 100 + i))
         .collect();
-    let case = cases()[0];
     let limit = 64 << 20;
     let root: Arc<TreePool> = root(limit);
     let (_manager, scope) = spill();
@@ -663,7 +677,7 @@ async fn a_slow_spill_file_open_or_finish_is_not_a_stall() {
         batch_size: 5,
         join_merge_buffer_bytes: 64,
         fail_on_stall: true,
-        stall_threshold: std::time::Duration::from_millis(50),
+        stall_threshold: std::time::Duration::from_millis(400),
         ..ExecConfig::default()
     };
     let q = QueryContext::new(
@@ -680,12 +694,13 @@ async fn a_slow_spill_file_open_or_finish_is_not_a_stall() {
     let out = run(&runner_for(1, limit), plan, &q).await;
     assert_released(&root);
     assert_eq!(spill_files(&scope), 0, "spill files are deleted");
-    let out = out.expect("no stall");
+    let out = out?;
     assert!(
         metric(&q, "SortMergeAsOfJoin", "groups_spilled") > 0,
-        "the group spilled"
+        "{case:?}: the group spilled"
     );
-    assert_eq!(render(&out), case.oracle(&left, &right));
+    assert_eq!(render(&out), case.oracle(&left, &right), "{case:?}");
+    Ok(())
 }
 
 proptest! {

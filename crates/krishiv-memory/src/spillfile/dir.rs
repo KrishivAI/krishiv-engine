@@ -313,7 +313,7 @@ pub(crate) struct ScopeInner {
     finish_hook: std::sync::OnceLock<WriterHook>,
 }
 
-/// A test's code run on the writing thread before a writer starts.
+/// A test's code run on the writing thread before a writer starts, or before it finishes.
 struct WriterHook(Arc<dyn Fn() + Send + Sync>);
 
 impl std::fmt::Debug for WriterHook {
