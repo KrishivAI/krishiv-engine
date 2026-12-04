@@ -1448,11 +1448,9 @@ impl Session {
             .map(|(analyzed, keeps, _)| (analyzed, keeps))
     }
 
-    /// As [`Self::analyze_in`], all of it one [`crate::access::AnalysisStage`] (the stored views'
-    /// and definers' analyses inside it are its nested stages), plus the policy version read in
-    /// that stage after its last check. That is the version a frame keeps its analysis under: a
-    /// provider gives an untrusted one when the stage took answers from another version than its
-    /// current one, so such an analysis is never reused (Fable review of #1154, finding 1).
+    /// As [`Self::analyze_in`] in one [`crate::access::AnalysisStage`] (views and definers nest in
+    /// it), plus the policy version read there after its last check: the frame's analysis key. A
+    /// stage that took another version's answers reads an untrusted one, so it is never reused.
     pub(crate) async fn analyze_in_keyed(
         &self,
         plan: &Arc<LogicalPlan>,
