@@ -5,7 +5,7 @@ description: "Read and write your own formats from Python with the Python Data S
 # Python data sources
 
 The Python Data Source API lets you read from, and write to, a system Krishiv has no connector for, in plain Python.
-It has the shape of `pyspark.sql.datasource` in Spark 4.3. In 0.3 the batch API is available; streaming sources and
+It has the shape of `pyspark.sql.datasource` in Apache Spark 4.3. In 0.3 the batch API is available; streaming sources and
 sinks are not.
 
 ## Write a source

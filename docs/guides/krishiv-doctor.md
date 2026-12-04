@@ -31,7 +31,7 @@ The exit status is 0 when no check failed (warnings are allowed) and 1 when one 
 
 | Check | Fails when |
 | --- | --- |
-| `config` | a setting does not parse, or names a Spark Connect setting Krishiv does not read |
+| `config` | a setting does not parse, or names an Apache Spark Connect setting Krishiv does not read |
 | `listener` | the address is not loopback and there is no authentication, a bearer token or OIDC has no TLS, or client certificates have no TLS |
 | `authentication` | a secret file or variable cannot be read (an OIDC or assertion issuer is not contacted), or a secret file is readable by group or others. A warning when it is off on a loopback address |
 | `tls` | the certificate or key does not load, or the key is readable by group or others |

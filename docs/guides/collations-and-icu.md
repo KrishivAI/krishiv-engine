@@ -5,7 +5,7 @@ description: "String collations in Krishiv: what ICU adds, which builds include 
 # Collations and ICU
 
 A collation decides how strings compare and sort: whether `a` and `A` are equal, whether `é` sorts with `e`, and how
-letters outside ASCII are ordered. Krishiv follows Spark's collation names and the `COLLATE` function. See the
+letters outside ASCII are ordered. Krishiv follows Apache Spark's collation names and the `COLLATE` function. See the
 [`collate` function reference](../reference/sql/functions/collate.md) for the syntax.
 
 ## ICU support

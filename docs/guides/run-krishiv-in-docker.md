@@ -4,7 +4,7 @@ description: "Run the Krishiv server from the official Docker image: image tags,
 
 # Run Krishiv in Docker
 
-The official image runs `krishiv server`: one process that serves Spark Connect, Arrow Flight SQL and the web console.
+The official image runs `krishiv server`: one process that serves Apache Spark Connect, Arrow Flight SQL and the web console.
 It needs no JVM. This page covers the image tags, the ports, how to give it settings, what to mount, and how to connect
 stock PySpark to it.
 

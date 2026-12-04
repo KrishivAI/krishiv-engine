@@ -15,7 +15,7 @@ Krishiv follows [semantic versioning](https://semver.org). While the major versi
   so every API change is a visible diff in its PR.
 - The Python package `krishiv`. Its names and signatures are snapshotted in `python/public-api.txt`, and the
   `python-quality` job fails when the source and the snapshot differ (`python tests/scripts/python_public_api.py --write` updates it).
-- SQL and DataFrame behaviour that Spark defines: it matches Spark for the supported versions (see
+- SQL and DataFrame behaviour that Apache Spark defines: it matches Spark for the supported versions (see
   [Spark compatibility](compatibility.md) and [known differences](known-differences.md)). A fix that moves
   Krishiv closer to Spark is not a breaking change.
 - Configuration keys `krishiv.*`, and the on-disk and wire formats, which carry a version: release N reads N-1.

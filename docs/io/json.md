@@ -13,7 +13,7 @@ df = spark.read.option("allowSingleQuotes", "true").json("events.jsonl")
 df.write.mode("overwrite").option("compression", "gzip").json("out/")
 ```
 
-Inference follows Spark's `JsonInferSchema` (fields sorted by name, a corrupt-record column in `PERMISSIVE` mode). `compression` takes the same codecs as [CSV](csv.md). The default of `allowSingleQuotes` and the other parser flags is in the table below; it is the engine's own declaration.
+Inference follows Apache Spark's `JsonInferSchema` (fields sorted by name, a corrupt-record column in `PERMISSIVE` mode). `compression` takes the same codecs as [CSV](csv.md). The default of `allowSingleQuotes` and the other parser flags is in the table below; it is the engine's own declaration.
 
 ## Options
 

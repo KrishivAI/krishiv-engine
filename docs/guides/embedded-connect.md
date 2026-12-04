@@ -4,7 +4,7 @@ description: "Run a Spark Connect server inside your Python process and connect 
 
 # Connect stock PySpark to an in-process server
 
-`krishiv.start_local()` starts a Spark Connect server inside your Python process, on a free port of the loopback addresses, and returns a handle with the connection string. A stock `pyspark-client` connects to it with no JVM and no separate server process. Use it to run code written against the PySpark Connect API on Krishiv in a script, a notebook or a test.
+`krishiv.start_local()` starts an Apache Spark Connect server inside your Python process, on a free port of the loopback addresses, and returns a handle with the connection string. A stock `pyspark-client` connects to it with no JVM and no separate server process. Use it to run code written against the PySpark Connect API on Krishiv in a script, a notebook or a test.
 
 ## Start a server and connect
 

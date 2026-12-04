@@ -5,7 +5,7 @@ description: "The TIME(p) type: turn it on, write and cast TIME values, the time
 # The TIME type
 
 `TIME(p)` is a time of day with no date and no time zone. `p` is the number of fraction digits, from 0 to 9; `TIME`
-alone is `TIME(6)`. It follows Spark 4.2.
+alone is `TIME(6)`. It follows Apache Spark 4.2.
 
 ## Turn it on
 

@@ -5,7 +5,7 @@ description: "Define a metric view once with CREATE VIEW ... WITH METRICS, then 
 # Metric views
 
 A metric view stores a business metric next to the dimensions you group it by, so every query that reads the metric
-gets the same definition. You define the view once and read each measure with `measure()`. This is Spark 4.2's
+gets the same definition. You define the view once and read each measure with `measure()`. This is Apache Spark 4.2's
 metric view syntax and is available when the session's Spark profile is 4.2 or later.
 
 ## Define a view

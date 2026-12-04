@@ -3,7 +3,7 @@ description: "Where Krishiv behaviour deliberately differs from Spark."
 ---
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Known differences from Spark
+# Known differences from Apache Spark
 
 Deliberate, documented divergences of Krishiv's engine from Apache Spark.
 Each divergence is listed here next to the code that implements it.

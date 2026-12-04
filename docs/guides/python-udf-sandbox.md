@@ -8,7 +8,7 @@ There are two ways to run a Python UDF in Krishiv, and they are protected differ
 
 - **In your own process** (`@udf`, `pandas_udf` and `arrow_udf` in the Python package). The function runs in the
   process that calls it, with that process's permissions. It is not sandboxed. Use it for your own code.
-- **In a single-node server** (`krishiv server`, Spark Connect clients). The function a client sends runs in a
+- **In a single-node server** (`krishiv server`, Apache Spark Connect clients). The function a client sends runs in a
   worker process that the server starts for it. The worker is sandboxed, so client code cannot reach the server's
   memory, its network or its files outside the allowed paths.
 

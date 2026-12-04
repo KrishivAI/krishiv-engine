@@ -26,7 +26,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 
 ## Not available in 0.3
 
-- **JDBC.** `format("jdbc")` and `USING jdbc` are recognised as Spark's JDBC source and fail: there is no JDBC reader or writer. Use a
+- **JDBC.** `format("jdbc")` and `USING jdbc` are recognised as Apache Spark's JDBC source and fail: there is no JDBC reader or writer. Use a
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
 - **Kafka and CDC.** The crates exist and hold no code yet; see [Kafka](kafka.md) and [CDC](cdc.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.

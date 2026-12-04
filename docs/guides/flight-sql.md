@@ -4,7 +4,7 @@ description: "Connect JDBC and ADBC clients to the server over Arrow Flight SQL 
 
 # Arrow Flight SQL
 
-`krishiv server` also serves [Arrow Flight SQL](https://arrow.apache.org/docs/format/FlightSql.html) on the Spark
+`krishiv server` also serves [Arrow Flight SQL](https://arrow.apache.org/docs/format/FlightSql.html) on the Apache Spark
 Connect port (`krishiv.connect.port`, default `15002`): one listener, two protocols. JDBC, ADBC and any other Flight
 SQL client can run SQL and receive Arrow batches without a Spark client. The binary must be built with the
 `flight-sql` feature; `krishiv.flightSql.enabled` (default `true`) turns it off, and the Flight SQL paths then answer

@@ -8,7 +8,7 @@ The `examples/docker-compose/` directory of the Krishiv repository starts three 
 
 | Service | Role | On your machine |
 |---|---|---|
-| `krishiv` | the [official image](run-krishiv-in-docker.md): Spark Connect, Arrow Flight SQL and the web console | `sc://localhost:15002` (TLS), `https://localhost:8080/` |
+| `krishiv` | the [official image](run-krishiv-in-docker.md): Apache Spark Connect, Arrow Flight SQL and the web console | `sc://localhost:15002` (TLS), `https://localhost:8080/` |
 | `minio` | S3-compatible object storage with one bucket, `lakehouse` | `http://127.0.0.1:9000`, console `http://127.0.0.1:9001` |
 | `jupyter` | JupyterLab with `pyspark-client`, connected to `krishiv` | `http://127.0.0.1:8888/lab?token=krishiv` |
 

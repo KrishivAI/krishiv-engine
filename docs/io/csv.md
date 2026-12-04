@@ -11,7 +11,7 @@ df = spark.read.csv("trips.csv", header=True, inferSchema=True)
 df.write.mode("overwrite").option("header", True).option("nullValue", "NA").csv("out/")
 ```
 
-**Null and empty values.** By default (`nullValue` unset) an empty field and a bare field both read as `NULL`, and a write puts `""` for an empty string and nothing for `NULL`, as Spark does; set `nullValue` and an empty string then reads and writes as an empty string. Written files and rows are the same as Spark 4.3.0's in the cases run for this release.
+**Null and empty values.** By default (`nullValue` unset) an empty field and a bare field both read as `NULL`, and a write puts `""` for an empty string and nothing for `NULL`, as Apache Spark does; set `nullValue` and an empty string then reads and writes as an empty string. Written files and rows are the same as Spark 4.3.0's in the cases run for this release.
 
 **Compression.** `compression` (alias `codec`) takes `none`, `uncompressed`, `bzip2`, `deflate`, `gzip`, `lz4` or `snappy`; `zstd` is not a Spark text codec. Compressed files are read whole by one task, not split.
 

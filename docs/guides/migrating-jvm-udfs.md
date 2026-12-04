@@ -26,7 +26,7 @@ The statement is refused before anything runs, so nothing is registered and no J
 
 Work down this list. The first option that fits your function is usually the simplest.
 
-1. **A built-in function.** Most Hive and Spark-community UDFs have a Krishiv built-in with the same
+1. **A built-in function.** Most Hive and Apache Spark community UDFs have a Krishiv built-in with the same
    behaviour. The table below lists the common ones. Built-ins are the fastest option because they run in
    the native engine.
 2. **A SQL-bodied function.** A function whose logic is a single SQL expression can be written as a

@@ -4,7 +4,7 @@ description: "UPDATE, DELETE and MERGE INTO on Delta tables: how to run them, wh
 
 # Changing rows in a Delta table
 
-A Delta table takes `UPDATE`, `DELETE FROM` and `MERGE INTO` from SQL. Each statement is one Delta commit, and Spark
+A Delta table takes `UPDATE`, `DELETE FROM` and `MERGE INTO` from SQL. Each statement is one Delta commit, and Apache Spark
 and other Delta readers see the result.
 
 ## Run a statement

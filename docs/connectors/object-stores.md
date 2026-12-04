@@ -64,7 +64,7 @@ When an option is not set, Krishiv falls back to the standard environment variab
 
 ### Hugging Face datasets (`hf://`)
 
-A Krishiv extension, not in Spark: `hf://datasets/<org>/<name>[@revision]/<path>` reads one named file through the
+A Krishiv extension, not in Apache Spark: `hf://datasets/<org>/<name>[@revision]/<path>` reads one named file through the
 Hugging Face `resolve` endpoint (`main` unless you write `@revision`).
 
 ```python

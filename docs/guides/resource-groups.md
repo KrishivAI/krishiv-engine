@@ -103,4 +103,4 @@ request, so a query waiting in a queue can be cancelled by its tag too.
 - `EngineRuntime::cancel_by_tag(selector, caller, all_principals)` cancels across sessions. A user cancels their
   own queries; cancelling another principal's queries needs the admin role. It returns the ids it cancelled.
 
-A tag such as `job=42` can also select a resource group when the query arrives through Spark Connect.
+A tag such as `job=42` can also select a resource group when the query arrives through Apache Spark Connect.

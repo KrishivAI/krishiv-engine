@@ -17,7 +17,7 @@ release may change its public API.
 
 <!-- BREAKING-LIST: merge the Rust public-API breaks from the cargo-semver-checks run against 0.2.0 (release checklist, sonnet-8) into "Rust API changes" below, each with its migration line. -->
 
-## Spark version and behaviour
+## Apache Spark version and behaviour
 
 - **Spark 4.3 is the default profile.** `spark.version`, `version()` and the Spark Connect `spark_version` answer `4.3.0`
   where 0.2 answered 4.2. Behaviour that differs between Spark 4.2 and 4.3 now follows 4.3. A program that compared the

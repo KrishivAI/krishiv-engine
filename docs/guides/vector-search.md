@@ -4,7 +4,7 @@ description: "Compare and aggregate embedding vectors in SQL with the vector_* f
 
 # Vector search with SQL
 
-Krishiv has the Spark 4.2 `vector_*` functions. They work on a vector stored as an `ARRAY<FLOAT>` column, which is
+Krishiv has the Apache Spark 4.2 `vector_*` functions. They work on a vector stored as an `ARRAY<FLOAT>` column, which is
 how an embedding is usually kept in a table, and they give the same answers as Spark 4.2.0 down to the last bit. This page shows the functions, a nearest-neighbour query and
 what to expect from the results.
 

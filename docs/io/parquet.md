@@ -6,7 +6,7 @@ description: "Read and write Parquet files: compression, partitioned writes, pru
 
 **Source (read): yes. Sink (write): yes.** Batch only. Every wheel, binary and image reads and writes Parquet.
 
-Files are written as `part-*` files in a directory (see [save modes and layout](index.md#save-modes-and-directory-layout)). The default codec is `snappy`; `compression` (or `parquet.compression`, or the session setting `spark.sql.parquet.compression.codec`) accepts `none`, `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4` and `lz4_raw` (`lzo` is refused with `KRISHIV_UNSUPPORTED_FEATURE`), and names the file as Spark does (`part-00000-....snappy.parquet`). A codec this build cannot write is refused with Spark's `CODEC_NOT_AVAILABLE`. Reads use the row-group statistics, page index, Bloom filters and dictionaries to skip data a filter cannot match.
+Files are written as `part-*` files in a directory (see [save modes and layout](index.md#save-modes-and-directory-layout)). The default codec is `snappy`; `compression` (or `parquet.compression`, or the session setting `spark.sql.parquet.compression.codec`) accepts `none`, `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4` and `lz4_raw` (`lzo` is refused with `KRISHIV_UNSUPPORTED_FEATURE`), and names the file as Apache Spark does (`part-00000-....snappy.parquet`). A codec this build cannot write is refused with Spark's `CODEC_NOT_AVAILABLE`. Reads use the row-group statistics, page index, Bloom filters and dictionaries to skip data a filter cannot match.
 
 ```python
 df = spark.read.parquet("events/")

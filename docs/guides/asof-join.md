@@ -6,7 +6,7 @@ description: "ASOF JOIN: join each row to the nearest earlier (or later) row of 
 
 An as-of join matches each row of the left table to the one right-hand row that is nearest to it in time (or in another
 ordered column; a forward join accepts fewer column types, see Limits) instead of an exact one. Use it to attach the latest quote to a trade, the price in force at an
-order, or the last reading before an event. `ASOF JOIN` is Spark 4.3 syntax.
+order, or the last reading before an event. `ASOF JOIN` is Apache Spark 4.3 syntax.
 
 ## Turn it on
 

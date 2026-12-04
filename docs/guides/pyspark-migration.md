@@ -7,7 +7,7 @@ description: "Move a PySpark job to Krishiv: unsupported functions, workarounds 
 # Migrate a PySpark job to Krishiv
 
 Krishiv keeps the PySpark API: `krishiv.session()` returns a `SparkSession`-style object, and `spark.sql`, `spark.read`,
-DataFrames and `pyspark.sql.functions`-style functions behave as in Spark. This page lists what differs and what to do.
+DataFrames and `pyspark.sql.functions`-style functions behave as in Apache Spark. This page lists what differs and what to do.
 The tables below are generated from the compatibility data, so they cannot drift from it.
 
 Krishiv needs Python 3.11 or newer, the floor of the Spark 4.3 Python client; the examples here run on 3.11 to 3.14.

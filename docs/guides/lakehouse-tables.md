@@ -30,7 +30,7 @@ with it (see [What each artifact
 includes](../get-started/install.md#what-each-artifact-includes)). A build without it refuses a Delta table with
 `DATA_SOURCE_NOT_FOUND`: write one small table to check yours.
 
-A table that uses a protocol feature Krishiv cannot read is refused with Spark's own error
+A table that uses a protocol feature Krishiv cannot read is refused with Apache Spark's own error
 (`DELTA_UNSUPPORTED_FEATURES_FOR_READ`) instead of being read wrongly. Writers commit with optimistic concurrency and
 retry after losing a race; `krishiv.write.commitRetryTimeout` bounds all the attempts of one commit.
 

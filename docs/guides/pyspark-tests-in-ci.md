@@ -9,7 +9,7 @@ A PySpark test suite usually pays for a JVM on every run: install Java, start a 
 then run each test. Krishiv keeps the PySpark API and runs in the Python process, so the same tests need only
 `pip install`. On the small test data below, `pytest` finishes in about one second on a laptop, session start included (measured with `time pytest -q` on the files below; your suite's time depends on its data).
 
-This page tests a function that takes a Spark session. Every code block on it was run against the
+This page tests a function that takes an Apache Spark session. Every code block on it was run against the
 0.3.0 wheel on Python 3.12.
 
 ## Install

@@ -30,7 +30,7 @@ spark.profile.show()
 | `spark.profile.dump(path, id=None, *, type=None)` | writes `udf_<id>_perf.pstats` (open with `pstats.Stats`) and `udf_<id>_memory.json` into `path` |
 | `spark.profile.clear(id=None, *, type=None)` | forgets what was collected; the profiler keeps collecting |
 
-## Differences from Spark
+## Differences from Apache Spark
 
 - `memory` reports, per UDF, the calls, the peak and the net bytes the calls allocated (`tracemalloc`), not Spark's line-by-line `memory_profiler` report, and it needs no extra package.
 - A profiled call takes a process-wide lock (also across sessions), because `cProfile` and `tracemalloc` are one per process: while a profiler is on, calls of profiled UDFs do not overlap, free-threaded Python included. Turn it off for timing the whole query.

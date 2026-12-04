@@ -8,7 +8,7 @@ description: "Declare an Iceberg REST catalog: every setting, authentication mod
 server built with the `catalog-iceberg-rest` feature. The 0.3.0 release binary has it.
 
 A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session. The same keys under
-Spark's `spark.sql.catalog.<name>` prefix are accepted. Declaring never connects: a catalog that is down does not stop the server.
+Apache Spark's `spark.sql.catalog.<name>` prefix are accepted. Declaring never connects: a catalog that is down does not stop the server.
 
 ```python
 from krishiv.sql import SparkSession

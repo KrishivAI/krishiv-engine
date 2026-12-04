@@ -7,7 +7,7 @@ description: "The three deployment modes: embedded, single-node and distributed.
 | Mode | Status in 0.3 |
 |---|---|
 | Embedded: `pip install krishiv`, the engine runs inside your Python process | Runs today |
-| Single-node: one `krishiv server` process that clients reach over Spark Connect | Runs today |
+| Single-node: one `krishiv server` process that clients reach over Apache Spark Connect | Runs today |
 | Distributed: a scheduler and workers | In development |
 
 ## Embedded

@@ -5,7 +5,7 @@ description: "The Hive metastore catalog: what the client in the source tree doe
 # Hive metastore
 
 **Source: no artifact serves it in 0.3. Sink: no.** The crate `krishiv-catalogs` has a read-only Hive metastore client (the `hive` feature: a Thrift
-binary client with a deadline and byte budget per call, no SASL and no framed transport; a table Spark wrote takes its schema from
+binary client with a deadline and byte budget per call, no SASL and no framed transport; a table Apache Spark wrote takes its schema from
 `spark.sql.sources.schema`, any other from the metastore's columns). No release artifact enables the feature and the session registry does not build
 it: `krishiv.catalog.<name>.type = hive` is a recognised value, and a server or session that is given one refuses to start naming the type.
 

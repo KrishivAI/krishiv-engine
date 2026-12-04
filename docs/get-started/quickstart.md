@@ -14,7 +14,7 @@ pip install krishiv
 
 The command-line tool (the `krishiv` binary) installs from source with Rust 1.97 or newer: `cargo install krishiv-cli`. The 0.3.0 release also ships a prebuilt `krishiv` binary; see [Install](install.md).
 
-Krishiv needs Python 3.11 or newer (the floor of the Spark 4.3 Python client); the examples run on 3.11 to 3.14. `pyarrow` is installed with it (a required dependency since 0.2.1); `collect()` returns a Python list of `Row` objects, `toArrow()` returns a PyArrow `Table`, and `show()` prints the rows and returns `None`.
+Krishiv needs Python 3.11 or newer (the floor of the Apache Spark 4.3 Python client); the examples run on 3.11 to 3.14. `pyarrow` is installed with it (a required dependency since 0.2.1); `collect()` returns a Python list of `Row` objects, `toArrow()` returns a PyArrow `Table`, and `show()` prints the rows and returns `None`.
 
 A first query:
 

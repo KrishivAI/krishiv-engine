@@ -38,5 +38,5 @@ spark.read.format("fixed").load().count()  # 6
 
 Options passed with `.option(k, v)` and the path given to `load` reach the source as a case-insensitive dictionary; a schema given with `.schema(...)` wins.
 A write gives the source `writer(schema, overwrite)` and runs as one task, then `commit` (or `abort`). **Limits:** partitions run one after the other in the calling
-process; the rows of a read are held in memory up to a fixed 1 GiB; filter pushdown is off, as in Spark 4.3. The full guide, with the write example and the
+process; the rows of a read are held in memory up to a fixed 1 GiB; filter pushdown is off, as in Apache Spark 4.3. The full guide, with the write example and the
 object-lifetime rules, is [Python data sources](../guides/python-data-sources.md).

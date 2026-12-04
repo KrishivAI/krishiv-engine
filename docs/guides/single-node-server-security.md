@@ -4,7 +4,7 @@ description: "Securing a single-node Krishiv server: admin token roles, what the
 
 # Securing a single-node server
 
-This page covers a single-node `krishiv server`: one process that serves Spark Connect clients, the metrics
+This page covers a single-node `krishiv server`: one process that serves Apache Spark Connect clients, the metrics
 endpoint and the web console. It describes what the server checks today.
 
 ## Admin endpoints and token roles
