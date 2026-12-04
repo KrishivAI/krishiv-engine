@@ -94,6 +94,14 @@ fn last_commit(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// An error's message parameters, by name.
+fn params(e: &KrishivError) -> std::collections::BTreeMap<String, String> {
+    e.message_parameters()
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect()
+}
+
 fn versions(dir: &Path) -> usize {
     std::fs::read_dir(dir.join("_delta_log"))
         .unwrap()
@@ -463,7 +471,13 @@ fn delta_replace_decides_by_what_is_there() {
     assert_eq!(query(&s, "SELECT id FROM fresh"), serde_json::json!([[1]]));
     let e = run(&s, "REPLACE TABLE gone USING delta AS SELECT 1 AS a").unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
-    assert!(e.to_string().contains("`default`.`gone`"), "{e}");
+    // delta-spark 4.4.1: the name's catalog and namespace alone are the search path.
+    assert_eq!(params(&e)["relationName"], "`default`.`gone`");
+    assert_eq!(params(&e)["searchPath"], "[`spark_catalog`.`default`]");
+    run(&s, "CREATE NAMESPACE other").unwrap();
+    let e = run(&s, "REPLACE TABLE other.gone (a INT) USING delta").unwrap_err();
+    assert_eq!(params(&e)["relationName"], "`other`.`gone`");
+    assert_eq!(params(&e)["searchPath"], "[`spark_catalog`.`other`]");
     run(&s, "CREATE VIEW v8 AS SELECT 1 AS a").unwrap();
     let e = run(
         &s,
@@ -471,6 +485,7 @@ fn delta_replace_decides_by_what_is_there() {
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::DeltaCannotWriteIntoView, "{e}");
+    assert_eq!(params(&e)["table"], "`default`.`v8`");
     run(&s, "CREATE TABLE t4 (a INT) USING parquet").unwrap();
     let e = run(
         &s,
@@ -538,7 +553,12 @@ fn delta_replace_commits_in_place() {
         ErrorClass::DeltaTableLocationMismatch,
         "{e}"
     );
-    assert!(e.to_string().contains(&format!("file:{path}")), "{e}");
+    assert_eq!(params(&e)["tableName"], "`default`.`r`");
+    assert_eq!(
+        params(&e)["existingTableLocation"],
+        format!("`file:{path}`")
+    );
+    assert_eq!(params(&e)["tableLocation"], format!("`file:{other}`"));
     // The table's own location, as written, is no mismatch.
     run(
         &s,
@@ -1337,6 +1357,11 @@ fn write_to_replaces_a_delta_table_in_place() {
     )
     .unwrap();
     assert_eq!(query(&s, "SELECT id FROM w"), serde_json::json!([[2]]));
+    let info = commit_info(&last_commit(&dir));
+    assert_eq!(info["operation"], "REPLACE TABLE AS SELECT");
+    assert_eq!(info["readVersion"], 0);
+    // delta-spark writes `isBlindAppend: false`; the kernel leaves it out when false (a recorded difference).
+    assert_ne!(info["isBlindAppend"], true);
     block_on(
         frame("SELECT 'y' AS name")
             .write_to_table("w")
@@ -1346,6 +1371,19 @@ fn write_to_replaces_a_delta_table_in_place() {
     .unwrap();
     assert_eq!(query(&s, "SELECT name FROM w"), serde_json::json!([["y"]]));
     assert_eq!(versions(&dir), 3);
+    let info = commit_info(&last_commit(&dir));
+    assert_eq!(info["operation"], "CREATE OR REPLACE TABLE AS SELECT");
+    assert_eq!(info["readVersion"], 1);
+    // The table's own location as a `path` option is no mismatch.
+    block_on(
+        frame("SELECT 'z' AS name")
+            .write_to_table("w")
+            .using("delta")
+            .option("path", &path)
+            .replace(),
+    )
+    .unwrap();
+    assert_eq!(versions(&dir), 4);
     let other = tmp.path().join("elsewhere").to_string_lossy().into_owned();
     let e = block_on(
         frame("SELECT 1 AS id")
@@ -1360,7 +1398,12 @@ fn write_to_replaces_a_delta_table_in_place() {
         ErrorClass::DeltaTableLocationMismatch,
         "{e}"
     );
-    assert_eq!(versions(&dir), 3);
+    assert_eq!(
+        params(&e)["existingTableLocation"],
+        format!("`file:{path}`")
+    );
+    assert_eq!(params(&e)["tableLocation"], format!("`file:{other}`"));
+    assert_eq!(versions(&dir), 4);
     let e = block_on(
         frame("SELECT 1 AS id")
             .write_to_table("missing")
@@ -1369,6 +1412,8 @@ fn write_to_replaces_a_delta_table_in_place() {
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    assert_eq!(params(&e)["relationName"], "`default`.`missing`");
+    assert_eq!(params(&e)["searchPath"], "[`spark_catalog`.`default`]");
     block_on(
         frame("SELECT CAST(7 AS BIGINT) AS id")
             .write_to_table("fresh")

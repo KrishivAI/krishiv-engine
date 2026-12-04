@@ -400,7 +400,7 @@ impl Session {
     }
 
     /// `DELTA_TABLE_LOCATION_MISMATCH` when a replace of `old` names another location than its
-    /// own (both as delta-spark prints them, `file:/abs/dir`).
+    /// own (both as delta-spark prints them, `` `file:/abs/dir` ``).
     pub(super) fn refuse_moved_replace(
         &self,
         name: &TableName,
@@ -422,9 +422,9 @@ impl Session {
             return Ok(());
         }
         Err(krishiv_common::error::DeltaTableLocationMismatch {
-            table_name: name.quoted(),
-            existing_table_location: existing,
-            table_location: specified,
+            table_name: name.delta_quoted(),
+            existing_table_location: format!("`{existing}`"),
+            table_location: format!("`{specified}`"),
         }
         .into())
     }

@@ -290,7 +290,7 @@ impl Session {
             return match existing {
                 Some(old) if old.view.is_some() => {
                     Err(krishiv_common::error::DeltaCannotWriteIntoView {
-                        table: name.quoted(),
+                        table: name.delta_quoted(),
                     }
                     .into())
                 }
@@ -301,9 +301,15 @@ impl Session {
                     .into())
                 }
                 Some(old) => Ok(Some(Arc::clone(old))),
+                // delta-spark's replace of a missing table names only the catalog and the
+                // name's own namespace as the search path (run 2 of the findings).
                 None if replace_only => Err(TableOrViewNotFound {
-                    relation_name: name.quoted(),
-                    search_path: self.search_path(),
+                    relation_name: name.delta_quoted(),
+                    search_path: format!(
+                        "[`{}`.`{}`]",
+                        crate::catalog::CATALOG,
+                        name.namespace.replace('`', "``")
+                    ),
                 }
                 .into()),
                 None => Ok(None),

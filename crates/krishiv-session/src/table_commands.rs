@@ -209,6 +209,11 @@ impl TableName {
         quoted(&self.namespace, &self.name)
     }
 
+    /// The name as delta-spark's errors print a session catalog table: `` `ns`.`name` ``, no catalog.
+    pub(crate) fn delta_quoted(&self) -> String {
+        krishiv_common::names::quote_parts(&[self.namespace.clone(), self.name.clone()])
+    }
+
     /// Spark's `TABLE_OR_VIEW_NOT_FOUND` for this name: as written, with the search path.
     /// `search_path` is the session's ([`Session::search_path`]).
     pub(crate) fn not_found(&self, search_path: String) -> KrishivError {
