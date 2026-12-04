@@ -777,7 +777,7 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         (b"\"s\":{\"x\":\"foo\tbar\",\"y\":3}", false),
         (b"\"s\":{\"x\":\"k\x01\\\"\",\"y\":3}", false),
         (b"\"b\":\"\x01\",\"zz\":1", false),
-        // `2026-12-04-s4-r-3-json-arr-quote-second.scala`: a second failed
+        // `2026-12-03-s4-r-3-json-arr-quote-second.scala`: a second failed
         // string after the array one in the same struct or map loses the
         // record; one in a later list element or after a plain stray quote
         // in a nested object does not.
@@ -802,7 +802,7 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         (b"\"s\":{\"x\":[[\"\x01\"]],\"y\":3}", true),
         (b"\"s\":{\"x\":[\"\x01\"]}", true),
         (b"\"m\":{\"k\":[\"\x01\"]}", true),
-        // `2026-12-04-s4-r-3-json-arr-quote-scope.scala`: an array string
+        // `2026-12-03-s4-r-3-json-arr-quote-scope.scala`: an array string
         // counts against the later members of an object only when a member
         // reaches it through arrays alone (`F1*` kept, `K*`); in a map of
         // structs a cut value then a failed string in a later one loses the
@@ -863,6 +863,32 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
         // the struct it was cut in; the whole record is read here.
         (b"\"s\":{\"x\":\"\x01\",\"y\":3},\"zz\":\"\x01\"", false),
         (b"\"s\":{\"x\":[\"\x01\",1],\"y\":3},\"zz\":tru", false),
+        // `2026-12-04-s4-r-3-json-arr-quote-scope-depth.scala`: a failed
+        // string inside a nested object ends what counts for the outer one
+        // (`J1`-`J4`).
+        (
+            b"\"s\":{\"x\":[{\"q\":[\"\x01\"]},[\"\x01\"]],\"y\":\"\x01\"}",
+            true,
+        ),
+        (
+            b"\"s\":{\"x\":[{\"q\":\"\x01\"},[\"\x01\"]],\"y\":\"\x01\"}",
+            true,
+        ),
+        (
+            b"\"s\":{\"x\":[{\"q\":[\"\x01\"]},[\"\x01\"]],\"y\":3}",
+            true,
+        ),
+        (
+            b"\"m\":{\"k\":[{\"q\":[\"\x01\"]},[\"\x01\"]],\"j\":\"\x01\"}",
+            true,
+        ),
+        // After a counted array string, a failed string in a later object
+        // loses the record (`J5`, `J6`).
+        (b"\"s\":{\"x\":[\"\x01\",{\"q\":\"\x01\"}],\"y\":3}", false),
+        (
+            b"\"s\":{\"x\":[\"\x01\",{\"q\":\"a\x01b\"}],\"y\":3}",
+            false,
+        ),
         // Spark reads nothing after the object `q`'s array failed in; here the
         // string that fails before its end stops the parse.
         (b"\"s\":{\"x\":{\"q\":[\"\x01\"]},\"y\":\"a\x01b\"}", false),
@@ -897,7 +923,7 @@ fn a_string_that_fails_at_its_end_cuts_the_record_in_a_struct_or_map() {
 
 /// A struct, list or map value cut by a string that fails at its end loses
 /// the record when a later member, element or value holds a failed string
-/// (`2026-12-04-s4-r-3-json-arr-quote-scope.scala`). Where Spark keeps the
+/// (`2026-12-03-s4-r-3-json-arr-quote-scope.scala`). Where Spark keeps the
 /// record it also keeps the struct around the cut with the fields it read
 /// (`[null,null]`, `[null,3]`), a known difference ("A string that fails
 /// inside a nested value of a JSON record"): the column is null here.
@@ -913,6 +939,17 @@ fn a_cut_struct_list_or_map_value_then_a_failed_string_loses_the_record() {
         Field::new("value", pairs.clone(), true),
     ];
     let entries = Field::new("entries", DataType::Struct(entry.into()), false);
+    let map = |value: DataType| {
+        let entry = vec![
+            Field::new("key", DataType::Utf8View, false),
+            Field::new("value", value, true),
+        ];
+        let entries = Field::new("entries", DataType::Struct(entry.into()), false);
+        DataType::Map(Arc::new(entries), false)
+    };
+    let list = |e: DataType| DataType::List(Arc::new(Field::new("element", e, true)));
+    let with_y = |f: Field| DataType::Struct(vec![f, int("y")].into());
+    let strings = map(DataType::Utf8View);
     let columns = Arc::new(Schema::new(vec![
         int("a"),
         Field::new(
@@ -922,10 +959,30 @@ fn a_cut_struct_list_or_map_value_then_a_failed_string_loses_the_record() {
         ),
         Field::new(
             "s4",
-            DataType::Struct(vec![Field::new("q", pair, true), int("y")].into()),
+            DataType::Struct(vec![Field::new("q", pair.clone(), true), int("y")].into()),
             true,
         ),
         Field::new("mls", DataType::Map(Arc::new(entries), false), true),
+        Field::new("ms", map(pair.clone()), true),
+        Field::new(
+            "s5",
+            with_y(Field::new("l", list(strings.clone()), true)),
+            true,
+        ),
+        Field::new(
+            "s6",
+            with_y(Field::new("l", list(list(pair.clone())), true)),
+            true,
+        ),
+        Field::new("mm", map(strings.clone()), true),
+        Field::new(
+            "l2",
+            list(with_y(Field::new("q", pair.clone(), true))),
+            true,
+        ),
+        Field::new("s7", with_y(Field::new("m", strings.clone(), true)), true),
+        Field::new("ll", list(list(pair)), true),
+        Field::new("lm", list(strings), true),
         utf8("t"),
         utf8("_corrupt_record"),
     ]));
@@ -994,6 +1051,142 @@ fn a_cut_struct_list_or_map_value_then_a_failed_string_loses_the_record() {
             &b"\"s3\":{\"l\":[{\"x\":\"\x01\",\"y\":2}],\"y\":3}"[..],
             true,
         ),
+        // `2026-12-04-s4-r-3-json-arr-quote-scope-depth.scala`: a cut list of
+        // lists or of maps inside a struct (`R1`-`R5`).
+        // `R1`
+        (
+            &b"\"s6\":{\"l\":[[{\"x\":\"\x01\"},{\"x\":\"\x01\"}]],\"y\":3}"[..],
+            false,
+        ),
+        // `R2`
+        (
+            &b"\"s6\":{\"l\":[[{\"x\":\"\x01\"}]],\"y\":\"\x01\"}"[..],
+            false,
+        ),
+        // `R3`
+        (
+            &b"\"s6\":{\"l\":[[{\"x\":\"\x01\"}],[{\"x\":\"\x01\"}]],\"y\":3}"[..],
+            false,
+        ),
+        // `R4`
+        (
+            &b"\"s5\":{\"l\":[{\"k\":\"\x01\"},{\"k\":\"\x01\"}],\"y\":3}"[..],
+            false,
+        ),
+        // `R5`
+        (
+            &b"\"s5\":{\"l\":[{\"k\":\"\x01\"}],\"y\":\"\x01\"}"[..],
+            false,
+        ),
+        // A cut that comes from an object in the text a string field copies
+        // counts nowhere (`G1`-`G5`, `D4`-`D6`, `D10`, `D11`).
+        // `G1`
+        (
+            &b"\"s4\":{\"q\":{\"x\":{\"z\":\"\x01\"}},\"y\":\"\x01\"}"[..],
+            true,
+        ),
+        // `G2`
+        (
+            &b"\"s4\":{\"q\":{\"x\":{\"z\":[\"\x01\"]}},\"y\":\"\x01\"}"[..],
+            true,
+        ),
+        // `G3`
+        (
+            &b"\"s3\":{\"l\":[{\"x\":{\"z\":\"\x01\"}},{\"x\":\"\x01\"}],\"y\":3}"[..],
+            true,
+        ),
+        // `G4`
+        (
+            &b"\"ms\":{\"k\":{\"x\":{\"z\":\"\x01\"}},\"k2\":{\"x\":\"\x01\"}}"[..],
+            true,
+        ),
+        // `G5`
+        (
+            &b"\"s7\":{\"m\":{\"k\":{\"q\":\"\x01\"}},\"y\":\"\x01\"}"[..],
+            true,
+        ),
+        // `D4`
+        (
+            &b"\"s4\":{\"q\":{\"x\":[{\"z\":\"\x01\"}]},\"y\":\"\x01\"}"[..],
+            true,
+        ),
+        // `D5`
+        (
+            &b"\"s3\":{\"l\":[{\"x\":[{\"z\":\"\x01\"}]},{\"x\":\"\x01\"}],\"y\":3}"[..],
+            true,
+        ),
+        // `D6`
+        (
+            &b"\"l2\":[{\"q\":{\"x\":{\"z\":\"\x01\"}}},{\"q\":{\"x\":\"\x01\"}}]"[..],
+            true,
+        ),
+        // `D10`
+        (
+            &b"\"s6\":{\"l\":[[{\"x\":{\"z\":\"\x01\"}}],[{\"x\":\"\x01\"}]],\"y\":3}"[..],
+            true,
+        ),
+        // `D11`
+        (
+            &b"\"ms\":{\"k\":{\"x\":[{\"z\":\"\x01\"}]},\"k2\":{\"x\":\"\x01\"}}"[..],
+            true,
+        ),
+        // A list column chains a cut element only when the cut is below the
+        // element's own fields (`H1`, `D8` lost; `D1`-`D3` kept).
+        // `H1`
+        (
+            &b"\"l2\":[{\"q\":{\"x\":\"\x01\"}},{\"q\":{\"x\":\"\x01\"}}]"[..],
+            false,
+        ),
+        // `D8`
+        (
+            &b"\"l2\":[{\"q\":{\"x\":[\"\x01\"]}},{\"q\":{\"x\":\"\x01\"}}]"[..],
+            false,
+        ),
+        // `D1`
+        (&b"\"ll\":[[{\"x\":\"\x01\"}],[{\"x\":\"\x01\"}]]"[..], true),
+        // `D2`
+        (&b"\"ll\":[[{\"x\":\"\x01\"},{\"x\":\"\x01\"}]]"[..], true),
+        // `D3`
+        (&b"\"lm\":[{\"k\":\"\x01\"},{\"k\":\"\x01\"}]"[..], true),
+        // These stay lost (`H2`-`H6`, `D7`).
+        // `H2`
+        (
+            &b"\"mm\":{\"k\":{\"a\":\"\x01\"},\"j\":{\"a\":\"\x01\"}}"[..],
+            false,
+        ),
+        // `H3`
+        (
+            &b"\"l2\":[{\"q\":{\"x\":\"\x01\"},\"y\":\"\x01\"}]"[..],
+            false,
+        ),
+        // `H4`
+        (
+            &b"\"s7\":{\"m\":{\"k\":\"\x01\"},\"y\":\"\x01\"}"[..],
+            false,
+        ),
+        // `H5`
+        (
+            &b"\"s3\":{\"l\":[{\"x\":[\"\x01\"]}],\"y\":\"\x01\"}"[..],
+            false,
+        ),
+        // `H6`
+        (
+            &b"\"s4\":{\"q\":{\"x\":\"\x01\"},\"zz\":\"\x01\"}"[..],
+            false,
+        ),
+        // `D7`
+        (
+            &b"\"s4\":{\"q\":{\"zz\":{\"r\":\"a\x01b\"}},\"y\":\"\x01\"}"[..],
+            false,
+        ),
+        // Known difference ("A string that fails inside a nested value of a
+        // JSON record"): Spark keeps `D9`, as it reads nothing after the list
+        // it was cut in; here the string that fails before its end stops the
+        // parse.
+        (
+            &b"\"ll\":[[{\"x\":\"\x01\"}],[{\"x\":\"a\x01b\"}]]"[..],
+            false,
+        ),
     ] {
         let json = [b"{\"a\":1,", member, b",\"t\":\"k\"}"].concat();
         let text = String::from_utf8(json.clone()).expect("UTF-8");
@@ -1003,9 +1196,10 @@ fn a_cut_struct_list_or_map_value_then_a_failed_string_loses_the_record() {
                 e => opts(e, multi),
             };
             let got = read(&json, &o, &ScanRequest::all(Arc::clone(&columns))).expect("read");
-            let mut want = vec![None; 6];
+            let width = columns.fields().len();
+            let mut want = vec![None; width];
             want[0] = kept.then(|| "1".to_owned());
-            want[5] = Some(text.clone());
+            want[width - 1] = Some(text.clone());
             assert_eq!(rows_of(&got), [want], "{text} {multi} {encoding}");
         }
     }
