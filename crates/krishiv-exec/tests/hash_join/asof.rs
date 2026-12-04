@@ -10,9 +10,11 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{BooleanArray, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use futures::future::BoxFuture;
 use krishiv_exec::{
-    AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, ExecConfig, JoinSpec, JoinType, Predicate,
-    QueryContext, QueryId, Result, SortMergeJoin, SortMergeJoinNode, WorkloadClass,
+    AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, ExecConfig, Executor, JoinSpec, JoinType,
+    Predicate, QueryContext, QueryId, QueryRunner, Result, SortMergeJoin, SortMergeJoinNode,
+    TaskHandle, WorkloadClass,
 };
 use krishiv_memory::{MemoryPool, TreePool};
 use proptest::prelude::*;
@@ -643,10 +645,11 @@ async fn the_distance_raises_where_spark_raises() {
     }
 }
 
-/// A spilled group's file is opened and finished on a blocking thread, never in the driver's poll:
-/// with both made slower than the stall threshold (a disk under pressure: `File::create`, the
-/// `fdatasync` at finish), the query still runs and reports no stall. Also over the residual path
-/// (`a_residual_over_a_spilled_group` stalled on a loaded server through the same open and finish).
+/// A spilled group's file is opened and finished on the blocking pool, never in the driver's poll
+/// (on a disk under pressure `File::create` and the `fdatasync` at finish block for seconds, which
+/// the stall detector reports). Checked by the thread each call runs on, not by timing it. Also
+/// over the residual path (`a_residual_over_a_spilled_group` stalled on a loaded server through
+/// the same open and finish).
 #[tokio::test]
 async fn a_slow_spill_file_open_or_finish_is_not_a_stall() {
     let residual = Case {
@@ -657,13 +660,73 @@ async fn a_slow_spill_file_open_or_finish_is_not_a_stall() {
         sparse: false,
     };
     for case in [cases()[0], residual] {
-        let run = slow_spill_file_open_and_finish(case).await;
-        assert!(run.is_ok(), "{case:?}: no stall, got {run:?}");
+        let run = spill_file_open_and_finish_threads(case).await;
+        assert!(run.is_ok(), "{case:?}: the query runs, got {run:?}");
+        let Ok(seen) = run else { return };
+        assert!(
+            !seen.opened.is_empty() && !seen.finished.is_empty(),
+            "{case:?}: the group spilled to a file and finished it, got {seen:?}"
+        );
+        assert!(
+            seen.opened
+                .iter()
+                .chain(&seen.finished)
+                .all(|&blocking| blocking),
+            "{case:?}: every spill file open and finish runs on the blocking pool, \
+             not in the driver's poll, got {seen:?}"
+        );
     }
 }
 
-async fn slow_spill_file_open_and_finish(case: Case) -> Result<()> {
-    let pause = std::time::Duration::from_millis(1000);
+thread_local! {
+    /// Set while a closure given to [`Executor::spawn_blocking`] runs.
+    static ON_BLOCKING_POOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An executor that marks the threads running its blocking closures, so a
+/// test can tell a blocking-pool call from one made in a driver's poll
+/// without timing it.
+#[derive(Debug)]
+struct MarksBlocking(Arc<dyn Executor>);
+
+impl Executor for MarksBlocking {
+    fn spawn(&self, class: WorkloadClass, fut: BoxFuture<'static, ()>) -> TaskHandle {
+        self.0.spawn(class, fut)
+    }
+
+    fn spawn_blocking(
+        &self,
+        f: Box<dyn FnOnce() + Send + 'static>,
+    ) -> BoxFuture<'static, Result<()>> {
+        self.0.spawn_blocking(Box::new(move || {
+            let was = ON_BLOCKING_POOL.replace(true);
+            f();
+            ON_BLOCKING_POOL.set(was);
+        }))
+    }
+
+    fn io_handle(&self) -> &tokio::runtime::Handle {
+        self.0.io_handle()
+    }
+
+    fn compute_handle(&self) -> &tokio::runtime::Handle {
+        self.0.compute_handle()
+    }
+
+    fn parallelism(&self) -> usize {
+        self.0.parallelism()
+    }
+}
+
+/// For each spill file open and finish of a run: whether it ran on the
+/// blocking pool.
+#[derive(Debug, Default)]
+struct SpillThreads {
+    opened: Vec<bool>,
+    finished: Vec<bool>,
+}
+
+async fn spill_file_open_and_finish_threads(case: Case) -> Result<SpillThreads> {
     let left: Vec<Row> = (0..12).map(|i| row(Some(1), Some(i * 2), i)).collect();
     let right: Vec<Row> = (0..12)
         .map(|i| row(Some(1), Some(i * 3), 100 + i))
@@ -671,13 +734,19 @@ async fn slow_spill_file_open_and_finish(case: Case) -> Result<()> {
     let limit = 64 << 20;
     let root: Arc<TreePool> = root(limit);
     let (_manager, scope) = spill();
-    scope.set_test_writer_hook(Arc::new(move || std::thread::sleep(pause)));
-    scope.set_test_finish_hook(Arc::new(move || std::thread::sleep(pause)));
+    let seen = Arc::new(std::sync::Mutex::new(SpillThreads::default()));
+    let (open, finish) = (Arc::clone(&seen), Arc::clone(&seen));
+    scope.set_test_writer_hook(Arc::new(move || {
+        let blocking = ON_BLOCKING_POOL.get();
+        open.lock().unwrap().opened.push(blocking);
+    }));
+    scope.set_test_finish_hook(Arc::new(move || {
+        let blocking = ON_BLOCKING_POOL.get();
+        finish.lock().unwrap().finished.push(blocking);
+    }));
     let config = ExecConfig {
         batch_size: 5,
         join_merge_buffer_bytes: 64,
-        fail_on_stall: true,
-        stall_threshold: std::time::Duration::from_millis(400),
         ..ExecConfig::default()
     };
     let q = QueryContext::new(
@@ -691,7 +760,8 @@ async fn slow_spill_file_open_and_finish(case: Case) -> Result<()> {
         probe: scan(&schema(), batches(&data(&left), 4)),
         build: scan(&schema(), batches(&data(&right), 4)),
     });
-    let out = run(&runner_for(1, limit), plan, &q).await;
+    let marked = QueryRunner::new(Arc::new(MarksBlocking(runner_executor(1))));
+    let out = run(&marked, plan, &q).await;
     assert_released(&root);
     assert_eq!(spill_files(&scope), 0, "spill files are deleted");
     let out = out?;
@@ -700,7 +770,7 @@ async fn slow_spill_file_open_and_finish(case: Case) -> Result<()> {
         "{case:?}: the group spilled"
     );
     assert_eq!(render(&out), case.oracle(&left, &right), "{case:?}");
-    Ok(())
+    Ok(std::mem::take(&mut *seen.lock().unwrap()))
 }
 
 proptest! {
