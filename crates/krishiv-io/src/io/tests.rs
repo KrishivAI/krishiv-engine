@@ -1354,3 +1354,40 @@ fn a_store_failure_keeps_no_presigned_query_of_its_text() {
     assert!(!kept.contains("s3cr3t"), "{kept}");
     assert!(kept.contains("Error performing GET"), "{kept}");
 }
+
+/// Spark 4.2.0 prints a local file `file:/<path>` in a footer error and the
+/// quoted URI `file:///<path>` in every error its scan raises.
+#[test]
+fn a_local_file_is_printed_as_spark_prints_it() {
+    let file = FileRef {
+        store: StoreId::new("file"),
+        path: object_store::path::Path::from("tmp/sp ace/pct%41/h#q?x/a+b=c;d,e@f/ünï.parquet"),
+        size: 1,
+        version: VersionToken::Modified(0),
+        modified_micros: None,
+    };
+    let footer = "file:/tmp/sp ace/pct%41/h#q?x/a+b=c;d,e@f/ünï.parquet";
+    let scan = "file:///tmp/sp%20ace/pct%2541/h%23q%3Fx/a+b=c;d,e@f/ünï.parquet";
+    assert_eq!(file.display_path(), footer);
+    let path = |e: crate::FormatError| {
+        let e = e.into_error(&file.display_path());
+        let found = e.message_parameters().iter().find(|(k, _)| *k == "path");
+        found.map(|(_, v)| v.clone()).unwrap()
+    };
+    assert_eq!(path(crate::FormatError::CorruptFooter("x".into())), footer);
+    assert_eq!(path(crate::FormatError::Corrupt("x".into())), scan);
+    let mismatch = crate::FormatError::TypeMismatch {
+        column: "[a]".into(),
+        expected: "bigint".into(),
+        actual: "BINARY".into(),
+    };
+    assert_eq!(path(mismatch), scan);
+    let gone = crate::error::not_found(&file.display_path());
+    assert!(
+        gone.to_string().contains(&format!("reading file {scan}.")),
+        "{gone}"
+    );
+    // Already in the scan form, and an object store's path: both stay.
+    assert_eq!(crate::scan_path(scan), scan);
+    assert_eq!(crate::scan_path("s3://b/a b"), "s3://b/a b");
+}

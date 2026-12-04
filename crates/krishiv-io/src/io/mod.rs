@@ -157,10 +157,17 @@ impl FileRef {
         }
     }
 
-    /// The path for messages: `<store>/<path>`, credentials redacted.
+    /// The path for messages: `<store>/<path>`, credentials redacted; a local
+    /// file is `file:/<path>`, as Spark prints a Hadoop `Path`
+    /// ([`scan_path`](crate::scan_path) gives the form a scan's error prints).
     #[must_use]
     pub fn display_path(&self) -> String {
-        format!("{}/{}", self.store, self.path)
+        let store = self.store.to_string();
+        if store == "file" {
+            format!("file:/{}", crate::decode_store_path(self.path.as_ref()))
+        } else {
+            format!("{store}/{}", self.path)
+        }
     }
 }
 
