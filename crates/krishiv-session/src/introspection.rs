@@ -213,19 +213,6 @@ fn shown_type(
         .unwrap_or_else(|| t.catalog_string())
 }
 
-/// A name as Spark's `quoteIfNeeded` writes it: bare when it is word characters
-/// and not all digits, else in backquotes.
-pub(crate) fn quote_if_needed(name: &str) -> String {
-    let plain = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.chars().all(|c| c.is_ascii_digit());
-    if plain {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
-}
-
 fn sql_literal(v: &str) -> String {
     format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'"))
 }
@@ -731,6 +718,7 @@ impl Session {
                     vec![vec![s(create_statement(
                         &table,
                         crate::view_schema::binding_enabled(&self.state.conf.snapshot()),
+                        self.state.profile.name_rule(),
                     )?)]],
                 )
                 .await
@@ -1721,7 +1709,11 @@ fn partition_details(t: &CatalogTable, p: &CatalogPartition) -> Vec<(String, Str
 
 /// `SHOW CREATE TABLE` text of a table or view, in Spark's layout; `binding_enabled` is
 /// `spark.sql.legacy.viewSchemaBindingMode` (a view's `WITH SCHEMA` line).
-fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, KrishivError> {
+fn create_statement(
+    t: &CatalogTable,
+    binding_enabled: bool,
+    rule: krishiv_common::names::NameRule,
+) -> Result<String, KrishivError> {
     let column = |c: &crate::store::StoreColumn| -> Result<String, KrishivError> {
         // A `CHAR(n)` / `VARCHAR(n)` column prints its declared type (`CHAR(5)`); nested ones are refused like the
         // other nested types.
@@ -1729,7 +1721,11 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
             Some(cv) if !cv.contains('<') => cv.to_uppercase(),
             _ => type_sql(&c.data_type)?,
         };
-        let mut out = format!("  {} {}", quote_if_needed(&c.name), shown);
+        let mut out = format!(
+            "  {} {}",
+            krishiv_common::names::quote_if_needed(&c.name, rule),
+            shown
+        );
         if !c.nullable {
             out.push_str(" NOT NULL");
         }
@@ -1750,8 +1746,15 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
             .columns
             .iter()
             .map(|c| match &c.comment {
-                Some(m) => format!("  {} COMMENT {}", quote_if_needed(&c.name), sql_literal(m)),
-                None => format!("  {}", quote_if_needed(&c.name)),
+                Some(m) => format!(
+                    "  {} COMMENT {}",
+                    krishiv_common::names::quote_if_needed(&c.name, rule),
+                    sql_literal(m)
+                ),
+                None => format!(
+                    "  {}",
+                    krishiv_common::names::quote_if_needed(&c.name, rule)
+                ),
             })
             .collect::<Vec<_>>()
             .join(",\n");
@@ -1793,7 +1796,7 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
                 t.layout
                     .partition_columns
                     .iter()
-                    .map(|c| quote_if_needed(c))
+                    .map(|c| krishiv_common::names::quote_if_needed(c, rule))
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
