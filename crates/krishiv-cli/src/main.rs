@@ -29,14 +29,32 @@ mod ui;
 
 use clap::Parser;
 
-#[cfg(feature = "mimalloc")]
+#[cfg(all(
+    feature = "mimalloc",
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// mimalloc, with blocks of `krishiv_alloc::remap::THRESHOLD` bytes and more
+/// as their own mappings, grown by `mremap` (perf gate L5 C3).
+#[cfg(all(feature = "mimalloc", target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static GLOBAL: krishiv_alloc::remap::Binary<mimalloc::MiMalloc> =
+    krishiv_alloc::remap::Remap(mimalloc::MiMalloc);
+
 /// `--version` output: the crate version plus build info the bench harness reads
 /// (`allocator=<name>`, one `key=value` per line).
-#[cfg(feature = "mimalloc")]
+#[cfg(all(
+    feature = "mimalloc",
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
 const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\nallocator=mimalloc");
+/// `--version` output: the crate version plus build info the bench harness reads
+/// (`allocator=<name>`, one `key=value` per line). The remap threshold is part
+/// of the name, so results before and after a threshold change stay apart.
+#[cfg(all(feature = "mimalloc", target_os = "linux", target_env = "gnu"))]
+const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\nallocator=mimalloc+remap-8MiB");
 /// `--version` output: the crate version plus build info the bench harness reads
 /// (`allocator=<name>`, one `key=value` per line).
 #[cfg(not(feature = "mimalloc"))]
@@ -209,6 +227,22 @@ fn run_mcp(data: std::path::PathBuf, allow_root: bool) -> i32 {
     reason = "queries the mimalloc heap through its C API to prove it backs the global allocator"
 )]
 mod tests {
+    /// The allocator name `--version` reports carries the remap threshold
+    /// the binary is built with.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_version_names_the_remap_threshold() {
+        let name = format!(
+            "allocator=mimalloc+remap-{}MiB",
+            krishiv_alloc::remap::THRESHOLD >> 20
+        );
+        assert!(
+            super::LONG_VERSION.lines().any(|l| l == name),
+            "{}",
+            super::LONG_VERSION
+        );
+    }
+
     #[test]
     fn mimalloc_is_the_global_allocator() {
         let boxed = Box::new([0_u8; 64]);
