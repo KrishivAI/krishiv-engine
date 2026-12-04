@@ -898,7 +898,9 @@ class InvalidForwardStateFromAnalyzeTooManyInitArgs:
     (
         "InvalidNotForwardStateFromAnalyzeTooManyInitArgs",
         "InvalidNotForwardStateFromAnalyzeTooManyInitArgs",
-        None,
+        # A declared type: only then does the worker reach the constructor check the result file records (4.2.0: with
+        # none, the registration itself fails, INVALID_UDTF_RETURN_TYPE).
+        "result string",
         r"""class InvalidNotForwardStateFromAnalyzeTooManyInitArgs:
     def __init__(self, other_argument):
         pass

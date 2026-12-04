@@ -59,18 +59,26 @@ impl Resolver<'_> {
             let mut r = self.rel(right, &inner)?;
             r.outer = r.outer.filter(|k| *k < env.outer.len());
             // Spark's `CheckAnalysis`: a lateral subquery holds no
-            // nondeterministic expression.
+            // nondeterministic expression, nor a nondeterministic Python
+            // table function over a `TABLE` argument (one over scalar
+            // arguments it allows; 4.2.0 runs).
             let mut nondeterministic = false;
             let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(&r.plan), |n| {
-                if let crate::walk::Node::Expr(e) = n
-                    && matches!(
+                let found = match n {
+                    crate::walk::Node::Plan(p) => matches!(
+                        &p.node,
+                        PlanNode::PythonTableFunction { table_arg: Some(_), udf, .. }
+                            if !udf.deterministic
+                    ),
+                    crate::walk::Node::Expr(e) => matches!(
                         &e.node,
                         ExprNode::Resolved(ResolvedExpr::Function(ResolvedFunction {
                             deterministic: false,
                             ..
                         }))
-                    )
-                {
+                    ),
+                };
+                if found {
                     nondeterministic = true;
                     return std::ops::ControlFlow::Break(());
                 }

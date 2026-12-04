@@ -32,7 +32,7 @@ use krishiv_common::error::{
 use krishiv_types::{DataType, StructField, StructType};
 
 use super::AnalysisError;
-use super::exprs::pretty;
+use super::exprs::{check_argument_order, pretty};
 use super::resolve::{Attr, Env, Rel, Resolver};
 use crate::udtf::{ResolvedUdtf, UdtfAnalysis, UdtfAnalyzeArg, UdtfAnalyzeSpec};
 use crate::{
@@ -84,6 +84,19 @@ impl Resolver<'_> {
                 o,
             ));
         }
+        let names: Vec<Option<String>> = args
+            .iter()
+            .map(|a| match &a.node {
+                ExprNode::Alias { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        check_argument_order(
+            std::slice::from_ref(&entry.registered_name),
+            &names,
+            self.ctx.conf.case_sensitive,
+            o,
+        )?;
         let mut bound: Vec<Arc<Expr>> = Vec::with_capacity(args.len());
         let mut analyze: Vec<UdtfAnalyzeArg> = Vec::with_capacity(args.len());
         let mut table: Option<Table> = None;
@@ -137,7 +150,7 @@ impl Resolver<'_> {
                     .analyze_python_udtf(&spec)
                     .map_err(|e| AnalysisError::new(e, o))?;
                 if let Some(t) = &mut table {
-                    self.apply_analysis(&entry.udf.name, &analysis, t, env, o)?;
+                    self.apply_analysis(&entry.registered_name, &analysis, t, env, o)?;
                 }
                 (analysis.schema.clone(), Some(Arc::clone(&analysis.pickled)))
             }

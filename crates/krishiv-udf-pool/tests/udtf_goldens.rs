@@ -700,17 +700,25 @@ fn hive_row(batch: &RecordBatch, r: usize) -> String {
         .join("\t")
 }
 
-/// Statements of `udtf/udtf.sql` (by their number in the result file) that differ from Spark 4.2.0, with the
-/// reason.
-const SUITE_GAPS: &[(usize, &str)] = &[
-    (16, "Spark refuses the non-deterministic lateral subquery"),
-    (56, "a named argument given twice is not refused"),
-    (
-        62,
-        "the analysis raises another class than Spark's constructor check",
-    ),
-    (67, "a named argument given twice is not refused"),
-];
+/// A session with every test table function of the export registered.
+fn suite_session(worker_py: &Path, export: &Value) -> (Session, Arc<SessionUdfs>) {
+    let session = Session::new().expect("session");
+    let udfs = Arc::new(SessionUdfs::new(
+        pool(worker_py),
+        Owner {
+            principal: "alice".to_owned(),
+            session: "suite".to_owned(),
+            tenant: None,
+            capped: true,
+        },
+    ));
+    session.set_python_udf_runtime(Arc::clone(&udfs) as Arc<_>);
+    let worker = python_version(worker_py);
+    for u in export["udtfs"].as_array().expect("udtfs") {
+        register(&session, &udfs, &worker, u).expect("register");
+    }
+    (session, udfs)
+}
 
 /// Every statement of Spark 4.2.0's `udtf/udtf.sql` answers as its result file says, with the suite's own test
 /// table functions (`suite_udtfs.py`) on the pool. The SQL golden runner cannot register them, so this is the
@@ -727,21 +735,7 @@ async fn spark_s_udtf_sql_file_answers_with_the_suite_s_udtfs() {
         &["suite_udtfs.py", "export_suite.py"],
         "regenerate it as python/tests/pyspark_udf/udtf/export_suite.py says",
     );
-    let session = Session::new().expect("session");
-    let udfs = Arc::new(SessionUdfs::new(
-        pool(&worker_py),
-        Owner {
-            principal: "alice".to_owned(),
-            session: "suite".to_owned(),
-            tenant: None,
-            capped: true,
-        },
-    ));
-    session.set_python_udf_runtime(Arc::clone(&udfs) as Arc<_>);
-    let worker = python_version(&worker_py);
-    for u in export["udtfs"].as_array().expect("udtfs") {
-        register(&session, &udfs, &worker, u).expect("register");
-    }
+    let (session, udfs) = suite_session(&worker_py, &export);
     let file =
         std::fs::read_to_string(repo().join("tests/spark-golden/v4.2.0/results/udtf/udtf.sql.out"))
             .expect("the result file");
@@ -773,17 +767,8 @@ async fn spark_s_udtf_sql_file_answers_with_the_suite_s_udtfs() {
             Err(e) if spark_failed => suite_error_difference(&e, output),
             Err(e) => Some(format!("raised {e}, Spark {output:?}")),
         };
-        match (diff, SUITE_GAPS.iter().find(|(n, _)| *n == i)) {
-            (None, None) | (Some(_), Some(_)) => {}
-            (None, Some((_, reason))) => {
-                differ.insert(
-                    i,
-                    format!("matches now; remove it from the list ({reason})"),
-                );
-            }
-            (Some(d), None) => {
-                differ.insert(i, format!("{sql}\n  {d}"));
-            }
+        if let Some(d) = diff {
+            differ.insert(i, format!("{sql}\n  {d}"));
         }
     }
     udfs.release();
@@ -792,4 +777,63 @@ async fn spark_s_udtf_sql_file_answers_with_the_suite_s_udtfs() {
         "{} statements differ: {differ:#?}",
         differ.len()
     );
+}
+
+/// Rules of Spark 4.2.0 around the suite's statements, each run there: a name given twice is compared without case; a
+/// positional argument may not follow a named one; a nondeterministic table function over a `TABLE` argument runs
+/// under `LATERAL` only beside an input of at most one row, one over scalar arguments beside any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn argument_order_and_lateral_rules_are_spark_s() {
+    let Some(worker_py) = interpreter() else {
+        return;
+    };
+    let export = committed("udtf_suite.json.gz");
+    let (session, udfs) = suite_session(&worker_py, &export);
+    let table = "udtflaststring(TABLE(SELECT 'a' AS input))";
+    let refused = [
+        (
+            "SELECT * FROM udtfwithsinglepartition(initial_count => 1, INITIAL_COUNT => 2)"
+                .to_owned(),
+            "[DUPLICATE_ROUTINE_PARAMETER_ASSIGNMENT.DOUBLE_NAMED_ARGUMENT_REFERENCE] Call to routine \
+             `UDTFWithSinglePartition`",
+        ),
+        (
+            "SELECT * FROM udtfwithsinglepartition(initial_count => 1, 2)".to_owned(),
+            "UNEXPECTED_POSITIONAL_ARGUMENT",
+        ),
+        (
+            format!("SELECT * FROM range(2) JOIN LATERAL {table}"),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
+        (
+            format!("SELECT * FROM VALUES (0), (1) AS t(c), LATERAL (SELECT * FROM {table})"),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
+    ];
+    for (sql, want) in &refused {
+        let e = match session.sql(sql).await {
+            Ok(df) => df.collect().await.expect_err(sql),
+            Err(e) => e,
+        };
+        assert!(e.to_string().contains(want), "{sql}: {e}");
+    }
+    let allowed = [
+        format!("SELECT * FROM range(1) JOIN LATERAL {table}"),
+        format!("SELECT * FROM range(0, 2, 2) JOIN LATERAL {table}"),
+        format!("SELECT * FROM range(1, -1, -2) JOIN LATERAL {table}"),
+        format!("SELECT * FROM VALUES (0) AS t(c) JOIN LATERAL {table}"),
+        format!("SELECT * FROM range(2), {table}"),
+        "SELECT * FROM range(2) AS t JOIN LATERAL (SELECT * FROM udtf(1, 2))".to_owned(),
+    ];
+    for sql in &allowed {
+        let rows = session
+            .sql(sql)
+            .await
+            .expect(sql)
+            .collect()
+            .await
+            .expect(sql);
+        assert!(rows.iter().any(|b| b.num_rows() > 0), "{sql}");
+    }
+    udfs.release();
 }
