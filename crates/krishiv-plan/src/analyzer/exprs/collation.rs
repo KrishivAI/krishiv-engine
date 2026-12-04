@@ -16,6 +16,9 @@ use krishiv_types::{Collation, CollationFamily};
 
 use super::*;
 
+mod names;
+use names::{binary_result, collation_args, is_result_arg, keeps_arg_collation, selector_args};
+
 /// How firmly an operand carries its collation, weakest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Strength {
@@ -334,58 +337,6 @@ pub(super) fn subquery_key_collation(
     })
 }
 
-/// How many leading arguments of `name` only select (a null test) and so take no part in the
-/// collation of the result: `nvl2(selector, if_not_null, if_null)`.
-fn selector_args(name: &str) -> usize {
-    usize::from(name.eq_ignore_ascii_case("nvl2"))
-}
-
-/// Whether `name` called with `count` arguments returns a binary-collated string whatever its
-/// arguments: the `BINARY_RESULT` calls, except the CASE-like `decode(expr, search, result, ...)`,
-/// which is typed by its result positions (the 2-argument form is the charset decoder).
-fn binary_result(name: &str, count: usize) -> bool {
-    BINARY_RESULT.contains(&name) && !(name == "decode" && count >= 3)
-}
-
-/// Whether argument `index` of `name` (of `count`) is one of its result positions: `if(cond, a, b)`
-/// and `decode(expr, search, result, ..., default)` take their collation from the results alone,
-/// never from the condition or the searched values (those are compared, not returned).
-fn is_result_arg(name: &str, index: usize, count: usize) -> bool {
-    if name.eq_ignore_ascii_case("if") && count == 3 {
-        index >= 1
-    } else if name.eq_ignore_ascii_case("decode") && count >= 3 {
-        // Results sit at 2, 4, ...; an even count ends in the default.
-        index >= 2 && (index.is_multiple_of(2) || index == count - 1)
-    } else {
-        true
-    }
-}
-
-/// How many leading arguments of `name` give the collation of the result: the others are numbers
-/// (`left(str, len)` takes its collation from `str` alone, even when `len` is written
-/// `collate(2, utf8_lcase)`, which Spark casts to an integer).
-fn collation_args(name: &str, n: usize) -> usize {
-    if [
-        "left",
-        "right",
-        "repeat",
-        "substring",
-        "substr",
-        "format_string",
-        "printf",
-        // The Tuple sketch aggregates hash their key; the mode string is parsed apart from it.
-        "tuple_sketch_agg_double",
-        "tuple_sketch_agg_integer",
-    ]
-    .iter()
-    .any(|f| name.eq_ignore_ascii_case(f))
-    {
-        1.min(n)
-    } else {
-        n
-    }
-}
-
 /// Whether a lookup in a map compares keys of a collated type (`m[k]`, `element_at`): the
 /// key compare is bytes until unit 3b, so only array indexing and plain-key maps are exempt.
 fn map_lookup_compares_collation(kids: &[Bound]) -> bool {
@@ -527,7 +478,8 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
         ExprNode::Function(f)
             if {
                 let lower = f.name.to_ascii_lowercase();
-                INSPECTS.contains(&lower.as_str()) || binary_result(&lower, f.args.len())
+                INSPECTS.contains(&lower.as_str())
+                    || (binary_result(&lower, f.args.len()) && !keeps_arg_collation(&lower))
             } =>
         {
             // `collation(x)` and `typeof(x)` return an ordinary string, and so do the
@@ -539,7 +491,7 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
             if INSPECTS.contains(&f.id.name()) || {
                 let mut count = 0;
                 e.for_each_child(&mut |_| count += 1);
-                binary_result(f.id.name(), count)
+                binary_result(f.id.name(), count) && !keeps_arg_collation(f.id.name())
             } =>
         {
             Some((memo.default, Strength::Default))
@@ -625,6 +577,8 @@ enum RwArg {
     /// The pattern argument through `__like_fold_pattern(mode, _, escape)`: the escape (the second index)
     /// is read off the pattern as written before the literals fold.
     LikeFoldPatternKid(usize, usize, i32),
+    /// The pattern argument with `(?i)` in front (Spark: `CASE_INSENSITIVE | UNICODE_CASE` over `UTF8_LCASE`).
+    CaseInsensitiveKid(usize),
     /// An integer constant.
     Int(i32),
 }
@@ -684,6 +638,10 @@ fn collated_rewrite(name: &str, n: usize, c: Collation) -> Option<Option<Rewrite
             }
             ("like", args)
         }
+        ("regexp_count", 2) if lcase && !rtrim => (
+            "regexp_count",
+            vec![RwArg::Kid(0), RwArg::CaseInsensitiveKid(1)],
+        ),
         ("replace" | "translate", 3) if !lcase => return Some(None),
         ("replace", 3) => (
             "__replace_lcase",
@@ -1079,7 +1037,10 @@ impl Resolver<'_> {
                 if let (Some(own), Some(want)) = (own, chosen)
                     && own != want
                     && literal
-                    && !matches!(name.as_str(), "btrim" | "nvl2" | "like" | "ilike")
+                    && !matches!(
+                        name.as_str(),
+                        "btrim" | "nvl2" | "like" | "ilike" | "regexp_count"
+                    )
                     && !matches!(
                         name.as_str(),
                         "encode" | "decode" | "to_binary" | "try_to_binary"
@@ -1905,6 +1866,21 @@ impl Resolver<'_> {
                     b.shown = Some(shown);
                     b
                 }
+                RwArg::CaseInsensitiveKid(i) => {
+                    let k = &kids[i];
+                    let b = if is_string(k.ty.data_type.as_ref()) {
+                        self.plain_string(k, e.origin, cx)?
+                    } else {
+                        k.clone()
+                    };
+                    let prefix = Expr::new(ExprNode::Literal(Literal::String("(?iu)".into())));
+                    let call = Expr::function("concat", vec![prefix, (*b.expr).clone()]);
+                    let call = call.with_origin(e.origin);
+                    let shown = b.shown();
+                    let mut b = self.expr(&Arc::new(call), cx)?;
+                    b.shown = Some(shown);
+                    b
+                }
                 RwArg::Int(v) => {
                     let lit =
                         Expr::new(ExprNode::Literal(Literal::Integer(v))).with_origin(e.origin);
@@ -1934,7 +1910,10 @@ impl Resolver<'_> {
     ) -> Result<(Option<Collation>, bool), AnalysisError> {
         // `LIKE`/`ILIKE` (Spark 4.1 to 4.3 runs, `tests/fixtures/spark-*/like-lcase.json`) match by the
         // collation of the value operand alone: `'Ab' LIKE 'a%' COLLATE UTF8_LCASE` is false.
-        if matches!(name, "like" | "ilike") && matches!(n, 2 | 3) {
+        // `regexp_count` takes its case flags from its subject alone too (Spark's `RegExpExtractAll.subject`).
+        if (matches!(name, "like" | "ilike") && matches!(n, 2 | 3))
+            || (name == "regexp_count" && n == 2)
+        {
             match kids[0].ty.data_type.as_ref() {
                 Some(DataType::CollatedString(c)) => return Ok((Some(*c), false)),
                 Some(DataType::String) => return Ok((Some(Collation::UTF8_BINARY), false)),

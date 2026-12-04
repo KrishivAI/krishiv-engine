@@ -358,6 +358,26 @@ fn values_keep_their_type_and_their_own_token() {
         rows(&s, "EXECUTE IMMEDIATE 'SELECT typeof(?)' USING ARRAY(1)"),
         [["array<int>"]]
     );
+    // Arrays and maps travel with their types (goldens execute-immediate, 4.2.0 and 4.3.0).
+    assert_eq!(
+        rows(
+            &s,
+            "EXECUTE IMMEDIATE 'SELECT typeof(?), CAST(? AS STRING)' USING ARRAY(ARRAY(1, 2), ARRAY(3)), ARRAY(1, 2, 3)"
+        ),
+        [["array<array<int>>", "[1, 2, 3]"]]
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "EXECUTE IMMEDIATE 'SELECT typeof(:m), CAST(:m AS STRING)' USING MAP(1, 'one', 2, 'two') AS m"
+        ),
+        [["map<int,string>", "{1 -> one, 2 -> two}"]]
+    );
+    // Types the text cannot carry exactly are refused.
+    assert_eq!(
+        class(&s, "EXECUTE IMMEDIATE 'SELECT ?' USING STRUCT(1)"),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
 }
 
 #[test]

@@ -9,7 +9,7 @@ Pick the form that matches how you will use Krishiv.
 | You want | Install | Page |
 |---|---|---|
 | The engine inside your Python program | `pip install krishiv` | [Quickstart](quickstart.md) |
-| A server for PySpark, JDBC or ADBC clients | the Docker image (Spark Connect, Flight SQL, Delta, Iceberg), or the `krishiv` binary (Spark Connect only) | [Deployment](../guides/deploy.md) |
+| A server for PySpark, JDBC or ADBC clients | the Docker image or the `krishiv` binary (Spark Connect, Flight SQL, Delta, Iceberg REST, cloud stores) | [Deployment](../guides/deploy.md) |
 | The `krishiv sql` shell | the `krishiv` binary | [Run SQL from the command line](../guides/run-sql-from-the-command-line.md) |
 | Krishiv from Rust | `cargo add krishiv` | [Rust reference](../reference/rust/index.md) |
 
@@ -60,8 +60,10 @@ pip install krishiv-compat        # or: pip install krishiv
 To connect to a running Krishiv server from stock PySpark you need only the thin client, not Krishiv:
 
 ```bash
-pip install pyspark-client
+pip install pyspark-client "pandas<3"
 ```
+
+The `pandas<3` pin keeps the client from warning about an unsupported pandas; the warning comes from the client, not from Krishiv.
 
 ## Docker
 
@@ -81,6 +83,54 @@ it starts; see [Securing a single-node server](../guides/single-node-server-secu
 
 Each release attaches the `krishiv` binary to its [GitHub release](https://github.com/KrishivAI/krishiv-engine/releases),
 with a `.sha256` file for each, an SBOM and a build provenance attestation.
+
+From 0.3.1 the quickest way is the install script (until that release, krishiv.ai does not serve it; download by
+hand as below). It picks the build for your machine (Linux x86-64 and aarch64, macOS arm64 and, when the release has it, x86-64; on
+x86-64 Linux the `krishiv-compat` build when the CPU lacks AVX2), downloads it and `SHA256SUMS` from the release, checks the
+checksum and only then installs `krishiv` into `~/.local/bin`:
+
+```bash
+curl -fsSL https://krishiv.ai/install.sh | sh
+```
+
+| Variable | Effect |
+|---|---|
+| `KRISHIV_VERSION` | Release to install, for example `0.3.1` (default: the latest) |
+| `KRISHIV_INSTALL_DIR` | Directory for the binary (default: `$HOME/.local/bin`) |
+| `KRISHIV_COMPAT=1` | Install the `krishiv-compat` build even on a CPU that could run the fast one |
+| `KRISHIV_NO_ATTEST=1` | Skip the build attestation check; the checksum is still verified |
+| `KRISHIV_BASE_URL` | Download the binary and `SHA256SUMS` from this URL, for a mirror of one release's files |
+
+`--version 0.3.1` (or `KRISHIV_VERSION`) picks a release and `--dry-run` shows what would happen without changing anything:
+`curl -fsSL https://krishiv.ai/install.sh | sh -s -- --dry-run`. When a current GitHub CLI (`gh`) is installed
+and logged in, the script also verifies the build attestation and installs nothing if the check fails
+(`KRISHIV_NO_ATTEST=1` skips it); with an older or logged-out `gh` it says that the attestation was not checked. On Windows, once the Windows build is in a
+release, `irm https://krishiv.ai/install.ps1 | iex` downloads it, checks it against `SHA256SUMS` and installs it; it
+does not check the attestation and has no flags (set `KRISHIV_VERSION`, `KRISHIV_INSTALL_DIR` or `KRISHIV_DRY_RUN=1`).
+
+The script installs nothing, and says what to use instead, where there is no build for the machine:
+
+- Alpine and other musl systems: `pip install krishiv` (the musllinux wheel), the Docker image or a glibc
+  distribution.
+- An Intel Mac, for a release without a macOS x86-64 build: `cargo install krishiv-cli`. A shell running under
+  Rosetta on Apple Silicon gets the arm64 build.
+- A system where the downloaded binary does not start (an older glibc, for example): an earlier install stays as
+  it was.
+
+An install replaces `krishiv` in the target directory in one step, so running the script again upgrades or
+downgrades it. When that directory is not on `PATH`, the script prints the `export PATH=...` line to add; it never
+edits a shell start-up file and never uses `sudo`.
+
+To uninstall, run the script with `--uninstall` (add `--dry-run` to see which file it would remove). It removes the
+one file it installed, from `KRISHIV_INSTALL_DIR` if you set that for the install:
+
+```bash
+curl -fsSL https://krishiv.ai/install.sh | sh -s -- --uninstall
+```
+
+`sh -s -- --help` lists the flags.
+
+To download by hand instead:
 
 <!-- BINARIES: replace with the final asset names and the install one-liners from the binaries workflow (sonnet-8): Linux x86-64 and aarch64 (gnu and musl), macOS arm64 and x86-64, Windows x86-64. Verify the checksum and the attestation command. -->
 
@@ -123,12 +173,12 @@ Python 3.11 to 3.14 on every platform with a wheel. A platform marked pending sh
 | Artifact | Delta tables | Iceberg tables | Arrow Flight SQL | Cloud stores (`s3://` ...) |
 |---|---|---|---|---|
 | Docker image | yes | yes | yes | yes |
-| `krishiv` release binary (`server`, `ui`) | no | no | no | no |
-| Python wheel | yes | no | no | yes |
+| `krishiv` release binary | yes | yes | yes | yes |
+| Python wheel | yes | yes, from 0.3.1 (the 0.3.0 wheel: no) | no | yes |
 
-The release binary refuses a Delta table with `DATA_SOURCE_NOT_FOUND`; `pip install krishiv` reads and writes Delta
-tables. For Iceberg tables or ADBC and JDBC clients, use the Docker image or build the `krishiv` binary from source with
-the `catalog-iceberg-rest` (Iceberg REST catalogs in the server) and `flight-sql` features, plus `delta` for Delta tables.
+The 0.3.0 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no
+`oidc`, no Kafka); a build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). The Python wheel
+has no Flight SQL. A source build gets the same set with those cargo features.
 
 ## Check the install
 
