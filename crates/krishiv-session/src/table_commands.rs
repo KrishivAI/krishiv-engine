@@ -751,81 +751,6 @@ impl Session {
         self.empty_frame().await
     }
 
-    /// The name a temporary view is created under: one part, or from Spark 4.2 on the view of
-    /// `session.view` or `system.session.view`.
-    fn own_temp_view_name<'n>(&self, parts: &'n [String]) -> Option<&'n str> {
-        match parts {
-            [name] => Some(name),
-            _ if self.session_qualifier() => crate::catalog::session_view_name(parts),
-            _ => None,
-        }
-    }
-
-    /// Whether `v` is a `CREATE TEMPORARY VIEW .. AS query` whose session-qualified name the
-    /// parser's short form did not take (quoted, or written as `IDENTIFIER(..)`), with no clause
-    /// that form lacks.
-    fn is_requalified_temp_view(
-        &self,
-        v: &CreatePermanentView,
-        env: &QueryEnv,
-    ) -> Result<bool, KrishivError> {
-        let plain = v.temporary
-            && v.query.is_some()
-            && !v.if_not_exists
-            && !v.partitioned_on
-            && v.collation.is_none()
-            && v.comment.is_none()
-            && v.options.is_empty()
-            && v.tblproperties.is_empty()
-            && v.schema_binding.is_none()
-            && v.security.is_none();
-        if !plain {
-            return Ok(false);
-        }
-        let parts = crate::access::ddl_parts(&v.name, env)?;
-        Ok(parts.len() > 1 && self.own_temp_view_name(&parts).is_some())
-    }
-
-    /// `CREATE [OR REPLACE] [GLOBAL] TEMPORARY VIEW name [(columns)] AS query` read as a full view
-    /// statement: a global view, kept in `global_temp`, or a session-qualified temporary one.
-    async fn create_named_temp_view(
-        &self,
-        v: &CreatePermanentView,
-        env: &QueryEnv,
-        ids: &[krishiv_sql::ast::Span],
-    ) -> Result<DataFrame, KrishivError> {
-        let parts = crate::access::ddl_parts(&v.name, env)?;
-        let (Some(query), Some(name)) = (&v.query, self.own_temp_view_name(&parts)) else {
-            return Err(unsupported("qualified global temporary views"));
-        };
-        let columns = v
-            .columns
-            .iter()
-            .map(|c| match &c.name {
-                ColumnName::Ident(name) => Ok(ViewColumn {
-                    name: name.clone(),
-                    comment: c.comment.clone(),
-                    span: c.span,
-                }),
-                _ => Err(unsupported("IDENTIFIER() column names in views")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let view = CreateView {
-            or_replace: v.or_replace,
-            if_not_exists: v.if_not_exists,
-            name: Ident {
-                value: name.to_owned(),
-                quoted: false,
-                span: v.span,
-            },
-            columns,
-            collation: None,
-            query: query.clone(),
-            span: v.span,
-        };
-        self.create_temp_view(&view, v.global, ids, None).await
-    }
-
     /// `CREATE TEMPORARY VIEW name (col type, ...) USING format [OPTIONS (...)]`: a read of the
     /// format's files (the `path` option), typed by the declared columns. Nothing is read until a
     /// query uses the view.
@@ -1998,6 +1923,7 @@ use options::options_of;
 mod tests;
 
 mod namespace_names;
+mod temp_view_names;
 pub(crate) use namespace_names::nested_namespace;
 mod owned_directory;
 pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
