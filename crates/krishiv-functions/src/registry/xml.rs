@@ -78,7 +78,7 @@ fn from_xml(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
             }
             // Spark's `XmlToStructs` is always nullable (a document that
             // does not parse is a row of NULLs, but the node stays nullable).
-            Ok(ArgType::new(struct_type, true))
+            Ok(ArgType::new(struct_type.as_nullable(), true))
         }
         _ => Err(not_a_schema()),
     }

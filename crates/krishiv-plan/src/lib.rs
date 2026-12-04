@@ -119,6 +119,7 @@
 //! | `ResolvedExpr::Alias` | R | - | - |
 //! | `ResolvedExpr::Field` | R | - | - |
 //! | `ResolvedExpr::StateInput` | R | - | - |
+//! | `ResolvedExpr::FinalizeState` | R | - | - |
 //! | `ResolvedExpr::EvalMode` | R | - | - |
 //!
 //! `ReadSource::Local` (Spark's `LocalRelation`, see [`LocalRelation`]) is a
@@ -183,7 +184,7 @@ pub use function::{
 pub use literal::{DayTimeField, Literal, YearMonthField};
 pub use local::LocalRelation;
 pub use origin::{Origin, PlanId, SourceId, Span};
-pub use partial::partial_state_columns;
+pub use partial::{contains_finalize_state, partial_state_columns};
 pub use pivot_build::grouped_pivot;
 pub use select_generators::{select_with_generators, with_column_generator};
 /// The call lowering gives a generator for `UNNEST(arrays)` in `FROM`; the analyzer expands it
@@ -198,12 +199,27 @@ pub const GENERATE_QUALIFIER_PREFIX: &str = "__krishiv_generate_";
 /// that alias among the select list's lateral column aliases, a name list or none it does not.
 pub const GENERATE_ALIAS_SUFFIX: &str = "_alias";
 
+/// Ends the qualifier of a generator written with a name list (`posexplode(..) AS (p, v)`): its
+/// columns are named by the query, so an input column of the same name is read first.
+pub const GENERATE_NAMES_SUFFIX: &str = "_names";
+
 /// The qualifier of the columns the select-list generator at `index` adds; `aliased` when it was
 /// written with one alias.
 #[must_use]
 pub fn generate_qualifier(index: usize, aliased: bool) -> String {
     let suffix = if aliased { GENERATE_ALIAS_SUFFIX } else { "" };
     format!("{GENERATE_QUALIFIER_PREFIX}{index}{suffix}")
+}
+
+/// As [`generate_qualifier`], for a generator written with a name list when `listed`.
+#[must_use]
+pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> String {
+    let base = generate_qualifier(index, aliased);
+    if listed {
+        format!("{base}{GENERATE_NAMES_SUFFIX}")
+    } else {
+        base
+    }
 }
 
 pub use plan::{
