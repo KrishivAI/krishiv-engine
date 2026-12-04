@@ -23,7 +23,9 @@ from itertools import permutations
 from pathlib import Path
 
 # git commit's short options that take no argument (`-S` takes an optional one).
-FLAGS = "asqveS"
+# `-p` (interactive) and `-z` (implies `--dry-run`) are left out: neither makes a
+# commit from an unattended command.
+FLAGS = "asqveSio"
 # Short options that take an argument, which may be attached to the cluster.
 WITH_ARGUMENT = "mFCct"
 MAX_PREFIX = 3
