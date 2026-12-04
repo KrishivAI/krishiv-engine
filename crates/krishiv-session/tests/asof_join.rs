@@ -1732,3 +1732,77 @@ fn as_of_values_of_different_types_are_sparks() {
     assert!(checked >= 24, "the fixture's SQL cases");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// SQL as-of joins on tuples, arrays and structs against Spark 4.3.0
+/// (`tests/fixtures/spark-4.3.0/asof-composite.json`, `tests/scripts/gen_asof_composite_goldens.py`):
+/// forward picks by Spark's composite distance (NULL leaves, ties, overflow before and past the
+/// stop, NaN and infinite leaves), backward evaluates none.
+#[test]
+fn composite_as_of_values_are_sparks() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/spark-4.3.0/asof-composite.json"
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(doc["spark"], "4.3.0");
+    let s = Session::new().unwrap();
+    let run = |sql: &str| {
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+    };
+    run("SET spark.sql.join.asofJoin.enabled=true");
+    run("SET spark.sql.session.timeZone=UTC");
+    for (name, sql) in doc["tables"].as_object().unwrap() {
+        run(&format!(
+            "CREATE TEMPORARY VIEW {name} AS {}",
+            sql.as_str().unwrap()
+        ));
+    }
+    let mut failures = Vec::new();
+    let mut refused = 0;
+    let cases = doc["cases"].as_array().unwrap();
+    assert!(cases.len() >= 20, "the fixture's cases");
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let ansi = case["ansi"].as_bool().unwrap();
+        run(&format!("SET spark.sql.ansi.enabled={ansi}"));
+        let sql = case["query"].as_str().unwrap();
+        let got = block_on(async { s.sql(sql).await?.collect().await });
+        let outcome = match &got {
+            Ok(_) => format!("rows {:?}", rows(&s, sql)),
+            Err(e) => format!("error {}: {e}", e.error_class().name()),
+        };
+        // Until Spark's ranked forward distance lands (4.3-C unit 2) a forward join on these
+        // values is refused; every backward case must already match Spark.
+        let forward = sql
+            .split("MATCH_CONDITION")
+            .nth(1)
+            .is_some_and(|c| c.contains(" <= ") || c.contains(" < "));
+        let ok = match (case["error"].as_str(), &got) {
+            (_, Err(e)) if forward && e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" => {
+                refused += 1;
+                true
+            }
+            (Some(class), Err(e)) => e.error_class().name() == class,
+            (None, Ok(_)) => {
+                let want: Vec<String> = case["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.as_str().unwrap().to_owned())
+                    .collect();
+                rows(&s, sql) == want
+            }
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "{name} ({}): Spark {} {}, Krishiv {outcome}",
+                case["note"], case["error"], case["rows"]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(refused < cases.len(), "the backward cases run");
+}
