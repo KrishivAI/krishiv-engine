@@ -45,6 +45,8 @@ impl Parser<'_> {
     /// fits after it ("missing"). Whether a token fits is decided by parsing
     /// the statement again with the edit made: it fits when the parse
     /// consumes it, and for a dropped token only when the wanted token is next.
+    /// A `Close::Extra` failure sets the `extra input` hint at the token in the
+    /// way (or the end of input) directly, with no re-parse.
     ///
     /// [`expect_closing`]: Parser::expect_closing
     #[inline(never)]

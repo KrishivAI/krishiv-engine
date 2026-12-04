@@ -1575,6 +1575,105 @@
    "error_class": "PARSE_SYNTAX_ERROR",
    "line": 1,
    "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 19,
+   "sql": "SELECT f(x => 1, a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 19,
+   "sql": "SELECT f(x => 1, 2 b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 19,
+   "sql": "SELECT f(a, x => 1 b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 24,
+   "sql": "SELECT f(x => 1, y => a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "end of input",
+    "hint": ": extra input end of input"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(x => 1, a"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "end of input",
+    "hint": ": extra input end of input"
+   },
+   "parses": false,
+   "pos": 18,
+   "sql": "SELECT f(a, x => b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "end of input",
+    "hint": ""
+   },
+   "parses": false,
+   "pos": 15,
+   "sql": "SELECT f(x => a"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ""
+   },
+   "parses": false,
+   "pos": 16,
+   "sql": "SELECT f(x => a b"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
+    "error": "'b'",
+    "hint": ": extra input 'b'"
+   },
+   "parses": false,
+   "pos": 19,
+   "sql": "SELECT f(x => 1, a b)"
+  },
+  {
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "line": 1,
+   "message_parameters": {
     "error": "'AS'",
     "hint": ": extra input 'AS'"
    },

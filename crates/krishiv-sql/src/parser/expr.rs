@@ -1561,11 +1561,16 @@ impl Parser<'_> {
         // its prediction: alone it gives no hint; beside another argument, and after DISTINCT or
         // ALL beside another argument of any kind, the token in the way is extra whatever
         // follows it (`f(x, 1 + a b c`, `f(x, 1 + a AS b`, `f(DISTINCT x, a b`: extra 'b'/'AS'),
-        // and so is the end of input (`f(a, 1 + b`, `f(DISTINCT x, a`).
-        let simple = |a: &FunctionArg| match &a.expr.kind {
-            ExprKind::Column(parts) => parts.len() == 1,
-            ExprKind::Literal(_) => true,
-            _ => false,
+        // and so is the end of input (`f(a, 1 + b`, `f(DISTINCT x, a`). A named argument
+        // (`x => 1`) is never simple, whatever its value: `f(x => a b` gives no hint and
+        // `f(x => 1, a b`, `f(a, x => b` extra input (Spark 4.2.0 runs).
+        let simple = |a: &FunctionArg| {
+            a.name.is_none()
+                && match &a.expr.kind {
+                    ExprKind::Column(parts) => parts.len() == 1,
+                    ExprKind::Literal(_) => true,
+                    _ => false,
+                }
         };
         let all_simple = args.iter().all(simple);
         let at_end = self.pos >= self.toks.len();
