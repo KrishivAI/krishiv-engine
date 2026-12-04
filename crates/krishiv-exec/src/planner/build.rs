@@ -412,9 +412,10 @@ impl<'a> Planner<'a> {
                 keys,
                 aggregates,
                 states,
+                merged,
             } => {
                 let input = self.plan(input)?;
-                self.partial_aggregate(input, keys, aggregates, states)
+                self.partial_aggregate(input, keys, aggregates, states, *merged)
             }
             PlanNode::Join {
                 left,

@@ -67,7 +67,8 @@ def test_adapter_run_and_timed_run(engine: KrishivEngine):
     assert engine.timed_run(q("select 1")) == (2, 0.125)
     assert engine.run(q("select 1")) == [(1, "x"), (2, "y")]
     assert engine.config()["threads"] == 2
-    assert engine.build_info()["allocator"] == "mimalloc"
+    # The fake runner prints no build fields for --build-info, so its allocator is not known.
+    assert engine.build_info()["allocator"] == "unknown"
 
 
 def test_adapter_error_crash_and_restart(engine: KrishivEngine):
