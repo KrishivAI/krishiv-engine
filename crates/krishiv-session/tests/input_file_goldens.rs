@@ -39,6 +39,26 @@ fn fixture() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// Text the cases look for in a file path (`input_file_name() LIKE '%a1%'`, `contains(input_file_name(), 'a1')`):
+/// it must name the file, so the data directory's own path may not hold it.
+const PATH_PROBES: &[&str] = &["a1", "a2", "b1"];
+
+/// A temporary data directory, canonical, whose path holds none of [`PATH_PROBES`]. A random name such as
+/// `/tmp/.tmp55Efa1` would make `LIKE '%a1%'` match every file under it.
+fn data_dir() -> (tempfile::TempDir, PathBuf) {
+    for _ in 0..1000 {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let text = root.to_string_lossy();
+        if !PATH_PROBES.iter().any(|p| text.contains(p)) {
+            return (dir, root);
+        }
+    }
+    panic!(
+        "the temporary directory's path holds one of {PATH_PROBES:?}: set TMPDIR to another directory"
+    );
+}
+
 /// Writes the rows of `sql` as the one file `<root>/<dir>/<name>`.
 fn one(s: &Session, root: &Path, sql: &str, format: &str, dir: &str, name: &str) {
     let tmp = root.join(format!("_tmp_{name}"));
@@ -401,9 +421,8 @@ fn check(s: &Session, root: &Path, sizes: &Sizes, case: &Value, any_of: Option<&
 #[test]
 fn input_file_functions_match_spark() {
     let g = fixture();
-    let dir = tempfile::tempdir().unwrap();
     // The fixture's paths print `<root>` for Spark's data directory: ours, canonical (no symlinked temp dir).
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = data_dir();
     let s = Session::new().unwrap();
     setup(&s, &root);
     let sizes = Sizes::new(&g, &root);
@@ -439,8 +458,7 @@ fn input_file_functions_match_spark() {
 /// A session with the views `a` (`a1.parquet`: ids 1, 2; `a2.parquet`: id 3) and `b` (`b1.parquet`: ids 1, 10),
 /// for the Krishiv-authored cases below (no Spark run behind them; each states the rule it follows).
 fn small() -> (tempfile::TempDir, PathBuf, Session) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (dir, root) = data_dir();
     let s = Session::new().unwrap();
     let ints = |v: &[i32]| {
         let rows: Vec<String> = v.iter().map(|i| format!("({i})")).collect();
