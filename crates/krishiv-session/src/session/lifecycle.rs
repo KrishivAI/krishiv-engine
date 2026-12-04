@@ -622,6 +622,28 @@ impl Session {
         self.with_options(options)?.sql_command(query).await
     }
 
+    /// [`Self::sql_command_with`] of `query` with its parameter markers bound to `args`
+    /// ([`Self::bind_sql_args`]; Spark Connect's parameterised `SqlCommand`). `${name}` is
+    /// substituted once, before the binding, as Spark's parser does.
+    ///
+    /// # Errors
+    /// As [`Self::bind_sql_args`] and [`Self::sql_command_with`].
+    #[cfg(feature = "unstable-ir")]
+    pub async fn sql_command_bound(
+        &self,
+        query: &str,
+        args: &krishiv_plan::SqlArgs,
+        options: crate::QueryOptions,
+    ) -> Result<crate::SqlOutcome, KrishivError> {
+        let bound = self.bind_sql_args(query, args)?;
+        let session = self.with_options(options)?;
+        let ran = session.sql_ran(&bound, false, super::Substitution::Done);
+        Ok(match ran.await?.into_frame()? {
+            (df, false) => crate::SqlOutcome::Query(df),
+            (df, true) => crate::SqlOutcome::Command(df),
+        })
+    }
+
     /// A handle of this session whose queries carry the request tags `tags` (Spark Connect's
     /// `addTag`: [`crate::QueryOptions::tags`], cancelled together by [`Session::interrupt_tag`]).
     /// Every frame made through the handle keeps them for its actions.
@@ -670,7 +692,11 @@ impl Session {
         options: crate::QueryOptions,
     ) -> Result<SqlQuery, KrishivError> {
         Ok(
-            match self.with_options(options)?.sql_ran(query, true).await? {
+            match self
+                .with_options(options)?
+                .sql_ran(query, true, super::Substitution::Due)
+                .await?
+            {
                 super::Ran::Frame(df, _) => SqlQuery::Query(df),
                 super::Ran::NotAQuery(class) => SqlQuery::NotAQuery(class),
             },

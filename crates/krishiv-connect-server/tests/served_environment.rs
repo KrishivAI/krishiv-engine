@@ -8,7 +8,6 @@
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
-use krishiv_connect::proto::v4_3::expression::ExprType;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -17,6 +16,7 @@ use krishiv_common::config::Config;
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
+use krishiv_connect::proto::v4_3::expression::ExprType;
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
 use krishiv_connect_server::{
@@ -368,5 +368,43 @@ fn one() -> pb::Expression {
             literal_type: Some(pb::expression::literal::LiteralType::Integer(1)),
             ..Default::default()
         })),
+    }
+}
+
+/// `spark.sql(sql, args=[1])` as the command PySpark sends.
+fn command_with_args(sql: &str) -> pb::Plan {
+    let command = pb::SqlCommand {
+        input: Some(pb::Relation {
+            common: None,
+            rel_type: Some(RelType::Sql(pb::Sql {
+                query: sql.to_owned(),
+                pos_arguments: vec![one()],
+                ..Default::default()
+            })),
+        }),
+        ..Default::default()
+    };
+    plan_of(OpType::Command(Box::new(pb::Command {
+        command_type: Some(pb::command::CommandType::SqlCommand(Box::new(command))),
+    })))
+}
+
+// Spark's parser substitutes a statement once. A second pass would read the `${my.b}` the first
+// one wrote from a `$` value and the text after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connect_command_is_substituted_once_with_and_without_arguments() {
+    let (channel, _stop) = start(&[]).await;
+    config_set(&channel, "my.a", "$").await.expect("set");
+    config_set(&channel, "my.b", "x").await.expect("set");
+    let create = |view: &str| {
+        format!("CREATE OR REPLACE TEMPORARY VIEW {view} AS SELECT '${{my.a}}{{my.b}}' AS s")
+    };
+    for (view, plan) in [
+        ("plain", command(&create("plain"))),
+        ("bound", command_with_args(&create("bound"))),
+    ] {
+        run(&channel, plan).await.expect("view");
+        let got = run(&channel, query(&format!("SELECT s FROM {view}"))).await;
+        assert_eq!(got.expect("query"), "${my.b}", "{view}");
     }
 }

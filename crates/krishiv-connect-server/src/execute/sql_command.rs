@@ -24,7 +24,9 @@ use krishiv_connect::proto::v4_3::execute_plan_response::{
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::plan::compressed_operation::OpType as CompressedOpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
-use krishiv_connect::translate::{sql_command_relation, sql_has_parameters, translate_relation};
+use krishiv_connect::translate::{
+    TranslateConf, Variables, sql_command_relation, sql_has_parameters, translate_relation,
+};
 use krishiv_plan::PlanNode;
 use krishiv_session::{QueryOptions, Session, SqlOutcome};
 
@@ -112,20 +114,23 @@ pub(super) async fn run(
             "a SQL command did not translate to a SQL relation",
         ));
     };
-    let mut query = sql.query.clone();
-    if sql_has_parameters(sql) {
+    let outcome = if sql_has_parameters(sql) {
         // The values are written into the text that runs now. The relation answered keeps its
         // arguments, as Spark's does, so each later analysis binds them under its own settings.
-        let plan = translate_relation(&relation, &super::translate_conf(session))?;
-        let PlanNode::Sql { query: text, args } = &plan.root().node else {
+        // The text is translated as written: `sql_command_bound` substitutes it, once.
+        let conf = TranslateConf {
+            variables: Variables::default(),
+            ..super::translate_conf(session)
+        };
+        let plan = translate_relation(&relation, &conf)?;
+        let PlanNode::Sql { query, args } = &plan.root().node else {
             return Err(internal("a SQL relation did not translate to SQL text"));
         };
-        // The translation and `bind_sql_args` substitute `${..}` and the run below substitutes
-        // again, which changes nothing: substitution is recursive, leaves unknown names, and a
-        // bound value's `$` is written as an escape.
-        query = session.bind_sql_args(text, args)?;
-    }
-    match session.sql_command_with(&query, options).await? {
+        session.sql_command_bound(query, args, options).await?
+    } else {
+        session.sql_command_with(&sql.query, options).await?
+    };
+    match outcome {
         SqlOutcome::Query(_) => Ok(Answer {
             relation,
             is_command: false,
