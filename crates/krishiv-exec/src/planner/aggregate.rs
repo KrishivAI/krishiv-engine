@@ -476,8 +476,17 @@ impl Planner<'_> {
 /// batches, no fan-in).
 fn scan_column(node: &PhysNode, column: usize) -> bool {
     match node {
+        // Only Parquet declares row-group statistics (§1): a file read of
+        // another format is no candidate. A table by name is resolved at
+        // run time, whose `sorted_bounds` then says why it is off.
         PhysNode::Scan(scan) => {
-            scan.decided.is_none() && scan.projection.get(column).is_some_and(|p| p.0.len() == 1)
+            let other_format = matches!(
+                &scan.scan.source,
+                krishiv_plan::ReadSource::Files { format, .. } if !format.eq_ignore_ascii_case("parquet")
+            );
+            !other_format
+                && scan.decided.is_none()
+                && scan.projection.get(column).is_some_and(|p| p.0.len() == 1)
         }
         PhysNode::Filter { input, .. } => scan_column(input, column),
         PhysNode::Project { input, items, .. } => match items.get(column) {
