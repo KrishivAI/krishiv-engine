@@ -60,17 +60,29 @@ fn sorted_plan(
     bounds: Option<Arc<SortedBounds>>,
     spill: Option<SpillScope>,
 ) -> (Arc<dyn ExecNode>, Arc<HashAggregate>) {
+    plan_of(rows, bounds, sorted_spec(spill), |_| Weights::Const(1))
+}
+
+/// [`sorted_plan`] with `spec`, batch `i` carrying `weight(i)`.
+fn plan_of(
+    rows: &[(Option<i64>, i64)],
+    bounds: Option<Arc<SortedBounds>>,
+    spec: AggregateSpec,
+    weight: impl Fn(usize) -> Weights,
+) -> (Arc<dyn ExecNode>, Arc<HashAggregate>) {
     let s = input_schema();
     let batches = rows
         .chunks(BATCH)
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
             let k = i64s(&c.iter().map(|r| r.0).collect::<Vec<_>>());
             let v = i64s(&c.iter().map(|r| Some(r.1)).collect::<Vec<_>>());
-            Batch::new(RecordBatch::try_new(Arc::clone(&s), vec![k, v]).unwrap())
+            let data = RecordBatch::try_new(Arc::clone(&s), vec![k, v]).unwrap();
+            Batch::with_weights(data, weight(i)).unwrap()
         })
         .collect();
     let scan = Arc::new(Scan(Arc::new(MemoryScan::try_new(s, batches).unwrap())));
-    let mut agg = HashAggregate::new(sorted_spec(spill)).unwrap();
+    let mut agg = HashAggregate::new(spec).unwrap();
     if let Some(cell) = bounds {
         agg = HashAggregate::with_sorted(agg, SortedRuns::new(cell, 0));
     }
@@ -318,4 +330,42 @@ async fn under_a_small_limit_runs_and_finished_rows_spill() {
     assert_eq!(got, want);
     assert!(sink_metric(&agg, "sorted_runs_committed") > 0);
     assert!(sink_metric(&agg, "sorted_held_spills") > 0);
+}
+
+#[tokio::test]
+async fn a_weighted_batch_counts_as_a_decrease() {
+    // The second batch of the first morsel carries weights: the morsel's
+    // pending runs and its remaining rows go to the hash table, scaled; the
+    // second morsel is on the run path again.
+    let rows = repeated(1..=8, 2);
+    let s = input_schema();
+    let spec = || {
+        spec(
+            &s,
+            vec![0],
+            vec![agg(Sum, 1, &s), agg(Count, 1, &s), agg(Avg, 1, &s)],
+        )
+    };
+    let weight = |i: usize| {
+        if i == 1 {
+            Weights::Column(Int64Array::from(vec![2, 3, 1, 2]))
+        } else {
+            Weights::Const(1)
+        }
+    };
+    let (hash, _) = plan_of(&rows, None, spec(), weight);
+    let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+    for slots in [1, 3] {
+        let (plan, agg) = plan_of(&rows, Some(cell(&[(1, 4), (5, 8)])), spec(), weight);
+        assert_eq!(
+            run_sorted(plan, slots, 1 << 30).await.unwrap(),
+            want,
+            "{slots} drivers"
+        );
+        assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 1);
+        // 6 and 7 of the second morsel (5 and 8 are its ends).
+        assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 2);
+    }
+    // The weights reached the answer: key 3 is sum 3*2 + 3*3, count 5.
+    assert!(want.iter().any(|r| r.starts_with("3|15|5|")), "{want:?}");
 }
