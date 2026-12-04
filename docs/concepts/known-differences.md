@@ -618,10 +618,18 @@ tag, or made on another thread, is not cancelled by `spark.interruptTag(tag)`, a
 it after `removeTag`. Frames derived from it (`filter`, `select`, ...) keep it. In Spark, the tags are those of the
 thread that runs the action. `removeTag` of a tag the thread does not have does nothing, as in Spark 4.3.
 
-Global temporary views (`createGlobalTempView`, `CREATE GLOBAL TEMPORARY VIEW`) belong to the session that
-made them: another session, `spark.newSession()` included, does not see `global_temp.<name>`. In Spark they are
-shared by every session of the application. Sharing them across `newSession()` on a server would cross principals,
-so it stays per session.
+Global temporary views (`createGlobalTempView`, `CREATE GLOBAL TEMPORARY VIEW`) are shared by the sessions of one
+principal on an engine: `spark.newSession()`, a cloned session and every Spark Connect session of the same user read,
+replace and drop the same `global_temp.<name>`, as in Spark. In Spark they are shared by every session of the
+application, whoever runs it; Krishiv keeps a separate `global_temp` per principal, so on a server one user never
+sees, replaces or drops another user's global views. A view made from a DataFrame keeps the in-memory data it read
+(a `createDataFrame` table, a checkpoint), so another session reads it even after the first one drops its own names.
+
+A global view, and the in-memory data it pins, lives until it is dropped or replaced or the engine stops, as Spark's
+live until the application ends. It stays after every session of its principal has closed. Limit: a server does not
+yet bound or expire a principal's global views, so a user who makes global views over `createDataFrame` data and
+disconnects leaves that memory held, with no session to charge it to, until someone of that principal drops them or
+the server restarts.
 
 ## ORC files
 
@@ -730,8 +738,7 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   current catalog and namespace, and the session's artifacts (charged to the clone's
   `krishiv.connect.artifacts.maxBytes` and to `maxTotalBytes`; a copy that does not fit fails with
   `KRISHIV_ARTIFACT_LIMIT` and creates no session). Differences from Spark: Rust UDFs (`register_udf`) are shared
-  with the clone rather than copied; global temporary views are per session in Krishiv, so the clone gets a copy and
-  the two diverge (Spark shares them); cached relations are not copied (Spark's cache is shared by both sessions); a
+  with the clone rather than copied; cached relations are not copied (Spark's cache is shared by both sessions); a
   clone counts against `krishiv.connect.maxSessions` and `maxSessionsPerPrincipal` (`KRISHIV_SESSION_LIMIT`), which
   Spark does not check; a target id another principal holds answers `INVALID_HANDLE.SESSION_NOT_FOUND`; and a
   target created by a racing request while the clone is made fails with
