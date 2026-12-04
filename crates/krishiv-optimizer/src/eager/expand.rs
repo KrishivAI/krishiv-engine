@@ -138,6 +138,7 @@ impl<'a> Shape<'a> {
                 keys: keys.iter().map(column).collect(),
                 aggregates: calls.iter().map(|(c, _)| Arc::clone(c)).collect(),
                 states: states.clone(),
+                merged: false,
             })
             .with_origin(input.origin),
         );

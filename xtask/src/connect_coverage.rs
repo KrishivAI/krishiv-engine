@@ -84,7 +84,8 @@ fn render(json: &str) -> Result<String, String> {
          # Spark Connect coverage\n\n\
          Every arm of the `oneof` fields the Connect translator dispatches on, for the vendored protocol \
          version (Spark 4.3). A row that is `missing` or `out of scope` answers \
-         `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED` (SQLSTATE 56K00).\n",
+         `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED` (SQLSTATE 56K00), unless a \
+         `missing` row names its own refusal under Refused fields.\n",
     );
     for name in &order {
         let rs = &by_oneof[name];

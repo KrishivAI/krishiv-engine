@@ -27,8 +27,8 @@ use krishiv_common::error::{
     AllPartitionColumnsNotAllowed, ColumnNotDefinedInTable, ForbiddenOperation, InternalError,
     InvalidPartitionColumnDataType, InvalidPartitionOperationPartitionSchemaIsEmpty, KrishivError,
     KrishivUnsupportedFeature, LegacyErrorTemp1166, LegacyErrorTemp1167, LegacyErrorTemp1169,
-    LegacyErrorTemp1232, LegacyErrorTemp1237, LegacyErrorTemp1251, LegacyErrorTemp2036,
-    PartitionsAlreadyExist, PartitionsNotFound,
+    LegacyErrorTemp1232, LegacyErrorTemp1237, LegacyErrorTemp1251, LegacyErrorTemp1267,
+    LegacyErrorTemp2036, PartitionsAlreadyExist, PartitionsNotFound,
 };
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_plan::Literal;
@@ -616,19 +616,33 @@ impl Session {
         &self,
         r: &krishiv_sql::ast::Repair,
     ) -> Result<DataFrame, KrishivError> {
-        use krishiv_sql::ast::RepairAction;
         let env = self.query_env();
         let name = self.table_name(&r.table, &env)?;
-        let table = self.table_for_write(&name, "MSCK REPAIR TABLE", &env)?;
+        self.repair_resolved(&name, "MSCK REPAIR TABLE", r.action)
+            .await
+    }
+
+    /// The repair of an already resolved table; `operation` is how the statement names itself in errors
+    /// (`MSCK REPAIR TABLE`, or `ALTER TABLE RECOVER PARTITIONS`, which is the same command).
+    pub(crate) async fn repair_resolved(
+        &self,
+        name: &crate::table_commands::TableName,
+        operation: &str,
+        action: Option<krishiv_sql::ast::RepairAction>,
+    ) -> Result<DataFrame, KrishivError> {
+        use krishiv_sql::ast::RepairAction;
+        let env = self.query_env();
+        let name = name.clone();
+        let table = self.table_for_write(&name, operation, &env)?;
         // `RepairTableCommand` asks for partition columns before the partition provider.
         if table.layout.partition_columns.is_empty() {
             return Err(krishiv_common::error::NotAPartitionedTable {
-                operation: "MSCK REPAIR TABLE".to_owned(),
+                operation: operation.to_owned(),
                 table_ident_with_d_b: table_sql_id(&table),
             }
             .into());
         }
-        require_partition_provider(&table, "MSCK REPAIR TABLE")?;
+        require_partition_provider(&table, operation)?;
         // Its log entries and registrations do not interleave with a rename's or a drop's.
         let _ddl = self
             .state
@@ -637,7 +651,7 @@ impl Session {
             .partition_ddl(&table.location)
             .await;
         let table = self.fresh_entry(&table, &name)?;
-        if matches!(r.action, Some(RepairAction::Drop | RepairAction::Sync)) {
+        if matches!(action, Some(RepairAction::Drop | RepairAction::Sync)) {
             // A logged root still lists the files of a directory that is gone: they leave the log too, or every
             // read of the table would see them missing.
             // The log changes first: a failure leaves the catalog as it was, and a rerun finds the same partitions.
@@ -651,7 +665,7 @@ impl Session {
             self.relog_partitions(&table.location, &gone).await?;
             self.forget_missing_partitions(&name);
         }
-        if matches!(r.action, Some(RepairAction::Drop)) {
+        if matches!(action, Some(RepairAction::Drop)) {
             return self.empty_frame().await;
         }
         // Spark 4.2.0 fails on a missing table directory (an unclassified `FileNotFoundException`) rather than
@@ -1360,6 +1374,119 @@ impl Session {
         Ok(())
     }
 
+    /// `TRUNCATE TABLE name PARTITION (...)` (`TruncateTableCommand`, Spark 4.2.0): the data of every partition the
+    /// spec matches (a partial spec matches each sub-partition, any column may be left out) is deleted and the
+    /// partitions stay in the catalog; a full spec that matches nothing is `PARTITIONS_NOT_FOUND`, a partial one is a
+    /// no-op (`TruncateTableCommand`). The files go as `DROP PARTITION`'s do:
+    /// the commit log first, then the files it removed (without a log, the directories' contents).
+    pub(crate) async fn truncate_partitions(
+        &self,
+        table: &Arc<CatalogTable>,
+        name: &crate::table_commands::TableName,
+        spec: &PartitionSpec,
+        original: &str,
+    ) -> Result<(), KrishivError> {
+        let _ddl = self
+            .state
+            .catalog
+            .store
+            .partition_ddl(&table.location)
+            .await;
+        let fresh = self.fresh_entry(table, name)?;
+        let table = &fresh;
+        if !table.is_partitioned() {
+            return Err(LegacyErrorTemp1267 {
+                table_ident_with_d_b: table_sql_id(table),
+            }
+            .into());
+        }
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        let written = self.written_spec(spec, original).await?;
+        let values: Vec<(String, String)> = normalize_spec(table, &written, case_sensitive)?
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    v.unwrap_or_else(|| krishiv_io::partition::DEFAULT_PARTITION.to_owned()),
+                )
+            })
+            .collect();
+        let typed = self.alter_partition_spec(table, &values).await?;
+        let hit = |p: &CatalogPartition| typed.iter().all(|kv| p.spec.contains(kv));
+        let matched: Vec<CatalogPartition> = table
+            .layout
+            .partitions
+            .iter()
+            .filter(|p| hit(p))
+            .cloned()
+            .collect();
+        if matched.is_empty() {
+            if typed.len() != table.layout.partition_columns.len() {
+                return Ok(());
+            }
+            return Err(PartitionsNotFound {
+                partition_list: spec_text(&typed),
+                table_name: db_table(table),
+            }
+            .into());
+        }
+        for p in &matched {
+            if !resolves_in_place(&table.location, &p.location) {
+                return Err(unsupported(&format!(
+                    "TRUNCATE TABLE ... PARTITION of a partition whose directory {} does not resolve to its own path in the table",
+                    p.location.display()
+                )));
+            }
+            self.authorize_dir_for(&p.location, Privilege::Modify)
+                .await?;
+        }
+        self.forget_cached(name);
+        let moves: Vec<(PathBuf, Option<PathBuf>)> =
+            matched.iter().map(|p| (p.location.clone(), None)).collect();
+        let logged = table
+            .location
+            .join(krishiv_io::commit_log::LOG_DIR)
+            .is_dir();
+        let removed = self.relog_partitions(&table.location, &moves).await?;
+        let unable = |path: &Path| -> KrishivError {
+            LegacyErrorTemp2036 {
+                partition_path: path.display().to_string(),
+            }
+            .into()
+        };
+        let mut result = Ok(());
+        if !logged {
+            for p in &matched {
+                if let Ok(entries) = std::fs::read_dir(&p.location) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let done = if path.is_dir() {
+                            std::fs::remove_dir_all(&path)
+                        } else {
+                            std::fs::remove_file(&path)
+                        };
+                        if done.is_err() {
+                            result = Err(unable(&path));
+                        }
+                    }
+                }
+            }
+        }
+        for f in removed.iter().map(|f| table.location.join(&f.path)) {
+            match std::fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => result = Err(unable(&f)),
+            }
+        }
+        // The data changed even when a delete failed part way: the partitions stay, their statistics go.
+        let _ = self.swap_without(table, name, &|_| false);
+        self.state.catalog.store.bump();
+        self.forget_cached(name);
+        self.forget_column_stats(name);
+        result
+    }
+
     /// Swaps `name`'s catalog entry for one without the partitions `hit` matches and without column statistics,
     /// against a fresh entry each try (a concurrent change of another part of the entry is kept), as long as the
     /// entry is still `table`'s (same creation time and location, still partitioned).
@@ -1804,187 +1931,4 @@ fn resolves_in_place(location: &Path, path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(s: &Session, sql: &str) {
-        futures::executor::block_on(async { s.sql(sql).await?.collect().await })
-            .unwrap_or_else(|e| panic!("{sql}: {e}"));
-    }
-
-    fn name() -> crate::table_commands::TableName {
-        crate::table_commands::TableName {
-            namespace: "default".to_owned(),
-            name: "r".to_owned(),
-            written: "`r`".to_owned(),
-            bare: true,
-        }
-    }
-
-    fn spec(p: &str) -> Vec<(String, String)> {
-        vec![("p".to_owned(), p.to_owned())]
-    }
-
-    /// A RENAME PARTITION waits for a write into its table that holds the table's partition lock (an INSERT holds
-    /// it from its write to its partition registration), then runs; a write into another table does not hold it.
-    #[test]
-    fn a_rename_waits_for_a_write_in_progress() {
-        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let s = Session::builder()
-            .config(
-                "spark.sql.warehouse.dir",
-                dir.path().to_str().unwrap_or_default(),
-            )
-            .build()
-            .unwrap_or_else(|e| panic!("{e}"));
-        run(
-            &s,
-            "create table r (a int, p int) using parquet partitioned by (p)",
-        );
-        run(&s, "insert into r values (1, 1)");
-        run(
-            &s,
-            "create table o (a int, p int) using parquet partitioned by (p)",
-        );
-        run(&s, "insert into o values (1, 1)");
-        let store = Arc::clone(&s.state.catalog.store);
-        let location = |t: &str| {
-            store
-                .table("default", t)
-                .unwrap_or_else(|| panic!("no table {t}"))
-                .location
-                .clone()
-        };
-        let renamed = |p: &str| {
-            store
-                .table("default", "r")
-                .is_some_and(|t| find_partition(&t, &spec(p)).is_some())
-        };
-        // A write held on another table never holds a rename back.
-        let other = futures::executor::block_on(store.partition_write(&location("o")));
-        run(
-            &s,
-            "alter table r partition (p=1) rename to partition (p=2)",
-        );
-        drop(other);
-        run(
-            &s,
-            "alter table r partition (p=2) rename to partition (p=1)",
-        );
-        let write = futures::executor::block_on(store.partition_write(&location("r")));
-        std::thread::scope(|scope| {
-            let rename = scope.spawn(|| {
-                run(
-                    &s,
-                    "alter table r partition (p=1) rename to partition (p=5)",
-                );
-            });
-            // Without the lock the rename is done well inside this (milliseconds); with it, it waits.
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            assert!(
-                renamed("1") && !renamed("5"),
-                "the rename ran during the write"
-            );
-            drop(write);
-            rename
-                .join()
-                .unwrap_or_else(|_| panic!("the rename panicked"));
-        });
-        assert!(renamed("5") && !renamed("1"));
-    }
-
-    /// A rename's catalog swap goes against the entry as it is now: a concurrent change of another part of it is
-    /// kept, and a dropped table or a partition taken meanwhile refuses the swap (the rename then moves back).
-    #[test]
-    fn a_rename_swaps_against_a_fresh_entry() {
-        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let s = Session::builder()
-            .config(
-                "spark.sql.warehouse.dir",
-                dir.path().to_str().unwrap_or_default(),
-            )
-            .build()
-            .unwrap_or_else(|e| panic!("{e}"));
-        run(
-            &s,
-            "create table r (a int, p int) using parquet partitioned by (p)",
-        );
-        run(&s, "insert into r values (1, 1)");
-        let store = &s.state.catalog.store;
-        let old = store
-            .table("default", "r")
-            .unwrap_or_else(|| panic!("no table"));
-        let source = find_partition(&old, &spec("1"))
-            .unwrap_or_else(|| panic!("no partition"))
-            .location
-            .clone();
-        let target = partition_path(&old.location, &spec("5"));
-        // A concurrent SET TBLPROPERTIES replaced the entry after the rename read it.
-        run(&s, "alter table r set tblproperties ('k' = 'v')");
-        assert!(matches!(
-            s.swap_renamed(&old, &name(), &spec("1"), &source, &spec("5"), &target),
-            Swap::Done
-        ));
-        let now = store
-            .table("default", "r")
-            .unwrap_or_else(|| panic!("no table"));
-        assert_eq!(now.properties.get("k").map(String::as_str), Some("v"));
-        assert!(find_partition(&now, &spec("5")).is_some_and(|p| p.location == target));
-        assert!(find_partition(&now, &spec("1")).is_none());
-        // The partition is gone under the old spec: nothing to swap.
-        assert!(matches!(
-            s.swap_renamed(&old, &name(), &spec("1"), &source, &spec("6"), &target),
-            Swap::Lost
-        ));
-        // A partition taken meanwhile.
-        run(&s, "alter table r add partition (p=7)");
-        let t5 = partition_path(&old.location, &spec("5"));
-        assert!(matches!(
-            s.swap_renamed(&now, &name(), &spec("5"), &t5, &spec("7"), &target),
-            Swap::Lost
-        ));
-        // A dropped table, then one made again under the name: neither is the statement's table.
-        run(&s, "drop table r");
-        assert!(matches!(
-            s.swap_renamed(&now, &name(), &spec("5"), &t5, &spec("8"), &target),
-            Swap::Gone
-        ));
-        assert!(s.fresh_entry(&now, &name()).is_err());
-        run(
-            &s,
-            "create table r (a int, p int) using parquet partitioned by (p)",
-        );
-        let again = store
-            .table("default", "r")
-            .unwrap_or_else(|| panic!("no table"));
-        assert!(s.fresh_entry(&again, &name()).is_ok());
-        if again.created_ms != now.created_ms {
-            assert!(s.fresh_entry(&now, &name()).is_err());
-        }
-    }
-
-    #[test]
-    fn path_names_round_trip() {
-        assert_eq!(
-            unescape_path_name("2018-11-17 13%3A33%3A33"),
-            "2018-11-17 13:33:33"
-        );
-        assert_eq!(unescape_path_name("a%2"), "a%2");
-        assert_eq!(unescape_path_name("%zz"), "%zz");
-        assert_eq!(escape_path_name("a:b"), "a%3Ab");
-        assert_eq!(
-            partition_name(&[
-                ("c".to_owned(), "U/s".to_owned()),
-                ("d".to_owned(), "1".to_owned())
-            ]),
-            "c=U%2Fs/d=1"
-        );
-        assert_eq!(
-            spec_text(&[
-                ("c".to_owned(), "Us".to_owned()),
-                ("d".to_owned(), "2".to_owned())
-            ]),
-            "PARTITION (`c` = Us, `d` = 2)"
-        );
-    }
-}
+mod tests;

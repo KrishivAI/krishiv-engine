@@ -60,7 +60,7 @@ pub(crate) fn refuse_unhonoured(
             Ok(())
         }
         Statement::AlterTable(a) => match &a.action {
-            AlterTableAction::AddColumns(columns) => {
+            AlterTableAction::AddColumns(columns, _) => {
                 for c in columns {
                     if let Ok(dt) = c.data_type.to_data_type()
                         && collated_map_key(&dt)
