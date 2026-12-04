@@ -20,9 +20,10 @@
 //! failed is null here, and the members the root reads after it lost its
 //! place (Spark takes them as columns when their names match) are not read
 //! ("A string that fails inside a nested value of a JSON record" in
-//! `docs/concepts/known-differences.md`). A scalar that converts is taken
-//! to convert: a value of another type inside a list (a list converter does
-//! not catch that failure) is not looked at.
+//! `docs/concepts/known-differences.md`). A scalar converts when the
+//! record's converter takes it (`converts`); one that does not throws out of
+//! a list (a list converter does not catch it), so the struct or map above
+//! skips the rest of the list.
 
 use std::collections::HashMap;
 
@@ -77,6 +78,8 @@ struct Jackson<'v> {
     /// A failed string's closing quote is next: the parser fails there.
     stray: bool,
     contexts: Vec<Context<'v>>,
+    /// Whether a scalar converts to a leaf of a kind and Spark type name.
+    converts: &'v dyn Fn(&Kind, &str, &JVal) -> bool,
 }
 
 /// How the root reads one of the record's members.
@@ -103,11 +106,13 @@ pub(crate) struct Replay {
 }
 
 /// Replays a record whose root object has `fields`, with `column` giving the
-/// shape of each column the schema reads by name: `None` when the record is
-/// lost.
+/// shape of each column the schema reads by name and `converts` whether a
+/// scalar converts to a leaf (its kind and Spark type name): `None` when the
+/// record is lost.
 pub(crate) fn record<'s>(
     fields: &[(String, JVal)],
     column: impl Fn(&str) -> Option<&'s Shape>,
+    converts: &dyn Fn(&Kind, &str, &JVal) -> bool,
 ) -> Option<Replay> {
     let mut toks = vec![Tok::Start(true)];
     // The member of each token the root reads in its place (a member's name
@@ -139,6 +144,7 @@ pub(crate) fn record<'s>(
                 name: None,
             },
         ],
+        converts,
     };
     let mut r = Replay {
         members: vec![Member::Unread; fields.len()],
@@ -287,20 +293,34 @@ impl<'v> Jackson<'v> {
             (Shape::List(element), Tok::Start(false)) => self.array(element),
             // A string reads a string, and copies the text of anything
             // else, skipping it.
-            (Shape::Leaf(Kind::Str, _), Tok::Value(_)) => self.read_string(),
+            (Shape::Leaf(Kind::Str, target), Tok::Value(v)) => {
+                self.read_string()?;
+                self.converted(&Kind::Str, target, v)
+            }
             (Shape::Leaf(Kind::Str, _), _) => self.skip_children(),
             // Another type reads a string's text (its length when it does
             // not take strings) and fails on anything it does not take.
             (_, Tok::Value(v @ (JVal::Str(_) | JVal::Broken(_)))) => {
                 self.read_string()?;
-                if matches!(shape, Shape::Leaf(..)) || !matches!(v, JVal::Str(_)) {
-                    Ok(())
-                } else {
-                    Err(Fault::Conv)
+                match (shape, v) {
+                    (Shape::Leaf(kind, target), _) => self.converted(kind, target, v),
+                    (_, JVal::Broken(_)) => Ok(()),
+                    _ => Err(Fault::Conv),
                 }
             }
-            (Shape::Leaf(..), Tok::Value(_)) => Ok(()),
+            (Shape::Leaf(kind, target), Tok::Value(v)) => self.converted(kind, target, v),
             _ => Err(Fault::Conv),
+        }
+    }
+
+    /// A scalar the leaf's converter read: [`Fault::Conv`] when it does not
+    /// convert (`failedConversion`, or a value of the token that is not one
+    /// of the type).
+    fn converted(&self, kind: &Kind, target: &str, v: &JVal) -> Result<(), Fault> {
+        if matches!(v, JVal::Broken(_)) || (self.converts)(kind, target, v) {
+            Ok(())
+        } else {
+            Err(Fault::Conv)
         }
     }
 

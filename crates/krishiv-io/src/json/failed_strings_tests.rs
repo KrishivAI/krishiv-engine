@@ -71,12 +71,14 @@ fn columns() -> SchemaRef {
 fn records_with_failed_strings_are_kept_or_lost_as_spark_does() {
     let golden: serde_json::Value = serde_json::from_str(GOLDEN).expect("golden");
     let rows = golden["rows"].as_array().expect("rows");
-    assert_eq!(rows.len(), 3200);
+    assert_eq!(rows.len(), 4000);
     let columns = columns();
     let mut differ = Vec::new();
     for row in rows {
         let record = row["record"].as_str().expect("record");
         let kept = row["kept"].as_bool().expect("kept");
+        // `t` is read unless the root converter never reached it.
+        let t = (kept && row.get("t_lost").is_none()).then_some("k");
         for multi in [false, true] {
             let o = options(&serde_json::json!({"multiLine": multi.to_string()}));
             let got = read(
@@ -85,14 +87,15 @@ fn records_with_failed_strings_are_kept_or_lost_as_spark_does() {
                 &ScanRequest::all(Arc::clone(&columns)),
             )
             .expect("read");
-            // Only `a` and the corrupt record: a kept record may hold
+            // Only `a`, `t` and the corrupt record: a kept record may hold
             // nested values the text renderer does not show.
             let width = columns.fields().len();
-            let got = rows_of(&[got[0].project(&[0, width - 1]).expect("project")]);
+            let t_at = width - 2;
+            let got = rows_of(&[got[0].project(&[0, t_at, width - 1]).expect("project")]);
             // Every record holds a failed string: it is malformed either way.
-            assert_eq!(got[0][1].as_deref(), Some(record), "{record:?}");
-            if (got[0][0].as_deref() == Some("1")) != kept {
-                differ.push(format!("{multi} kept={kept} {record:?}"));
+            assert_eq!(got[0][2].as_deref(), Some(record), "{record:?}");
+            if (got[0][0].as_deref() == Some("1")) != kept || got[0][1].as_deref() != t {
+                differ.push(format!("{multi} kept={kept} t={t:?} {record:?}"));
             }
         }
     }
@@ -102,4 +105,67 @@ fn records_with_failed_strings_are_kept_or_lost_as_spark_does() {
         differ.len(),
         differ.join("\n")
     );
+}
+
+/// A scalar the list's element type does not take, before a failed string
+/// in the same list: the scalar throws out of the list, the struct above
+/// skips the rest of it, and the failed string's stray quote then leaves the
+/// struct and the root, so the record is lost; under a map it is kept.
+/// Spark 4.3.0, local[1] (review of #1155 at e511bd381, rerun 12-04).
+#[test]
+fn a_scalar_that_does_not_convert_in_a_list_skips_the_list_as_spark_does() {
+    let utf8 = |n: &str| Field::new(n, DataType::Utf8View, true);
+    let list = |e: DataType| DataType::List(Arc::new(Field::new("element", e, true)));
+    let entry = vec![
+        Field::new("key", DataType::Utf8View, false),
+        Field::new("value", list(DataType::Int64), true),
+    ];
+    let entries = Field::new("entries", DataType::Struct(entry.into()), false);
+    let sl = vec![Field::new("l", list(DataType::Int64), true), utf8("x")];
+    let sd = vec![Field::new("l", list(DataType::Date32), true)];
+    let columns: SchemaRef = Arc::new(Schema::new(vec![
+        Field::new("a", DataType::Int64, true),
+        Field::new("sl", DataType::Struct(sl.into()), true),
+        Field::new("li", list(DataType::Int64), true),
+        Field::new("ml", DataType::Map(Arc::new(entries), false), true),
+        Field::new("sd", DataType::Struct(sd.into()), true),
+        utf8("t"),
+        utf8("_corrupt_record"),
+    ]));
+    let width = columns.fields().len();
+    for (member, kept) in [
+        (r#""sl":{"l":["w",Q],"x":"ok"}"#, false),
+        (r#""sl":{"l":["w",3,Q],"x":"ok"}"#, false),
+        (r#""sl":{"l":[true,Q]}"#, false),
+        (r#""li":["w",Q]"#, false),
+        (r#""sl":{"l":[3,Q],"x":"ok"}"#, true),
+        (r#""sl":{"l":[Q,"w"],"x":"ok"}"#, true),
+        (r#""sl":{"l":[99999999999999999999,Q]}"#, false),
+        (r#""sl":{"l":[1.5,Q]}"#, false),
+        (r#""sl":{"l":[{"z":1},Q]}"#, false),
+        (r#""ml":{"k":["w",Q]}"#, true),
+        (r#""ml":{"k":[3,Q]}"#, true),
+        (r#""sd":{"l":["nope",Q]}"#, false),
+        (r#""sd":{"l":["2020-01-01",Q]}"#, true),
+        (r#""sl":{"l":["",Q]}"#, false),
+        (r#""sl":{"l":[null,Q]}"#, true),
+    ] {
+        let record = format!(r#"{{"a":1,{},"t":"k"}}"#, member.replace('Q', "\"\u{1}\""));
+        for multi in [false, true] {
+            let o = options(&serde_json::json!({"multiLine": multi.to_string()}));
+            let got = read(
+                record.as_bytes(),
+                &o,
+                &ScanRequest::all(Arc::clone(&columns)),
+            )
+            .expect("read");
+            let got = rows_of(&[got[0].project(&[0, width - 1]).expect("project")]);
+            assert_eq!(got[0][1].as_deref(), Some(record.as_str()), "{record:?}");
+            assert_eq!(
+                got[0][0].as_deref() == Some("1"),
+                kept,
+                "{multi} {record:?}"
+            );
+        }
+    }
 }

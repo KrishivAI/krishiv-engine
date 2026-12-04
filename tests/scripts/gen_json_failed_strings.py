@@ -5,8 +5,9 @@
 
 Generates records `{"a":1,<one member>,"t":"k"}` with one to three strings `"\\x01"` at any depth of the schema
 below (seeds 1 and 2), and records with two column members, sometimes a member `u` the schema lacks and the members
-shuffled, with one to four such strings (seeds 3 and 4); seeded, so the same seeds give the same records. Reads them
-with Spark and writes whether each record is kept (`a` is 1) or lost (every column null). `krishiv-io`'s
+shuffled, with one to four such strings (seeds 3 and 4; seed 5 also makes a column member the string itself);
+seeded, so the same seeds give the same records. Reads them with Spark and writes whether each record is kept (`a` is
+1) or lost (every column null), and marks a kept record whose `t` is null (`t_lost`). `krishiv-io`'s
 `json::failed_strings_tests` reads every record in two modes (`multiLine` false and true) and checks the same.
 
     python3 tests/scripts/gen_json_failed_strings.py tests/fixtures/spark-4.3.0/json-failed-strings.json
@@ -22,6 +23,8 @@ import tempfile
 IMAGE = "apache/spark:4.3.0"
 SEEDS = (1, 2)
 WIDE_SEEDS = (3, 4)
+# Wide records whose column members are sometimes the failed string itself.
+BARE_SEEDS = (5,)
 PER_SEED = 800
 PAIR = "struct<x:string,y:bigint>"
 SCHEMA = (
@@ -34,14 +37,15 @@ SCHEMA = (
 SCALA = """
 val sc = "%s"
 val df = spark.read.schema(sc).json("/w/records.txt")
-df.collect().foreach(r => println("@@" + (if (r.isNullAt(0)) "L" else "K")))
+df.collect().foreach(r => println("@@" + (if (r.isNullAt(0)) "L" else "K") + (if (r.isNullAt(13)) "-" else "t")))
 System.exit(0)
 """
 
 
-def records(seed: int, n: int, wide: bool = False) -> list[str]:
+def records(seed: int, n: int, wide: bool = False, bare: bool = False) -> list[str]:
     """The records of one seed: one column member (the generator of the #1155 review at 72a33240f), or with
-    `wide` two column members, sometimes `u`, sometimes shuffled (the shape of the review at bff0c838e)."""
+    `wide` two column members, sometimes `u`, sometimes shuffled (the shape of the review at bff0c838e); with
+    `bare` a column member is also the failed string itself (the review at e511bd381)."""
     rnd = random.Random(seed)
     q = '"\x01"'
 
@@ -117,7 +121,7 @@ def records(seed: int, n: int, wide: bool = False) -> list[str]:
     out: list[str] = []
     while len(out) < n:
         if wide:
-            ms = [(c, cols[c]()) for c in rnd.sample(list(cols), 2)]
+            ms = [(c, q if bare and rnd.random() < 0.25 else cols[c]()) for c in rnd.sample(list(cols), 2)]
             if rnd.random() < 0.3:
                 ms.append(("u", rnd.choice([q, '{"r":' + q + "}", "[" + q + "]", "1"])))
             ms.append(("t", '"k"'))
@@ -145,6 +149,7 @@ def main() -> None:
     out = pathlib.Path(sys.argv[1])
     recs = [r for seed in SEEDS for r in records(seed, PER_SEED)]
     recs += [r for seed in WIDE_SEEDS for r in records(seed, PER_SEED, wide=True)]
+    recs += [r for seed in BARE_SEEDS for r in records(seed, PER_SEED, wide=True, bare=True)]
     work = pathlib.Path(tempfile.mkdtemp(prefix="krishiv-failed-strings-"))
     (work / "records.txt").write_bytes(("\n".join(recs) + "\n").encode())
     (work / "probe.scala").write_text(SCALA % SCHEMA)
@@ -161,23 +166,27 @@ def main() -> None:
         text=True,
         check=True,
     )
-    kept = [line[2:] == "K" for line in run.stdout.splitlines() if line.startswith("@@")]
-    if len(kept) != len(recs):
-        sys.exit(f"spark returned {len(kept)} rows for {len(recs)} records")
-    write(out, recs, kept)
+    got = [line[2:] for line in run.stdout.splitlines() if line.startswith("@@")]
+    if len(got) != len(recs):
+        sys.exit(f"spark returned {len(got)} rows for {len(recs)} records")
+    write(out, recs, [g[0] == "K" for g in got], [g == "K-" for g in got])
 
 
-def write(out: pathlib.Path, recs: list[str], kept: list[bool]) -> None:
-    """The golden, one record per line."""
+def write(out: pathlib.Path, recs: list[str], kept: list[bool], t_lost: list[bool]) -> None:
+    """The golden, one record per line; `t_lost` marks a kept record whose column `t` is null."""
     head = {
         "spark": IMAGE,
         "generator": (
-            f"tests/scripts/gen_json_failed_strings.py, seeds {list(SEEDS)} and wide seeds {list(WIDE_SEEDS)}, "
+            f"tests/scripts/gen_json_failed_strings.py, seeds {list(SEEDS)}, wide seeds {list(WIDE_SEEDS)} and "
+            f"{list(BARE_SEEDS)}, "
             f"{PER_SEED} records each"
         ),
         "schema": SCHEMA,
     }
-    rows = ",\n".join(json.dumps({"record": r, "kept": k}) for r, k in zip(recs, kept, strict=True))
+    rows = ",\n".join(
+        json.dumps({"record": r, "kept": k, **({"t_lost": True} if t else {})})
+        for r, k, t in zip(recs, kept, t_lost, strict=True)
+    )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(head)[:-1] + ', "rows": [\n' + rows + "\n]}\n")
 

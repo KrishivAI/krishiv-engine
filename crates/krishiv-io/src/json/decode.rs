@@ -28,7 +28,7 @@ use super::nested::{Fail, NVal, Shape, build, size_of};
 use super::options::{JsonOptions, Mode, Syntax};
 use super::replay;
 use super::utf8::Mark;
-use crate::csv::convert::{Column, Val};
+use crate::csv::convert::{Column, Kind, Val};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
@@ -1473,7 +1473,10 @@ impl JsonDecoder {
         // Spark's converters keep or lose it (`replay`).
         let replay = if self.undecoded && fields.iter().any(|(_, v)| v.broken(true)) {
             let column = |name: &str| shape_of(self.index.get(name).copied());
-            let Some(r) = replay::record(fields, column) else {
+            let converts = |kind: &Kind, target: &str, v: &JVal| {
+                conv.convert(kind, "", target, Some(v), raw).is_ok()
+            };
+            let Some(r) = replay::record(fields, column, &converts) else {
                 return Ok(None);
             };
             if r.partial {
