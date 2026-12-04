@@ -37,6 +37,10 @@ const REQUIREMENTS: &[(&str, &str)] = &[
         "The value of spark.sql.leafNodeDefaultParallelism must be positive.",
     ),
     (
+        "spark.sql.optimizer.windowGroupLimitThreshold",
+        "The threshold of window group limit must be -1, 0 or positive integer.",
+    ),
+    (
         "spark.sql.session.localRelationBatchOfChunksSizeBytes",
         "The batch size in bytes must be positive",
     ),
