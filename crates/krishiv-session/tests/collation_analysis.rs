@@ -2121,7 +2121,7 @@ fn a_cast_to_a_collation_is_implicit() {
 /// Whether a cast is implicit or default follows the type of what it casts, and two different
 /// defaults leave no collation for a later implicit one (Spark 4.2.0 runs).
 #[test]
-fn a_casts_strength_follows_its_childs_type() {
+fn a_casts_strength_follows_the_child_type() {
     for sql in [
         "SELECT CAST(length('x') AS STRING COLLATE UTF8_LCASE) = 'a'",
         "SELECT CAST(1 + 1 AS STRING COLLATE UTF8_LCASE) = '2'",
@@ -2152,7 +2152,7 @@ fn a_casts_strength_follows_its_childs_type() {
 /// A field read from a written cast of a struct holding no string is default, however deep
 /// (Spark 4.2.0 runs).
 #[test]
-fn a_field_of_a_cast_struct_follows_its_childs_type() {
+fn a_field_of_a_cast_struct_follows_the_child_type() {
     let s = "STRUCT<a: STRING COLLATE UTF8_LCASE>";
     for sql in [
         format!("SELECT CAST(named_struct('a', 1) AS {s}).a = 'A'"),
