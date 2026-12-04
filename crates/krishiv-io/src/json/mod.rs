@@ -17,6 +17,8 @@ mod encode;
 mod infer;
 mod nested;
 mod options;
+mod replay;
+mod utf8;
 
 use std::sync::Arc;
 
@@ -140,13 +142,23 @@ impl FileFormat for JsonFormat {
 }
 
 #[cfg(test)]
+mod charset_tests;
+#[cfg(test)]
 mod corrupt_tests;
 #[cfg(test)]
 mod count_tests;
 #[cfg(test)]
+mod failed_strings_tests;
+#[cfg(test)]
 mod golden_tests;
 #[cfg(test)]
 mod infer_tests;
+#[cfg(test)]
+mod profile_tests;
+#[cfg(test)]
+mod spark_text_tests;
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
