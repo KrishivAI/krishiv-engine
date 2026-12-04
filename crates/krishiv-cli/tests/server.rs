@@ -779,7 +779,6 @@ fn the_editors_denials_count_under_the_ui_surface() {
 #[cfg(all(unix, feature = "ui"))]
 #[test]
 fn an_unreachable_access_service_is_named_on_standard_error() {
-    use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let token = "editor-external-token-0123456789abcdef";
