@@ -288,6 +288,20 @@ fn a_generator_that_is_not_a_select_item_is_refused_as_spark_does() {
             "select 1 + explode(array(1, 2, 3))",
             "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS",
         ),
+        // The type error inside the generator reports the nesting, however
+        // the built-in is qualified.
+        (
+            "select size(explode(1))",
+            "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS",
+        ),
+        (
+            "select size(builtin.explode(1))",
+            "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS",
+        ),
+        (
+            "select size(system.builtin.posexplode(1))",
+            "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS",
+        ),
         (
             "select * from values (1) order by explode(array(1, 2, 3))",
             "UNSUPPORTED_GENERATOR.OUTSIDE_SELECT",
@@ -997,4 +1011,11 @@ fn a_table_alias_ending_in_names_is_not_a_generator_name_list() {
     // Both aliases leave `col` ambiguous between the generator output and the subquery column.
     assert_eq!(error("t"), ErrorClass::AmbiguousReference);
     assert_eq!(error("t_names"), ErrorClass::AmbiguousReference);
+}
+
+#[test]
+fn a_qualified_generator_prints_unqualified_in_the_nesting_error() {
+    let s = Session::new().unwrap();
+    let e = error_of(&s, "select size(system.builtin.explode(1))");
+    assert!(e.to_string().contains("\"size(explode(1))\""), "{e}");
 }

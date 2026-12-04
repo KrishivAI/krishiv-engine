@@ -9,6 +9,7 @@
 //! input's attributes followed by them.
 
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use krishiv_common::error::{
@@ -20,7 +21,7 @@ use krishiv_common::error::{
 use krishiv_types::DataType;
 
 use super::AnalysisError;
-use super::bind::unsupported;
+use super::bind::{is_builtin_qualifier, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{Bound, Cx, pretty};
@@ -769,8 +770,9 @@ impl ExtractedGenerator {
     }
 }
 
-/// Whether an unresolved builtin generator call sits anywhere below `e`
-/// (not `e` itself).
+/// Whether an unresolved builtin generator call (unqualified, `builtin.` or
+/// `system.builtin.`) sits anywhere below `e` (not `e` itself). A temporary
+/// function of the same name does not shadow the built-in (Spark 4.2.0).
 fn holds_generator_call(e: &Arc<Expr>) -> bool {
     let mut seen: crate::walk::PtrSet<*const ()> = crate::walk::PtrSet::default();
     let mut stack = Vec::new();
@@ -780,17 +782,30 @@ fn holds_generator_call(e: &Arc<Expr>) -> bool {
             continue;
         }
         if let ExprNode::Function(f) = &x.node
-            && f.unqualified().is_some_and(|n| {
-                is_generator_name(n)
-                    || n.eq_ignore_ascii_case("json_tuple")
-                    || n.eq_ignore_ascii_case("stack")
-            })
+            && (f.qualifier.is_empty() || is_builtin_qualifier(&f.qualifier))
+            && (is_generator_name(&f.name)
+                || f.name.eq_ignore_ascii_case("json_tuple")
+                || f.name.eq_ignore_ascii_case("stack"))
         {
             return true;
         }
         x.for_each_child(&mut |c| stack.push(Arc::clone(c)));
     }
     false
+}
+
+/// `e` with `builtin.` and `system.builtin.` dropped from its calls: Spark
+/// prints a built-in by its bare name.
+fn unqualify_builtins(e: &Arc<Expr>) -> Arc<Expr> {
+    let Ok(out) = Arc::clone(e).transform_up::<Infallible>(&mut |mut x| {
+        if matches!(&x.node, ExprNode::Function(f) if is_builtin_qualifier(&f.qualifier))
+            && let ExprNode::Function(f) = &mut Arc::make_mut(&mut x).node
+        {
+            f.qualifier.clear();
+        }
+        Ok(x)
+    });
+    out
 }
 
 fn generator_kind(name: &str) -> Option<(GeneratorKind, bool)> {
@@ -822,7 +837,7 @@ impl Resolver<'_> {
         let zone = self.ctx.conf.session_zone;
         AnalysisError::new(
             UnsupportedGeneratorNestedInExpressions {
-                expression: format!("\"{}\"", pretty(inner, zone)),
+                expression: format!("\"{}\"", pretty(&unqualify_builtins(inner), zone)),
             },
             inner.origin,
         )
