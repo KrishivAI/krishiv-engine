@@ -623,12 +623,12 @@ pub const SQL_KEYWORDS: &[(&str, bool)] = &[
     ("ZONE", false),
 ];
 
-/// Keywords Spark 4.3 adds to `sql_keywords()` (`SqlBaseLexer.g4` at v4.3.0), sorted, with
-/// whether each is reserved under enforced ANSI keywords. Listed only for the 4.3 grammar.
 /// The one of [`SQL_KEYWORDS_4_3`] that Spark 4.3 reserves (the parser then
 /// refuses it as an identifier under enforced reserved keywords).
 pub(crate) const RESERVED_IN_4_3: &str = "LOCALTIME";
 
+/// Keywords Spark 4.3 adds to `sql_keywords()` (`SqlBaseLexer.g4` at v4.3.0), sorted, with
+/// whether each is reserved under enforced ANSI keywords. Listed only for the 4.3 grammar.
 const SQL_KEYWORDS_4_3: &[(&str, bool)] = &[
     ("ALIGN", false),
     ("APPLY", false),
