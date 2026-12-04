@@ -1905,9 +1905,16 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                         PatternArg::Null => TimestampMicrosecondArray::new_null(x.rows()),
                     }
                 } else {
-                    // The instant the session zone gives the value (Spark's
-                    // replacement), with a NULL pattern still NULL.
-                    let out = cast_one_arg(x, &timestamp(), &o, cast_mode(&o, false))?;
+                    // A `timestamp_ntz` is its own microsecond count, read
+                    // with no zone (Spark's `ToTimestamp`: `t / downScaleFactor`);
+                    // a date or timestamp is the instant the session zone
+                    // gives it. A NULL pattern is still NULL.
+                    let target = if first == ntz_type() {
+                        ntz_type()
+                    } else {
+                        timestamp()
+                    };
+                    let out = cast_one_arg(x, &target, &o, cast_mode(&o, false))?;
                     let stamps = out
                         .as_primitive_opt::<TimestampMicrosecondType>()
                         .cloned()
