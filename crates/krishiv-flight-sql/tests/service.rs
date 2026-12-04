@@ -1258,8 +1258,17 @@ async fn long_doget_outlives_handle_ttl() {
     s.message().await.expect("reads on").expect("a piece");
     drop(s);
     wait_busy(&h, 0).await;
-    h.flight.sweep_at(Instant::now() + Duration::from_secs(5));
-    assert_eq!(h.flight.handle_count(), 0, "idle past its TTL: gone");
+    // `busy` falls when the fetch's operation ends, which is before the handle's fetch ends
+    // (design §16 M3): until it does, a sweep keeps the handle.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        h.flight.sweep_at(Instant::now() + Duration::from_secs(5));
+        if h.flight.handle_count() == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "idle past its TTL: gone");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// An idle ticket past the handle TTL is gone (§4.1).
