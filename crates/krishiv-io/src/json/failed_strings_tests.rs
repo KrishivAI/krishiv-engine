@@ -191,7 +191,8 @@ fn a_member_that_does_not_convert_keeps_its_cause_under_failfast() {
         b"{\"a\":\"w\",\"u\":\"\xED\xA0\x80\",\"t\":\"k\"}",
     ];
     for multi_line in [false, true] {
-        let o = options(&serde_json::json!({"mode": "FAILFAST", "multiLine": multi_line}));
+        let o =
+            options(&serde_json::json!({"mode": "FAILFAST", "multiLine": multi_line.to_string()}));
         for record in records {
             let e =
                 read(record, &o, &ScanRequest::all(Arc::clone(&columns))).expect_err("failfast");
