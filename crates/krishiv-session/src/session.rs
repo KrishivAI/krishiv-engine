@@ -15,7 +15,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use krishiv_common::config::{Config, ConfigValue, METRICS_ENABLED, PARTITION_OVERWRITE_MODE};
+use krishiv_common::config::{Config, ConfigValue, PARTITION_OVERWRITE_MODE};
 use krishiv_common::error::{
     AllPartitionColumnsNotAllowed, ErrorQueryContext, InternalError, KrishivError,
     KrishivUnsupportedFeature, PartitionColumnNotFoundInSchema,
@@ -142,8 +142,7 @@ pub(crate) struct SessionState {
     /// Decides when each query may start (E5); the default admits at once.
     pub(crate) admission: Arc<dyn AdmissionController>,
     pub(crate) policy: Arc<dyn AccessPolicy>,
-    /// Whether the session only reads (ON-E1): `policy` is wrapped in [`crate::ReadOnlyPolicy`] and every
-    /// statement that is not a read is refused before it runs ([`Session::is_read_only`]).
+    /// Whether the session only reads (ON-E1): `policy` is a [`crate::ReadOnlyPolicy`] ([`Session::is_read_only`]).
     pub(crate) read_only: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
@@ -449,15 +448,6 @@ struct SessionParts {
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
     read_only: bool,
-}
-
-/// Whether queries fold into the metrics registry: `krishiv.metrics.enabled`
-/// (default false).
-fn metrics_enabled(config: &Config) -> bool {
-    config
-        .get(&METRICS_ENABLED)
-        .and_then(ConfigValue::as_bool)
-        .unwrap_or(false)
 }
 
 impl Session {
@@ -1850,7 +1840,7 @@ impl Session {
         // The query's row in `system.queries`, and (when metrics are on) its
         // one metrics fold, both closed by the guard when the stream ends,
         // fails or is dropped.
-        let metrics_on = metrics_enabled(&env.config);
+        let metrics_on = env::metrics_enabled(&env.config);
         if metrics_on {
             self.state.runtime.metrics.query_begin(query.class());
         }

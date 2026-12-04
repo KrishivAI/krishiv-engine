@@ -2,6 +2,15 @@
 //! The session's per-query environment, parser options and statement-context helpers.
 
 use super::*;
+use krishiv_common::config::METRICS_ENABLED;
+
+/// Whether queries fold into the metrics registry: `krishiv.metrics.enabled` (default false).
+pub(super) fn metrics_enabled(config: &Config) -> bool {
+    config
+        .get(&METRICS_ENABLED)
+        .and_then(ConfigValue::as_bool)
+        .unwrap_or(false)
+}
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
 pub(super) const PARSER_KEYS: [&str; 21] = [
