@@ -778,7 +778,7 @@ impl DirectoryWrite {
 
 /// A path as Spark's messages show it: a local file is `file:/<path>` (a Hadoop `Path` with its
 /// scheme), an object store `<scheme>://<bucket>/<key>`.
-fn shown_path(store: &StoreId, dir: &Path) -> String {
+pub(crate) fn shown_path(store: &StoreId, dir: &Path) -> String {
     let store = store.to_string();
     if store == "file" {
         format!("file:/{dir}")

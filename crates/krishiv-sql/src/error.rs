@@ -21,10 +21,10 @@ use krishiv_common::error::{
     InvalidIdentifier, InvalidResetCommandFormat, InvalidSetSyntax, InvalidSqlPathSchemaReference,
     InvalidSqlSyntaxCreateRoutineWithIfNotExistsAndReplace,
     InvalidSqlSyntaxCreateTempFuncWithDatabase, InvalidSqlSyntaxCreateTempFuncWithIfNotExists,
-    InvalidStatementOrClause, InvalidTempObjQualifier, KrishivError, KrishivJvmFunctionUnsupported,
-    KrishivUnsupportedFeature, LegacyErrorTemp0035, LegacyErrorTemp0045, LegacyErrorTemp0053,
-    ParseEmptyStatement, ParseSyntaxError, SyntaxDiscontinuedBangEqualsNot,
-    UnclosedBracketedComment,
+    InvalidSqlSyntaxMultiPartName, InvalidStatementOrClause, InvalidTempObjQualifier, KrishivError,
+    KrishivJvmFunctionUnsupported, KrishivUnsupportedFeature, LegacyErrorTemp0035,
+    LegacyErrorTemp0045, LegacyErrorTemp0053, ParseEmptyStatement, ParseSyntaxError,
+    SyntaxDiscontinuedBangEqualsNot, UnclosedBracketedComment,
 };
 
 use crate::ast::Span;
@@ -315,6 +315,17 @@ pub(crate) fn time_travel_at_syntax(span: Span) -> ParseError {
 pub(crate) fn create_temp_func_with_database(database: String, span: Span) -> ParseError {
     at(
         InvalidSqlSyntaxCreateTempFuncWithDatabase { database },
+        span,
+    )
+}
+
+/// `INVALID_SQL_SYNTAX.MULTI_PART_NAME`: `statement` takes a one-part name.
+pub(crate) fn multi_part_name(statement: &str, name: String, span: Span) -> ParseError {
+    at(
+        InvalidSqlSyntaxMultiPartName {
+            statement: statement.to_owned(),
+            name,
+        },
         span,
     )
 }

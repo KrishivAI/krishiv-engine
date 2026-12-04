@@ -19,11 +19,20 @@ _UNSET = object()
 # start, so this warns (naming the key) and does not fail.
 _CLUSTER_MASTER_PREFIXES = ("yarn", "k8s", "mesos", "spark://")
 _CLUSTER_KEY_PREFIXES = ("spark.executor.", "spark.submit.", "spark.driver.", "spark.dynamicAllocation.")
+# Settings that name code to load (JARs, Maven packages, archives): the engine loads none of them.
+_LOADED_CODE_KEY_PREFIXES = ("spark.jars", "spark.archives")
 
 
 def _warn_if_cluster_setting(key: str, value: str, stacklevel: int) -> None:
     """Warns that ``key=value`` has no effect when it chooses a cluster deployment. ``stacklevel`` counts
     from the caller of this function (1 is the caller), so the warning points at the user's line."""
+    if key.startswith(_LOADED_CODE_KEY_PREFIXES):
+        warnings.warn(
+            f"{key} has no effect: Krishiv loads no JARs, packages or archives.",
+            UserWarning,
+            stacklevel=stacklevel + 1,
+        )
+        return
     ignored = key.startswith(_CLUSTER_KEY_PREFIXES) or (
         key == "spark.master" and value.lower().startswith(_CLUSTER_MASTER_PREFIXES)
     )

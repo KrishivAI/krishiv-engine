@@ -169,7 +169,6 @@ UNSUPPORTED = [
     ("product", ("n",)),
     ("sum_distinct", ("n",)),
     ("sumDistinct", ("n",)),
-    ("udtf", ()),
     ("unwrap_udt", ("n",)),
     ("window", ("n", "10 minutes")),
     ("current_time", ()),
@@ -209,9 +208,9 @@ def test_count_min_sketch_draws_a_seed_when_none_is_given(df: DataFrame, monkeyp
 
 
 def test_udtf_stubs_take_pysparks_keywords() -> None:
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         F.udtf(returnType="a int")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         F.arrow_udtf(returnType="a int")
 
 

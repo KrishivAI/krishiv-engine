@@ -18,6 +18,7 @@
 
 pub(crate) mod codec;
 mod datetime;
+pub(crate) mod drive;
 pub(crate) mod reader;
 #[cfg(test)]
 pub(crate) mod time_golden;

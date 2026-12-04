@@ -25,7 +25,8 @@ use object_store::path::Path;
 use krishiv_kernels::cast::{FixedOffset, TimeZoneRules};
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 
-use crate::error::{Result, cancelled, internal, unsupported};
+use crate::commit::shown_path;
+use crate::error::{Result, cancelled, internal, unsupported, write_failed};
 use crate::format::{Encoder, FileFormat};
 use crate::io::{IoContext, PinnedStore, StoreId, Upload};
 use crate::options::FormatOptions;
@@ -385,8 +386,12 @@ impl FileWriter {
                 } else {
                     format!("{base}/{rel}/{name}")
                 };
-                Path::parse(full.as_str())
-                    .map_err(|e| internal(format!("invalid partition path {full:?}: {e}")))?
+                // A value no store takes as a name (NUL is the one Spark's escaping leaves)
+                // fails the write, naming the output root as Spark does.
+                Path::parse(full.as_str()).map_err(|e| {
+                    let root = shown_path(&self.options.store, &self.options.dir);
+                    write_failed(&root, &format!("invalid partition path {full:?}: {e}"))
+                })?
             }
         };
         let display = format!("{}/{}", self.options.store, path);
