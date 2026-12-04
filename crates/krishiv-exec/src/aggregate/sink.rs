@@ -1692,7 +1692,7 @@ impl Sink for HashAggregate {
     fn spill<'a>(
         &'a self,
         l: &'a mut LocalState,
-        _target: usize,
+        target: usize,
         ctx: &'a TaskContext,
     ) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async move {
@@ -1700,6 +1700,19 @@ impl Sink for HashAggregate {
             let Some(s) = self.spiller(ctx) else {
                 return Ok(0);
             };
+            // Committed runs' held rows go first (design §4): they are
+            // finished output, while pending runs and the table still grow.
+            let pre = match global(&l.global)?.finished.as_ref() {
+                Some(f) => Arc::clone(f).spill_unread(target).await?,
+                None => 0,
+            };
+            if pre > 0 && pre >= target {
+                return Ok(pre);
+            }
+            // The run table's reservation is released by the move; its
+            // states join the table, which may pass its reservation until
+            // the write below (by at most one row group's keys).
+            let pre = pre + l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
             self.spill_runs(l)?;
             let g = global(&l.global)?;
             let mut combined = {
@@ -1723,7 +1736,7 @@ impl Sink for HashAggregate {
                 Some(std::mem::replace(&mut l.table, fresh))
             };
             if own.is_none() && combined.is_empty() {
-                return Ok(0);
+                return Ok(pre);
             }
             // The table's reservation goes with it; a table kept (nothing
             // worth spilling) keeps its own.
@@ -1764,7 +1777,7 @@ impl Sink for HashAggregate {
             }
             lock(&g.inner).runs.extend(runs);
             l.signal.set_spillable_bytes(0);
-            Ok(freed_own + freed_combined)
+            Ok(pre + freed_own + freed_combined)
         })
     }
 

@@ -784,7 +784,7 @@ message AggregateNode {
   // ignorable: the input column of the one grouping key that may run as
   // sorted runs (a hint; the scan proves it at run time, and a reader that
   // skips it runs the hash aggregate with the same result). Number 6 is
-  // `unique_keys` (F-C2b).
+  // left to `unique_keys` (F-C2b), which main has and this branch merges.
   optional uint64 sorted_key = 7;
 }
 

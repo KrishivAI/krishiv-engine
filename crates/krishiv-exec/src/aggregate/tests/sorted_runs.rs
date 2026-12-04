@@ -9,6 +9,9 @@ use krishiv_io::{ColumnPath, ColumnStatistics, FileStatistics, Precision, Scalar
 
 use super::*;
 use crate::operators::{BoundsRefusal, MemoryScan, SortedBounds};
+use crate::{LocalState, Operator, OperatorOutput};
+use AggregateFunction::{CollectList, CollectSet, First, Last, Mode};
+use arrow_array::BooleanArray;
 
 /// Rows per morsel (and per row group): two batches of `BATCH` rows.
 const BATCH: usize = 4;
@@ -70,9 +73,22 @@ fn plan_of(
     spec: AggregateSpec,
     weight: impl Fn(usize) -> Weights,
 ) -> (Arc<dyn ExecNode>, Arc<HashAggregate>) {
+    plan_cut(rows, BATCH, bounds, spec, weight, None)
+}
+
+/// [`plan_of`] with batches of `batch` rows and `op` between the scan and
+/// the aggregate.
+fn plan_cut(
+    rows: &[(Option<i64>, i64)],
+    batch: usize,
+    bounds: Option<Arc<SortedBounds>>,
+    spec: AggregateSpec,
+    weight: impl Fn(usize) -> Weights,
+    op: Option<Arc<dyn Operator>>,
+) -> (Arc<dyn ExecNode>, Arc<HashAggregate>) {
     let s = input_schema();
     let batches = rows
-        .chunks(BATCH)
+        .chunks(batch)
         .enumerate()
         .map(|(i, c)| {
             let k = i64s(&c.iter().map(|r| r.0).collect::<Vec<_>>());
@@ -81,12 +97,28 @@ fn plan_of(
             Batch::with_weights(data, weight(i)).unwrap()
         })
         .collect();
-    let scan = Arc::new(Scan(Arc::new(MemoryScan::try_new(s, batches).unwrap())));
+    plan_over(s, batches, bounds, spec, op)
+}
+
+/// The aggregate `spec` over `batches` (key column 0), on the run path
+/// when `bounds` is given.
+fn plan_over(
+    s: SchemaRef,
+    batches: Vec<Batch>,
+    bounds: Option<Arc<SortedBounds>>,
+    spec: AggregateSpec,
+    op: Option<Arc<dyn Operator>>,
+) -> (Arc<dyn ExecNode>, Arc<HashAggregate>) {
+    let mut input: Arc<dyn ExecNode> =
+        Arc::new(Scan(Arc::new(MemoryScan::try_new(s, batches).unwrap())));
+    if let Some(op) = op {
+        input = Arc::new(crate::testing::Pipe(input, op));
+    }
     let mut agg = HashAggregate::new(spec).unwrap();
     if let Some(cell) = bounds {
         agg = HashAggregate::with_sorted(agg, SortedRuns::new(cell, 0));
     }
-    (AggregateNode::new(scan, Arc::clone(&agg)), agg)
+    (AggregateNode::new(input, Arc::clone(&agg)), agg)
 }
 
 /// Runs `plan` with `slots` drivers and morsels of [`MORSEL`] rows.
@@ -95,12 +127,23 @@ async fn run_sorted(
     slots: usize,
     limit: usize,
 ) -> crate::Result<Vec<String>> {
+    run_cut(plan, slots, limit, BATCH, MORSEL).await
+}
+
+/// [`run_sorted`] with batches of `batch` rows and morsels of `morsel`.
+async fn run_cut(
+    plan: Arc<dyn ExecNode>,
+    slots: usize,
+    limit: usize,
+    batch: usize,
+    morsel: usize,
+) -> crate::Result<Vec<String>> {
     let runner = QueryRunner::new(TokioExecutor::deterministic(slots)?);
     let root = pool(limit);
     let config = ExecConfig {
         seed: Some(3),
-        morsel_rows: MORSEL,
-        batch_size: BATCH,
+        morsel_rows: morsel,
+        batch_size: batch,
         ..ExecConfig::default()
     };
     let q = QueryContext::new(
@@ -368,4 +411,204 @@ async fn a_weighted_batch_counts_as_a_decrease() {
     }
     // The weights reached the answer: key 3 is sum 3*2 + 3*3, count 5.
     assert!(want.iter().any(|r| r.starts_with("3|15|5|")), "{want:?}");
+}
+
+#[tokio::test]
+async fn held_rows_spill_before_pending_runs() {
+    // One row per key, 120,000 keys, row groups of 2,000 keys read as one
+    // morsel each, no output filter: the finished rows outgrow the limit.
+    // A refused commit spills the held rows first (§4), so every interior
+    // key still commits and the hash table never spills a run.
+    const KEYS: i64 = 120_000;
+    const GROUP: usize = 2_000;
+    let rows: Vec<_> = (0..KEYS).map(|k| (Some(k), k)).collect();
+    let step = i64::try_from(GROUP).unwrap();
+    let ranges: Vec<(i64, i64)> = (0..KEYS)
+        .step_by(GROUP)
+        .map(|k| (k, k + step - 1))
+        .collect();
+    let (hash, _) = plan_cut(
+        &rows,
+        500,
+        None,
+        sorted_spec(None),
+        |_| Weights::Const(1),
+        None,
+    );
+    let want = run_cut(hash, 1, 1 << 30, 500, GROUP).await.unwrap();
+    let (_dir, scope) = spill_dir();
+    let (plan, agg) = plan_cut(
+        &rows,
+        500,
+        Some(cell(&ranges)),
+        sorted_spec(Some(scope)),
+        |_| Weights::Const(1),
+        None,
+    );
+    let got = run_cut(plan, 2, 4 << 20, 500, GROUP).await.unwrap();
+    assert_eq!(got, want);
+    let interior = u64::try_from(KEYS).unwrap() - 2 * u64::try_from(ranges.len()).unwrap();
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), interior);
+    assert!(sink_metric(&agg, "sorted_held_spills") > 0);
+    assert_eq!(sink_metric(&agg, "spill_runs"), 0);
+    // A refused commit left its batch part-way; the driver retried it.
+    assert!(agg.sorted_resumed() > 0);
+}
+
+#[tokio::test]
+async fn a_one_key_row_group_takes_the_hash_path() {
+    // Each row group holds one key (min == max), as a table sorted on a
+    // low-cardinality column: every key is an endpoint, nothing commits.
+    let rows = repeated(1..=4, MORSEL);
+    let agg = same_as_hash(&rows, &[(1, 1), (2, 2), (3, 3), (4, 4)]).await;
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+    assert_eq!(sink_metric(&agg, "sorted_out_of_bounds"), 0);
+}
+
+/// Keeps the rows whose key (column 0) `keep` accepts; `empty` passes a
+/// batch left with no rows on as an empty batch.
+#[derive(Debug)]
+struct KeyFilter {
+    keep: fn(i64) -> bool,
+    empty: bool,
+}
+
+impl Operator for KeyFilter {
+    fn schema(&self) -> SchemaRef {
+        input_schema()
+    }
+
+    fn local_state(&self, _ctx: &TaskContext) -> crate::Result<LocalState> {
+        Ok(Box::new(()))
+    }
+
+    fn execute(&self, input: &Batch, _local: &mut LocalState) -> crate::Result<OperatorOutput> {
+        let k = input.data().column(0).as_primitive::<Int64Type>();
+        let mask: BooleanArray = k.iter().map(|v| Some(v.is_some_and(self.keep))).collect();
+        let out = input.filter(&mask)?;
+        let pass = self.empty || out.num_rows() > 0;
+        Ok(OperatorOutput::NeedMoreInput(pass.then_some(out)))
+    }
+}
+
+#[tokio::test]
+async fn a_morsel_the_filter_empties_between_morsels_with_runs() {
+    // Three row groups; the filter removes the middle one's rows whole
+    // (as no batch, then as empty batches): the runs of the first commit
+    // at the third's first batch, and the third's at the input's end.
+    let rows: Vec<_> = repeated(1..=4, 2)
+        .into_iter()
+        .chain(repeated(11..=14, 2))
+        .chain(repeated(21..=24, 2))
+        .collect();
+    let ranges = [(1, 4), (11, 14), (21, 24)];
+    let keep: fn(i64) -> bool = |k| !(11..=14).contains(&k);
+    for empty in [false, true] {
+        let op = || -> Option<Arc<dyn Operator>> { Some(Arc::new(KeyFilter { keep, empty })) };
+        let (hash, _) = plan_cut(
+            &rows,
+            BATCH,
+            None,
+            sorted_spec(None),
+            |_| Weights::Const(1),
+            op(),
+        );
+        let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+        assert_eq!(want.len(), 8);
+        for slots in [1, 3] {
+            let (plan, agg) = plan_cut(
+                &rows,
+                BATCH,
+                Some(cell(&ranges)),
+                sorted_spec(None),
+                |_| Weights::Const(1),
+                op(),
+            );
+            assert_eq!(
+                run_sorted(plan, slots, 1 << 30).await.unwrap(),
+                want,
+                "{slots} drivers, empty {empty}"
+            );
+            // 2, 3, 22, 23.
+            assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 4);
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_kind_survives_a_rebuild_and_a_move() {
+    // `collect_list`, `collect_set`, `first`, `last`, `mode` over `v` and
+    // a string `min` over `s`. First morsel, row groups [1, 3] and [5, 8]:
+    // 6 arrives in the first batch and commits 2, so the run of 6 is
+    // rebuilt (state, merge) and then grows in the second batch. Second
+    // morsel, [10, 20]: 12 after 13 is a decrease, so the runs of 11..13
+    // move to the hash table as states and their later raw rows follow.
+    let s = schema(vec![
+        ("k", DataType::Int64),
+        ("v", DataType::Int64),
+        ("s", DataType::Utf8),
+    ]);
+    let keys = [
+        [2, 2, 6, 6],
+        [6, 6, 7, 7],
+        [11, 12, 12, 13],
+        [12, 11, 13, 13],
+    ];
+    let vals = [[5, 4, 9, 7], [9, 1, 3, 3], [8, 2, 6, 7], [2, 3, 7, 1]];
+    let batches = || -> Vec<Batch> {
+        keys.iter()
+            .zip(&vals)
+            .map(|(k, v)| {
+                let text: Vec<String> = v.iter().map(|x| format!("s{x:02}")).collect();
+                let cols: Vec<ArrayRef> = vec![
+                    Arc::new(Int64Array::from(k.to_vec())),
+                    Arc::new(Int64Array::from(v.to_vec())),
+                    Arc::new(arrow_array::StringArray::from(text)),
+                ];
+                Batch::new(RecordBatch::try_new(Arc::clone(&s), cols).unwrap())
+            })
+            .collect()
+    };
+    let spec = || {
+        spec(
+            &s,
+            vec![0],
+            vec![
+                agg(CollectList, 1, &s),
+                agg(CollectSet, 1, &s),
+                agg(
+                    First {
+                        ignore_nulls: false,
+                    },
+                    1,
+                    &s,
+                ),
+                agg(
+                    Last {
+                        ignore_nulls: false,
+                    },
+                    1,
+                    &s,
+                ),
+                agg(Mode, 1, &s),
+                agg(Min, 2, &s),
+            ],
+        )
+    };
+    let (hash, _) = plan_over(Arc::clone(&s), batches(), None, spec(), None);
+    let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+    for slots in [1, 3] {
+        let bounds = cell(&[(1, 3), (5, 8), (10, 20)]);
+        let (plan, agg) = plan_over(Arc::clone(&s), batches(), Some(bounds), spec(), None);
+        assert_eq!(
+            run_sorted(plan, slots, 1 << 30).await.unwrap(),
+            want,
+            "{slots} drivers"
+        );
+        // 2, 6, 7; 11..13 fell back.
+        assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 3);
+        assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 1);
+    }
+    // The order-sensitive results saw every row: 6 is [9, 7, 9, 1].
+    assert!(want.iter().any(|r| r.starts_with("6|")), "{want:?}");
 }

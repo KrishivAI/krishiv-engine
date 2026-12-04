@@ -24,8 +24,11 @@
 //!
 //! The run table is charged to the driver's consumer; a committed run's
 //! output is reserved there too (so a refusal is the driver's `NeedMemory`)
-//! and then moved to [`Finished`]'s own consumer, whose hook writes the
-//! held rows to a spill file under pressure (finding 4 of the r1 review).
+//! and then moved to [`Finished`]'s own consumer. Held rows are finished
+//! output that no driver owns, so they are spilled through a hook of their
+//! own (any arbitration round can ask it), and the driver's own spill
+//! writes them first, before it moves pending runs to the hash table and
+//! writes the table.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -75,6 +78,8 @@ pub(crate) struct SortedRuns {
     outside: AtomicU64,
     /// Files the held rows' hook wrote.
     held_spills: AtomicU64,
+    /// Batches taken part-way and then retried (tests only read it).
+    resumed: AtomicU64,
 }
 
 impl SortedRuns {
@@ -88,7 +93,14 @@ impl SortedRuns {
             fallbacks: AtomicU64::new(0),
             outside: AtomicU64::new(0),
             held_spills: AtomicU64::new(0),
+            resumed: AtomicU64::new(0),
         }
+    }
+
+    /// Batches the driver retried after a part-way `NeedMemory`.
+    #[cfg(test)]
+    pub(crate) fn resumed(&self) -> u64 {
+        self.resumed.load(AtomicOrdering::Relaxed)
     }
 
     /// The proved ranges, when the run path is on.
@@ -147,6 +159,9 @@ pub(super) struct Runs {
     /// The last non-NULL key of the morsel, whichever path its row took.
     last: Option<i64>,
     /// The morsel had a decrease: its other rows take the hash path.
+    /// Invariant: once no stage is in hand, `fell_back` means no pending
+    /// runs (the stage's fallback, or a spill, moved them to hash), so a
+    /// commit at a morsel's end never commits a fallen-back morsel's run.
     fell_back: bool,
     /// The source moved to another morsel: the pending runs commit before
     /// the next batch (`position` cannot fail, so it only marks it).
@@ -185,6 +200,11 @@ impl Runs {
         self.ended = true;
     }
 
+    /// Bytes the run table has reserved.
+    pub(super) fn reserved(&self) -> usize {
+        self.reservation.size()
+    }
+
     /// Bytes the run table holds.
     pub(super) fn memory_size(&self) -> usize {
         self.accs.iter().map(Accumulator::size).sum::<usize>()
@@ -215,8 +235,17 @@ struct Walk {
     outside: u64,
 }
 
+/// The stretch of equal keys a walk is in.
+#[derive(Clone, Copy)]
+enum Open {
+    /// A run, by id.
+    Run(u32),
+    /// The key takes the hash path; `outside`: it is in no range.
+    Hash { outside: bool },
+}
+
 /// Walks `col` given the pending runs: see the module docs.
-fn walk<T>(col: &PrimitiveArray<T>, runs: &Runs, ranges: &KeyRanges) -> Walk
+fn walk<T>(col: &PrimitiveArray<T>, runs: &Runs, ranges: &KeyRanges) -> Result<Walk>
 where
     T: ArrowPrimitiveType,
     T::Native: Into<i64>,
@@ -231,8 +260,16 @@ where
         fell_back: runs.fell_back,
         outside: 0,
     };
-    // The open run: the last one, while its key repeats.
-    let mut open = runs.keys.last().copied().map(|k| (k, pending - 1));
+    // The open stretch, while its key repeats: a run (its id) or a key on
+    // the hash path (whether it is out of every range), so `place` is
+    // asked once per stretch, not per row.
+    let mut open = match runs.keys.last() {
+        Some(&k) => Some((
+            k,
+            Open::Run(u32::try_from(pending - 1).map_err(|_| too_many_runs())?),
+        )),
+        None => None,
+    };
     for i in 0..col.len() {
         if col.is_null(i) || w.fell_back {
             w.ids.push(None);
@@ -246,8 +283,13 @@ where
         }
         w.last = Some(k);
         match open {
-            Some((key, id)) if key == k => {
-                w.ids.push(Some(u32::try_from(id).unwrap_or(u32::MAX)));
+            Some((key, Open::Run(id))) if key == k => {
+                w.ids.push(Some(id));
+                continue;
+            }
+            Some((key, Open::Hash { outside })) if key == k => {
+                w.outside += u64::from(outside);
+                w.ids.push(None);
                 continue;
             }
             _ => {}
@@ -267,22 +309,23 @@ where
         }
         match ranges.place(k) {
             KeyPlace::Interior { max } => {
-                let id = pending + w.keys.len();
+                let Ok(id) = u32::try_from(pending + w.keys.len()) else {
+                    return Err(too_many_runs());
+                };
                 w.keys.push(k);
                 w.maxes.push(max);
-                open = Some((k, id));
-                w.ids.push(Some(u32::try_from(id).unwrap_or(u32::MAX)));
+                open = Some((k, Open::Run(id)));
+                w.ids.push(Some(id));
             }
             place => {
-                if matches!(place, KeyPlace::Outside) {
-                    w.outside += 1;
-                }
-                open = None;
+                let outside = matches!(place, KeyPlace::Outside);
+                w.outside += u64::from(outside);
+                open = Some((k, Open::Hash { outside }));
                 w.ids.push(None);
             }
         }
     }
-    w
+    Ok(w)
 }
 
 /// The prefix of `maxes` from `from` below `last`.
@@ -293,10 +336,10 @@ fn commit_point(maxes: &[i64], from: usize, last: Option<i64>) -> usize {
 
 fn walk_any(col: &ArrayRef, runs: &Runs, ranges: &KeyRanges) -> Result<Walk> {
     Ok(match col.data_type() {
-        DataType::Int8 => walk(col.as_primitive::<Int8Type>(), runs, ranges),
-        DataType::Int16 => walk(col.as_primitive::<Int16Type>(), runs, ranges),
-        DataType::Int32 => walk(col.as_primitive::<Int32Type>(), runs, ranges),
-        DataType::Int64 => walk(col.as_primitive::<Int64Type>(), runs, ranges),
+        DataType::Int8 => walk(col.as_primitive::<Int8Type>(), runs, ranges)?,
+        DataType::Int16 => walk(col.as_primitive::<Int16Type>(), runs, ranges)?,
+        DataType::Int32 => walk(col.as_primitive::<Int32Type>(), runs, ranges)?,
+        DataType::Int64 => walk(col.as_primitive::<Int64Type>(), runs, ranges)?,
         other => return Err(internal(format!("sorted runs over a {other} key"))),
     })
 }
@@ -326,12 +369,22 @@ fn key_column(keys: impl Iterator<Item = i64>, ty: &DataType) -> Result<ArrayRef
 }
 
 fn ids(range: std::ops::Range<usize>) -> Result<Vec<u32>> {
-    let end = u32::try_from(range.end).map_err(|_| internal("too many runs".to_owned()))?;
-    let start = u32::try_from(range.start).map_err(|_| internal("too many runs".to_owned()))?;
+    let end = u32::try_from(range.end).map_err(|_| too_many_runs())?;
+    let start = u32::try_from(range.start).map_err(|_| too_many_runs())?;
     Ok((start..end).collect())
 }
 
+fn too_many_runs() -> KrishivError {
+    internal("too many runs".to_owned())
+}
+
 impl HashAggregate {
+    /// Batches retried after a part-way `NeedMemory` on the run path.
+    #[cfg(test)]
+    pub(crate) fn sorted_resumed(&self) -> u64 {
+        self.sorted.as_ref().map_or(0, |s| s.resumed())
+    }
+
     /// The run path is on for this driver's input.
     pub(super) fn sorted_on(&self) -> bool {
         self.sorted.as_ref().is_some_and(|s| s.ranges().is_some())
@@ -347,7 +400,9 @@ impl HashAggregate {
         };
         let id = batch_id(&input);
         match runs.stage.as_ref().map(|s| s.id == id) {
-            Some(true) => {}
+            Some(true) => {
+                sorted.resumed.fetch_add(1, AtomicOrdering::Relaxed);
+            }
             Some(false) => {
                 return Err(internal(
                     "HashAggregate: a batch other than the one refused memory part-way".to_owned(),
@@ -538,6 +593,19 @@ impl HashAggregate {
             }
             held = Some((out, r));
         }
+        // A fused aggregate's exchange would carry these groups too.
+        if l.exchange.is_some() {
+            let kty = self.core.state_schema.field(0).data_type().clone();
+            let keys = key_column(runs.keys[..n].iter().copied(), &kty)?;
+            let hashes = l.table.key_hashes(&[keys], n)?;
+            let per =
+                u64::try_from(runs.memory_size() / runs.keys.len().max(1)).unwrap_or(u64::MAX);
+            if let Some(report) = l.exchange.as_mut() {
+                for h in hashes {
+                    report.add(h, per);
+                }
+            }
+        }
         // Rebuild the table from the runs left (at most the open one and
         // a row group's keys).
         let left = runs.keys.len() - n;
@@ -558,8 +626,11 @@ impl HashAggregate {
         if size < runs.reservation.size() {
             runs.reservation.shrink(runs.reservation.size() - size);
         }
-        let g = super::global(&l.global)?;
-        if let (Some((out, r)), Some(f)) = (held, g.finished.as_ref()) {
+        if let Some((out, r)) = held {
+            let g = super::global(&l.global)?;
+            let f = g.finished.as_ref().ok_or_else(|| {
+                internal("HashAggregate: committed runs with no held-rows list".to_owned())
+            })?;
             f.push(out, r)?;
         }
         super::bump(&self.counters.groups, n as u64);
@@ -623,6 +694,13 @@ impl HashAggregate {
         let Some(runs) = l.runs.as_ref() else {
             return Ok(());
         };
+        if runs.stage.is_some() {
+            return Err(internal(
+                "HashAggregate: the input ended with a batch taken part-way".to_owned(),
+            ));
+        }
+        // `fell_back` leaves no pending run once its stage is done (the
+        // fallback moved them), so `n` is 0 either way; see `Runs::fell_back`.
         let n = if runs.fell_back { 0 } else { runs.keys.len() };
         if self.commit(l, n)?.is_some() {
             self.runs_to_hash(l, false)?;

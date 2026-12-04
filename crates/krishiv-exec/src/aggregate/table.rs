@@ -462,6 +462,23 @@ pub(crate) enum TablePrepared {
 }
 
 impl Table {
+    /// The hash [`record_exchange`](Self::record_exchange) reports for each
+    /// row of `keys` (the grouping key columns): what this table would
+    /// store for them, so groups kept out of it (committed sorted runs)
+    /// count in a fused aggregate's exchange report as its own do.
+    pub(crate) fn key_hashes(&self, keys: &[ArrayRef], n: usize) -> Result<Vec<u64>> {
+        Ok(match self {
+            Self::Keys(t) if t.core.keys() == 0 => vec![0; n],
+            Self::Keys(t) => t
+                .core
+                .encode(keys, n)?
+                .iter()
+                .map(|r| t.seed.hash(r))
+                .collect(),
+            Self::Rows(t) => t.key_hashes(keys)?,
+        })
+    }
+
     /// Widens a narrow row table that is due to (`early`: while its input
     /// is still being folded, see [`RowTable::wants_widen_early`]), if
     /// `reserve` grants the bytes it needs while it runs (returned to the
