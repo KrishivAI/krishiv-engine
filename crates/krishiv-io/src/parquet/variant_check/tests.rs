@@ -324,6 +324,59 @@ fn converted_types_print_as_their_logical_types() {
         ),
         (PhysicalType::INT32, ConvertedType::DECIMAL, "DECIMAL(9,2)"),
         (PhysicalType::BYTE_ARRAY, ConvertedType::UTF8, "STRING"),
+        (
+            PhysicalType::INT32,
+            ConvertedType::INT_16,
+            "INTEGER(16,true)",
+        ),
+        (
+            PhysicalType::INT32,
+            ConvertedType::INT_32,
+            "INTEGER(32,true)",
+        ),
+        (
+            PhysicalType::INT64,
+            ConvertedType::INT_64,
+            "INTEGER(64,true)",
+        ),
+        (
+            PhysicalType::INT32,
+            ConvertedType::UINT_8,
+            "INTEGER(8,false)",
+        ),
+        (
+            PhysicalType::INT32,
+            ConvertedType::UINT_16,
+            "INTEGER(16,false)",
+        ),
+        (
+            PhysicalType::INT32,
+            ConvertedType::UINT_32,
+            "INTEGER(32,false)",
+        ),
+        (
+            PhysicalType::INT64,
+            ConvertedType::UINT_64,
+            "INTEGER(64,false)",
+        ),
+        (
+            PhysicalType::INT32,
+            ConvertedType::TIME_MILLIS,
+            "TIME(MILLIS,true)",
+        ),
+        (
+            PhysicalType::INT64,
+            ConvertedType::TIME_MICROS,
+            "TIME(MICROS,true)",
+        ),
+        (
+            PhysicalType::INT64,
+            ConvertedType::TIMESTAMP_MILLIS,
+            "TIMESTAMP(MILLIS,true)",
+        ),
+        // parquet-java has no logical type for these and prints the converted name.
+        (PhysicalType::BYTE_ARRAY, ConvertedType::ENUM, "ENUM"),
+        (PhysicalType::BYTE_ARRAY, ConvertedType::JSON, "JSON"),
     ] {
         assert_eq!(
             super::annotation(&leaf(physical, converted)).as_deref(),
@@ -337,4 +390,118 @@ fn converted_types_print_as_their_logical_types() {
 fn names_fold_as_the_schema_mapper_folds_them() {
     assert!(super::same_name("\u{c9}t\u{e9}", "\u{e9}T\u{c9}", false));
     assert!(!super::same_name("\u{c9}", "\u{e9}", true));
+}
+
+/// parquet-java's `PrimitiveTypeName`, `Repetition` and `TimeUnit` names.
+#[test]
+fn physical_repetition_and_unit_names_are_parquet_java_s() {
+    use parquet::basic::TimeUnit;
+    assert_eq!(
+        [
+            PhysicalType::BOOLEAN,
+            PhysicalType::INT32,
+            PhysicalType::INT64,
+            PhysicalType::INT96,
+            PhysicalType::FLOAT,
+            PhysicalType::DOUBLE,
+            PhysicalType::BYTE_ARRAY,
+            PhysicalType::FIXED_LEN_BYTE_ARRAY,
+        ]
+        .map(super::physical),
+        [
+            "boolean",
+            "int32",
+            "int64",
+            "int96",
+            "float",
+            "double",
+            "binary",
+            "fixed_len_byte_array",
+        ]
+    );
+    assert_eq!(
+        [
+            Repetition::REQUIRED,
+            Repetition::OPTIONAL,
+            Repetition::REPEATED
+        ]
+        .map(super::repetition),
+        ["required", "optional", "repeated"]
+    );
+    assert_eq!(
+        [TimeUnit::MILLIS, TimeUnit::MICROS, TimeUnit::NANOS].map(|u| super::unit(&u)),
+        ["MILLIS", "MICROS", "NANOS"]
+    );
+}
+
+/// A fixed-length leaf prints its length, and a field id prints after the annotation.
+#[test]
+fn fixed_length_leaves_and_field_ids_print_as_parquet_java_prints_them() {
+    let t = Type::primitive_type_builder("u", PhysicalType::FIXED_LEN_BYTE_ARRAY)
+        .with_repetition(Repetition::OPTIONAL)
+        .with_length(16)
+        .with_logical_type(Some(LogicalType::Uuid))
+        .with_id(Some(7))
+        .build()
+        .unwrap();
+    let mut out = String::new();
+    super::render(&t, None, true, "", &mut out);
+    assert_eq!(out, "optional fixed_len_byte_array(16) u (UUID) = 7");
+}
+
+/// Fields the file lacks print as Spark converts their type; a type with no Parquet form
+/// here prints nothing.
+#[test]
+fn missing_numeric_fields_print_as_spark_converts_them() {
+    let print = |dt: &DataType| {
+        let mut out = String::new();
+        super::converted(dt, "f", "optional", "", &mut out);
+        out
+    };
+    for (dt, want) in [
+        (DataType::Boolean, "optional boolean f;\n"),
+        (DataType::Int8, "optional int32 f (INTEGER(8,true));\n"),
+        (DataType::Int16, "optional int32 f (INTEGER(16,true));\n"),
+        (DataType::Int32, "optional int32 f;\n"),
+        (DataType::Int64, "optional int64 f;\n"),
+        (DataType::Float32, "optional float f;\n"),
+        (DataType::Float64, "optional double f;\n"),
+    ] {
+        assert_eq!(print(&dt), want, "{dt}");
+    }
+    let interval = DataType::Interval(arrow_schema::IntervalUnit::MonthDayNano);
+    assert_eq!(print(&interval), "");
+    // A map whose entries are not a key and a value has no Parquet form either.
+    let entries = |dt: DataType| Arc::new(Field::new("entries", dt, false));
+    assert_eq!(print(&DataType::Map(entries(DataType::Int32), false)), "");
+    let three = Fields::from(vec![
+        Field::new("a", DataType::Int32, false),
+        Field::new("b", DataType::Int32, true),
+        Field::new("c", DataType::Int32, true),
+    ]);
+    assert_eq!(
+        print(&DataType::Map(entries(DataType::Struct(three)), false)),
+        ""
+    );
+}
+
+/// A read that does not reach the annotated group's path asks for nothing there.
+#[test]
+fn a_read_type_that_stops_before_the_path_is_not_checked() {
+    let int = Schema::new(vec![Field::new("a", DataType::Int32, true)]);
+    let element = [Step::Field("a".to_owned()), Step::Element];
+    assert_eq!(super::requested_at(&int, &element, true), None);
+    assert_eq!(super::requested_at(&int, &[Step::Element], true), None);
+    let three = Fields::from(vec![
+        Field::new("k", DataType::Int32, false),
+        Field::new("v", DataType::Int32, true),
+        Field::new("w", DataType::Int32, true),
+    ]);
+    let map = DataType::Map(
+        Arc::new(Field::new("entries", DataType::Struct(three), false)),
+        false,
+    );
+    let odd = Schema::new(vec![Field::new("a", map, true)]);
+    let value = [Step::Field("a".to_owned()), Step::Value];
+    assert_eq!(super::requested_at(&odd, &value, true), None);
 }
