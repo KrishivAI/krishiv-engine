@@ -454,7 +454,7 @@ fn a_pregel_loop_of_checkpoints_and_persists_stays_bounded_when_each_round_is_ex
 /// `spark.checkpoint.dir` is a directory the checkpoint writes: a principal confined to a path prefix
 /// cannot point it outside the prefix (CR-29), and inside it the checkpoint runs.
 #[test]
-fn a_checkpoint_directory_outside_the_policys_prefix_is_denied() {
+fn a_checkpoint_directory_the_policy_does_not_allow_is_denied() {
     use krishiv_session::{AllowAll, PathPrefixPolicy};
     use std::sync::Arc;
     let tmp = tempfile::tempdir().unwrap();
