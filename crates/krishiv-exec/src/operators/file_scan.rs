@@ -61,6 +61,7 @@ use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
     IoContext, MetadataCols, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel, ScanOptions,
     ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
+    decode_store_path, uri_path,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -1653,54 +1654,6 @@ fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) ->
 /// for the key `with space%.parquet`).
 fn spark_file_name(file: &FileRef) -> String {
     uri_path(&decode_store_path(file.path.filename().unwrap_or("")))
-}
-
-/// The text of an `object_store` path, whose segments percent-encode the
-/// characters stores reject (`%` among them, so decoding is unambiguous).
-fn decode_store_path(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = bytes
-            .get(i + 1..i + 3)
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (bytes[i], hex) {
-            (b'%', Some(b)) => {
-                out.push(b);
-                i += 3;
-            }
-            (b, _) => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Quotes a path as `java.net.URI` does: unreserved and path punctuation
-/// stay, other non-ASCII characters stay literal, everything else (space,
-/// `%`, controls, `#`, `?`, ...) is percent-encoded as UTF-8.
-fn uri_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for c in path.chars() {
-        let keep = if c.is_ascii() {
-            c.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:@/".contains(c)
-        } else {
-            !c.is_control() && !c.is_whitespace()
-        };
-        if keep {
-            out.push(c);
-        } else {
-            let mut buf = [0u8; 4];
-            for b in c.encode_utf8(&mut buf).bytes() {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        }
-    }
-    out
 }
 
 impl Source for FileScanSource {
