@@ -392,3 +392,46 @@ async fn the_same_session_id_without_the_header_is_another_session() {
         .expect("the writable session still has it");
     assert_eq!(rows(&out), 1);
 }
+
+/// A side effect (a checkpoint, `Operate` on the cache) is refused in a read-only session before the
+/// policy is asked, though the admin's own session may run it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_checkpoint_is_refused() {
+    let run = start().await;
+    let checkpoint = CommandType::CheckpointCommand(Box::new(pb::CheckpointCommand {
+        relation: Some(sql_relation("SELECT 1 AS x")),
+        local: true,
+        eager: true,
+        storage_level: None,
+    }));
+    refused(
+        execute(&run, command(checkpoint), Some("true")).await,
+        "checkpoint_command",
+    );
+}
+
+/// `SessionManager::from_base` (the embedded server of `krishiv.start_local()`) gives a caller that asks
+/// for it a read-only session over the base session's rights; its id is not the writable owner's.
+#[test]
+fn the_embedded_manager_builds_a_read_only_session() {
+    use krishiv_common::principal::{Principal, PrincipalKind};
+    use krishiv_session::auth::{Authenticated, Method, Role};
+
+    let m = SessionManager::from_base(Session::new().expect("session"), SessionLimits::default());
+    let caller = Authenticated::new(
+        Principal::new("local", PrincipalKind::User),
+        Some(Role::Admin),
+        Method::Token,
+    );
+    let read_only = m
+        .get_or_create(&caller.clone().with_read_only(true), SESSION, None, "u")
+        .expect("read-only session");
+    assert!(read_only.session().is_read_only());
+    // The id is the read-only session's: the same caller without the header is another owner.
+    let e = m.get_or_create(&caller, SESSION, None, "u").unwrap_err();
+    assert_eq!(e.error_class().name(), "INVALID_HANDLE.SESSION_NOT_FOUND");
+    let writable = m
+        .get_or_create(&caller, "2e8f1a4b-0d3c-4f72-9b6e-1c4d5e6f7a81", None, "u")
+        .expect("writable session");
+    assert!(!writable.session().is_read_only());
+}

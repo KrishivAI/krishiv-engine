@@ -1349,3 +1349,29 @@ fn an_aliased_spark_key_without_a_krishiv_default_answers_sparks() {
         krishiv_session::SparkConfValue::Value("64".to_owned())
     );
 }
+
+/// ON-E1: a read-only child of a session reads, keeps the flag through a clone, and refuses every
+/// statement that is not a read, setting changes and DataFrame temporary views.
+#[test]
+fn a_read_only_child_session_only_reads() {
+    let base = session();
+    let s = base.new_read_only_session_with_profile(base.spark_profile());
+    assert!(s.is_read_only() && !base.is_read_only());
+    assert!(s.clone_session().unwrap().is_read_only());
+    assert_eq!(rows(&s, "SELECT 1 AS x").1, vec![vec!["1".to_owned()]]);
+    let refused = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+    assert_eq!(
+        class(block_on(s.sql("CREATE TABLE t (a INT)"))).name(),
+        refused
+    );
+    assert_eq!(
+        class(block_on(s.sql("SET spark.sql.ansi.enabled=false"))).name(),
+        refused
+    );
+    let df = block_on(s.sql("SELECT 1 AS x")).unwrap();
+    assert_eq!(class(block_on(df.create_temp_view("v"))).name(), refused);
+    assert_eq!(
+        class(block_on(df.create_or_replace_temp_view("v"))).name(),
+        refused
+    );
+}
