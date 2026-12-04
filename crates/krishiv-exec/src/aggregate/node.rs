@@ -255,7 +255,7 @@ pub fn union_distinct(
         ansi: true,
         spill,
         require_unit_weights: true,
-        legacy_statistical: false,
+        moments: Default::default(),
         unsorted_map_keys_from: usize::MAX,
         udafs: None,
     };

@@ -492,8 +492,7 @@ const MONTH_LONG_NAMES: [&str; 12] = [
 ];
 
 /// `make_date(year, month, day)`. A field out of range, or a day the month
-/// does not have, is `DATETIME_FIELD_OUT_OF_BOUNDS` (`.WITHOUT_SUGGESTION`
-/// from Spark 4.3, `.WITH_SUGGESTION` before) with
+/// does not have, is `DATETIME_FIELD_OUT_OF_BOUNDS` (`.WITH_SUGGESTION` in Spark 4.1 and 4.2, `.WITHOUT_SUGGESTION` since) with
 /// `fail_on_error` (ANSI) and NULL without. A year whose dates leave the
 /// `DATE` range (about 5.88 million) is `ARITHMETIC_OVERFLOW` in both modes:
 /// Spark raises an `ArithmeticException` there that its handler of

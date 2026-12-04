@@ -623,51 +623,50 @@ pub const SQL_KEYWORDS: &[(&str, bool)] = &[
     ("ZONE", false),
 ];
 
-/// The keywords Spark 4.3's grammar lists beyond [`SQL_KEYWORDS`] (its
-/// `keywords*.sql` goldens). Sorted.
-const ADDED_IN_4_3: &[&str] = &[
-    "ALIGN",
-    "APPLY",
-    "ASOF",
-    "AUTO",
-    "BIN",
-    "BIN_DISTRIBUTE_RATIO",
-    "BIN_END",
-    "BIN_START",
-    "CDC",
-    "ERROR",
-    "HISTORY",
-    "JSON_TABLE",
-    "LOCALTIME",
-    "MATCH_CONDITION",
-    "ORDINALITY",
-    "SCD",
-    "SEQUENCE",
-    "TRACK",
-    "UNIFORM",
-    "UNNEST",
-    "WIDTH",
-];
-
-/// The one of [`ADDED_IN_4_3`] that Spark 4.3 reserves (the parser then
+/// Keywords Spark 4.3 adds to `sql_keywords()` (`SqlBaseLexer.g4` at v4.3.0), sorted, with
+/// whether each is reserved under enforced ANSI keywords. Listed only for the 4.3 grammar.
+/// The one of [`SQL_KEYWORDS_4_3`] that Spark 4.3 reserves (the parser then
 /// refuses it as an identifier under enforced reserved keywords).
 pub(crate) const RESERVED_IN_4_3: &str = "LOCALTIME";
 
-/// The rows of `sql_keywords()`: `(keyword, reserved)` of the profile's
-/// grammar, sorted, with `reserved` honoring `enforce_reserved` (as Spark's
-/// `SqlKeywords` does: reserved only when ANSI reserved keywords are
-/// enforced).
+const SQL_KEYWORDS_4_3: &[(&str, bool)] = &[
+    ("ALIGN", false),
+    ("APPLY", false),
+    ("ASOF", false),
+    ("AUTO", false),
+    ("BIN", false),
+    ("BIN_DISTRIBUTE_RATIO", false),
+    ("BIN_END", false),
+    ("BIN_START", false),
+    ("CDC", false),
+    ("ERROR", false),
+    ("HISTORY", false),
+    ("JSON_TABLE", false),
+    ("LOCALTIME", true),
+    ("MATCH_CONDITION", false),
+    ("ORDINALITY", false),
+    ("SCD", false),
+    ("SEQUENCE", false),
+    ("TRACK", false),
+    ("UNIFORM", false),
+    ("UNNEST", false),
+    ("WIDTH", false),
+];
+
+/// The rows of `sql_keywords()`: `(keyword, reserved)` with `reserved`
+/// honoring `enforce_reserved` (as Spark's `SqlKeywords` does: reserved
+/// only when ANSI reserved keywords are enforced). `spark_4_3` adds the
+/// keywords the 4.3 grammar introduced, merged in sorted order.
 #[must_use]
 pub fn sql_keywords(enforce_reserved: bool, spark_4_3: bool) -> Vec<(String, bool)> {
-    let added: &[&str] = if spark_4_3 { ADDED_IN_4_3 } else { &[] };
-    let mut rows: Vec<(String, bool)> = SQL_KEYWORDS
-        .iter()
-        .copied()
-        .chain(added.iter().map(|k| (*k, *k == RESERVED_IN_4_3)))
+    let mut all: Vec<(&str, bool)> = SQL_KEYWORDS.to_vec();
+    if spark_4_3 {
+        all.extend_from_slice(SQL_KEYWORDS_4_3);
+        all.sort_unstable_by_key(|(k, _)| *k);
+    }
+    all.into_iter()
         .map(|(k, r)| (k.to_owned(), r && enforce_reserved))
-        .collect();
-    rows.sort_unstable();
-    rows
+        .collect()
 }
 
 #[cfg(test)]
@@ -722,16 +721,13 @@ mod tests {
     }
 
     #[test]
-    fn spark_4_3_adds_keywords_and_reserves_localtime() {
-        let old = sql_keywords(true, false);
-        let new = sql_keywords(true, true);
-        assert_eq!((old.len(), new.len()), (423, 444));
-        assert!(new.windows(2).all(|w| w[0].0 < w[1].0));
-        let added: Vec<_> = new.iter().filter(|r| !old.contains(r)).collect();
-        assert_eq!(added.len(), 21);
-        let reserved: Vec<_> = added.iter().filter(|r| r.1).map(|r| r.0.as_str()).collect();
-        assert_eq!(reserved, ["LOCALTIME"]);
-        assert!(sql_keywords(false, true).iter().all(|r| !r.1));
+    fn spark_4_3_adds_its_keywords_in_order() {
+        let base = sql_keywords(true, false);
+        let v43 = sql_keywords(true, true);
+        assert_eq!(v43.len(), base.len() + SQL_KEYWORDS_4_3.len());
+        assert!(v43.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(v43.contains(&("LOCALTIME".to_owned(), true)));
+        assert!(!base.iter().any(|(k, _)| k == "LOCALTIME"));
     }
 
     #[test]

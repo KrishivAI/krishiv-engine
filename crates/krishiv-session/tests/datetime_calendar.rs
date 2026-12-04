@@ -212,6 +212,14 @@ fn check(tally: &mut Tally, s: &Session, case: &Value, mode: &str) {
                 .map(|(k, v)| ((*k).to_owned(), v.clone()))
                 .collect();
             let mut params = params.clone();
+            // The matrix is a Spark 4.2.0 run; 4.3 (the session's default) dropped the suggestion
+            // sub-class and its `ansiConfig`.
+            let class = &if class == "DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION" {
+                params.remove("ansiConfig");
+                "DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION".to_owned()
+            } else {
+                class.clone()
+            };
             // The registry's `CAST_INVALID_INPUT` has no `ansiConfig`.
             if class == "CAST_INVALID_INPUT" {
                 params.remove("ansiConfig");

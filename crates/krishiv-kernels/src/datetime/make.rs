@@ -19,7 +19,6 @@ use arrow_buffer::NullBuffer;
 use super::Zones;
 use super::calendar::invalid_date;
 use crate::cast::datetime::{MICROS_PER_DAY, days_from_civil, local_to_utc};
-use crate::dispatch::KernelCtx;
 use crate::error::{KernelError, with_capacity};
 use crate::version::SparkVersion;
 use krishiv_common::error::ErrorClass;
@@ -46,9 +45,9 @@ pub struct TimestampFields<'a> {
 /// `make_timestamp`. `zones` is the zone the wall clock is read in
 /// (`TIMESTAMP`; a NULL zone gives NULL), or `None` for a `TIMESTAMP_NTZ`,
 /// which is the wall clock itself. An invalid field is
-/// `DATETIME_FIELD_OUT_OF_BOUNDS` (`.WITHOUT_SUGGESTION` from Spark 4.3,
-/// `.WITH_SUGGESTION` before; `INVALID_FRACTION_OF_SECOND` for 60 with a
-/// fraction) when `fail_on_error`, else NULL.
+/// `DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION` (`INVALID_FRACTION_OF_SECOND`
+/// for 60 with a fraction) when `fail_on_error`, else NULL; `version` picks the error class
+/// (`.WITH_SUGGESTION` in Spark 4.1 and 4.2, `.WITHOUT_SUGGESTION` since).
 ///
 /// # Errors
 /// As above; `INTERNAL_ERROR` for inputs of different lengths or a seconds
@@ -57,7 +56,7 @@ pub fn make_timestamp(
     fields: TimestampFields<'_>,
     zones: Option<&Zones<'_>>,
     fail_on_error: bool,
-    ctx: &KernelCtx,
+    version: SparkVersion,
 ) -> Result<TimestampMicrosecondArray, KernelError> {
     let rows = fields.years.len();
     let lengths = [
@@ -99,7 +98,7 @@ pub fn make_timestamp(
             valid.push(false);
             continue;
         }
-        match one(&fields, row, ctx.spark_version()) {
+        match one(&fields, row, version) {
             Ok(local) => {
                 let instant = match zone {
                     Some(tz) => local_to_utc(local, tz),

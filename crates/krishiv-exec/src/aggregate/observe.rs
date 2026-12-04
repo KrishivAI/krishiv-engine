@@ -69,7 +69,7 @@ impl Finalizer {
             ansi: true,
             spill: None,
             require_unit_weights: false,
-            legacy_statistical: false,
+            moments: Default::default(),
             unsorted_map_keys_from: usize::MAX,
             udafs: None,
         };
@@ -416,7 +416,7 @@ mod tests {
             ansi: true,
             spill: None,
             require_unit_weights: false,
-            legacy_statistical: false,
+            moments: Default::default(),
             unsorted_map_keys_from: usize::MAX,
             udafs: None,
         };
