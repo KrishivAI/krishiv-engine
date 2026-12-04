@@ -1737,67 +1737,6 @@ impl Session {
         }
         Ok(to)
     }
-
-    /// `ALTER TABLE old RENAME TO new`: a managed table's directory moves first, then the metadata; a failure in
-    /// between puts the directory back.
-    async fn rename_table(
-        &self,
-        table: &Arc<CatalogTable>,
-        to: &TableName,
-    ) -> Result<DataFrame, KrishivError> {
-        let to = &self.rename_target(table, to)?;
-        let store = &self.state.catalog.store;
-        let mut renamed = (**table).clone();
-        renamed.namespace.clone_from(&to.namespace);
-        renamed.name.clone_from(&to.name);
-        // The canonical directories moved (to, from), to move back on a failure.
-        let mut moved: Option<(PathBuf, PathBuf)> = None;
-        if table.managed {
-            let warehouse = self.warehouse_dir()?;
-            renamed.location = managed_location(&warehouse, &to.namespace, &to.name);
-            renamed.root = warehouse;
-            // Partitions inside the table's directory move with it.
-            for p in &mut renamed.layout.partitions {
-                if let Ok(rest) = p.location.strip_prefix(&table.location) {
-                    p.location = renamed.location.join(rest);
-                }
-            }
-            // Authorized before any file moves: the source must be deletable and the target creatable.
-            // Ordering: the files move first, on the canonical paths checked and verified after the move
-            // (`move_checked_dir`, which moves them back if a link was swapped in), then the catalog. If the
-            // catalog change fails the files move back. A move back that fails is the one state left where
-            // the catalog names an empty location: it is logged at error level with both paths and the
-            // statement fails with an internal error; the catalog is never pointed outside the checked paths.
-            let source = self.deletable_dir(table).await?;
-            self.allow_managed_location(&renamed.namespace, &renamed.name, &renamed.location);
-            let target = self
-                .authorize_path(&renamed.location, &[Privilege::Create], StatementClass::Ddl)
-                .await?;
-            let source = source.unwrap_or_else(|| table.location.clone());
-            self.move_checked_dir(&source, &target, StatementClass::Ddl)?;
-            moved = Some((target.path, source));
-        }
-        self.state
-            .cache
-            .invalidate_table(&format!("{}.{}", table.namespace, table.name));
-        // The entry read, swapped for the renamed one under one store lock: both names or neither,
-        // and no window where a reader finds neither or a restore replaces a newer object.
-        let failed = match store.rename_table_entry(table, renamed) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(internal(format!(
-                "{} was changed by another statement while this one ran; retry",
-                quoted(&table.namespace, &table.name)
-            ))),
-            Err(e) => Some(e),
-        };
-        if let Some(e) = failed {
-            if let Some((target, source)) = moved {
-                self.move_back(&target, &source)?;
-            }
-            return Err(e);
-        }
-        self.empty_frame().await
-    }
 }
 
 /// What an `ALTER TABLE ... CHANGE | ALTER COLUMN` asks for.
