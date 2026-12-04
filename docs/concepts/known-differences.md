@@ -96,18 +96,16 @@ charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
 ## A string that fails inside a nested value of a JSON record
 
 A string that Spark's JSON parser cannot read makes the record corrupt, as in Spark: one that is not UTF-8 (read
-without an `encoding`), or one with an unescaped control character or an escape that is none. When the string is in an
-object a string column reads, in a struct member the schema does not name, or fails at its last character in a member of
-a struct or map column, Spark reads on inside that object, so it may take later members of the object as columns of the
-record or as fields of the struct around it; Krishiv leaves the column null and does not read the members after it. In an
-array a string column reads, Spark may return a stray `]`; Krishiv returns null. One that fails at its last character
-inside an array or object that a string field of a struct or map reads cuts the record at that member, as in Spark; when
-that struct is nested in another struct column, Spark keeps part of the outer struct, where Krishiv returns it null. Spark reads
-nothing after the struct, map, list or nested object it was cut in, so malformed text after that value (a string that
-fails before its last character, a broken literal, in a later member or element too) leaves the record's columns as
-read; Krishiv reads the whole record and returns it null. When a struct, list or map value inside a struct column is cut, Spark
-keeps the outer struct with the fields it read; Krishiv returns the column null. A string with an encoded surrogate that
-also lacks its closing quote makes the whole record null, where Spark reads on after the surrogate.
+without an `encoding`), or one with an unescaped control character or an escape that is none. Whether the record keeps
+the columns read before the string, or is all null, is as in Spark at any depth when the string fails at its last
+character. Spark reads on inside the object the string failed in, taking that object's later members as fields of the
+struct around it, or as columns of the record when their names match; Krishiv returns the failed column null and does
+not read members out of their place. In an array a string column reads, Spark may return a stray `]`; Krishiv returns
+null. Where Spark keeps part of a struct, map or list column (`[null,3]`), Krishiv returns the column null. Spark stops
+reading the record where its converters end, so malformed text after that point (a string that fails before its last
+character inside a nested value, a broken literal) leaves the record's columns as read; Krishiv reads the whole record
+and returns it null. A string with an encoded surrogate that a column reads, or that also lacks its closing quote,
+makes the whole record null, where Spark reads on after the surrogate.
 
 ## JSON values in a string column
 

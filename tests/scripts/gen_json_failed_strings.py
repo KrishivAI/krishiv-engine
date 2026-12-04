@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Goldens for JSON records holding strings that fail at their last character, from a real Spark 4.3.0
+(docker `apache/spark:4.3.0`, local[1], PERMISSIVE, line mode, no options).
+
+Generates records `{"a":1,<one member>,"t":"k"}` with one to three strings `"\\x01"` at any depth of the schema
+below (seeded, so the same seeds give the same records), reads them with Spark and writes whether each record is
+kept (`a` is 1) or lost (every column null). `krishiv-io`'s `json::charset_tests` reads every record in four modes
+and checks the same.
+
+    python3 tests/scripts/gen_json_failed_strings.py tests/fixtures/spark-4.3.0/json-failed-strings.json
+"""
+
+import json
+import pathlib
+import random
+import subprocess
+import sys
+import tempfile
+
+IMAGE = "apache/spark:4.3.0"
+SEEDS = (1, 2)
+PER_SEED = 800
+PAIR = "struct<x:string,y:bigint>"
+SCHEMA = (
+    f"a bigint, s {PAIR}, m map<string,string>, ms map<string,{PAIR}>, s3 struct<l:array<{PAIR}>,y:bigint>, "
+    f"s4 struct<q:{PAIR},y:bigint>, s5 struct<l:array<map<string,string>>,y:bigint>, "
+    f"s6 struct<l:array<array<{PAIR}>>,y:bigint>, mm map<string,map<string,string>>, "
+    f"l2 array<struct<q:{PAIR},y:bigint>>, s7 struct<m:map<string,string>,y:bigint>, ll array<array<{PAIR}>>, "
+    "lm array<map<string,string>>, t string, _corrupt_record string"
+)
+SCALA = """
+val sc = "%s"
+val df = spark.read.schema(sc).json("/w/records.txt")
+df.collect().foreach(r => println("@@" + (if (r.isNullAt(0)) "L" else "K")))
+System.exit(0)
+"""
+
+
+def records(seed: int, n: int) -> list[str]:
+    """The records of one seed (the generator of the #1155 review at 72a33240f)."""
+    rnd = random.Random(seed)
+    q = '"\x01"'
+
+    def sleaf() -> str:
+        r = rnd.random()
+        for w, v in [
+            (0.45, '"ok"'),
+            (0.22, q),
+            (0.07, "[" + q + "]"),
+            (0.06, '{"z":' + q + "}"),
+            (0.04, '{"z":[' + q + "]}"),
+            (0.04, '[{"z":' + q + "}]"),
+            (0.03, "[[" + q + "]]"),
+            (0.03, '{"z":1}'),
+            (0.02, "[" + q + ',{"z":' + q + "}]"),
+            (0.02, '[{"z":' + q + "}," + q + "]"),
+            (0.02, "[1," + q + "]"),
+        ]:
+            if r < w:
+                return v
+            r -= w
+        return '"ok"'
+
+    def ileaf() -> str:
+        return q if rnd.random() < 0.25 else "3"
+
+    def members(ms: list[tuple[str, str]]) -> str:
+        return "{" + ",".join(f'"{k}":{v}' for k, v in ms) + "}"
+
+    def p() -> str:
+        ms = [("x", sleaf())]
+        if rnd.random() < 0.75:
+            ms.append(("y", ileaf()))
+        if rnd.random() < 0.15:
+            ms.append(("zz", rnd.choice([q, "1", '{"r":' + q + "}"])))
+        if rnd.random() < 0.15:
+            rnd.shuffle(ms)
+        return members(ms)
+
+    def lst(f) -> str:
+        k = rnd.choice([1, 2, 2, 3])
+        return "[" + ",".join(f() for _ in range(k)) + "]"
+
+    def mp(f) -> str:
+        k = rnd.choice([1, 2, 2])
+        return members([(key, f()) for key in ["k", "j", "h"][:k]])
+
+    def withy(name: str, f) -> str:
+        ms = [(name, f())]
+        if rnd.random() < 0.8:
+            ms.append(("y", ileaf()))
+        if rnd.random() < 0.1:
+            ms.append(("zz", rnd.choice([q, "1"])))
+        if rnd.random() < 0.1:
+            rnd.shuffle(ms)
+        return members(ms)
+
+    cols = {
+        "s": p,
+        "m": lambda: mp(sleaf),
+        "ms": lambda: mp(p),
+        "s3": lambda: withy("l", lambda: lst(p)),
+        "s4": lambda: withy("q", p),
+        "s5": lambda: withy("l", lambda: lst(lambda: mp(sleaf))),
+        "s6": lambda: withy("l", lambda: lst(lambda: lst(p))),
+        "mm": lambda: mp(lambda: mp(sleaf)),
+        "l2": lambda: lst(lambda: withy("q", p)),
+        "s7": lambda: withy("m", lambda: mp(sleaf)),
+        "ll": lambda: lst(lambda: lst(p)),
+        "lm": lambda: lst(lambda: mp(sleaf)),
+    }
+    seen: set[str] = set()
+    out: list[str] = []
+    while len(out) < n:
+        c = rnd.choice(list(cols))
+        v = cols[c]()
+        k = v.count("\x01")
+        if k < 1 or k > 3 or (k == 1 and rnd.random() < 0.7):
+            continue
+        r = f'{{"a":1,"{c}":{v},"t":"k"}}'
+        if r in seen:
+            continue
+        seen.add(r)
+        out.append(r)
+    return out
+
+
+def main() -> None:
+    out = pathlib.Path(sys.argv[1])
+    recs = [r for seed in SEEDS for r in records(seed, PER_SEED)]
+    work = pathlib.Path(tempfile.mkdtemp(prefix="krishiv-failed-strings-"))
+    (work / "records.txt").write_bytes(("\n".join(recs) + "\n").encode())
+    (work / "probe.scala").write_text(SCALA % SCHEMA)
+    # The image runs as its own user: the inputs must be readable by it.
+    work.chmod(0o755)
+    for f in work.iterdir():
+        f.chmod(0o644)
+    run = subprocess.run(
+        [
+            *["docker", "run", "--rm", "-v", f"{work}:/w:ro", IMAGE],
+            *["/opt/spark/bin/spark-shell", "--master", "local[1]", "-i", "/w/probe.scala"],
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    kept = [line[2:] == "K" for line in run.stdout.splitlines() if line.startswith("@@")]
+    if len(kept) != len(recs):
+        sys.exit(f"spark returned {len(kept)} rows for {len(recs)} records")
+    write(out, recs, kept)
+
+
+def write(out: pathlib.Path, recs: list[str], kept: list[bool]) -> None:
+    """The golden, one record per line."""
+    head = {
+        "spark": IMAGE,
+        "generator": f"tests/scripts/gen_json_failed_strings.py, seeds {list(SEEDS)}, {PER_SEED} records each",
+        "schema": SCHEMA,
+    }
+    rows = ",\n".join(json.dumps({"record": r, "kept": k}) for r, k in zip(recs, kept, strict=True))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(head)[:-1] + ', "rows": [\n' + rows + "\n]}\n")
+
+
+if __name__ == "__main__":
+    main()

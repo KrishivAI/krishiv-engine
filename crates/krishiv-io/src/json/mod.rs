@@ -17,6 +17,7 @@ mod encode;
 mod infer;
 mod nested;
 mod options;
+mod replay;
 mod utf8;
 
 use std::sync::Arc;
@@ -146,6 +147,8 @@ mod charset_tests;
 mod corrupt_tests;
 #[cfg(test)]
 mod count_tests;
+#[cfg(test)]
+mod failed_strings_tests;
 #[cfg(test)]
 mod golden_tests;
 #[cfg(test)]
