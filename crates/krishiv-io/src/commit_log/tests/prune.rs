@@ -186,6 +186,17 @@ async fn stale_base_log(l: &CommitLog<'_>) -> Option<u64> {
     base
 }
 
+/// Writes the data object of `name` (relative to the root `t`), as a writer does before its commit.
+async fn data(s: &Setup, name: &str) {
+    s.inner
+        .put(
+            &Path::from(format!("t/{name}")),
+            Bytes::from_static(b"x").into(),
+        )
+        .await
+        .unwrap();
+}
+
 /// A writer whose base is older than the pruned range must not commit into its empty slot: no
 /// reader replays it (review of #1132, finding 1). An append lands after the newest version.
 #[tokio::test]
@@ -193,6 +204,7 @@ async fn an_append_on_a_pruned_base_commits_on_the_newest_version() {
     let s = setup();
     let l = log(&s);
     let base = stale_base_log(&l).await;
+    data(&s, "late0001").await;
     let newest = 2 * CHECKPOINT_EVERY + 2;
     let v = l
         .commit(base, &entry("late", CommitMode::Append, &["late0001"], &[]))
@@ -234,6 +246,7 @@ async fn a_keyed_commit_on_a_pruned_base_commits_on_the_newest_version() {
     let s = setup();
     let l = log(&s);
     let base = stale_base_log(&l).await;
+    data(&s, "late0001").await;
     let mut e = entry("late", CommitMode::Append, &["late0001"], &[]);
     e.idempotency_key = Some("k-late".to_owned());
     let newest = 2 * CHECKPOINT_EVERY + 2;
@@ -459,7 +472,7 @@ async fn an_entry_replayed_into_a_checkpoint_is_its_own() {
         (11, entry("w11", CommitMode::Overwrite, &["f0011"], &[])),
     ] {
         assert_eq!(
-            l.live_put(PutIfAbsent::Created, v, &e).await.unwrap(),
+            l.live_put(PutIfAbsent::Created, v, &e, true).await.unwrap(),
             PutIfAbsent::Created
         );
     }
@@ -477,15 +490,20 @@ async fn an_entry_replayed_into_a_checkpoint_is_its_own() {
     .await
     .unwrap();
     let late = entry("late", CommitMode::Append, &["late"], &[]);
+    data(&s, "late").await;
     assert_eq!(
-        l.live_put(PutIfAbsent::Created, 12, &late).await.unwrap(),
+        l.live_put(PutIfAbsent::Created, 12, &late, true)
+            .await
+            .unwrap(),
         PutIfAbsent::Exists
     );
     assert!(!l.listing().await.unwrap().0.contains(&12));
     // An entry that adds nothing cannot be told apart: taken as stale.
     let empty = entry("w13", CommitMode::Overwrite, &[], &[]);
     assert_eq!(
-        l.live_put(PutIfAbsent::Created, 13, &empty).await.unwrap(),
+        l.live_put(PutIfAbsent::Created, 13, &empty, true)
+            .await
+            .unwrap(),
         PutIfAbsent::Exists
     );
 }
@@ -496,6 +514,7 @@ async fn a_keyed_entry_replayed_into_a_checkpoint_is_its_own() {
     let s = setup();
     let l = log(&s);
     let base = append(&l, None, 0, 5).await;
+    data(&s, "own0001").await;
     let mut own = entry("own", CommitMode::Append, &["own0001"], &[]);
     own.idempotency_key = Some("k-own".to_owned());
     assert_eq!(l.commit(base, &own).await.unwrap(), 5);
@@ -507,12 +526,16 @@ async fn a_keyed_entry_replayed_into_a_checkpoint_is_its_own() {
     assert_eq!(checkpoints.len(), 2);
     assert!(!entries.contains(&5), "{entries:?}");
     assert_eq!(
-        l.live_put(PutIfAbsent::Created, 5, &own).await.unwrap(),
+        l.live_put(PutIfAbsent::Created, 5, &own, true)
+            .await
+            .unwrap(),
         PutIfAbsent::Created
     );
     // The same key at another version is an earlier commit of the statement, not this put.
     assert_eq!(
-        l.live_put(PutIfAbsent::Created, 6, &own).await.unwrap(),
+        l.live_put(PutIfAbsent::Created, 6, &own, true)
+            .await
+            .unwrap(),
         PutIfAbsent::Exists
     );
     // A checkpoint pruned since the listing is skipped: the newer one has the key too.
@@ -550,4 +573,73 @@ async fn a_listing_that_fails_after_a_put_is_tried_again() {
     let snap = l.snapshot().await.unwrap();
     assert_eq!(snap.version, Some(4));
     assert!(snap.files.contains_key("f0004"));
+}
+
+/// An own append that a later overwrite replaced, found stale after its slot was pruned, does not
+/// commit again: the overwrite deleted its objects after committing, and the newest snapshot would
+/// name missing files (review of #1132, P2). With its objects still there it commits on the newest
+/// version, as a stale writer's append does.
+#[tokio::test]
+async fn an_own_append_whose_files_an_overwrite_deleted_conflicts_when_found_stale() {
+    let s = setup();
+    let l = log(&s);
+    let base = append(&l, None, 0, 5).await;
+    data(&s, "own0001").await;
+    let own = entry("own", CommitMode::Append, &["own0001"], &[]);
+    assert_eq!(l.commit(base, &own).await.unwrap(), 5);
+    // The overwrite commits, then deletes the object it replaced.
+    let o = entry("o", CommitMode::Overwrite, &["o0001"], &["own0001"]);
+    let after = l.commit(Some(5), &o).await.unwrap();
+    s.inner.delete(&Path::from("t/own0001")).await.unwrap();
+    append(&l, Some(after), 7, 2 * CHECKPOINT_EVERY - 4).await;
+    let (entries, checkpoints) = l.listing().await.unwrap();
+    assert_eq!(checkpoints.len(), 2);
+    assert!(!entries.contains(&5), "{entries:?}");
+    let newest = l.snapshot().await.unwrap().version;
+    // The stalled writer's put of slot 5 lands only now, then its listing runs.
+    let e = l.commit(base, &own).await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivConcurrentCommit);
+    let snap = l.snapshot().await.unwrap();
+    assert_eq!(snap.version, newest);
+    assert!(!snap.files.contains_key("own0001"));
+    assert!(!l.listing().await.unwrap().0.contains(&5));
+    // With the object back, the same append commits on the newest version.
+    data(&s, "own0001").await;
+    let v = l.commit(base, &own).await.unwrap();
+    assert_eq!(Some(v), newest.map(|n| n + 1));
+    assert!(l.snapshot().await.unwrap().files.contains_key("own0001"));
+}
+
+/// Time travel to a version a prune removed says so even when an older checkpoint outlived a
+/// failed prune (review of #1132, nit): the second-newest checkpoint bounds what the log keeps.
+#[tokio::test]
+async fn a_pruned_version_is_named_so_when_an_old_checkpoint_survived() {
+    let s = setup();
+    let l = log(&s);
+    let c0 = CHECKPOINT_EVERY - 1;
+    let base = append(&l, None, 0, 2 * CHECKPOINT_EVERY).await;
+    let old =
+        l.io.get_object(&l.store, &l.checkpoint_path(c0))
+            .await
+            .unwrap()
+            .unwrap();
+    append(&l, base, 2 * CHECKPOINT_EVERY, CHECKPOINT_EVERY).await;
+    let (_, checkpoints) = l.listing().await.unwrap();
+    assert_eq!(
+        checkpoints,
+        vec![2 * CHECKPOINT_EVERY - 1, 3 * CHECKPOINT_EVERY - 1]
+    );
+    // The oldest checkpoint, as a prune whose delete of it failed leaves it.
+    l.io.put_object(&l.store, &l.checkpoint_path(c0), old)
+        .await
+        .unwrap();
+    let e = l.snapshot_at(c0 + 1).await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivCommitLogCorrupt);
+    assert!(
+        e.to_string().contains(&format!(
+            "was pruned: the log keeps versions from {}",
+            2 * CHECKPOINT_EVERY - 1
+        )),
+        "{e}"
+    );
 }
