@@ -6,6 +6,7 @@
 //! from 4.0 only Spark's own names, unless `spark.sql.legacy.javaCharsets` is set.
 #![cfg(test)]
 
+use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
@@ -123,17 +124,14 @@ fn json_strings_follow_the_profile_and_sparks_switch() {
             .await?
             .collect()
             .await?;
-            s.sql("SELECT coalesce(v, 'null') AS v FROM t")
-                .await?
-                .collect()
-                .await
+            s.sql("SELECT v FROM t").await?.collect().await
         });
-        let mut got: Vec<String> = batches
+        let mut got: Vec<Option<String>> = batches
             .expect("read")
             .iter()
             .flat_map(|b| {
                 let values = b.columns()[0].as_string_view();
-                (0..b.num_rows()).map(|i| values.value(i).to_owned())
+                (0..b.num_rows()).map(|i| values.is_valid(i).then(|| values.value(i).to_owned()))
             })
             .collect();
         got.sort();
@@ -141,12 +139,13 @@ fn json_strings_follow_the_profile_and_sparks_switch() {
     };
     let (exact, compact) = (r#"{ "x" : 1e2 }"#, r#"{"x":100.0}"#);
     for (profile, switch, want) in [
-        (SparkProfile::V3_5, None, ["?", compact]),
-        (SparkProfile::V3_5, Some("true"), ["?", exact]),
-        (SparkProfile::V4_1, None, ["?", exact]),
-        (SparkProfile::V4_2, None, ["null", exact]),
-        (SparkProfile::V4_2, Some("false"), ["null", compact]),
+        (SparkProfile::V3_5, None, [Some("?"), Some(compact)]),
+        (SparkProfile::V3_5, Some("true"), [Some("?"), Some(exact)]),
+        (SparkProfile::V4_1, None, [Some("?"), Some(exact)]),
+        (SparkProfile::V4_2, None, [None, Some(exact)]),
+        (SparkProfile::V4_2, Some("false"), [None, Some(compact)]),
     ] {
+        let want = want.map(|v| v.map(str::to_owned));
         assert_eq!(read(profile, switch), want, "{profile:?} {switch:?}");
     }
 }

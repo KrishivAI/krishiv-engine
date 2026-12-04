@@ -250,10 +250,7 @@ fn what_detection_refuses_is_corrupt() {
         let raw = String::from_utf8_lossy(&bytes).into_owned();
         assert_eq!(all(&bytes), [[None, None, Some(raw)]], "{bytes:?}");
         let e = infer(&bytes, &detected()).expect("infer");
-        assert!(
-            e.fields().iter().all(|f| f.name() == "_corrupt_record"),
-            "{bytes:?}"
-        );
+        assert_eq!(names(&e), ["_corrupt_record"], "{bytes:?}");
     }
     assert!(rows(b"").is_empty());
     assert_eq!(all(b"{} "), [[None, None, None]]);
@@ -336,8 +333,11 @@ fn malformed_utf8_reads_as_jackson() {
             .is_none()
             .then(|| Charset::Utf8.decode(&json).into_owned());
         let same = a == some("1") && b.is_some();
-        let infers = infer(&json, &detected()).map(|s| s.fields().len() == 3);
-        assert_eq!(infers.unwrap_or(false), same, "{v:?}");
+        let inferred = names(&infer(&json, &detected()).expect("infer"));
+        assert_eq!(inferred.len() == 3, same, "{v:?} {inferred:?}");
+        if !same {
+            assert_eq!(inferred, ["_corrupt_record"], "{v:?}");
+        }
         assert_eq!(read_as(&json, columns), [[a, b, corrupt]], "{v:?}");
         let json = unread(v);
         let want = if skipped {
@@ -447,7 +447,23 @@ fn malformed_utf8_in_nested_values() {
         (b"{\"a\":1,\"t\":[\"\xff\"]}", [true; 5]),
     ] {
         assert_eq!(nulls(json), want, "{}", json.escape_ascii());
-    }
+    } // The kept struct keeps its other child: `x` is null and `y` is 3; `a`
+    // and `t` keep their values.
+    use arrow_array::Array;
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Int64Type;
+    let got = read(
+        b"{\"a\":1,\"s\":{\"x\":\"\xc3\",\"y\":3},\"t\":\"k\"}",
+        &detected(),
+        &req,
+    )
+    .expect("read");
+    let s = got[0].column(1).as_struct();
+    assert!(s.column(0).is_null(0));
+    assert_eq!(s.column(1).as_primitive::<Int64Type>().value(0), 3);
+    assert!(s.column(1).is_valid(0));
+    assert_eq!(got[0].column(0).as_primitive::<Int64Type>().value(0), 1);
+    assert_eq!(got[0].column(4).as_string::<i32>().value(0), "k");
 }
 
 /// The rows of one file under each of `(multiLine, encoding)`.
@@ -563,7 +579,8 @@ fn a_string_jackson_fails_in_reads_on() {
             let got = rows_under(json.as_bytes(), columns, multi, encoding);
             assert_eq!(got, [row], "{json:?} {multi} {encoding}");
         }
-        assert!(infer(json.as_bytes(), &detected()).map_or(true, |s| s.fields().len() == 1));
+        let inferred = infer(json.as_bytes(), &detected()).expect("infer");
+        assert_eq!(names(&inferred), ["_corrupt_record"], "{json:?}");
     }
     let json = "{\"a\":1,\"b\":\"\\u00é,\"b\":\"z\"}";
     for (multi, encoding) in MODES {
@@ -647,14 +664,20 @@ fn an_encoded_surrogate_is_one_replacement_character() {
         let json = [b"{\"a\":1,\"b\":\"", v, b"\",\"c\":2}"].concat();
         let text = format!("{{\"a\":1,\"b\":\"{shown}\",\"c\":2}}");
         assert_eq!(Charset::Utf8.decoded_len(&json), text.len(), "{v:?}");
+        // Without an `encoding`, Jackson's byte parser reads what it does not
+        // check as its own characters (as in `malformed_utf8_reads_as_jackson`)
+        // and fails the rest, which makes the corrupt record.
+        let jackson = match v {
+            b"x\xe0\x80\x80y" => Some("x\0y"),
+            b"x\xf4\x90\x80\x80y" => Some("x??y"),
+            _ => None,
+        };
         for (multi, encoding) in MODES {
             let row = rows_under(&json, columns, multi, encoding).remove(0);
-            let want = match (multi, encoding) {
-                (true, "UTF-8") => [Some("1".to_owned()), Some(shown.to_owned()), None],
-                (false, "UTF-8") => [None, None, Some(text.clone())],
-                // Jackson's own characters, or the corrupt record.
-                _ if row[2].is_none() => continue,
-                _ => [None, None, Some(text.clone())],
+            let want = match (multi, encoding, jackson) {
+                (true, "UTF-8", _) => [Some("1".to_owned()), Some(shown.to_owned()), None],
+                (false, "UTF-8", _) | (_, _, None) => [None, None, Some(text.clone())],
+                (_, _, Some(j)) => [Some("1".to_owned()), Some(j.to_owned()), None],
             };
             assert_eq!(row, want, "{v:?} {multi} {encoding}");
         }
@@ -1290,4 +1313,9 @@ fn a_nested_value_read_as_a_string_is_its_text_with_a_corrupt_column() {
             assert_eq!(rows_of(&got), want, "{doc} {encoding}");
         }
     }
+}
+
+/// The field names of an inferred schema, in order.
+fn names(schema: &arrow_schema::Schema) -> Vec<String> {
+    schema.fields().iter().map(|f| f.name().clone()).collect()
 }

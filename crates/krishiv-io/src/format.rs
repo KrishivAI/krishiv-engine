@@ -340,7 +340,8 @@ pub enum Step {
     /// Push these byte ranges (absolute file offsets), then step again. A
     /// step without the push returns the same ranges. An empty list asks the
     /// driver to reserve what [`Decoder::buffered_bytes`] now reports (bytes
-    /// the decoder is about to build) and then push nothing.
+    /// the decoder is about to build), then call `push(Vec::new())` and step
+    /// again: the decoder keeps asking until that push.
     NeedData(Vec<Range<u64>>),
     /// One batch in the file-level output schema.
     Batch(RecordBatch),

@@ -77,7 +77,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         crate::text::java_charsets_spec(crate::text::JAVA_CHARSETS_CONF);
         crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
         conf(EXACT_STRINGS_CONF, OptionKind::Bool, OptionDefault::Bool(true), EXACT_STRINGS_CONF, "The session's `krishiv.io.json.exactStrings` (`spark.sql.json.enableExactStringParsing`, off under the 3.5 profile): without an `encoding`, a string column takes an object, array or number as written.");
-        conf(SURROGATES_CONF, OptionKind::Bool, OptionDefault::Bool(false), SURROGATES_CONF, "The session's `krishiv.io.json.surrogates` (from its Spark profile): UTF-8 bytes that encode a surrogate are read, and so is a field name with a lone one (Spark before 4.2).");
+        conf(SURROGATES_CONF, OptionKind::Bool, OptionDefault::Bool(false), SURROGATES_CONF, "The session's `krishiv.io.json.surrogates` (from its Spark profile): without an `encoding` (or `charset`), UTF-8 bytes that encode a surrogate are read; so is a field name with a lone one (Spark before 4.2).");
         conf(crate::text::TIME_TYPE_CONF, OptionKind::Bool, OptionDefault::Bool(false), crate::text::TIME_TYPE_CONF, "The session's `spark.sql.timeType.enabled`: inference may give `TIME`.");
         string("timeFormat", "The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write).");
         conf(crate::text::TIME_NANOS_CONF, OptionKind::Bool, OptionDefault::Bool(true), crate::text::TIME_NANOS_CONF, "The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six.");

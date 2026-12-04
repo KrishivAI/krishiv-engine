@@ -96,7 +96,7 @@ fn records_with_failed_strings_are_kept_or_lost_as_spark_does() {
             let got = rows_of(&[got[0].project(&[0, t_at, width - 1]).expect("project")]);
             // Every record holds a failed string: it is malformed either way.
             assert_eq!(got[0][2].as_deref(), Some(record), "{record:?}");
-            if (got[0][0].as_deref() == Some("1")) != kept || got[0][1].as_deref() != t {
+            if got[0][0].as_deref() != kept.then_some("1") || got[0][1].as_deref() != t {
                 differ.push(format!("{multi} kept={kept} t={t:?} {record:?}"));
             }
         }
@@ -164,8 +164,8 @@ fn a_scalar_that_does_not_convert_in_a_list_skips_the_list_as_spark_does() {
             let got = rows_of(&[got[0].project(&[0, width - 1]).expect("project")]);
             assert_eq!(got[0][1].as_deref(), Some(record.as_str()), "{record:?}");
             assert_eq!(
-                got[0][0].as_deref() == Some("1"),
-                kept,
+                got[0][0].as_deref(),
+                kept.then_some("1"),
                 "{multi} {record:?}"
             );
         }
