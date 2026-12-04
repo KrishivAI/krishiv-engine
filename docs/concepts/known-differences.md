@@ -1175,10 +1175,6 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   (Spark spills under `/tmp`). Set `krishiv.spill.dir=/tmp/spill`.
 - **A group-writable `krishiv.spill.dir`** (QA3-3) is refused with `KRISHIV_SPILL_IO_ERROR` ("writable by group or
   others"; deliberate hardening, Spark accepts it). `chmod go-w` the directory.
-- **`_krishiv_log` is never pruned** (QA3-4). Every write and read of a directory that was overwritten thousands of
-  times slows with the log's length (about 0.3 s per write after 12,000 overwrites of one directory, against 0.1 s
-  on a fresh one). Spark keeps no log. Write to a new directory for a table that is rewritten in a loop; never
-  delete the log of a table that is still written.
 - **`split` and `str_to_map` over a collated string** (QA3-6) are refused, as `rlike` and `regexp_*` are. Cast
   the string to the binary collation first: `split(s collate utf8_binary, ',')`. The error message names ICU, not
   only the operation.
