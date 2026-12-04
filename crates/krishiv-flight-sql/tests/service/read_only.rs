@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: Apache-2.0
+//! ON-E1 over Flight SQL: the read-only header `x-krishiv-read-only: true` reaches Flight SQL
+//! through Connect's shared auth layer, so a Flight session opened with it only reads. Statements
+//! (`GetFlightInfo`), updates (`DoPut`), prepared statements and `SetSessionOptions` are refused with
+//! `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, and a session cookie keeps the read-only and the writable
+//! session apart in both directions (review of 1b89271d7, finding 1).
+
+use arrow_flight::sql::{
+    ActionCreatePreparedStatementRequest, ActionCreatePreparedStatementResult, Any,
+    CommandPreparedStatementUpdate, CommandStatementUpdate, DoPutUpdateResult,
+};
+
+use krishiv_flight_sql::session_options::{
+    GET_SESSION_OPTIONS, GetSessionOptionsResult, OptionValue, SET_SESSION_OPTIONS,
+    SetSessionOptionsRequest, SetSessionOptionsResult,
+};
+
+use super::session_options::text;
+use super::updates::put_of;
+use super::*;
+
+const REFUSED: &str = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+const HEADER: &str = "x-krishiv-read-only";
+
+/// The class a refusal names.
+fn class_of(e: &Status) -> &str {
+    e.metadata()
+        .get("x-krishiv-error-class")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+}
+
+/// [`authed`] as the operator `ops`, asking for a read-only session when `read_only`.
+fn asked<T>(message: T, cookie: Option<&str>, read_only: bool) -> Request<T> {
+    let mut r = authed(message, OPS, cookie);
+    if read_only {
+        r.metadata_mut()
+            .insert(HEADER, "true".parse().expect("header"));
+    }
+    r
+}
+
+/// `GetFlightInfo(CommandStatementQuery{sql})`: the info and the session id set.
+async fn statement(
+    h: &mut Harness,
+    cookie: Option<&str>,
+    read_only: bool,
+    sql: &str,
+) -> Result<(FlightInfo, Option<String>), Status> {
+    let cmd = CommandStatementQuery {
+        query: sql.to_owned(),
+        transaction_id: None,
+    };
+    let descriptor = FlightDescriptor::new_cmd(cmd.as_any().encode_to_vec());
+    let response = h
+        .client
+        .get_flight_info(asked(descriptor, cookie, read_only))
+        .await?;
+    let id = set_cookie(response.metadata());
+    Ok((response.into_inner(), id))
+}
+
+/// `DoPut(CommandStatementUpdate{sql})`: the record count and the session id set.
+async fn update(
+    h: &mut Harness,
+    cookie: Option<&str>,
+    read_only: bool,
+    sql: &str,
+) -> Result<(i64, Option<String>), Status> {
+    let cmd = CommandStatementUpdate {
+        query: sql.to_owned(),
+        transaction_id: None,
+    };
+    let request = asked(futures::stream::iter([put_of(&cmd)]), cookie, read_only);
+    let response = h.client.do_put(request).await?;
+    let id = set_cookie(response.metadata());
+    let results: Vec<_> = response.into_inner().try_collect().await?;
+    let result = DoPutUpdateResult::decode(results[0].app_metadata.as_ref()).expect("result");
+    Ok((result.record_count, id))
+}
+
+fn refused<T: std::fmt::Debug>(result: Result<T, Status>, what: &str) {
+    match result {
+        Ok(v) => panic!("{what}: a read-only session ran it: {v:?}"),
+        Err(status) => assert_eq!(class_of(&status), REFUSED, "{what}: {status:?}"),
+    }
+}
+
+/// The writes of the ON-E1 row, sent every way a Flight client sends a statement.
+const WRITES: [&str; 6] = [
+    "CREATE TABLE t (x INT)",
+    "INSERT INTO t VALUES (1)",
+    "CREATE TEMPORARY VIEW v AS SELECT 1 AS x",
+    "SET spark.sql.shuffle.partitions=7",
+    "CACHE TABLE c AS SELECT 1",
+    "CREATE TEMPORARY FUNCTION f() RETURNS INT RETURN 1",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_passes_and_every_write_is_refused() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    let (info, cookie) = statement(&mut h, None, true, "SELECT * FROM range(3)")
+        .await
+        .expect("a read");
+    let cookie = cookie.expect("a session cookie");
+    let stream = h
+        .client
+        .do_get(asked(ticket(&info), Some(&cookie), true))
+        .await
+        .expect("fetch")
+        .into_inner()
+        .map_err(|s| FlightError::Tonic(Box::new(s)));
+    let batches: Vec<RecordBatch> = FlightRecordBatchStream::new_from_flight_data(stream)
+        .try_collect()
+        .await
+        .expect("batches");
+    assert_eq!(rows(&batches), 3);
+    for sql in WRITES {
+        refused(update(&mut h, Some(&cookie), true, sql).await, sql);
+        refused(statement(&mut h, Some(&cookie), true, sql).await, sql);
+        refused(update(&mut h, None, true, sql).await, sql);
+    }
+    // Nothing the refused statements would have made exists in the session.
+    let missing = statement(&mut h, Some(&cookie), true, "SELECT * FROM v")
+        .await
+        .expect_err("the refused view exists");
+    assert_ne!(class_of(&missing), REFUSED);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_read_is_refused() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sql = format!("SELECT * FROM parquet.`{}`", dir.path().display());
+    refused(statement(&mut h, None, true, &sql).await, "a read by path");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prepared_write_is_refused() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    for sql in WRITES {
+        let request = ActionCreatePreparedStatementRequest {
+            query: sql.to_owned(),
+            transaction_id: None,
+        };
+        let action = Action::new("CreatePreparedStatement", request.as_any().encode_to_vec());
+        let created = match h.client.do_action(asked(action, None, true)).await {
+            Ok(response) => response.into_inner().try_collect::<Vec<_>>().await,
+            Err(status) => Err(status),
+        };
+        // Creating classifies the statement; whether it refuses there or at the run, the write
+        // never runs in the read-only session.
+        let results = match created {
+            Err(status) => {
+                assert_eq!(class_of(&status), REFUSED, "{sql} at create: {status:?}");
+                continue;
+            }
+            Ok(results) => results,
+        };
+        let any = Any::decode(results[0].body.as_ref()).expect("Any");
+        let handle = any
+            .unpack::<ActionCreatePreparedStatementResult>()
+            .expect("unpack")
+            .expect("a create result")
+            .prepared_statement_handle;
+        let cmd = CommandPreparedStatementUpdate {
+            prepared_statement_handle: handle,
+        };
+        // In its own session the run is refused; the same caller without the header is another
+        // owner, to whom the handle is unknown, so it never runs the write in a writable session.
+        for (read_only, class) in [
+            (true, REFUSED),
+            (false, "INVALID_HANDLE.OPERATION_NOT_FOUND"),
+        ] {
+            let request = asked(futures::stream::iter([put_of(&cmd)]), None, read_only);
+            let run = match h.client.do_put(request).await {
+                Ok(response) => response.into_inner().try_collect::<Vec<_>>().await,
+                Err(status) => Err(status),
+            };
+            let status = run.expect_err(sql);
+            assert_eq!(
+                class_of(&status),
+                class,
+                "{sql}, read-only {read_only}: {status:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_session_options_changes_nothing() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    let (_, cookie) = statement(&mut h, None, true, "SELECT 1")
+        .await
+        .expect("a read");
+    let cookie = cookie.expect("a session cookie");
+    let request = SetSessionOptionsRequest {
+        session_options: [("spark.sql.shuffle.partitions".to_owned(), text("7"))]
+            .into_iter()
+            .collect(),
+    };
+    let action = Action::new(SET_SESSION_OPTIONS, request.encode_to_vec());
+    let answer = match h.client.do_action(asked(action, Some(&cookie), true)).await {
+        Ok(response) => response.into_inner().try_collect::<Vec<_>>().await,
+        Err(status) => Err(status),
+    };
+    match answer {
+        Err(status) => assert_eq!(class_of(&status), REFUSED, "{status:?}"),
+        Ok(results) => {
+            let result = SetSessionOptionsResult::decode(results[0].body.as_ref()).expect("result");
+            assert!(
+                result.errors.contains_key("spark.sql.shuffle.partitions"),
+                "the option was set"
+            );
+        }
+    }
+    let action = Action::new(GET_SESSION_OPTIONS, Vec::new());
+    let response = h
+        .client
+        .do_action(asked(action, Some(&cookie), true))
+        .await
+        .expect("get options");
+    let results: Vec<_> = response.into_inner().try_collect().await.expect("results");
+    let options = GetSessionOptionsResult::decode(results[0].body.as_ref())
+        .expect("result")
+        .session_options;
+    let shown = options
+        .get("spark.sql.shuffle.partitions")
+        .and_then(|v| v.option_value.clone());
+    assert_ne!(
+        shown,
+        Some(OptionValue::StringValue("7".to_owned())),
+        "the option was set"
+    );
+}
+
+/// A cookie names a session of one owner; the read-only flag is part of the owner, so the same
+/// cookie with and without the header reaches two sessions, never the other's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cookie_never_crosses_between_read_only_and_writable() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    // Writable first: its view is not in a read-only session presented with its cookie.
+    let (_, writable) = update(
+        &mut h,
+        None,
+        false,
+        "CREATE TEMPORARY VIEW mine AS SELECT 1 AS x",
+    )
+    .await
+    .expect("the writable session makes a view");
+    let writable = writable.expect("a cookie");
+    let e = statement(&mut h, Some(&writable), true, "SELECT * FROM mine")
+        .await
+        .expect_err("the read-only call reached the writable session");
+    assert_ne!(class_of(&e), REFUSED, "{e:?}");
+    // Read-only first: the same cookie without the header is not that session, so it writes in a
+    // session of its own and the read-only one stays without the view.
+    let (_, read_only) = statement(&mut h, None, true, "SELECT 1")
+        .await
+        .expect("a read");
+    let read_only = read_only.expect("a cookie");
+    let (_, other) = update(
+        &mut h,
+        Some(&read_only),
+        false,
+        "CREATE TEMPORARY VIEW theirs AS SELECT 1 AS x",
+    )
+    .await
+    .expect("a writable call is not refused as read-only");
+    assert_ne!(
+        other.as_deref(),
+        Some(read_only.as_str()),
+        "the same session"
+    );
+    let e = statement(&mut h, Some(&read_only), true, "SELECT * FROM theirs")
+        .await
+        .expect_err("the read-only session has the writable call's view");
+    assert_ne!(class_of(&e), REFUSED, "{e:?}");
+}

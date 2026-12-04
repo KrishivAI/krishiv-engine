@@ -34,6 +34,8 @@ use tonic::transport::Channel;
 const SESSION: &str = "1d7e0f3a-9c2b-4e61-8a5d-0b3c4d5e6f70";
 const ADMIN: &str = "admin-token-0123456789abcdefghijklmnopqrstuvw";
 const REFUSED: &str = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+/// The writable session of the tests that compare both (its own id: an id belongs to one owner).
+const WRITABLE: &str = "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d";
 
 struct Running {
     channel: Channel,
@@ -120,8 +122,18 @@ async fn execute(
     plan: pb::Plan,
     read_only: Option<&str>,
 ) -> Result<Vec<pb::ExecutePlanResponse>, tonic::Status> {
+    execute_in(run, SESSION, plan, read_only).await
+}
+
+/// [`execute`] in session `session`.
+async fn execute_in(
+    run: &Running,
+    session: &str,
+    plan: pb::Plan,
+    read_only: Option<&str>,
+) -> Result<Vec<pb::ExecutePlanResponse>, tonic::Status> {
     let body = pb::ExecutePlanRequest {
-        session_id: SESSION.to_owned(),
+        session_id: session.to_owned(),
         user_context: Some(pb::UserContext {
             user_id: "dana".to_owned(),
             ..Default::default()
@@ -434,4 +446,285 @@ fn the_embedded_manager_builds_a_read_only_session() {
         .get_or_create(&caller, "2e8f1a4b-0d3c-4f72-9b6e-1c4d5e6f7a81", None, "u")
         .expect("writable session");
     assert!(!writable.session().is_read_only());
+}
+
+fn root(rel: RelType) -> pb::Plan {
+    pb::Plan {
+        op_type: Some(OpType::Root(Box::new(pb::Relation {
+            common: None,
+            rel_type: Some(rel),
+        }))),
+    }
+}
+
+fn catalog(c: pb::catalog::CatType) -> pb::Plan {
+    root(RelType::Catalog(pb::Catalog { cat_type: Some(c) }))
+}
+
+/// The rows of `SELECT count(*) FROM <from>` in the writable session.
+async fn count(run: &Running, from: &str) -> i64 {
+    let out = execute_in(
+        run,
+        WRITABLE,
+        sql_root(&format!("SELECT * FROM {from}")),
+        None,
+    )
+    .await
+    .expect("the writable session reads it");
+    rows(&out)
+}
+
+/// A read by path is refused in a read-only session (the ON-E1 row's "a path read"), though the same
+/// caller's writable session reads the files: the read-only rule refuses it, not the caller's rights.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_read_is_refused() {
+    let run = start().await;
+    let dir = run.data.join("p");
+    execute_in(
+        &run,
+        WRITABLE,
+        sql_command(&format!(
+            "INSERT OVERWRITE DIRECTORY '{}' USING parquet SELECT 1 AS x",
+            dir.display()
+        )),
+        None,
+    )
+    .await
+    .expect("the writable session writes the files");
+    let by_sql = format!("parquet.`{}`", dir.display());
+    assert_eq!(count(&run, &by_sql).await, 1);
+    refused(
+        execute(
+            &run,
+            sql_root(&format!("SELECT * FROM {by_sql}")),
+            Some("true"),
+        )
+        .await,
+        "a SQL read by path",
+    );
+    let by_reader = root(RelType::Read(pb::Read {
+        is_streaming: false,
+        read_type: Some(pb::read::ReadType::DataSource(pb::read::DataSource {
+            format: Some("parquet".to_owned()),
+            paths: vec![dir.display().to_string()],
+            ..Default::default()
+        })),
+    }));
+    refused(
+        execute(&run, by_reader, Some("true")).await,
+        "spark.read.parquet(path)",
+    );
+}
+
+/// `spark.catalog.dropGlobalTempView` reaches the session's checks through the catalog API, not
+/// `Session::sql`: refused with the read-only class (not 42501), and the view is still there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drop_global_temp_view_is_refused_and_the_view_stays() {
+    let run = start().await;
+    execute_in(
+        &run,
+        WRITABLE,
+        sql_command("CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS x"),
+        None,
+    )
+    .await
+    .expect("the writable session makes a global view");
+    refused(
+        execute(
+            &run,
+            catalog(pb::catalog::CatType::DropGlobalTempView(
+                pb::DropGlobalTempView {
+                    view_name: "g".to_owned(),
+                },
+            )),
+            Some("true"),
+        )
+        .await,
+        "dropGlobalTempView",
+    );
+    assert_eq!(count(&run, "global_temp.g").await, 1);
+}
+
+/// Each catalog call that changes state is refused (the layers differ: `ran.rs`/`authorize_statement`
+/// for the statements they stand for, `enforce` for the cache calls) and changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_calls_that_change_state_are_refused() {
+    let run = start().await;
+    let calls = [
+        (
+            "createTable",
+            pb::catalog::CatType::CreateTable(pb::CreateTable {
+                table_name: "made".to_owned(),
+                source: Some("parquet".to_owned()),
+                schema: Some(pb::DataType {
+                    kind: Some(pb::data_type::Kind::Struct(pb::data_type::Struct {
+                        fields: vec![pb::data_type::StructField {
+                            name: "x".to_owned(),
+                            data_type: Some(pb::DataType {
+                                kind: Some(pb::data_type::Kind::Integer(
+                                    pb::data_type::Integer::default(),
+                                )),
+                            }),
+                            nullable: true,
+                            metadata: None,
+                        }],
+                        type_variation_reference: 0,
+                    })),
+                }),
+                ..Default::default()
+            }),
+        ),
+        (
+            "setCurrentDatabase",
+            pb::catalog::CatType::SetCurrentDatabase(pb::SetCurrentDatabase {
+                db_name: "default".to_owned(),
+            }),
+        ),
+        (
+            "cacheTable",
+            pb::catalog::CatType::CacheTable(pb::CacheTable {
+                table_name: "range10".to_owned(),
+                storage_level: None,
+            }),
+        ),
+        (
+            "refreshByPath",
+            pb::catalog::CatType::RefreshByPath(pb::RefreshByPath {
+                path: run.data.display().to_string(),
+            }),
+        ),
+    ];
+    for (what, call) in calls {
+        refused(execute(&run, catalog(call), Some("true")).await, what);
+    }
+    let status = execute_in(&run, WRITABLE, sql_root("SELECT * FROM made"), None)
+        .await
+        .expect_err("the refused createTable made a table");
+    assert_eq!(
+        error_class(&status),
+        "TABLE_OR_VIEW_NOT_FOUND",
+        "{status:?}"
+    );
+}
+
+/// `df.createOrReplaceTempView` (the `CreateDataframeView` command) is refused by the frame's
+/// `temp_view`, and the view is not made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dataframe_view_is_refused() {
+    let run = start().await;
+    let view = CommandType::CreateDataframeView(Box::new(pb::CreateDataFrameViewCommand {
+        input: Some(sql_relation("SELECT 1 AS x")),
+        name: "dv".to_owned(),
+        is_global: false,
+        replace: true,
+    }));
+    refused(
+        execute(&run, command(view), Some("true")).await,
+        "createOrReplaceTempView",
+    );
+    let status = execute(&run, sql_root("SELECT * FROM dv"), Some("true"))
+        .await
+        .expect_err("the refused view exists");
+    assert_eq!(
+        error_class(&status),
+        "TABLE_OR_VIEW_NOT_FOUND",
+        "{status:?}"
+    );
+}
+
+/// A plan with an inline Python UDF is client code (`enforce`), refused before a worker starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_with_an_inline_python_udf_is_refused() {
+    let run = start().await;
+    let udf = pb::Expression {
+        common: None,
+        expr_type: Some(pb::expression::ExprType::CommonInlineUserDefinedFunction(
+            pb::CommonInlineUserDefinedFunction {
+                function_name: "f".to_owned(),
+                deterministic: true,
+                arguments: Vec::new(),
+                is_distinct: false,
+                function: Some(
+                    pb::common_inline_user_defined_function::Function::PythonUdf(pb::PythonUdf {
+                        output_type: Some(pb::DataType {
+                            kind: Some(pb::data_type::Kind::Integer(
+                                pb::data_type::Integer::default(),
+                            )),
+                        }),
+                        eval_type: 100,
+                        command: vec![0],
+                        python_ver: "3.12".to_owned(),
+                        additional_includes: Vec::new(),
+                    }),
+                ),
+            },
+        )),
+    };
+    let plan = root(RelType::Project(Box::new(pb::Project {
+        input: Some(Box::new(sql_relation("SELECT 1 AS x"))),
+        expressions: vec![udf],
+    })));
+    refused(
+        execute(&run, plan, Some("true")).await,
+        "an inline Python UDF",
+    );
+}
+
+/// `AnalyzePlan(persist)` is a side effect on the session's cache: refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn analyze_persist_is_refused() {
+    let run = start().await;
+    let body = pb::AnalyzePlanRequest {
+        session_id: SESSION.to_owned(),
+        analyze: Some(pb::analyze_plan_request::Analyze::Persist(Box::new(
+            pb::analyze_plan_request::Persist {
+                relation: Some(sql_relation("SELECT 1 AS x")),
+                storage_level: None,
+            },
+        ))),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let status = grpc
+        .unary(
+            request(body, Some("true")),
+            path("AnalyzePlan"),
+            tonic_prost::ProstCodec::<pb::AnalyzePlanRequest, pb::AnalyzePlanResponse>::default(),
+        )
+        .await
+        .expect_err("persist in a read-only session");
+    assert_eq!(error_class(&status), REFUSED, "{status:?}");
+}
+
+/// `AddArtifacts` stages client code: refused before anything is staged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn add_artifacts_is_refused() {
+    let run = start().await;
+    let body = pb::AddArtifactsRequest {
+        session_id: SESSION.to_owned(),
+        payload: Some(pb::add_artifacts_request::Payload::Batch(
+            pb::add_artifacts_request::Batch {
+                artifacts: vec![pb::add_artifacts_request::SingleChunkArtifact {
+                    name: "pyfiles/a.py".to_owned(),
+                    data: Some(pb::add_artifacts_request::ArtifactChunk {
+                        data: b"x = 1\n".to_vec(),
+                        crc: 0,
+                    }),
+                }],
+            },
+        )),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let status = grpc
+        .client_streaming(
+            request(futures::stream::iter([body]), Some("true")),
+            path("AddArtifacts"),
+            tonic_prost::ProstCodec::<pb::AddArtifactsRequest, pb::AddArtifactsResponse>::default(),
+        )
+        .await
+        .expect_err("an artifact in a read-only session");
+    assert_eq!(error_class(&status), REFUSED, "{status:?}");
 }

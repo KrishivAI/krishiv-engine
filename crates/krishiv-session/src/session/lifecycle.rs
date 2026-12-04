@@ -304,7 +304,9 @@ impl Session {
         let parts = SessionParts {
             profile,
             principal: Arc::clone(&state.principal),
-            policy: Arc::new(crate::ReadOnlyPolicy::new(Arc::clone(&state.policy))),
+            policy: Arc::new(crate::ReadOnlyPolicy::for_session(Arc::clone(
+                &state.policy,
+            ))),
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
@@ -349,7 +351,7 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
-        let policy = Arc::new(crate::ReadOnlyPolicy::new(policy));
+        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
         self.session_as(principal, policy, profile, true)
     }
 

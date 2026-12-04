@@ -62,8 +62,9 @@ Paths are relative to this crate.
   no-role record and denial, act-as records) and into the extensions (`request_surface`, read by `caller`'s refusal log);
   `tests/flight_surface.rs` checks each site per surface. `role_sessions` is the production session factory (`PathPrefixPolicy(RolePolicy(role))`; each session counts its denials into the server's `DeniedCounts` under its transport's surface (`connect`, `flight-sql`, or `ui` for the UI editor's sessions, which `krishiv-cli` builds with `Transport::Ui`; they counted under `connect` before P3-T101), as does the no-role refusal with `ConnectAuth::with_denials`). `SessionOwner` (method, kind, tenant, name,
   `delegated_by`; no groups, except an impersonated principal's, which pin its act-as identity) is the session key.
-  `src/auth/read_only.rs` (ON-E1, `plans/platform-engine-needs.md`): `x-krishiv-read-only: true`, read per RPC by
-  `ConnectAuth::authenticate` (any other value or a repeat is refused, `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, never read as
+  `src/auth/read_only.rs` (ON-E1, `plans/platform-engine-needs.md`): `x-krishiv-read-only: true` (`Asked`), read per RPC
+  by `ConnectAuth::authenticate`, so for Flight SQL too (the shared `AuthLayer`; `krishiv-flight-sql`
+  `tests/service/read_only.rs`) (any other value or a repeat is refused, `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, never read as
   writable), sets `Authenticated::read_only`; `SessionOwner` keys on it (a read-only and a writable session of one caller
   never share an id; `cap_key` drops it); both factories build a read-only session
   (`Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile`); `read_only::allows`, first

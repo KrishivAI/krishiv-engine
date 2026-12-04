@@ -20,14 +20,24 @@ pub(crate) const READ_ONLY: &str = "x-krishiv-read-only";
 /// The header's one accepted value.
 const TRUE: &[u8] = b"true";
 
-/// Whether `headers` ask for a read-only session: `Ok(false)` without the header, `Ok(true)` for
-/// exactly one `true`, `Err(())` for anything else (another value, not text, two entries).
-pub(super) fn asks(headers: &HeaderMap) -> Result<bool, ()> {
+/// What a request's headers ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asked {
+    /// No header: the caller's ordinary session.
+    Absent,
+    /// Exactly one `true`: a session that only reads.
+    ReadOnly,
+    /// Anything else (another value, not text, two entries): refused, never read as writable.
+    Unreadable,
+}
+
+/// What `headers` ask for ([`Asked`]).
+pub(super) fn asks(headers: &HeaderMap) -> Asked {
     let mut values = headers.get_all(READ_ONLY).iter();
     match (values.next(), values.next()) {
-        (None, _) => Ok(false),
-        (Some(value), None) if value.as_bytes() == TRUE => Ok(true),
-        _ => Err(()),
+        (None, _) => Asked::Absent,
+        (Some(value), None) if value.as_bytes() == TRUE => Asked::ReadOnly,
+        _ => Asked::Unreadable,
     }
 }
 
@@ -58,7 +68,7 @@ pub(crate) fn allows(check: &Check, session: &Session) -> Result<(), KrishivErro
 mod tests {
     use tonic::codegen::http::{HeaderMap, HeaderValue};
 
-    use super::{READ_ONLY, asks};
+    use super::{Asked, READ_ONLY, asks};
 
     fn headers(values: &[&[u8]]) -> HeaderMap {
         let mut map = HeaderMap::new();
@@ -72,12 +82,12 @@ mod tests {
 
     #[test]
     fn no_header_is_an_ordinary_session() {
-        assert_eq!(asks(&HeaderMap::new()), Ok(false));
+        assert_eq!(asks(&HeaderMap::new()), Asked::Absent);
     }
 
     #[test]
     fn exactly_true_asks_for_read_only() {
-        assert_eq!(asks(&headers(&[b"true"])), Ok(true));
+        assert_eq!(asks(&headers(&[b"true"])), Asked::ReadOnly);
     }
 
     #[test]
@@ -91,7 +101,7 @@ mod tests {
             &[b"tru\xe9"],
             &[b"true", b"true"],
         ] {
-            assert_eq!(asks(&headers(bad)), Err(()), "{bad:?}");
+            assert_eq!(asks(&headers(bad)), Asked::Unreadable, "{bad:?}");
         }
     }
 }

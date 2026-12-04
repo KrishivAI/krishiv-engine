@@ -168,13 +168,17 @@ impl ConnectAuth {
         peer_leaf: Option<&[u8]>,
         surface: Surface,
     ) -> Result<Authenticated, Status> {
-        let read_only = read_only::asks(headers).map_err(|()| {
-            let error: KrishivError = KrishivMcpStatementNotAllowed {
-                statement_class: format!("unreadable {} header", read_only::READ_ONLY),
+        let read_only = match read_only::asks(headers) {
+            read_only::Asked::Absent => false,
+            read_only::Asked::ReadOnly => true,
+            read_only::Asked::Unreadable => {
+                let error: KrishivError = KrishivMcpStatementNotAllowed {
+                    statement_class: format!("unreadable {} header", read_only::READ_ONLY),
+                }
+                .into();
+                return Err(status_of(&error));
             }
-            .into();
-            status_of(&error)
-        })?;
+        };
         self.authenticate_caller(headers, peer, peer_leaf, surface)
             .await
             .map(|caller| caller.with_read_only(read_only))
