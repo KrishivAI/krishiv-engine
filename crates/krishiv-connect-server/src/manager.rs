@@ -461,11 +461,14 @@ impl SessionManager {
     #[must_use]
     pub fn from_base(base: Session, limits: SessionLimits) -> Self {
         Self::new(
-            Box::new(move |_, _, profile| {
-                Ok(
-                    profile
-                        .map_or_else(|| base.new_session(), |p| base.new_session_with_profile(p)),
-                )
+            Box::new(move |caller: &Authenticated, _, profile| {
+                let profile = profile.unwrap_or_else(|| base.spark_profile());
+                // ON-E1: a caller that asked for less gets the base session's rights read-only.
+                Ok(if caller.read_only {
+                    base.new_read_only_session_with_profile(profile)
+                } else {
+                    base.new_session_with_profile(profile)
+                })
             }),
             limits,
         )

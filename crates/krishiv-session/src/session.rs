@@ -142,6 +142,9 @@ pub(crate) struct SessionState {
     /// Decides when each query may start (E5); the default admits at once.
     pub(crate) admission: Arc<dyn AdmissionController>,
     pub(crate) policy: Arc<dyn AccessPolicy>,
+    /// Whether the session only reads (ON-E1): `policy` is wrapped in [`crate::ReadOnlyPolicy`] and every
+    /// statement that is not a read is refused before it runs ([`Session::is_read_only`]).
+    pub(crate) read_only: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -426,6 +429,7 @@ impl SessionBuilder {
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,
+            read_only: false,
         };
         let session = Session::on_runtime(runtime, config, parts);
         if let Some(source) = self.source.as_deref() {
@@ -444,6 +448,7 @@ struct SessionParts {
     grants: Option<Arc<crate::grants::GrantsPolicy>>,
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
+    read_only: bool,
 }
 
 /// Whether queries fold into the metrics registry: `krishiv.metrics.enabled`

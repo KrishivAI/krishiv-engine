@@ -245,6 +245,14 @@ impl Session {
         if queries_only && !matches!(statement, Statement::Query(_)) {
             return Ok(Ran::NotAQuery(class));
         }
+        // ON-E1: a read-only session runs reads only, whatever its policy would allow (temporary
+        // views, `SET`, temporary functions and variables need no privilege).
+        if self.state.read_only && class != krishiv_sql::StatementClass::Read {
+            return Err(krishiv_common::error::KrishivMcpStatementNotAllowed {
+                statement_class: class.name().to_owned(),
+            }
+            .into());
+        }
         // The statement's class and query id reach a policy provider's questions (ADR 0049).
         let context = crate::access::StatementContext::new(
             class.name(),
