@@ -301,6 +301,7 @@ impl Session {
             &key,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         )?;
         let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
         let case_sensitive = env.analysis.conf.case_sensitive;

@@ -504,8 +504,8 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
         let cte_precedence = env.analysis.conf.cte_precedence;
-        if v.global && v.using.is_none() {
-            return self.create_global_temp_view(v, &env, ids).await;
+        if v.using.is_none() && (v.global || self.is_requalified_temp_view(v, &env)?) {
+            return self.create_named_temp_view(v, &env, ids).await;
         }
         let frozen_path = env.catalog.sql_path_snapshot();
         let frozen_namespace = env
@@ -735,8 +735,34 @@ impl Session {
         }
     }
 
-    /// `CREATE [OR REPLACE] GLOBAL TEMPORARY VIEW name [(columns)] AS query`, kept in `global_temp`.
-    async fn create_global_temp_view(
+    /// Whether `v` is a `CREATE TEMPORARY VIEW .. AS query` whose session-qualified name the
+    /// parser's short form did not take (quoted, or written as `IDENTIFIER(..)`), with no clause
+    /// that form lacks.
+    fn is_requalified_temp_view(
+        &self,
+        v: &CreatePermanentView,
+        env: &QueryEnv,
+    ) -> Result<bool, KrishivError> {
+        let plain = v.temporary
+            && v.query.is_some()
+            && !v.if_not_exists
+            && !v.partitioned_on
+            && v.collation.is_none()
+            && v.comment.is_none()
+            && v.options.is_empty()
+            && v.tblproperties.is_empty()
+            && v.schema_binding.is_none()
+            && v.security.is_none();
+        if !plain {
+            return Ok(false);
+        }
+        let parts = crate::access::ddl_parts(&v.name, env)?;
+        Ok(parts.len() > 1 && self.own_temp_view_name(&parts).is_some())
+    }
+
+    /// `CREATE [OR REPLACE] [GLOBAL] TEMPORARY VIEW name [(columns)] AS query` read as a full view
+    /// statement: a global view, kept in `global_temp`, or a session-qualified temporary one.
+    async fn create_named_temp_view(
         &self,
         v: &CreatePermanentView,
         env: &QueryEnv,
@@ -771,7 +797,7 @@ impl Session {
             query: query.clone(),
             span: v.span,
         };
-        self.create_temp_view(&view, true, ids, None).await
+        self.create_temp_view(&view, v.global, ids, None).await
     }
 
     /// `CREATE TEMPORARY VIEW name (col type, ...) USING format [OPTIONS (...)]`: a read of the

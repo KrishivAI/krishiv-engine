@@ -1354,9 +1354,9 @@ pub(crate) fn expand_temp_views(
 /// What expanding a permanent view needs: its SQL is parsed again with the session's parser options.
 pub(crate) struct StoredViews<'a> {
     pub(crate) parser: krishiv_sql::ParserOptions,
-    /// Whether `session.v` and `system.session.v` in the query's own text name the temporary view
-    /// `v` (Spark 4.2 on). Never inside a stored view's text or a stored function's body, which must
-    /// not read the reader's temporary views.
+    /// Whether `session.v` and `system.session.v` in the query's own text, or in a temporary
+    /// function's body, name the temporary view `v` (Spark 4.2 on). Never inside a stored view's
+    /// text or a stored function's body, which must not read the reader's temporary views.
     pub(crate) session_qualifier: bool,
     pub(crate) next_source: &'a dyn Fn() -> krishiv_plan::SourceId,
     /// The current namespace as the query snapshot saw it: bare names resolve here, whatever `USE` does later.
@@ -1501,7 +1501,9 @@ pub(crate) struct Expansion {
 ///
 /// A read of `name` counts only when the view exists (an `OR REPLACE`
 /// whose query sees the old definition): a fresh view over its own name
-/// resolves nowhere, and analysis reports it as missing.
+/// resolves nowhere, and analysis reports it as missing. With
+/// `session_qualifier` (the profile takes it), `session.v` and
+/// `system.session.v` read the temporary view too.
 ///
 /// # Errors
 /// `RECURSIVE_VIEW` naming the view and the cycle.
@@ -1510,10 +1512,12 @@ pub(crate) fn check_view_cycle(
     name: &str,
     plan: &Arc<LogicalPlan>,
     case_sensitive: bool,
+    session_qualifier: bool,
 ) -> Result<(), KrishivError> {
     Checker {
         catalog,
         case_sensitive,
+        session_qualifier,
         target: name,
         stack: vec![name.to_owned()],
         scope: Vec::new(),
@@ -1629,6 +1633,7 @@ pub(crate) fn reads_temporary(
 struct Checker<'a> {
     catalog: &'a SessionCatalog,
     case_sensitive: bool,
+    session_qualifier: bool,
     target: &'a str,
     stack: Vec<String>,
     scope: Vec<String>,
@@ -1639,6 +1644,10 @@ impl Checker<'_> {
         if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
             && options.is_empty()
             && let Some(view) = match name.as_slice() {
+                // A `WITH` definition does not shadow a qualified name.
+                _ if self.session_qualifier && session_view_name(name).is_some() => {
+                    session_view_name(name).map(str::to_owned)
+                }
                 [view]
                     if !self
                         .scope

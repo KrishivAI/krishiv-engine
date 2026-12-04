@@ -678,7 +678,8 @@ impl QueryFunctions {
         let expansion = match &self.views {
             Some(views) => {
                 let stored = StoredViews {
-                    session_qualifier: false,
+                    // A temporary function reads the session's temporary views, a stored one never.
+                    session_qualifier: stored_in.is_none() && profile >= SparkProfile::V4_2,
                     parser: views.parser,
                     // A body reads a view as written; schema binding modes
                     // apply to the views a query reads itself.

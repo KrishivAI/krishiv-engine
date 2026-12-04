@@ -1159,7 +1159,7 @@ async fn load(
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, name, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
@@ -1247,7 +1247,7 @@ async fn load(
                 AnalysisError::new(
                     KrishivCatalogFailure {
                         catalog: quoted(std::slice::from_ref(&ident.catalog)),
-                        relation_name: quoted(name),
+                        relation_name: quoted(parts),
                         reason: format!(
                             "the catalog's answer ({}) is not shown; the server log has the detail",
                             e.error_class().name()
@@ -1282,7 +1282,7 @@ async fn load(
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, name, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };

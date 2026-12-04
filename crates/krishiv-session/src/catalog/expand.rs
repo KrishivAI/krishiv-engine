@@ -167,6 +167,15 @@ impl Expander<'_> {
             ReadSource::Table { name, options }
                 if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) =>
             {
+                // A temporary relation named `session.v`, whatever `WITH` defines.
+                if let Some(view) = self.session_view_name(name)
+                    && self.catalog.exists(view, self.case_sensitive)
+                {
+                    return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
+                        relation_id: quote(view),
+                    }
+                    .into());
+                }
                 let bare = match name.as_slice() {
                     [bare] => bare,
                     [namespace, view] if namespace.eq_ignore_ascii_case(GLOBAL_NAMESPACE) => {
