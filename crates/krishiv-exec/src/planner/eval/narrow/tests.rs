@@ -10,7 +10,7 @@ use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_buffer::BooleanBuffer;
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use krishiv_common::config::Config;
-use krishiv_plan::{AttrId, BoundColumn, Expr, ExprNode, ResolvedExpr};
+use krishiv_plan::{AttrId, BoundColumn, Expr, ExprNode, Literal, ResolvedExpr};
 use krishiv_types::DataType;
 
 use super::{operand, selected_rows};
@@ -91,6 +91,25 @@ fn an_operand_reading_every_column_is_not_wrapped() {
         subqueries: &[],
     };
     let e = col(1);
+    assert!(
+        operand(&e, input, compile(&e, input).unwrap())
+            .columns_read()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_constant_operand_is_not_wrapped() {
+    let (schema, _) = batch();
+    let env = EvalEnv::new(&Config::new(), Arc::from("test"));
+    let layout = [AttrId(1), AttrId(2), AttrId(3)];
+    let input = Input {
+        layout: &layout,
+        schema: &schema,
+        env: &env,
+        subqueries: &[],
+    };
+    let e = Expr::new(ExprNode::Literal(Literal::Long(1)));
     assert!(
         operand(&e, input, compile(&e, input).unwrap())
             .columns_read()

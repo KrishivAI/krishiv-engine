@@ -59,13 +59,6 @@ impl PhysExpr for Operand {
         self.inner.eval(batch, partition)
     }
 
-    fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
-        Some(Arc::new(Self {
-            inner: self.inner.null_on_overflow()?,
-            reads: Arc::clone(&self.reads),
-        }))
-    }
-
     fn columns_read(&self) -> Option<&[bool]> {
         Some(&self.reads)
     }

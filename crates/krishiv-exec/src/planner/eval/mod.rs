@@ -951,13 +951,9 @@ fn builtin(
             None => cond::in_list(args, env)?,
         },
         (Builtin::Between, 3) => {
-            let mut hi = args.pop().ok_or_else(arity)?;
-            let mut lo = args.pop().ok_or_else(arity)?;
+            let hi = args.pop().ok_or_else(arity)?;
+            let lo = args.pop().ok_or_else(arity)?;
             let v = args.pop().ok_or_else(arity)?;
-            if let [_, lo_ir, hi_ir] = f.args.as_slice() {
-                lo = narrow::operand(lo_ir, input, lo);
-                hi = narrow::operand(hi_ir, input, hi);
-            }
             let never_raises = [runs_anywhere(f, 1, env.ansi), runs_anywhere(f, 2, env.ansi)];
             between::between(v, lo, hi, never_raises, env)?
         }

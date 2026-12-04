@@ -174,11 +174,11 @@ fn try_divide_and_try_mod_are_null_for_a_zero_or_null_divisor_with_ansi_on() {
 
 #[test]
 fn try_arithmetic_keeps_its_overflow_as_null_when_the_operands_are_ordered() {
-    // The interval is NULL on row 0 and the right operand can raise, so the operator runs behind
-    // `LeftThenRight`; `try_multiply` still turns the overflow of rows 1 and 2 into NULL.
+    // The left interval is NULL on row 0 and the right operand can raise, so the operator runs behind the
+    // left-first split; `try_add` still turns the overflow of rows 1 and 2 into NULL.
     let got = strings(
-        "select cast(try_multiply(if(id = 0, cast(null as interval year to month), interval '178956970' year), \
-         cast('2' as int)) as string) from range(3) order by id",
+        "select cast(try_add(if(id = 0, cast(null as interval year), interval '178956970' year), \
+         make_ym_interval(cast(cast(id + 178956969 as string) as int))) as string) from range(3) order by id",
     );
     assert_eq!(got.unwrap(), some(&[None, None, None]));
 }
