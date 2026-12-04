@@ -225,8 +225,12 @@ fn the_threshold_and_bounded_inputs() {
     assert!(has(Some("2")));
     assert!(!has(Some("1")));
     assert!(!has(Some("-1")));
-    // Spark refuses values below -1; they turn the rule off here.
-    assert!(!has(Some("-5")));
+    // Values below -1 are refused, as Spark refuses them.
+    assert!(
+        Config::new()
+            .set("spark.sql.optimizer.windowGroupLimitThreshold", "-5")
+            .is_err()
+    );
     // Krishiv's own key works as Spark's does.
     let mut config = Config::new();
     config

@@ -148,6 +148,8 @@ mod golden_tests;
 #[cfg(test)]
 mod infer_tests;
 #[cfg(test)]
+mod spark_text_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod time_tests;

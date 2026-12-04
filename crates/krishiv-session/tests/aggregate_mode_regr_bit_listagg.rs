@@ -984,14 +984,16 @@ fn window_forms_match_spark() -> R {
     assert_eq!(rows, ["bccd", "bccd", "bccd", "bccd", "bccd"]);
     let s = Session::builder().build()?;
     test_regression(&s)?;
-    let err = block_on(async {
-        let df = s
-            .sql("SELECT approx_count_distinct(y) OVER () FROM testRegression")
-            .await?;
-        df.collect().await.map(|_| ())
-    })
-    .expect_err("approx_count_distinct has no window form");
-    assert_eq!(err.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    // Over the whole partition the window form gives every row the
+    // aggregate's value (QA3-14; `approx_window_goldens.rs` holds the
+    // Spark 4.2.0 values over every frame).
+    let (_, whole) = run(&s, "SELECT approx_count_distinct(y) FROM testRegression")?;
+    let (_, rows) = run(
+        &s,
+        "SELECT approx_count_distinct(y) OVER () FROM testRegression",
+    )?;
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|r| *r == whole[0]), "{rows:?} vs {whole:?}");
     Ok(())
 }
 
