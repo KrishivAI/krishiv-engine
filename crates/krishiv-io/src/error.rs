@@ -24,6 +24,8 @@
 
 use std::fmt;
 
+use crate::scan_path;
+
 use krishiv_common::error::{
     FailedReadFileCannotReadFileFooter, FailedReadFileFileNotExist, FailedReadFileNoHint,
     FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String,
@@ -95,7 +97,7 @@ impl FormatError {
             Self::Corrupt(reason) => {
                 tracing::warn!(path, reason, "cannot decode file");
                 FailedReadFileNoHint {
-                    path: path.to_owned(),
+                    path: scan_path(path).into_owned(),
                 }
                 .into()
             }
@@ -111,7 +113,7 @@ impl FormatError {
             .into(),
             Self::WriteFailed(reason) => write_failed(path, &reason),
             Self::Failed(cause) => KrishivError::from(FailedReadFileNoHint {
-                path: path.to_owned(),
+                path: scan_path(path).into_owned(),
             })
             .with_cause(cause),
             Self::TypeMismatch {
@@ -119,7 +121,7 @@ impl FormatError {
                 expected,
                 actual,
             } => FailedReadFileParquetColumnDataTypeMismatch {
-                path: path.to_owned(),
+                path: scan_path(path).into_owned(),
                 column,
                 expected_type: expected,
                 actual_type: actual,
@@ -193,7 +195,7 @@ pub(crate) fn store_failed(path: &str, attempts: u32, reason: &str) -> KrishivEr
 /// `FAILED_READ_FILE.FILE_NOT_EXIST`.
 pub(crate) fn not_found(path: &str) -> KrishivError {
     FailedReadFileFileNotExist {
-        path: path.to_owned(),
+        path: scan_path(path).into_owned(),
     }
     .into()
 }
