@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+from pyspark.sql import SparkSession
+s1 = SparkSession.builder.master("local[1]").getOrCreate()
+s1.sparkContext.setLogLevel("ERROR")
+def show(label, f):
+    try:
+        r = f()
+        print(label, "->", r)
+    except Exception as e:
+        print(label, "-> ERR", type(e).__name__, str(e).split("\n")[0][:200])
+df = s1.createDataFrame([(1,"a"),(2,"b")], "id int, v string")
+df.createGlobalTempView("g1")
+s1.sql("CREATE GLOBAL TEMPORARY VIEW g2 AS SELECT 42 AS x")
+s2 = s1.newSession()
+show("s2 read g1 (local relation)", lambda: s2.sql("SELECT * FROM global_temp.g1 ORDER BY id").collect())
+show("s2 read g2", lambda: s2.table("global_temp.g2").collect())
+show("s2 show views", lambda: s2.sql("SHOW VIEWS IN global_temp").collect())
+show("s2 listTables", lambda: [(t.name,t.database,t.isTemporary) for t in s2.catalog.listTables("global_temp")])
+df.createOrReplaceTempView("loc")
+show("s2 show views w/ s1 local", lambda: s2.sql("SHOW VIEWS IN global_temp").collect())
+show("s2 dup create", lambda: s2.sql("CREATE GLOBAL TEMPORARY VIEW g2 AS SELECT 1 AS y").collect())
+show("s2 replace", lambda: s2.sql("CREATE OR REPLACE GLOBAL TEMPORARY VIEW g2 AS SELECT 7 AS y").collect())
+show("s1 read replaced", lambda: s1.table("global_temp.g2").collect())
+show("s2 drop g1", lambda: s2.catalog.dropGlobalTempView("g1"))
+show("s1 read dropped", lambda: s1.table("global_temp.g1").collect())
+s2.udf.register("plus1", lambda x: x + 1, "int")
+s2.sql("CREATE GLOBAL TEMPORARY VIEW gu AS SELECT plus1(1) AS z")
+show("s1 read view over s2 udf", lambda: s1.table("global_temp.gu").collect())
+show("s1 drop missing", lambda: s1.catalog.dropGlobalTempView("nope"))
+show("s1 SQL drop", lambda: s1.sql("DROP VIEW global_temp.g2").collect())
+show("s2 exists", lambda: s2.catalog.tableExists("global_temp.g2"))

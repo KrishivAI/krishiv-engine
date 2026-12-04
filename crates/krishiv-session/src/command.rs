@@ -265,10 +265,9 @@ impl Session {
             v.name.value.clone()
         };
         let shown = if global {
-            format!(
-                "{}.{}",
-                quote(crate::catalog::GLOBAL_NAMESPACE),
-                quote(&v.name.value)
+            crate::catalog::taken_global_name(
+                &v.name.value,
+                self.query_env().analysis.conf.case_sensitive,
             )
         } else {
             quote(&v.name.value)
