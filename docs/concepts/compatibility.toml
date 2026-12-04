@@ -83,8 +83,8 @@ note = ""
 [[surface]]
 group = "Spark Connect"
 name = "Spark Connect server (subset)"
-status = "not yet"
-note = ""
+status = "partial"
+note = "`krishiv server` serves it on port 15002. Python table functions (UDTFs) and Python data sources are not available over Connect yet; see the [coverage page](../reference/connect/coverage.md)."
 
 [[surface]]
 group = "File formats"
@@ -108,7 +108,7 @@ note = "`create` and `append` work in a Python session. `createOrReplace` and `r
 group = "SQL"
 name = "Spark version"
 status = "partial"
-note = "Krishiv 0.2 runs as Spark 4.2 only; Spark 3.5, 4.0 and 4.1 behaviour is not selectable yet."
+note = "`krishiv server` gives each Spark Connect session the behaviour of the Spark release its client declares (`--spark-profile auto`, the default: a PySpark 3.5 client gets Spark 3.5 behaviour, ANSI mode off), or one release for every session (`--spark-profile 3.5` to `4.3`, also `krishiv.connect.sparkProfile`). Embedded sessions choose one with `SessionBuilder::profile`. Differences between releases are covered where the goldens show them, the ANSI default first."
 
 [[surface]]
 group = "User-defined functions"
@@ -156,7 +156,7 @@ note = "Not provided; a script runs in-process."
 group = "Not covered"
 name = "Spark Streaming and Structured Streaming APIs in Python"
 status = "not yet"
-note = "Not available in 0.2."
+note = "Not provided."
 
 [[surface]]
 group = "Not covered"
@@ -171,10 +171,28 @@ status = "not yet"
 note = "Not provided."
 
 [[surface]]
+group = "Lakehouse tables"
+name = "Delta Lake: read, `INSERT`, CTAS, `DELETE`, `UPDATE`, `MERGE INTO`"
+status = "supported"
+note = "Copy-on-write; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md)."
+
+[[surface]]
+group = "Lakehouse tables"
+name = "Delta Lake: time travel, change data feed reads, deletion vectors on write"
+status = "not yet"
+note = "A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file."
+
+[[surface]]
+group = "Lakehouse tables"
+name = "Apache Iceberg reads and REST catalogs"
+status = "partial"
+note = "Reads and REST catalogs work in a build with the `catalog-iceberg-rest` feature (the Python wheel from 0.3.1 has it); what is refused is listed in [Iceberg and Delta tables](../guides/lakehouse-tables.md)."
+
+[[surface]]
 group = "Language APIs"
 name = "Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods)"
 status = "partial"
-note = "Has 505 of 552 functions and 239 of 287 methods by name, checked against PySpark 4.3.0 in CI."
+note = "Has 505 of 552 functions and 238 of 287 methods by name, checked against PySpark 4.3.0 in CI."
 
 [[surface]]
 group = "Language APIs"

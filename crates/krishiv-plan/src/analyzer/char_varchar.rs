@@ -202,6 +202,9 @@ impl Resolver<'_> {
         if let Some(t) = self.comments.get(&from).cloned() {
             self.comments.insert(to, t);
         }
+        if self.session_ranges.contains(&from) {
+            self.session_ranges.insert(to);
+        }
     }
 
     /// `rel`, a scan, read through `rpad(c, n, ' ')` for each of its `char(n)` columns; `rel` itself when it has
@@ -794,9 +797,57 @@ impl Resolver<'_> {
         }
     }
 
+    /// Marks the item that is a per-row session range, and one that renames such a column.
+    fn carry_session_range(&mut self, b: &Bound, written: Option<&Expr>) {
+        let ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) = &b.expr.node else {
+            return;
+        };
+        let made = written.is_some_and(|w| {
+            matches!(&w.node, ExprNode::Alias { expr, .. }
+                if matches!(&expr.node, ExprNode::Alias { name, .. }
+                    if name == super::time_window::SESSION_RANGE))
+        });
+        let mut under = expr;
+        while let ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) = &under.node {
+            under = expr;
+        }
+        if made
+            || matches!(&under.node, ExprNode::Resolved(ResolvedExpr::Column(c))
+                if self.session_ranges.contains(&c.id))
+        {
+            self.session_ranges.insert(output.id);
+        }
+    }
+
+    /// Refuses a grouping (or `DISTINCT`) by a column that holds one session range per row: Spark merges the
+    /// ranges there, and grouping each row's range would give other rows without an error.
+    pub(super) fn refuse_session_range<'a>(
+        &self,
+        keys: impl IntoIterator<Item = &'a Expr>,
+        origin: Origin,
+    ) -> Result<(), AnalysisError> {
+        let marked = |e: &Expr| {
+            let mut e = e;
+            while let ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) = &e.node {
+                e = expr;
+            }
+            matches!(&e.node, ExprNode::Resolved(ResolvedExpr::Column(c))
+                if self.session_ranges.contains(&c.id))
+        };
+        if !self.session_ranges.is_empty() && keys.into_iter().any(marked) {
+            return Err(super::bind::unsupported(
+                "grouping by or DISTINCT over a session_window column of a select list or subquery: \
+                 write the session_window call in GROUP BY",
+                origin,
+            ));
+        }
+        Ok(())
+    }
+
     /// [`Self::carry_declared`] for one item, `written` its form before resolution when known. The select list
     /// calls it as each item is bound, so a later item that reads the alias (a lateral column alias) sees it.
     pub(super) fn carry_declared_item(&mut self, b: &Bound, written: Option<&Expr>) {
+        self.carry_session_range(b, written);
         let internal_cast = written.is_some_and(is_internal_cast_alias);
         // An item already resolved comes from a stored analyzed plan (a DataFrame's temporary view): its
         // read-side padding call stands for the padded column.

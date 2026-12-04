@@ -202,7 +202,7 @@ fn text_at(array: &dyn Array, row: usize) -> Option<&str> {
 
 /// One non-null value of a `string` column in any carrier it may arrive in: text, or bytes (a
 /// string that is not valid UTF-8 is stored as binary with the type tag).
-fn string_at(array: &dyn Array, row: usize) -> Result<Literal, KrishivError> {
+pub(super) fn string_at(array: &dyn Array, row: usize) -> Result<Literal, KrishivError> {
     if let Some(t) = text_at(array, row) {
         return Ok(Literal::String(t.to_owned()));
     }

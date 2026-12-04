@@ -83,8 +83,10 @@
   "DataFrame.zipWithIndex",
   "DataFrameReader.changes",
   "DataFrameReader.jdbc",
+  "DataFrameReader.orc",
   "DataFrameReader.xml",
   "DataFrameWriter.jdbc",
+  "DataFrameWriter.orc",
   "DataFrameWriter.xml",
   "SparkSession.addArtifact",
   "SparkSession.addArtifacts",
@@ -95,8 +97,7 @@
   "SparkSession.registerProgressHandler",
   "SparkSession.removeProgressHandler",
   "SparkSession.streams",
-  "SparkSession.tvf",
-  "SparkSession.udtf"
+  "SparkSession.tvf"
  ],
  "rust.functions": [
   "abs",

@@ -20,6 +20,34 @@ Status per surface. Anything not listed here is unknown and not supported.
 | ORC | not yet |  |
 | Writing ORC (`df.write.orc`, `format("orc").save`) | not yet | Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist. |
 
+## Lakehouse tables
+
+| Surface | Status | Notes |
+| --- | --- | --- |
+| Delta Lake: read, `INSERT`, CTAS, `DELETE`, `UPDATE`, `MERGE INTO` | supported | Copy-on-write; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md). |
+| Delta Lake: time travel, change data feed reads, deletion vectors on write | not yet | A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file. |
+| Apache Iceberg reads and REST catalogs | partial | Reads and REST catalogs work in a build with the `catalog-iceberg-rest` feature (the Python wheel from 0.3.1 has it); what is refused is listed in [Iceberg and Delta tables](../guides/lakehouse-tables.md). |
+
+## Language APIs
+
+| Surface | Status | Notes |
+| --- | --- | --- |
+| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 505 of 552 functions and 238 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
+| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 151 of 287 PySpark method names and 19 typed function builders. |
+| JavaScript and TypeScript | partial | Has 30 of 287 PySpark method names and 11 typed function builders; SQL text reaches every SQL function. |
+
+## Not covered
+
+| Surface | Status | Notes |
+| --- | --- | --- |
+| RDD API, `SparkContext`, `SparkConf` and broadcast variables | not yet | The Python package has no `sparkContext`, `rdd` or `SparkConf`; use DataFrames and SQL. |
+| `pyspark.pandas` (pandas API on Spark) | not yet | Not provided. `toPandas()` and scalar `pandas_udf` work. |
+| `pyspark.ml` and MLlib | not yet | Not provided. |
+| `spark-submit` and cluster managers (`master('yarn')`, `spark.executor.*` keys) | not yet | Not provided; a script runs in-process. |
+| Spark Streaming and Structured Streaming APIs in Python | not yet | Not provided. |
+| XML file source (`format('xml')`) | not yet | Fails with DATA_SOURCE_NOT_FOUND: xml. |
+| JDBC data source and Hive support | not yet | Not provided. |
+
 ## Object stores
 
 | Surface | Status | Notes |
@@ -43,7 +71,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Spark Connect server (subset) | not yet |  |
+| Spark Connect server (subset) | partial | `krishiv server` serves it on port 15002. Python table functions (UDTFs) and Python data sources are not available over Connect yet; see the [coverage page](../reference/connect/coverage.md). |
 
 ## User-defined functions
 
@@ -54,32 +82,36 @@ Status per surface. Anything not listed here is unknown and not supported.
 | Grouped-aggregate `pandas_udf`, `applyInPandas`, `mapInPandas`, `cogroup` | supported | Embedded relation UDFs run on the Python pool, one pool thread per task (`krishiv.python.udf.threads`). `barrier=True` is refused. Grouped-aggregate UDFs over a window (`.over(window)`) are refused. |
 | Scalar-iterator `pandas_udf` / `arrow_udf` | not yet | Refused as NOT_IMPLEMENTED when embedded. |
 
-## Language APIs
-
-| Surface | Status | Notes |
-| --- | --- | --- |
-| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 505 of 552 functions and 239 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
-| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 151 of 287 PySpark method names and 19 typed function builders. |
-| JavaScript and TypeScript | partial | Has 30 of 287 PySpark method names and 11 typed function builders; SQL text reaches every SQL function. |
-
-## Not covered
-
-| Surface | Status | Notes |
-| --- | --- | --- |
-| RDD API, `SparkContext`, `SparkConf` and broadcast variables | not yet | The Python package has no `sparkContext`, `rdd` or `SparkConf`; use DataFrames and SQL. |
-| `pyspark.pandas` (pandas API on Spark) | not yet | Not provided. `toPandas()` and scalar `pandas_udf` work. |
-| `pyspark.ml` and MLlib | not yet | Not provided. |
-| `spark-submit` and cluster managers (`master('yarn')`, `spark.executor.*` keys) | not yet | Not provided; a script runs in-process. |
-| Spark Streaming and Structured Streaming APIs in Python | not yet | Not available in 0.2. |
-| XML file source (`format('xml')`) | not yet | Fails with DATA_SOURCE_NOT_FOUND: xml. |
-| JDBC data source and Hive support | not yet | Not provided. |
-
 ## Spark golden suite
 
 Measured against Apache Spark v4.3.0's own SQL test files (20779 statements in 366 files).
 
 | Check | Passed | Total | Rate |
 | --- | --- | --- | --- |
-| Parse | 19758 | 20308 | 97.2% |
-| Error class of negative cases | 3752 | 4049 | 92.6% |
-| Result rows | 15035 | 16686 | 90.1% |
+| Parse | 20078 | 20308 | 98.8% |
+| Error class of negative cases | 3826 | 4049 | 94.4% |
+| Result rows | 15491 | 16686 | 92.8% |
+
+## Pass rates by area
+
+The same three checks, summed per directory of Spark's test files (`general` is the files at the top, mostly functions and basic queries). A rate of n/a means the area has no statement of that kind.
+
+| Area | Parse | Error class | Result rows |
+| --- | --- | --- | --- |
+| general | 98.6% | 92.5% | 88.9% |
+| nonansi | 95.3% | 99.3% | 94.0% |
+| postgreSQL | 100.0% | 98.8% | 99.4% |
+| scripting | 100.0% | n/a | 94.4% |
+| subquery | 100.0% | 86.8% | 97.6% |
+| timestampNTZ | 100.0% | 100.0% | 98.2% |
+| typeCoercion | 100.0% | 100.0% | 99.9% |
+| udaf | 98.3% | 72.0% | 93.0% |
+| udf | 99.7% | 94.5% | 97.8% |
+| udtf | 100.0% | 0.0% | 24.0% |
+| variant | 100.0% | n/a | 100.0% |
+
+## Known differences, and why
+
+A statement that does not pass is one of three things: a Spark feature Krishiv does not run yet (the "not yet" rows above), a deliberate difference (each is written down with its reason on [Known differences from Spark](known-differences.md)), or a bug. Krishiv records every failing statement of the suite in a checked-in list and a test fails when a statement leaves it or joins it, so the rates above cannot drift from what runs. The error-class and result-row checks compare against the output Spark itself wrote for each file, not a hand-made expectation.
+
+Python UDFs: the `@udf` and `pandas_udf` forms are in the User-defined functions table above; how they run in a server is on [the sandbox page](../guides/python-udf-sandbox.md). Delta tables: see Lakehouse tables above.
