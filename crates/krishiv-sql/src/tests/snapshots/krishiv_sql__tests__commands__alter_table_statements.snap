@@ -45,6 +45,9 @@ AlterTable(
                     span: 25..30,
                 },
             ],
+            [
+                None,
+            ],
         ),
         span: 0..30,
     },
@@ -118,6 +121,10 @@ AlterTable(
                     duplicate_descriptor: None,
                     span: 50..58,
                 },
+            ],
+            [
+                None,
+                None,
             ],
         ),
         span: 0..59,
@@ -1361,6 +1368,9 @@ AlterTable(
                     duplicate_descriptor: None,
                     span: 47..53,
                 },
+            ],
+            [
+                None,
             ],
         ),
         span: 0..53,
