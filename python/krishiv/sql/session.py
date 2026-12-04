@@ -498,15 +498,15 @@ class SparkSession:
         by_position: bool = True,
         infer_ntz: bool = False,
         instants: frozenset[int] = frozenset(),
-        ambiguous: str = "earliest",
+        ambiguous: str = "raise",
     ) -> DataFrame:
         """A DataFrame of an Arrow table: its columns taken as Spark types (see
         :func:`krishiv.sql._rowconv.normalize_arrow_table`), then renamed by a list of
         names or cast to an explicit schema, whose fields name the columns by position unless
         ``by_position`` is off (then pyarrow refuses names that differ). Naive timestamps are inferred as
         ``timestamp_ntz`` with ``infer_ntz`` (except in the columns at ``instants``) or with
-        ``spark.sql.timestampType=TIMESTAMP_NTZ``. A naive wall time that occurs twice in the session zone is the
-        ``ambiguous`` one (``earliest`` or ``latest``)."""
+        ``spark.sql.timestampType=TIMESTAMP_NTZ``. A naive wall time that the session zone skips raises; one that
+        occurs twice raises too unless ``ambiguous`` is ``latest``."""
         ntz = infer_ntz or self._prefers_ntz()
         targets: list[DataType | None] = [TimestampType() if i in instants else None for i in range(table.num_columns)]
         if schema is not None and not isinstance(schema, list | tuple):
