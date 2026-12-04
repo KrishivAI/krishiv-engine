@@ -42,13 +42,25 @@ impl EventSink for Collect {
 }
 
 impl Collect {
-    /// Waits until `n` finished events arrived.
-    fn finished(&self, n: usize) -> Vec<FinishedEvent> {
+    /// Waits until `n` finished events of statement class `class` arrived (a statement may run more
+    /// queries than one, with other classes or none: an `INSERT`'s bookkeeping), and returns every
+    /// finished event so far.
+    fn finished(&self, class: &str, n: usize) -> Vec<FinishedEvent> {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
-            let all = self.finished.lock().unwrap().clone();
-            if all.len() >= n || Instant::now() > until {
-                return all.into_iter().map(|(_, f)| f).collect();
+            let all: Vec<FinishedEvent> = self
+                .finished
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, f)| f.clone())
+                .collect();
+            let of_class = all
+                .iter()
+                .filter(|f| f.statement_class.as_deref() == Some(class))
+                .count();
+            if of_class >= n || Instant::now() > until {
+                return all;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -89,7 +101,7 @@ fn a_finished_query_names_what_it_read_and_wrote() {
     run(&s, "CREATE TABLE t (a INT, b INT) USING parquet");
     run(&s, "INSERT INTO t SELECT id, id FROM range(3)");
     run(&s, "SELECT a FROM t WHERE a > 0");
-    let ends = sink.finished(3);
+    let ends = sink.finished("READ", 1);
     let insert = ends
         .iter()
         .find(|f| f.statement_class.as_deref() == Some("WRITE"))
@@ -118,6 +130,43 @@ fn a_finished_query_names_what_it_read_and_wrote() {
     assert_eq!(select.reads.len(), 1, "{select:#?}");
 }
 
+/// The tables named in a finished query's `reads`, in order.
+fn read_names(f: &FinishedEvent) -> Vec<String> {
+    f.reads.iter().map(|r| r.name.clone()).collect()
+}
+
+#[test]
+fn a_query_reads_only_what_its_own_analysis_read() {
+    // Review finding 1: a derived frame shares its source's statement, but not its reads.
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sink) = runtime(dir.path());
+    let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+    run(&s, "CREATE TABLE a (x INT) USING parquet");
+    run(&s, "CREATE TABLE b (y INT) USING parquet");
+    let df = block_on(s.sql("SELECT * FROM a")).unwrap();
+    let joined = df.cross_join(&s.table("b"));
+    block_on(joined.collect()).unwrap();
+    // An analysis that never runs (a derived frame's schema) lists nothing either.
+    let other = df.cross_join(&s.table("b")).limit(1);
+    block_on(other.schema()).unwrap();
+    block_on(df.collect()).unwrap();
+    let ends: Vec<_> = sink
+        .finished("READ", 2)
+        .into_iter()
+        .filter(|f| f.statement_class.as_deref() == Some("READ"))
+        .collect();
+    assert_eq!(ends.len(), 2, "{ends:#?}");
+    let join = read_names(&ends[0]);
+    assert_eq!(join.len(), 2, "{join:?}");
+    assert!(
+        join[0].ends_with("`a`") && join[1].ends_with("`b`"),
+        "{join:?}"
+    );
+    let last = read_names(&ends[1]);
+    assert_eq!(last.len(), 1, "{last:?}");
+    assert!(last[0].ends_with("`a`"), "{last:?}");
+}
+
 #[test]
 fn a_refused_read_is_an_access_denied_audit_event() {
     let dir = tempfile::tempdir().unwrap();
@@ -141,6 +190,7 @@ fn a_refused_read_is_an_access_denied_audit_event() {
         securable,
         privilege,
         provider,
+        error_class,
         session_id,
         ..
     } = &event.kind
@@ -155,6 +205,7 @@ fn a_refused_read_is_an_access_denied_audit_event() {
     );
     assert_eq!(privilege, "SELECT");
     assert_eq!(provider, "roles");
+    assert_eq!(error_class, "KRISHIV_INSUFFICIENT_PERMISSIONS");
     assert!(session_id.is_some());
     assert_eq!(event.compute_id, rt.compute_id());
 }

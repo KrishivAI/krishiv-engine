@@ -846,7 +846,8 @@ impl DataFrame {
             env.copy_text_from(statement);
             env.statement_class = statement.statement_class;
             env.row = Arc::clone(&statement.row);
-            env.used = Arc::clone(&statement.used);
+            // Its reads are this analysis' own (SN3 review finding 1); the write targets stay.
+            env.used = Arc::new(statement.used.carrying_writes());
             env.sample_salt = statement.sample_salt;
         }
         // A first analysis as another frame's statement: its errors carry

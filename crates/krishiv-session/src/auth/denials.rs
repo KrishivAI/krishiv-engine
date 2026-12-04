@@ -3,11 +3,19 @@
 //! §8): one count per access check refused with `KRISHIV_INSUFFICIENT_PERMISSIONS`, by the
 //! listener the caller came in on and the privilege asked for. A server shares one
 //! [`DeniedCounts`] between its listeners' guards and its sessions
-//! ([`crate::Session::count_denials`]).
+//! ([`crate::Session::count_denials`]). A guard's own refusal (no session: a caller with no role,
+//! a route's role check, act-as on a listener that decides none) also goes out as an audit event
+//! through it ([`DeniedCounts::refused`], [`DeniedCounts::impersonation_refused`]); a session's
+//! denial sends its own (`access::log_denial`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use krishiv_plan::analyzer::Privilege;
+use std::sync::{Arc, OnceLock};
+
+use krishiv_common::principal::Principal;
+use krishiv_plan::analyzer::{Privilege, Securable};
+
+use crate::events::{AuditEventKind, EventBus};
 
 use super::Surface;
 
@@ -42,12 +50,15 @@ pub struct DeniedCount {
 pub struct DeniedCounts {
     /// Indexed by `surface * PRIVILEGES.len() + privilege`.
     counts: [AtomicU64; Surface::ALL.len() * PRIVILEGES.len()],
+    /// The runtime's event bus, once the server hands it over ([`crate::auth::ServerAuth::send_events_to`]).
+    events: OnceLock<Arc<EventBus>>,
 }
 
 impl Default for DeniedCounts {
     fn default() -> Self {
         Self {
             counts: std::array::from_fn(|_| AtomicU64::new(0)),
+            events: OnceLock::new(),
         }
     }
 }
@@ -69,6 +80,62 @@ impl DeniedCounts {
     /// Counts one denial on `surface` of the privilege named as `Privilege`'s `Display` writes it
     /// (the `privilege` parameter of `KRISHIV_INSUFFICIENT_PERMISSIONS`); an unknown name counts
     /// nothing.
+    /// Sends the audit events of guard refusals to `bus` from now on (normally through
+    /// [`crate::auth::ServerAuth::send_events_to`]). Set once; a second call changes nothing and returns `false`.
+    pub fn send_events_to(&self, bus: Arc<EventBus>) -> bool {
+        self.events.set(bus).is_ok()
+    }
+
+    /// A guard's refusal of `privilege` on `securable` to `principal`, outside any session: counted
+    /// as [`Self::record`] does, and sent as an `access_denied` audit event (provider `roles`, no
+    /// session or query) when a bus with a sink is set.
+    pub fn refused(
+        &self,
+        surface: Surface,
+        principal: &Principal,
+        securable: &Securable,
+        privilege: Privilege,
+    ) {
+        self.record(surface, privilege);
+        if let Some(bus) = self.events.get().filter(|b| b.is_active()) {
+            // The securable and privilege as the 42501 denial's text names them.
+            let denial =
+                krishiv_plan::analyzer::insufficient_permissions(principal, securable, privilege);
+            let param = |name: &str| {
+                denial
+                    .message_parameters()
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            bus.audit(AuditEventKind::AccessDenied {
+                principal: principal.name.clone(),
+                acting_as: None,
+                delegated_by: principal.delegated_by.clone(),
+                securable: param("securable"),
+                privilege: param("privilege"),
+                provider: "roles".to_owned(),
+                error_class: denial.error_class().name().to_owned(),
+                session_id: None,
+                query_id: None,
+            });
+        }
+    }
+
+    /// A transport's refusal of act-as metadata it decides nothing about (authentication off, or no
+    /// impersonation configured), by `service`: an `impersonation` audit event with decision
+    /// `denied` and no end user (the metadata was never read). Not counted: no privilege was asked.
+    pub fn impersonation_refused(&self, service: &str) {
+        if let Some(bus) = self.events.get().filter(|b| b.is_active()) {
+            bus.audit(AuditEventKind::Impersonation {
+                service: service.to_owned(),
+                principal: String::new(),
+                decision: "denied".to_owned(),
+            });
+        }
+    }
+
     pub(crate) fn record_named(&self, surface: Surface, privilege: &str) {
         if let Some(p) = PRIVILEGES.iter().find(|p| p.to_string() == privilege) {
             self.record(surface, *p);

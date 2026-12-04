@@ -73,12 +73,18 @@ pub enum AuditEventKind {
         privilege: String,
         /// Who refused: `roles`, `grants`, `external`, ... (the denial counter's label).
         provider: String,
+        /// The refusal's error class: `KRISHIV_INSUFFICIENT_PERMISSIONS` for a refused privilege, or
+        /// `KRISHIV_UNSUPPORTED_FEATURE` when the check failed closed because it could not name what the
+        /// statement touches (then `securable` and `privilege` are empty).
+        error_class: String,
         /// The session it was refused in, if any.
         session_id: Option<String>,
         /// The query the check was for, when its statement had one.
         query_id: Option<String>,
     },
-    /// An operator or admin action through the admin API.
+    /// An operator or admin action through the admin API: a mutating call that reached it, or any call it
+    /// refused (a read RPC such as `GetConfig` or `GetDrainStatus` too: that refusal's one audit event; it
+    /// makes no `access_denied`).
     AdminOperation {
         /// Who asked.
         principal: String,
@@ -129,6 +135,7 @@ impl AuditEventKind {
                 securable,
                 privilege,
                 provider,
+                error_class,
                 session_id,
                 query_id,
             } => json!({
@@ -138,6 +145,7 @@ impl AuditEventKind {
                 "securable": securable,
                 "privilege": privilege,
                 "provider": provider,
+                "error_class": error_class,
                 "session_id": session_id,
                 "query_id": query_id,
             }),

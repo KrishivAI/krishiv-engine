@@ -316,9 +316,10 @@ pub(crate) struct RowUses {
     pub(crate) writes: Arc<[SecurableRef]>,
 }
 
-/// What a statement's checks asked, gathered while it is analyzed and authorized: the reads of each of its
-/// analyses, the targets of its write checks. Shared by the clones of the statement's `QueryEnv`, so a fresh
-/// analysis of its frame adds to the same list.
+/// What a statement's checks asked, gathered while it is analyzed and authorized: the reads of its analysis,
+/// the targets of its write checks. Shared by the clones of one analysis' `QueryEnv`; a fresh analysis (a
+/// re-analysis, a derived frame's first) starts from [`Self::carrying_writes`], so a query's `reads` are those of
+/// the analysis it runs, never another frame's or an analysis that never ran.
 #[derive(Debug, Default)]
 pub(crate) struct StatementUses {
     inner: Mutex<(Vec<SecurableRef>, Vec<SecurableRef>)>,
@@ -354,6 +355,15 @@ impl StatementUses {
         }
     }
 
+    /// A fresh list holding this one's write targets and no reads: what a new analysis of the statement starts
+    /// from.
+    pub(crate) fn carrying_writes(&self) -> Self {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        Self {
+            inner: Mutex::new((Vec::new(), inner.1.clone())),
+        }
+    }
+
     /// Adds a target the statement's write checks asked about.
     pub(crate) fn note_write(
         &self,
@@ -375,11 +385,18 @@ impl StatementUses {
         let join = |a: &[SecurableRef], b: &[SecurableRef]| -> Arc<[SecurableRef]> {
             let mut all = a.to_vec();
             for r in b {
-                if !all
-                    .iter()
-                    .any(|x| x.kind == r.kind && x.name == r.name && x.privilege == r.privilege)
+                match all
+                    .iter_mut()
+                    .find(|x| x.kind == r.kind && x.name == r.name && x.privilege == r.privilege)
                 {
-                    all.push(r.clone());
+                    Some(x) => {
+                        for c in &r.columns {
+                            if !x.columns.contains(c) {
+                                x.columns.push(c.clone());
+                            }
+                        }
+                    }
+                    None => all.push(r.clone()),
                 }
             }
             all.into()

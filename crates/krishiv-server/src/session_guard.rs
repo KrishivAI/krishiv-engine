@@ -135,7 +135,7 @@ impl SessionGuard {
                 "access denied"
             );
             if let Some(d) = &self.denials {
-                d.record(surface, privilege);
+                d.refused(surface, &authenticated.principal, &securable, privilege);
             }
             Err(Refusal::Denied)
         }
@@ -215,6 +215,57 @@ mod tests {
                 "{token} {access:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_refused_route_is_counted_and_an_access_denied_event() {
+        // Review finding 3: the role check of these routes is a denial like a session's.
+        use krishiv_session::events::{AuditEventKind, EngineEvent, EventBus, EventSink};
+        #[derive(Default)]
+        struct Collect(std::sync::Mutex<Vec<AuditEventKind>>);
+        impl EventSink for Collect {
+            fn name(&self) -> &str {
+                "c"
+            }
+            fn deliver(&self, batch: &[Arc<EngineEvent>]) {
+                for e in batch {
+                    if let EngineEvent::Audit(a) = &**e {
+                        self.0.lock().unwrap().push(a.kind.clone());
+                    }
+                }
+            }
+        }
+        let bus = Arc::new(EventBus::new("c".into(), 100, 100));
+        let sink = Arc::new(Collect::default());
+        bus.register(Arc::clone(&sink) as Arc<dyn EventSink>);
+        let denials = Arc::new(DeniedCounts::new());
+        assert!(denials.send_events_to(Arc::clone(&bus)));
+        let guard = SessionGuard::new(Arc::new(Fake)).with_denials(Arc::clone(&denials));
+        let peer: SocketAddr = ([127, 0, 0, 1], 9).into();
+        let request = GuardRequest::new(GuardSurface::Ui, Access::Manage)
+            .with_token(Some("viewer"))
+            .with_peer(Some(peer));
+        assert_eq!(guard.check(request).await, Err(Refusal::Denied));
+        bus.shutdown(std::time::Duration::from_secs(5));
+        assert_eq!(denials.counts().iter().map(|c| c.count).sum::<u64>(), 1);
+        let seen = sink.0.lock().unwrap().clone();
+        let [
+            AuditEventKind::AccessDenied {
+                principal,
+                privilege,
+                provider,
+                session_id,
+                ..
+            },
+        ] = seen.as_slice()
+        else {
+            panic!("{seen:?}");
+        };
+        assert_eq!(
+            (principal.as_str(), privilege.as_str(), provider.as_str()),
+            ("viewer", "MANAGE", "roles")
+        );
+        assert!(session_id.is_none());
     }
 
     #[tokio::test]

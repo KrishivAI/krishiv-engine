@@ -1297,5 +1297,5 @@ fn without_a_bus_or_a_sink_sign_ins_build_no_event() {
     let bus = std::sync::Arc::new(crate::events::EventBus::new("c".into(), 100, 10));
     auth.send_events_to(std::sync::Arc::clone(&bus));
     assert!(auth.authenticate_at(&good, Instant::now()).is_ok());
-    assert!(auth.succeeded.lock().unwrap().is_empty());
+    assert!(auth.recent.lock().unwrap().seen.is_empty());
 }

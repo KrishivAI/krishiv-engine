@@ -28,8 +28,8 @@ minor 2: `reads`, `writes` and the audit kinds).
 
 `reads` and `writes` list securables as `{kind, name, privilege, columns}`: `kind` is `table`, `view`, `path`,
 `namespace`, `function`, ...; `name` is quoted as a denial names it (a path with its credentials redacted);
-`columns` are the columns a read referenced (empty for a write). `reads` are the `SELECT` checks of the query's
-analysis; `writes` the write, create and drop checks of its SQL statement or table writer (a DataFrame write by path
+`columns` are the columns a read referenced (empty for a write). `reads` are the `SELECT` checks of the analysis the
+query runs (a frame derived from another, or analyzed again, lists its own reads, never its source's); `writes` the write, create and drop checks of its SQL statement or table writer (a DataFrame write by path
 lists none yet). Both are empty for a query refused before it was admitted.
 
 ## Audit events (minor 2)
@@ -41,9 +41,9 @@ Events of no one query, on the same sinks, with `schema`, `minor`, `seq` (the sa
 |---|---|---|
 | `auth_succeeded` | a server authenticated a caller; at most one a minute per surface, method and principal | `surface`, `method`, `principal` |
 | `auth_failed` | a server refused a credential (never the name or token presented) | `surface`, `method`, `reason` (`missing`, `invalid`, `expired`, `throttled`, `unavailable`) |
-| `impersonation` | a service asked to act for another principal | `service`, `principal`, `decision` (`allowed`, `denied`) |
-| `access_denied` | an access check refused a session's principal (one per denial record) | `principal`, `acting_as` (a definer view's owner, when the check was for it), `delegated_by`, `securable`, `privilege`, `provider` (`roles`, `grants`, `external`), `session_id`, `query_id` (null outside a SQL statement with a query id) |
-| `admin_operation` | a mutating `krishiv.admin.v1` call reached the API | `principal`, `operation` (the RPC), `target`, `outcome` (`allowed`, `denied`, `failed`) |
+| `impersonation` | a service asked to act for another principal; an allowed decision at most once a minute per surface, service and end user (a gateway asks on every request), every denied one (`principal` empty when a listener that decides no impersonation refused the metadata unread) | `service`, `principal`, `decision` (`allowed`, `denied`) |
+| `access_denied` | an access check refused a session's principal (one per denial record), or a server guard refused a caller outside any session (a caller with no role, a UI or internal route's role check: `provider` `roles`, no `session_id`) | `principal` (the plain name), `acting_as` (a definer view's owner, when the check was for it, quoted as the denial's text names it), `delegated_by`, `securable`, `privilege`, `provider` (`roles`, `grants`, `external`), `error_class` (`KRISHIV_INSUFFICIENT_PERMISSIONS`, or `KRISHIV_UNSUPPORTED_FEATURE` when a check failed closed because it could not name what the statement touches: `securable` and `privilege` are then empty), `session_id`, `query_id` (null outside a SQL statement with a query id) |
+| `admin_operation` | a mutating `krishiv.admin.v1` call reached the API, or the API refused any call (a refused read RPC such as `GetConfig` or `GetDrainStatus` too, `outcome` `denied`; that is the refusal's one event, with no `access_denied`) | `principal`, `operation` (the RPC), `target`, `outcome` (`allowed`, `denied`, `failed`) |
 
 `krishiv server` sends its sign-in, impersonation and admin events to the runtime's sinks; an embedded runtime
 emits `access_denied` only.

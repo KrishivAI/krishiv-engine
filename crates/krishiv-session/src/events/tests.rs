@@ -328,6 +328,7 @@ fn denied() -> AuditEventKind {
         securable: "table `spark_catalog`.`default`.`t`".into(),
         privilege: "SELECT".into(),
         provider: "roles".into(),
+        error_class: "KRISHIV_INSUFFICIENT_PERMISSIONS".into(),
         session_id: Some("s".into()),
         query_id: None,
     }
@@ -378,6 +379,7 @@ fn audit_events_have_the_v1_shape_and_no_query_member() {
     let doc = audit(denied(), 0).to_json();
     assert_eq!(doc["securable"], "table `spark_catalog`.`default`.`t`");
     assert_eq!(doc["provider"], "roles");
+    assert_eq!(doc["error_class"], "KRISHIV_INSUFFICIENT_PERMISSIONS");
     assert!(doc["acting_as"].is_null() && doc["query_id"].is_null());
 }
 

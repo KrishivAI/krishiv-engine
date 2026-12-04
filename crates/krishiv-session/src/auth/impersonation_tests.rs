@@ -652,6 +652,20 @@ fn impersonation_decisions_are_audit_events() {
     assert!(denied(at("mallory")));
     // Acting as itself is no impersonation: no event.
     assert!(at("portal").is_ok());
+    // A gateway acts for its user on every request: an allowed decision is one event a minute per
+    // surface, service and end user (review finding 2); every denied one is an event.
+    assert!(at("alice").is_ok());
+    assert!(denied(at("mallory")));
+    assert!(at("team-a").is_ok());
+    assert!(
+        auth.impersonate(
+            &portal(),
+            Surface::FlightSql,
+            loopback(),
+            &ActAs::new("alice")
+        )
+        .is_ok()
+    );
     bus.shutdown(std::time::Duration::from_secs(5));
     let seen = sink
         .0
@@ -673,7 +687,28 @@ fn impersonation_decisions_are_audit_events() {
         decisions,
         [
             ("portal", "alice", "allowed"),
-            ("portal", "mallory", "denied")
+            ("portal", "mallory", "denied"),
+            ("portal", "mallory", "denied"),
+            ("portal", "team-a", "allowed"),
+            ("portal", "alice", "allowed"),
         ]
     );
+    // Every decision is still counted.
+    assert_eq!(auth.impersonation_counts().allowed, 4);
+}
+
+#[test]
+fn repeated_audit_events_go_out_once_a_minute_per_key() {
+    use super::server::{RecentEvents, RepeatKey};
+    let mut recent = RecentEvents::default();
+    let now = std::time::Instant::now();
+    let key = || RepeatKey::ActAs(Surface::Connect, "portal".into(), "alice".into());
+    assert!(recent.due(key(), now));
+    assert!(!recent.due(key(), now + std::time::Duration::from_secs(59)));
+    assert!(recent.due(key(), now + std::time::Duration::from_secs(60)));
+    // A sign-in of the same names is another key.
+    assert!(recent.due(
+        RepeatKey::SignIn(Surface::Connect, Method::Token, "portal".into()),
+        now
+    ));
 }

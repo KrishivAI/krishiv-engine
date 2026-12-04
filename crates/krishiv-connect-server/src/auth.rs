@@ -227,7 +227,12 @@ impl ConnectAuth {
                 "refused a caller with no role"
             );
             if let Some(d) = &self.denials {
-                d.record(surface, Privilege::Browse);
+                d.refused(
+                    surface,
+                    &caller.principal,
+                    &Securable::System("cluster".to_owned()),
+                    Privilege::Browse,
+                );
             }
             return Err(status_of(&error));
         }
@@ -259,6 +264,9 @@ impl ConnectAuth {
             remote_addr = peer.map(tracing::field::display),
             "impersonation"
         );
+        if let Some(d) = &self.denials {
+            d.impersonation_refused(&caller.principal.name);
+        }
         status_of(&krishiv_session::auth::Denial::NoPrivilege.error())
     }
 

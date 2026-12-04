@@ -27,6 +27,8 @@ impl DataFrame {
         source.text.as_ref()?;
         let mut env = QueryEnv::clone(&source);
         env.row = Arc::default();
+        // The derived frame's reads are its own analysis', never its source's.
+        env.used = Arc::new(source.used.carrying_writes());
         // A derived frame's unseeded sample draws again, whatever its source drew.
         env.sample_salt = self.session.query_env().sample_salt;
         Some(Arc::new(env))

@@ -96,7 +96,8 @@ async fn start_configured(
     let config = AuthConfig::from_settings(base.into_iter().chain(extra.iter().copied()))
         .expect("auth config");
     let auth = Arc::new(ServerAuth::new(&config).expect("auth"));
-    let denials = Arc::new(krishiv_session::auth::DeniedCounts::new());
+    // As `krishiv server`: the sessions and guards count into the server's own denials.
+    let denials = auth.denials();
     let factory = role_sessions(
         Session::new().expect("session"),
         &Config::new(),
@@ -353,9 +354,41 @@ async fn a_signed_assertion_is_refused_while_signed_assertions_are_off() {
     assert_eq!(run.auth.impersonation_counts(), counts(0, 1));
 }
 
+/// Collects the audit events of a bus (review finding 3: the guards' refusals are events too).
+#[derive(Default)]
+struct AuditCollect(std::sync::Mutex<Vec<krishiv_session::events::AuditEventKind>>);
+
+impl krishiv_session::events::EventSink for AuditCollect {
+    fn name(&self) -> &str {
+        "audit"
+    }
+
+    fn deliver(&self, batch: &[Arc<krishiv_session::events::EngineEvent>]) {
+        let mut all = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for e in batch {
+            if let krishiv_session::events::EngineEvent::Audit(a) = &**e {
+                all.push(a.kind.clone());
+            }
+        }
+    }
+}
+
+/// A bus with an [`AuditCollect`] sink.
+fn audit_bus() -> (Arc<krishiv_session::events::EventBus>, Arc<AuditCollect>) {
+    let bus = Arc::new(krishiv_session::events::EventBus::new("c".into(), 100, 100));
+    let sink = Arc::new(AuditCollect::default());
+    bus.register(Arc::clone(&sink) as Arc<dyn krishiv_session::events::EventSink>);
+    (bus, sink)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_listener_without_impersonation_refuses_act_as() {
     let run = start(false).await;
+    let (bus, audit) = audit_bus();
+    assert!(run.auth.send_events_to(Arc::clone(&bus)));
     assert_impersonation_denied(
         execute(
             &run,
@@ -372,6 +405,26 @@ async fn a_listener_without_impersonation_refuses_act_as() {
         .await
         .expect("portal as itself");
     assert_eq!(rows, [["portal", "NULL", "mallory"]]);
+    // The refusal is a denied `impersonation` audit event (review finding 3); the end user was never read.
+    bus.shutdown(std::time::Duration::from_secs(5));
+    let decisions: Vec<_> = audit
+        .0
+        .lock()
+        .expect("events")
+        .iter()
+        .filter_map(|k| match k {
+            krishiv_session::events::AuditEventKind::Impersonation {
+                service,
+                principal,
+                decision,
+            } => Some((service.clone(), principal.clone(), decision.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        [("portal".to_owned(), String::new(), "denied".to_owned())]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
