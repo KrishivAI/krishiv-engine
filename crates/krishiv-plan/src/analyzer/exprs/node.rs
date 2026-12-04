@@ -1736,6 +1736,11 @@ impl Resolver<'_> {
             // a multi-part alias is an error.
             // Spark shows the resolved expression (`current_date()`, `localtime` as
             // `current_time(6)`).
+            // A call of the `json_tuple` generator keeps its names for
+            // `Resolver::generator_project`, which reads them from the unresolved item.
+            ExprNode::MultiAlias { .. } if super::super::ops::is_generator(&args[0]) => {
+                kids[0].clone()
+            }
             ExprNode::MultiAlias { names, .. } => {
                 return Err(AnalysisError::new(
                     krishiv_common::error::MultiAliasWithoutGenerator {
@@ -1822,6 +1827,9 @@ impl Resolver<'_> {
                     Column(c) | OuterColumn(c) | LambdaVar(c) => column(c),
                     ResolvedExpr::Alias { output, .. } => column(output),
                     ResolvedExpr::Function(f) => arg_type(f.data_type.clone(), f.nullable),
+                    ResolvedExpr::FinalizeState { function, .. } => {
+                        arg_type(function.data_type.clone(), function.nullable)
+                    }
                     ResolvedExpr::StateInput { raw_type, .. } => arg_type(raw_type.clone(), true),
                     ResolvedExpr::EvalMode {
                         data_type,

@@ -150,8 +150,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{FailedToParseTooComplex, KrishivError};
 use krishiv_common::redact::RedactedSql;
+use krishiv_common::stack::on_big_stack;
 use twox_hash::XxHash3_128;
 
 pub use access::{
@@ -183,7 +184,7 @@ pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
 pub use view_ctes::{inline_view_ctes, unscoped_read};
 
-use crate::{BoundColumn, Origin, Plan, StructuralHash, TableVersion};
+use crate::{BoundColumn, LogicalPlan, Origin, Plan, PlanNode, StructuralHash, TableVersion};
 
 pub use krishiv_functions::signature::SparkProfile;
 
@@ -916,6 +917,9 @@ pub struct AnalyzedPlan {
     pub timings: AnalysisTimings,
     /// What Spark logs as warnings during analysis: hints it ignores.
     pub warnings: Vec<String>,
+    /// Whether a partitioning hint asks for the output in one partition
+    /// (`coalesce(1)`, `repartition(1)`): a write of this plan writes one file.
+    pub single_partition: bool,
     /// The view side table: the views inlined before binding, located in [`Self::plan`] (filled by the
     /// session that inlines them; see [`views::ViewExpansion`]).
     pub views: Vec<views::ViewExpansion>,
@@ -932,6 +936,7 @@ impl PartialEq for AnalyzedPlan {
             && self.query_text == other.query_text
             && self.reads_files == other.reads_files
             && self.warnings == other.warnings
+            && self.single_partition == other.single_partition
             && self.views == other.views
     }
 }
@@ -1119,6 +1124,111 @@ impl Analyzer for CachingAnalyzer {
 
 type PrefixSlot = std::sync::Mutex<Option<Arc<prefix::PrefixEntry>>>;
 
+/// Whether a [`PlanNode::Sql`] sits directly under a [`PlanNode::WithCte`] anywhere in `root`.
+fn holds_referenced_sql(root: &Arc<LogicalPlan>) -> bool {
+    use crate::walk::{Node, visit_distinct};
+    visit_distinct(Node::Plan(root), |n| match n {
+        Node::Plan(p)
+            if matches!(&p.node, PlanNode::WithCte { input, .. }
+                if matches!(input.node, PlanNode::Sql { .. })) =>
+        {
+            std::ops::ControlFlow::Break(())
+        }
+        _ => std::ops::ControlFlow::Continue(()),
+    })
+    .is_break()
+}
+
+/// The statement's own SQL text in a plan: the input of the `WITH` at its root, or under the
+/// one-input operators a client puts over it.
+fn statement_text(root: &Arc<LogicalPlan>) -> Option<&Arc<LogicalPlan>> {
+    let mut p = root;
+    loop {
+        p = match &p.node {
+            PlanNode::WithCte { input, .. } if matches!(input.node, PlanNode::Sql { .. }) => {
+                return Some(input);
+            }
+            PlanNode::Project { input, .. }
+            | PlanNode::Filter { input, .. }
+            | PlanNode::Sort { input, .. }
+            | PlanNode::Limit { input, .. }
+            | PlanNode::Aggregate { input, .. }
+            | PlanNode::SubqueryAlias { input, .. } => input,
+            _ => return None,
+        };
+    }
+}
+
+/// `root` with the text of every [`PlanNode::Sql`] directly under a [`PlanNode::WithCte`] lowered
+/// in place: `spark.sql("..{t}", t=df)`, Connect's `WithRelations`, whose definitions are the
+/// DataFrames the text names. (SQL text elsewhere is lowered by Bind and resolved in the root's
+/// scope, which sees no definition around it.)
+fn referenced_sql(
+    ctx: &AnalysisContext,
+    root: &Arc<LogicalPlan>,
+) -> Result<Arc<LogicalPlan>, AnalysisError> {
+    // The text under the plan's own `WITH` is the statement's, source 0, whose spans error
+    // contexts show. Any other takes a source of its own, counted down below the one that marks
+    // DataFrame text (`u32::MAX`): Bind counts the plan's other SQL texts up.
+    let statement = statement_text(root).map(Arc::as_ptr);
+    let mut source = u32::MAX - 1;
+    Arc::clone(root).transform_up(&mut |p: Arc<LogicalPlan>| {
+        let PlanNode::WithCte { input, ctes } = &p.node else {
+            return Ok(p);
+        };
+        let PlanNode::Sql { query, args } = &input.node else {
+            return Ok(p);
+        };
+        let id = if statement == Some(Arc::as_ptr(input)) {
+            0
+        } else {
+            source = source.saturating_sub(1);
+            source
+        };
+        let lowered = bind::lower_sql(ctx, query, args, input.origin, crate::SourceId(id))?;
+        // The SQL relation's `plan_id` names its query's columns (`df["id"]` on the result).
+        let mut origin = lowered.origin;
+        origin.plan_id = origin.plan_id.or(input.origin.plan_id);
+        let input = Arc::new(LogicalPlan::new(lowered.node.clone()).with_origin(origin));
+        let node = PlanNode::WithCte {
+            input,
+            ctes: ctes.clone(),
+        };
+        Ok(Arc::new(LogicalPlan::new(node).with_origin(p.origin)))
+    })
+}
+
+/// `plan` with its `window(..)` and `session_window(..)` calls rewritten (`None`: it has none), and bound. A
+/// key named by an alias or `ALL` over an input whose columns are not listed is taken for the select item;
+/// the loaded tables then say whether the input has a column of that name, and the plan is rewritten and
+/// bound again without the guess if it does. (SQL text is rewritten as Bind lowers it.)
+async fn bind_windowed(
+    plan: &Plan,
+    ctx: &AnalysisContext,
+    first_source: u32,
+) -> Result<(Option<Plan>, bind::Bindings), AnalysisError> {
+    let names = time_window::Names::of(&ctx.conf);
+    let (root, guards) = time_window::rewrite_guarded(Arc::clone(plan.root()), names.optimistic())?;
+    let windowed = if Arc::ptr_eq(&root, plan.root()) {
+        None
+    } else {
+        Some(Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?)
+    };
+    let bindings = bind::bind(windowed.as_ref().unwrap_or(plan), ctx, first_source).await?;
+    if !time_window::shadowed(&guards, &bindings, ctx.conf.case_sensitive) {
+        return Ok((windowed, bindings));
+    }
+    drop(bindings);
+    let root = time_window::rewrite(Arc::clone(plan.root()), names)?;
+    let careful = if Arc::ptr_eq(&root, plan.root()) {
+        None
+    } else {
+        Some(Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?)
+    };
+    let bindings = bind::bind(careful.as_ref().unwrap_or(plan), ctx, first_source).await?;
+    Ok((careful, bindings))
+}
+
 async fn analyze_with(
     plan: &Plan,
     ctx: &AnalysisContext,
@@ -1129,12 +1239,34 @@ async fn analyze_with(
         precedence: ctx.conf.cte_precedence,
         case_sensitive: ctx.conf.case_sensitive,
     };
+    let input = plan;
+    // SQL text below a `WITH` that no text wrote: lowered here, so it reads those relations.
+    let referencing;
+    let plan = {
+        let root = if holds_referenced_sql(plan.root()) {
+            // The rewrite recurses over the plan, which may be as deep as plans get.
+            on_big_stack(|| referenced_sql(ctx, plan.root())).unwrap_or_else(|| {
+                Err(AnalysisError::new(
+                    FailedToParseTooComplex {},
+                    plan.root().origin,
+                ))
+            })?
+        } else {
+            Arc::clone(plan.root())
+        };
+        if Arc::ptr_eq(&root, plan.root()) {
+            plan
+        } else {
+            referencing =
+                Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?;
+            &referencing
+        }
+    };
     if policy.precedence == CtePrecedencePolicy::Exception
         && let Some(conflict) = legacy::nested_conflict(plan.root(), policy)?
     {
         return Err(conflict);
     }
-    let input = plan;
     let owned;
     let plan = if policy.precedence == CtePrecedencePolicy::Legacy {
         let inlined = legacy::eliminate(plan.root(), policy)
@@ -1144,20 +1276,11 @@ async fn analyze_with(
     } else {
         plan
     };
-    // `window(..)` and `session_window(..)` calls of a plan that is not SQL text (SQL text is rewritten as
-    // Bind lowers it).
-    let windowed;
-    let plan = {
-        let root = time_window::rewrite(Arc::clone(plan.root()))?;
-        if Arc::ptr_eq(&root, plan.root()) {
-            plan
-        } else {
-            windowed =
-                Plan::try_new(root).map_err(|e| AnalysisError::new(e, plan.root().origin))?;
-            &windowed
-        }
-    };
-    let bindings = bind::bind(plan, ctx).await?;
+    // The statement's text under a `WITH`, lowered above, has source 0.
+    let first_source = u32::from(statement_text(input.root()).is_some());
+    // Boxed with everything it holds: this future sits on the caller's stack, which tests make small.
+    let (windowed, bindings) = Box::pin(bind_windowed(plan, ctx, first_source)).await?;
+    let plan = windowed.as_ref().unwrap_or(plan);
     let metadata = started.elapsed();
     let resolving = std::time::Instant::now();
     let context = fingerprint(ctx, bindings.epochs.clone());
@@ -1174,6 +1297,7 @@ async fn analyze_with(
         entry,
         warm_started,
         hinted,
+        single_partition,
     ) = resolve::resolve(plan, ctx, &bindings, warm.as_deref(), slot.is_some())?;
     // What each table read reads, from the final plan (P3-T062 review B1).
     let reads = reads::column_reads(&root, &bindings, &hinted);
@@ -1257,6 +1381,7 @@ async fn analyze_with(
             resolve: resolving.elapsed(),
         },
         warnings,
+        single_partition,
         views: Vec::new(),
     })
 }

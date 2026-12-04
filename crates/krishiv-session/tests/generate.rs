@@ -198,14 +198,13 @@ fn the_argument_must_be_an_array_or_a_map_and_the_aliases_must_fit() {
         error_of(&s, "select explode(array(1), array(2))").error_class(),
         ErrorClass::WrongNumArgsWithoutSuggestion
     );
-    // Other generators are not lowered yet.
+    // `stack` is a lateral generator too: two rows of one column per outer row.
     assert_eq!(
-        error_of(
+        rows(
             &s,
-            "select * from values (1) as t(a) lateral view stack(2, 1, 2) g"
-        )
-        .error_class(),
-        ErrorClass::KrishivUnsupportedFeature
+            "select * from values (1) as t(a) lateral view stack(2, 1, 2) g order by 2"
+        ),
+        table(&[&["1", "1"], &["1", "2"]])
     );
 }
 
@@ -965,4 +964,37 @@ fn generator_over_a_missing_column_is_not_a_lateral_alias_error() {
             "{sql}: {err}"
         );
     }
+}
+
+/// A select-list generator's column is no input column yet: an unqualified name that an input column
+/// also carries reads the input column (goldens generators-resolution 50 and 52).
+#[test]
+fn an_input_column_is_read_before_a_generators_column_of_its_name() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT explode(array(10, 20)) AS col, col FROM (VALUES (42)) AS t(col)"
+        ),
+        table(&[&["10", "42"], &["20", "42"]])
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT posexplode(array(10, 20)) AS (pos, v), pos FROM (VALUES (42)) AS t(pos)"
+        ),
+        table(&[&["0", "10", "42"], &["1", "20", "42"]])
+    );
+}
+
+#[test]
+fn a_table_alias_ending_in_names_is_not_a_generator_name_list() {
+    let s = Session::builder().build().unwrap();
+    let error = |alias: &str| {
+        let sql = format!("SELECT explode(array(1)), col FROM (SELECT 5 AS col) AS {alias}");
+        error_of(&s, &sql).error_class()
+    };
+    // Both aliases leave `col` ambiguous between the generator output and the subquery column.
+    assert_eq!(error("t"), ErrorClass::AmbiguousReference);
+    assert_eq!(error("t_names"), ErrorClass::AmbiguousReference);
 }

@@ -155,7 +155,10 @@ jobs:
           path: npm-out/*.tgz
           if-no-files-found: error
 
+  # On a pull request only with the `ci:macos` label (see macos-arm64 in wheels.yml); smoke-darwin-arm64 needs this
+  # job and is skipped with it.
   addon-darwin-arm64:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
     runs-on: macos-15
     timeout-minutes: 90
     name: addon (darwin-arm64)

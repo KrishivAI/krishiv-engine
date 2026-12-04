@@ -260,3 +260,23 @@ fn cost_of_a_query_that_fails_after_analysis_repeats_the_error() {
         format!("{err}\n\n== Optimized Logical Plan ==\n{err}\n\n== Physical Plan ==\n{err}\n\n")
     );
 }
+
+/// The batches `EXPLAIN` returns carry the frame's schema: `plan` is nullable
+/// (Spark's `ExplainCommand` output), also in what executes, so a consumer
+/// writing them under `df.schema()` accepts them. The same holds for any union
+/// whose nullable input is proven empty.
+#[test]
+fn collected_batches_carry_the_frames_nullability() {
+    let s = Session::new().unwrap();
+    for sql in [
+        "EXPLAIN SELECT 1 AS x",
+        "SELECT 'a' AS x UNION ALL (SELECT CAST(NULL AS STRING) AS x LIMIT 0)",
+    ] {
+        let df = block_on(s.sql(sql)).unwrap();
+        let schema = block_on(df.schema()).unwrap();
+        assert!(schema.field(0).is_nullable(), "{sql}");
+        for batch in block_on(df.collect()).unwrap() {
+            assert_eq!(batch.schema().fields(), schema.fields(), "{sql}");
+        }
+    }
+}
