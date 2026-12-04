@@ -85,6 +85,45 @@ fn collate_expressions() {
     assert_eq!(e.error.error_class().name(), "COLLATION_INVALID_NAME");
 }
 
+/// Spark 3.5 has no `collateClause`: `COLLATE` is an identifier (S2C-2; outputs of a Spark 3.5.7
+/// run in `research/qa/2026-11-26-acceptance-0.3.1-issues.md`).
+#[test]
+fn collate_is_an_identifier_in_the_spark_3_5_grammar() {
+    let v35 = ParserOptions {
+        spark_3_5_grammar: true,
+        ..ParserOptions::default()
+    };
+    // `SELECT 'a' COLLATE` returns `a` in a column named `COLLATE`.
+    let q = parse_query("SELECT 'a' COLLATE", &v35).unwrap();
+    let SetExprKind::Select(s) = &q.body.kind else {
+        panic!()
+    };
+    assert!(matches!(s.projection[0].expr.kind, ExprKind::Literal(_)));
+    let Some(crate::ast::Alias::Name(alias)) = &s.projection[0].alias else {
+        panic!("{:?}", s.projection[0]);
+    };
+    assert_eq!(alias.value, "COLLATE");
+    // A collation name after it is extra input.
+    let e = err("SELECT 'a' COLLATE UTF8_LCASE", &v35);
+    assert_eq!(e.error.error_class().name(), "PARSE_SYNTAX_ERROR");
+    assert!(e.error.to_string().contains("'UTF8_LCASE'"), "{}", e.error);
+    // In a cast type the cast is missing its `)` at `COLLATE`.
+    let e = err("SELECT CAST('a' AS STRING COLLATE UTF8_LCASE)", &v35);
+    assert_eq!(e.error.error_class().name(), "PARSE_SYNTAX_ERROR");
+    assert!(e.error.to_string().contains("'COLLATE'"), "{}", e.error);
+    // None of the collation words is reserved: each names a column.
+    for sql in [
+        "SELECT 1 collation",
+        "SELECT 2 collations",
+        "SELECT 3 collate",
+    ] {
+        assert!(parse_query(sql, &v35).is_ok(), "{sql}");
+    }
+    // From Spark 4.0 on both are the clause.
+    assert!(parse_query("SELECT 'a' COLLATE UTF8_LCASE", &defaults()).is_ok());
+    assert!(parse_query("SELECT CAST('a' AS STRING COLLATE UTF8_LCASE)", &defaults()).is_ok());
+}
+
 #[test]
 fn view_default_collation() {
     let create = |sql: &str| match parse_statement(sql, &defaults()).unwrap() {

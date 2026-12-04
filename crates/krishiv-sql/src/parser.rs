@@ -746,7 +746,17 @@ impl<'s> Parser<'s> {
         for t in &toks {
             let (class, case_bits) = if t.kind == TokenKind::Word {
                 let text = t.span.text(src);
-                let class = classify(text);
+                let mut class = classify(text);
+                // Spark 3.5 reserves none of the collation words (`COLLATE` is non-reserved there,
+                // `COLLATION` and `COLLATIONS` are no keywords).
+                if opts.spark_3_5_grammar
+                    && class & RESERVED_WORD != 0
+                    && ["COLLATE", "COLLATION", "COLLATIONS"]
+                        .iter()
+                        .any(|w| text.eq_ignore_ascii_case(w))
+                {
+                    class = 0;
+                }
                 let bits = if class & RESERVED_WORD != 0 {
                     case::case_word(text)
                 } else {

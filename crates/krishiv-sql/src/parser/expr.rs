@@ -777,7 +777,7 @@ impl Parser<'_> {
             } else if self.sym_at(0, Sym::Dot) && self.is_ident_at(1, true) {
                 self.bump();
                 ExprKind::Field(boxed(e), self.any_ident()?)
-            } else if self.eat_kw("COLLATE") {
+            } else if !self.opts.spark_3_5_grammar && self.eat_kw("COLLATE") {
                 ExprKind::Collate(boxed(e), self.table_name()?)
             } else if self.sym_at(0, Sym::Colon) {
                 ExprKind::VariantGet(boxed(e), Box::new(self.variant_path()?))

@@ -81,6 +81,7 @@ pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOp
         spark_4_3,
         spark_4_3_grammar: spark_4_3,
         qualified_temp_functions: profile >= SparkProfile::V4_2,
+        spark_3_5_grammar: profile == SparkProfile::V3_5,
         ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
     }
 }

@@ -198,6 +198,8 @@ impl SessionEngine {
         // profile, not a conf, so the parse check reads `UNNEST(..) WITH ORDINALITY` as the run does.
         options.spark_4_3_grammar =
             self.profile.unwrap_or_default() >= krishiv_plan::analyzer::SparkProfile::V4_3;
+        options.spark_3_5_grammar =
+            self.profile.unwrap_or_default() == krishiv_plan::analyzer::SparkProfile::V3_5;
         options
     }
 
