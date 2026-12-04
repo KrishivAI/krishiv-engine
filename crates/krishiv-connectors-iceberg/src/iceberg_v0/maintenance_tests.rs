@@ -324,7 +324,7 @@ fn chain(meta: &TableMetadata) -> Vec<i64> {
     out
 }
 
-fn edit(
+pub(super) fn edit(
     meta: TableMetadata,
     f: impl FnOnce(TableMetadataBuilder) -> TableMetadataBuilder,
 ) -> TableMetadata {
@@ -596,7 +596,7 @@ fn an_unknown_answer_with_the_snapshots_still_there_is_expire_state_unknown() {
 }
 
 /// Writes `meta` as a new metadata file of `catalog` and makes it the current one.
-fn make_current(catalog: &Catalog, meta: TableMetadata, name: &str) {
+pub(super) fn make_current(catalog: &Catalog, meta: TableMetadata, name: &str) {
     let path = format!("{}/metadata/{name}.metadata.json", meta.location());
     std::fs::write(
         super::sink_tests::local_path(&path),
