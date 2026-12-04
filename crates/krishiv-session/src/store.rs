@@ -513,22 +513,12 @@ pub(crate) trait CatalogStore: Send + Sync {
     /// Changes a namespace's metadata with `change`; `false` when it does not exist.
     fn alter_namespace(&self, namespace: &str, change: &dyn Fn(&mut NamespaceMeta)) -> bool;
     /// Removes a namespace; with `cascade` also its tables, which are returned so that the caller can delete
-    /// the managed ones' data after the metadata change.
+    /// the managed ones' data after the metadata change. Given the tables the caller checked before deleting
+    /// anything (`expected`), drops only if the namespace still holds exactly those entries.
     ///
     /// # Errors
-    /// [`DropNamespaceError`] for `default`, a missing namespace, or a `RESTRICT` of a namespace with tables.
-    fn drop_namespace(
-        &self,
-        namespace: &str,
-        cascade: bool,
-    ) -> Result<Vec<Arc<CatalogTable>>, DropNamespaceError> {
-        self.drop_namespace_matching(namespace, cascade, None)
-    }
-    /// [`drop_namespace`](Self::drop_namespace) that, given the tables the caller checked before deleting
-    /// anything, drops only if the namespace still holds exactly those entries.
-    ///
-    /// # Errors
-    /// As `drop_namespace`, and [`DropNamespaceError::Changed`] when its tables are not `expected`.
+    /// [`DropNamespaceError`] for `default`, a missing namespace, a `RESTRICT` of a namespace with tables, and
+    /// [`DropNamespaceError::Changed`] when its tables are not `expected`.
     fn drop_namespace_matching(
         &self,
         namespace: &str,
@@ -1093,7 +1083,7 @@ mod tests {
         assert!(s.table("nope", "t").is_none());
         // Dropped meanwhile: the namespace is checked where the insert happens.
         s.create_namespace("db", NamespaceMeta::default());
-        s.drop_namespace("db", false).unwrap();
+        s.drop_namespace_matching("db", false, None).unwrap();
         assert!(
             s.create_table(table("db", "t"), CreateMode::ErrorIfExists)
                 .is_err()
