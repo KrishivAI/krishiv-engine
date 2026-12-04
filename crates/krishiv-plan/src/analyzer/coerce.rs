@@ -341,8 +341,12 @@ fn common_in(
         (Some(t), None) | (None, Some(t)) => return Some(Some(t.clone())),
         (Some(x), Some(y)) => (x, y),
     };
-    if x == y {
+    if x == y || *y == T::Null {
         return Some(Some(x.clone()));
+    }
+    // A void expression meets any type at that type (`findTightestCommonType`).
+    if *x == T::Null {
+        return Some(Some(y.clone()));
     }
     if x.is_nested() || y.is_nested() {
         return complex(x, y, rules, nested).map(Some);

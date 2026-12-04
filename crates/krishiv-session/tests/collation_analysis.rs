@@ -2340,3 +2340,33 @@ fn a_void_map_key_is_a_null_map_key() {
         ErrorClass::NullMapKey
     );
 }
+
+#[test]
+fn a_void_operand_compared_with_a_collated_string_is_not_refused() {
+    let collated = "collate('a', 'UTF8_LCASE')";
+    for (sql, want) in [
+        (
+            format!("SELECT CAST(map(1, NULL)[1] = {collated} AS STRING)"),
+            "NULL",
+        ),
+        (
+            format!("SELECT CAST(map(1, NULL)[1] <=> {collated} AS STRING)"),
+            "false",
+        ),
+        (format!("SELECT CAST({collated} > NULL AS STRING)"), "NULL"),
+        (
+            format!("SELECT CAST({collated} IN (NULL) AS STRING)"),
+            "NULL",
+        ),
+        (
+            format!("SELECT CAST({collated} IN (NULL, 'A') AS STRING)"),
+            "true",
+        ),
+        (
+            format!("SELECT CAST(map(1, NULL)[1] IN ({collated}) AS STRING)"),
+            "NULL",
+        ),
+    ] {
+        assert_eq!(one(&sql), want, "{sql}");
+    }
+}

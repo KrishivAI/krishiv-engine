@@ -362,6 +362,11 @@ fn is_marker(t: Option<&DataType>) -> bool {
     matches!(t, Some(DataType::CollatedString(c)) if c.is_utf8_binary())
 }
 
+/// An operand with no value to key: untyped, or of the void type.
+fn is_void(k: &Bound) -> bool {
+    matches!(k.ty.data_type, None | Some(DataType::Null))
+}
+
 fn is_string(t: Option<&DataType>) -> bool {
     matches!(t, Some(DataType::String | DataType::CollatedString(_)))
 }
@@ -1097,10 +1102,10 @@ impl Resolver<'_> {
         // The keys are for string-to-string comparisons. Against a timestamp, a number or a binary
         // the other operand is cast to the string's type, and a lowered or trimmed key would be
         // cast instead of the text (`ts = '2020-01-01T10:00:00' COLLATE UTF8_LCASE`): those stay
-        // with the execution guard. An untyped NULL is no obstacle.
+        // with the execution guard. An untyped or void operand is no obstacle.
         if !kids[..n]
             .iter()
-            .all(|k| k.ty.data_type.is_none() || is_string(k.ty.data_type.as_ref()))
+            .all(|k| is_void(k) || is_string(k.ty.data_type.as_ref()))
         {
             return Ok(None);
         }
@@ -1179,7 +1184,7 @@ impl Resolver<'_> {
     ) -> Result<Bound, AnalysisError> {
         let mut keyed = Vec::with_capacity(kids.len());
         for (i, k) in kids.iter().enumerate() {
-            if i >= n || k.ty.data_type.is_none() {
+            if i >= n || is_void(k) {
                 keyed.push(k.clone());
                 continue;
             }

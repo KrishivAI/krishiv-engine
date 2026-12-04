@@ -298,7 +298,8 @@ fn holds_contextless_map(e: &Expr) -> bool {
 /// Whether `e` has no collation context: a comparison or merge of it with a string of another
 /// type is a type mismatch.
 pub(super) fn is_contextless(e: &Expr) -> bool {
-    context(e) == Context::Contextless
+    // A void value is cast to any string type, with a context or without one.
+    context(e) == Context::Contextless && crate::raises::type_of(e) != Some(DataType::Null)
 }
 
 /// The default binary strength of a value of type `string` whose context is gone.
