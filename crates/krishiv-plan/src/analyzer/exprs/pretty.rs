@@ -225,12 +225,6 @@ pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> St
         }) if name == "current_time" && qualifier.is_empty() && k.is_empty() => {
             "current_time(6)".to_owned()
         }
-        // `random` is Spark's `Rand`, which names itself `rand` (3.5 to 4.3).
-        ExprNode::Function(FunctionCall {
-            name, qualifier, ..
-        }) if qualifier.is_empty() && name.eq_ignore_ascii_case("random") => {
-            format!("rand({})", k.join(", "))
-        }
         // `TimeAddInterval` and `SubtractTimes` show `left + right` / `left - right`, without the parentheses of
         // Spark's arithmetic operators (`intervals.rs` `time_arithmetic` names them so).
         ExprNode::Function(FunctionCall {

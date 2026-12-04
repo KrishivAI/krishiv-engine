@@ -1067,6 +1067,18 @@ mod tests {
             version: 1,
         });
         assert_eq!(udf, "random(1)");
+        // Unresolved, the call may still be a session UDF: it keeps its
+        // written name, as Spark's `UnresolvedFunction` does.
+        let unresolved = Expr::new(ExprNode::Function(FunctionCall {
+            within_group: Vec::new(),
+            name: "random".to_owned(),
+            qualifier: Vec::new(),
+            args: vec![Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))))],
+            arg_names: Vec::new(),
+            distinct: false,
+            filter: None,
+        }));
+        assert_eq!(pretty::pretty(&unresolved, None), "random(1)");
     }
 
     #[test]
