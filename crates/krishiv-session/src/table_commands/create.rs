@@ -825,11 +825,12 @@ impl Session {
 
     /// `TRUNCATE TABLE name`: removes the table's files and keeps its
     /// directory.
-    pub(crate) async fn exec_truncate(&self, t: &Truncate) -> Result<DataFrame, KrishivError> {
+    pub(crate) async fn exec_truncate(
+        &self,
+        t: &Truncate,
+        original: &str,
+    ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
-        if t.partition.is_some() {
-            return Err(unsupported("TRUNCATE TABLE ... PARTITION"));
-        }
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
@@ -837,6 +838,11 @@ impl Session {
                 feature: "TRUNCATE TABLE on an external table".to_owned(),
             }
             .into());
+        }
+        if let Some(spec) = &t.partition {
+            self.truncate_partitions(&table, &name, spec, original)
+                .await?;
+            return self.empty_frame().await;
         }
         // Its deletes do not interleave with a rename's moves or a write's registration.
         let _ddl = if table.is_partitioned() {
@@ -1215,7 +1221,7 @@ impl Session {
     }
 
     /// Drops the cached relations that read the permanent table `name`: its data or existence changed.
-    pub(super) fn forget_cached(&self, name: &TableName) {
+    pub(crate) fn forget_cached(&self, name: &TableName) {
         self.state
             .cache
             .invalidate_table(&format!("{}.{}", name.namespace, name.name));

@@ -280,7 +280,8 @@ fn render_element(f: &arrow_schema::Field, drop: bool) -> arrow_schema::Field {
 
 /// `from_json(json, schema[, options])`: the schema's Arrow type per row.
 /// `PERMISSIVE` (the default) maps malformed input to `NULL` (a struct
-/// field to `NULL`); `FAILFAST` fails with
+/// field to `NULL`; a struct target keeps a row of the values that read and
+/// the record's text in its corrupt-record column); `FAILFAST` fails with
 /// `MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION`; `DROPMALFORMED` is
 /// rejected with `PARSE_MODE_UNSUPPORTED` (Spark only supports
 /// `PERMISSIVE` and `FAILFAST` here).
@@ -293,7 +294,7 @@ fn from(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
     if !is_string(&json.data_type()) {
         return Err(bad_types("from_json", args));
     }
-    let declared = read_schema(schema)?;
+    let declared = read_schema(schema)?.as_nullable();
     let target = krishiv_types::arrow::client_arrow_type(&declared.to_arrow());
     let options = read_options(options, opts.legacy_time_parser)?;
     if matches!(
@@ -307,6 +308,12 @@ fn from(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
         }
         .into());
     }
+    if let DataType::Struct(fields) = &declared {
+        let name = options.corrupt_column_name();
+        if let Some(field) = fields.fields().iter().rfind(|f| f.name() == name) {
+            check_corrupt_column(name, field.data_type())?;
+        }
+    }
     let zone = Arc::clone(&opts.time_zone);
     let start = opts.query_start_micros;
     // The reader never cuts a value to the declared `TIME(p)` (lane runs of Spark 4.2.0 and
@@ -317,6 +324,19 @@ fn from(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
     Ok(Binding::new(target.clone(), move |x: &Inputs<'_>| {
         read_json(&x.strings(0)?, &target, &options, zone.as_ref(), start)
     }))
+}
+
+/// Fails unless the corrupt-record column `name` is a string
+/// (`INVALID_CORRUPT_RECORD_TYPE`).
+pub(super) fn check_corrupt_column(name: &str, data_type: &DataType) -> Result<(), KrishivError> {
+    if matches!(data_type, DataType::String | DataType::CollatedString(_)) {
+        return Ok(());
+    }
+    Err(krishiv_common::error::InvalidCorruptRecordType {
+        column_name: format!("`{}`", name.replace('`', "``")),
+        actual_type: format!("\"{}\"", data_type.sql()),
+    }
+    .into())
 }
 
 /// `to_json(value[, options])`: compact JSON text per row.
