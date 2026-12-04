@@ -67,7 +67,9 @@ mod accumulator;
 mod bitmap;
 mod chunks;
 mod collect;
+mod count_min;
 mod distinct;
+mod finalize;
 mod histogram;
 mod hll;
 mod hll_sketch;
@@ -110,7 +112,9 @@ use krishiv_memory::SpillScope;
 pub(crate) use accumulator::plain;
 pub(crate) use accumulator::{Accumulator, Running, avg_decimal_wide, wide_sum_value};
 pub(crate) use collect::{collect_set_supported, kept_bytes};
+pub(crate) use finalize::{FinalizeCall, FinalizeItem, FinalizeProject};
 pub(crate) use hll::precision_for;
+pub use moments::MomentRules;
 pub(crate) use moments::arity;
 pub(crate) use node::distinct_count_at_merge;
 pub use node::{AggregateNode, PartialNode, distinct_plan, distinct_plan_with, union_distinct};
@@ -162,7 +166,7 @@ pub enum AggregateFunction {
         ignore_nulls: bool,
     },
     /// `stddev(x)` / `std` / `stddev_samp`: `double`; NULL for no rows, and
-    /// for one row unless `legacy_statistical` (then NaN). Rows with a NULL
+    /// for one row unless `moments.legacy_nan` (then NaN). Rows with a NULL
     /// are skipped. Likewise for the moment aggregates below.
     StddevSamp,
     /// `stddev_pop(x)`: `double`; NULL for no rows.
@@ -172,16 +176,17 @@ pub enum AggregateFunction {
     /// `var_pop(x)`, as `StddevPop` without the root.
     VarPop,
     /// `skewness(x)`: `double`; NULL for no rows, and for no variance
-    /// unless `legacy_statistical` (then NaN).
+    /// unless `moments.legacy_nan` (then NaN).
     Skewness,
     /// `kurtosis(x)`, as `Skewness`.
     Kurtosis,
     /// `corr(x, y)`: Pearson correlation, `double`; both arguments are read
     /// as `double` and a row with a NULL in either is skipped. NULL for no
-    /// rows, and for one row unless `legacy_statistical` (then NaN). Over
+    /// rows, and for one row unless `moments.legacy_nan` (then NaN). Over
     /// several rows of which one argument is constant it is
     /// `DIVIDE_BY_ZERO` with `ansi` and NULL without, whatever
-    /// `legacy_statistical` says.
+    /// `moments.legacy_nan` says. From Spark 4.3 (SPARK-58213) an exactly zero
+    /// sum of squares is NULL under `ansi` too.
     Corr,
     /// `covar_samp(x, y)`: as `Corr` for its arguments and its single-row
     /// rule.
@@ -380,6 +385,16 @@ pub enum AggregateFunction {
     /// `theta_intersection_agg(sketch)` (Spark 4.1): the intersection of the non-NULL sketches; the empty sketch for
     /// no input; `binary`, never NULL.
     ThetaIntersectionAgg,
+    /// `count_min_sketch(x, eps, confidence, seed)`: the count-min sketch of the non-NULL values of an integral,
+    /// `string` or `binary` column; `binary`, never NULL. `eps` and `confidence` are folded into the sketch's size.
+    CountMinSketch {
+        /// The rows of counters.
+        depth: u32,
+        /// The counters a row.
+        width: u32,
+        /// The seed of the row hashes.
+        seed: i32,
+    },
     /// `kll_sketch_agg_{bigint,float,double}(x[, k])` (Spark 4.1): a KLL quantile sketch of the non-NULL values;
     /// `binary`, never NULL, the empty sketch for no value. `k` is in `8..=65535` (default 200).
     KllSketchAgg {
@@ -781,6 +796,20 @@ impl AggregateExpr {
                 | DataType::Utf8View
                 | DataType::Binary
                 | DataType::BinaryView,
+            )
+            | (
+                F::CountMinSketch { .. },
+                DataType::Null
+                | DataType::Int8
+                | DataType::Int16
+                | DataType::Int32
+                | DataType::Int64
+                | DataType::Utf8
+                | DataType::LargeUtf8
+                | DataType::Utf8View
+                | DataType::Binary
+                | DataType::LargeBinary
+                | DataType::BinaryView,
             ) => DataType::BinaryView,
             (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _) => match self.by_types()
             {
@@ -950,6 +979,7 @@ impl AggregateExpr {
                 | F::ThetaSketchAgg { .. }
                 | F::ThetaUnionAgg { .. }
                 | F::ThetaIntersectionAgg
+                | F::CountMinSketch { .. }
                 | F::KllSketchAgg { .. }
                 | F::KllMergeAgg { .. }
                 | F::TupleSketchAgg { .. }
@@ -1162,10 +1192,11 @@ pub struct AggregateSpec {
     /// Reject input weights other than 1 (`DISTINCT`, `UNION`: set
     /// semantics over Z-sets need IVM).
     pub require_unit_weights: bool,
-    /// `spark.sql.legacy.statisticalAggregate`: where Spark divides by zero,
-    /// the sample moment aggregates (`stddev_samp`, `var_samp`, `covar_samp`,
-    /// `corr`, `skewness`, `kurtosis`) give NaN instead of NULL.
-    pub legacy_statistical: bool,
+    /// The session's rules for the moment aggregates. With
+    /// `legacy_nan` (`spark.sql.legacy.statisticalAggregate`), the sample
+    /// ones (`stddev_samp`, `var_samp`, `covar_samp`, `corr`, `skewness`,
+    /// `kurtosis`) give NaN instead of NULL where Spark divides by zero.
+    pub moments: MomentRules,
     /// The session's aggregate UDFs, for [`AggregateFunction::Udf`]
     /// aggregates (`None`: a plan calling one is refused with
     /// `KRISHIV_UDF_NOT_AVAILABLE`).
@@ -1214,6 +1245,13 @@ impl AggregateSpec {
 
 /// `spark.sql.ansi.enabled` as Spark's error messages quote it.
 const ANSI_CONF: &str = "\"spark.sql.ansi.enabled\"";
+
+/// Whether a `count_min_sketch` of `depth` rows of `width` counters can be returned: its serialized form fits
+/// a `binary` value. The planner and the plan codec refuse any other shape.
+#[must_use]
+pub fn count_min_shape_fits(depth: u32, width: u32) -> bool {
+    krishiv_functions::sketch::count_min::serialized_len(depth, width).is_some()
+}
 
 /// `KRISHIV_UNSUPPORTED_FEATURE`.
 pub(crate) fn unsupported(feature: String) -> KrishivError {

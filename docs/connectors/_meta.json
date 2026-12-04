@@ -1,0 +1,12 @@
+{
+  "index": "Connectors",
+  "delta": "Delta Lake",
+  "iceberg": "Apache Iceberg",
+  "iceberg-rest-catalog": "Iceberg REST catalog",
+  "hive-metastore": "Hive metastore",
+  "unity-catalog": "Unity Catalog",
+  "object-stores": "Object stores: S3, GCS, Azure, HTTP",
+  "python-data-sources": "Python data sources",
+  "kafka": "Kafka",
+  "cdc": "Change data capture"
+}

@@ -74,6 +74,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.optimizer.joinCost", &JOIN_COST),
     ("krishiv.python.udf.threads", &PYTHON_UDF_THREADS),
     ("spark.sql.session.timeZone", &SESSION_TIME_ZONE),
+    ("spark.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.advisor.skew.factor", &ADVISOR_SKEW_FACTOR),
     ("krishiv.connect.maxSessions", &CONNECT_MAX_SESSIONS),
     ("krishiv.events.textMaxBytes", &EVENTS_TEXT_MAX_BYTES),
@@ -100,6 +101,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.memory.residentGuard", &MEMORY_RESIDENT_GUARD),
     ("krishiv.resultCache.maxBytes", &RESULT_CACHE_MAX_BYTES),
     ("krishiv.sql.session.timeZone", &SESSION_TIME_ZONE),
+    ("krishiv.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.write.idempotencyKey", &WRITE_IDEMPOTENCY_KEY),
     ("spark.sql.shuffle.partitions", &SHUFFLE_PARTITIONS_HINT),
     ("krishiv.access.external.token", &ACCESS_EXTERNAL_TOKEN),
@@ -449,6 +451,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &UNION_OUTPUT_PARTITIONING,
     ),
     (
+        "spark.sql.pyspark.plotting.max_rows",
+        &PYSPARK_PLOTTING_MAX_ROWS,
+    ),
+    (
         "spark.sql.repl.eagerEval.maxNumRows",
         &REPL_EAGER_EVAL_MAX_NUM_ROWS,
     ),
@@ -541,6 +547,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &NDV_SAMPLING_TIMEOUT,
     ),
     (
+        "krishiv.optimizer.semiJoinThroughJoin",
+        &SEMI_JOIN_THROUGH_JOIN,
+    ),
+    (
+        "krishiv.sql.pyspark.plotting.max_rows",
+        &PYSPARK_PLOTTING_MAX_ROWS,
+    ),
+    (
         "krishiv.sql.repl.eagerEval.maxNumRows",
         &REPL_EAGER_EVAL_MAX_NUM_ROWS,
     ),
@@ -583,6 +597,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.optimizer.discoverKeys.timeout",
         &DISCOVER_KEYS_TIMEOUT,
+    ),
+    (
+        "krishiv.optimizer.rollupFinalizePerSet",
+        &ROLLUP_FINALIZE_PER_SET,
     ),
     (
         "krishiv.runtimeFilter.adaptive.minRows",

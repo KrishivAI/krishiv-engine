@@ -65,7 +65,7 @@ fn caller_sessions(
     config: &Config,
     denials: Arc<krishiv_session::auth::DeniedCounts>,
 ) -> Result<Box<SessionFactory>, String> {
-    use krishiv_server::access_external::{ExternalAccess, ExternalConfig};
+    use krishiv_server::access_external::ExternalConfig;
     use krishiv_session::grants::{AccessProvider, access_providers};
     // Unset is `roles` here (not the authenticated default `grants`): that is what the sessions
     // below enforce.
@@ -84,9 +84,7 @@ fn caller_sessions(
     // its channel, version and counts (review m8). The configuration is read and checked on every
     // call; a second server in the process (another runtime) gets its own provider (review D6).
     let external = ExternalConfig::from_config(config).map_err(|e| e.to_string())?;
-    let access = shared_external(base.runtime(), &external, || {
-        ExternalAccess::new(&external).map_err(|e| e.to_string())
-    })?;
+    let access = shared_external(base.runtime(), &external, || reporting_external(&external))?;
     let extra = ExtraProvider {
         policy: Arc::new(move || {
             Arc::new(access.policy()) as Arc<dyn krishiv_session::AccessPolicy>
@@ -94,6 +92,24 @@ fn caller_sessions(
         roles_decide_data: providers.contains(&AccessProvider::Roles),
     };
     provider_sessions(base, config, denials, Some(extra)).map_err(|e| e.to_string())
+}
+
+/// A new `external` provider that says on standard error when calls to its service start to
+/// fail and when they are answered again. Written whether or not logs are on: a client sees an
+/// outage as a missing privilege (R1-AD-4). The line is written while the provider holds a lock
+/// (reports stay in order), so a standard error whose reader stalls delays checks; at most one
+/// line is written per `REPORT_INTERVAL`, as with the logs.
+fn reporting_external(
+    config: &krishiv_server::access_external::ExternalConfig,
+) -> Result<Arc<krishiv_server::access_external::ExternalAccess>, String> {
+    use krishiv_server::access_external::ExternalAccess;
+    use std::io::Write as _;
+    let access = ExternalAccess::new(config).map_err(|e| e.to_string())?;
+    access.report_to(|state| {
+        // A closed standard error must not fail the statement being checked.
+        let _ = writeln!(std::io::stderr(), "krishiv server: {state}");
+    });
+    Ok(access)
 }
 
 /// The `external` provider of `runtime` with the settings `config`, made by `make` the first
@@ -1383,6 +1399,40 @@ mod tests {
         assert!(!metrics_need_token(&public, lo));
         assert!(metrics_need_token(&public, any));
         assert!(!metrics_need_token(&config(&[]), lo));
+    }
+
+    /// R1-AD-4: the server's provider reports an outage to standard error and still denies.
+    #[tokio::test]
+    async fn the_external_provider_with_no_service_denies_and_reports() {
+        use krishiv_server::access_external::ExternalConfig;
+        use krishiv_session::{AccessDecision, AccessPolicy as _, Principal, PrincipalKind};
+        use krishiv_session::{Privilege, Securable};
+        // Nothing listens on a port just freed.
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let endpoint = format!("http://{addr}");
+        let settings = ExternalConfig::from_config(&config(&[(
+            "krishiv.access.external.endpoint",
+            &endpoint,
+        )]))
+        .unwrap();
+        let access = reporting_external(&settings).unwrap();
+        let namespace = Securable::Namespace(vec!["spark_catalog".to_owned()]);
+        let decision = access
+            .policy()
+            .check(
+                &Principal::new("ana", PrincipalKind::User),
+                &namespace,
+                Privilege::Browse,
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(decision, AccessDecision::Deny { .. }),
+            "{decision:?}"
+        );
     }
 
     /// G6 review r3: one runtime asked with other `external` settings gets a provider of its own;

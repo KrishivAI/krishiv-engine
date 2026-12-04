@@ -58,7 +58,7 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use super::args::{Inputs, is_string};
-use super::csv::{datetime_option_as, literal_string, map_pairs, struct_fields};
+use super::csv::{datetime_option_as, literal_string, map_pairs, struct_fields, struct_type};
 use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
 
 /// Every name this family binds.
@@ -88,6 +88,8 @@ struct Opts {
     mode: Mode,
     attribute_prefix: String,
     value_tag: String,
+    /// `from_xml`: the column that receives a malformed record's text.
+    corrupt_column: String,
     row_tag: String,
     /// Text reading as NULL (`from_xml`), or written for a NULL field
     /// (`to_xml`, when the option is given).
@@ -117,6 +119,7 @@ impl Opts {
             mode: Mode::Permissive,
             attribute_prefix: "_".to_owned(),
             value_tag: "_VALUE".to_owned(),
+            corrupt_column: krishiv_kernels::json::DEFAULT_CORRUPT_COLUMN.to_owned(),
             row_tag: "ROW".to_owned(),
             null_value: None,
             ignore_surrounding_spaces: true,
@@ -216,6 +219,9 @@ impl Opts {
                 "locale"
                     if func == "schema_of_xml"
                         && v.trim().replace('_', "-").eq_ignore_ascii_case("en-US") => {}
+                "columnnameofcorruptrecord" if func == "from_xml" => {
+                    o.corrupt_column = v.clone();
+                }
                 "samplingratio"
                 | "columnnameofcorruptrecord"
                 | "wildcardcolname"
@@ -223,14 +229,17 @@ impl Opts {
                 | "locale" => return Err(unsupported(func, &format!("option {k}"))),
                 // Spark reads these with `getBool` when it builds `XmlOptions`,
                 // so a value that is not a boolean fails as it does there.
+                // `false` is Spark's default and accepted; `true` is not
+                // implemented outside the schema inference and is refused.
                 "ignorenamespace" | "excludeattribute" => {
                     let name = if lower == "ignorenamespace" {
                         "ignoreNamespace"
                     } else {
                         "excludeAttribute"
                     };
-                    option_get_bool(name, v)?;
-                    return Err(unsupported(func, &format!("option {k}")));
+                    if option_get_bool(name, v)? {
+                        return Err(unsupported(func, &format!("option {k}")));
+                    }
                 }
                 // Read and without effect here (one record per value; one
                 // parser), checked as Spark's `toBoolean` reads them.
@@ -490,7 +499,7 @@ impl Reading<'_> {
     /// An element as a value of `dt`.
     fn value(&self, doc: &str, dt: &DataType, e: &Elem, bad: &mut bool) -> Result<V, KrishivError> {
         match dt {
-            DataType::Struct(fields) => self.row(doc, fields, e, bad),
+            DataType::Struct(fields) => self.row(doc, fields, e, None, bad),
             DataType::Map(entries, _) => {
                 let DataType::Struct(kv) = entries.data_type() else {
                     return Err(internal("a map without entries".to_owned()));
@@ -520,18 +529,38 @@ impl Reading<'_> {
             DataType::List(_) | DataType::LargeList(_) => {
                 Err(unsupported("from_xml", "an array inside an array"))
             }
+            // Child elements where a scalar is read do not convert.
+            _ if !e.children.is_empty() => {
+                *bad = true;
+                Ok(V::Null)
+            }
             _ => self.leaf(dt, &e.text, bad),
         }
     }
 
     /// An element as a struct of `fields`.
-    fn row(&self, doc: &str, fields: &Fields, e: &Elem, bad: &mut bool) -> Result<V, KrishivError> {
+    ///
+    /// The first value that does not convert sets `bad` and ends the reading,
+    /// as Spark's parser does: a bad attribute or text leaves every field
+    /// `NULL`; a bad child leaves its field as it was (a list keeps the items
+    /// before it) and the children after it unread. `corrupt` names the
+    /// corrupt-record column at the root, which is not read.
+    fn row(
+        &self,
+        doc: &str,
+        fields: &Fields,
+        e: &Elem,
+        corrupt: Option<&str>,
+        bad: &mut bool,
+    ) -> Result<V, KrishivError> {
         let find = |name: &str| {
             fields
                 .iter()
                 .position(|f| f.name().eq_ignore_ascii_case(name))
+                .filter(|&i| corrupt != Some(fields[i].name().as_str()))
         };
-        let mut vals: Vec<V> = fields.iter().map(|_| V::Null).collect();
+        let nulls = || fields.iter().map(|_| V::Null).collect::<Vec<_>>();
+        let mut vals = nulls();
         let mut lists: Vec<Option<Vec<V>>> = fields.iter().map(|_| None).collect();
         let scalar = |f: &Field| {
             !matches!(
@@ -547,6 +576,9 @@ impl Reading<'_> {
                 && scalar(&fields[i])
             {
                 vals[i] = self.leaf(fields[i].data_type(), v, bad)?;
+                if *bad {
+                    return Ok(V::Struct(nulls()));
+                }
             }
         }
         if let Some(i) = find(&self.o.value_tag)
@@ -554,27 +586,28 @@ impl Reading<'_> {
             && !e.text.trim().is_empty()
         {
             vals[i] = self.leaf(fields[i].data_type(), &e.text, bad)?;
+            if *bad {
+                return Ok(V::Struct(nulls()));
+            }
         }
-        let mut stopped = vec![false; fields.len()];
         for c in &e.children {
             let Some(i) = find(&c.name) else { continue };
             match fields[i].data_type() {
                 DataType::List(item) | DataType::LargeList(item) => {
-                    if stopped[i] {
-                        continue;
-                    }
-                    let mut item_bad = false;
-                    let v = self.value(doc, item.data_type(), c, &mut item_bad)?;
-                    if item_bad {
-                        // The items before the first bad one are kept.
-                        *bad = true;
-                        stopped[i] = true;
-                        lists[i].get_or_insert_with(Vec::new);
-                    } else {
+                    let v = self.value(doc, item.data_type(), c, bad)?;
+                    if !*bad {
                         lists[i].get_or_insert_with(Vec::new).push(v);
                     }
                 }
-                dt => vals[i] = self.value(doc, dt, c, bad)?,
+                dt => {
+                    let v = self.value(doc, dt, c, bad)?;
+                    if !*bad {
+                        vals[i] = v;
+                    }
+                }
+            }
+            if *bad {
+                break;
             }
         }
         for (i, l) in lists.into_iter().enumerate() {
@@ -820,6 +853,20 @@ fn bind_from_xml(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
         }
         parsed = Opts::parse(&map_pairs(&args[2])?, "from_xml", opts.legacy_time_parser)?;
     }
+    // The corrupt-record column: the last top-level field of that name.
+    let corrupt = fields
+        .iter()
+        .rposition(|f| f.name() == &parsed.corrupt_column);
+    if corrupt.is_some() {
+        let declared = struct_type(&ddl)?;
+        if let Some(field) = declared
+            .fields()
+            .iter()
+            .rfind(|f| f.name() == parsed.corrupt_column)
+        {
+            super::json::check_corrupt_column(&parsed.corrupt_column, field.data_type())?;
+        }
+    }
     // Fail at bind for a field type the reader cannot hold.
     for f in &fields {
         check_read_type(f.data_type())?;
@@ -858,14 +905,27 @@ fn bind_from_xml(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
                 continue;
             }
             let mut bad = false;
-            let row = match parse_document(docs.value(i)) {
-                Some(root) => reading.row(docs.value(i), &fields, &root, &mut bad)?,
+            let mut row = match parse_document(docs.value(i)) {
+                Some(root) => reading.row(
+                    docs.value(i),
+                    &fields,
+                    &root,
+                    Some(&parsed.corrupt_column),
+                    &mut bad,
+                )?,
                 None => {
-                    // Not a document, or an empty one: a row of NULLs.
-                    bad = !docs.value(i).trim().is_empty();
+                    // Not a document (an empty one included): a row of NULLs.
+                    bad = true;
                     V::Struct(fields.iter().map(|_| V::Null).collect())
                 }
             };
+            if bad
+                && let Some(c) = corrupt
+                && let V::Struct(vals) = &mut row
+                && let Some(slot) = vals.get_mut(c)
+            {
+                *slot = V::Leaf(Val::Text(docs.value(i).to_owned()));
+            }
             if bad && parsed.mode == Mode::FailFast {
                 let text = match &row {
                     V::Struct(vals) => row_text(vals, &fields),
@@ -1069,7 +1129,9 @@ impl Writing<'_> {
         i: usize,
         depth: usize,
     ) -> Result<(), KrishivError> {
-        if a.is_null(i) {
+        // A `VOID` value (Arrow `Null`, which keeps no validity buffer) is
+        // always null.
+        if matches!(a.data_type(), DataType::Null) || a.is_null(i) {
             if let Some(n) = &self.o.null_value {
                 self.check_name(name)?;
                 let text = escape(n, false)?;
@@ -1111,16 +1173,23 @@ impl Writing<'_> {
                     usize::try_from(range[i + 1]).unwrap_or(0),
                 );
                 self.check_name(name)?;
-                self.newline(out, depth);
-                out.push_str(&format!("<{name}>"));
+                let mut body = String::new();
                 for j in from..to {
                     let key = string_at(keys, j).ok_or_else(|| {
                         unsupported("to_xml", "a map with keys that are not strings")
                     })?;
-                    self.element(out, &key, values, j, depth + 1)?;
+                    self.element(&mut body, &key, values, j, depth + 1)?;
                 }
                 self.newline(out, depth);
-                out.push_str(&format!("</{name}>"));
+                // A map that writes no entry is an empty element, as Spark's
+                // writer closes it.
+                if body.is_empty() {
+                    out.push_str(&format!("<{name}/>"));
+                } else {
+                    out.push_str(&format!("<{name}>{body}"));
+                    self.newline(out, depth);
+                    out.push_str(&format!("</{name}>"));
+                }
                 Ok(())
             }
             _ => {
