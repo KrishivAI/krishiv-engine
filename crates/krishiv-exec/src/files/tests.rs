@@ -113,20 +113,27 @@ fn object_paths_qualify_without_building_stores() {
     );
 }
 
-/// Without the `cloud` feature a cloud path locates to the unsupported
-/// error rather than a store, with or without per-read options.
-#[cfg(not(feature = "cloud"))]
+/// A cloud path locates to a store only when the store layer was built with
+/// its cloud builders, with or without per-read options; otherwise it is the
+/// unsupported error. The store's feature decides, not this crate's: feature
+/// unification may turn on `krishiv-store/cloud` (another crate's
+/// dev-dependency) while `krishiv-exec/cloud` stays off.
 #[test]
-fn cloud_paths_need_the_cloud_feature_to_locate() {
+fn cloud_paths_locate_only_with_the_cloud_builders() {
     let paths = object_paths();
     let options = BTreeMap::new();
-    for e in [
-        paths.locate("s3://bucket/k").unwrap_err(),
-        paths
-            .locate_with_options("s3://bucket/k", &options)
-            .unwrap_err(),
+    for located in [
+        paths.locate("s3://bucket/k"),
+        paths.locate_with_options("s3://bucket/k", &options),
     ] {
-        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        if krishiv_io::CLOUD_BUILDERS {
+            assert!(located.is_ok(), "{:?}", located.err());
+        } else {
+            assert_eq!(
+                located.unwrap_err().error_class().name(),
+                "KRISHIV_UNSUPPORTED_FEATURE"
+            );
+        }
     }
 }
 

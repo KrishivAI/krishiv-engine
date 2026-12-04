@@ -60,6 +60,11 @@ pub use policy::StorePolicy;
 pub use refreshing::RefreshingStore;
 pub use scope::CacheScope;
 pub use settings::{SettingValue, StoreSettings};
+/// Whether this build has the cloud store builders (the `cloud` feature). A crate that
+/// depends on this one may be built without its own `cloud` feature while Cargo's feature
+/// unification still turns this one on, so callers ask here rather than `cfg!` their own.
+pub const CLOUD_BUILDERS: bool = cfg!(feature = "cloud");
+
 pub use stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_AUTH_TYPE, AZURE_ENDPOINT,
     AZURE_OAUTH_ACCESS_TOKEN, AZURE_OAUTH_CLIENT_ENDPOINT, AZURE_OAUTH_CLIENT_ID,
