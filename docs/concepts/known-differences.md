@@ -56,9 +56,11 @@ writing files under their final names plus `_SUCCESS`. The underscore prefix hid
 Spark readers, but other tools that list the directory see it. `krishiv.sql.files.commitProtocol=NONE` selects
 Spark's plain commit for a new directory; a directory that already has a log keeps being written through it, so
 do not delete the log from a table you still append to. Every 64 commits the log writes a checkpoint and deletes
-the entries and checkpoints older than the checkpoint before it, so it holds at most two checkpoints and about 128
-entries however often the directory is written (0.3.0 and earlier never pruned it, and reads and writes slowed as
-it grew; writing to a new directory was the workaround).
+the entries and checkpoints older than the checkpoint before it, so once pruning has caught up it holds two
+checkpoints and about 128 entries however often the directory is written. One prune deletes at most 1,024 objects
+and a delete that fails is left for a later prune, so a log grown by an earlier release, or one whose deletes
+failed, holds more until later checkpoints' prunes catch up (0.3.0 and earlier never pruned it, and reads and
+writes slowed as it grew; writing to a new directory was the workaround).
 
 ## An unset `spark.sql.warehouse.dir` has no value
 

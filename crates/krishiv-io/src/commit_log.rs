@@ -232,14 +232,22 @@ impl<'a> CommitLog<'a> {
         })
     }
 
-    /// Whether the entry slot `version` was pruned: the log has two checkpoints at or after it. A
-    /// prune deletes entries only up to a checkpoint older than the one that triggered it, and
-    /// later prunes keep the two newest checkpoints, so from before a slot's entry is deleted the
-    /// log always has two checkpoints at or after it. A slot taken in a live log gets two only
-    /// once others have committed more than [`CHECKPOINT_EVERY`] versions after it.
-    async fn slot_pruned(&self, version: u64) -> Result<bool> {
-        let (_, checkpoints) = self.listing().await?;
-        Ok(checkpoints.iter().filter(|c| **c >= version).count() >= 2)
+    /// The checkpoints at or after the entry slot `version` (ascending) when it was pruned: the log
+    /// has two of them. A prune deletes entries only up to a checkpoint older than the one that
+    /// triggered it, and later prunes keep the two newest checkpoints, so from before a slot's
+    /// entry is deleted the log always has two checkpoints at or after it. A slot taken in a live
+    /// log gets two only once others have committed more than [`CHECKPOINT_EVERY`] versions after
+    /// it. `None` when the slot was not pruned. A listing that fails is tried once more.
+    async fn pruned_slot_checkpoints(&self, version: u64) -> Result<Option<Vec<u64>>> {
+        let (_, checkpoints) = match self.listing().await {
+            Ok(listed) => listed,
+            Err(e) => {
+                tracing::debug!(%e, version, "commit log listing failed after a put; listing again");
+                self.listing().await?
+            }
+        };
+        let after: Vec<u64> = checkpoints.into_iter().filter(|c| *c >= version).collect();
+        Ok((after.len() >= 2).then_some(after))
     }
 
     /// Deletes what no reader starting now needs, after the checkpoint of `version` was written:
@@ -268,17 +276,22 @@ impl<'a> CommitLog<'a> {
         doomed.sort_by_key(|(v, _)| *v);
         doomed.truncate(MAX_PRUNED_OBJECTS);
         // Oldest first in chunks of 16, as replay reads: a chunk ends before the next one starts.
+        // Every chunk is tried: one object that cannot be deleted must not keep the rest (later
+        // prunes would stop at it again). A gap below the newest checkpoint is what a prune that
+        // stopped part way already leaves: readers start at a checkpoint ([`Self::snapshot_at`]).
+        let mut first_error = None;
         for chunk in doomed.chunks(16) {
             let deletes: Vec<_> = chunk
                 .iter()
                 .map(|(_, path)| self.io.delete(&self.store, path))
                 .collect();
-            futures::future::join_all(deletes)
-                .await
-                .into_iter()
-                .collect::<Result<Vec<()>>>()?;
+            for result in futures::future::join_all(deletes).await {
+                if let Err(e) = result {
+                    first_error.get_or_insert(e);
+                }
+            }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     /// The files visible at exactly `version`, not at a later one: what a catalog entry that pins the version it
@@ -426,7 +439,7 @@ impl<'a> CommitLog<'a> {
                 .io
                 .put_if_absent(&self.store, &self.entry_path(version), bytes.clone())
                 .await?;
-            match self.live_put(put, version).await? {
+            match self.live_put(put, version, entry).await? {
                 PutIfAbsent::Created => {
                     if (version + 1).is_multiple_of(CHECKPOINT_EVERY) {
                         // A failed checkpoint only costs a longer replay.
@@ -477,14 +490,44 @@ impl<'a> CommitLog<'a> {
         Err(self.conflict(version))
     }
 
-    /// `put` (of the entry slot `version`), with a slot that was pruned taken as
+    /// `put` (of `entry` into the slot `version`), with a slot that was pruned taken as
     /// [`PutIfAbsent::Exists`]: a writer whose base is older than the pruned range finds its slot
     /// empty again, and an entry there is one no reader replays (they start from a newer
     /// checkpoint). The entry just written is deleted and the commit goes on as if the slot were
     /// taken (an overwrite conflicts, an append takes the version after the newest).
-    async fn live_put(&self, put: PutIfAbsent, version: u64) -> Result<PutIfAbsent> {
-        if put != PutIfAbsent::Created || !self.slot_pruned(version).await? {
+    ///
+    /// A slot can also look pruned because others committed more than two checkpoints after this
+    /// put before its listing ran: the entry was replayed into those checkpoints and is this
+    /// commit's own. It is told apart by the oldest checkpoint at or after `version` that reads:
+    /// the entry is its own when that checkpoint has the entry's idempotency key at `version`, or
+    /// (without a key) when the entry adds files and the checkpoint has every one of them. Such a
+    /// put is [`PutIfAbsent::Created`]. An own entry is taken as stale only when it has no key and
+    /// a later overwrite before that checkpoint removed a file it added (or it adds none): an
+    /// append then commits again on the newest version (the append ordered after that overwrite)
+    /// and an overwrite conflicts (its result was replaced anyway); neither loses a committed file.
+    ///
+    /// # Errors
+    /// Storage failures. A listing that fails twice after the put is an error although the entry
+    /// may be committed: the caller deletes nothing on an error, and a keyed commit finds its own
+    /// entry when it looks for its key again ([`Self::commit_keyed`]).
+    async fn live_put(
+        &self,
+        put: PutIfAbsent,
+        version: u64,
+        entry: &LogEntry,
+    ) -> Result<PutIfAbsent> {
+        if put != PutIfAbsent::Created {
             return Ok(put);
+        }
+        let Some(checkpoints) = self.pruned_slot_checkpoints(version).await? else {
+            return Ok(put);
+        };
+        if self.replayed_into(&checkpoints, version, entry).await? {
+            tracing::debug!(
+                version,
+                "commit log slot looked pruned, but the entry is in a later checkpoint"
+            );
+            return Ok(PutIfAbsent::Created);
         }
         tracing::debug!(
             version,
@@ -494,6 +537,35 @@ impl<'a> CommitLog<'a> {
             .delete(&self.store, &self.entry_path(version))
             .await?;
         Ok(PutIfAbsent::Exists)
+    }
+
+    /// Whether `entry`, put at `version`, is in the oldest of `checkpoints` (all at or after
+    /// `version`, ascending) that still reads: see [`Self::live_put`]. `false` when none reads.
+    async fn replayed_into(
+        &self,
+        checkpoints: &[u64],
+        version: u64,
+        entry: &LogEntry,
+    ) -> Result<bool> {
+        for c in checkpoints {
+            // A checkpoint pruned since the listing is gone; a newer one keeps the keys too.
+            let Some(bytes) = self
+                .io
+                .get_object(&self.store, &self.checkpoint_path(*c))
+                .await?
+            else {
+                continue;
+            };
+            let snap = self.parse_checkpoint(&bytes, *c)?;
+            return Ok(match &entry.idempotency_key {
+                Some(key) => snap.idempotency_keys.get(key) == Some(&version),
+                None => {
+                    !entry.add.is_empty()
+                        && entry.add.iter().all(|f| snap.files.contains_key(&f.path))
+                }
+            });
+        }
+        Ok(false)
     }
 
     /// [`Self::commit`] for an entry that may carry an idempotency key: when the log already has a
@@ -586,7 +658,7 @@ impl<'a> CommitLog<'a> {
             )
             .await?;
         // A version 0 that was pruned is taken: the log is not empty.
-        match self.live_put(put, 0).await? {
+        match self.live_put(put, 0, entry).await? {
             PutIfAbsent::Created => Ok(true),
             PutIfAbsent::Exists => Ok(false),
             PutIfAbsent::Unsupported => Err(crate::error::unsupported(format!(

@@ -121,7 +121,9 @@ async fn the_first_checkpoint_prunes_nothing() {
         usize::try_from(CHECKPOINT_EVERY + 1).unwrap()
     );
     assert_eq!(checkpoints, vec![CHECKPOINT_EVERY - 1]);
-    assert!(l.snapshot_at(0).await.is_ok());
+    let snap = l.snapshot_at(0).await.unwrap();
+    assert_eq!(snap.version, Some(0));
+    assert_eq!(names(&snap), vec!["f0000"]);
 }
 
 /// A reader whose listing predates two checkpoints finds its entries gone and lists again.
@@ -146,22 +148,25 @@ async fn a_read_whose_listing_was_pruned_lists_again() {
 }
 
 /// A replay that fails for another reason (a corrupt entry, no prune since the listing) is
-/// reported, not retried.
+/// reported, not retried: the retrying reader lists once for the read and once to see that no
+/// prune happened.
 #[tokio::test]
 async fn a_corrupt_entry_is_not_taken_for_a_prune() {
-    let s = setup();
-    let l = log(&s);
+    let f = fault_setup();
+    let l = f.log();
     append(&l, None, 0, 3).await;
-    s.inner
+    f.inner
         .put(
             &Path::from(format!("t/_krishiv_log/{:020}.json", 1)),
             Bytes::from_static(b"not json").into(),
         )
         .await
         .unwrap();
-    let e = l.snapshot().await.unwrap_err();
+    let lists = f.fault.stats().lists;
+    let e = l.snapshot_if_exists().await.unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivCommitLogCorrupt);
-    assert!(!l.pruned_since(None).await.unwrap());
+    assert!(e.to_string().contains("version 1"), "{e}");
+    assert_eq!(f.fault.stats().lists - lists, 2);
     // With a checkpoint the newest listing names, no prune happened either.
     let s2 = setup();
     let l2 = log(&s2);
@@ -304,23 +309,14 @@ async fn a_read_during_a_prune_that_kept_the_listed_checkpoint_lists_again() {
     );
 }
 
-/// A prune that stops part way (a delete fails) leaves the log readable, and the next prune
+/// A prune with a delete that fails deletes the rest, leaves the log readable, and the next prune
 /// deletes the rest.
 #[tokio::test(start_paused = true)]
 async fn a_prune_that_stopped_part_way_is_finished_by_the_next() {
-    use crate::io::FaultStore;
-    let inner = Arc::new(InMemory::new());
-    let fault = FaultStore::new(Arc::clone(&inner) as Arc<dyn ObjectStore>);
-    let sched = IoScheduler::new(IoConfig {
-        max_retries: 0,
-        ..IoConfig::default()
-    });
-    let store = StoreId::new("memory://prune");
-    sched.register_store(store.clone(), Arc::clone(&fault) as Arc<dyn ObjectStore>);
-    let io = sched.context();
-    let l = CommitLog::new(&io, store, Path::from("t"), "memory://prune/t".to_owned());
+    let f = fault_setup();
+    let l = f.log();
     let base = append(&l, None, 0, 2 * CHECKPOINT_EVERY - 1).await;
-    fault.fail_next_deletes(1);
+    f.fault.fail_next_deletes(1);
     // Version 2 * CHECKPOINT_EVERY - 1 checkpoints and prunes; one delete fails.
     let base = append(&l, base, 2 * CHECKPOINT_EVERY - 1, 1).await;
     let (entries, checkpoints) = l.listing().await.unwrap();
@@ -328,8 +324,12 @@ async fn a_prune_that_stopped_part_way_is_finished_by_the_next() {
         checkpoints,
         vec![CHECKPOINT_EVERY - 1, 2 * CHECKPOINT_EVERY - 1]
     );
-    assert!(
-        entries.first().is_some_and(|v| *v < CHECKPOINT_EVERY),
+    // The first delete (version 0) failed; every later object was still deleted (review of
+    // #1132: one undeletable object must not keep the rest).
+    assert_eq!(entries.first().copied(), Some(0), "{entries:?}");
+    assert_eq!(
+        entries.get(1).copied(),
+        Some(CHECKPOINT_EVERY),
         "{entries:?}"
     );
     let snap = l.snapshot().await.unwrap();
@@ -402,4 +402,152 @@ async fn a_prune_deletes_at_most_the_cap_and_the_next_continues() {
         l.snapshot().await.unwrap().files.len(),
         usize::try_from(old + 2 * CHECKPOINT_EVERY + 1).unwrap()
     );
+}
+
+/// A log over a [`FaultStore`] that does not retry, so a fault reaches the commit log.
+struct FaultSetup {
+    io: IoContext,
+    store: StoreId,
+    inner: Arc<InMemory>,
+    fault: Arc<crate::io::FaultStore>,
+}
+
+impl FaultSetup {
+    fn log(&self) -> CommitLog<'_> {
+        CommitLog::new(
+            &self.io,
+            self.store.clone(),
+            Path::from("t"),
+            "memory://prune/t".to_owned(),
+        )
+    }
+}
+
+fn fault_setup() -> FaultSetup {
+    let inner = Arc::new(InMemory::new());
+    let fault = crate::io::FaultStore::new(Arc::clone(&inner) as Arc<dyn ObjectStore>);
+    let sched = IoScheduler::new(IoConfig {
+        max_retries: 0,
+        ..IoConfig::default()
+    });
+    let store = StoreId::new("memory://prune");
+    sched.register_store(store.clone(), Arc::clone(&fault) as Arc<dyn ObjectStore>);
+    FaultSetup {
+        io: sched.context(),
+        store,
+        inner,
+        fault,
+    }
+}
+
+/// A put whose slot looks pruned only because others committed two checkpoints after it before
+/// its listing ran is the commit's own: the checkpoint replayed it (review of #1132: an
+/// `initialize` or an overwrite that succeeded must not be reported as lost).
+#[tokio::test]
+async fn an_entry_replayed_into_a_checkpoint_is_its_own() {
+    let s = setup();
+    let l = log(&s);
+    append(&l, None, 0, 2 * CHECKPOINT_EVERY + 3).await;
+    let (_, checkpoints) = l.listing().await.unwrap();
+    assert_eq!(
+        checkpoints,
+        vec![CHECKPOINT_EVERY - 1, 2 * CHECKPOINT_EVERY - 1]
+    );
+    // `initialize`'s version 0, and an entry in the middle, as the writers put them.
+    for (v, e) in [
+        (0, entry("w0", CommitMode::Append, &["f0000"], &[])),
+        (11, entry("w11", CommitMode::Overwrite, &["f0011"], &[])),
+    ] {
+        assert_eq!(
+            l.live_put(PutIfAbsent::Created, v, &e).await.unwrap(),
+            PutIfAbsent::Created
+        );
+    }
+    // A stale put into a pruned slot (its files are in no checkpoint) is taken back.
+    l.io.put_object(
+        &l.store,
+        &l.entry_path(12),
+        Bytes::from(encode_entry(&entry(
+            "late",
+            CommitMode::Append,
+            &["late"],
+            &[],
+        ))),
+    )
+    .await
+    .unwrap();
+    let late = entry("late", CommitMode::Append, &["late"], &[]);
+    assert_eq!(
+        l.live_put(PutIfAbsent::Created, 12, &late).await.unwrap(),
+        PutIfAbsent::Exists
+    );
+    assert!(!l.listing().await.unwrap().0.contains(&12));
+    // An entry that adds nothing cannot be told apart: taken as stale.
+    let empty = entry("w13", CommitMode::Overwrite, &[], &[]);
+    assert_eq!(
+        l.live_put(PutIfAbsent::Created, 13, &empty).await.unwrap(),
+        PutIfAbsent::Exists
+    );
+}
+
+/// With an idempotency key the checkpoint's key decides, whatever later overwrites removed.
+#[tokio::test]
+async fn a_keyed_entry_replayed_into_a_checkpoint_is_its_own() {
+    let s = setup();
+    let l = log(&s);
+    let base = append(&l, None, 0, 5).await;
+    let mut own = entry("own", CommitMode::Append, &["own0001"], &[]);
+    own.idempotency_key = Some("k-own".to_owned());
+    assert_eq!(l.commit(base, &own).await.unwrap(), 5);
+    // An overwrite removes the keyed entry's file; later commits prune its slot.
+    let o = entry("o", CommitMode::Overwrite, &["o0001"], &["own0001"]);
+    let base = l.commit(Some(5), &o).await.unwrap();
+    append(&l, Some(base), 7, 2 * CHECKPOINT_EVERY - 4).await;
+    let (entries, checkpoints) = l.listing().await.unwrap();
+    assert_eq!(checkpoints.len(), 2);
+    assert!(!entries.contains(&5), "{entries:?}");
+    assert_eq!(
+        l.live_put(PutIfAbsent::Created, 5, &own).await.unwrap(),
+        PutIfAbsent::Created
+    );
+    // The same key at another version is an earlier commit of the statement, not this put.
+    assert_eq!(
+        l.live_put(PutIfAbsent::Created, 6, &own).await.unwrap(),
+        PutIfAbsent::Exists
+    );
+    // A checkpoint pruned since the listing is skipped: the newer one has the key too.
+    l.io.delete(&l.store, &l.checkpoint_path(CHECKPOINT_EVERY - 1))
+        .await
+        .unwrap();
+    assert!(
+        l.replayed_into(&checkpoints, 5, &own).await.unwrap(),
+        "{checkpoints:?}"
+    );
+    assert!(!l.replayed_into(&[1, 3], 5, &own).await.unwrap());
+}
+
+/// A listing that fails after a put is tried again; one that fails twice is an error, and the
+/// entry stays (it may be committed: nothing that a reader may have seen is taken back).
+#[tokio::test]
+async fn a_listing_that_fails_after_a_put_is_tried_again() {
+    let f = fault_setup();
+    let l = f.log();
+    let base = append(&l, None, 0, 3).await;
+    f.fault.fail_next_lists(1);
+    let v = l
+        .commit(base, &entry("w3", CommitMode::Append, &["f0003"], &[]))
+        .await
+        .unwrap();
+    assert_eq!(v, 3);
+    f.fault.fail_next_lists(2);
+    let lists = f.fault.stats().lists;
+    let e = l
+        .commit(Some(3), &entry("w4", CommitMode::Append, &["f0004"], &[]))
+        .await
+        .unwrap_err();
+    assert_eq!(f.fault.stats().lists - lists, 2);
+    assert!(e.to_string().contains("transient"), "{e}");
+    let snap = l.snapshot().await.unwrap();
+    assert_eq!(snap.version, Some(4));
+    assert!(snap.files.contains_key("f0004"));
 }
