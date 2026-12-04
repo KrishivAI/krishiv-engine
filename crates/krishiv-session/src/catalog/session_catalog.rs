@@ -179,10 +179,14 @@ impl SessionCatalog {
     /// definition and pins; nothing changes unless it is [`TempRename::Renamed`]. Hidden names never exist for
     /// this call.
     pub(crate) fn rename_table(&self, from: &str, to: &str, case_sensitive: bool) -> TempRename {
-        if is_hidden_name(from) || is_hidden_name(to) {
+        // A global view moves within the shared set and a local one within the session's: an entry never
+        // crosses between them.
+        if is_hidden_name(from) || is_hidden_name(to) || is_shared_name(from) != is_shared_name(to)
+        {
             return TempRename::Missing;
         }
-        let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
+        let (map, epoch) = self.map_of(from);
+        let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
         if !Self::holds(&tables, from, case_sensitive) {
             return TempRename::Missing;
         }
@@ -194,7 +198,7 @@ impl SessionCatalog {
             return TempRename::Missing;
         };
         tables.insert(to.to_lowercase(), (to.to_owned(), table));
-        self.epoch.fetch_add(1, Ordering::AcqRel);
+        epoch.fetch_add(1, Ordering::AcqRel);
         TempRename::Renamed
     }
 

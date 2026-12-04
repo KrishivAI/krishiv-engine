@@ -294,3 +294,23 @@ async fn a_local_view_over_a_global_view_keeps_its_data_when_the_global_view_is_
     local_view_outlives_its_global_view(true, replace).await;
     local_view_outlives_its_global_view(false, replace).await;
 }
+
+/// `ALTER VIEW global_temp.g RENAME TO h` in a new session renames the view its parent reads, and a
+/// taken name is refused (`global-temp-views/rename.out`, Spark 4.2.0).
+#[tokio::test]
+async fn a_global_view_renamed_in_a_new_session_is_renamed_for_its_parent() {
+    let s1 = Session::new().expect("session");
+    run(&s1, "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS id").await;
+    run(&s1, "CREATE GLOBAL TEMPORARY VIEW taken AS SELECT 2 AS id").await;
+    let s2 = s1.new_session();
+    run(&s2, "ALTER VIEW global_temp.g RENAME TO h").await;
+    assert_eq!(ints(&s1, "SELECT id FROM global_temp.h").await, [1]);
+    assert_eq!(
+        fails(&s1, "SELECT id FROM global_temp.g").await,
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    assert_eq!(
+        fails(&s1, "ALTER VIEW global_temp.h RENAME TO taken").await,
+        "TABLE_OR_VIEW_ALREADY_EXISTS"
+    );
+}
