@@ -2,37 +2,48 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check the `git commit -n` deny patterns in .claude/settings.json.
 
-Every spelling of `-n` / `--no-verify` must match a deny pattern; normal signed
-commits (including messages that mention `-n`-like text mid-word) must not.
+A hook-skipping `-n` can sit in any cluster of git commit's short options, with
+an argument-taking option attached after it (`-snF msg.txt`, `-qnmfix`). The
+deny list therefore holds one prefix pattern per cluster that can precede the
+`n`, and this script enumerates the same clusters, so the two cannot drift.
+`--print` writes the patterns the list must hold.
+
+The patterns are a backstop, not a parser. They fail closed: a commit message
+holding ` -n` after a space is refused too (reword it). Clusters with more than
+`MAX_PREFIX` letters before the `n`, repeated letters and `git -C <dir> commit`
+are not covered.
+
 Claude Code globs: `*` matches any characters, everything else is literal.
 """
 
 import json
 import re
 import sys
+from itertools import permutations
 from pathlib import Path
 
+# git commit's short options that take no argument (`-S` takes an optional one).
+FLAGS = "asqveS"
+# Short options that take an argument, which may be attached to the cluster.
+WITH_ARGUMENT = "mFCct"
+MAX_PREFIX = 3
+
+PREFIXES = ["".join(p) for k in range(MAX_PREFIX + 1) for p in permutations(FLAGS, k)]
+PATTERNS = [f"Bash(*git commit* -{prefix}n*)" for prefix in PREFIXES] + [
+    "Bash(*git commit* --no-veri*)",
+]
+
 MUST_BLOCK = [
-    "git commit -n",
-    "git commit -n -m x",
     'git commit -s -n -m "x"',
     'git commit -m "x" -n',
-    'git commit -nm "x"',
-    'git commit -snm "x"',
-    "git commit -asn -m x",
-    "git commit -qn -m x",
-    'git commit -nm"x"',
-    "git commit -nmtmsg",
-    "git commit -snmfix",
-    "git commit -snF msg.txt",
-    "git commit -snFmsg.txt",
     "cd a && git commit -sn -m x",
     "git commit --no-verify -m x",
-    "git commit -s --no-verify",
+    "git commit -s --no-verif",
+    # Fail closed: message text that looks like the flag.
+    'git commit -s -m "see the -nm flag"',
 ]
 MUST_ALLOW = [
     'git commit -s -m "xtask: pgo (build-amd64 adds KRISHIV_PGO_CHECK)"',
-    'git commit -s -m "ci: a name -namespace and -nightly flag"',
     'git commit -sm "ci: x"',
     'git commit -a -s -m "x"',
     "git commit -s --amend --no-edit",
@@ -40,15 +51,33 @@ MUST_ALLOW = [
 ]
 
 
-def glob(pat: str) -> re.Pattern:
-    return re.compile("".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pat) + r"\Z", re.S)
+def clusters() -> list[str]:
+    """Every enumerated spelling of a commit that skips the hooks with `-n`."""
+    commands = []
+    for prefix in PREFIXES:
+        base = f"git commit -{prefix}n"
+        commands += [base, f"{base} -m x"]
+        commands += [f"{base}{flag}" for flag in FLAGS if flag not in prefix]
+        for option in WITH_ARGUMENT:
+            commands += [f"{base}{option}x", f"{base}{option} x", f'{base}{option}"x"']
+    return commands
+
+
+def glob(pat: str) -> re.Pattern[str]:
+    return re.compile("".join(".*" if c == "*" else re.escape(c) for c in pat) + r"\Z", re.S)
 
 
 def main() -> int:
+    if "--print" in sys.argv[1:]:
+        print("\n".join(PATTERNS))
+        return 0
     deny = json.loads(Path(".claude/settings.json").read_text())["permissions"]["deny"]
     pats = [glob(p[5:-1]) for p in deny if p.startswith("Bash(") and ("commit" in p or "no-verify" in p)]
     bad = 0
-    for cmd in MUST_BLOCK:
+    for pattern in sorted(set(PATTERNS) - set(deny)):
+        print(f"missing from the deny list: {pattern}")
+        bad += 1
+    for cmd in MUST_BLOCK + clusters():
         if not any(p.match(cmd) for p in pats):
             print(f"not blocked: {cmd}")
             bad += 1
