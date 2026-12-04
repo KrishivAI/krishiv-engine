@@ -152,7 +152,13 @@ pub(super) fn pretty_node(
         }
         // An unresolved alias keeps `AS name` (a `struct` call rewritten
         // to `named_struct` shows its children as written).
-        ExprNode::Alias { name, .. } => format!("{} AS {name}", k[0]),
+        ExprNode::Alias { name, .. } => {
+            format!(
+                "{} AS {}",
+                k[0],
+                krishiv_common::names::quote_if_needed(name, rule)
+            )
+        }
         ExprNode::MultiAlias { names, .. } => format!("{} AS ({})", k[0], names.join(", ")),
         // Spark names a pipe item by the item.
         // A stored field is metadata only: named as its value.

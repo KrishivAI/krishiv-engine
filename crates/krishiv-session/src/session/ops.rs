@@ -380,6 +380,7 @@ impl Session {
             table_options,
             partition_by,
             replace_under,
+            overwrite_dynamic,
         } = target;
         let mode = SaveMode::parse(&mode)?;
         unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
@@ -427,7 +428,11 @@ impl Session {
             }
         };
         let dynamic = replace_under.is_some()
-            || !partitions.is_empty() && partition_overwrite_is_dynamic(&env.config, &options)?;
+            || !partitions.is_empty()
+                && match overwrite_dynamic {
+                    Some(decided) => decided,
+                    None => partition_overwrite_is_dynamic(&env.config, &options)?,
+                };
         let max_records = max_records_per_file(&options, format.name())?;
         self.authorize_write_options(&options, &table_options)
             .await?;

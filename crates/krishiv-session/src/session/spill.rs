@@ -154,6 +154,10 @@ pub(crate) struct WriteTarget {
     pub(crate) partition_by: Vec<String>,
     /// The partition directory a static `INSERT OVERWRITE ... PARTITION` replaces.
     pub(crate) replace_under: Option<String>,
+    /// Whether an overwrite of a partitioned table replaces only the partitions it writes, when the statement
+    /// already decided it (`INSERT OVERWRITE` of a catalog table): the write then never decides it again from
+    /// another configuration snapshot or from options it was not given. `None`: decided from `options`.
+    pub(crate) overwrite_dynamic: Option<bool>,
 }
 
 /// A fresh job id naming a write's files (`part-00000-<id>-c000...`), in

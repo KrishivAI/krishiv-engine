@@ -442,6 +442,60 @@ fn a_failed_overwrite_keeps_the_old_data() {
     assert_eq!(env.names("t"), before);
 }
 
+/// Writes `rows` rows through `w`'s task 0 without committing.
+fn task_files(env: &Env, w: &DirectoryWrite, rows: i32) -> Vec<WrittenFileInfo> {
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    env.rt.block_on(async {
+        let pool: Arc<dyn krishiv_memory::MemoryPool> =
+            krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+        let id = pool.register("write", None);
+        let mut writer = FileWriter::new(
+            &env.io,
+            Arc::new(ParquetFormat),
+            &schema(),
+            o,
+            w.write_options(0),
+            krishiv_memory::Reservation::new(pool, id),
+        )
+        .unwrap();
+        writer.write(&batch(rows)).await.unwrap();
+        writer.finish().await.unwrap()
+    })
+}
+
+/// A partition overwrite whose listing of the replaced partition fails removes its own new files and
+/// keeps the old ones: nothing was published, so a reader sees the old output only.
+#[test]
+fn a_partition_overwrite_whose_listing_fails_removes_its_new_files() {
+    let inner = Arc::new(InMemory::new());
+    let fault = crate::io::FaultStore::new(Arc::clone(&inner) as Arc<dyn ObjectStore>);
+    let env = Env::new(Arc::clone(&fault) as Arc<dyn ObjectStore>, STORE);
+    env.write("t", SaveMode::Append, "old", 4).unwrap();
+    let before = env.names("t");
+    let w = env
+        .begin_dynamic("t", SaveMode::Overwrite, "new", true)
+        .unwrap()
+        .unwrap()
+        .replacing_under("p=1")
+        .unwrap();
+    let files = task_files(&env, &w, 3);
+    assert_eq!(files.len(), 1);
+    assert!(env.names("t").contains(&files[0].path.to_string()));
+    fault.fail_next_lists(1000);
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    let e = env
+        .rt
+        .block_on(w.commit(&env.io, &ParquetFormat, schema(), &o, files))
+        .unwrap_err();
+    fault.fail_next_lists(0);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivObjectStoreRequestFailed,
+        "{e}"
+    );
+    assert_eq!(env.names("t"), before);
+}
+
 #[test]
 fn a_stopped_writer_opens_no_more_files() {
     let env = Env::memory();

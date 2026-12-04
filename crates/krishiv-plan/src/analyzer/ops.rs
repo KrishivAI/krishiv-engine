@@ -890,7 +890,7 @@ impl Resolver<'_> {
             ExprNode::Cast { expr, .. }
                 if matches!(expr.node, ExprNode::Resolved(ResolvedExpr::Column(_))) =>
             {
-                pretty(expr, zone)
+                pretty_with(expr, zone, self.ctx.profile.name_rule())
             }
             // A cast of an alias (`v:a::int`) keeps the alias's name.
             ExprNode::Cast { expr, .. }
@@ -898,7 +898,7 @@ impl Resolver<'_> {
             {
                 match &expr.node {
                     ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => output.name.clone(),
-                    _ => pretty(expr, zone),
+                    _ => pretty_with(expr, zone, self.ctx.profile.name_rule()),
                 }
             }
             // A higher-order call names its output from the bound call:
@@ -910,9 +910,17 @@ impl Resolver<'_> {
                 && !matches!(&shown.node, ExprNode::Function(c) if matches!(c.name.as_str(), "max_by" | "min_by"))
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
-                pretty(&lateral_refs(&b.expr, &b.lateral), zone)
+                pretty_with(
+                    &lateral_refs(&b.expr, &b.lateral),
+                    zone,
+                    self.ctx.profile.name_rule(),
+                )
             }
-            _ => pretty(&lateral_refs(&shown, &b.lateral), zone),
+            _ => pretty_with(
+                &lateral_refs(&shown, &b.lateral),
+                zone,
+                self.ctx.profile.name_rule(),
+            ),
         };
         let output = self.attr(&name, &b.ty);
         let origin = b.expr.origin;

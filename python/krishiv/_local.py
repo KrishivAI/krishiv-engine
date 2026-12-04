@@ -107,8 +107,10 @@ def start_local(config: Mapping[str, str] | None = None) -> LocalConnect:
 
         with krishiv.start_local() as server:
             spark = SparkSession.builder.remote(server.url).getOrCreate()  # pyspark-client
-            spark.range(3).show()
-            spark.stop()  # before the server stops: the client's exit cleanup needs it
+            try:
+                spark.range(3).show()
+            finally:
+                spark.stop()  # before the server stops, also when a statement fails
     """
     pairs = [(str(k), str(v)) for k, v in (config or {}).items()]
     return LocalConnect(_native.LocalConnectServer(pairs or None))

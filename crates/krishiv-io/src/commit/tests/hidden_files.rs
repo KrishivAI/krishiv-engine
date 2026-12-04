@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a static overwrite does with the hidden files of the old output.
 
-use super::{Env, SaveMode};
+use super::{Env, SaveMode, task_files};
+use crate::format::FileFormat;
 
 /// QA2-24: a static overwrite empties the directory as Spark's does: checksum files, `_` markers and hidden
 /// directories of the old output go with it, the commit log stays, and a dynamic overwrite keeps them.
@@ -65,5 +66,31 @@ fn a_logged_overwrite_sweeps_unlogged_files_of_a_killed_write_and_the_old_marker
     assert!(
         stale.iter().any(|p| p.as_ref().contains("job-2")),
         "{stale:?}"
+    );
+    drop(young);
+    // The commit deletes the swept file: only job-5's output is left, and visible.
+    let files = task_files(&env, &old, 2);
+    let o = crate::FormatOptions::defaults(crate::parquet::ParquetFormat.options());
+    env.rt
+        .block_on(old.commit(
+            &env.io,
+            &crate::parquet::ParquetFormat,
+            super::schema(),
+            &o,
+            files,
+        ))
+        .unwrap();
+    let data: Vec<String> = env
+        .names("t")
+        .into_iter()
+        .filter(|n| n.ends_with(".parquet"))
+        .collect();
+    assert_eq!(
+        data,
+        vec!["t/part-00000-job-5-c000.snappy.parquet".to_owned()]
+    );
+    assert_eq!(
+        env.visible("t"),
+        vec!["part-00000-job-5-c000.snappy.parquet".to_owned()]
     );
 }

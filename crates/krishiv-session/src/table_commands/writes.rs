@@ -567,9 +567,11 @@ impl Session {
         } else {
             None
         };
-        let under = replacing.as_ref().and_then(|r| r.under.as_deref());
+        // The overwrite mode is decided once, above, from the statement's configuration and the merged
+        // options; the write takes that decision.
+        let decided = (overwrite && table.is_partitioned()).then_some(replacing.as_ref());
         let written = self
-            .write_table_rows(table, &df, mode, key, under, &mut None)
+            .write_table_rows(table, &df, mode, key, decided, &mut None)
             .await;
         // Data may have changed even when the write failed late.
         self.state.catalog.store.bump();
@@ -584,7 +586,7 @@ impl Session {
             if statics.len() == table.layout.partition_columns.len() {
                 dirs.extend(replacing.under);
             }
-            self.forget_replaced_partitions(name, statics, &dirs);
+            self.forget_replaced_partitions(name, statics, &dirs, table);
         }
         self.register_partitions(name, &dirs, false);
         Ok(())
@@ -1244,18 +1246,21 @@ impl Session {
 
     /// Writes `df` to the files of `table` with the writer's save `mode`, in partition directories when the
     /// table is partitioned, and returns the partition directories written. A bucketed table's rows go to
-    /// one file per bucket (`table_writer`).
+    /// one file per bucket (`table_writer`). `decided` is the overwrite of a partitioned table as the
+    /// statement decided it: `Some(None)` replaces only the partitions written (`DYNAMIC`), `Some(Some(_))`
+    /// is a static overwrite; `None` leaves the decision to the writer's options.
     pub(super) async fn write_table_rows(
         &self,
         table: &CatalogTable,
         df: &DataFrame,
         mode: &str,
         key: Option<&str>,
-        replace_under: Option<&str>,
+        decided: Option<Option<&StaticOverwrite>>,
         pre: &mut Option<Admitted>,
     ) -> Result<Vec<String>, KrishivError> {
         let mut writer = table_writer(table, df, mode, key)?;
-        writer.replace_under = replace_under.map(str::to_owned);
+        writer.replace_under = decided.flatten().and_then(|r| r.under.clone());
+        writer.overwrite_dynamic = decided.map(|r| r.is_none());
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();
         Box::pin(writer.save_reporting(&location, pre.take())).await
@@ -1279,12 +1284,15 @@ impl Session {
 impl Session {
     /// After a static overwrite: forgets the partitions matching `statics` (all of them when it is
     /// empty) that the write put no file in (`InsertIntoHadoopFsRelationCommand`, Spark 4.2.0). A
-    /// partition outside the table's directory is kept: its files were not replaced.
+    /// partition outside the table's directory is kept: its files were not replaced. Only partitions
+    /// `before` (the table as the statement read it) holds are forgotten: one a concurrent append
+    /// registered meanwhile is not this overwrite's to drop.
     pub(crate) fn forget_replaced_partitions(
         &self,
         name: &TableName,
         statics: &[(String, String)],
         written: &[String],
+        before: &CatalogTable,
     ) {
         let store = &self.state.catalog.store;
         loop {
@@ -1305,6 +1313,7 @@ impl Session {
             let mut changed = (*table).clone();
             changed.layout.partitions.retain(|p| {
                 !p.location.starts_with(&table.location)
+                    || !before.layout.partitions.iter().any(|b| b.spec == p.spec)
                     || !statics.iter().all(|kv| p.spec.contains(kv))
                     || written
                         .iter()
@@ -1318,7 +1327,7 @@ impl Session {
 }
 
 /// A static overwrite of a partitioned table.
-struct StaticOverwrite {
+pub(super) struct StaticOverwrite {
     /// The directory below the table's that is replaced; `None`: the whole table.
     under: Option<String>,
 }

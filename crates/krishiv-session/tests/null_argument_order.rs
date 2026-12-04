@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int32Array, RecordBatch, StringArray};
+use arrow_array::{Array, ArrayRef, Int32Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_session::Session;
@@ -149,15 +149,52 @@ fn answer(s: &Session, expr: &str) -> String {
     match batches {
         Err(e) => format!("ERR:{}", e.error_class().name()),
         Ok(batches) => {
+            let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+            assert_eq!(rows, 1, "{expr}: one row in, one row out");
             let batch = batches.iter().find(|b| b.num_rows() > 0).unwrap();
-            let is_null = arrow_array::cast::AsArray::as_string_view_opt(batch.column(0).as_ref())
-                .map(|a| a.value(0).to_owned());
-            if is_null.as_deref() == Some("true") {
+            if batch.column(1).is_null(0) {
                 return "NULL".to_owned();
             }
             arrow_cast::display::array_value_to_string(batch.column(1), 0).unwrap()
         }
     }
+}
+
+/// A batch with a NULL row and a non-NULL row: the NULL row stops the later arguments, the other
+/// row is still evaluated: `NULL`, then `substring('abc', 1, 2)`, `ab`.
+#[test]
+fn a_null_row_does_not_skip_the_other_rows_of_its_batch() {
+    let s = Session::new().unwrap();
+    s.conf().set("spark.sql.ansi.enabled", "true").unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("d", DataType::Int32, true),
+        Field::new("s", DataType::Utf8, true),
+    ]));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int32Array::from(vec![None, Some(1)])),
+        Arc::new(StringArray::from(vec![Some("x"), Some("2")])),
+    ];
+    let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+    s.register_batches("m", schema, vec![batch]).unwrap();
+    let batches = block_on(
+        block_on(s.sql("select substring('abc', d, cast(s as int)) from m"))
+            .unwrap()
+            .collect(),
+    )
+    .unwrap();
+    let got: Vec<Option<String>> = batches
+        .iter()
+        .flat_map(|b| {
+            let c = b.column(0);
+            (0..b.num_rows())
+                .map(|i| {
+                    (!c.is_null(i))
+                        .then(|| arrow_cast::display::array_value_to_string(c, i).unwrap())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(got, vec![None, Some("ab".to_owned())]);
 }
 
 #[test]

@@ -545,13 +545,23 @@ impl DirectoryWrite {
         if observed > 0 {
             self.delete_orphans(io, &new).await?;
         }
-        let replaced = if let Some(under) = &self.under {
-            let listed = io.list(&self.store, under).await?;
-            listed.into_iter().map(|m| m.location).collect()
+        let listed = if let Some(under) = &self.under {
+            io.list(&self.store, under)
+                .await
+                .map(|l| l.into_iter().map(|m| m.location).collect())
         } else if self.dynamic {
-            self.dynamic_replaced(io, &files).await?
+            self.dynamic_replaced(io, &files).await
         } else {
-            self.replaced.clone()
+            Ok(self.replaced.clone())
+        };
+        let replaced = match listed {
+            Ok(replaced) => replaced,
+            Err(e) => {
+                // Nothing is published yet, and the new files sit at their final paths: remove them
+                // so that a reader never sees them beside the old files the overwrite did not replace.
+                self.delete_new_files(io, &files).await;
+                return Err(e);
+            }
         };
         // A logged overwrite replaces only what its base snapshot shows: another writer's task files
         // (written, not yet committed) are never in it, so a concurrent append's files survive it. The unlogged-file sweep can still take an append's files older than
@@ -734,6 +744,19 @@ impl DirectoryWrite {
             .try_collect::<Vec<()>>()
             .await?;
         Ok(())
+    }
+
+    /// Best effort: deletes the files this write produced, after a failure before anything is
+    /// published. A delete that fails leaves the file to the next overwrite or orphan sweep.
+    async fn delete_new_files(&self, io: &IoContext, files: &[WrittenFileInfo]) {
+        let deletes: Vec<_> = files
+            .iter()
+            .map(|f| io.delete(&self.store, &f.path))
+            .collect();
+        let _ = futures::stream::iter(deletes)
+            .buffer_unordered(PARALLEL_DELETES)
+            .collect::<Vec<_>>()
+            .await;
     }
 
     /// The old objects a dynamic overwrite replaces: everything already
