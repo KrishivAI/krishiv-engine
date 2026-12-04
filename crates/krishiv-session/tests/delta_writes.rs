@@ -1313,3 +1313,80 @@ fn a_parquet_write_under_a_symlinked_directory_round_trips() {
         serde_json::json!([[2]])
     );
 }
+
+/// `writeTo(..).replace()` and `createOrReplace()` replace a Delta table in place as `REPLACE TABLE
+/// AS SELECT` does (one commit each, the location kept); a missing table is `TABLE_OR_VIEW_NOT_FOUND`
+/// for `replace` and created by `createOrReplace`; any other provider stays refused.
+#[test]
+fn write_to_replaces_a_delta_table_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("w");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE w USING delta LOCATION '{path}' AS SELECT CAST(1 AS BIGINT) AS id"),
+    )
+    .unwrap();
+    let frame = |sql: &str| block_on(s.sql(sql)).unwrap();
+    block_on(
+        frame("SELECT CAST(2 AS BIGINT) AS id")
+            .write_to_table("w")
+            .using("delta")
+            .replace(),
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM w"), serde_json::json!([[2]]));
+    block_on(
+        frame("SELECT 'y' AS name")
+            .write_to_table("w")
+            .using("delta")
+            .create_or_replace(),
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT name FROM w"), serde_json::json!([["y"]]));
+    assert_eq!(versions(&dir), 3);
+    let other = tmp.path().join("elsewhere").to_string_lossy().into_owned();
+    let e = block_on(
+        frame("SELECT 1 AS id")
+            .write_to_table("w")
+            .using("delta")
+            .option("path", &other)
+            .replace(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::DeltaTableLocationMismatch,
+        "{e}"
+    );
+    assert_eq!(versions(&dir), 3);
+    let e = block_on(
+        frame("SELECT 1 AS id")
+            .write_to_table("missing")
+            .using("delta")
+            .replace(),
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    block_on(
+        frame("SELECT CAST(7 AS BIGINT) AS id")
+            .write_to_table("fresh")
+            .using("delta")
+            .create_or_replace(),
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM fresh"), serde_json::json!([[7]]));
+    let e = block_on(
+        frame("SELECT 1 AS id")
+            .write_to_table("w")
+            .using("parquet")
+            .replace(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+}
