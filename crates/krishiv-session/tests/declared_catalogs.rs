@@ -348,6 +348,21 @@ fn the_catalog_api_never_lists_embedded_namespaces_as_a_declared_catalogs() {
         assert_eq!(class(block_on(c.get_table(name))), unsupported, "{name}");
         assert_eq!(class(block_on(c.table_exists(name))), unsupported, "{name}");
     }
+    // A nested name under `spark_catalog` is the session catalog's refusal whatever the current
+    // catalog is (Spark 4.2.0).
+    for name in ["spark_catalog.a.b", "SPARK_CATALOG.a.b.c"] {
+        for e in [
+            class(block_on(c.list_tables(Some(name), None))),
+            class(block_on(c.list_functions_in(Some(name), None))),
+        ] {
+            assert_eq!(
+                e, "NESTED_DATABASE_UNSUPPORTED_BY_V1_SESSION_CATALOG",
+                "{name}"
+            );
+        }
+    }
+    assert!(block_on(c.list_tables(Some("spark_catalog.default"), None)).is_ok());
+    assert!(block_on(c.list_functions_in(Some("spark_catalog.default"), Some("abs"))).is_ok());
     // Qualified with `spark_catalog`, the embedded namespace and table are its own.
     let d = block_on(c.get_database("spark_catalog.default")).unwrap();
     assert_eq!(d.catalog, "spark_catalog");

@@ -477,18 +477,19 @@ impl Catalog<'_> {
     /// `("nocat.a")` and `("default.b")` raise `NESTED_DATABASE_UNSUPPORTED_BY_V1_SESSION_CATALOG`
     /// naming every part; `("spark_catalog.a.b")` names `` `a`.`b` ``; `` ("`a.b`") `` and
     /// `("spark_catalog.nodb")` are one-part names (`SCHEMA_NOT_FOUND`). A name the current
-    /// declared catalog would own is left to the caller's own refusal.
+    /// declared catalog would own is left to the caller's own refusal; one that names
+    /// `spark_catalog` is checked under every current catalog (Spark 4.2.0).
     fn refuse_nested(&self, name: &str) -> Result<(), KrishivError> {
         let p = parts(name);
-        let namespace = match p.as_slice() {
+        let (explicit, namespace) = match p.as_slice() {
             [cat, rest @ ..]
                 if !rest.is_empty() && cat.eq_ignore_ascii_case(crate::catalog::CATALOG) =>
             {
-                rest
+                (true, rest)
             }
-            all => all,
+            all => (false, all),
         };
-        if namespace.len() < 2 || self.is_declared(&self.current_catalog()) {
+        if namespace.len() < 2 || (!explicit && self.is_declared(&self.current_catalog())) {
             return Ok(());
         }
         Err(

@@ -1013,16 +1013,6 @@ impl Session {
             reads_data: reads,
             ..(*entry.def).clone()
         });
-        if f.characteristics.deterministic.is_none() {
-            entry.described = Arc::new(crate::sql_functions::Described {
-                deterministic: crate::sql_functions::body_deterministic(
-                    &*self.query_env().sql_functions,
-                    self.state.profile,
-                    &entry.def,
-                ),
-                ..(*entry.described).clone()
-            });
-        }
         if let Some(namespace) = &namespace {
             entry.def = Arc::new(SqlFunction {
                 qualifier: vec![crate::catalog::CATALOG.to_owned(), namespace.clone()],
@@ -1082,6 +1072,7 @@ impl Session {
             let (output, columns) = self.probe(&entry.def, &[], env, redacted).await?;
             crate::sql_functions::check_return_names(f, &part.value, ids)?;
             let mut entry = entry.clone();
+            self.describe_determinism(f, &mut entry, &*candidate);
             entry.described = crate::sql_functions::with_columns(&entry, columns);
             if entry.def.returns.is_none() {
                 let def = SqlFunction {
@@ -1099,6 +1090,27 @@ impl Session {
         Err(crate::session::internal(
             "the session's functions kept changing while CREATE FUNCTION was checked".to_owned(),
         ))
+    }
+
+    /// Sets the described determinism of a function that declares none from its body, as the
+    /// functions of `registry` have it. Called on every definition attempt: another statement may
+    /// have replaced a function the body calls.
+    fn describe_determinism(
+        &self,
+        f: &CreateFunction,
+        entry: &mut Entry,
+        registry: &dyn krishiv_plan::analyzer::FunctionRegistry,
+    ) {
+        if f.characteristics.deterministic.is_none() {
+            entry.described = Arc::new(crate::sql_functions::Described {
+                deterministic: crate::sql_functions::body_deterministic(
+                    registry,
+                    self.state.profile,
+                    &entry.def,
+                ),
+                ..(*entry.described).clone()
+            });
+        }
     }
 
     /// The function `f` declares, as an entry: the declaration's own
@@ -1530,6 +1542,7 @@ impl Session {
             self.refuse_session_variables(&object, &entry.def, unvaried, redacted)
                 .await?;
             let mut entry = entry.clone();
+            self.describe_determinism(f, &mut entry, &*candidate);
             entry.described = crate::sql_functions::with_columns(&entry, columns);
             if entry.def.returns.is_none() {
                 entry.def = Arc::new(SqlFunction {
