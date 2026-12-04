@@ -526,11 +526,18 @@ fn spark_4_0_reads_what_krishiv_writes_under_the_4_0_profile() {
 /// `spark.sql.parquet.ignoreVariantAnnotation` at `ignore`: the row
 /// count, or the error's class, its cause's class and the cause's text.
 fn read_as(file: &str, ddl: &str, ignore: bool) -> String {
+    read_as_keyed(
+        "spark.sql.parquet.ignoreVariantAnnotation",
+        file,
+        ddl,
+        ignore,
+    )
+}
+
+/// [`read_as`] with the setting made under `key` (the Spark name or Krishiv's).
+fn read_as_keyed(key: &str, file: &str, ddl: &str, ignore: bool) -> String {
     let s = session();
-    block_on(s.sql(&format!(
-        "SET spark.sql.parquet.ignoreVariantAnnotation = {ignore}"
-    )))
-    .unwrap();
+    block_on(s.sql(&format!("SET {key} = {ignore}"))).unwrap();
     let df = s.read().schema_ddl(ddl).unwrap().parquet([fixtures()
         .join(file)
         .to_str()
@@ -607,6 +614,16 @@ fn a_non_variant_read_of_an_annotated_group_fails_as_in_spark() {
         assert_eq!(read_as(PLAIN, ddl, false), "3 rows", "{ddl}");
     }
     assert_eq!(read_as(ANNOTATED, "k BIGINT, v VARIANT", false), "3 rows");
+    // `krishiv.io.parquet.ignoreVariantAnnotation` is the same setting.
+    assert_eq!(
+        read_as_keyed(
+            "krishiv.io.parquet.ignoreVariantAnnotation",
+            ANNOTATED,
+            "k BIGINT, v STRUCT<value: BINARY>",
+            true
+        ),
+        "3 rows"
+    );
     // Spark fails a string read of an unchecked group with an internal
     // ClassCastException or NullPointerException; Krishiv refuses it too
     // (known-differences.md).
