@@ -37,7 +37,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `dateFormat` | string | unset | — | The pattern of DATE values (default: Spark's lenient grammar). |
 | `dropFieldIfAllNull` | boolean | `false` | — | Inference drops columns that are null in every record. |
 | `enableDateTimeParsingFallback` | boolean | unset | — | Parse with the lenient grammar when the pattern fails (default: on under `timeParserPolicy=LEGACY`, else off). |
-| `encoding` | string | unset | — | The charset: UTF-8, ISO-8859-1 or US-ASCII. |
+| `encoding` | string | unset | — | The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (writes in those are refused). |
 | `ignoreCorruptFiles` | boolean | `false` | `spark.sql.files.ignoreCorruptFiles` | Inference: a compressed file that breaks counts the lines decoded before the break, as the scan does (`spark.sql.files.ignoreCorruptFiles`). |
 | `ignoreNullFields` | boolean | `true` | `spark.sql.jsonGenerator.ignoreNullFields` | Write: omit fields whose value is null (default: the session conf, true). |
 | `inferenceMaxPartitionBytes` | string | unset | `spark.sql.files.maxPartitionBytes` | Sampling: the split planning conf. |
