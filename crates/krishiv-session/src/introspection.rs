@@ -1087,7 +1087,7 @@ impl Session {
     /// The (name, type, comment) of the columns of a table, view or temporary view. A permanent
     /// view is checked for `privilege`: `Browse` for its schema, `Select` when the statement also
     /// shows statistics or partitions (ADR 0046 §4).
-    async fn columns_of_relation(
+    pub(crate) async fn columns_of_relation(
         &self,
         name: &TableName,
         privilege: Privilege,
@@ -1126,6 +1126,9 @@ impl Session {
                 .iter()
                 .map(|c| (c.name.clone(), c.data_type.clone(), None))
                 .collect());
+        }
+        if name.session_view {
+            return Err(name.not_found(self.search_path()));
         }
         let table = self.stored_relation_on(name, table_only).await?;
         if table.view.is_some() {
@@ -1221,7 +1224,8 @@ impl Session {
                     Privilege::Browse
                 };
                 let columns = self.columns_of_relation(&name, privilege, false).await?;
-                let temp = self.temp_entry_of(&name, &env)
+                let temp = name.session_view
+                    || self.temp_entry_of(&name, &env)
                     || (!name.bare
                         && name
                             .namespace

@@ -45,7 +45,9 @@ impl Session {
                 .exists(view, env.analysis.conf.case_sensitive)
         {
             let bare = [view.to_owned()];
-            return TableName::resolve(&bare, &self.namespace_for(&bare, env)?, env).map(Some);
+            let mut target = TableName::resolve(&bare, &self.namespace_for(&bare, env)?, env)?;
+            target.session_view = true;
+            return Ok(Some(target));
         }
         Ok(None)
     }

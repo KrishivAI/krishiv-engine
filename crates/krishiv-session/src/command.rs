@@ -992,6 +992,7 @@ impl Session {
                 name: part.value.clone(),
                 written: String::new(),
                 bare: false,
+                session_view: false,
             })?;
             (Some(namespace), part)
         };

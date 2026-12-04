@@ -758,6 +758,20 @@ impl QueryFunctions {
                     _ => None,
                 }
             }
+            // Time travel on a temporary relation is refused where the query's reads are checked:
+            // the body as written would bind to a database table `session`.`v` instead.
+            Err(e) if stored_in.is_none() && is_time_travel_refusal(&e) => {
+                self.bodies
+                    .reads
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(BodyReads {
+                        key: key.clone(),
+                        deferred: Some((e, false)),
+                        ..BodyReads::default()
+                    });
+                None
+            }
             Err(_) => None,
         };
         let out = match body {
@@ -1231,6 +1245,10 @@ impl QueryFunctions {
         }
         false
     }
+}
+
+fn is_time_travel_refusal(e: &KrishivError) -> bool {
+    e.error_class().name() == "UNSUPPORTED_FEATURE.TIME_TRAVEL"
 }
 
 impl FunctionRegistry for QueryFunctions {

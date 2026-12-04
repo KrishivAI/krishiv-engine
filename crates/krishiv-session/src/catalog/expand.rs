@@ -230,10 +230,16 @@ impl Expander<'_> {
         // snapshot views read are scans, which pass through untouched
         // below.)
         if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
-            && let [view] = name.as_slice()
-            && !scope
-                .iter()
-                .any(|c| same_name(c, view, self.case_sensitive))
+            && let Some(view) = match name.as_slice() {
+                [view]
+                    if !scope
+                        .iter()
+                        .any(|c| same_name(c, view, self.case_sensitive)) =>
+                {
+                    Some(view.as_str())
+                }
+                _ => self.session_view_name(name),
+            }
             && is_reserved_view_name(view)
         {
             return Err(TableOrViewNotFound {

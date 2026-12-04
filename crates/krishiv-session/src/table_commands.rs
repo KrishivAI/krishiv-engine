@@ -172,6 +172,9 @@ pub(crate) struct TableName {
     pub(crate) written: String,
     /// The name had no namespace part.
     pub(crate) bare: bool,
+    /// Written `session.view` or `system.session.view` and taken as that temporary view: it names
+    /// no permanent table, also once the view is gone (only the view was authorized).
+    pub(crate) session_view: bool,
 }
 
 impl TableName {
@@ -202,6 +205,7 @@ impl TableName {
             name,
             written: krishiv_common::names::quote_parts(parts),
             bare,
+            session_view: false,
         })
     }
 
@@ -1477,6 +1481,7 @@ impl Session {
             name: table.name.clone(),
             written: String::new(),
             bare: false,
+            session_view: false,
         };
         match change {
             ColumnChange::Position => {

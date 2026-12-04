@@ -49,6 +49,14 @@ fn class(s: &Session, sql: &str) -> String {
     rows(s, sql).expect_err(sql).error_class().name().to_owned()
 }
 
+/// `RECURSIVE_VIEW`'s parameters for the view `v` and the cycle `path`.
+fn cycle(path: &str) -> [(&'static str, String); 2] {
+    [
+        ("viewIdent", "`v`".to_owned()),
+        ("newPath", path.to_owned()),
+    ]
+}
+
 /// A database `session` with a table `t` holding 1.
 fn database_session(s: &Session) {
     rows(s, "CREATE SCHEMA session").unwrap();
@@ -202,12 +210,12 @@ fn a_view_never_reads_itself_through_the_session_qualifier() {
         ] {
             let e = rows(&s, sql).expect_err(sql);
             assert_eq!(e.error_class().name(), "RECURSIVE_VIEW", "{sql}");
-            assert!(e.to_string().contains(path), "{sql}: {e}");
+            assert_eq!(e.message_parameters(), cycle(path), "{sql}");
         }
         rows(&s, "CREATE TEMPORARY VIEW w AS SELECT * FROM session.v").unwrap();
         let e = rows(&s, "CREATE OR REPLACE TEMPORARY VIEW v AS SELECT * FROM w").unwrap_err();
         assert_eq!(e.error_class().name(), "RECURSIVE_VIEW");
-        assert!(e.to_string().contains("`v` -> `w` -> `v`"), "{e}");
+        assert_eq!(e.message_parameters(), cycle("`v` -> `w` -> `v`"));
         assert_eq!(rows(&s, "SELECT * FROM v").unwrap(), [1]);
     }
 }
@@ -271,10 +279,10 @@ fn time_travel_on_a_session_qualified_temporary_relation_is_refused() {
             "UNSUPPORTED_FEATURE.TIME_TRAVEL",
             "{sql}"
         );
-        let text = e.to_string();
-        assert!(
-            text.contains(relation) && !text.contains("spark_catalog"),
-            "{sql}: {text}"
+        assert_eq!(
+            e.message_parameters(),
+            [("relationId", relation.to_owned())],
+            "{sql}"
         );
     }
 }
@@ -480,4 +488,31 @@ fn the_part_that_marks_a_temporary_table_cannot_be_written() {
         .unwrap();
     let sql = format!("SELECT * FROM `{}`.m", krishiv_plan::TEMPORARY_TABLE_PART);
     assert_eq!(class(&s, &sql), "TABLE_OR_VIEW_NOT_FOUND");
+}
+
+#[test]
+fn a_reserved_name_is_a_missing_table_behind_the_session_qualifier() {
+    let (s, _dir) = session(SparkProfile::V4_3);
+    rows(&s, "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 5 AS a").unwrap();
+    for qualifier in ["session", "system.session"] {
+        // The catalog key of the global view, which a user may not spell.
+        let sql = format!("SELECT * FROM {qualifier}.`\u{1}global_temp\u{1}g`");
+        assert_eq!(class(&s, &sql), "TABLE_OR_VIEW_NOT_FOUND", "{qualifier}");
+    }
+}
+
+#[test]
+fn a_temporary_functions_body_may_not_time_travel_on_the_temporary_view() {
+    let (s, _dir) = session(SparkProfile::V4_3);
+    database_session(&s);
+    rows(&s, "CREATE TEMPORARY VIEW t AS SELECT 99 AS x").unwrap();
+    let made = rows(
+        &s,
+        "CREATE TEMPORARY FUNCTION h() RETURNS INT \
+         RETURN (SELECT max(x) FROM session.t VERSION AS OF 0)",
+    );
+    let e = made.and_then(|_| rows(&s, "SELECT h()")).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNSUPPORTED_FEATURE.TIME_TRAVEL");
+    // The temporary view's refusal, not the database table's.
+    assert_eq!(e.message_parameters(), [("relationId", "`t`".to_owned())]);
 }

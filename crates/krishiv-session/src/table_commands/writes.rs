@@ -33,7 +33,8 @@ impl Session {
         env: &QueryEnv,
         access: Access,
     ) -> Result<Arc<CatalogTable>, KrishivError> {
-        if let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name)
+        if !name.session_view
+            && let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name)
             && !self.temp_entry_of(name, env)
         {
             if table.view.is_none() {
@@ -177,12 +178,13 @@ impl Session {
         name: &TableName,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        let permanent_view = self
-            .state
-            .catalog
-            .store
-            .table(&name.namespace, &name.name)
-            .is_some_and(|t| t.view.is_some())
+        let permanent_view = !name.session_view
+            && self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some_and(|t| t.view.is_some())
             && !self.temp_entry_of(name, env);
         if permanent_view {
             return Err(krishiv_common::error::ViewWriteNotAllowed {
