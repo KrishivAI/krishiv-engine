@@ -1663,8 +1663,10 @@ impl Resolver<'_> {
             })?);
         }
         // A bound cast to the key's type loses its `PRECEDING` in Spark's
-        // text: `(- n) FOLLOWING`.
-        if let Some(sf) = shown.frame.as_mut() {
+        // text: `(- n) FOLLOWING`. A date or timestamp key casts nothing: its
+        // bounds keep their own type.
+        let temporal = matches!(key, T::Date | T::Timestamp | T::TimestampNtz);
+        if !temporal && let Some(sf) = shown.frame.as_mut() {
             let mut kids = keys.iter().skip(spec.order_by.len());
             for b in [&mut sf.lower, &mut sf.upper] {
                 let FrameBound::Offset(x) = b else { continue };
