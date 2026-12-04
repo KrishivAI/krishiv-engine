@@ -46,6 +46,22 @@ pub static IO_TEXT_TIME_NANOS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Spark's `TIME` gate (`spark.sql.timeType.enabled`, default off in 4.2 and 4.3).
+pub static TIME_TYPE: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.timeType.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether the `TIME` type is fully on, as Spark's `spark.sql.timeType.enabled`. Off, a `TIME` \
+          value is still produced, compared, combined, aggregated, grouped, sorted and shown, but the \
+          written type (a cast target, a typed `NULL`) and the time functions (`hour` or `extract` of a \
+          `TIME`, `make_time`, `to_time`, `time_diff`, `time_trunc`, `TIME + interval`, `TIME - TIME`, \
+          ...) are `UNSUPPORTED_TIME_TYPE`; CSV and JSON inference gives no `TIME`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: Some("spark.sql.timeType.enabled"),
+};
+
 /// Whether CSV and JSON file-read schema inference may give `TIME`.
 pub static IO_TEXT_INFER_TIME: ConfigEntry = ConfigEntry {
     key: "krishiv.io.text.inferTime",

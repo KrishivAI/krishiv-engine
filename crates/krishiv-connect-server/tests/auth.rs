@@ -907,6 +907,55 @@ async fn a_failed_set_error_hides_a_secret_value() {
     assert!(shown.contains("*********(redacted)"), "{shown}");
 }
 
+/// `Get` and `GetOption` of a key whose core fallback holds an unconvertible, credential-like value
+/// answer the type error without the value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_type_mismatch_error_hides_a_secret_value_on_get_and_get_option() {
+    use krishiv_connect::proto::v4_3::config_request::{self as creq, operation::OpType as Op};
+    let run = start().await;
+    let pairs = |k: &str, v: &str| {
+        Op::Set(creq::Set {
+            pairs: vec![pb::KeyValue {
+                key: k.to_owned(),
+                value: Some(v.to_owned()),
+            }],
+            silent: Some(false),
+        })
+    };
+    config_as(
+        &run,
+        ADMIN,
+        pairs("spark.sql.legacy.setCommandRejectsSparkCoreConfs", "false"),
+    )
+    .await
+    .expect("set the legacy flag");
+    config_as(
+        &run,
+        ADMIN,
+        pairs("spark.buffer.size", "postgres://u:canary-pw-5d2@db.local/x"),
+    )
+    .await
+    .expect("set the core key");
+    let key = "spark.sql.execution.pandas.udf.buffer.size".to_owned();
+    for op in [
+        Op::Get(creq::Get {
+            keys: vec![key.clone()],
+        }),
+        Op::GetOption(creq::GetOption {
+            keys: vec![key.clone()],
+        }),
+    ] {
+        let e = config_as(&run, ADMIN, op).await.expect_err("not an int");
+        let shown = format!("{e:?}");
+        assert!(!shown.contains("canary-pw-5d2"), "{shown}");
+        assert!(
+            shown.contains("INVALID_CONF_VALUE.TYPE_MISMATCH"),
+            "{shown}"
+        );
+        assert!(shown.contains("*********(redacted)"), "{shown}");
+    }
+}
+
 // ---------------------------------------------------- cache rows (P3-T083, ADR 0046 §3b)
 
 fn rel_range(end: i64) -> pb::Relation {

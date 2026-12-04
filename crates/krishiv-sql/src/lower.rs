@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     FailedToParseTooComplex, InvalidRecursiveCte, KrishivError, KrishivUnsupportedFeature,
-    MissingWindowSpecification, UnboundSqlParameter, UnionNotSupportedInRecursiveCte,
-    UnrecognizedParameterName, WrongNumArgsWithoutSuggestion,
+    MissingWindowSpecification, NamedParametersNotSupported, UnboundSqlParameter,
+    UnionNotSupportedInRecursiveCte, UnrecognizedParameterName, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_common::stack::{STEP, on_big_stack};
@@ -949,14 +949,38 @@ impl Lowerer {
 
     /// `LATERAL VIEW [OUTER] generator(arg) table AS columns` over `plan`:
     /// a [`PlanNode::Generate`] per view, in order, as Spark's `AstBuilder`
-    /// stacks them. Only the one-argument generators (`explode`,
-    /// `posexplode`, `inline` and their `_outer` forms) are lowered.
+    /// stacks them. The one-argument generators (`explode`, `posexplode`,
+    /// `inline`, `variant_explode` and their `_outer` forms), `stack` and
+    /// `json_tuple` are lowered.
     fn lateral_views(&mut self, mut plan: LogicalPlan, views: &[LateralView]) -> R<LogicalPlan> {
         for v in views {
             let [name] = &v.function.parts[..] else {
                 return Err(unsupported("a qualified generator name", v.span));
             };
             let lower = name.value.to_ascii_lowercase();
+            // `stack` and `json_tuple` are generated as `inline` over the rows the
+            // analyzer builds from the call itself (`Resolver::generate_node`).
+            if matches!(lower.as_str(), "stack" | "json_tuple") {
+                let args = v
+                    .args
+                    .iter()
+                    .map(|a| self.expr(a).map(arc))
+                    .collect::<R<Vec<_>>>()?;
+                let call = arc(self.call(&lower, args, v.span));
+                plan = self.node(
+                    PlanNode::Generate {
+                        input: arc(plan),
+                        kind: krishiv_plan::GeneratorKind::Inline,
+                        outer: v.outer,
+                        arg: call,
+                        output: Vec::new(),
+                        names: v.columns.iter().map(|c| c.value.clone()).collect(),
+                        qualifier: Some(v.table.value.clone()),
+                    },
+                    v.span,
+                );
+                continue;
+            }
             let Some((kind, outer_name)) = krishiv_plan::GeneratorKind::of_name(&lower) else {
                 return Err(unsupported(
                     &format!("the generator function {}", name.value),
@@ -1038,6 +1062,30 @@ impl Lowerer {
         found
     }
 
+    /// A named argument of a generator (not `stack`) must carry the one parameter's name in Spark's builders.
+    fn check_generator_param(name: &Ident, arg: &crate::ast::FunctionArg) -> R<()> {
+        let Some(given) = &arg.name else {
+            return Ok(());
+        };
+        let lower = name.value.to_ascii_lowercase();
+        let param = if lower.starts_with("explode") || lower.starts_with("posexplode") {
+            "collection"
+        } else {
+            "input"
+        };
+        if given.value.eq_ignore_ascii_case(param) {
+            return Ok(());
+        }
+        Err(err(
+            UnrecognizedParameterName {
+                routine_name: format!("`{}`", name.value),
+                argument_name: format!("`{}`", given.value),
+                proposal: format!("`{param}`"),
+            },
+            arg.span,
+        ))
+    }
+
     /// The one argument a generator call reads: the argument of `explode`,
     /// `posexplode` and `inline`, or for `stack(n, e1, ..., ek)` the array
     /// of `n` structs `inline` generates the rows from (`col0`, `col1`, ...
@@ -1064,7 +1112,16 @@ impl Lowerer {
             let [arg] = args else {
                 return Err(wrong("1", args.len()));
             };
+            Self::check_generator_param(name, arg)?;
             return self.arg(&arg.expr);
+        }
+        if let Some(a) = args.iter().find(|a| a.name.is_some()) {
+            return Err(err(
+                NamedParametersNotSupported {
+                    function_name: format!("`{}`", name.value),
+                },
+                a.span,
+            ));
         }
         if args.len() < 2 {
             return Err(wrong("> 1", args.len()));
