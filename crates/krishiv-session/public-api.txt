@@ -1733,6 +1733,7 @@ pub krishiv_session::Analysis::output_schema: alloc::vec::Vec<krishiv_session::O
 pub krishiv_session::Analysis::partial: bool
 pub krishiv_session::Analysis::warnings: alloc::collections::btree::set::BTreeSet<krishiv_session::AnalysisWarning>
 impl krishiv_session::Analysis
+pub fn krishiv_session::Analysis::check_read_only(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::Analysis::to_json(&self) -> alloc::string::String
 impl core::clone::Clone for krishiv_session::Analysis
 pub fn krishiv_session::Analysis::clone(&self) -> krishiv_session::Analysis

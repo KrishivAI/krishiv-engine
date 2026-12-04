@@ -1329,3 +1329,23 @@ fn a_core_type_mismatch_hides_a_secret_value() {
     );
     assert!(shown.contains("*********(redacted)"), "{shown}");
 }
+
+/// A Spark key Krishiv takes as an alias of an entry without a default (`spark.sql.shuffle.partitions`, a
+/// hint) answers Spark's default while unset, in `conf.get` (Connect `Config` `Get`) and in `SET key`;
+/// once set, the value set.
+#[test]
+fn an_aliased_spark_key_without_a_krishiv_default_answers_sparks() {
+    let s = session();
+    let key = "spark.sql.shuffle.partitions";
+    assert_eq!(
+        s.conf().get_as_spark(key),
+        krishiv_session::SparkConfValue::Value("200".to_owned())
+    );
+    let (_, shown) = rows(&s, &format!("SET {key}"));
+    assert_eq!(shown, vec![vec![key.to_owned(), "200".to_owned()]]);
+    block_on(s.sql(&format!("SET {key}=64"))).unwrap();
+    assert_eq!(
+        s.conf().get_as_spark(key),
+        krishiv_session::SparkConfValue::Value("64".to_owned())
+    );
+}
