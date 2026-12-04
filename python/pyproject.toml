@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "krishiv"
-description = "Spark alternative in Rust: PySpark and Spark SQL without the JVM"
+description = "The compute engine for machine-generated data: PySpark and Spark SQL without the JVM"
 readme = "PYPI.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

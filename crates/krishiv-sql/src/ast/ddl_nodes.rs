@@ -784,8 +784,9 @@ pub struct AlterTable {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AlterTableAction {
-    /// `ADD [COLUMN|COLUMNS] ...`.
-    AddColumns(Vec<ColumnDef>),
+    /// `ADD [COLUMN|COLUMNS] ...`: the columns, and per column its `FIRST` / `AFTER name` (`First` or
+    /// `After` only; the lists are as long as one another).
+    AddColumns(Vec<ColumnDef>, Vec<Option<ChangeColumnAction>>),
     /// `DROP [COLUMN|COLUMNS] ...`.
     DropColumns(Vec<ColumnName>),
     /// `RENAME [COLUMN] from TO to`.

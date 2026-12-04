@@ -32,7 +32,10 @@ impl ParseOnlyEngine {
     /// The parser options of the current session.
     #[must_use]
     pub fn options(&self) -> ParserOptions {
-        ParserOptions::from_conf(|k| self.conf.get(k).map(String::as_str))
+        let mut options = ParserOptions::from_conf(|k| self.conf.get(k).map(String::as_str));
+        // The corpus is the Spark 4.2.0 goldens (`DEFAULT_TAG`): parse as 4.2 does, not as the 4.3 default.
+        options.spark_4_3 = false;
+        options
     }
 
     /// Applies a `SET key = value` or `RESET` statement; whether it was one.

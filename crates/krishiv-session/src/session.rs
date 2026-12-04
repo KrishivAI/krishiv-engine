@@ -646,7 +646,7 @@ impl Session {
                         env.parser.double_quoted_identifiers,
                     )
                 }),
-            Statement::Truncate(t) => self.exec_truncate(&t).await,
+            Statement::Truncate(t) => self.exec_truncate(&t, query).await,
             Statement::Script(c) => {
                 let off =
                     crate::conf::get(&self.state.conf.snapshot(), "spark.sql.scripting.enabled")
@@ -1351,10 +1351,12 @@ impl Session {
                 ..(*variables).clone()
             })
         };
+        // One snapshot of the session's functions for the scalar and the table functions.
+        let defined = self.state.sql_functions.snapshot();
         let sql_functions = Arc::new(
             QueryFunctions::new(
                 Arc::clone(&self.state.functions),
-                self.state.sql_functions.snapshot(),
+                Arc::clone(&defined),
                 Arc::clone(&self.state.catalog),
                 resolution.case_sensitive,
                 Some(crate::sql_functions::ViewSource {
@@ -1372,7 +1374,7 @@ impl Session {
         );
         let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
         let functions_version = functions.version();
-        let udtfs = self.table_functions();
+        let udtfs = self.table_functions_over(defined);
         let analysis = AnalysisContext {
             profile: self.state.profile,
             conf: resolution,
