@@ -58,6 +58,45 @@ fn compact_views_walks_a_large_list() {
     );
 }
 
+/// `compact_views` reaches the views inside a `FixedSizeList` of strings, keeping its size and
+/// its null rows.
+#[test]
+fn compact_views_walks_a_fixed_size_list() {
+    use arrow_array::{FixedSizeListArray, StringViewArray};
+    use arrow_schema::Field;
+    let values = StringViewArray::from(vec![
+        Some("a string longer than twelve bytes, row one, item one"),
+        Some("a string longer than twelve bytes, row one, item two"),
+        None,
+        None,
+    ]);
+    let field = Arc::new(Field::new("item", DataType::Utf8View, true));
+    let list = FixedSizeListArray::try_new(
+        field,
+        2,
+        Arc::new(values),
+        Some(arrow_buffer::NullBuffer::from(vec![true, false])),
+    )
+    .unwrap();
+    let before: ArrayRef = Arc::new(list);
+    let compacted = compact_views(Arc::clone(&before));
+    assert_eq!(compacted.data_type(), before.data_type());
+    let buffer = |a: &ArrayRef| {
+        a.as_fixed_size_list()
+            .values()
+            .as_string_view()
+            .data_buffers()[0]
+            .as_ptr()
+    };
+    assert_ne!(buffer(&compacted), buffer(&before), "the views were copied");
+    let l = compacted.as_fixed_size_list();
+    assert!(l.is_null(1));
+    assert_eq!(
+        l.value(0).as_string_view().value(1),
+        "a string longer than twelve bytes, row one, item two"
+    );
+}
+
 /// A map of strings taken out of a batch no longer shares the batch's buffers, so a `first` over
 /// many groups is not charged the whole batch once per group.
 #[test]
