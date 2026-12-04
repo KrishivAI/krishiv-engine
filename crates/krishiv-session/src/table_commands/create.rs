@@ -226,7 +226,18 @@ impl Session {
         let existing = self.state.catalog.store.table(&name.namespace, &name.name);
         let mut replacing = None;
         if t.or_replace {
-            replacing = self.replaced_table(t, &name, &provider, existing.as_ref())?;
+            let operation = if t.as_query.is_some() {
+                "REPLACE TABLE AS SELECT"
+            } else {
+                "REPLACE TABLE"
+            };
+            replacing = self.replaced_table(
+                &name,
+                &provider,
+                existing.as_ref(),
+                t.replace_only,
+                operation,
+            )?;
         }
         let mode = if t.if_not_exists {
             CreateMode::IfNotExists
@@ -264,13 +275,15 @@ impl Session {
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` under any other provider (Spark's file-source tables cannot
     /// be replaced, missing or not); `DELTA_CANNOT_WRITE_INTO_VIEW` over a persistent view;
     /// `DELTA_NOT_A_DELTA_TABLE` over a table of another provider; `TABLE_OR_VIEW_NOT_FOUND` for
-    /// `REPLACE TABLE` of a missing table.
-    fn replaced_table(
+    /// `REPLACE TABLE` (`replace_only`) of a missing table. `operation` names the statement in the
+    /// first refusal. `writeTo(..).replace()` / `createOrReplace()` decide the same way.
+    pub(super) fn replaced_table(
         &self,
-        t: &CreateTable,
         name: &TableName,
         provider: &str,
         existing: Option<&Arc<CatalogTable>>,
+        replace_only: bool,
+        operation: &str,
     ) -> Result<Option<Arc<CatalogTable>>, KrishivError> {
         #[cfg(feature = "delta")]
         if provider.eq_ignore_ascii_case(crate::delta::DELTA) {
@@ -288,7 +301,7 @@ impl Session {
                     .into())
                 }
                 Some(old) => Ok(Some(Arc::clone(old))),
-                None if t.replace_only => Err(TableOrViewNotFound {
+                None if replace_only => Err(TableOrViewNotFound {
                     relation_name: name.quoted(),
                     search_path: self.search_path(),
                 }
@@ -296,15 +309,10 @@ impl Session {
                 None => Ok(None),
             };
         }
-        let _ = (provider, existing);
+        let _ = (provider, existing, replace_only);
         Err(UnsupportedFeatureTableOperation {
             table_name: name.quoted(),
-            operation: if t.as_query.is_some() {
-                "REPLACE TABLE AS SELECT"
-            } else {
-                "REPLACE TABLE"
-            }
-            .to_owned(),
+            operation: operation.to_owned(),
         }
         .into())
     }

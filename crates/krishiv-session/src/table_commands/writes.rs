@@ -1130,8 +1130,9 @@ impl Session {
     /// Runs a [`DataFrameWriterV2`](crate::DataFrameWriterV2) request: `Create`
     /// is `CREATE TABLE name AS SELECT` over `df` (one code path, a failed
     /// write leaves no table), `Append` is `INSERT INTO name BY NAME` (Spark's `AppendData.byName`).
-    /// `Replace` and `CreateOrReplace` fail as `REPLACE TABLE AS SELECT` does
-    /// on file-source tables; overwrites and clustered tables are unsupported,
+    /// `Replace` and `CreateOrReplace` are `REPLACE TABLE AS SELECT` / `CREATE OR
+    /// REPLACE TABLE .. AS SELECT`: a Delta table is replaced in place, any other
+    /// provider refused as Spark refuses file-source tables; overwrites and clustered tables are unsupported,
     /// as in `INSERT` and `CREATE TABLE`. A partitioned table is created as `CREATE TABLE ... PARTITIONED BY`
     /// creates one.
     pub(crate) async fn exec_write_v2(
@@ -1163,14 +1164,7 @@ impl Session {
                 };
                 return self.insert_rows(&name, &table, df, &target).await;
             }
-            V2Mode::Replace | V2Mode::CreateOrReplace => {
-                return Err(UnsupportedFeatureTableOperation {
-                    table_name: name.quoted(),
-                    operation: "REPLACE TABLE AS SELECT".to_owned(),
-                }
-                .into());
-            }
-            V2Mode::Create => {}
+            V2Mode::Replace | V2Mode::CreateOrReplace | V2Mode::Create => {}
         }
         if !spec.cluster_by.is_empty() {
             return Err(unsupported("clustered tables"));
@@ -1181,13 +1175,25 @@ impl Session {
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
         self.check_namespace(&name)?;
-        if self
-            .state
-            .catalog
-            .store
-            .table(&name.namespace, &name.name)
-            .is_some()
-        {
+        let existing = self.state.catalog.store.table(&name.namespace, &name.name);
+        // `replace` / `createOrReplace` decide as `REPLACE TABLE AS SELECT` / `CREATE OR REPLACE
+        // TABLE .. AS SELECT` do: only a Delta table is replaced, in place.
+        let replacing = match mode {
+            V2Mode::Replace | V2Mode::CreateOrReplace => self
+                .replaced_table(
+                    &name,
+                    &provider,
+                    existing.as_ref(),
+                    mode == V2Mode::Replace,
+                    "REPLACE TABLE AS SELECT",
+                )?
+                .map(|old| super::create::Replaced {
+                    old,
+                    or_create: mode == V2Mode::CreateOrReplace,
+                }),
+            _ => None,
+        };
+        if replacing.is_none() && existing.is_some() {
             return Err(krishiv_common::error::TableOrViewAlreadyExists {
                 relation_name: name.quoted(),
             }
@@ -1203,7 +1209,7 @@ impl Session {
             };
             options.insert(k.clone(), text.to_owned());
         }
-        let table = CatalogTable {
+        let mut table = CatalogTable {
             namespace: name.namespace.clone(),
             name: name.name.clone(),
             managed: true,
@@ -1227,8 +1233,25 @@ impl Session {
             partition_by: &spec.partitioned_by,
             bucket: spec.bucket.as_ref(),
         };
-        self.create_table_from(table, df, CreateMode::ErrorIfExists, &layout, pre, None)
-            .await
+        if let Some(replaced) = &replacing {
+            // delta-spark keeps the replaced table's location; a `path` option naming another is
+            // refused, as `LOCATION` is.
+            #[cfg(feature = "delta")]
+            if let Some(path) = table.options.remove("path") {
+                self.refuse_moved_replace(&name, &replaced.old, std::path::Path::new(&path))?;
+            }
+            table.location.clone_from(&replaced.old.location);
+            table.managed = replaced.old.managed;
+        }
+        self.create_table_from(
+            table,
+            df,
+            CreateMode::ErrorIfExists,
+            &layout,
+            pre,
+            replacing.as_ref(),
+        )
+        .await
     }
 
     /// Writes `df` to the files of `table` with the writer's save `mode`, in partition directories when the
