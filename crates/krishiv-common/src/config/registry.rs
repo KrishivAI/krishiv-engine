@@ -553,7 +553,7 @@ pub static EXEC_SEED: ConfigEntry = ConfigEntry {
 /// `spark.sql.shuffle.partitions`, accepted as a hint only.
 pub static SHUFFLE_PARTITIONS_HINT: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.shuffle.partitionsHint",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: 1 },
     default: None,
     doc: "Shuffle partition count requested by the user. Treated as a hint: partitioning \
           is driven by `krishiv.exec.targetPartitionBytes`.",
@@ -1540,7 +1540,7 @@ pub static IO_CREDENTIALS_REFRESH_SKEW: ConfigEntry = ConfigEntry {
 /// `spark.sql.optimizer.windowGroupLimitThreshold`.
 pub static WINDOW_GROUP_LIMIT_THRESHOLD: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.optimizer.windowGroupLimitThreshold",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: -1 },
     default: Some(ConfigValue::Int(1000)),
     doc: "Highest rank a filter on row_number, rank or dense_rank may keep for the rows past it \
           in each window partition to be dropped before the window is evaluated (Spark's window \
