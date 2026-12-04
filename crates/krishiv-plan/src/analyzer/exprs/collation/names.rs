@@ -36,11 +36,21 @@ pub(super) fn is_result_arg(name: &str, index: usize, count: usize) -> bool {
     }
 }
 
+/// Whether `name` reads one element of its first argument, an array or a map: the second argument
+/// is the index or the key, and takes no part in the collation of the result.
+pub(super) fn is_lookup(name: &str) -> bool {
+    ["__subscript", "element_at", "try_element_at", "get"]
+        .iter()
+        .any(|f| name.eq_ignore_ascii_case(f))
+}
+
 /// How many leading arguments of `name` give the collation of the result: the others are numbers
 /// (`left(str, len)` takes its collation from `str` alone, even when `len` is written
 /// `collate(2, utf8_lcase)`, which Spark casts to an integer).
 pub(super) fn collation_args(name: &str, n: usize) -> usize {
-    if [
+    if is_lookup(name) {
+        0
+    } else if [
         "left",
         "right",
         "repeat",

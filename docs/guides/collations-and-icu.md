@@ -42,3 +42,5 @@ With ICU on:
 
 - A collated operand of `decode` is refused.
 - A cast to `STRING` ends the collation: the collation is not carried over to the result.
+- As in Spark, a cast to a collated string (`CAST(x AS STRING COLLATE c)`) is weaker than `COLLATE`: it has implicit
+  strength, like a column, or default strength when `x` holds no string.

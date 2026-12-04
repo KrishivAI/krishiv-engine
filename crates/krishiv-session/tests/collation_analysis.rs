@@ -492,15 +492,6 @@ fn indeterminate_string_results_carry_the_null_collation() {
     );
 }
 
-/// A written `CAST(.. AS STRING COLLATE c)` is an explicit collation like `COLLATE`.
-#[test]
-fn an_explicit_cast_is_an_explicit_collation() {
-    assert_eq!(
-        class("SELECT concat(CAST('a' AS STRING COLLATE utf8_lcase), 'b' COLLATE unicode_ci)"),
-        ErrorClass::CollationMismatchExplicit
-    );
-}
-
 /// Defaults and switches the engine does not honour yet are refused instead of being ignored
 /// (ADR 0043 Decisions 7 and 9): a silently ignored `DEFAULT COLLATION` would type strings
 /// wrongly.
@@ -2053,4 +2044,76 @@ fn listagg_distinct_keeps_the_collation() {
             "{call}"
         );
     }
+}
+
+/// An element looked up in a map or array has its container's collation, never the lookup key's
+/// (Spark 4.2.0 runs of each statement).
+#[test]
+fn a_looked_up_element_keeps_its_containers_collation() {
+    let cast_map = "CAST(map('k','A') AS MAP<STRING, STRING COLLATE UTF8_LCASE>)";
+    for sql in [
+        format!("SELECT {cast_map}['k'] = 'a'"),
+        format!("SELECT element_at({cast_map}, 'k') = 'a'"),
+        format!("SELECT try_element_at({cast_map}, 'k') = 'a'"),
+        "SELECT map('k', collate('A','UTF8_LCASE'))['k'] = 'a'".to_owned(),
+        "SELECT CAST(array('A') AS ARRAY<STRING COLLATE UTF8_LCASE>)[0] = 'a'".to_owned(),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST(({sql}) AS STRING)")),
+            "true",
+            "{sql}"
+        );
+    }
+    // Out of a cast the element is implicit, so a `COLLATE` beats it; out of a constructor the
+    // `COLLATE` inside it stays explicit.
+    let unicode = "SYSTEM.BUILTIN.UNICODE";
+    for sql in [
+        format!("{cast_map}['k']"),
+        "CAST(array('A') AS ARRAY<STRING COLLATE UTF8_LCASE>)[0]".to_owned(),
+        "map('k', 'A')['k']".to_owned(),
+    ] {
+        let call = format!("SELECT collation(concat({sql}, collate('a','UNICODE')))");
+        assert_eq!(one(&call), unicode, "{sql}");
+    }
+    for sql in [
+        "map('k', collate('A','UTF8_LCASE'))['k']",
+        "array(collate('A','UTF8_LCASE'))[0]",
+    ] {
+        let call = format!("SELECT collation(concat({sql}, collate('a','UNICODE')))");
+        assert_eq!(class(&call), ErrorClass::CollationMismatchExplicit, "{sql}");
+    }
+}
+
+/// A written cast to a collated string is implicit, and default when it casts no string
+/// (Spark 4.2.0 runs).
+#[test]
+fn a_cast_to_a_collation_is_implicit() {
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST('x' AS STRING COLLATE UNICODE), collate('a','UTF8_LCASE')))"
+        ),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // Two implicit collations: none (Spark prints `null`).
+    assert_eq!(
+        one(
+            "SELECT typeof(concat(CAST('x' AS STRING COLLATE UNICODE), CAST('y' AS STRING COLLATE UTF8_LCASE)))"
+        ),
+        "string collate null"
+    );
+    assert_eq!(
+        one("SELECT CAST(CAST('A' AS STRING COLLATE UTF8_LCASE) = 'a' AS STRING)"),
+        "true"
+    );
+    // A cast of a number is default: another default makes none, an implicit one wins.
+    assert_eq!(
+        class("SELECT CAST(1 AS STRING COLLATE UTF8_LCASE) = 'a'"),
+        ErrorClass::IndeterminateCollationInExpression
+    );
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST(1 AS STRING COLLATE UTF8_LCASE), CAST('x' AS STRING COLLATE UNICODE)))"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
 }
