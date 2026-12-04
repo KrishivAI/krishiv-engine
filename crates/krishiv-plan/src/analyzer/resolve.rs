@@ -264,6 +264,9 @@ pub(super) struct Resolver<'a> {
     pub(super) declared: HashMap<AttrId, Arc<str>>,
     /// The attributes that carry a column comment, by id (Spark's `comment` field metadata; see `comments`).
     pub(super) comments: HashMap<AttrId, Arc<str>>,
+    /// The attributes that hold one `session_window` range per row (Spark's `spark.sessionWindow` column
+    /// metadata), by id: see `refuse_session_range`.
+    pub(super) session_ranges: std::collections::HashSet<AttrId>,
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
@@ -279,6 +282,7 @@ type Resolved = (
     Option<super::prefix::PrefixEntry>,
     bool,
     (std::collections::HashSet<u64>, bool),
+    bool,
 );
 
 pub(super) fn resolve(
@@ -328,6 +332,7 @@ pub(super) fn resolve(
         built_ids: std::collections::HashSet::new(),
         declared: HashMap::new(),
         comments: HashMap::new(),
+        session_ranges: std::collections::HashSet::new(),
         saw_hint: false,
     };
     // Fresh ids start past every id the input already holds (a plan that
@@ -354,6 +359,7 @@ pub(super) fn resolve(
     // What the hints read, before they are dropped (P3-T062 review r-m1).
     // Both passes walk the whole plan, so a plan that resolved no hint skips them (a debug build checks
     // that the flag agrees with the walk).
+    let single_partition = r.saw_hint && super::hints::single_partition(&rel.plan);
     let (hinted, root, warnings) = if r.saw_hint {
         let hinted = super::reads::hint_reads(&rel.plan);
         // Hints name relations of their resolved subtree.
@@ -409,6 +415,7 @@ pub(super) fn resolve(
         entry,
         r.warm_started,
         hinted,
+        single_partition,
     ))
 }
 

@@ -3,17 +3,26 @@
 //! `json_array_length` (top-level array length) and `json_object_keys`
 //! (top-level object keys).
 //!
-//! Paths are Spark's JSONPath: `$`, `.field`, `['quoted']`, `["quoted"]`,
-//! `[index]` and the `[*]` wildcard. Anything else (including a path that
-//! does not start with `$`) matches nothing, and no match is a SQL `NULL`,
-//! as Spark returns `NULL` for a bad path. One match renders as the value
-//! (strings bare, anything else compact JSON); several matches (only a
-//! `[*]` step can branch) render as a JSON array of the matches.
+//! All three read with the lexer flags of Spark's shared Jackson factory
+//! ([`LexerFlags::path_functions`]): single-quoted strings and unescaped
+//! control characters are allowed, nothing else beyond JSON. Malformed text
+//! is a SQL `NULL`; only the first JSON value is read.
+//!
+//! Paths are Spark's `JsonPathParser` grammar ([`parse_path`]) and the lookup
+//! is its `GetJsonObjectEvaluator`, a single streaming pass that writes the
+//! matches as it reads (Spark 4.2.0 and 4.3.0 agree; the expected values in
+//! the tests are from a 4.3.0 run). Its rules are Hive's:
+//!
+//! * a string matched with no `[*]` before it is written bare, anything else
+//!   as compact JSON (a number as Jackson prints the parsed value);
+//! * a matched `null` object field is no match; a `null` array element is the
+//!   text `null`;
+//! * `[*]` writes an array of its matches, but a single match loses the
+//!   brackets, and two adjacent `[*]` steps flatten one level of arrays;
+//! * a field name matches its first occurrence that yields a match.
 //!
 //! The structural queries need no path: a top-level array's length, or a
-//! top-level object's keys in document order. Malformed text and a value
-//! of the wrong shape are `NULL`. Like `from_json`, only the first JSON
-//! value is read; anything after it is ignored.
+//! top-level object's keys in document order.
 
 use std::sync::Arc;
 
@@ -24,27 +33,18 @@ use arrow_schema::{DataType as ArrowType, Field};
 use krishiv_common::error::KrishivError;
 
 use super::parse::{Error as ParseError, Lexer, LexerFlags, RawKey, RawStr, Token};
-use super::write::push_quoted;
+use super::write::{push_quoted, push_quoted_escaping_surrogates};
 
 /// Looks `path` up in each row's JSON text.
 pub fn get_json_object(json: &StringArray, path: &StringArray) -> ArrayRef {
-    let flags = LexerFlags::strict();
+    let flags = LexerFlags::path_functions();
     let mut out = Vec::with_capacity(json.len());
     for i in 0..json.len() {
         let value = if json.is_null(i) || path.is_null(i) {
             None
         } else {
-            let steps = parse_path(path.value(i));
-            match steps {
-                None => None,
-                Some(steps) => {
-                    let mut lexer = Lexer::new(json.value(i), flags);
-                    match select(&mut lexer, &steps) {
-                        Ok(matches) => render_matches(&matches),
-                        Err(_) => None,
-                    }
-                }
-            }
+            parse_path(path.value(i))
+                .and_then(|steps| lookup(Lexer::new(json.value(i), flags), &steps))
         };
         out.push(value);
     }
@@ -53,7 +53,7 @@ pub fn get_json_object(json: &StringArray, path: &StringArray) -> ArrayRef {
 
 /// The length of each row's top-level JSON array (`NULL` otherwise).
 pub fn json_array_length(json: &StringArray) -> ArrayRef {
-    let flags = LexerFlags::strict();
+    let flags = LexerFlags::path_functions();
     let mut out = Int32Builder::new();
     for i in 0..json.len() {
         if json.is_null(i) {
@@ -72,7 +72,7 @@ pub fn json_array_length(json: &StringArray) -> ArrayRef {
 /// The keys of each row's top-level JSON object (`NULL` otherwise).
 pub fn json_object_keys(json: &StringArray) -> Result<ArrayRef, KrishivError> {
     use krishiv_common::error::InternalError;
-    let flags = LexerFlags::strict();
+    let flags = LexerFlags::path_functions();
     let mut items = StringViewBuilder::new();
     let mut offsets = vec![0_i32];
     let mut valid = Vec::with_capacity(json.len());
@@ -136,91 +136,471 @@ pub(super) enum Step {
     Index(usize),
     /// `[*]`.
     Wildcard,
+    /// `.*` or `['*']`: Spark parses it, and it matches nothing.
+    AnyKey,
 }
 
-/// Parses a JSONPath; `None` for a bad path.
+/// Parses a JSONPath as Spark's `JsonPathParser` does; `None` for a bad path.
+///
+/// The grammar is a Scala `RegexParsers` one, which fixes where white space may
+/// stand: before a multi-character literal (`.*`, `['`, `']`), before a name
+/// or an index, and at the end of the path; not before `$`, `.`, `[`, `*` or
+/// `]`. A name is everything up to the next `.` or `[` (or `'` in brackets),
+/// with no escapes, so trailing spaces belong to it.
 pub(super) fn parse_path(path: &str) -> Option<Vec<Step>> {
-    let bytes = path.as_bytes();
-    if bytes.first() != Some(&b'$') {
+    let mut rest = path.strip_prefix('$')?;
+    let mut steps = Vec::new();
+    while let Some((step, after)) = path_step(rest) {
+        steps.push(step);
+        rest = after;
+    }
+    skip_space(rest).is_empty().then_some(steps)
+}
+
+/// `text` without the leading characters of Java's `\s`.
+fn skip_space(text: &str) -> &str {
+    text.trim_start_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r'])
+}
+
+/// The step at the start of `text` and what follows it: the alternatives in
+/// Spark's order (wildcard, `.name`, `['name']`, `[subscript]`).
+fn path_step(text: &str) -> Option<(Step, &str)> {
+    let spaced = skip_space(text);
+    if let Some(rest) = spaced
+        .strip_prefix(".*")
+        .or_else(|| spaced.strip_prefix("['*']"))
+    {
+        return Some((Step::AnyKey, rest));
+    }
+    if let Some(after_dot) = text.strip_prefix('.') {
+        let name = skip_space(after_dot);
+        let end = name.find(['.', '[']).unwrap_or(name.len());
+        let (name, rest) = name.split_at(end);
+        return (!name.is_empty()).then(|| (Step::Field(name.to_owned()), rest));
+    }
+    if let Some(quoted) = spaced.strip_prefix("['") {
+        let name = skip_space(quoted);
+        let end = name.find('\'')?;
+        let (name, rest) = name.split_at(end);
+        if !name.is_empty()
+            && let Some(rest) = skip_space(rest).strip_prefix("']")
+        {
+            return Some((Step::Field(name.to_owned()), rest));
+        }
+    }
+    let inner = text.strip_prefix('[')?;
+    if let Some(rest) = inner.strip_prefix("*]") {
+        return Some((Step::Wildcard, rest));
+    }
+    let digits = skip_space(inner);
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    let (digits, rest) = digits.split_at(end);
+    // Spark reads the index as a `long`; a larger one does not parse.
+    let index = digits.parse::<i64>().ok()?;
+    let rest = rest.strip_prefix(']')?;
+    Some((Step::Index(usize::try_from(index).ok()?), rest))
+}
+
+/// How matches are written, set by the `[*]` steps passed on the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Style {
+    /// No `[*]` yet: a matched string is written bare.
+    Raw,
+    /// Below a `[*]`: JSON text.
+    Quoted,
+    /// Below two adjacent `[*]`: JSON text, a matched array's elements alone.
+    Flatten,
+}
+
+/// The output of one lookup, separating values as Jackson's generator does: a
+/// comma inside an array, a space between two values at the root.
+struct Generator {
+    text: String,
+    /// The values written in each open array; the first entry is the root's.
+    counts: Vec<usize>,
+    /// The result's generator writes UTF-8, which Jackson escapes a character
+    /// outside the Basic Multilingual Plane in (`\\uD83D\\uDE00`) when copying
+    /// a string; the buffer behind a `[*]` writes it as it is.
+    utf8: bool,
+}
+
+impl Generator {
+    fn new(utf8: bool) -> Self {
+        Self {
+            text: String::new(),
+            counts: vec![0],
+            utf8,
+        }
+    }
+
+    /// The separator before the next value.
+    fn separate(&mut self) {
+        let nested = self.counts.len() > 1;
+        if let Some(count) = self.counts.last_mut() {
+            if *count > 0 {
+                self.text.push(if nested { ',' } else { ' ' });
+            }
+            *count = count.saturating_add(1);
+        }
+    }
+
+    fn start_array(&mut self) {
+        self.separate();
+        self.text.push('[');
+        self.counts.push(0);
+    }
+
+    fn end_array(&mut self) {
+        self.counts.pop();
+        self.text.push(']');
+    }
+
+    /// One value already written as text.
+    fn value(&mut self, text: &str) {
+        self.separate();
+        self.text.push_str(text);
+    }
+}
+
+/// The text `steps` selects in the first value of the lexer's document;
+/// `None` (a SQL `NULL`) for no match or malformed text.
+fn lookup(mut lexer: Lexer<'_>, steps: &[Step]) -> Option<String> {
+    // Jackson refuses a root number that is not followed by white space.
+    let mut ahead = lexer;
+    if let Ok(Some(Token::Num(..))) = ahead.next()
+        && ahead
+            .text()
+            .as_bytes()
+            .get(ahead.pos)
+            .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+    {
         return None;
     }
-    let mut steps = Vec::new();
-    let mut i = 1_usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'.' => {
-                i = i.saturating_add(1);
-                let start = i;
-                while i < bytes.len() && !matches!(bytes[i], b'.' | b'[') {
-                    i = i.saturating_add(1);
-                }
-                if start == i {
-                    return None;
-                }
-                let name = core::str::from_utf8(bytes.get(start..i)?).ok()?;
-                steps.push(Step::Field(name.to_owned()));
-            }
-            b'[' => {
-                i = i.saturating_add(1);
-                if bytes.get(i) == Some(&b'*') {
-                    i = i.saturating_add(1);
-                    if bytes.get(i) != Some(&b']') {
-                        return None;
-                    }
-                    i = i.saturating_add(1);
-                    steps.push(Step::Wildcard);
-                    continue;
-                }
-                let quote = bytes.get(i).copied()?;
-                if quote == b'\'' || quote == b'"' {
-                    let raw = quoted(bytes, i, quote)?;
-                    let value = RawStr { raw, quote }.unescape(false)?;
-                    i = i.saturating_add(raw.len());
-                    if bytes.get(i) != Some(&b']') {
-                        return None;
-                    }
-                    i = i.saturating_add(1);
-                    steps.push(Step::Field(value));
+    let mut out = Generator::new(true);
+    evaluate(&mut lexer, &mut out, Style::Raw, steps, 0)
+        .ok()?
+        .then_some(out.text)
+}
+
+/// Reads the value at the cursor (`depth` containers deep), writing what
+/// `steps` selects in it to `out`; whether anything matched.
+fn evaluate(
+    lexer: &mut Lexer<'_>,
+    out: &mut Generator,
+    style: Style,
+    steps: &[Step],
+    depth: usize,
+) -> Result<bool, ParseError> {
+    if depth > super::parse::MAX_JSON_DEPTH {
+        return Err(ParseError::TooDeep);
+    }
+    let Some(first) = lexer.peek()? else {
+        return Err(ParseError::Malformed);
+    };
+    let deeper = depth.saturating_add(1);
+    match (first, steps.split_first()) {
+        (Token::Str(raw), None) if style == Style::Raw => {
+            lexer.next()?;
+            let text = lexer.unescape(raw).ok_or(ParseError::Malformed)?;
+            // Written as is, with no separator.
+            out.text.push_str(&text);
+            Ok(true)
+        }
+        (Token::OpenBracket, None) if style == Style::Flatten => {
+            lexer.next()?;
+            let mut matched = false;
+            elements(lexer, |lexer, _| {
+                matched |= evaluate(lexer, out, style, steps, deeper)?;
+                Ok(())
+            })?;
+            Ok(matched)
+        }
+        (_, None) => {
+            out.separate();
+            copy(lexer, &mut out.text, out.utf8, depth)?;
+            Ok(true)
+        }
+        (Token::OpenBrace, Some((Step::Field(want), rest))) => {
+            lexer.next()?;
+            evaluate_object(lexer, out, style, want, rest, deeper)
+        }
+        (Token::OpenBracket, Some((Step::Wildcard, rest))) => {
+            lexer.next()?;
+            evaluate_wildcard(lexer, out, style, rest, deeper)
+        }
+        (Token::OpenBracket, Some((Step::Index(want), rest))) => {
+            lexer.next()?;
+            // An index before a `[*]` yields several matches.
+            let style = match rest.first() {
+                Some(Step::Wildcard) => Style::Quoted,
+                _ => style,
+            };
+            let mut matched = false;
+            elements(lexer, |lexer, index| {
+                if index == *want {
+                    matched = evaluate(lexer, out, style, rest, deeper)?;
+                    Ok(())
                 } else {
-                    let start = i;
-                    while bytes.get(i).copied().is_some_and(|b| b.is_ascii_digit()) {
-                        i = i.saturating_add(1);
-                    }
-                    if start == i || bytes.get(i) != Some(&b']') {
-                        return None;
-                    }
-                    let index: usize = core::str::from_utf8(bytes.get(start..i)?)
-                        .ok()?
-                        .parse()
-                        .ok()?;
-                    i = i.saturating_add(1);
-                    steps.push(Step::Index(index));
+                    lexer.skip_value_at(deeper)
                 }
-            }
-            _ => return None,
+            })?;
+            Ok(matched)
+        }
+        _ => {
+            lexer.skip_value_at(depth)?;
+            Ok(false)
         }
     }
-    Some(steps)
 }
 
-/// The quoted string at `i` (which is its quote), with its quotes.
-fn quoted(bytes: &[u8], i: usize, quote: u8) -> Option<&str> {
-    let mut j = i.saturating_add(1);
+/// [`evaluate`] for the field `want` of the object whose `{` was just read.
+#[inline(never)]
+fn evaluate_object(
+    lexer: &mut Lexer<'_>,
+    out: &mut Generator,
+    style: Style,
+    want: &str,
+    rest: &[Step],
+    depth: usize,
+) -> Result<bool, ParseError> {
+    let mut matched = false;
+    if lexer.eat(Token::CloseBrace)? {
+        return Ok(matched);
+    }
     loop {
-        match bytes.get(j).copied()? {
-            b if b == quote => {
-                let end = j.saturating_add(1);
-                return core::str::from_utf8(bytes.get(i..end)?).ok();
-            }
-            b'\\' => {
-                j = j.saturating_add(2);
-            }
-            _ => j = j.saturating_add(1),
+        // A key with a lone surrogate equals no path name.
+        let hit = match lexer.raw_key()? {
+            RawKey::Quoted(raw) => lexer.unescape(raw).is_some_and(|name| name == want),
+            RawKey::Bare(word) => word == want,
+        };
+        lexer.skip_trivia()?;
+        if !lexer.eat(Token::Colon)? {
+            return Err(ParseError::Malformed);
+        }
+        if hit && !matched && lexer.peek()? != Some(Token::Null) {
+            matched = evaluate(lexer, out, style, rest, depth)?;
+        } else {
+            lexer.skip_value_at(depth)?;
+        }
+        lexer.skip_trivia()?;
+        if lexer.eat(Token::Comma)? {
+            continue;
+        }
+        if lexer.eat(Token::CloseBrace)? {
+            return Ok(matched);
+        }
+        return Err(ParseError::Malformed);
+    }
+}
+
+/// [`evaluate`] for `[*]` over the array whose `[` was just read.
+#[inline(never)]
+fn evaluate_wildcard(
+    lexer: &mut Lexer<'_>,
+    out: &mut Generator,
+    style: Style,
+    rest: &[Step],
+    depth: usize,
+) -> Result<bool, ParseError> {
+    let mut matched = false;
+    // `[*][*]`: one array of the matches below this level's elements.
+    if let Some((Step::Wildcard, rest)) = rest.split_first() {
+        out.start_array();
+        elements(lexer, |lexer, _| {
+            matched |= evaluate(lexer, out, Style::Flatten, rest, depth)?;
+            Ok(())
+        })?;
+        out.end_array();
+        return Ok(matched);
+    }
+    if style == Style::Quoted {
+        out.start_array();
+        elements(lexer, |lexer, _| {
+            matched |= evaluate(lexer, out, style, rest, depth)?;
+            Ok(())
+        })?;
+        out.end_array();
+        return Ok(matched);
+    }
+    // The first `[*]`: buffer the matches, and drop the brackets around a
+    // single one.
+    let below = match style {
+        Style::Flatten => Style::Flatten,
+        Style::Raw | Style::Quoted => Style::Quoted,
+    };
+    let mut buffer = Generator::new(false);
+    let mut matches = 0_usize;
+    buffer.start_array();
+    elements(lexer, |lexer, _| {
+        if evaluate(lexer, &mut buffer, below, rest, depth)? {
+            matches = matches.saturating_add(1);
+        }
+        Ok(())
+    })?;
+    buffer.end_array();
+    let text = buffer.text.as_str();
+    match matches {
+        0 => Ok(false),
+        1 => {
+            let inner = text
+                .strip_prefix('[')
+                .and_then(|t| t.strip_suffix(']'))
+                .unwrap_or(text);
+            out.value(inner);
+            Ok(true)
+        }
+        _ => {
+            out.value(text);
+            Ok(true)
         }
     }
 }
 
-/// One matched value, owned (only matches are materialized).
+/// Calls `each` at every element (with its index) of the array whose `[` was
+/// just read; `each` reads the element.
+fn elements<'a>(
+    lexer: &mut Lexer<'a>,
+    mut each: impl FnMut(&mut Lexer<'a>, usize) -> Result<(), ParseError>,
+) -> Result<(), ParseError> {
+    if lexer.eat(Token::CloseBracket)? {
+        return Ok(());
+    }
+    let mut index = 0_usize;
+    loop {
+        each(lexer, index)?;
+        index = index.saturating_add(1);
+        lexer.skip_trivia()?;
+        if lexer.eat(Token::Comma)? {
+            continue;
+        }
+        if lexer.eat(Token::CloseBracket)? {
+            return Ok(());
+        }
+        return Err(ParseError::Malformed);
+    }
+}
+
+/// Copies the value at the cursor into `text` as compact JSON, as Jackson's
+/// `copyCurrentStructure` writes it.
+fn copy(
+    lexer: &mut Lexer<'_>,
+    text: &mut String,
+    utf8: bool,
+    depth: usize,
+) -> Result<(), ParseError> {
+    if depth > super::parse::MAX_JSON_DEPTH {
+        return Err(ParseError::TooDeep);
+    }
+    match lexer.next()? {
+        Some(Token::Null) => text.push_str("null"),
+        Some(Token::Bool(true)) => text.push_str("true"),
+        Some(Token::Bool(false)) => text.push_str("false"),
+        Some(Token::Num(raw, _)) => text.push_str(&render_number(raw)),
+        Some(Token::Str(raw)) => copy_string(lexer, raw, text, utf8)?,
+        Some(Token::OpenBracket) => return copy_array(lexer, text, utf8, depth.saturating_add(1)),
+        Some(Token::OpenBrace) => return copy_object(lexer, text, utf8, depth.saturating_add(1)),
+        None | Some(_) => return Err(ParseError::Malformed),
+    }
+    Ok(())
+}
+
+/// [`copy`] for a string value or an object key.
+fn copy_string(
+    lexer: &Lexer<'_>,
+    raw: RawStr<'_>,
+    text: &mut String,
+    utf8: bool,
+) -> Result<(), ParseError> {
+    if utf8 {
+        let units = raw.utf16().ok_or(ParseError::Malformed)?;
+        push_quoted_escaping_surrogates(&units, text);
+    } else {
+        push_quoted(&lexer.unescape(raw).ok_or(ParseError::Malformed)?, text);
+    }
+    Ok(())
+}
+
+/// [`copy`] for the array whose `[` was just read. Its own function so that
+/// the frames of the walk, up to `MAX_JSON_DEPTH` (1000) deep, fit the 2 MiB
+/// stack of a test or worker thread, also in sanitizer and debug builds.
+#[inline(never)]
+fn copy_array(
+    lexer: &mut Lexer<'_>,
+    text: &mut String,
+    utf8: bool,
+    depth: usize,
+) -> Result<(), ParseError> {
+    text.push('[');
+    elements(lexer, |lexer, index| {
+        if index > 0 {
+            text.push(',');
+        }
+        copy(lexer, text, utf8, depth)
+    })?;
+    text.push(']');
+    Ok(())
+}
+
+/// [`copy`] for the object whose `{` was just read (see [`copy_array`]).
+#[inline(never)]
+fn copy_object(
+    lexer: &mut Lexer<'_>,
+    text: &mut String,
+    utf8: bool,
+    depth: usize,
+) -> Result<(), ParseError> {
+    text.push('{');
+    if !lexer.eat(Token::CloseBrace)? {
+        loop {
+            match lexer.raw_key()? {
+                RawKey::Quoted(raw) => copy_string(lexer, raw, text, utf8)?,
+                RawKey::Bare(word) => push_quoted(word, text),
+            }
+            lexer.skip_trivia()?;
+            if !lexer.eat(Token::Colon)? {
+                return Err(ParseError::Malformed);
+            }
+            text.push(':');
+            copy(lexer, text, utf8, depth)?;
+            lexer.skip_trivia()?;
+            if lexer.eat(Token::Comma)? {
+                text.push(',');
+                continue;
+            }
+            if lexer.eat(Token::CloseBrace)? {
+                break;
+            }
+            return Err(ParseError::Malformed);
+        }
+    }
+    text.push('}');
+    Ok(())
+}
+
+/// A captured number as Jackson renders the parsed value: a floating-point
+/// number as Java's `Double.toString` (an overflow as the quoted infinity),
+/// an integer as written, except that `-0` is `0` (a huge integer stays
+/// exact, as Jackson's `BigInteger` does).
+fn render_number(raw: &str) -> String {
+    if raw.bytes().any(|b| b == b'.' || b == b'e' || b == b'E')
+        && let Some(v) = crate::text::java_parse_double(raw)
+    {
+        let text = crate::text::java_double_string(v);
+        return if v.is_finite() {
+            text
+        } else {
+            format!("\"{text}\"")
+        };
+    }
+    if raw == "-0" {
+        return "0".to_owned();
+    }
+    raw.to_owned()
+}
+
+/// One value, owned (`JSON_TABLE`'s row texts).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Owned {
     /// JSON `null`.
@@ -235,194 +615,6 @@ pub(super) enum Owned {
     Array(Vec<Owned>),
     /// An object.
     Object(Vec<(String, Owned)>),
-}
-
-impl Owned {
-    /// Renders the value (strings bare, anything else compact JSON).
-    fn render_bare(&self) -> String {
-        match self {
-            Self::Str(s) => s.clone(),
-            other => {
-                let mut text = String::new();
-                other.render(&mut text);
-                text
-            }
-        }
-    }
-
-    /// Renders the value as compact JSON. Numbers render as Jackson
-    /// renders the parsed value: a floating-point number as Java's
-    /// `Double.toString` (`1.0e2` reads `100.0`), an integral number as
-    /// written.
-    fn render(&self, text: &mut String) {
-        match self {
-            Self::Null => text.push_str("null"),
-            Self::Bool(true) => text.push_str("true"),
-            Self::Bool(false) => text.push_str("false"),
-            Self::Num(raw) => text.push_str(&render_number(raw)),
-            Self::Str(s) => push_quoted(s, text),
-            Self::Array(items) => {
-                text.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        text.push(',');
-                    }
-                    item.render(text);
-                }
-                text.push(']');
-            }
-            Self::Object(fields) => {
-                text.push('{');
-                for (i, (name, value)) in fields.iter().enumerate() {
-                    if i > 0 {
-                        text.push(',');
-                    }
-                    push_quoted(name, text);
-                    text.push(':');
-                    value.render(text);
-                }
-                text.push('}');
-            }
-        }
-    }
-}
-
-/// A captured number as Jackson renders it: floating-point numbers as
-/// Java's `Double.toString`, integral numbers as written (a huge integral
-/// stays exact, as Jackson's `BigInteger` does).
-fn render_number(raw: &str) -> String {
-    if raw.bytes().any(|b| b == b'.' || b == b'e' || b == b'E')
-        && let Some(v) = crate::text::java_parse_double(raw)
-    {
-        return crate::text::java_double_string(v);
-    }
-    raw.to_owned()
-}
-
-/// Renders matches: none is `NULL`, one is the value (a matched JSON
-/// `null` is a SQL `NULL`), several are a JSON array of the non-null
-/// matches.
-fn render_matches(matches: &[Owned]) -> Option<String> {
-    let mut live = matches.iter().filter(|m| !matches!(m, Owned::Null));
-    match (live.next(), live.next()) {
-        (None, _) => None,
-        (Some(one), None) => Some(one.render_bare()),
-        (Some(first), Some(second)) => {
-            let mut text = String::from("[");
-            first.render(&mut text);
-            text.push(',');
-            second.render(&mut text);
-            for m in live {
-                text.push(',');
-                m.render(&mut text);
-            }
-            text.push(']');
-            Some(text)
-        }
-    }
-}
-
-/// The values `steps` selects in the value at the cursor.
-fn select(lexer: &mut Lexer<'_>, steps: &[Step]) -> Result<Vec<Owned>, ParseError> {
-    if steps.is_empty() {
-        return Ok(vec![capture(lexer, 0)?]);
-    }
-    let (step, rest) = (&steps[0], &steps[1..]);
-    match lexer.peek()? {
-        None => Err(ParseError::Malformed),
-        Some(Token::Null) => {
-            lexer.next()?;
-            Ok(Vec::new())
-        }
-        Some(Token::OpenBrace) => select_object(lexer, step, rest),
-        Some(Token::OpenBracket) => select_array(lexer, step, rest),
-        Some(_) => {
-            lexer.skip_value()?;
-            Ok(Vec::new())
-        }
-    }
-}
-
-/// The values `step` selects in the object at the cursor.
-fn select_object(
-    lexer: &mut Lexer<'_>,
-    step: &Step,
-    rest: &[Step],
-) -> Result<Vec<Owned>, ParseError> {
-    lexer.next()?;
-    let mut out = Vec::new();
-    if lexer.eat(Token::CloseBrace)? {
-        return Ok(out);
-    }
-    // A named field matches only its first occurrence, as Jackson's field
-    // lookup does; a wildcard matches every value.
-    let mut matched = false;
-    loop {
-        let name = match lexer.raw_key()? {
-            RawKey::Quoted(raw) => lexer.unescape(raw).ok_or(ParseError::Malformed)?,
-            RawKey::Bare(word) => word.to_owned(),
-        };
-        lexer.skip_trivia()?;
-        if !lexer.eat(Token::Colon)? {
-            return Err(ParseError::Malformed);
-        }
-        let hit = match step {
-            Step::Field(want) => name == *want,
-            Step::Wildcard => true,
-            Step::Index(_) => false,
-        };
-        if hit && (matches!(step, Step::Wildcard) || !matched) {
-            matched = true;
-            out.extend(select(lexer, rest)?);
-        } else {
-            lexer.skip_value()?;
-        }
-        lexer.skip_trivia()?;
-        if lexer.eat(Token::Comma)? {
-            continue;
-        }
-        if lexer.eat(Token::CloseBrace)? {
-            break;
-        }
-        return Err(ParseError::Malformed);
-    }
-    Ok(out)
-}
-
-/// The values `step` selects in the array at the cursor.
-fn select_array(
-    lexer: &mut Lexer<'_>,
-    step: &Step,
-    rest: &[Step],
-) -> Result<Vec<Owned>, ParseError> {
-    lexer.next()?;
-    let mut out = Vec::new();
-    if lexer.eat(Token::CloseBracket)? {
-        return Ok(out);
-    }
-    let mut index = 0_usize;
-    loop {
-        let hit = match step {
-            Step::Index(want) => index == *want,
-            Step::Wildcard => true,
-            Step::Field(_) => false,
-        };
-        if hit {
-            out.extend(select(lexer, rest)?);
-        } else {
-            lexer.skip_value()?;
-        }
-        index = index.saturating_add(1);
-        lexer.skip_trivia()?;
-        if lexer.eat(Token::Comma)? {
-            continue;
-        }
-        if lexer.eat(Token::CloseBracket)? {
-            break;
-        }
-        return Err(ParseError::Malformed);
-    }
-    Ok(out)
 }
 
 /// The value at the cursor, materialized, nested `depth` deep.
@@ -531,7 +723,10 @@ fn object_keys(lexer: &mut Lexer<'_>) -> Result<Vec<String>, ParseError> {
     }
     loop {
         let key = match lexer.raw_key()? {
-            RawKey::Quoted(raw) => lexer.unescape(raw).ok_or(ParseError::Malformed)?,
+            // Java writes a lone surrogate as `?` when Spark encodes the key.
+            RawKey::Quoted(raw) => char::decode_utf16(raw.utf16().ok_or(ParseError::Malformed)?)
+                .map(|c| c.unwrap_or('?'))
+                .collect(),
             RawKey::Bare(word) => word.to_owned(),
         };
         keys.push(key);
