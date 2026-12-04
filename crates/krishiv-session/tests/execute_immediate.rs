@@ -373,10 +373,10 @@ fn values_keep_their_type_and_their_own_token() {
         ),
         [["map<int,string>", "{1 -> one, 2 -> two}"]]
     );
-    // Types the text cannot carry exactly are refused.
+    // A struct binds as its constructor too, keeping Spark's field name.
     assert_eq!(
-        class(&s, "EXECUTE IMMEDIATE 'SELECT ?' USING STRUCT(1)"),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+        rows(&s, "EXECUTE IMMEDIATE 'SELECT typeof(?)' USING STRUCT(1)"),
+        [["struct<col1:int>"]]
     );
 }
 
