@@ -13,9 +13,9 @@
 //! for `from_json`; `DROPMALFORMED` is rejected with
 //! `PARSE_MODE_UNSUPPORTED`). A `locale` other than `en-US` is refused
 //! ([`check_locale`]). Unknown options are ignored, as Spark's reader
-//! ignores them, and the file options (`multiLine`,
-//! `columnNameOfCorruptRecord`, `samplingRatio`, `timeFormat`, ...) have no
-//! scalar meaning and are ignored. Every boolean option, the ignored
+//! ignores them, and the file options (`multiLine`, `samplingRatio`, ...)
+//! have no scalar meaning and are ignored. `columnNameOfCorruptRecord` names
+//! the `from_json` column that receives a malformed record's text. Every boolean option, the ignored
 //! `multiLine`, `pretty`, `writeNonAsciiCharacterAsCodePoint` and
 //! `useUnsafeRow` included, must be `true` or `false` in any case
 //! ([`crate::text::option_to_boolean`]), as Spark builds `JSONOptions`.
@@ -110,6 +110,12 @@ pub struct JsonOptions {
     pub allow_non_numeric_numbers: bool,
     /// `sortKeys` (a `to_json` writer flag).
     pub sort_keys: bool,
+    /// `pretty` (a `to_json` writer flag): Jackson's default pretty printer
+    /// (two-space indented objects, `" : "`, arrays on one line as `[ 1, 2 ]`).
+    pub pretty: bool,
+    /// `writeNonAsciiCharacterAsCodePoint` (a `to_json` writer flag): every
+    /// character past U+007F is written as `\uXXXX` UTF-16 escapes.
+    pub escape_non_ascii: bool,
     /// `ignoreNullFields` (a `to_json` writer flag, Spark's default):
     /// struct fields that are `NULL` are not written.
     pub ignore_null_fields: bool,
@@ -128,9 +134,29 @@ pub struct JsonOptions {
     /// every digit (a `from_json` reader flag set from the
     /// profile); 4.3 (`false`, the default) keeps nine.
     pub time_micros_only: bool,
+    /// Without a `dateFormat`, a date text the default grammar does not read
+    /// is read as a day count (Spark's fallback, on unless
+    /// `enableDateTimeParsingFallback` is `false`).
+    pub date_default_fallback: bool,
+    /// `columnNameOfCorruptRecord` (a `from_json` reader flag): the top-level
+    /// struct field of exactly this name is not read from the document; it is
+    /// the raw text of a malformed record and `NULL` otherwise. `None` is
+    /// Spark's default name, [`DEFAULT_CORRUPT_COLUMN`].
+    pub corrupt_column: Option<String>,
 }
 
+/// Spark's default of `spark.sql.columnNameOfCorruptRecord`.
+pub const DEFAULT_CORRUPT_COLUMN: &str = "_corrupt_record";
+
 impl JsonOptions {
+    /// The corrupt-record column's name.
+    #[must_use]
+    pub fn corrupt_column_name(&self) -> &str {
+        self.corrupt_column
+            .as_deref()
+            .unwrap_or(DEFAULT_CORRUPT_COLUMN)
+    }
+
     /// The defaults (no options argument).
     #[must_use]
     pub fn new() -> Self {
@@ -140,6 +166,7 @@ impl JsonOptions {
             allow_single_quotes: true,
             allow_non_numeric_numbers: true,
             ignore_null_fields: true,
+            date_default_fallback: true,
             ..Self::default()
         }
     }
@@ -208,7 +235,11 @@ impl JsonOptions {
         }
         for (name, value) in options {
             match name.to_ascii_lowercase().as_str() {
-                "enabledatetimeparsingfallback" => out.datetime_fallback = flag(name, value)?,
+                "enabledatetimeparsingfallback" => {
+                    out.datetime_fallback = flag(name, value)?;
+                    out.date_default_fallback = out.datetime_fallback;
+                }
+                "columnnameofcorruptrecord" => out.corrupt_column = Some(value.clone()),
                 "dateformat" if legacy => {
                     out.date_format = Some(DateTimePattern::new_fast(value));
                     out.date_output = Some(DateTimePattern::new_fast(value));
@@ -260,28 +291,18 @@ impl JsonOptions {
                 "multiline" | "useunsaferow" => {
                     flag(name, value)?;
                 }
-                // `to_json` honours these two (`JacksonGenerator`: a pretty
-                // printer, `\uXXXX` past 0x7F); not implemented, so `true`
-                // is refused for a write rather than ignored. `from_json`
-                // and `schema_of_json` never write: only the value is checked.
-                "pretty" | "writenonasciicharacterascodepoint" => {
-                    if flag(name, value)? && writing {
-                        return Err(KrishivUnsupportedFeature {
-                            feature: format!("to_json with the option {name}=true"),
-                        }
-                        .into());
-                    }
-                }
+                "pretty" => out.pretty = flag(name, value)?,
+                "writenonasciicharacterascodepoint" => out.escape_non_ascii = flag(name, value)?,
                 "mode" => {
-                    out.mode = match value.trim().to_ascii_uppercase().as_str() {
-                        "PERMISSIVE" => ParseMode::Permissive,
+                    out.mode = match value.to_ascii_uppercase().as_str() {
                         "FAILFAST" => ParseMode::FailFast,
                         "DROPMALFORMED" => ParseMode::DropMalformed,
-                        _ => out.mode,
+                        // PERMISSIVE, and, as Spark's `ParseMode.fromString`, any other text.
+                        _ => ParseMode::Permissive,
                     };
                 }
-                // The file-only options (`columnNameOfCorruptRecord`,
-                // `samplingRatio`, ...) and anything unknown.
+                // The file-only options (`samplingRatio`, ...) and anything
+                // unknown.
                 _ => {}
             }
         }
@@ -335,19 +356,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn to_json_refuses_the_writer_options_it_does_not_implement() {
+    fn pretty_and_the_code_point_escape_are_writer_flags() {
         for name in ["pretty", "writeNonAsciiCharacterAsCodePoint"] {
             let on = BTreeMap::from([(name.to_owned(), "TRUE".to_owned())]);
-            let e = JsonOptions::from_map_for_write(&on, false).unwrap_err();
+            let o = JsonOptions::from_map_for_write(&on, false).unwrap();
             assert_eq!(
-                e.error_class(),
-                krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
-                "{name}"
+                (o.pretty, o.escape_non_ascii),
+                (name == "pretty", name != "pretty")
             );
-            // A read never writes; `false` is the default.
-            JsonOptions::from_map_with(&on, false).unwrap();
             let off = BTreeMap::from([(name.to_owned(), "false".to_owned())]);
-            JsonOptions::from_map_for_write(&off, false).unwrap();
+            let o = JsonOptions::from_map_for_write(&off, false).unwrap();
+            assert!(!o.pretty && !o.escape_non_ascii);
             // A value that is not a boolean fails first, as in Spark.
             let bad = BTreeMap::from([(name.to_owned(), "yes".to_owned())]);
             let e = JsonOptions::from_map_for_write(&bad, false).unwrap_err();

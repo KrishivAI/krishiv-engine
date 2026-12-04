@@ -781,6 +781,10 @@ message AggregateNode {
   repeated AggregateExpr aggregates = 3;
   repeated bool distinct = 4;
   AggregateOutput output = 5;
+  // One output row per key over the whole input (a merged partial aggregate,
+  // F-C2b); only a hash aggregate breaker runs such a plan.
+  // feature: finalize_state
+  bool unique_keys = 6;
 }
 
 enum AggregateOutput {
@@ -1158,6 +1162,35 @@ message AsOfMerge {
   // feature: as_of_join
   // The distance counts on every passing pair, in both directions (Spark's Connect form).
   bool distance_on_every_pair = 6;
+  // feature: as_of_join_sort_operands
+  // The columns the inputs sort by when they are not the as-of columns.
+  optional AsOfSortColumns sort = 7;
+  // feature: as_of_join_sort_operands
+  // Out of sort order: the left value's ANSI cast, raised on a left row whose try-mode value failed
+  // when it meets its first right row.
+  optional Residual left_cast = 8;
+  // feature: as_of_join_sort_operands
+  // Out of sort order: the right value's ANSI cast, raised on a right row whose try-mode value
+  // failed when the scan reaches it with a left row open.
+  optional Residual right_cast = 9;
+  // feature: as_of_join_local_descent
+  // Forward on TIMESTAMP values in a session time zone whose local time runs backwards: the zone's
+  // id. A left row moves on from its first passing right row while the next passing row's local
+  // date-time is strictly smaller (Spark 4.3.0's forward scan by `R - L` over local date-times).
+  optional string local_zone = 10;
+}
+
+// feature: as_of_join_sort_operands
+// The columns an as-of join's inputs sort by: Spark sorts by the operands before the comparison's
+// coercion, and the merge compares the coerced as-of columns.
+message AsOfSortColumns {
+  // feature: as_of_join_sort_operands
+  uint64 left = 1;
+  // feature: as_of_join_sort_operands
+  uint64 right = 2;
+  // feature: as_of_join_sort_operands
+  // The as-of columns are in this sort's order (each an order-keeping cast of its sort column).
+  bool monotone = 3;
 }
 
 // feature: as_of_join
@@ -1443,7 +1476,20 @@ message Expr {
     BoundColumn lambda_var = 10;
     // feature: captured_eval_mode
     EvalModeExpr eval_mode = 11;
+    // feature: finalize_state
+    FinalizeStateExpr finalize_state = 12;
   }
+}
+
+// An aggregate call's final step over one row's state columns (F-C2b): the
+// call with no arguments, its state columns (entries of the expression table)
+// and the raw argument type the states were built from. Only a whole `Project`
+// item.
+// feature: finalize_state
+message FinalizeStateExpr {
+  Function function = 1;
+  repeated uint32 columns = 2;
+  DataType raw_type = 3;
 }
 
 // An expression evaluated in ANSI mode `ansi` whatever the query's mode is: the body

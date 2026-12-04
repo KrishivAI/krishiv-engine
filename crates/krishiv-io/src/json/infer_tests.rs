@@ -5,14 +5,18 @@
 //! Spark 4.2.0 `spark-shell` run (`local[1]`; `local[*]` gives the same for
 //! one file). And the memory inference reserves for what its readers hold.
 
+use std::ops::Range;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use krishiv_common::error::{ErrorClass, KrishivError};
 
 use super::JsonFormat;
 use super::tests::{classes_of, infer, options};
+use crate::error::FormatResult;
 use crate::format::FileFormat;
 use crate::io::{FileRef, IoConfig, IoScheduler, StoreId};
+use crate::text::drive::{InferPartition, infer_partition};
 
 fn failfast(multi_line: bool) -> crate::options::FormatOptions {
     options(&serde_json::json!({
@@ -235,6 +239,219 @@ fn failfast_names_a_top_level_timestamp_ntz() {
     assert_eq!(named(&e), "TIMESTAMP_NTZ");
 }
 
+/// A runtime of four threads, as the compute runtime is for a statement.
+fn four_threads() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("runtime")
+}
+
+/// Inference over `refs` on a runtime of four threads (as the compute
+/// runtime is for a statement), so partitions infer on its blocking threads
+/// side by side.
+fn infer_threaded(
+    io: &crate::io::IoContext,
+    refs: &[FileRef],
+    o: &crate::options::FormatOptions,
+) -> Result<arrow_schema::SchemaRef, KrishivError> {
+    four_threads()
+        .block_on(JsonFormat.infer_schema(io, refs, o))
+        .map_err(|e| e.into_error("f.json"))
+}
+
+#[test]
+fn partitions_inferred_together_widen_as_one_pass_does() {
+    // 16 files: `a` turns into a double and `b` into a string only in late
+    // files, and each file has a field of its own, so a lost partition would
+    // change the schema. (Merging is order-independent; the order shows in
+    // errors, below.)
+    let files: Vec<(String, String)> = (0..16)
+        .map(|f| {
+            let mut text = String::new();
+            for r in 0..200 {
+                let a = if f == 11 && r == 7 { "1.5" } else { "1" };
+                let b = if f == 15 && r == 199 { "\"x\"" } else { "2" };
+                text.push_str(&format!("{{\"a\":{a},\"b\":{b},\"f{f}\":true}}\n"));
+            }
+            (format!("{f:02}.json"), text)
+        })
+        .collect();
+    let staged: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_bytes()))
+        .collect();
+    let (_rt, sched, refs) = stage(&staged);
+    let io = sched.context();
+    let one = options(&serde_json::json!({
+        "inferenceMaxPartitionBytes": "1000000000",
+        "inferenceMinPartitionNum": "1",
+    }));
+    let many = options(&serde_json::json!({
+        "inferenceMaxPartitionBytes": "512",
+        "inferenceOpenCostInBytes": "1",
+    }));
+    let one = infer_threaded(&io, &refs, &one).expect("one partition");
+    let many = infer_threaded(&io, &refs, &many).expect("many partitions");
+    assert_eq!(one, many);
+    let ty = |n: &str| many.field_with_name(n).expect("field").data_type().clone();
+    assert_eq!(ty("a"), arrow_schema::DataType::Float64);
+    assert_eq!(ty("b"), arrow_schema::DataType::Utf8View);
+    assert_eq!(many.fields().len(), 18);
+}
+
+#[test]
+fn the_error_is_that_of_the_first_failing_partition() {
+    // Both bad files fail FAILFAST, naming different types; the one earlier
+    // in partition order is reported however the partitions finish.
+    let mut good = String::new();
+    for _ in 0..5_000 {
+        good.push_str("{\"a\":1}\n");
+    }
+    let mut slow = good.clone();
+    slow.push_str("5\n");
+    let (_rt, sched, refs) = stage(&[
+        ("a.json", good.as_bytes()),
+        ("b.json", slow.as_bytes()),
+        ("c.json", b"\"s\"\n{\"a\":1}\n"),
+    ]);
+    let io = sched.context();
+    let o = options(&serde_json::json!({
+        "mode": "FAILFAST",
+        "inferenceMaxPartitionBytes": "100000000",
+        "inferenceOpenCostInBytes": "100000000",
+    }));
+    let e = infer_threaded(&io, &refs, &o).expect_err("FAILFAST");
+    assert_eq!(named(&e), "BIGINT");
+}
+
+#[test]
+fn inference_reserves_what_its_readers_hold() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let mut text = String::new();
+    for r in 0..100_000 {
+        text.push_str(&format!("{{\"a\":{r}}}\n"));
+    }
+    let (_rt, sched, refs) = stage(&[("a.json", text.as_bytes()), ("b.json", b"{\"a\":1}\n")]);
+    let o = options(&serde_json::json!({}));
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    infer_threaded(&io, &refs, &o).expect("infer");
+    assert_eq!(query.reserved(), 0, "everything is released");
+    let tiny = TreePool::new(&MemoryConfig {
+        limit: Some(1 << 10),
+        ..MemoryConfig::default()
+    });
+    let io = sched.context().with_memory(tiny.child("q", None));
+    let e = infer_threaded(&io, &refs, &o).expect_err("a 1 KiB pool cannot hold a chunk");
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+}
+
+#[test]
+fn several_partitions_infer_on_a_current_thread_runtime() {
+    // The caller's only thread drives the reads while the blocking pool
+    // infers: nothing may block that thread on a partition.
+    let files: Vec<(String, String)> = (0..8)
+        .map(|f| (format!("{f}.json"), format!("{{\"f{f}\":{f}}}\n")))
+        .collect();
+    let staged: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_bytes()))
+        .collect();
+    let (rt, sched, refs) = stage(&staged);
+    let io = sched.context();
+    let o = options(&serde_json::json!({
+        "inferenceMaxPartitionBytes": "1",
+        "inferenceOpenCostInBytes": "1",
+    }));
+    let schema = rt
+        .block_on(JsonFormat.infer_schema(&io, &refs, &o))
+        .expect("infer");
+    assert_eq!(schema.fields().len(), 8);
+}
+
+/// A partition that asks for its file once, noting the thread that pushes it,
+/// or panics.
+struct Probe {
+    ask: Option<FileRef>,
+    pushed_on: Option<std::thread::ThreadId>,
+    panics: bool,
+}
+
+impl InferPartition for Probe {
+    type Shared = ();
+
+    fn run(&mut self, (): &()) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+        assert!(!self.panics, "probe panic");
+        Ok(self.ask.take().map(|f| {
+            let all = 0..f.size;
+            (f, all)
+        }))
+    }
+
+    fn push(&mut self, _: &Range<u64>, _: &Bytes) -> FormatResult<()> {
+        self.pushed_on = Some(std::thread::current().id());
+        Ok(())
+    }
+
+    fn buffered_bytes(&self) -> usize {
+        0
+    }
+}
+
+#[test]
+fn a_chunk_is_pushed_on_the_blocking_pool() {
+    // A compressed chunk is inflated as it is pushed, so the push must not
+    // run on the caller's task, which every partition shares.
+    let (rt, sched, refs) = stage(&[("a", b"x")]);
+    let probe = Probe {
+        ask: refs.first().cloned(),
+        pushed_on: None,
+        panics: false,
+    };
+    let io = sched.context();
+    let done = rt
+        .block_on(infer_partition(&io, &Arc::new(()), probe))
+        .expect("probe");
+    let on = done.pushed_on.expect("pushed");
+    assert_ne!(on, std::thread::current().id());
+}
+
+#[test]
+fn a_panic_in_a_partition_is_an_error() {
+    let (rt, sched, _) = stage(&[]);
+    let probe = Probe {
+        ask: None,
+        pushed_on: None,
+        panics: true,
+    };
+    let io = sched.context();
+    let Err(e) = rt.block_on(infer_partition(&io, &Arc::new(()), probe)) else {
+        panic!("the panic is lost");
+    };
+    let e = e.into_error("f.json").to_string();
+    assert!(e.contains("schema inference failed"), "{e}");
+}
+
+#[test]
+fn without_a_runtime_a_partition_runs_on_the_callers_thread() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    let sched = IoScheduler::new(IoConfig::default());
+    let io = sched.context();
+    let shared = Arc::new(());
+    let probe = Probe {
+        ask: None,
+        pushed_on: None,
+        panics: false,
+    };
+    let mut done = std::pin::pin!(infer_partition(&io, &shared, probe));
+    let polled = done.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    assert!(matches!(polled, Poll::Ready(Ok(_))));
+}
+
 /// Inference reserves what its readers hold, at the decompressed size, for
 /// files read by lines and whole (`multiLine`): a few compressed bytes cannot
 /// be held past the query's limit.
@@ -271,4 +488,27 @@ fn inference_reserves_the_decompressed_bytes() {
             .into_error("f.json.zst");
         assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
     }
+}
+
+/// While a file read whole is decoded, its bytes and the text made of them are
+/// both held, and both are reserved.
+#[test]
+fn multi_line_inference_reserves_the_bytes_and_the_text_together() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    // Under one read, so the reader holds exactly the file.
+    let file = format!("{{\"a\":\"{}\"}}\n", "x".repeat(512 << 10));
+    let (rt, sched, files) = stage(&[("f.json", file.as_bytes())]);
+    let o = options(&serde_json::json!({"multiLine": "true"}));
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    rt.block_on(JsonFormat.infer_schema(&io, &files, &o))
+        .map_err(|e| e.into_error("f.json"))
+        .expect("infer");
+    assert!(
+        query.peak_reserved() >= 2 * file.len(),
+        "{}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
 }

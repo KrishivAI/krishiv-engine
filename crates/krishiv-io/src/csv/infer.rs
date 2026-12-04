@@ -22,6 +22,7 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
 use crate::text::Datetimes;
+use crate::text::drive::{InferPartition, infer_partition};
 use crate::text::reader::{LineReader, ReadChunk, WholeReader};
 
 /// The types inference moves through.
@@ -418,9 +419,9 @@ struct Part {
     types: Vec<T>,
 }
 
-impl Part {
-    /// Infers lines until the reader needs bytes (the file and range, which
-    /// [`Self::push`] hands over) or the partition is done (`None`).
+impl InferPartition for Part {
+    type Shared = Shared;
+
     fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
         let inf = sh.infer();
         let mut tokens = Vec::new();
@@ -467,52 +468,8 @@ impl Part {
         }
     }
 
-    /// Bytes the split's reader holds (a chunk, or what one compressed chunk
-    /// inflated to).
-    fn buffered(&self) -> usize {
+    fn buffered_bytes(&self) -> usize {
         self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
-    }
-}
-
-/// The types of one partition. The lines are inferred on the blocking pool
-/// of the caller's runtime (statements run on the compute runtime, whose pool
-/// is sized to the cores), one hop per chunk read, so partitions infer in
-/// parallel; never on the I/O runtime, whose bounded blocking threads serve
-/// every query's local reads. Without a runtime it runs on the caller's task.
-/// The bytes the reader holds are reserved from the query's pool, waiting
-/// for memory, so partitions in flight stay within the limit. A dropped
-/// future leaves at most the chunk being inferred to finish.
-async fn infer_part(io: &IoContext, sh: &Arc<Shared>, mut part: Part) -> FormatResult<Vec<T>> {
-    let rt = tokio::runtime::Handle::try_current().ok();
-    let mut held = io.reservation();
-    loop {
-        let need = match &rt {
-            Some(rt) => {
-                let sh = Arc::clone(sh);
-                let (back, need) = rt
-                    .spawn_blocking(move || {
-                        let need = part.run(&sh);
-                        (part, need)
-                    })
-                    .await
-                    .map_err(|e| {
-                        FormatError::Other(internal(format!("CSV inference failed: {e}")))
-                    })?;
-                part = back;
-                need?
-            }
-            None => part.run(sh)?,
-        };
-        let Some((file, need)) = need else {
-            return Ok(part.types);
-        };
-        let got = io.get_ranges(&file, std::slice::from_ref(&need)).await?;
-        let bytes = got
-            .into_iter()
-            .next()
-            .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-        part.push(&need, &bytes)?;
-        io.resize_reservation(&mut held, part.buffered()).await?;
     }
 }
 
@@ -539,8 +496,12 @@ async fn whole_text(
             continue;
         }
         let bytes = r.take().unwrap_or_default();
-        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        let text = o.charset.decode(bytes).into_owned();
+        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        // The bytes and the text made of them are both held while decoding.
+        let both = bytes.capacity().saturating_add(o.charset.decoded_len(body));
+        io.resize_reservation(&mut held, both).await?;
+        let text = o.charset.decode(body).into_owned();
+        drop(bytes);
         io.resize_reservation(&mut held, text.capacity()).await?;
         return Ok((text, held));
     }
@@ -666,6 +627,7 @@ pub(crate) fn infer<'a>(
                 let (text, _held) = whole_text(io, file, &opts)
                     .await
                     .map_err(|e| e.at(&file.display_path()))?;
+                let record_tok = record_tok.for_text(&text);
                 let (mut pos, mut first_of_file) = (0, true);
                 while let Some((_, tokens, next)) =
                     record_tok.next_record(&text, pos, opts.syntax.comment)
@@ -752,14 +714,17 @@ pub(crate) fn infer<'a>(
                 }
                 let lanes = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
                 // In partition order, merged in that order (as before).
-                let typed: Vec<Vec<T>> = futures::stream::iter(jobs)
-                    .map(|part| {
-                        let sh = Arc::clone(&sh);
-                        async move { infer_part(io, &sh, part).await }
-                    })
-                    .buffered(lanes)
-                    .try_collect()
-                    .await?;
+                let typed: Vec<Vec<T>> =
+                    futures::stream::iter(jobs)
+                        .map(|part| {
+                            let sh = Arc::clone(&sh);
+                            async move {
+                                Ok::<_, FormatError>(infer_partition(io, &sh, part).await?.types)
+                            }
+                        })
+                        .buffered(lanes)
+                        .try_collect()
+                        .await?;
                 let mut merged = vec![T::Null; width];
                 for part in &typed {
                     for (m, t) in merged.iter_mut().zip(part) {

@@ -10,7 +10,7 @@ description: "Run a Spark Connect server inside your Python process and connect 
 
 ```python
 import krishiv
-from pyspark.sql import SparkSession  # pip install pyspark-client
+from pyspark.sql import SparkSession  # pip install pyspark-client "pandas<3"
 
 with krishiv.start_local() as server:
     spark = SparkSession.builder.remote(server.url).create()
@@ -22,13 +22,15 @@ with krishiv.start_local() as server:
 
 `server.url` is `sc://localhost:<port>/;token=<token>`. The client sends the token with every request (`authorization: Bearer <token>`), and the server refuses a connection that does not carry it. The token is made for each `start_local()` call, so another local process that finds the port cannot use it.
 
+`pyspark-client` 4.3 warns "PySpark does not yet fully support pandas >= 3.0.0" when pandas 3 is installed, and pip picks pandas 3 when it is free to. The warning is the client's, not an engine failure; install `"pandas<3"` (2.3 was checked) to avoid it.
+
 The host name is `localhost` on purpose: `pyspark-client` sends a token over a plain connection only to that name, and wants TLS for any other. The server listens on `127.0.0.1` and `[::1]` (the two addresses `localhost` can mean, so that no other process can hold one of them and receive the token) and on no other address.
 
 `spark.sql(...)` through the client works, and so does the DataFrame API (`range`, `select`, `join`, `groupBy`, `agg`).
 
 ## Stop it
 
-Stop the client before the server. If an error leaves the `with` block while the client is still open, the server stops, and then PySpark's exit hook calls the stopped server and retries with backoff, so the process hangs for a long time after the traceback. Keep `spark.stop()` in a `finally` as above.
+Stop the client before the server where you can. PySpark's exit hook sends a cleanup command to the client's server, and against a stopped server it retries with backoff for minutes. So `server.stop()` (and leaving the `with` block, also on an error) first stops the `pyspark-client` sessions connected to this server, in this interpreter; a script that never calls `spark.stop()` then still exits at once. A client in another process, or one built on a custom channel builder, is not reached: stop it yourself first.
 
 `server.stop()` closes the listener and waits for the server's thread, so the port is free when it returns. Leaving the `with` block does the same, and so does the end of the interpreter if you forget. Stopping a stopped server does nothing.
 

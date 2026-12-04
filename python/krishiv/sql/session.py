@@ -127,7 +127,6 @@ class SparkSession:
         self._base_native = native
         # `addTag`'s tags are per thread, as in Spark: each thread's frames carry its own.
         self._tag_state = threading.local()
-        self._conf = RuntimeConfig(native, self)
         from krishiv._udf.profiler import Registry
 
         self._profile_registry = Registry()
@@ -222,7 +221,9 @@ class SparkSession:
 
     @property
     def conf(self) -> RuntimeConfig:
-        return self._conf
+        # Made on each access: a configuration the session kept would close a reference cycle, and a
+        # stopped session (its threads and memory) would live until the cycle collector ran.
+        return RuntimeConfig(self._base_native, self)
 
     @property
     def profile(self) -> Profile:
@@ -428,7 +429,7 @@ class SparkSession:
         def zone() -> tzinfo:
             return _convert.session_zone(_session_zone(self))
 
-        safe = (self._conf.get(_SAFE_CONVERSION, "false") or "").strip().lower() == "true"
+        safe = (self.conf.get(_SAFE_CONVERSION, "false") or "").strip().lower() == "true"
         columns, names = [], []
         for i, field in zip(range(data.shape[1]), struct.fields, strict=False):
             series = data.iloc[:, i]
@@ -497,15 +498,15 @@ class SparkSession:
         by_position: bool = True,
         infer_ntz: bool = False,
         instants: frozenset[int] = frozenset(),
-        ambiguous: str = "earliest",
+        ambiguous: str = "raise",
     ) -> DataFrame:
         """A DataFrame of an Arrow table: its columns taken as Spark types (see
         :func:`krishiv.sql._rowconv.normalize_arrow_table`), then renamed by a list of
         names or cast to an explicit schema, whose fields name the columns by position unless
         ``by_position`` is off (then pyarrow refuses names that differ). Naive timestamps are inferred as
         ``timestamp_ntz`` with ``infer_ntz`` (except in the columns at ``instants``) or with
-        ``spark.sql.timestampType=TIMESTAMP_NTZ``. A naive wall time that occurs twice in the session zone is the
-        ``ambiguous`` one (``earliest`` or ``latest``)."""
+        ``spark.sql.timestampType=TIMESTAMP_NTZ``. A naive wall time that the session zone skips raises; one that
+        occurs twice raises too unless ``ambiguous`` is ``latest``."""
         ntz = infer_ntz or self._prefers_ntz()
         targets: list[DataType | None] = [TimestampType() if i in instants else None for i in range(table.num_columns)]
         if schema is not None and not isinstance(schema, list | tuple):
@@ -602,7 +603,7 @@ class SparkSession:
 
     def _prefers_ntz(self) -> bool:
         """Whether ``spark.sql.timestampType`` makes ``timestamp`` mean ``timestamp_ntz``."""
-        return (self._conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "").strip().upper() == "TIMESTAMP_NTZ"
+        return (self.conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "").strip().upper() == "TIMESTAMP_NTZ"
 
     def emptyDataFrame(self, schema: StructType | str) -> DataFrame:
         """An empty :class:`DataFrame` with ``schema`` (a :class:`StructType`
@@ -715,12 +716,12 @@ class SparkSession:
 
     @property
     def readStream(self) -> Any:
-        """Not available: streaming reads are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming reads are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("SparkSession.readStream (streaming)")
 
     @property
     def streams(self) -> Any:
-        """Not available: streaming queries are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming queries are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("SparkSession.streams (streaming)")
 
     @property
@@ -730,8 +731,8 @@ class SparkSession:
 
     @property
     def udtf(self) -> Any:
-        """Not available: user-defined table functions (``NOT_IMPLEMENTED``)."""
-        raise not_implemented_attribute("SparkSession.udtf")
+        """Not available: Python table functions (UDTF) are not supported yet (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+        raise unsupported_attribute("SparkSession.udtf (Python table functions)")
 
     def addArtifacts(self, *path: str, pyfile: bool = False, archive: bool = False, file: bool = False) -> None:
         """Not available: artifacts belong to Spark Connect sessions (``NOT_IMPLEMENTED``)."""

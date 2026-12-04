@@ -606,6 +606,7 @@ impl Encoder {
                 AggregateOutput::Final => pb::AggregateOutput::Final,
                 AggregateOutput::Partial => pb::AggregateOutput::Partial,
             } as i32,
+            unique_keys: plan.unique_keys,
         })
     }
 
@@ -715,6 +716,14 @@ impl Encoder {
                     allow_exact: a.allow_exact,
                     distance: self.residual(a.distance.as_ref())?,
                     distance_on_every_pair: a.distance_on_every_pair,
+                    sort: a.sort.map(|s| pb::AsOfSortColumns {
+                        left: s.left as u64,
+                        right: s.right as u64,
+                        monotone: s.monotone,
+                    }),
+                    left_cast: self.residual(a.left_cast.as_ref())?,
+                    right_cast: self.residual(a.right_cast.as_ref())?,
+                    local_zone: a.local_zone.clone(),
                 }),
             },
         })
@@ -934,6 +943,15 @@ impl Encoder {
                 ansi: *ansi,
                 data_type: Some(spark_type(data_type, &self.nested)?),
                 nullable: *nullable,
+            }),
+            ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function,
+                columns,
+                raw_type,
+            }) => Kind::FinalizeState(pb::FinalizeStateExpr {
+                function: Some(self.function(function)?),
+                columns: columns.iter().map(|c| self.child(c)).collect(),
+                raw_type: Some(spark_type(raw_type, &self.nested)?),
             }),
             ExprNode::Resolved(ResolvedExpr::Field {
                 base,

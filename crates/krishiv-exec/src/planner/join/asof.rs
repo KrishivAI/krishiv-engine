@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use krishiv_plan::{
-    AsOfDirection, AsOfMatch, AttrId, Expr, ExprNode, JoinCondition, JoinKind, Literal,
+    AsOfDirection, AsOfMatch, AttrId, CastMode, Expr, ExprNode, JoinCondition, JoinKind, Literal,
     LogicalPlan, ResolvedExpr,
 };
 use krishiv_types::DataType;
@@ -24,7 +24,7 @@ use super::super::explain::ExplainNode;
 use super::super::properties::Distribution;
 use super::{equality, residual_of, sides, split_and, text};
 use crate::error::{Result, internal};
-use crate::join::{AsOfMergeDirection, AsOfMergeSpec, JoinType};
+use crate::join::{AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns, JoinType};
 use crate::physical::{PhysNode, SortMergeJoinPlan, sort_merge_join};
 
 impl Planner<'_> {
@@ -62,7 +62,11 @@ impl Planner<'_> {
         };
         // Each side is asked for what the parent reads plus what the condition and the values read.
         let mut demand = demand;
-        for e in on.into_iter().chain([&as_of.left, &as_of.right]) {
+        let (left_sort, right_sort) = as_of.sort_operands();
+        for e in on
+            .into_iter()
+            .chain([&as_of.left, &as_of.right, left_sort, right_sort])
+        {
             demand = super::super::build::with_columns_of(demand, e);
         }
         self.demand.clone_from(&demand);
@@ -97,8 +101,32 @@ impl Planner<'_> {
         let (build, build_keys) = self.with_columns(build, &build_exprs)?;
         let (probe, probe_keys, build, build_keys) =
             self.unify_join_keys(probe, probe_keys, build, build_keys)?;
-        let (probe, probe_value) = self.with_columns(probe, std::slice::from_ref(&as_of.left))?;
-        let (build, build_value) = self.with_columns(build, std::slice::from_ref(&as_of.right))?;
+        // Spark sorts each side by its operand before the comparison's coercion
+        // (`matchSortExpressions`); the merge compares the coerced values. When both coercions keep
+        // the order, the coerced values are in sort order and the merge walks a group once;
+        // otherwise each left row reads its group from the first row, as Spark's scan does.
+        let monotone = match &as_of.sort {
+            None => true,
+            Some((l, r)) => {
+                let fixed_zone = matches!(
+                    self.env.zone_rules()?,
+                    krishiv_kernels::datetime::ZoneRef::Fixed(_)
+                );
+                let keeps =
+                    |from: &Expr, to: &Expr| match (from.resolved_type(), to.resolved_type()) {
+                        (Some(f), Some(t)) => keeps_order(&f, &t, fixed_zone),
+                        _ => false,
+                    };
+                keeps(l, &as_of.left) && keeps(r, &as_of.right)
+            }
+        };
+        // Out of sort order Spark casts a value per pair, only on the pairs its scan reaches (design
+        // finding 7): below the sorts a value is its cast in try mode, and the merge raises the
+        // ANSI cast's error on a row it reaches whose value failed.
+        let (left_value, left_cast) = try_mode(&as_of.left, monotone);
+        let (right_value, right_cast) = try_mode(&as_of.right, monotone);
+        let (probe, probe_value) = self.with_columns(probe, std::slice::from_ref(&left_value))?;
+        let (build, build_value) = self.with_columns(build, std::slice::from_ref(&right_value))?;
         // The values meet in one carrier as the keys do: the merge compares their sort rows.
         let (probe, probe_value, build, build_value) =
             self.unify_join_keys(probe, probe_value, build, build_value)?;
@@ -106,6 +134,34 @@ impl Planner<'_> {
         else {
             return Err(unsupported("an as-of join without its values"));
         };
+        let (probe, build, sort) = match &as_of.sort {
+            None => (probe, build, None),
+            Some((l, r)) => {
+                let (probe, left) = self.with_columns(probe, std::slice::from_ref(l))?;
+                let (build, right) = self.with_columns(build, std::slice::from_ref(r))?;
+                let (Some(&left), Some(&right)) = (left.first(), right.first()) else {
+                    return Err(unsupported("an as-of join without its sort operands"));
+                };
+                (
+                    probe,
+                    build,
+                    Some(AsOfSortColumns {
+                        left,
+                        right,
+                        monotone,
+                    }),
+                )
+            }
+        };
+        if sort.is_some_and(|s| !s.monotone) {
+            // Spark's forward scan picks by the distance, which unit 2 of the design builds for
+            // every type; the Connect form has no sort operands.
+            if direction == AsOfMergeDirection::Forward || as_of.distance_on_every_pair {
+                return Err(unsupported(
+                    "a forward as-of join whose comparison casts a value out of its order (as STRING against a number)",
+                ));
+            }
+        }
         // Without keys every row meets in one group, so both sides gather to one partition
         // (I8): a hash exchange on the constant key would do the same with a hidden hot spot.
         let (probe, build) = if constant {
@@ -147,43 +203,70 @@ impl Planner<'_> {
                 "a forward as-of join on floating-point values"
             }));
         }
-        // A `TIMESTAMP` distance subtracts local date-times in the session zone (Spark's
-        // `subtractTimestamps`), so across a DST fallback a later right row can be nearer: Spark's
-        // forward scan and `min_by` take it, the merge takes the first by value. Refuse those
-        // forms where the session zone's local time can run backwards.
-        if (as_of.distance_on_every_pair || direction == AsOfMergeDirection::Forward)
-            && matches!(
-                probe.schema.field(left_column).data_type(),
-                arrow_schema::DataType::Timestamp(_, Some(_))
-            )
-            && !self.env.zone_rules()?.local_time_is_monotonic()
+        // Spark's forward scan picks by `buildOrderExpression`'s distance, which for tuple, array
+        // and struct values is a struct of leaf distances (a `zip_with` of them for arrays) whose
+        // order is not the values' order: a NULL leaf ties every distance on it, so `(NULL, 0) <=
+        // ((1, 9), (2, 1))` takes `(2, 1)`, and a leaf overflow raises (Spark 4.3.0,
+        // `asof-composite.json`). The merge would take the nearest value: refuse until the design's
+        // unit 2 ranks those distances. Backward evaluates no distance, so it runs.
+        if direction == AsOfMergeDirection::Forward
+            && probe.schema.field(left_column).data_type().is_nested()
         {
-            return Err(unsupported(if as_of.distance_on_every_pair {
-                "a Connect as-of join on TIMESTAMP values in a session time zone whose UTC offset ever decreases (a fixed offset such as UTC, or TIMESTAMP_NTZ values, run)"
-            } else {
-                "a forward as-of join on TIMESTAMP values in a session time zone whose UTC offset ever decreases (a backward join, a fixed offset such as UTC, or TIMESTAMP_NTZ values, run)"
-            }));
+            return Err(unsupported(
+                "a forward as-of join on tuple, array or struct values",
+            ));
         }
+        // A `TIMESTAMP` distance subtracts local date-times in the session zone (Spark's
+        // `subtractTimestamps`), so across a DST fallback a later right row can be nearer: Spark
+        // 4.3.0's forward scan moves on to it while the next passing row is strictly nearer (the
+        // merge's descent, `AsOfMergeSpec::local_zone`), and `min_by` takes the nearest of all.
+        // The Connect form is refused where the session zone's local time can run backwards.
+        let backwards_local = matches!(
+            probe.schema.field(left_column).data_type(),
+            arrow_schema::DataType::Timestamp(_, Some(_))
+        ) && !self.env.zone_rules()?.local_time_is_monotonic();
+        if backwards_local && as_of.distance_on_every_pair {
+            return Err(unsupported(
+                "a Connect as-of join on TIMESTAMP values in a session time zone whose UTC offset ever decreases (a fixed offset such as UTC, or TIMESTAMP_NTZ values, run)",
+            ));
+        }
+        let local_zone = if backwards_local && direction == AsOfMergeDirection::Forward {
+            let zone = self.env.zone_name.as_deref().ok_or_else(|| {
+                internal("an as-of join's session time zone has no name".to_owned())
+            })?;
+            Some(zone.to_owned())
+        } else {
+            None
+        };
         // Only a distance that can raise is evaluated: its value is never used.
         let distance = as_of
             .distance
             .as_deref()
             .filter(|d| krishiv_plan::may_raise(d, self.env.ansi))
             .and_then(|d| residual_of(&probe, &build, &[d]));
+        // The casts' checks read only their own side's sort column.
+        let cast_check = |c: Option<Arc<Expr>>| c.and_then(|c| residual_of(&probe, &build, &[&c]));
+        // An ANSI cast check raises on a bad sort value as the residual does.
+        let cast_raises = [&left_cast, &right_cast]
+            .into_iter()
+            .flatten()
+            .any(|c| krishiv_plan::may_raise(c, self.env.ansi));
+        let (left_cast, right_cast) = (cast_check(left_cast), cast_check(right_cast));
         let null_safe = keys.iter().map(|k| k.2).collect();
         let mut layout = probe.layout.clone();
         layout.extend(&build.layout);
         // A runtime filter a join above pushes into the left scan would drop rows before the
-        // merge evaluates the residual or the distance on them: where either may raise, the
-        // filter must not hide the row that raises (as `no_runtime_filters_before`).
-        let raises = residual
-            .iter()
-            .copied()
-            .chain(as_of.distance.as_deref().filter(|_| {
-                // Spark's SQL scan evaluates no distance backward.
-                as_of.distance_on_every_pair || direction == AsOfMergeDirection::Forward
-            }))
-            .any(|e| krishiv_plan::may_raise(e, self.env.ansi));
+        // merge evaluates the residual, the distance or a cast check on them: where any may
+        // raise, the filter must not hide the row that raises (as `no_runtime_filters_before`).
+        let raises = cast_raises
+            || residual
+                .iter()
+                .copied()
+                .chain(as_of.distance.as_deref().filter(|_| {
+                    // Spark's SQL scan evaluates no distance backward.
+                    as_of.distance_on_every_pair || direction == AsOfMergeDirection::Forward
+                }))
+                .any(|e| krishiv_plan::may_raise(e, self.env.ansi));
         let sites = if raises {
             Vec::new()
         } else {
@@ -223,6 +306,10 @@ impl Planner<'_> {
                 allow_exact: as_of.allow_exact,
                 distance,
                 distance_on_every_pair: as_of.distance_on_every_pair,
+                sort,
+                left_cast,
+                right_cast,
+                local_zone,
             }),
         };
         // Validates the join and gives its schema.
@@ -245,8 +332,8 @@ impl Planner<'_> {
             (probe_exprs, build_exprs)
         };
         let inputs = vec![
-            sorted(probe.explain, &probe_keys_shown, &as_of.left),
-            sorted(build.explain, &build_keys_shown, &as_of.right),
+            sorted(probe.explain, &probe_keys_shown, left_sort),
+            sorted(build.explain, &build_keys_shown, right_sort),
         ];
         Ok(Planned {
             ordering: Vec::new(),
@@ -280,4 +367,137 @@ fn distance_is_floating(d: &Expr) -> bool {
         ExprNode::Resolved(ResolvedExpr::Function(f))
             if matches!(f.data_type, DataType::Float | DataType::Double)
     )
+}
+
+/// Whether a cast from `from` to `to` keeps the order of values (Spark's widening coercions):
+/// the same type, an integral to a wider integral, a decimal or a double, a decimal to a decimal
+/// or a double, a float to a double, a date to a timestamp, and a `TIMESTAMP_NTZ` to a
+/// `TIMESTAMP` in a fixed-offset session zone (a region's DST gap moves local times forward). A cast
+/// may map two values to one (a large `BIGINT` to `DOUBLE`) and still keep the order: ties sort as
+/// Spark sorts them, by the value before the cast.
+fn keeps_order(from: &DataType, to: &DataType, fixed_zone: bool) -> bool {
+    use DataType as T;
+    let int_width = |t: &T| match t {
+        T::Byte => Some(1),
+        T::Short => Some(2),
+        T::Integer => Some(4),
+        T::Long => Some(8),
+        _ => None,
+    };
+    if from == to {
+        return true;
+    }
+    match (from, to) {
+        // An untyped `NULL` (Spark's `NullType`) is null in every row: no order to break.
+        (T::Null, _) => true,
+        (f, t) if int_width(f).is_some() => {
+            int_width(t).is_some_and(|w| int_width(f).is_some_and(|v| v <= w))
+                // Without ANSI an INT meets a FLOAT at FLOAT: the cast rounds, never reverses.
+                || matches!(t, T::Decimal(_) | T::Float | T::Double)
+        }
+        (T::Decimal(a), T::Decimal(b)) => {
+            b.scale() >= a.scale()
+                && b.precision() - b.scale() >= a.precision().saturating_sub(a.scale())
+        }
+        (T::Decimal(_) | T::Float, T::Double)
+        | (T::Decimal(_), T::Float)
+        | (T::Date, T::Timestamp | T::TimestampNtz) => true,
+        (T::TimestampNtz, T::Timestamp) => fixed_zone,
+        // One interval family to a range that holds the source's fields (the analyzer's widening,
+        // `INTERVAL HOUR` to `INTERVAL DAY TO SECOND`): the same count of microseconds or months.
+        (T::DayTimeInterval { start: a, end: b }, T::DayTimeInterval { start: c, end: d }) => {
+            c <= a && d >= b
+        }
+        (T::YearMonthInterval { start: a, end: b }, T::YearMonthInterval { start: c, end: d }) => {
+            c <= a && d >= b
+        }
+        // Anything else, a collation-only cast included (`Utf8View` either way, but a collated
+        // STRING orders by its collation), may reorder the values.
+        _ => false,
+    }
+}
+
+/// `value` in try mode when the merge scans out of sort order and `value` is an ANSI cast, with
+/// the ANSI cast the merge evaluates on a row whose try-mode value failed.
+fn try_mode(value: &Arc<Expr>, monotone: bool) -> (Arc<Expr>, Option<Arc<Expr>>) {
+    match &value.node {
+        ExprNode::Cast {
+            expr,
+            to,
+            mode: CastMode::Ansi,
+        } if !monotone => (
+            Arc::new(Expr::new(ExprNode::Cast {
+                expr: Arc::clone(expr),
+                to: to.clone(),
+                mode: CastMode::Try,
+            })),
+            Some(Arc::clone(value)),
+        ),
+        _ => (Arc::clone(value), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_types::{Collation, DataType as T, DecimalType};
+
+    use super::keeps_order;
+
+    fn dec(p: u32, s: u32) -> T {
+        T::Decimal(DecimalType::try_new(p, s).unwrap())
+    }
+
+    /// The design's list of order-keeping coercions (unit 0), and casts that are not.
+    #[test]
+    fn keeps_order_follows_the_designs_list() {
+        use krishiv_types::{DayTimeField as DT, YearMonthField as YM};
+        let dti = |start, end| T::DayTimeInterval { start, end };
+        let ymi = |start, end| T::YearMonthInterval { start, end };
+        let lcase = T::collated_string(Collation::parse("UTF8_LCASE").unwrap());
+        let keeps = [
+            (T::Integer, T::Integer, false),
+            (T::Null, T::String, false),
+            (T::Byte, T::Long, false),
+            (T::Short, T::Integer, false),
+            (T::Integer, dec(10, 0), false),
+            (T::Long, dec(20, 0), false),
+            (dec(5, 2), dec(10, 2), false),
+            (dec(5, 2), dec(10, 4), false),
+            (T::Integer, T::Float, false),
+            (T::Long, T::Double, false),
+            (dec(10, 2), T::Float, false),
+            (dec(10, 2), T::Double, false),
+            (T::Float, T::Double, false),
+            (T::Date, T::Timestamp, false),
+            (T::Date, T::TimestampNtz, false),
+            (T::TimestampNtz, T::Timestamp, true),
+            (dti(DT::Hour, DT::Hour), dti(DT::Day, DT::Second), false),
+            (dti(DT::Hour, DT::Minute), dti(DT::Hour, DT::Second), false),
+            (ymi(YM::Month, YM::Month), ymi(YM::Year, YM::Month), false),
+        ];
+        for (from, to, fixed) in keeps {
+            assert!(keeps_order(&from, &to, fixed), "{from:?} -> {to:?}");
+        }
+        let breaks = [
+            (T::String, T::Long, true),
+            (T::Integer, T::String, true),
+            (T::Long, T::Integer, true),
+            (T::Double, T::Float, true),
+            (dec(10, 4), dec(10, 2), true),
+            (dec(10, 2), dec(11, 4), true),
+            (T::Timestamp, T::Date, true),
+            // A narrowing drops a field; across families the units differ.
+            (dti(DT::Day, DT::Second), dti(DT::Day, DT::Day), true),
+            (ymi(YM::Year, YM::Month), ymi(YM::Year, YM::Year), true),
+            (ymi(YM::Month, YM::Month), dti(DT::Day, DT::Day), true),
+            // A region's DST gap moves local times forward.
+            (T::TimestampNtz, T::Timestamp, false),
+            // A collated STRING orders by its collation, not its bytes.
+            (T::String, lcase.clone(), true),
+            (lcase, T::String, true),
+        ];
+        for (from, to, fixed) in breaks {
+            assert!(!keeps_order(&from, &to, fixed), "{from:?} -> {to:?}");
+        }
+    }
 }

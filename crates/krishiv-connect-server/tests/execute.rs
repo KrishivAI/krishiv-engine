@@ -1131,6 +1131,53 @@ async fn a_local_relation_is_collected() {
     assert_eq!(rows(&again).num_rows(), 3);
 }
 
+/// An Arrow IPC stream of `(a: Int64, a: Utf8)`: a repeated column name, as `createDataFrame` allows.
+fn repeated_name_ipc() -> Vec<u8> {
+    use arrow_array::{Int64Array, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("a", DataType::Int64, true),
+        Field::new("a", DataType::Utf8, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int64Array::from(vec![1])),
+            Arc::new(StringArray::from(vec![Some("x")])),
+        ],
+    )
+    .expect("batch");
+    let mut out = Vec::new();
+    {
+        let mut w = arrow_ipc::writer::StreamWriter::try_new(&mut out, &schema).expect("writer");
+        w.write(&batch).expect("write");
+        w.finish().expect("finish");
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_relation_with_a_repeated_column_name_keeps_both_columns() {
+    let run = start().await;
+    let r = collect(
+        &run.channel,
+        request(root(local(Some(repeated_name_ipc()), None))),
+    )
+    .await
+    .expect("runs");
+    let got = rows(&r);
+    assert_eq!(got.num_rows(), 1);
+    assert_eq!(got.num_columns(), 2);
+    assert_eq!(
+        got.schema().field(0).data_type(),
+        &arrow_schema::DataType::Int64
+    );
+    assert_eq!(
+        got.schema().field(1).data_type(),
+        &arrow_schema::DataType::Utf8
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_relation_applies_its_schema_eagerly() {
     let run = start().await;
@@ -1608,7 +1655,7 @@ async fn a_compressed_sql_command_runs_and_unsupported_forms_are_refused() {
     };
     let r = collect(&run.channel, request(plan)).await.expect("runs");
     assert!(matches!(sql_result(&r).rel_type, Some(RelType::Sql(_))));
-    // Parameters are refused up front (golden-pending: group 4).
+    // A parameter must be a literal (or a constructor of literals).
     let mut with_args = sql_command("SELECT ?");
     if let Some(OpType::Command(c)) = &mut with_args.op_type
         && let Some(pb::command::CommandType::SqlCommand(s)) = &mut c.command_type
@@ -1619,7 +1666,7 @@ async fn a_compressed_sql_command_runs_and_unsupported_forms_are_refused() {
         }
     }
     let e = collect(&run.channel, request(with_args)).await.unwrap_err();
-    assert_eq!(error_class(&e), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert_eq!(error_class(&e), "INVALID_SQL_ARG");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

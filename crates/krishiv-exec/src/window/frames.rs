@@ -27,6 +27,16 @@
 //!   rounding, overflow and ties depend on the order and grouping of the
 //!   rows, so each frame folds its rows from its start, as Spark's does
 //!   (O(rows × frame) like Spark's).
+//! - **Running** for `percentile_approx` and `approx_count_distinct` over a
+//!   frame from the partition's start ([`running`]): their rows fold once,
+//!   in order, and each row's value is frozen where its frame ends, as
+//!   Spark's `UnboundedPrecedingWindowFunctionFrame` evaluates its live
+//!   buffer. `percentile_approx` must not be refolded per frame: Spark's
+//!   evaluation compresses the summary in place, so the rows after an
+//!   evaluation meet a compressed summary. Over any other frame they fold
+//!   in order, a block of rows at a time so that one state per row is
+//!   never held for the whole unit (their states are large: the
+//!   HyperLogLog registers, the summary).
 
 use std::sync::Arc;
 
@@ -41,7 +51,7 @@ use super::eval::{
     passes, picks_bytes, replaces, to_view, view_type, width,
 };
 use super::{FrameBound, FrameUnits, WindowFrame, WindowFunction, WindowFunctionPlan};
-use crate::aggregate::{Accumulator, AggInput, AggregateExpr, AggregateFunction};
+use crate::aggregate::{Accumulator, AggInput, AggregateExpr, AggregateFunction, Running};
 use krishiv_common::error::{ArithmeticOverflow, BinaryArithmeticOverflow};
 
 use crate::aggregate::long_overflow;
@@ -753,32 +763,150 @@ pub(super) fn aggregate(
     slices: &[Slice<'_>],
     frames: &[(u32, u32)],
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
 ) -> Result<ArrayRef> {
     let method = method(a, ansi)?;
     if method == Method::Bytes {
         return bytes(&a.function, a, f, slices, frames);
     }
     let (args, mask) = unit_inputs(a, f, slices)?;
+    if sketches(a) && f.frame.lower == FrameBound::UnboundedPreceding {
+        return running(a, &args, mask.as_ref(), frames, ansi, moments);
+    }
     match method {
         Method::Decimal => decimal(a, &args, mask.as_ref(), frames, ansi),
         Method::Bytes => Err(internal("strings over frames picked above".to_owned())),
         Method::Tree => {
             let rows = slices.iter().map(|s| s.len).sum();
-            tree(a, &args, mask.as_ref(), rows, frames, ansi, legacy)
+            tree(a, &args, mask.as_ref(), rows, frames, ansi, moments)
         }
-        Method::InOrder => in_order(a, &args, mask.as_ref(), frames, ansi, legacy),
+        Method::InOrder => in_order(a, &args, mask.as_ref(), frames, ansi, moments),
     }
 }
 
+/// Whether `a` keeps a sketch whose state is large or changes as it is
+/// evaluated: `percentile_approx` (its summary compresses in place) and
+/// `approx_count_distinct` (its registers).
+pub(super) fn sketches(a: &AggregateExpr) -> bool {
+    matches!(
+        a.function,
+        AggregateFunction::PercentileApprox { .. } | AggregateFunction::ApproxCountDistinct { .. }
+    )
+}
+
+/// Frames from the partition's start of a [`sketches`] aggregate (see the
+/// module docs): each partition's rows fold once into one group, in
+/// order, and after the last row a frame adds the group is evaluated into a
+/// snapshot group (`Accumulator::update_running`). A row whose frame adds
+/// no rows keeps the previous row's value; an empty frame at the
+/// partition's start reads a group that folds nothing (NULL, or 0 for
+/// `approx_count_distinct`).
+fn running(
+    a: &AggregateExpr,
+    args: &[ArrayRef],
+    mask: Option<&BooleanArray>,
+    frames: &[(u32, u32)],
+    ansi: bool,
+    moments: crate::aggregate::MomentRules,
+) -> Result<ArrayRef> {
+    // Group 0 takes the rows the filter drops, group 1 is the empty frame;
+    // then a group per partition and a snapshot per evaluating row.
+    const DROPPED: u32 = 0;
+    const EMPTY: u32 = 1;
+    let mut acc = accumulator(a, ansi, moments)?;
+    acc.resize(2 + 2 * frames.len());
+    let mut next = 2_u32;
+    let mut take_id = || -> Result<u32> {
+        let g = next;
+        next = next
+            .checked_add(1)
+            .ok_or_else(|| internal("too many window rows".to_owned()))?;
+        if g == Running::NONE {
+            return Err(internal("too many window rows".to_owned()));
+        }
+        Ok(g)
+    };
+    let (mut rows, mut groups, mut parts, mut snaps) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let flush = |acc: &mut Accumulator,
+                 rows: &mut Vec<u32>,
+                 groups: &mut Vec<u32>,
+                 parts: &mut Vec<u32>,
+                 snaps: &mut Vec<u32>|
+     -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let idx = UInt32Array::from(std::mem::take(rows));
+        let taken: Vec<ArrayRef> = args
+            .iter()
+            .map(|c| arrow_select::take::take(c.as_ref(), &idx, None))
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|e| internal(e.to_string()))?;
+        acc.update_running(
+            groups,
+            &taken,
+            &Running {
+                parts,
+                snapshots: snaps,
+            },
+        )?;
+        groups.clear();
+        parts.clear();
+        snaps.clear();
+        Ok(())
+    };
+    let mut read = Vec::with_capacity(frames.len());
+    let (mut start, mut folded, mut part, mut last) = (None, 0, 0, EMPTY);
+    for &(s, e) in frames {
+        if start != Some(s) {
+            start = Some(s);
+            folded = s;
+            part = take_id()?;
+            last = EMPTY;
+        }
+        if e > folded {
+            for j in folded..e {
+                rows.push(j);
+                groups.push(if passes(mask, j as usize) {
+                    part
+                } else {
+                    DROPPED
+                });
+                parts.push(part);
+                snaps.push(Running::NONE);
+            }
+            last = take_id()?;
+            if let Some(snap) = snaps.last_mut() {
+                *snap = last;
+            }
+            folded = e;
+            if rows.len() >= CHUNK {
+                flush(&mut acc, &mut rows, &mut groups, &mut parts, &mut snaps)?;
+            }
+        }
+        read.push(last);
+    }
+    flush(&mut acc, &mut rows, &mut groups, &mut parts, &mut snaps)?;
+    acc.evaluate(&read)
+}
+
+/// The rows of one block of an in-order fold of a [`sketches`] aggregate:
+/// its states are evaluated and dropped before the next block's.
+const SKETCH_BLOCK_ROWS: usize = 256;
+
 /// An accumulator of `a` over its argument columns as they are.
-fn accumulator(a: &AggregateExpr, ansi: bool, legacy: bool) -> Result<Accumulator> {
+fn accumulator(
+    a: &AggregateExpr,
+    ansi: bool,
+    moments: crate::aggregate::MomentRules,
+) -> Result<Accumulator> {
     let local = AggregateExpr {
         args: (0..a.args.len()).collect(),
         input: AggInput::Raw,
         ..a.clone()
     };
-    Ok(Accumulator::new(&local, ansi)?.legacy_statistical(legacy))
+    Ok(Accumulator::new(&local, ansi)?.moment_rules(moments))
 }
 
 /// The segment tree (see the module docs). Node `k` of `1..2n` is a group:
@@ -791,10 +919,10 @@ fn tree(
     rows: usize,
     frames: &[(u32, u32)],
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
 ) -> Result<ArrayRef> {
     let n = rows;
-    let mut t = accumulator(a, ansi, legacy)?;
+    let mut t = accumulator(a, ansi, moments)?;
     t.resize(2 * n);
     let leaves: Vec<u32> = (0..n)
         .map(|i| if passes(mask, i) { id(n + i) } else { Ok(0) })
@@ -823,7 +951,7 @@ fn tree(
         hi = lo;
     }
     // Each frame's nodes, left to right, merged into its row's group.
-    let mut out = accumulator(a, ansi, legacy)?;
+    let mut out = accumulator(a, ansi, moments)?;
     out.resize(frames.len());
     let (mut groups, mut nodes) = (Vec::new(), Vec::new());
     let mut right = Vec::new();
@@ -867,10 +995,18 @@ fn in_order(
     mask: Option<&BooleanArray>,
     frames: &[(u32, u32)],
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
 ) -> Result<ArrayRef> {
+    if sketches(a) && frames.len() > SKETCH_BLOCK_ROWS {
+        let mut values = Vec::new();
+        for block in frames.chunks(SKETCH_BLOCK_ROWS) {
+            values.push(in_order(a, args, mask, block, ansi, moments)?);
+        }
+        let refs: Vec<&dyn Array> = values.iter().map(AsRef::as_ref).collect();
+        return arrow_select::concat::concat(&refs).map_err(|e| internal(e.to_string()));
+    }
     let n = frames.len();
-    let mut out = accumulator(a, ansi, legacy)?;
+    let mut out = accumulator(a, ansi, moments)?;
     out.resize(n);
     let (mut groups, mut rows) = (Vec::new(), Vec::new());
     let mut flush = |groups: &mut Vec<u32>, rows: &mut Vec<u32>| -> Result<()> {
@@ -1066,9 +1202,15 @@ fn bytes(
 }
 
 /// The bytes evaluating `a` (function `f`) over the frames of `rows` rows
-/// holds at most: the frames, the unit's argument columns (strings as
-/// views), and the method's states and scratch (see [`CHUNK`]).
-pub(super) fn cost(a: &AggregateExpr, f: &WindowFunctionPlan, rows: usize) -> Result<usize> {
+/// in `parts` partitions holds at most: the frames, the unit's argument
+/// columns (strings as views), and the method's states and scratch (see
+/// [`CHUNK`]).
+pub(super) fn cost(
+    a: &AggregateExpr,
+    f: &WindowFunctionPlan,
+    rows: usize,
+    parts: usize,
+) -> Result<usize> {
     if super::udaf::is_udf(a) {
         return super::udaf::cost(f, rows, 1, &f.output()?.0);
     }
@@ -1081,14 +1223,73 @@ pub(super) fn cost(a: &AggregateExpr, f: &WindowFunctionPlan, rows: usize) -> Re
     } else if picks_bytes(a) {
         rows * (size_of::<(usize, usize)>() * 2 + 8 + 2 * size_of::<Option<u32>>())
     } else {
-        let state = accumulator(a, true, false)?.group_bytes();
+        let acc = accumulator(a, true, Default::default())?;
+        let state = acc.group_bytes();
         // The tree's nodes and each row's result (an in-order fold needs
         // the results only), the leaf ids (then the result ids), and one
         // chunk of merges: a chunk of parents while the tree is built, of
         // frame nodes while it is queried, or of rows in order.
-        3 * rows * state + rows * 4 + chunk_items(f, rows) * (8 + 2 * state.max(16))
+        3 * rows * state
+            + rows * 4
+            + chunk_items(f, rows) * (8 + 2 * state.max(16))
+            + sketch_cost(&acc, a, f, rows, parts)
     };
     Ok(frames + inputs + method + width(&out, rows))
+}
+
+/// The sketch states of a [`sketches`] aggregate over `rows` rows in `parts`
+/// partitions (0 for the others): [`running`]'s groups (dropped rows, the
+/// empty frame, a partition and a snapshot per row; the partitions'
+/// registers or summaries of every row), or one block of
+/// [`SKETCH_BLOCK_ROWS`] frames of [`in_order`], each its own live group
+/// folding its frame: no more than the rows, or a `ROWS` frame's width, and
+/// a summary's entries bounded at its accuracy
+/// ([`Accumulator::summary_rows`]), charged for the whole block. Subadditive
+/// in `rows` and `parts` (up to the steps of [`Accumulator::summary_rows`]).
+fn sketch_cost(
+    acc: &Accumulator,
+    a: &AggregateExpr,
+    f: &WindowFunctionPlan,
+    rows: usize,
+    parts: usize,
+) -> usize {
+    if !sketches(a) {
+        return 0;
+    }
+    if f.frame.lower == FrameBound::UnboundedPreceding {
+        return acc.window_sketch_bytes(
+            rows.saturating_mul(2).saturating_add(2),
+            parts.saturating_add(1),
+            rows,
+        );
+    }
+    // The summaries are charged for a whole block whatever the batch's
+    // rows: a block's groups may each fold a frame of the unit's rows, so
+    // a cost proportional to the batch's rows times its own rows would not
+    // be subadditive (eight-row batches would reserve 64 entries each for a
+    // block of 256 groups of up to `rows` values).
+    let block = rows.min(SKETCH_BLOCK_ROWS);
+    acc.window_sketch_bytes(
+        block,
+        block,
+        SKETCH_BLOCK_ROWS.saturating_mul(acc.summary_rows(rows.min(frame_rows(&f.frame)))),
+    )
+}
+
+/// The rows a frame holds at most: a `ROWS` frame's width between two
+/// offsets, else unbounded.
+fn frame_rows(fr: &WindowFrame) -> usize {
+    let at = |b: FrameBound| match b {
+        FrameBound::CurrentRow => Some(0_i64),
+        FrameBound::Offset(n) => Some(n),
+        _ => None,
+    };
+    match (fr.units, at(fr.lower), at(fr.upper)) {
+        (FrameUnits::Rows, Some(lo), Some(hi)) => {
+            usize::try_from(hi.saturating_sub(lo).saturating_add(1).max(1)).unwrap_or(usize::MAX)
+        }
+        _ => usize::MAX,
+    }
 }
 
 /// A chunk of merges for a frame of any width: [`CHUNK`] and the nodes of one

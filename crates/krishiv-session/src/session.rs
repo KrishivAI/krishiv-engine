@@ -57,6 +57,7 @@ use crate::catalog::{is_global_key, is_reserved_view_name, reserved_temp_view_na
 use crate::column::Column;
 use crate::conf::{self, ConfStore, RuntimeConf};
 use crate::dataframe::{DataFrame, DataFrameReader};
+use crate::execute_immediate::BindingFrontend;
 use crate::query_fold::{Admitted, MetricStream, PendingFold, QueryFold, QueryStart, QueuedRow};
 use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
@@ -645,7 +646,7 @@ impl Session {
                         env.parser.double_quoted_identifiers,
                     )
                 }),
-            Statement::Truncate(t) => self.exec_truncate(&t).await,
+            Statement::Truncate(t) => self.exec_truncate(&t, query).await,
             Statement::Script(c) => {
                 let off =
                     crate::conf::get(&self.state.conf.snapshot(), "spark.sql.scripting.enabled")
@@ -1350,10 +1351,12 @@ impl Session {
                 ..(*variables).clone()
             })
         };
+        // One snapshot of the session's functions for the scalar and the table functions.
+        let defined = self.state.sql_functions.snapshot();
         let sql_functions = Arc::new(
             QueryFunctions::new(
                 Arc::clone(&self.state.functions),
-                self.state.sql_functions.snapshot(),
+                Arc::clone(&defined),
                 Arc::clone(&self.state.catalog),
                 resolution.case_sensitive,
                 Some(crate::sql_functions::ViewSource {
@@ -1371,7 +1374,7 @@ impl Session {
         );
         let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
         let functions_version = functions.version();
-        let udtfs = self.table_functions();
+        let udtfs = self.table_functions_over(defined);
         let analysis = AnalysisContext {
             profile: self.state.profile,
             conf: resolution,
@@ -1380,7 +1383,7 @@ impl Session {
             catalogs: Arc::new(QueryCatalogs(Arc::clone(&catalog))),
             functions,
             table_functions: Arc::clone(&udtfs) as _,
-            sql: Some(Arc::new(Frontend { options: parser })),
+            sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
@@ -1435,6 +1438,35 @@ impl Session {
     /// inlined kept (`TempTable::View::keeps`), the query's and its function bodies': the handles
     /// of the definitions the query runs, whatever replaced them since.
     pub(crate) async fn analyze_in(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+        text: Option<&RedactedSql>,
+    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
+        self.analyze_in_keyed(plan, env, text)
+            .await
+            .map(|(analyzed, keeps, _)| (analyzed, keeps))
+    }
+
+    /// As [`Self::analyze_in`] in one [`crate::access::AnalysisStage`] (views and definers nest in
+    /// it), plus the policy version read there after its last check: the frame's analysis key. A
+    /// stage that took another version's answers reads an untrusted one, so it is never reused.
+    pub(crate) async fn analyze_in_keyed(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+        text: Option<&RedactedSql>,
+    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>, u64), KrishivError> {
+        Box::pin(crate::access::AnalysisStage::scope(async {
+            let analyzed = self.analyze_in_stage(plan, env, text).await;
+            let version = self.state.policy.version().0;
+            analyzed.map(|(analyzed, keeps)| (analyzed, keeps, version))
+        }))
+        .await
+    }
+
+    /// The body of [`Self::analyze_in_keyed`], inside its stage.
+    async fn analyze_in_stage(
         &self,
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
@@ -1571,7 +1603,9 @@ impl Session {
         // steps: `analyze_in` runs on the deepest stacks, where the size of
         // its own future counts.
         let (analyzed, body_views, calls) = Box::pin(async {
-            let analyzed = self.state.analyzer.analyze(&plan, analysis).await;
+            let analyzed =
+                crate::access::AnalysisStage::scope(self.state.analyzer.analyze(&plan, analysis))
+                    .await;
             (
                 analyzed,
                 self.authorize_body_reads(env).await,

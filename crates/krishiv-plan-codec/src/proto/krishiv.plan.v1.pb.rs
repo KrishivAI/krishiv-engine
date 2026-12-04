@@ -996,6 +996,11 @@ pub struct AggregateNode {
     pub distinct: ::prost::alloc::vec::Vec<bool>,
     #[prost(enumeration = "AggregateOutput", tag = "5")]
     pub output: i32,
+    /// One output row per key over the whole input (a merged partial aggregate,
+    /// F-C2b); only a hash aggregate breaker runs such a plan.
+    /// feature: finalize_state
+    #[prost(bool, tag = "6")]
+    pub unique_keys: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AggregateExpr {
@@ -1244,6 +1249,42 @@ pub struct AsOfMerge {
     /// The distance counts on every passing pair, in both directions (Spark's Connect form).
     #[prost(bool, tag = "6")]
     pub distance_on_every_pair: bool,
+    /// feature: as_of_join_sort_operands
+    /// The columns the inputs sort by when they are not the as-of columns.
+    #[prost(message, optional, tag = "7")]
+    pub sort: ::core::option::Option<AsOfSortColumns>,
+    /// feature: as_of_join_sort_operands
+    /// Out of sort order: the left value's ANSI cast, raised on a left row whose try-mode value failed
+    /// when it meets its first right row.
+    #[prost(message, optional, tag = "8")]
+    pub left_cast: ::core::option::Option<Residual>,
+    /// feature: as_of_join_sort_operands
+    /// Out of sort order: the right value's ANSI cast, raised on a right row whose try-mode value
+    /// failed when the scan reaches it with a left row open.
+    #[prost(message, optional, tag = "9")]
+    pub right_cast: ::core::option::Option<Residual>,
+    /// feature: as_of_join_local_descent
+    /// Forward on TIMESTAMP values in a session time zone whose local time runs backwards: the zone's
+    /// id. A left row moves on from its first passing right row while the next passing row's local
+    /// date-time is strictly smaller (Spark 4.3.0's forward scan by `R - L` over local date-times).
+    #[prost(string, optional, tag = "10")]
+    pub local_zone: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// feature: as_of_join_sort_operands
+/// The columns an as-of join's inputs sort by: Spark sorts by the operands before the comparison's
+/// coercion, and the merge compares the coerced as-of columns.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AsOfSortColumns {
+    /// feature: as_of_join_sort_operands
+    #[prost(uint64, tag = "1")]
+    pub left: u64,
+    /// feature: as_of_join_sort_operands
+    #[prost(uint64, tag = "2")]
+    pub right: u64,
+    /// feature: as_of_join_sort_operands
+    /// The as-of columns are in this sort's order (each an order-keeping cast of its sort column).
+    #[prost(bool, tag = "3")]
+    pub monotone: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NestedLoopJoinNode {
@@ -1609,7 +1650,7 @@ pub struct BoundColumn {
 pub struct Expr {
     #[prost(message, optional, tag = "1")]
     pub origin: ::core::option::Option<Origin>,
-    #[prost(oneof = "expr::Kind", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11")]
+    #[prost(oneof = "expr::Kind", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12")]
     pub kind: ::core::option::Option<expr::Kind>,
 }
 /// Nested message and enum types in `Expr`.
@@ -1640,7 +1681,24 @@ pub mod expr {
         /// feature: captured_eval_mode
         #[prost(message, tag = "11")]
         EvalMode(super::EvalModeExpr),
+        /// feature: finalize_state
+        #[prost(message, tag = "12")]
+        FinalizeState(super::FinalizeStateExpr),
     }
+}
+/// An aggregate call's final step over one row's state columns (F-C2b): the
+/// call with no arguments, its state columns (entries of the expression table)
+/// and the raw argument type the states were built from. Only a whole `Project`
+/// item.
+/// feature: finalize_state
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FinalizeStateExpr {
+    #[prost(message, optional, tag = "1")]
+    pub function: ::core::option::Option<Function>,
+    #[prost(uint32, repeated, tag = "2")]
+    pub columns: ::prost::alloc::vec::Vec<u32>,
+    #[prost(message, optional, tag = "3")]
+    pub raw_type: ::core::option::Option<DataType>,
 }
 /// An expression evaluated in ANSI mode `ansi` whatever the query's mode is: the body
 /// of a SQL function created under the other mode (T184).

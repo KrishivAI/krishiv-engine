@@ -70,9 +70,9 @@ pub use lakehouse::{
 pub use optimizer::{
     DERIVED_KEYS_ABOVE, DISCOVER_KEYS, DISCOVER_KEYS_TIMEOUT, EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
-    PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER,
-    SEMI_JOIN_THROUGH_JOIN, SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES,
-    SUBQUERY_AS_WINDOW,
+    PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FINALIZE_PER_SET, ROLLUP_FROM_PARENT,
+    SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN, SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES,
+    SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
 };
 pub use result_cache::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
 pub use runtime_filter::{
@@ -89,9 +89,10 @@ pub use runtime_filter_bloom::{
 pub use server::*;
 pub use sql_session::{
     ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_PARQUET_INFER_EMPTY_FILES,
-    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
-    MAP_KEY_DEDUP_POLICY, SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH,
-    SQL_PATH_ENABLED, STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS,
+    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, MAP_KEY_DEDUP_POLICY,
+    SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED,
+    STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
 };
 pub use ui_embed::{
     UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
@@ -125,6 +126,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_TEXT_INFER_TIME,
     &TIME_TYPE,
     &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_TEXT_JAVA_CHARSETS,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_SECOND_OFFSETS,
     &SQL_PATH_ENABLED,
@@ -221,6 +223,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SHARE_REPEATED_SUBTREES,
     &SHARE_FILTERED_SCANS,
     &ROLLUP_FROM_PARENT,
+    &ROLLUP_FINALIZE_PER_SET,
     &SHARE_LITERAL_INSTANCES,
     &SEMI_ANTI_JOIN_ORDER,
     &SEMI_JOIN_THROUGH_JOIN,
@@ -550,7 +553,7 @@ pub static EXEC_SEED: ConfigEntry = ConfigEntry {
 /// `spark.sql.shuffle.partitions`, accepted as a hint only.
 pub static SHUFFLE_PARTITIONS_HINT: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.shuffle.partitionsHint",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: 1 },
     default: None,
     doc: "Shuffle partition count requested by the user. Treated as a hint: partitioning \
           is driven by `krishiv.exec.targetPartitionBytes`.",
@@ -1011,9 +1014,12 @@ pub static SPILL_DIR: ConfigEntry = ConfigEntry {
           pressure). Each process creates its own subdirectory and removes it on exit; \
           subdirectories left behind by crashed processes are removed at the next start. \
           When unset: the first of `$XDG_CACHE_HOME` (or `~/.cache`) `/krishiv/spill`, \
-          `/var/tmp/krishiv-spill-<uid>` and `<temp dir>/krishiv-spill-<uid>` that is not on a \
-          RAM file system (tmpfs). Prefer a local SSD; network and FUSE file systems are \
-          refused.",
+          `/var/tmp/krishiv-spill-<uid>` and `<temp dir>/krishiv-spill-<uid>` that this process \
+          can write and that is not on a RAM file system (tmpfs); with none on disk (a read-only \
+          root), the first writable one. Prefer a local SSD; network and FUSE file systems are \
+          refused, and so is a directory owned by another user or writable by group or others \
+          (`chmod go-w` it; for a shared sticky directory such as `/tmp`, use a private \
+          subdirectory instead: `mkdir -m 700 /tmp/krishiv-spill`).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -1537,7 +1543,7 @@ pub static IO_CREDENTIALS_REFRESH_SKEW: ConfigEntry = ConfigEntry {
 /// `spark.sql.optimizer.windowGroupLimitThreshold`.
 pub static WINDOW_GROUP_LIMIT_THRESHOLD: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.optimizer.windowGroupLimitThreshold",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: -1 },
     default: Some(ConfigValue::Int(1000)),
     doc: "Highest rank a filter on row_number, rank or dense_rank may keep for the rows past it \
           in each window partition to be dropped before the window is evaluated (Spark's window \

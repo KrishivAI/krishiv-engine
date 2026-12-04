@@ -117,6 +117,10 @@ class KrishivEngine(Engine):
         self.timeout_s: float | None = None
         self._starts = 0
         self._build: dict[str, str] | None = None
+        # The runner's global allocator from ``--build-info`` (``mimalloc+remap-8MiB``); a runner that answers without
+        # the field is older and ran plain mimalloc, one that cannot answer is ``unknown``. Kept out of ``_build``: an
+        # A/B may compare allocators, not build flags.
+        self._allocator = "unknown"
         self._stderr_log: Path | None = None
         self._tree: TreeProc | None = None
 
@@ -147,7 +151,7 @@ class KrishivEngine(Engine):
 
     def build_info(self) -> dict[str, str]:
         build = self._runner_build()
-        return {"allocator": "mimalloc", "runner": f"krishiv-bench-runner ({build['build_profile']})", **build}
+        return {"allocator": self._allocator, "runner": f"krishiv-bench-runner ({build['build_profile']})", **build}
 
     def _runner_build(self) -> dict[str, str]:
         """The runner's own ``--build-info`` (``profile=dist target-cpu=x86-64-v3 branch-align=32B pgo=use
@@ -174,6 +178,9 @@ class KrishivEngine(Engine):
                 }
                 if "branch-align" in fields:
                     self._build["branch_align"] = fields["branch-align"]
+                if "profile" in fields:
+                    # A runner that answers without the field predates it and ran plain mimalloc.
+                    self._allocator = fields.get("allocator", "mimalloc")
                 if "pgo" in fields:
                     self._build["pgo"] = fields["pgo"]
                 if "kernel-target" in fields:

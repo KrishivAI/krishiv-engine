@@ -483,6 +483,14 @@ SQLSTATE `42501`.
 The read-only MCP server runs one read statement; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_NATIVE_ENGINE_UNAVAILABLE
+
+SQLSTATE `58030`.
+
+~~~text
+The embedded engine could not be loaded: <reason>.
+~~~
+
 ## KRISHIV_NO_OBSERVE_BEFORE_GET
 
 SQLSTATE `42K0E`.
@@ -713,6 +721,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 
 ~~~text
 Spill I/O failed while trying to <operation> <path>: <reason>.
+~~~
+
+## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Percentiles must be in the range [0, 1]
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND

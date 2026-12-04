@@ -122,6 +122,25 @@ impl Translator<'_> {
                     self.local_relation(|| Ok(super::LocalRequest::Catalog(call)))?,
                 ))
             }
+            RelType::Describe(d) => self.statistics(
+                "StatDescribe",
+                d.input.as_deref(),
+                super::StatisticsCall::Describe(d.cols.clone()),
+            )?,
+            RelType::Summary(s) => self.statistics(
+                "StatSummary",
+                s.input.as_deref(),
+                super::StatisticsCall::Summary(s.statistics.clone()),
+            )?,
+            RelType::Crosstab(c) => self.statistics(
+                "StatCrosstab",
+                c.input.as_deref(),
+                super::StatisticsCall::Crosstab {
+                    col1: c.col1.clone(),
+                    col2: c.col2.clone(),
+                },
+            )?,
+            RelType::WithRelations(w) => self.with_relations(w)?,
             RelType::CachedRemoteRelation(c) => {
                 self.conf.cached_remote.record(&c.relation_id);
                 PlanNode::Read(ReadSource::Table {
@@ -209,6 +228,9 @@ impl Translator<'_> {
                     ));
                 }
             },
+            RelType::CommonInlineUserDefinedTableFunction(_) => {
+                return Err(super::errors::python_udtf());
+            }
             other => {
                 return Err(unsupported_variant(
                     "spark.connect.Relation",
@@ -696,6 +718,64 @@ impl Translator<'_> {
         self.conf.local_relations.get(ordinal, request)
     }
 
+    /// A statistics relation: the host computes its rows ([`super::LocalRequest::Statistics`]).
+    fn statistics(
+        &mut self,
+        message: &str,
+        input: Option<&Relation>,
+        call: super::StatisticsCall,
+    ) -> Result<PlanNode> {
+        let Some(input) = input else {
+            return Err(assertion(format!("{message} needs an input relation")));
+        };
+        Ok(PlanNode::Read(ReadSource::Local(self.local_relation(
+            || {
+                Ok(super::LocalRequest::Statistics {
+                    input: crate::Deep::new(input.clone()),
+                    call,
+                })
+            },
+        )?)))
+    }
+
+    /// `WithRelations` over `SQL` (`spark.sql("..{t}", t=df)`): each reference is a named
+    /// relation the text reads, a `WITH` definition around it.
+    fn with_relations(&mut self, w: &pb::WithRelations) -> Result<PlanNode> {
+        let root = w.root.as_deref();
+        if !matches!(
+            root.and_then(|r| r.rel_type.as_ref()),
+            Some(RelType::Sql(_))
+        ) {
+            return Err(unsupported_field(
+                "WithRelations",
+                "root",
+                "relation references around anything but SQL text (lateral joins, subqueries)",
+            ));
+        }
+        if w.references.is_empty() {
+            return Err(unsupported_field(
+                "WithRelations",
+                "references",
+                "an empty reference list around SQL text (Spark refuses it)",
+            ));
+        }
+        let input = self.input("WithRelations", root)?;
+        let ctes = w
+            .references
+            .iter()
+            .map(|reference| match &reference.rel_type {
+                Some(RelType::SubqueryAlias(a)) => Ok(krishiv_plan::Cte {
+                    name: a.alias.clone(),
+                    plan: self.input("SubqueryAlias", a.input.as_deref())?,
+                }),
+                _ => Err(
+                    krishiv_common::error::ConnectInvalidPlanInvalidWithRelationReference {}.into(),
+                ),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(PlanNode::WithCte { input, ctes })
+    }
+
     /// The input relation of `message`, which must be set.
     fn input(&mut self, message: &str, input: Option<&Relation>) -> Result<Arc<LogicalPlan>> {
         match input {
@@ -921,6 +1001,7 @@ impl Translator<'_> {
             // passing right row, which evaluates the distance on each.
             distance_on_every_pair: true,
             as_written: false,
+            sort: None,
         };
         Ok(PlanNode::AsOfJoin {
             left: self.relation(left)?,
