@@ -102,6 +102,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
 | [`spark.sql` with arguments or DataFrames over Spark Connect](../concepts/known-differences.md#sparksql-with-arguments-or-dataframes-over-spark-connect) |
 | [`createDataFrame` inputs in Python](../concepts/known-differences.md#createdataframe-inputs-in-python) |
+| [SQL functions over `TIME` with `spark.sql.timeType.enabled` off](../concepts/known-differences.md#sql-functions-over-time-with-sparksqltimetypeenabled-off) |
 | [`describe`, `summary`, `freqItems` and sampling in Python](../concepts/known-differences.md#describe-summary-freqitems-and-sampling-in-python) |
 | [Inferred join filters differ from Spark's](../concepts/known-differences.md#inferred-join-filters-differ-from-sparks) |
 | [A multi-table `INSERT` that fails while it runs keeps the clauses written before](../concepts/known-differences.md#a-multi-table-insert-that-fails-while-it-runs-keeps-the-clauses-written-before) |

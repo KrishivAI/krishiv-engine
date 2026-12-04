@@ -3,6 +3,7 @@
 //! definer's rights, and the schema-binding checks of the stored views a query inlined.
 
 use super::*;
+use crate::access::AnalysisStage;
 
 impl Session {
     /// The `SQL SECURITY DEFINER` view `d` read with its definer's rights (P3-T062 §2.4): the
@@ -72,8 +73,7 @@ impl Session {
         let calls = Arc::new(env.sql_functions.recording_fork());
         ctx.functions = Arc::clone(&calls) as Arc<dyn krishiv_plan::analyzer::FunctionRegistry>;
         let plan = Plan::try_new(Arc::clone(query))?;
-        let analyzed = DefaultAnalyzer
-            .analyze(&plan, &ctx)
+        let analyzed = AnalysisStage::scope(DefaultAnalyzer.analyze(&plan, &ctx))
             .await
             .map_err(|e| e.error)?;
         let privilege = env.analysis.mode.read_privilege();
@@ -313,8 +313,7 @@ impl Session {
         ctx.stored_view_texts =
             krishiv_plan::analyzer::views::DefinerTexts::new(vec![Arc::clone(text)]);
         let plan = Plan::try_new(Arc::clone(text))?;
-        DefaultAnalyzer
-            .analyze(&plan, &ctx)
+        AnalysisStage::scope(DefaultAnalyzer.analyze(&plan, &ctx))
             .await
             .map(|_| ())
             .map_err(|e| e.error)
@@ -435,7 +434,8 @@ impl Session {
                 renamed = ctx;
                 &renamed
             };
-            let Ok(analyzed) = DefaultAnalyzer.analyze(&plan, analysis).await else {
+            let Ok(analyzed) = AnalysisStage::scope(DefaultAnalyzer.analyze(&plan, analysis)).await
+            else {
                 continue;
             };
             let case_sensitive = env.analysis.conf.case_sensitive;
