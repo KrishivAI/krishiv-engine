@@ -98,7 +98,7 @@ settings and temporary views between calls. File paths are read by the server, n
 ## Errors and settings
 
 Engine failures are `KrishivError` values with `errorClass` and `sqlState`, the same
-[error classes](../reference/errors/index.md) as Spark:
+[error classes](../reference/errors/index.md) as Apache Spark:
 
 ```js
 import { KrishivError } from "krishiv";
