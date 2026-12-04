@@ -44,3 +44,6 @@ With ICU on:
 - A cast to `STRING` ends the collation: the collation is not carried over to the result.
 - As in Spark, a cast to a collated string (`CAST(x AS STRING COLLATE c)`) is weaker than `COLLATE`: it has implicit
   strength, like a column, or default strength when `x` holds no string.
+- Spark fails a comparison with an element looked up in a `map(..)` whose keys are not strings and whose values are
+  collated (`map(1, collate('A', 'UTF8_LCASE'))[1] = 'a'`, a type mismatch). Krishiv compares under the values'
+  collation.

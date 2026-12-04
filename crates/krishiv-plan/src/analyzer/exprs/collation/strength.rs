@@ -27,8 +27,8 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
         ExprNode::Literal(Literal::String(_)) => Some((Collation::UTF8_BINARY, Strength::Default)),
         ExprNode::Alias { expr, .. } => strength_of(expr, memo),
         // A written `CAST(x AS STRING COLLATE c)` (bound, so never in `Default` mode) is
-        // implicit when `x` holds a string and default otherwise (Spark's
-        // `CollationTypeCoercion`, 4.2.0 and 4.3.0): a `COLLATE` beats either. The analyzer's
+        // implicit when the type of `x` holds a string and default otherwise (Spark's
+        // `CollationTypeCoercion`, run on 4.2.0): a `COLLATE` beats either. The analyzer's
         // own cast, shown in `Default` mode, takes its child's strength.
         ExprNode::Cast {
             expr,
@@ -36,7 +36,7 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
             mode,
         } if *mode != CastMode::Default => Some((
             *c,
-            if holds_no_string(expr) {
+            if holds_string(expr) == Some(false) {
                 Strength::Default
             } else {
                 Strength::Implicit
@@ -50,9 +50,10 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
             mode,
         } if *mode != CastMode::Default => Some((
             Collation::UTF8_BINARY,
-            match strength_of(expr, memo) {
-                Some(_) => Strength::Implicit,
-                None => Strength::Default,
+            if holds_string(expr).unwrap_or_else(|| strength_of(expr, memo).is_some()) {
+                Strength::Implicit
+            } else {
+                Strength::Default
             },
         )),
         ExprNode::Cast { expr, to, .. } if is_string(Some(to)) => strength_of(expr, memo),
@@ -105,16 +106,39 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
     }
 }
 
-/// Whether `e` visibly holds no string: a literal or a column of another type.
-fn holds_no_string(e: &Expr) -> bool {
+/// Whether the type of `e` holds a string, when `e` says its type.
+fn holds_string(e: &Expr) -> Option<bool> {
+    let has =
+        |t: &DataType| t.any_type(&|t| matches!(t, DataType::String | DataType::CollatedString(_)));
     match &e.node {
-        ExprNode::Alias { expr, .. } => holds_no_string(expr),
-        ExprNode::Literal(l) => !matches!(l, Literal::String(_)),
-        ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::OuterColumn(c)) => !c
-            .data_type
-            .any_type(&|t| matches!(t, DataType::String | DataType::CollatedString(_))),
-        _ => false,
+        ExprNode::Alias { expr, .. } => holds_string(expr),
+        ExprNode::Collate { .. } | ExprNode::Literal(Literal::String(_)) => Some(true),
+        // A nested literal may hold strings; its elements are not read here.
+        ExprNode::Literal(
+            Literal::Map(_)
+            | Literal::Array { .. }
+            | Literal::KeyValueMap { .. }
+            | Literal::Struct { .. },
+        ) => None,
+        ExprNode::Literal(_) => Some(false),
+        _ => crate::raises::type_of(e).as_ref().map(has),
     }
+}
+
+/// The collation and strength of an element looked up in a written cast of a whole container to
+/// `to`: default when the cast container holds no string. `None` leaves it to the element's type.
+fn cast_element_strength(from: &Expr, to: &DataType) -> Option<(Collation, Strength)> {
+    let element = match to {
+        DataType::Array(a) => a.element_type(),
+        DataType::Map(m) => m.value_type(),
+        _ => return None,
+    };
+    let c = match element {
+        DataType::String => Collation::UTF8_BINARY,
+        DataType::CollatedString(c) => *c,
+        _ => return None,
+    };
+    (holds_string(from) == Some(false)).then_some((c, Strength::Default))
 }
 
 /// The collation and strength of an element looked up in the first argument of `lookup`: the
@@ -128,6 +152,12 @@ fn element_strength(lookup: &Expr, memo: &mut Memo) -> Option<(Collation, Streng
     let mut container = &container?;
     while let ExprNode::Alias { expr, .. } = &container.node {
         container = expr;
+    }
+    if let ExprNode::Cast { expr, to, mode } = &container.node
+        && *mode != CastMode::Default
+        && let Some(found) = cast_element_strength(expr, to)
+    {
+        return Some(found);
     }
     let name = match &container.node {
         ExprNode::Function(f) => f.name.as_str(),
@@ -151,33 +181,33 @@ fn element_strength(lookup: &Expr, memo: &mut Memo) -> Option<(Collation, Streng
 pub(super) fn merge(
     items: &[(Collation, Strength)],
 ) -> Result<Option<(Collation, Strength)>, Conflict> {
-    let distinct = |s: Strength| {
-        let mut out: Vec<Collation> = Vec::new();
-        for (c, x) in items {
-            if *x == s && !out.contains(c) {
-                out.push(*c);
-            }
+    let mut explicit: Vec<Collation> = Vec::new();
+    for (c, strength) in items {
+        if *strength == Strength::Explicit && !explicit.contains(c) {
+            explicit.push(*c);
         }
-        out
-    };
-    let explicit = distinct(Strength::Explicit);
+    }
     if explicit.len() > 1 {
         return Err(Conflict::Explicit(explicit));
     }
     if let Some(c) = explicit.first() {
         return Ok(Some((*c, Strength::Explicit)));
     }
-    let implicit = distinct(Strength::Implicit);
-    if implicit.len() > 1 {
-        return Err(Conflict::Indeterminate);
+    // Spark folds the rest from the left: two different collations of one strength leave none,
+    // which beats a later implicit one; an implicit collation beats a default one before it
+    // meets a second.
+    let mut winner: Option<(Collation, Strength)> = None;
+    for (c, strength) in items {
+        winner = match winner {
+            Some((w, held)) if held == *strength => {
+                if w != *c {
+                    return Err(Conflict::Indeterminate);
+                }
+                winner
+            }
+            None | Some((_, Strength::Default)) => Some((*c, *strength)),
+            held => held,
+        };
     }
-    if let Some(c) = implicit.first() {
-        return Ok(Some((*c, Strength::Implicit)));
-    }
-    // Two default collations (a cast of a number beside a literal) make none, as two implicit.
-    let default = distinct(Strength::Default);
-    if default.len() > 1 {
-        return Err(Conflict::Indeterminate);
-    }
-    Ok(default.first().map(|c| (*c, Strength::Default)))
+    Ok(winner)
 }

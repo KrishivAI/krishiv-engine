@@ -2117,3 +2117,34 @@ fn a_cast_to_a_collation_is_implicit() {
         "SYSTEM.BUILTIN.UNICODE"
     );
 }
+
+/// Whether a cast is implicit or default follows the type of what it casts, and two different
+/// defaults leave no collation for a later implicit one (Spark 4.2.0 runs).
+#[test]
+fn a_casts_strength_follows_its_childs_type() {
+    for sql in [
+        "SELECT CAST(length('x') AS STRING COLLATE UTF8_LCASE) = 'a'",
+        "SELECT CAST(1 + 1 AS STRING COLLATE UTF8_LCASE) = '2'",
+        "SELECT CAST(array(1) AS ARRAY<STRING COLLATE UTF8_LCASE>)[0] = 'a'",
+    ] {
+        assert_eq!(
+            class(sql),
+            ErrorClass::IndeterminateCollationInExpression,
+            "{sql}"
+        );
+    }
+    let default = "CAST(1 AS STRING COLLATE UTF8_LCASE)";
+    let implicit = "CAST('x' AS STRING COLLATE UNICODE)";
+    assert_eq!(
+        one(&format!(
+            "SELECT typeof(concat({default}, 'b', {implicit}))"
+        )),
+        "string collate null"
+    );
+    assert_eq!(
+        one(&format!(
+            "SELECT typeof(concat({implicit}, {default}, 'b'))"
+        )),
+        "string collate UNICODE"
+    );
+}
