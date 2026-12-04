@@ -956,6 +956,7 @@ mod delta;
 mod derived_keys;
 mod iceberg;
 mod optimizer_sharing;
+mod ranged_int_keys;
 mod semi_through_join;
 mod time_type;
 
