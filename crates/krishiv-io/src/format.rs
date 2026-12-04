@@ -338,7 +338,10 @@ pub struct UnitPlan {
 #[non_exhaustive]
 pub enum Step {
     /// Push these byte ranges (absolute file offsets), then step again. A
-    /// step without the push returns the same ranges.
+    /// step without the push returns the same ranges. An empty list asks the
+    /// driver to reserve what [`Decoder::buffered_bytes`] now reports (bytes
+    /// the decoder is about to build), then call `push(Vec::new())` and step
+    /// again: the decoder keeps asking until that push.
     NeedData(Vec<Range<u64>>),
     /// One batch in the file-level output schema.
     Batch(RecordBatch),
@@ -405,7 +408,8 @@ pub trait Decoder: Send {
         Vec::new()
     }
 
-    /// Bytes pushed and not yet released (the framework reserves them).
+    /// Bytes pushed and not yet released (the framework reserves them),
+    /// including bytes announced before an empty [`Step::NeedData`].
     fn buffered_bytes(&self) -> usize;
 
     /// What the unit being decoded holds beyond

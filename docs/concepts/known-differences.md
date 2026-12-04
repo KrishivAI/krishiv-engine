@@ -98,10 +98,26 @@ which Spark reads line by line, fails too, as do writes in these charsets. Under
 `spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
 charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
 
-## A JSON field name with a lone surrogate under the 3.5 profile
+## A string that fails inside a nested value of a JSON record
 
-A `\ud800` escape without its pair reads as `?` in a JSON string value, as in Spark. In a field name it leaves the
-record malformed under every profile, as in Spark 4; Spark 3.5.9 reads such a name as `?`.
+A string that Spark's JSON parser cannot read makes the record corrupt, as in Spark: one that is not UTF-8 (read without
+an `encoding`), or one with an unescaped control character or an escape that is none. Whether the record keeps the
+columns read before the string, or is all null, is as in Spark at any depth, a member of the record itself included,
+when the string fails at its last character. Spark reads on inside the object the string failed in, taking that object's
+later members as fields of the struct around it, or as columns of the record when their names match; Krishiv returns the
+failed column null and does not read members out of their place. In an array a string column reads, Spark may return a
+stray `]`; Krishiv returns null. Where Spark keeps part of a struct, map or list column (`[null,3]`), Krishiv returns
+the column null. Spark stops reading the record where its converters end, so malformed text after that point (a string
+that fails before its last character inside a nested value, a broken literal) leaves the record's columns as read;
+Krishiv reads the whole record and returns it null. A string with an encoded surrogate that a column reads, or that also
+lacks its closing quote, makes the whole record null, where Spark reads on after the surrogate.
+
+## JSON values in a string column
+
+A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's
+compact text with one; under the 3.5 profile, or with `spark.sql.json.enableExactStringParsing` off, always the compact
+text, as in Spark. A lone surrogate inside such a value is `?` in the compact text, where Spark writes the escape
+(`\uD83D`).
 
 ## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
 
