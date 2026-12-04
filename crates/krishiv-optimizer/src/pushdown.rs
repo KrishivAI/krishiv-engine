@@ -404,8 +404,15 @@ fn push(
             // run would return a different plan.
             if cse_outputs(exprs).is_empty() {
                 let aliases = alias_map(exprs);
+                // A rollup's finalised column (`FinalizeState`, F-C2b) is
+                // computed only in this projection: a predicate reading it
+                // stays above, as one on a `cse_*` output does.
+                let finalised = finalize_outputs(exprs);
                 through(plan, input, movable, g, |p| {
                     let refs = references(p);
+                    if refs.iter().any(|id| finalised.contains(id)) {
+                        return None;
+                    }
                     let hits = refs.iter().any(|id| aliases.contains_key(id));
                     (!(hits && has_subquery(p))).then(|| substitute(p, &aliases))
                 })
@@ -995,6 +1002,23 @@ fn cse_outputs(exprs: &[Arc<Expr>]) -> Attrs {
         .filter_map(|e| match &e.node {
             ExprNode::Resolved(ResolvedExpr::Alias { output, .. })
                 if crate::cse::is_cse_column(output) =>
+            {
+                Some(output.id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The outputs of a projection whose definitions hold a `FinalizeState`
+/// (F-C2b), which may stand only in a `Project` item: predicates on them never
+/// move below it.
+fn finalize_outputs(exprs: &[Arc<Expr>]) -> Attrs {
+    exprs
+        .iter()
+        .filter_map(|e| match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Alias { expr, output })
+                if krishiv_plan::contains_finalize_state(expr) =>
             {
                 Some(output.id)
             }

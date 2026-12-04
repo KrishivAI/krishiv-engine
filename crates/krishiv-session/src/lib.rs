@@ -70,6 +70,7 @@ pub mod events;
 mod execute_immediate;
 mod explain;
 mod explain_graph;
+mod function_commands;
 pub mod functions;
 pub mod grants;
 mod history;

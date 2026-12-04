@@ -1,0 +1,81 @@
+---
+description: "Every file format Krishiv reads and writes, what is source and sink, the options of each, save modes, partitioned writes and compression."
+---
+
+# Reading and writing files
+
+Krishiv reads and writes files on local disk, S3, GCS and Azure; HTTP and Hugging Face are read-only ([object stores](../connectors/object-stores.md)).
+This section lists each file format with what it can do and every option it accepts. For table formats (Delta, Iceberg) and
+systems (Kafka, catalogs) see [Connectors](../connectors/index.md).
+
+## Formats
+
+**Source** means `spark.read` and SQL ``SELECT ... FROM format.`path` `` read it; **sink** means `df.write` and `INSERT` write it.
+All five formats are batch only and are in every wheel, binary and Docker image. The list is the engine's registry: the
+build checks that each registered format has a page here (`cargo xtask docs-io --check`).
+
+| Format | Source | Sink | Splittable | Default codec | Page |
+|---|---|---|---|---|---|
+| Parquet | yes | yes | yes (row groups) | `snappy` | [Parquet](parquet.md) |
+| CSV | yes | yes | yes, when uncompressed and not `multiLine` | none | [CSV](csv.md) |
+| JSON Lines | yes | yes | yes, when uncompressed and not `multiLine` | none | [JSON](json.md) |
+| Avro | yes | yes | yes (blocks) | `snappy` | [Avro](avro.md) |
+| Text | yes | yes | yes, when uncompressed and not `wholetext` | none | [Text](text.md) |
+
+**Not available.** The other Spark file sources (`orc`, `binaryfile`, `image`, `libsvm`) are recognised by name and refused with
+`KRISHIV_UNSUPPORTED_FEATURE` ("the orc file format"); any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather),
+Excel or XML reader in 0.3 (Arrow IPC and your own formats can be read through a [Python data source](../connectors/python-data-sources.md)).
+JDBC is not available either: see [Connectors](../connectors/index.md#not-available-in-03).
+
+## Options
+
+Pass options with `spark.read.option(key, value)` / `df.write.option(key, value)`, or `format("csv").options(...)`; keys match without
+regard to case. The tables on each format page are generated from the engine's own option declarations (name, type, default, the
+session setting an unset option falls back to), so they cannot drift from the code. Options every file source accepts:
+
+| Option | Meaning |
+|---|---|
+| `pathGlobFilter` | read only files whose names match the glob |
+| `recursiveFileLookup` | read files in all subdirectories; partition discovery is then off |
+| `modifiedBefore`, `modifiedAfter` | read only files modified before or after the timestamp |
+| `ignoreCorruptFiles`, `ignoreMissingFiles` | skip a file that cannot be decoded or has vanished (`spark.sql.files.ignoreCorruptFiles`, `ignoreMissingFiles`) |
+| `ignoreInvalidPartitionPaths` | skip a directory whose partition value does not parse |
+| `basePath` | the root of partition discovery when you read a subdirectory |
+| `maxRecordsPerFile` | write: start a new file after this many rows |
+| `partitionOverwriteMode` | write: `static` (default) or `dynamic` |
+| `timeZone` | the time zone for timestamps without an offset |
+| `krishiv.write.idempotencyKey` | write: a retried write with the same key writes nothing (see [Delta](../connectors/delta.md#make-a-retried-write-safe)) |
+
+## Save modes and directory layout
+
+| Mode | When the path already exists |
+|---|---|
+| `error`, `errorifexists` (the default) | the write fails with `PATH_ALREADY_EXISTS` |
+| `ignore` | nothing is written and no error is raised |
+| `append` | new files are added to an existing directory; an existing file at the path fails with `PATH_ALREADY_EXISTS` |
+| `overwrite` | everything under the path is replaced (with `partitionOverwriteMode=dynamic`, only the partitions the write produces); a write that fails before its commit keeps the old data where the commit log is active |
+
+A write creates a directory: `part-*` data files, a `_SUCCESS` marker (created best-effort: once a commit is logged, a failure to create it does not fail the write, so do not wait on it as the only completion signal) and a `_krishiv_log/` directory that records each commit
+(`krishiv.sql.files.commitProtocol`, default `AUTO`, which falls back to an unlogged write, with no `_krishiv_log/` and no logged overwrite protection, on a store without put-if-absent; `NONE` writes without the log (a directory that already has `_krishiv_log/` keeps being written through it whatever the setting), and then a failed overwrite can leave old files
+already deleted). See [known differences](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory).
+
+## Partitioned writes and reads
+
+`df.write.partitionBy("region", "day")` writes Hive-style directories (`region=east/day=2026-11-01/part-...`). A read of the parent
+directory discovers the partition columns from the paths and infers their types;
+a user schema sets them. Filters on partition columns skip whole directories.
+
+```python
+df.write.mode("overwrite").partitionBy("region").parquet("out/")
+spark.read.parquet("out/").filter("region = 'east'").count()
+```
+
+## Compression
+
+| Format | Codecs (`compression`) | Default |
+|---|---|---|
+| Parquet | `none`, `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4`, `lz4_raw` (`lzo` is refused with `KRISHIV_UNSUPPORTED_FEATURE`) | `snappy` |
+| CSV, JSON, Text | `none`, `uncompressed`, `bzip2`, `deflate`, `gzip`, `lz4`, `snappy` | none |
+| Avro | `uncompressed`, `snappy`, `deflate`, `bzip2`, `zstandard` (`xz` is refused on write with `KRISHIV_UNSUPPORTED_FEATURE`) | `snappy` |
+
+A codec the build cannot write is refused with Spark's `CODEC_NOT_AVAILABLE`. For CSV, JSON and Text, reading detects the codec from the file name suffix; Avro reads it from the `avro.codec` header and Parquet from the file metadata.

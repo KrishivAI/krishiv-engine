@@ -475,14 +475,17 @@ fn create_replace_and_drop_lifecycle() {
     assert_eq!(class, "ROUTINE_NOT_FOUND");
     assert_eq!(params["routineName"], "`one`");
     ok(&s, "DROP TEMPORARY FUNCTION IF EXISTS one");
-    // A qualified name is never a temporary function.
-    ok(&s, "DROP TEMPORARY FUNCTION IF EXISTS db.one");
-    assert_eq!(
-        fails(&s, "DROP TEMPORARY FUNCTION db.one")
-            .error_class()
-            .name(),
-        "ROUTINE_NOT_FOUND"
-    );
+    // A database never qualifies a temporary function.
+    for sql in [
+        "DROP TEMPORARY FUNCTION IF EXISTS db.one",
+        "DROP TEMPORARY FUNCTION db.one",
+    ] {
+        assert_eq!(
+            fails(&s, sql).error_class().name(),
+            "INVALID_TEMP_OBJ_QUALIFIER",
+            "{sql}"
+        );
+    }
     // A function calling a dropped one fails when used.
     ok(&s, "CREATE TEMPORARY FUNCTION base1() RETURNS INT RETURN 1");
     ok(

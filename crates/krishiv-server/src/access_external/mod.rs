@@ -25,7 +25,9 @@
 //!
 //! Everything fails closed: a timeout, a transport error, a response with fewer or more
 //! decisions than items, or any value but `DECISION_ALLOW` is a denial. The service's answer
-//! never reaches a user (ADR 0036): a denial reads as any other 42501.
+//! never reaches a user (ADR 0036): a denial reads as any other 42501. So that an operator can
+//! tell an outage from a missing privilege, the host can ask to be told when calls start to
+//! fail and when they are answered again ([`ExternalAccess::report_to`]).
 
 // The generated file's `#[allow(..)]`s are tonic-build's own output, as in `admin_v1`'s
 // `admin.v1.pb.rs`: the one exemption to "`#[expect]`, never `#[allow]`". They are not rewritten
@@ -47,7 +49,7 @@ mod convert;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -75,6 +77,67 @@ const VERSION_INTERVAL: Duration = Duration::from_secs(1);
 /// gives an untrusted value (a fresh one per call) until the service answers again.
 const VERSION_STALE: Duration = Duration::from_secs(3);
 
+/// The least time between two [`ServiceState::Failing`] reports, so a service that fails now
+/// and then writes a bounded number of lines.
+pub const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Why a call to the policy service gave no usable answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CallFailure {
+    /// The call ended with this gRPC status (`Unavailable` when nothing listens).
+    Status(tonic::Code),
+    /// No answer within `krishiv.access.external.timeout`.
+    Timeout,
+    /// A `Check` answer without exactly one decision per item.
+    DecisionCount,
+}
+
+/// A change in whether the policy service answers, as told to [`ExternalAccess::report_to`].
+/// It carries no text of the service's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ServiceState {
+    /// A call failed; what it would have decided is denied.
+    Failing(CallFailure),
+    /// A call was answered after a reported failure.
+    Answering,
+}
+
+impl std::fmt::Display for ServiceState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let cause = match self {
+            Self::Answering => return f.write_str("the access policy service answers again"),
+            Self::Failing(CallFailure::Status(code)) => format!("gRPC status {code:?}"),
+            Self::Failing(CallFailure::Timeout) => "no answer in time".to_owned(),
+            Self::Failing(CallFailure::DecisionCount) => "wrong number of decisions".to_owned(),
+        };
+        write!(
+            f,
+            "a call to the access policy service failed ({cause}); what it decides is denied \
+             until it answers"
+        )
+    }
+}
+
+impl CallFailure {
+    /// The cause of a call that ended with `code` after `waited` of its `limit`. The request
+    /// carries `limit` as its gRPC deadline, which the transport may enforce (`Cancelled`) or
+    /// the service report (`DeadlineExceeded`) before the provider's own timer fires: that is
+    /// the same missing answer.
+    fn of_status(code: tonic::Code, waited: Duration, limit: Duration) -> Self {
+        let deadline = matches!(code, tonic::Code::Cancelled | tonic::Code::DeadlineExceeded);
+        if deadline && waited >= limit {
+            Self::Timeout
+        } else {
+            Self::Status(code)
+        }
+    }
+}
+
+/// Where [`ServiceState`] changes go.
+type Report = Box<dyn Fn(ServiceState) + Send + Sync>;
+
 /// What the latest-started call that finished learned about the policy version.
 #[derive(Debug, Default)]
 struct Noted {
@@ -86,6 +149,31 @@ struct Noted {
     failed: bool,
     /// When it was recorded.
     at: Option<Instant>,
+    /// Whether a failure was reported and no answer since.
+    reported_failing: bool,
+    /// When a failure was last reported.
+    reported_at: Option<Instant>,
+}
+
+impl Noted {
+    /// The report a call's outcome calls for: a failure unless one stands or one was made
+    /// within [`REPORT_INTERVAL`] of `now`; an answer after a reported failure.
+    fn report(&mut self, failure: Option<CallFailure>, now: Instant) -> Option<ServiceState> {
+        match failure {
+            Some(cause) => {
+                let recent = self
+                    .reported_at
+                    .is_some_and(|t| now.saturating_duration_since(t) < REPORT_INTERVAL);
+                if self.reported_failing || recent {
+                    return None;
+                }
+                self.reported_failing = true;
+                self.reported_at = Some(now);
+                Some(ServiceState::Failing(cause))
+            }
+            None => std::mem::take(&mut self.reported_failing).then_some(ServiceState::Answering),
+        }
+    }
 }
 
 /// The most prefetched decisions a session keeps.
@@ -113,6 +201,8 @@ pub struct ExternalAccess {
     version_done: tokio::sync::Notify,
     denials: AtomicU64,
     calls: AtomicU64,
+    /// Where the host wants [`ServiceState`] changes, if anywhere.
+    report: OnceLock<Report>,
 }
 
 impl std::fmt::Debug for ExternalAccess {
@@ -163,7 +253,17 @@ impl ExternalAccess {
             version_done: tokio::sync::Notify::new(),
             denials: AtomicU64::new(0),
             calls: AtomicU64::new(0),
+            report: OnceLock::new(),
         })
+    }
+
+    /// Calls `report` when a call to the service fails (at most once per [`REPORT_INTERVAL`])
+    /// and when one is answered after that. Only the first registration counts. `report` runs
+    /// while the provider holds a lock, which keeps the reports in order: it must not block
+    /// for long or call the provider.
+    pub fn report_to(&self, report: impl Fn(ServiceState) + Send + Sync + 'static) {
+        // A later registration is dropped, as documented.
+        let _ = self.report.set(Box::new(report));
     }
 
     /// One session's policy over this provider.
@@ -242,30 +342,35 @@ impl ExternalAccess {
             self.calls.fetch_add(1, Ordering::Relaxed);
             let seq = self.begin_call();
             let mut client = self.client.clone();
+            let started = Instant::now();
             let call = client.check(self.request(message));
             let answer = match tokio::time::timeout(self.timeout, call).await {
-                Ok(Ok(response)) => Some(response.into_inner()),
-                Ok(Err(status)) => {
-                    tracing::warn!(
-                        target: "krishiv::access",
-                        provider = "external",
-                        code = ?status.code(),
-                        "the policy service refused the check; denying"
-                    );
-                    None
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        target: "krishiv::access",
-                        provider = "external",
-                        timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
-                        "the policy service did not answer in time; denying"
-                    );
-                    None
-                }
+                Ok(Ok(response)) => Ok(response.into_inner()),
+                Ok(Err(status)) => Err(CallFailure::of_status(
+                    status.code(),
+                    started.elapsed(),
+                    self.timeout,
+                )),
+                Err(_) => Err(CallFailure::Timeout),
             };
+            match &answer {
+                Ok(_) => {}
+                Err(CallFailure::Timeout) => tracing::warn!(
+                    target: "krishiv::access",
+                    provider = "external",
+                    timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
+                    "the policy service did not answer in time; denying"
+                ),
+                Err(cause) => tracing::warn!(
+                    target: "krishiv::access",
+                    provider = "external",
+                    cause = ?cause,
+                    "the policy service refused the check; denying"
+                ),
+            }
             if let Some(v) = answer
                 .as_ref()
+                .ok()
                 .filter(|a| a.decisions.len() == chunk.len())
                 .map(|a| a.policy_version)
             {
@@ -279,14 +384,22 @@ impl ExternalAccess {
 
     /// The decisions of one response for `n` items: all denials unless it holds exactly `n`
     /// decisions; each `true` only for `DECISION_ALLOW`.
-    fn read_answer(&self, seq: u64, answer: Option<pb::CheckResponse>, n: usize) -> Vec<bool> {
-        let Some(answer) = answer else {
-            self.note(seq, None);
-            return vec![false; n];
+    fn read_answer(
+        &self,
+        seq: u64,
+        answer: Result<pb::CheckResponse, CallFailure>,
+        n: usize,
+    ) -> Vec<bool> {
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(cause) => {
+                self.note(seq, Err(cause), true);
+                return vec![false; n];
+            }
         };
         if answer.decisions.len() != n {
             // A malformed answer is a failed call: the version it names is not trusted.
-            self.note(seq, None);
+            self.note(seq, Err(CallFailure::DecisionCount), true);
             tracing::warn!(
                 target: "krishiv::access",
                 provider = "external",
@@ -296,7 +409,7 @@ impl ExternalAccess {
             );
             return vec![false; n];
         }
-        self.note(seq, Some(answer.policy_version));
+        self.note(seq, Ok(answer.policy_version), true);
         answer
             .decisions
             .iter()
@@ -309,12 +422,14 @@ impl ExternalAccess {
         self.call_seq.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    /// Records what call `seq` learned: `Some(v)` the version it reported, `None` a failure. Only
+    /// Records what call `seq` learned: `Ok(v)` the version it reported, `Err` a failure. Only
     /// a call started after the one last recorded counts, so a slow answer never brings back an
     /// older version. Any change counts, downwards too (a restarted service, hash-style
     /// versions): the cache compares versions for equality only (review D3). 0 (unknown) and a
-    /// failure leave the version untrusted, and so does one with the top bit set.
-    fn note(&self, seq: u64, reported: Option<u64>) {
+    /// failure leave the version untrusted, and so does one with the top bit set. `tells_host`:
+    /// the call is a `Check`, so its outcome may start or end the outage the host is told of; a
+    /// `Version` call's never does.
+    fn note(&self, seq: u64, reported: Result<u64, CallFailure>, tells_host: bool) {
         let mut noted = self
             .noted
             .lock()
@@ -326,11 +441,19 @@ impl ExternalAccess {
         noted.at = Some(Instant::now());
         match reported {
             // A version with the top bit set could equal an untrusted value: not trusted (review r2).
-            Some(v) if v != 0 && v < 1 << 63 => {
+            Ok(v) if v != 0 && v < 1 << 63 => {
                 noted.version = v;
                 noted.failed = false;
             }
             _ => noted.failed = true,
+        }
+        let change = if tells_host {
+            noted.report(reported.err(), Instant::now())
+        } else {
+            None
+        };
+        if let (Some(state), Some(report)) = (change, self.report.get()) {
+            report(state);
         }
     }
 
@@ -338,7 +461,7 @@ impl ExternalAccess {
     #[cfg(test)]
     fn note_version(&self, v: u64) {
         let seq = self.begin_call();
-        self.note(seq, Some(v));
+        self.note(seq, Ok(v), true);
     }
 
     /// The policy version for a context fingerprint. A trusted version is the service's, reported
@@ -399,11 +522,20 @@ impl ExternalAccess {
             let this = &guard.0;
             let seq = this.begin_call();
             let mut client = this.client.clone();
+            let started = Instant::now();
             let call = client.version(this.request(pb::VersionRequest {}));
-            match tokio::time::timeout(this.timeout, call).await {
-                Ok(Ok(response)) => this.note(seq, Some(response.into_inner().policy_version)),
-                _ => this.note(seq, None),
-            }
+            let answer = match tokio::time::timeout(this.timeout, call).await {
+                Ok(Ok(response)) => Ok(response.into_inner().policy_version),
+                Ok(Err(status)) => Err(CallFailure::of_status(
+                    status.code(),
+                    started.elapsed(),
+                    this.timeout,
+                )),
+                Err(_) => Err(CallFailure::Timeout),
+            };
+            // A `Version` call only feeds the cached version: a failing one denies nothing, so it
+            // neither starts nor ends an outage of `Check` (R1-AD-4).
+            this.note(seq, answer, false);
             this.version_done.notify_waiters();
         });
     }

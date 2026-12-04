@@ -57,6 +57,7 @@ use crate::catalog::{is_global_key, is_reserved_view_name, reserved_temp_view_na
 use crate::column::Column;
 use crate::conf::{self, ConfStore, RuntimeConf};
 use crate::dataframe::{DataFrame, DataFrameReader};
+use crate::execute_immediate::BindingFrontend;
 use crate::query_fold::{Admitted, MetricStream, PendingFold, QueryFold, QueryStart, QueuedRow};
 use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
@@ -645,7 +646,7 @@ impl Session {
                         env.parser.double_quoted_identifiers,
                     )
                 }),
-            Statement::Truncate(t) => self.exec_truncate(&t).await,
+            Statement::Truncate(t) => self.exec_truncate(&t, query).await,
             Statement::Script(c) => {
                 let off =
                     crate::conf::get(&self.state.conf.snapshot(), "spark.sql.scripting.enabled")
@@ -1350,10 +1351,12 @@ impl Session {
                 ..(*variables).clone()
             })
         };
+        // One snapshot of the session's functions for the scalar and the table functions.
+        let defined = self.state.sql_functions.snapshot();
         let sql_functions = Arc::new(
             QueryFunctions::new(
                 Arc::clone(&self.state.functions),
-                self.state.sql_functions.snapshot(),
+                Arc::clone(&defined),
                 Arc::clone(&self.state.catalog),
                 resolution.case_sensitive,
                 Some(crate::sql_functions::ViewSource {
@@ -1371,7 +1374,7 @@ impl Session {
         );
         let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
         let functions_version = functions.version();
-        let udtfs = self.table_functions();
+        let udtfs = self.table_functions_over(defined);
         let analysis = AnalysisContext {
             profile: self.state.profile,
             conf: resolution,
@@ -1380,7 +1383,7 @@ impl Session {
             catalogs: Arc::new(QueryCatalogs(Arc::clone(&catalog))),
             functions,
             table_functions: Arc::clone(&udtfs) as _,
-            sql: Some(Arc::new(Frontend { options: parser })),
+            sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
