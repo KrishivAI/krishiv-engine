@@ -555,7 +555,7 @@ pub static EXEC_SEED: ConfigEntry = ConfigEntry {
 /// `spark.sql.shuffle.partitions`, accepted as a hint only.
 pub static SHUFFLE_PARTITIONS_HINT: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.shuffle.partitionsHint",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: 1 },
     default: None,
     doc: "Shuffle partition count requested by the user. Treated as a hint: partitioning \
           is driven by `krishiv.exec.targetPartitionBytes`.",
@@ -1016,9 +1016,12 @@ pub static SPILL_DIR: ConfigEntry = ConfigEntry {
           pressure). Each process creates its own subdirectory and removes it on exit; \
           subdirectories left behind by crashed processes are removed at the next start. \
           When unset: the first of `$XDG_CACHE_HOME` (or `~/.cache`) `/krishiv/spill`, \
-          `/var/tmp/krishiv-spill-<uid>` and `<temp dir>/krishiv-spill-<uid>` that is not on a \
-          RAM file system (tmpfs). Prefer a local SSD; network and FUSE file systems are \
-          refused.",
+          `/var/tmp/krishiv-spill-<uid>` and `<temp dir>/krishiv-spill-<uid>` that this process \
+          can write and that is not on a RAM file system (tmpfs); with none on disk (a read-only \
+          root), the first writable one. Prefer a local SSD; network and FUSE file systems are \
+          refused, and so is a directory owned by another user or writable by group or others \
+          (`chmod go-w` it; for a shared sticky directory such as `/tmp`, use a private \
+          subdirectory instead: `mkdir -m 700 /tmp/krishiv-spill`).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -1542,7 +1545,7 @@ pub static IO_CREDENTIALS_REFRESH_SKEW: ConfigEntry = ConfigEntry {
 /// `spark.sql.optimizer.windowGroupLimitThreshold`.
 pub static WINDOW_GROUP_LIMIT_THRESHOLD: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.optimizer.windowGroupLimitThreshold",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: -1 },
     default: Some(ConfigValue::Int(1000)),
     doc: "Highest rank a filter on row_number, rank or dense_rank may keep for the rows past it \
           in each window partition to be dropped before the window is evaluated (Spark's window \

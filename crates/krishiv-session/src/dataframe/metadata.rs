@@ -114,11 +114,13 @@ impl DataFrame {
         env.analysis.mode = AnalysisMode::Metadata;
         let plan = self.plan_with_checkpoints().await?;
         // A metadata analysis runs nothing: no observation to complete.
-        let (analyzed, _keeps) = self.session.analyze_in(&plan, &env, None).await?;
+        let (analyzed, _keeps, policy_version) =
+            self.session.analyze_in_keyed(&plan, &env, None).await?;
         env.catalog.check_reference_options(analyzed.plan.root())?;
         Ok(Arc::new(Analysis {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
+            policy_version,
         }))
     }
 }
