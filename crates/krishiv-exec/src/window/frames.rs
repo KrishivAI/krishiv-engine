@@ -763,7 +763,7 @@ pub(super) fn aggregate(
     slices: &[Slice<'_>],
     frames: &[(u32, u32)],
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
 ) -> Result<ArrayRef> {
     let method = method(a, ansi)?;
     if method == Method::Bytes {
@@ -771,16 +771,16 @@ pub(super) fn aggregate(
     }
     let (args, mask) = unit_inputs(a, f, slices)?;
     if sketches(a) && f.frame.lower == FrameBound::UnboundedPreceding {
-        return running(a, &args, mask.as_ref(), frames, ansi, legacy);
+        return running(a, &args, mask.as_ref(), frames, ansi, moments);
     }
     match method {
         Method::Decimal => decimal(a, &args, mask.as_ref(), frames, ansi),
         Method::Bytes => Err(internal("strings over frames picked above".to_owned())),
         Method::Tree => {
             let rows = slices.iter().map(|s| s.len).sum();
-            tree(a, &args, mask.as_ref(), rows, frames, ansi, legacy)
+            tree(a, &args, mask.as_ref(), rows, frames, ansi, moments)
         }
-        Method::InOrder => in_order(a, &args, mask.as_ref(), frames, ansi, legacy),
+        Method::InOrder => in_order(a, &args, mask.as_ref(), frames, ansi, moments),
     }
 }
 
@@ -807,13 +807,13 @@ fn running(
     mask: Option<&BooleanArray>,
     frames: &[(u32, u32)],
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
 ) -> Result<ArrayRef> {
     // Group 0 takes the rows the filter drops, group 1 is the empty frame;
     // then a group per partition and a snapshot per evaluating row.
     const DROPPED: u32 = 0;
     const EMPTY: u32 = 1;
-    let mut acc = accumulator(a, ansi, legacy)?;
+    let mut acc = accumulator(a, ansi, moments)?;
     acc.resize(2 + 2 * frames.len());
     let mut next = 2_u32;
     let mut take_id = || -> Result<u32> {
@@ -896,13 +896,17 @@ fn running(
 const SKETCH_BLOCK_ROWS: usize = 256;
 
 /// An accumulator of `a` over its argument columns as they are.
-fn accumulator(a: &AggregateExpr, ansi: bool, legacy: bool) -> Result<Accumulator> {
+fn accumulator(
+    a: &AggregateExpr,
+    ansi: bool,
+    moments: crate::aggregate::MomentRules,
+) -> Result<Accumulator> {
     let local = AggregateExpr {
         args: (0..a.args.len()).collect(),
         input: AggInput::Raw,
         ..a.clone()
     };
-    Ok(Accumulator::new(&local, ansi)?.legacy_statistical(legacy))
+    Ok(Accumulator::new(&local, ansi)?.moment_rules(moments))
 }
 
 /// The segment tree (see the module docs). Node `k` of `1..2n` is a group:
@@ -915,10 +919,10 @@ fn tree(
     rows: usize,
     frames: &[(u32, u32)],
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
 ) -> Result<ArrayRef> {
     let n = rows;
-    let mut t = accumulator(a, ansi, legacy)?;
+    let mut t = accumulator(a, ansi, moments)?;
     t.resize(2 * n);
     let leaves: Vec<u32> = (0..n)
         .map(|i| if passes(mask, i) { id(n + i) } else { Ok(0) })
@@ -947,7 +951,7 @@ fn tree(
         hi = lo;
     }
     // Each frame's nodes, left to right, merged into its row's group.
-    let mut out = accumulator(a, ansi, legacy)?;
+    let mut out = accumulator(a, ansi, moments)?;
     out.resize(frames.len());
     let (mut groups, mut nodes) = (Vec::new(), Vec::new());
     let mut right = Vec::new();
@@ -991,18 +995,18 @@ fn in_order(
     mask: Option<&BooleanArray>,
     frames: &[(u32, u32)],
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
 ) -> Result<ArrayRef> {
     if sketches(a) && frames.len() > SKETCH_BLOCK_ROWS {
         let mut values = Vec::new();
         for block in frames.chunks(SKETCH_BLOCK_ROWS) {
-            values.push(in_order(a, args, mask, block, ansi, legacy)?);
+            values.push(in_order(a, args, mask, block, ansi, moments)?);
         }
         let refs: Vec<&dyn Array> = values.iter().map(AsRef::as_ref).collect();
         return arrow_select::concat::concat(&refs).map_err(|e| internal(e.to_string()));
     }
     let n = frames.len();
-    let mut out = accumulator(a, ansi, legacy)?;
+    let mut out = accumulator(a, ansi, moments)?;
     out.resize(n);
     let (mut groups, mut rows) = (Vec::new(), Vec::new());
     let mut flush = |groups: &mut Vec<u32>, rows: &mut Vec<u32>| -> Result<()> {
@@ -1219,7 +1223,7 @@ pub(super) fn cost(
     } else if picks_bytes(a) {
         rows * (size_of::<(usize, usize)>() * 2 + 8 + 2 * size_of::<Option<u32>>())
     } else {
-        let acc = accumulator(a, true, false)?;
+        let acc = accumulator(a, true, Default::default())?;
         let state = acc.group_bytes();
         // The tree's nodes and each row's result (an in-order fold needs
         // the results only), the leaf ids (then the result ids), and one

@@ -1102,7 +1102,7 @@ async fn sketch_folds_on_disk_charge_their_state() {
         let WindowFunction::Aggregate(a) = &f else {
             panic!("an aggregate");
         };
-        let mut fold = Fold::new(a, false, false, None)
+        let mut fold = Fold::new(a, false, Default::default(), None)
             .unwrap()
             .charged(a, &consumer, false);
         let snap: Vec<bool> = (0..rows).map(|i| i % 7 == 0).collect();

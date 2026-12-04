@@ -646,7 +646,7 @@ impl Session {
                         env.parser.double_quoted_identifiers,
                     )
                 }),
-            Statement::Truncate(t) => self.exec_truncate(&t).await,
+            Statement::Truncate(t) => self.exec_truncate(&t, query).await,
             Statement::Script(c) => {
                 let off =
                     crate::conf::get(&self.state.conf.snapshot(), "spark.sql.scripting.enabled")
