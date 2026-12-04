@@ -466,13 +466,11 @@ fn a_checkpoint_directory_outside_the_policys_prefix_is_denied() {
     let policy = PathPrefixPolicy::new([&allowed], Arc::new(AllowAll)).unwrap();
     let s = Session::builder()
         .access_policy(Arc::new(policy))
-        .build()
-        .unwrap();
-    s.conf()
-        .set(
+        .config(
             "spark.sql.warehouse.dir",
             allowed.join("wh").to_str().unwrap(),
         )
+        .build()
         .unwrap();
     run(&s, "CREATE TABLE src (id INT) USING parquet");
     run(&s, "INSERT INTO src VALUES (1), (2)");

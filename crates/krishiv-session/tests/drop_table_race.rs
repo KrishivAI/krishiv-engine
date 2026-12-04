@@ -79,11 +79,8 @@ fn a_drop_that_waited_for_the_policy_never_removes_a_table_created_meanwhile() {
         .runtime(Arc::clone(&rt))
         .principal(Principal::new("owner", PrincipalKind::User))
         .access_policy(Arc::new(AllowAll))
+        .config("spark.sql.warehouse.dir", wh.to_str().unwrap())
         .build()
-        .unwrap();
-    owner
-        .conf()
-        .set("spark.sql.warehouse.dir", wh.to_str().unwrap())
         .unwrap();
     run(&owner, "CREATE TABLE t (a INT) USING parquet").unwrap();
     run(&owner, "INSERT INTO t VALUES (1)").unwrap();
@@ -106,10 +103,8 @@ fn a_drop_that_waited_for_the_policy_never_removes_a_table_created_meanwhile() {
         .runtime(rt)
         .principal(Principal::new("ana", PrincipalKind::User))
         .access_policy(Arc::<PauseOnFirstPath>::clone(&policy))
+        .config("spark.sql.warehouse.dir", wh.to_str().unwrap())
         .build()
-        .unwrap();
-    ana.conf()
-        .set("spark.sql.warehouse.dir", wh.to_str().unwrap())
         .unwrap();
 
     // The first answer was about the table that no longer exists: the drop looks again at the new
