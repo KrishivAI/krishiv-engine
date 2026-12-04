@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Every denial leaves one structured audit record (`krishiv::audit`):
 //! principal, the class of what was denied and the denial, never the
-//! policy's reason. One test per binary: the subscriber is process-wide.
+//! policy's reason. The subscriber is process-wide, so each test reads only
+//! the records of its own principal.
 #![cfg(test)]
 
 use std::fmt::Write as _;
@@ -76,7 +77,16 @@ fn each_denial_leaves_one_audit_record() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("o");
 
-    let take = || std::mem::take(&mut *RECORDS.lock().unwrap());
+    // The subscriber is process-wide and `cargo test` runs this file's tests in one process, so the
+    // other test's records (principal `vee`) may be in the list: take only this principal's.
+    let take = || {
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|r: &String| r.contains("principal=ana "));
+        *all = rest;
+        own
+    };
     block_on(s.sql("SELECT * FROM t")).unwrap_err();
     let read = take();
     block_on(s.sql("DROP TABLE t")).unwrap_err();

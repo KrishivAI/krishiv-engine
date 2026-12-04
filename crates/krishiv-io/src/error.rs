@@ -174,7 +174,8 @@ impl From<KrishivError> for FormatError {
 
 /// `FAILED_READ_FILE.NO_HINT` with the reason logged.
 pub(crate) fn read_failed(path: &str, reason: &str) -> KrishivError {
-    tracing::warn!(path, reason, "file read failed");
+    let reason = krishiv_common::redact::redact(reason);
+    tracing::warn!(path, reason = &*reason, "file read failed");
     FailedReadFileNoHint {
         path: path.to_owned(),
     }
@@ -182,12 +183,23 @@ pub(crate) fn read_failed(path: &str, reason: &str) -> KrishivError {
 }
 
 /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED`: a storage failure, never treated
-/// as corruption (`ignoreCorruptFiles` does not skip it).
+/// as corruption (`ignoreCorruptFiles` does not skip it). The reason is
+/// logged: the class is operator-only, so a client sees its parameters
+/// redacted, and the server log is where the operator finds why (SK3 E2). The reason is object_store's
+/// own text, which can hold the request URL with a presigned query (an Azure SAS `sig=`), so it goes
+/// through [`krishiv_common::redact::redact`] before it is logged or kept.
 pub(crate) fn store_failed(path: &str, attempts: u32, reason: &str) -> KrishivError {
+    let reason = krishiv_common::redact::redact(reason);
+    tracing::warn!(
+        path,
+        attempts,
+        reason = &*reason,
+        "object store request failed"
+    );
     KrishivObjectStoreRequestFailed {
         path: path.to_owned(),
         attempts: attempts.to_string(),
-        reason: reason.to_owned(),
+        reason: reason.into_owned(),
     }
     .into()
 }

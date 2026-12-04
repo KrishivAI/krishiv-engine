@@ -88,9 +88,9 @@ pub use runtime_filter_bloom::{
 // Every public item of `server` is a config entry (Connect, Flight SQL, server).
 pub use server::*;
 pub use sql_session::{
-    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_PARQUET_INFER_EMPTY_FILES,
-    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS,
-    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, MAP_KEY_DEDUP_POLICY,
+    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_JSON_EXACT_STRINGS, IO_JSON_SURROGATES,
+    IO_PARQUET_INFER_EMPTY_FILES, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
+    IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, MAP_KEY_DEDUP_POLICY,
     SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED,
     STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
 };
@@ -127,6 +127,8 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &TIME_TYPE,
     &IO_TEXT_COMPRESSION_SUFFIXES,
     &IO_TEXT_JAVA_CHARSETS,
+    &IO_JSON_EXACT_STRINGS,
+    &IO_JSON_SURROGATES,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_SECOND_OFFSETS,
     &SQL_PATH_ENABLED,
@@ -388,6 +390,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SERVER_ALLOW_CORE_DUMPS,
     &SERVER_METRICS_PUBLIC,
     &SERVER_ALLOWED_HOSTS,
+    &SERVER_ROLE,
     &FLIGHT_SQL_ENABLED,
     &FLIGHT_SQL_HANDLE_TTL,
     &FLIGHT_SQL_MAX_HANDLES_PER_SESSION,
@@ -1636,7 +1639,8 @@ pub static LEGACY_CODING_ERROR_ACTION: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Bool(false)),
     doc: "When true, `encode` writes `?` for a character the charset cannot hold and `decode` \
           reads malformed input as U+FFFD; when false both raise \
-          `MALFORMED_CHARACTER_CODING`.",
+          `MALFORMED_CHARACTER_CODING`. The session sets it from its Spark profile: `true` under \
+          the 3.5 profile.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
@@ -1650,7 +1654,8 @@ pub static LEGACY_JAVA_CHARSETS: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Bool(false)),
     doc: "When true, `encode` and `decode` also accept `windows-1252` and the ISO-8859 family \
           under Java's names; other Java charsets are not supported. When false they accept \
-          only Spark's default seven.",
+          only Spark's default seven. The session sets it from its Spark profile: `true` under \
+          the 3.5 profile.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",

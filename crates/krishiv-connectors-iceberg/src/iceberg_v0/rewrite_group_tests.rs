@@ -7,11 +7,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
+use iceberg::spec::{Transform, UnboundPartitionSpec};
+use krishiv_common::error::ErrorClass;
 use krishiv_exec::planner::{
     REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup, RowLevelOperation, RowLevelWrite,
 };
 
 use super::cow_tests::{Dml, append, create};
+use super::maintenance_tests::{edit, make_current};
 use super::provider_tests::env;
 use super::sink_tests::{Catalog, PerDriver, expected, range, read_back, run};
 
@@ -114,4 +117,100 @@ fn an_unknown_option_is_refused() {
     append(&env, &catalog, range(0, 5));
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     assert!(dml.table.plan_rewrite(&options(&[("bogus", "1")])).is_err());
+}
+
+#[test]
+fn a_table_without_a_snapshot_reads_no_option() {
+    // Spark 4.1.0 + Iceberg 1.12.0 answer zeros (fixture `rewrite_options.json`, `empty`).
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
+    for bad in [("bogus", "1"), ("min-input-files", "0")] {
+        assert!(dml.table.plan_rewrite(&options(&[bad])).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_spec_id_the_table_lacks_is_refused() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 5));
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
+    let e = dml
+        .table
+        .plan_rewrite(&options(&[("output-spec-id", "7")]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("Cannot use output spec id 7"), "{e}");
+    // The current spec is accepted.
+    assert!(
+        dml.table
+            .plan_rewrite(&options(&[("output-spec-id", "0")]))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// The table has spec 0, but spec 1 is current: a rewrite into spec 0 is not Krishiv's yet, and
+/// is refused rather than written with the current spec.
+#[test]
+fn an_older_spec_id_is_refused_as_unsupported() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 5));
+    let spec = UnboundPartitionSpec::builder()
+        .add_partition_field(2, "x_identity", Transform::Identity)
+        .unwrap()
+        .build();
+    let (meta, _) = catalog.state();
+    let meta = edit(meta, |b| {
+        b.add_partition_spec(spec)
+            .unwrap()
+            .set_default_partition_spec(-1)
+            .unwrap()
+    });
+    make_current(&catalog, meta, "spec-one");
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
+    let e = dml
+        .table
+        .plan_rewrite(&options(&[("output-spec-id", "0")]))
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(
+        dml.table
+            .plan_rewrite(&options(&[("output-spec-id", "1")]))
+            .is_ok()
+    );
+}
+
+/// Java reads `write.target-file-size-bytes` first, also when the option overrides it.
+#[test]
+fn a_target_property_that_does_not_parse_fails_the_call() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 5));
+    let (meta, _) = catalog.state();
+    let meta = edit(meta, |b| {
+        b.set_properties(std::collections::HashMap::from([(
+            "write.target-file-size-bytes".to_owned(),
+            "x".to_owned(),
+        )]))
+        .unwrap()
+    });
+    make_current(&catalog, meta, "bad-target");
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
+    let e = dml
+        .table
+        .plan_rewrite(&options(&[("target-file-size-bytes", "100")]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("For input string: \"x\""), "{e}");
 }

@@ -613,5 +613,9 @@ fn every_request_goes_through_the_egress_policy_client() {
         .unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
     assert!(!e.to_string().contains("127.0.0.1"), "{e}");
+    assert!(
+        e.to_string().contains("the egress policy refused the host"),
+        "named as the policy's refusal, not a failed call (SK3 E1): {e}"
+    );
     assert!(server.seen().is_empty());
 }
