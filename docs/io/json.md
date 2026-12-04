@@ -46,6 +46,8 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `inferenceOpenCostInBytes` | string | unset | `spark.sql.files.openCostInBytes` | Sampling: the split planning conf. |
 | `inferenceParallelism` | string | unset | `spark.sql.leafNodeDefaultParallelism` | Sampling: the split planning conf. |
 | `inferTimestamp` | boolean | `false` | — | Inference reads timestamp-like strings as timestamps. |
+| `krishiv.io.json.exactStrings` | boolean | `true` | `krishiv.io.json.exactStrings` | The session's `krishiv.io.json.exactStrings` (`spark.sql.json.enableExactStringParsing`, off under the 3.5 profile): without an `encoding`, a string column takes an object, array or number as written. |
+| `krishiv.io.json.surrogates` | boolean | `false` | `krishiv.io.json.surrogates` | The session's `krishiv.io.json.surrogates` (from its Spark profile): without an `encoding` (or `charset`), UTF-8 bytes that encode a surrogate are read; so is a field name with a lone one (Spark before 4.2). |
 | `krishiv.io.text.compressionSuffixes` | `exact`, `anyCase`, `extended` | `extended` | `krishiv.io.text.compressionSuffixes` | The session's `krishiv.io.text.compressionSuffixes` (from its Spark profile): which file suffixes name a compression codec. |
 | `krishiv.io.text.inferTime` | boolean | `true` | `krishiv.io.text.inferTime` | The session's `krishiv.io.text.inferTime` (from its Spark profile): inference may give `TIME` (Spark 4.3), never under 4.2. |
 | `krishiv.io.text.javaCharsets` | boolean | `false` | `krishiv.io.text.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |

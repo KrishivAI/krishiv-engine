@@ -23,10 +23,14 @@ docker pull ghcr.io/krishivai/krishiv:0.3.0
 Images are built for `linux/amd64` and `linux/arm64`; Docker pulls the one that matches your machine. They are pushed
 only when a release is tagged.
 
-The entry point is `docker-entrypoint.sh` and the default command is `server`, so `docker run IMAGE` starts the server.
+The entry point is `krishiv container-entrypoint` (`docker-entrypoint.sh` in 0.3.0) and the default command is `server`, so `docker run IMAGE` starts the server.
 Any other command passes through to `krishiv`: `docker run --rm IMAGE sql -e "SELECT 1"` runs the SQL command line (see
 [Run SQL from the command line](run-sql-from-the-command-line.md)). The process runs as a non-root user (uid and gid
 `10001`) with `/var/lib/krishiv` as its working directory.
+
+From the release after 0.3.0 the entry point and the health check (`krishiv health`) are part of the binary, and the
+image is distroless: it has no shell, `curl` or `openssl`. To get a shell for troubleshooting, build the debug variant
+described in `docker/README.md` of the repository.
 
 ## Ports
 
