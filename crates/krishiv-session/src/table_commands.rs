@@ -210,6 +210,7 @@ impl TableName {
     }
 
     /// The name as delta-spark's errors print a session catalog table: `` `ns`.`name` ``, no catalog.
+    #[cfg(feature = "delta")]
     pub(crate) fn delta_quoted(&self) -> String {
         krishiv_common::names::quote_parts(&[self.namespace.clone(), self.name.clone()])
     }
