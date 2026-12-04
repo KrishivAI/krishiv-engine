@@ -26,6 +26,15 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
         }
         ExprNode::Literal(Literal::String(_)) => Some((Collation::UTF8_BINARY, Strength::Default)),
         ExprNode::Alias { expr, .. } => strength_of(expr, memo),
+        // A field read from a written cast of a value holding no string is default, however
+        // deep (Spark's `GetStructField` takes its child's context).
+        ExprNode::Resolved(ResolvedExpr::Field {
+            base, data_type, ..
+        }) if from_stringless_cast(base) => match data_type {
+            DataType::String => Some((Collation::UTF8_BINARY, Strength::Default)),
+            DataType::CollatedString(c) => Some((*c, Strength::Default)),
+            _ => None,
+        },
         // A written `CAST(x AS STRING COLLATE c)` (bound, so never in `Default` mode) is
         // implicit when the type of `x` holds a string and default otherwise (Spark's
         // `CollationTypeCoercion`, run on 4.2.0): a `COLLATE` beats either. The analyzer's
@@ -125,20 +134,58 @@ fn holds_string(e: &Expr) -> Option<bool> {
     }
 }
 
-/// The collation and strength of an element looked up in a written cast of a whole container to
-/// `to`: default when the cast container holds no string. `None` leaves it to the element's type.
-fn cast_element_strength(from: &Expr, to: &DataType) -> Option<(Collation, Strength)> {
-    let element = match to {
-        DataType::Array(a) => a.element_type(),
-        DataType::Map(m) => m.value_type(),
-        _ => return None,
+/// The name and first argument of the function call `e`.
+fn first_arg(e: &Expr) -> Option<(&str, &Arc<Expr>)> {
+    match &e.node {
+        ExprNode::Function(f) => Some((f.name.as_str(), f.args.first()?)),
+        ExprNode::Resolved(ResolvedExpr::Function(f)) => Some((f.id.name(), f.args.first()?)),
+        _ => None,
+    }
+}
+
+/// `e` without its aliases.
+fn unaliased(mut e: &Expr) -> &Expr {
+    while let ExprNode::Alias { expr, .. } = &e.node {
+        e = expr;
+    }
+    e
+}
+
+/// Whether `e` is read, by fields and elements, out of a written cast of a value that holds no
+/// string.
+fn from_stringless_cast(mut e: &Expr) -> bool {
+    loop {
+        e = unaliased(e);
+        e = match &e.node {
+            ExprNode::Cast { expr, mode, .. } if *mode != CastMode::Default => {
+                return holds_string(expr) == Some(false);
+            }
+            ExprNode::Resolved(ResolvedExpr::Field { base, .. }) => base,
+            _ => match first_arg(e) {
+                Some((name, first)) if is_lookup(name) => first,
+                _ => return false,
+            },
+        };
+    }
+}
+
+/// Whether `e` is an element of a `map(..)` with a key or value that is no string. Spark gives
+/// such an element no collation context (`CreateMap`), so no operand is coerced to meet it.
+pub(super) fn contextless_element(e: &Expr) -> bool {
+    let Some((name, container)) = first_arg(unaliased(e)) else {
+        return false;
     };
-    let c = match element {
-        DataType::String => Collation::UTF8_BINARY,
-        DataType::CollatedString(c) => *c,
-        _ => return None,
-    };
-    (holds_string(from) == Some(false)).then_some((c, Strength::Default))
+    if !is_lookup(name) {
+        return false;
+    }
+    let container = unaliased(container);
+    let is_map = first_arg(container).is_some_and(|(n, _)| n.eq_ignore_ascii_case("map"));
+    let mut other = false;
+    container.for_each_child(&mut |k| {
+        other |= !matches!(unaliased(k).node, ExprNode::Literal(Literal::Null(_)))
+            && holds_string(k) == Some(false);
+    });
+    is_map && other
 }
 
 /// The collation and strength of an element looked up in the first argument of `lookup`: the
@@ -149,15 +196,14 @@ fn element_strength(lookup: &Expr, memo: &mut Memo) -> Option<(Collation, Streng
     lookup.for_each_child(&mut |k| {
         container.get_or_insert_with(|| Arc::clone(k));
     });
-    let mut container = &container?;
-    while let ExprNode::Alias { expr, .. } = &container.node {
-        container = expr;
-    }
-    if let ExprNode::Cast { expr, to, mode } = &container.node
-        && *mode != CastMode::Default
-        && let Some(found) = cast_element_strength(expr, to)
-    {
-        return Some(found);
+    let container = container?;
+    let container = unaliased(&container);
+    if from_stringless_cast(container) {
+        match crate::raises::type_of(lookup) {
+            Some(DataType::String) => return Some((Collation::UTF8_BINARY, Strength::Default)),
+            Some(DataType::CollatedString(c)) => return Some((c, Strength::Default)),
+            _ => {}
+        }
     }
     let name = match &container.node {
         ExprNode::Function(f) => f.name.as_str(),

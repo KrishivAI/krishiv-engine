@@ -21,7 +21,7 @@ mod strength;
 use names::{
     binary_result, collation_args, is_lookup, is_result_arg, keeps_arg_collation, selector_args,
 };
-use strength::{merge, strength_of};
+use strength::{contextless_element, merge, strength_of};
 
 /// How firmly an operand carries its collation, weakest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -592,6 +592,10 @@ impl Resolver<'_> {
             );
         if INTERNAL.contains(&name.as_str()) || !builtin_scope {
             return self.expr_node_inner(e, kids, in_agg, window_fn, cx);
+        }
+        // Spark rewrites these two before it types them, and reports the rewritten comparison.
+        if matches!(name.as_str(), "nullif" | "between") {
+            self.check_contextless(e, kids, n, &kids[..n], &name)?;
         }
         if let Some(bound) = self.collated_call(e, kids, n, &name, in_agg, window_fn, cx)? {
             return Ok(bound);
@@ -1777,8 +1781,10 @@ impl Resolver<'_> {
             }
         }
         let mut memo = Memo::new();
-        let items: Vec<(Collation, Strength)> = kids
-            [selector_args(name).min(n)..collation_args(name, n).max(selector_args(name).min(n))]
+        let operands = &kids
+            [selector_args(name).min(n)..collation_args(name, n).max(selector_args(name).min(n))];
+        self.check_contextless(e, kids, n, operands, name)?;
+        let items: Vec<(Collation, Strength)> = operands
             .iter()
             .filter(|k| is_string(k.ty.data_type.as_ref()))
             .filter_map(|k| {
@@ -1822,6 +1828,52 @@ impl Resolver<'_> {
             }
         };
         Ok((chosen, indeterminate))
+    }
+
+    /// Spark's type mismatch for a comparison or merge of an element that has no collation
+    /// context ([`contextless_element`]) with a string of another type: nothing is coerced to
+    /// meet it (Spark 4.2.0 runs).
+    fn check_contextless(
+        &self,
+        e: &Arc<Expr>,
+        kids: &[Bound],
+        n: usize,
+        operands: &[Bound],
+        name: &str,
+    ) -> Result<(), AnalysisError> {
+        let strings: Vec<(&Bound, Collation)> = operands
+            .iter()
+            .filter_map(|k| match k.ty.data_type {
+                Some(DataType::String) => Some((k, Collation::UTF8_BINARY)),
+                Some(DataType::CollatedString(c)) => Some((k, c)),
+                _ => None,
+            })
+            .collect();
+        let differ = strings.windows(2).any(|w| w[0].1 != w[1].1);
+        if !differ || !strings.iter().any(|(k, _)| contextless_element(&k.shown())) {
+            return Ok(());
+        }
+        let types: Vec<Option<DataType>> =
+            strings.iter().map(|(_, c)| Some(string_of(*c))).collect();
+        let mismatch = match name {
+            "==" | "<=>" | "<" | "<=" | ">" | ">=" if types.len() == 2 => {
+                Mismatch::DiffTypes(types[0].clone(), types[1].clone())
+            }
+            "concat" | "coalesce" => Mismatch::DataDiff(types, false),
+            "in" | "greatest" | "least" | "if" | "array" => Mismatch::DataDiff(types, true),
+            "nullif" | "between" => {
+                let shown = with_children(e, kids[..n].iter().map(Bound::shown).collect());
+                return Err(AnalysisError::new(
+                    IndeterminateCollationInExpression {
+                        expr: format!("\"{}\"", pretty(&shown, self.ctx.conf.session_zone)),
+                    },
+                    e.origin,
+                ));
+            }
+            _ => return Ok(()),
+        };
+        let call = with_children(e, kids[..n].iter().map(Bound::shown).collect());
+        Err(self.mismatch(mismatch, &call, &kids[..n], name, e.origin))
     }
 }
 

@@ -2148,3 +2148,90 @@ fn a_casts_strength_follows_its_childs_type() {
         "string collate UNICODE"
     );
 }
+
+/// A field read from a written cast of a struct holding no string is default, however deep
+/// (Spark 4.2.0 runs).
+#[test]
+fn a_field_of_a_cast_struct_follows_its_childs_type() {
+    let s = "STRUCT<a: STRING COLLATE UTF8_LCASE>";
+    for sql in [
+        format!("SELECT CAST(named_struct('a', 1) AS {s}).a = 'A'"),
+        format!("SELECT CAST(array(named_struct('a', 1)) AS ARRAY<{s}>)[0].a = 'A'"),
+        format!("SELECT CAST(named_struct('s', named_struct('a', 1)) AS STRUCT<s: {s}>).s.a = 'A'"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::IndeterminateCollationInExpression,
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        one(&format!(
+            "SELECT CAST(CAST(named_struct('a', 'x') AS {s}).a = 'X' AS STRING)"
+        )),
+        "true"
+    );
+    assert_eq!(
+        one(&format!(
+            "SELECT collation(concat(CAST(named_struct('a', 1) AS {s}).a, \
+             CAST('x' AS STRING COLLATE UNICODE)))"
+        )),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+}
+
+/// Nothing is coerced to meet an element of a `map(..)` with a non-string key: a string of
+/// another type is a type mismatch (Spark 4.2.0 runs).
+#[test]
+fn an_element_of_a_map_with_a_number_key_meets_only_its_own_type() {
+    let m = "map(1, collate('A','UTF8_LCASE'))[1]";
+    for sql in [
+        format!("SELECT {m} = 'a'"),
+        "SELECT element_at(map(1, collate('A','UTF8_LCASE')), 1) = 'a'".to_owned(),
+        format!("SELECT {m} <=> 'a'"),
+        format!("SELECT 'a' < {m}"),
+        format!("SELECT {m} = collate('a','UNICODE')"),
+        "SELECT map(1, 'A')[1] = collate('a','UTF8_LCASE')".to_owned(),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchBinaryOpDiffTypes,
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("SELECT concat({m}, 'b')"),
+        format!("SELECT coalesce({m}, 'x')"),
+        format!("SELECT {m} IN ('a', 'b')"),
+        format!("SELECT greatest({m}, 'x')"),
+        format!("SELECT if(true, {m}, 'x')"),
+        format!("SELECT array({m}, 'x')"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchDataDiffTypes,
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("SELECT nullif({m}, 'x')"),
+        format!("SELECT {m} BETWEEN 'a' AND 'b'"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::IndeterminateCollationInExpression,
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("{m} = collate('a','UTF8_LCASE')"),
+        "map(1, 'A')[1] = 'A'".to_owned(),
+        "map('k', collate('A','UTF8_LCASE'))['k'] = 'a'".to_owned(),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST({sql} AS STRING)")),
+            "true",
+            "{sql}"
+        );
+    }
+}
