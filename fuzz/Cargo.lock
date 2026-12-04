@@ -1906,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-alloc"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "krishiv-common",
  "libmimalloc-sys",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-catalogs"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "krishiv-common",
  "krishiv-store",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-common"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "thiserror",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-connect"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -1952,7 +1952,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-connectors-delta"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-arith",
  "arrow-array",
@@ -1985,7 +1985,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-exec"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-functions"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -2071,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-io"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "apache-avro",
  "arrow-array",
@@ -2100,11 +2100,12 @@ dependencies = [
  "tokio",
  "tracing",
  "twox-hash",
+ "zstd",
 ]
 
 [[package]]
 name = "krishiv-kernels"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -2123,12 +2124,13 @@ dependencies = [
  "memchr",
  "sha1",
  "sha2",
+ "simdutf8",
  "thiserror",
 ]
 
 [[package]]
 name = "krishiv-memory"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -2144,7 +2146,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-optimizer"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -2158,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-plan"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -2176,7 +2178,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-plan-codec"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-ipc",
  "arrow-schema",
@@ -2191,13 +2193,14 @@ dependencies = [
 
 [[package]]
 name = "krishiv-session"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-cast",
  "arrow-schema",
  "futures",
+ "iana-time-zone",
  "krishiv-common",
  "krishiv-exec",
  "krishiv-functions",
@@ -2225,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-sql"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "krishiv-common",
  "krishiv-kernels",
@@ -2236,7 +2239,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-store"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2252,7 +2255,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-testkit"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -2283,7 +2286,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-types"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -2295,7 +2298,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-udf-pool"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -2315,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-udf-sandbox"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "krishiv-common",
  "landlock",
@@ -2327,7 +2330,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-udf-sdk"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "krishiv-types",
