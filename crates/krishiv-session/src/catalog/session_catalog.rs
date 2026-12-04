@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// What renaming a temporary entry did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TempRename {
+    /// Renamed.
+    Renamed,
+    /// There is no entry of the old name.
+    Missing,
+    /// The new name is taken.
+    Taken,
+}
+
 impl SessionCatalog {
     /// A session's catalog over the runtime's permanent `store` and
     /// `warehouse`.
@@ -137,6 +148,29 @@ impl SessionCatalog {
             self.epoch.fetch_add(1, Ordering::AcqRel);
         }
         removed
+    }
+
+    /// Renames the temporary entry `from` to `to` (`SessionCatalog.renameTempView`): the entry keeps its
+    /// definition and pins; nothing changes unless it is [`TempRename::Renamed`]. Hidden names never exist for
+    /// this call.
+    pub(crate) fn rename_table(&self, from: &str, to: &str, case_sensitive: bool) -> TempRename {
+        if is_hidden_name(from) || is_hidden_name(to) {
+            return TempRename::Missing;
+        }
+        let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
+        if !Self::holds(&tables, from, case_sensitive) {
+            return TempRename::Missing;
+        }
+        if Self::holds(&tables, to, case_sensitive) {
+            return TempRename::Taken;
+        }
+        let Some((_, table)) = tables.remove(&from.to_lowercase()) else {
+            // `holds` said it exists and the write lock is held: unreachable, but the honest answer.
+            return TempRename::Missing;
+        };
+        tables.insert(to.to_lowercase(), (to.to_owned(), table));
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        TempRename::Renamed
     }
 
     /// The names, as registered, in order, without snapshot pins.

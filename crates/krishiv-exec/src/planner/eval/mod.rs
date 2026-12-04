@@ -713,6 +713,12 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 None => built,
             }
         }
+        // Evaluated only as a whole physical `Project` item, with that
+        // operator's reservation (`project_node_op`): anywhere else a rule
+        // missed a placement guard (design F-C2b).
+        ExprNode::Resolved(ResolvedExpr::FinalizeState { .. }) => {
+            Err(internal("a FinalizeState outside a Project item"))
+        }
         // Includes subqueries: the planner replaces those it runs by
         // columns ([`Input::subqueries`]).
         _ => Err(unsupported_expr(e)),

@@ -231,10 +231,14 @@ pub enum PlanNode {
         /// Output expressions: keys and aggregates.
         aggregates: Vec<Arc<Expr>>,
     },
-    /// The partial phase of an aggregation: one row per key per task, with
-    /// each call's mergeable state instead of its result. Only the optimizer
-    /// produces it, below a join; an [`PlanNode::Aggregate`] above merges the
-    /// states through [`ResolvedExpr::StateInput`](crate::ResolvedExpr).
+    /// The partial phase of an aggregation: each call's mergeable state
+    /// instead of its result. Only the optimizer produces it. Unmerged, it
+    /// has one row per key per task (below a join, or below a shared rollup
+    /// level), and an [`PlanNode::Aggregate`] above merges the states through
+    /// [`ResolvedExpr::StateInput`](crate::ResolvedExpr). Merged, it has one
+    /// row per key over the whole input, so a
+    /// [`ResolvedExpr::FinalizeState`](crate::ResolvedExpr) can finish each
+    /// row on its own.
     PartialAggregate {
         /// Input.
         input: Arc<LogicalPlan>,
@@ -246,6 +250,10 @@ pub enum PlanNode {
         /// ([`partial_state_columns`](crate::partial_state_columns)); the
         /// output is the keys, then these.
         states: Vec<BoundColumn>,
+        /// One row per key over the whole input rather than per task: the
+        /// exec planner merges the states by key (an exchange on the keys
+        /// and a merge phase, unless the input is already clustered on them).
+        merged: bool,
     },
     /// A join; a comma in `FROM` is an inner join without a condition.
     Join {
