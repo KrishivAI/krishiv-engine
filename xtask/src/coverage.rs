@@ -577,6 +577,8 @@ struct CoverageFlags {
     branch: bool,
     all: bool,
     html: bool,
+    /// Keep the instrumented build (`llvm-cov-target`) after the run.
+    keep_build: bool,
     packages: Vec<String>,
 }
 
@@ -586,6 +588,7 @@ impl CoverageFlags {
             branch: true,
             all: false,
             html: false,
+            keep_build: false,
             packages: Vec::new(),
         };
         let mut it = flags.iter();
@@ -594,6 +597,7 @@ impl CoverageFlags {
                 "--no-branch" => o.branch = false,
                 "--all-features" => o.all = true,
                 "--html" => o.html = true,
+                "--keep-build" => o.keep_build = true,
                 "-p" | "--package" => {
                     let name = *it.next().ok_or("-p needs a package name")?;
                     if name.contains(['*', '?', '[']) {
@@ -675,20 +679,86 @@ fn coverage_toolchain() -> String {
     std::env::var("KRISHIV_COVERAGE_TOOLCHAIN").unwrap_or_else(|_| COVERAGE_NIGHTLY.to_owned())
 }
 
-/// `xtask coverage [--no-branch] [--all-features] [--html] [-p PACKAGE]...`: runs the suite
-/// under `cargo-llvm-cov`, writing `lcov.info` and `summary.json` (and an HTML
+/// The instrumented build cargo-llvm-cov makes: `$CARGO_LLVM_COV_TARGET_DIR`, else
+/// `<target>/llvm-cov-target`, from those two variables' values.
+fn instrumented_build_dir(
+    root: &Path,
+    llvm_cov_target_dir: Option<std::ffi::OsString>,
+    cargo_target_dir: Option<std::ffi::OsString>,
+) -> PathBuf {
+    llvm_cov_target_dir.map_or_else(
+        || {
+            cargo_target_dir
+                .map_or_else(|| root.join("target"), PathBuf::from)
+                .join("llvm-cov-target")
+        },
+        PathBuf::from,
+    )
+}
+
+/// Whether the instrumented build stays after a run: `--keep-build`, or in CI, whose coverage
+/// jobs measure the folder and remove it themselves.
+fn keeps_build(keep_build: bool, ci: bool) -> bool {
+    keep_build || ci
+}
+
+/// Removes the instrumented build (137 to 191 GB for the workspace: two left behind filled a
+/// shared build machine's disk, 2026-11-30). The reports under `<target>/coverage` stay.
+fn remove_instrumented_build(dir: &Path) {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => println!("coverage: removed the instrumented build {}", dir.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => println!(
+            "coverage: could not remove the instrumented build {}: {e}; delete it by hand",
+            dir.display()
+        ),
+    }
+}
+
+/// `xtask coverage [--no-branch] [--all-features] [--html] [--keep-build] [-p PACKAGE]...`: runs the
+/// suite under `cargo-llvm-cov`, writing `lcov.info` and `summary.json` (and an HTML
 /// report) under `<target>/coverage`. Branch coverage needs the nightly
-/// toolchain with `llvm-tools-preview`.
+/// toolchain with `llvm-tools-preview`. The instrumented build (`<target>/llvm-cov-target`) is
+/// removed when the run ends, passed or failed, unless `--keep-build` is given or `CI` is set.
 ///
 /// # Errors
 /// Returns an error for unknown flags or when a cargo step fails.
 pub fn run_coverage(root: &Path, flags: &[&str]) -> Result<(), String> {
+    let build = instrumented_build_dir(
+        root,
+        std::env::var_os("CARGO_LLVM_COV_TARGET_DIR"),
+        std::env::var_os("CARGO_TARGET_DIR"),
+    );
+    let ci = std::env::var_os("CI").is_some();
+    run_then_clean(flags, &build, ci, |flags| coverage_steps(root, flags))
+}
+
+/// Parses `flags`, runs `steps` and then removes `build` (unless kept), whether `steps`
+/// passed or failed; returns the result of `steps`.
+fn run_then_clean(
+    flags: &[&str],
+    build: &Path,
+    ci: bool,
+    steps: impl FnOnce(CoverageFlags) -> Result<(), String>,
+) -> Result<(), String> {
+    let flags = CoverageFlags::parse(flags)?;
+    let keep = keeps_build(flags.keep_build, ci);
+    let result = steps(flags);
+    if !keep {
+        remove_instrumented_build(build);
+    }
+    result
+}
+
+/// The test run and the reports of [`run_coverage`].
+fn coverage_steps(root: &Path, flags: CoverageFlags) -> Result<(), String> {
     let CoverageFlags {
         branch,
         all,
         html,
         packages,
-    } = CoverageFlags::parse(flags)?;
+        ..
+    } = flags;
     let dir = coverage_dir(root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let base = |sub: &[&str]| {
@@ -949,6 +1019,74 @@ mod tests {
                 .unwrap()
                 .html
         );
+    }
+
+    #[test]
+    fn the_instrumented_build_goes_unless_kept_or_in_ci() {
+        assert!(!super::CoverageFlags::parse(&[]).unwrap().keep_build);
+        assert!(
+            super::CoverageFlags::parse(&["--keep-build"])
+                .unwrap()
+                .keep_build
+        );
+        assert!(!super::keeps_build(false, false));
+        assert!(super::keeps_build(true, false));
+        assert!(super::keeps_build(false, true));
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("llvm-cov-target");
+        std::fs::create_dir_all(build.join("debug/deps")).unwrap();
+        std::fs::write(build.join("debug/deps/t-0123456789abcdef"), b"x").unwrap();
+        super::remove_instrumented_build(&build);
+        assert!(!build.exists());
+        // Gone already: nothing to do, no error.
+        super::remove_instrumented_build(&build);
+        // Not a directory: reported, not an error.
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        super::remove_instrumented_build(&file);
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn the_instrumented_build_folder_follows_the_environment() {
+        let root = Path::new("/w");
+        assert_eq!(
+            instrumented_build_dir(root, None, None),
+            Path::new("/w/target/llvm-cov-target")
+        );
+        assert_eq!(
+            instrumented_build_dir(root, None, Some("/t".into())),
+            Path::new("/t/llvm-cov-target")
+        );
+        assert_eq!(
+            instrumented_build_dir(root, Some("/c".into()), Some("/t".into())),
+            Path::new("/c")
+        );
+    }
+
+    #[test]
+    fn a_run_removes_the_instrumented_build_passed_or_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("llvm-cov-target");
+        let make = || std::fs::create_dir_all(&build).unwrap();
+        make();
+        assert_eq!(
+            run_then_clean(&[], &build, false, |_| Err("tests failed".into())),
+            Err("tests failed".to_owned())
+        );
+        assert!(!build.exists());
+        make();
+        assert_eq!(run_then_clean(&[], &build, false, |_| Ok(())), Ok(()));
+        assert!(!build.exists());
+        make();
+        run_then_clean(&["--keep-build"], &build, false, |_| Ok(())).unwrap();
+        assert!(build.exists());
+        run_then_clean(&[], &build, true, |_| Ok(())).unwrap();
+        assert!(build.exists());
+        // A bad flag stops before any step and leaves the build alone.
+        assert!(run_then_clean(&["--bogus"], &build, false, |_| Ok(())).is_err());
+        assert!(build.exists());
+        assert!(run_coverage(dir.path(), &["--bogus"]).is_err());
     }
 
     use super::*;

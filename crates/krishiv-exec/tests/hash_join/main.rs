@@ -8,6 +8,8 @@
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
 mod asof;
+mod asof_descent;
+mod asof_scan;
 mod direct;
 mod existence;
 mod fused_probe;

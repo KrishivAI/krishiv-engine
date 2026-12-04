@@ -221,12 +221,28 @@ impl RowLevelTable for IcebergRowLevel {
                 message: "a rewritten Iceberg table without a write target".to_owned(),
             })
         })?;
+        // Java answers a table without a snapshot before it reads any option.
+        if target.base.current_snapshot_id().is_none() {
+            return Ok(Vec::new());
+        }
         let table_target = target
             .base
             .properties()
             .get(super::write::TARGET_FILE_SIZE)
-            .and_then(|v| v.parse::<i64>().ok());
-        let opts = RewriteOptions::parse(options, table_target)?;
+            .map(String::as_str);
+        let opts = RewriteOptions::parse(options, table_target, &|id| {
+            target.base.partition_spec_by_id(id).is_some()
+        })?;
+        // The rewrite writes with the current spec; another one is not silently ignored.
+        if opts
+            .output_spec_id
+            .is_some_and(|id| id != target.base.default_partition_spec_id())
+        {
+            return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "rewrite_data_files with an output-spec-id other than the table's current partition spec".to_owned(),
+            }
+            .into());
+        }
         let (candidates, keys): (Vec<_>, Vec<_>) = self
             .provider
             .rewrite_candidates(target.base.default_partition_spec_id())?
