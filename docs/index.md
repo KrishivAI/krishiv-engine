@@ -14,9 +14,9 @@ Krishiv is a Rust-native, Apache Spark-compatible compute engine for batch SQL a
 - **Delta Lake and Apache Iceberg tables.** Delta tables are read and written, including `MERGE`, `UPDATE` and
   `DELETE`; Iceberg tables are read from a REST catalog. See [lakehouse tables](guides/lakehouse-tables.md).
 
-> **Krishiv 0.3** runs in process from Python and Rust, and `krishiv server` adds Spark Connect, Arrow Flight SQL and
-> a web console from one process. Streaming, incremental views and distributed execution are not in this release. The
-> APIs are not stable yet.
+> **Krishiv 0.3 adds a server.** In-process batch SQL and DataFrames from Python and Rust, plus `krishiv server`: Spark
+> Connect, Arrow Flight SQL and a web console from one process. Streaming, incremental views and distributed execution
+> are not in this release. The APIs are not stable yet.
 
 ## Install
 
