@@ -24,6 +24,8 @@ mod repl;
 #[cfg(feature = "server")]
 mod server;
 mod sql;
+#[cfg(feature = "server")]
+mod stderr_report;
 #[cfg(feature = "ui")]
 mod ui;
 
