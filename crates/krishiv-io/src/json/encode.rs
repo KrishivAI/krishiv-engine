@@ -10,7 +10,7 @@ use arrow_array::types::{
 };
 use arrow_array::{Array, RecordBatch};
 use arrow_buffer::ArrowNativeType;
-use arrow_schema::{DataType, Field, Schema};
+use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use bytes::Bytes;
 use krishiv_kernels::datetime_pattern::Purpose;
 use krishiv_kernels::text::{java_decimal_string, java_double_string, java_float_string32};
@@ -84,12 +84,16 @@ fn check_field(f: &Field) -> FormatResult<()> {
         DataType::List(c) | DataType::LargeList(c) => check_field(c),
         DataType::Struct(fields) => fields.iter().try_for_each(|c| check_field(c)),
         DataType::Map(entry, _) => match entry.data_type() {
-            // A binary key has no text Spark writes (`toString` of a byte array).
+            // A binary key has no text Spark writes (`toString` of a byte array); the text of
+            // a nanosecond timestamp key is not pinned by a Spark run.
             DataType::Struct(kv)
                 if kv.len() == 2
                     && !matches!(
                         kv[0].data_type(),
-                        DataType::Binary | DataType::LargeBinary | DataType::BinaryView
+                        DataType::Binary
+                            | DataType::LargeBinary
+                            | DataType::BinaryView
+                            | DataType::Timestamp(TimeUnit::Nanosecond, _)
                     ) =>
             {
                 kv.iter().try_for_each(|c| check_field(c))
@@ -355,7 +359,7 @@ impl JsonEncoder {
                             buf,
                             &keys.as_primitive::<Date32Type>().value(j).to_string(),
                         ),
-                        DataType::Timestamp(..) => push_quoted(
+                        DataType::Timestamp(TimeUnit::Microsecond, _) => push_quoted(
                             buf,
                             &keys
                                 .as_primitive::<TimestampMicrosecondType>()

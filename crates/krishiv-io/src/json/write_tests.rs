@@ -144,3 +144,23 @@ fn large_lists_and_other_map_keys_write_as_jackson_does() {
         "{\"l\":[7,null],\"t\":{\"1500000\":2},\"i\":{\"5\":\"v\",\"6\":null},\"s\":{\"a\":1}}\n"
     );
 }
+
+/// A nanosecond timestamp map key (Spark 4.3 nanos) is refused at planning, in either flavour,
+/// also inside an array: its key text is not pinned, and the writer must not panic mid-write.
+#[test]
+fn nanosecond_timestamp_map_keys_are_refused_at_planning() {
+    use arrow_array::builder::{Int32Builder, MapBuilder, TimestampNanosecondBuilder};
+    for zone in [Some("UTC"), None] {
+        let keys = TimestampNanosecondBuilder::new().with_timezone_opt(zone);
+        let mut map = MapBuilder::new(None, keys, Int32Builder::new());
+        map.keys().append_value(1);
+        map.values().append_value(1);
+        map.append(true).unwrap();
+        let map = Field::new("m", map.finish().data_type().clone(), true);
+        let list = Field::new("l", DataType::List(Arc::new(map.clone())), true);
+        let o = options(&serde_json::json!({}));
+        for field in [map, list] {
+            assert!(JsonEncoder::new(&Schema::new(vec![field]), &o).is_err());
+        }
+    }
+}
