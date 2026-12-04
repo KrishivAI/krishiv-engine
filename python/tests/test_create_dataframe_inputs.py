@@ -8,7 +8,6 @@ Expected rows, types and error classes are those of ``pyspark-client`` 4.3.0 aga
 import datetime as dt
 import re
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -539,51 +538,29 @@ def test_arrow_nested_dst_times_raise(new_york, wall, array):
 
 def _null_map_with_hidden_entry():
     """A map column whose null row still owns the entry ("k", SKIPPED) in its child storage."""
-    entries = pa.StructArray.from_arrays(
-        [pa.array(["k", "ok"]), pa.array([SKIPPED, dt.datetime(2024, 3, 11, 12, 0)])], names=["key", "value"]
-    )
-    offsets = pa.array([0, 1, 2], pa.int32())
-    return pa.MapArray.from_arrays(offsets, entries.field(0), entries.field(1), mask=pa.array([True, False]))
+    keys, values = pa.array(["k", "ok"]), pa.array([SKIPPED, dt.datetime(2024, 3, 11, 12)])
+    return pa.MapArray.from_arrays(pa.array([0, 1, 2], pa.int32()), keys, values, mask=pa.array([True, False]))
 
 
-def test_arrow_null_parent_and_sliced_rows_hide_skipped_times(new_york):
-    ok = dt.datetime(2024, 3, 11, 12, 0)
-    struct = pa.array([{"t": SKIPPED}, {"t": ok}], pa.struct([("t", pa.timestamp("us"))]))
-    hidden = pa.StructArray.from_arrays([pa.array([SKIPPED, ok])], names=["t"], mask=pa.array([True, False]))
-    hidden_list = pa.ListArray.from_arrays(
-        pa.array([0, 1, 2], pa.int32()), pa.array([SKIPPED, ok]), mask=pa.array([True, False])
-    )
-    sliced = pa.array([[SKIPPED], [ok]]).slice(1)
-    sliced_map = pa.array([[("k", SKIPPED)], [("k", ok)]], pa.map_(pa.string(), pa.timestamp("us"))).slice(1)
-    cases = {
-        "struct": (hidden, [None, {"t": ok}]),
-        "list": (hidden_list, [None, [ok]]),
-        "map": (_null_map_with_hidden_entry(), [None, {"ok": ok}]),
-        "sliced list": (sliced, [[ok]]),
-        "sliced map": (sliced_map, [{"k": ok}]),
-    }
-    for name, (column, expected) in cases.items():
-        rows = new_york.createDataFrame(pa.table({"c": column})).collect()
-        got = [r[0] for r in rows]
-        # the kept values are the session-zone instants of the wall times: compare their wall clock
-        assert len(got) == len(expected), name
-        for g, e in zip(got, expected, strict=True):
-            assert _wall(g) == e, name
+@pytest.mark.parametrize(
+    "column",
+    [
+        lambda ok: pa.StructArray.from_arrays([pa.array([SKIPPED, ok])], names=["t"], mask=pa.array([True, False])),
+        lambda ok: pa.ListArray.from_arrays(
+            pa.array([0, 1, 2], pa.int32()), pa.array([SKIPPED, ok]), mask=pa.array([True, False])
+        ),
+        lambda ok: _null_map_with_hidden_entry(),
+        lambda ok: pa.array([[SKIPPED], [ok]]).slice(1),
+        lambda ok: pa.array([[("k", SKIPPED)], [("k", ok)]], pa.map_(pa.string(), pa.timestamp("us"))).slice(1),
+    ],
+    ids=["null struct", "null list", "null map", "sliced list", "sliced map"],
+)
+def test_arrow_hidden_skipped_times_raise(new_york, column):
+    # PySpark's Connect client localizes the whole child storage (``pyspark/sql/pandas/types.py``,
+    # ``_check_arrow_array_timestamps_localize``: ``a.values``, ``a.keys``, ``a.items``, ``a.field(i)``), so a
+    # skipped wall time under a null row, or outside a slice, raises too.
     with pytest.raises(pa.ArrowInvalid, match="America/New_York"):
-        new_york.createDataFrame(pa.table({"c": struct}))
-
-
-def _wall(value):
-    """``value`` with every aware datetime inside it turned into the naive wall clock of America/New_York."""
-    if isinstance(value, dt.datetime):
-        return value.astimezone(ZoneInfo("America/New_York")).replace(tzinfo=None)
-    if isinstance(value, Row):
-        return {k: _wall(v) for k, v in value.asDict().items()}
-    if isinstance(value, dict):
-        return {k: _wall(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_wall(v) for v in value]
-    return value
+        new_york.createDataFrame(pa.table({"c": column(dt.datetime(2024, 3, 11, 12))}))
 
 
 def test_dst_times_that_stay_timestamp_ntz_are_kept(new_york):

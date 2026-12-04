@@ -355,13 +355,14 @@ pub(crate) fn sort_merge_join(
     env: &EvalEnv,
     spill: Option<SpillScope>,
 ) -> Result<SortMergeJoin> {
-    let distance = as_of_distance(
-        probe,
-        build,
-        j.as_of.as_ref().and_then(|a| a.distance.as_ref()),
-        env,
-    )?;
-    SortMergeJoin::try_new_with_distance(
+    let compiled = |r: Option<&Residual>| as_of_distance(probe, build, r, env);
+    let a = j.as_of.as_ref();
+    let checks = crate::join::AsOfChecks {
+        distance: compiled(a.and_then(|a| a.distance.as_ref()))?,
+        left_cast: compiled(a.and_then(|a| a.left_cast.as_ref()))?,
+        right_cast: compiled(a.and_then(|a| a.right_cast.as_ref()))?,
+    };
+    SortMergeJoin::try_new_with_checks(
         JoinSpec {
             join_type: j.join_type,
             probe_schema: Arc::clone(probe),
@@ -374,7 +375,7 @@ pub(crate) fn sort_merge_join(
             spill,
         },
         j.as_of.clone(),
-        distance,
+        checks,
     )
 }
 
