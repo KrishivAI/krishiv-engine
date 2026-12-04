@@ -24,7 +24,8 @@ use krishiv_connect::proto::v4_3::execute_plan_response::{
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::plan::compressed_operation::OpType as CompressedOpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
-use krishiv_connect::translate::{sql_command_relation, sql_has_parameters};
+use krishiv_connect::translate::{sql_command_relation, sql_has_parameters, translate_relation};
+use krishiv_plan::PlanNode;
 use krishiv_session::{QueryOptions, Session, SqlOutcome};
 
 use super::{Sender, Stop, arrow, decode_command, decompress};
@@ -82,12 +83,21 @@ pub(super) struct Answer {
     pub(super) is_command: bool,
 }
 
+/// The relation of a `sql_command` over DataFrame arguments (`WithRelations`), when it is one.
+pub(super) fn referencing(command: &pb::SqlCommand) -> Option<pb::Relation> {
+    command
+        .input
+        .as_ref()
+        .filter(|r| matches!(r.rel_type, Some(RelType::WithRelations(_))))
+        .cloned()
+}
+
 /// Runs `command` on `session` under operation `id`: the relation to answer. The session time
 /// zone of a command's result is read after the command ran (it may have been `SET`).
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for an `input` that is not a plain `SQL` relation, for parameters
-/// (the analyzer refuses SQL parameters on this base) and for a result over the batch cap;
+/// The parameter binding errors (`UNBOUND_SQL_PARAMETER`, `INVALID_SQL_ARG`);
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a result over the batch cap;
 /// `CONNECT_INVALID_PLAN.SQL_COMMAND_EXPECTS_SQL_OR_WITH_RELATIONS` for another `input`; the
 /// statement's parse, analysis and run errors.
 pub(super) async fn run(
@@ -102,13 +112,17 @@ pub(super) async fn run(
             "a SQL command did not translate to a SQL relation",
         ));
     };
+    let mut query = sql.query.clone();
     if sql_has_parameters(sql) {
-        return Err(KrishivUnsupportedFeature {
-            feature: "parameterised SQL (spark.connect.SqlCommand.args)".to_owned(),
-        }
-        .into());
+        // The values are written into the text that runs now. The relation answered keeps its
+        // arguments, as Spark's does, so each later analysis binds them under its own settings.
+        let plan = translate_relation(&relation, &super::translate_conf(session))?;
+        let PlanNode::Sql { query: text, args } = &plan.root().node else {
+            return Err(internal("a SQL relation did not translate to SQL text"));
+        };
+        query = session.bind_sql_args(text, args)?;
     }
-    match session.sql_command_with(&sql.query, options).await? {
+    match session.sql_command_with(&query, options).await? {
         SqlOutcome::Query(_) => Ok(Answer {
             relation,
             is_command: false,

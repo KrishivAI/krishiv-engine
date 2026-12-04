@@ -762,17 +762,23 @@ async fn table_maintenance_calls_run_their_statements() {
     )
     .await;
     assert_eq!(rows(&b), 0);
-    // The session refuses `ALTER TABLE ... RECOVER PARTITIONS` for this table; the refusal
-    // reaches the client with its class.
-    let e = run(
+    ok(
         &r,
         cat(CatType::RecoverPartitions(pb::RecoverPartitions {
             table_name: "p".to_owned(),
         })),
     )
+    .await;
+    // A refusal of the statement reaches the client with its class.
+    let e = run(
+        &r,
+        cat(CatType::RecoverPartitions(pb::RecoverPartitions {
+            table_name: "t".to_owned(),
+        })),
+    )
     .await
-    .expect_err("recover partitions is not supported yet");
-    assert_eq!(error_class(&e), "KRISHIV_UNSUPPORTED_FEATURE");
+    .expect_err("unpartitioned");
+    assert_eq!(error_class(&e), "NOT_A_PARTITIONED_TABLE");
 }
 
 #[tokio::test]

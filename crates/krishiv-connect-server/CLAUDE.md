@@ -82,7 +82,7 @@ Paths are relative to this crate.
 - `src/operation/replay.rs` `Replay` (Spark's `ExecuteResponseObserver`): responses numbered from 1, the retry-buffer
   eviction, `release_until`, every response id kept (index lookups), attach generations, the attached sender and its
   deadline (`expire_sender`), detach time; a response holds its ahead permit until consumed and its pool reservation
-  until it leaves the buffer; the operation's admission (its share of `maxResponseBytes`) is held until `close`;
+  until it leaves the buffer; the operation's admission (its share of `maxResponseBytes`) is held until `close`, cut at `finish` to the bytes still buffered (unreleased finished results must not block new operations);
   permits and reservations are dropped outside its mutex
 - `src/sender.rs` `attach` (Spark's `ExecuteGrpcResponseSender`): one response stream from an index; a newer sender
   or `close` ends it with `INVALID_CURSOR.DISCONNECTED`; reattachable streams end OK without `ResultComplete` at
@@ -90,7 +90,7 @@ Paths are relative to this crate.
   maintenance detaches a sender past its deadline even if hyper never polls its stream again (a stalled client)
 - `src/execute.rs` `ExecutePlan` for ROOT relations: compressed plans (bounded ZSTD), translation, the encoder task
   admitted once against the server's `ResponseBudget` (`krishiv.connect.maxResponseBytes`: its worst case,
-  `aheadBytes` + retry buffer, reserved before the first response, held until close), then pushing into the
+  `aheadBytes` + retry buffer, reserved before the first response, cut to the buffered bytes once finished, held until close), then pushing into the
   operation's `Replay` under the ahead budget (`krishiv.connect.execute.aheadBytes`) and memory consumer
   `connect_responses` (the Arrow payload is `Bytes`, shared with the copy sent), the
   response order (schema, batches, metrics, `ResultComplete` when reattachable); `sql_command` (`spark.sql()`) runs as a command (tags and trace carried), `register_function` with a Python UDF runs (no response but the end), `checkpoint_command` (`src/execute/cache_command.rs`: `DataFrame::checkpoint` / `local_checkpoint`, the result held under a UUID in `SessionEntry`'s map and answered as `checkpoint_command_result`) and `remove_cached_remote_relation_command` (drops the id, an unknown one is fine) run; a `cached_remote_relation` is looked up at translation (`Requested::bind`, `CONNECT_INVALID_PLAN.DATAFRAME_NOT_FOUND` when absent) and spliced in by `Session::from_plan_over` (the new frame owns what the held frames own; a read inside a subquery expression is not replaced; a lazy checkpoint's rows are taken by the first analysis that reads it, `AnalyzePlan` included, a recorded difference from Spark pinned by `tests/cache.rs`); `persist`, `unpersist` and `checkpoint_command` need the operator floor (`Check::SideEffect`: `Operate` on `System("cache")`, `tests/auth.rs`); `write_operation` and `write_operation_v2` (`src/execute/write_command.rs`, PR-24: the session's `write_to_with` / `write_table_with` / `write_to_table_with`, the same calls the Python facade makes; `save()` without a path takes the `path` option, else `_LEGACY_ERROR_TEMP_2050`; the writers' own checks apply; `tests/write.rs`) run; `SessionEntry::close` drops the held frames; other commands are 56K00 until T012;
@@ -103,6 +103,7 @@ Paths are relative to this crate.
   `src/execute/fault_tests.rs`;
   `src/execute/catalog_call.rs` (PR-46) the `Catalog` relation: the `CatalogCall` the translator recorded runs on `Session::catalog()` while the plan is prepared (`build_local_relation`), its rows (Spark's `Database`, `Table`, `Column`, `Function`, `CatalogMetadata`, `TablePartition`, a `value` string or boolean, or the empty relation of a call that returns nothing; names and nullability as Spark's encoders) held as a local relation; `cache_table`, `uncache_table` and `clear_cache` need the operator floor (`Check::SideEffect`); `tests/catalog.rs`;
   `src/execute/arrow.rs` Spark's Arrow shapes, batch limits, IPC streams, codecs and chunks;
+  `src/execute/statistics.rs` (`describe`, `summary`, `crosstab`: the aggregates run while the plan is prepared and answer a local relation, as `pivot_values.rs` collects a pivot's values; a `crosstab` is capped in cells and columns); `sql_command` binds `args` into the text it runs (`Session::bind_sql_args`), answers a query's relation with its arguments (each later analysis binds them again), and analyzes a `WithRelations` input (`spark.sql(.., t=df)`) before answering it;
   `src/execute/schema.rs` the `schema` response (`DataTypeProtoConverter.toConnectProtoType`)
 - `src/udf.rs` (P3-T014, PR-26d part 1) Python UDFs: `UdfHost` (the server's one pool, `krishiv_udf_pool::Pool` on
   Linux, set with `SessionManager::with_udf_host`; `krishiv server` builds it from its config) and `SessionPython`, each

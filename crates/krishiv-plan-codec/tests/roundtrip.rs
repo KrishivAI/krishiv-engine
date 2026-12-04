@@ -203,6 +203,7 @@ fn a_sorted_runs_key_round_trips_and_is_ignorable() {
                 distinct: vec![false; inventory::aggregate_exprs().len()],
                 aggregates: inventory::aggregate_exprs(),
                 output: AggregateOutput::Partial,
+                unique_keys: false,
                 sorted_key,
             },
         })
@@ -756,6 +757,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "window_range_months"
             | "window_range_day_time"
             | "captured_eval_mode"
+            | "finalize_state"
             | "write_files_bucketed"
             | "write_files_with_plan" => POST_MIGRATION_READER_VERSION,
             n if n.starts_with("generate_") || n.starts_with("union_loop") => 6,
@@ -1551,6 +1553,7 @@ fn any_value_max_by_and_min_by_round_trip_in_aggregates_and_windows() {
                 aggregates: vec![e.clone()],
                 distinct: vec![false],
                 output: AggregateOutput::Final,
+                unique_keys: false,
                 sorted_key: None,
             },
         }));

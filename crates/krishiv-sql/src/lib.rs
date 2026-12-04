@@ -63,19 +63,6 @@ pub use reads::{is_bare_default, shared_from_query, statement_reads};
 pub use redact::redact_sql;
 pub use summary::{mask_literals, query_summary, sanitize_query_text};
 
-/// Spark's check that a temporary function's name takes no database
-/// (`INVALID_TEMP_OBJ_QUALIFIER`), for a name an `IDENTIFIER(...)` clause
-/// supplied after parsing.
-///
-/// # Errors
-/// `INVALID_TEMP_OBJ_QUALIFIER` at `span`.
-pub fn check_temporary_function_name(
-    name: &ast::ObjectName,
-    span: ast::Span,
-) -> Result<(), ParseError> {
-    parser::check_temporary_function_name(name, span)
-}
-
 /// The deepest tree the parser builds, counted in nested expressions,
 /// queries and relations; deeper statements fail with
 /// `FAILED_TO_PARSE_TOO_COMPLEX` at the span of the whole statement (Spark's
@@ -172,6 +159,11 @@ pub struct ParserOptions {
     /// Off (Spark 4.2), the list is the insert's own and the statement fails at `REPLACE` with
     /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
     pub spark_4_3_grammar: bool,
+    /// Spark 4.2 names of temporary functions: one may be qualified with `session` or
+    /// `system.session`, and any other qualifier is `INVALID_TEMP_OBJ_QUALIFIER`. Off, a
+    /// temporary function's name has one part. Not a Spark config: the session sets it from its
+    /// profile.
+    pub qualified_temp_functions: bool,
 }
 
 impl Default for ParserOptions {
@@ -226,6 +218,7 @@ impl ParserOptions {
             time_travel_at_syntax: on("spark.sql.timeTravel.atSyntax.enabled", true),
             cross_join: on("spark.sql.crossJoin.enabled", true),
             spark_4_3_grammar: false,
+            qualified_temp_functions: true,
         }
     }
 }

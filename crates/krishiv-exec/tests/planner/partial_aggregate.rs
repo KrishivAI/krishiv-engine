@@ -109,6 +109,7 @@ fn split(
             keys: vec![resolved(ResolvedExpr::Column(k))],
             aggregates: calls.clone(),
             states: states.clone(),
+            merged: false,
         }))
     };
     // Projections above the join only pass the raw columns the calls read.
@@ -406,6 +407,7 @@ fn with_partial(plan: &Plan, edit: &Edit<'_>) -> Plan {
                     keys,
                     aggregates,
                     states,
+                    merged,
                 } => {
                     let (mut keys, mut aggregates) = (keys.clone(), aggregates.clone());
                     edit(&mut keys, &mut aggregates);
@@ -414,6 +416,7 @@ fn with_partial(plan: &Plan, edit: &Edit<'_>) -> Plan {
                         keys,
                         aggregates,
                         states: states.clone(),
+                        merged: *merged,
                     }))
                 }
                 _ => p,

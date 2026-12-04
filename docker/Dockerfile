@@ -71,6 +71,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp LICENSE NOTICE /out/doc/
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+# OCI image labels: `source` links a GHCR package to this repository and `description` is shown on
+# its page. A build passes the version and commit; without them the labels say `unknown`.
+ARG KRISHIV_VERSION=unknown
+ARG KRISHIV_GIT_SHA=unknown
+LABEL org.opencontainers.image.source="https://github.com/KrishivAI/krishiv-engine" \
+    org.opencontainers.image.description="Krishiv server: Spark Connect, Arrow Flight SQL and the web console. Runs Spark SQL and PySpark without the JVM." \
+    org.opencontainers.image.licenses="Apache-2.0" \
+    org.opencontainers.image.version="${KRISHIV_VERSION}" \
+    org.opencontainers.image.revision="${KRISHIV_GIT_SHA}"
 # ca-certificates: TLS to object stores; curl: the health check; openssl: the first-start certificate.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl openssl \

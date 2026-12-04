@@ -166,6 +166,7 @@ fn single() -> super::AggregatePlan {
         ],
         distinct: vec![true, false, false],
         output: AggregateOutput::Final,
+        unique_keys: false,
         sorted_key: None,
     }
 }
@@ -211,4 +212,113 @@ fn a_near_miss_of_the_distinct_phases_does_not_fuse() {
     let mut masked = single;
     masked.aggregates[0].mask = Some(3);
     assert!(super::distinct_phases(&masked).is_none());
+}
+
+/// `sum(c1), max(c2) GROUP BY c0` as a partial phase.
+fn partial() -> super::AggregatePlan {
+    use crate::aggregate::{AggregateExpr, AggregateFunction as F, AggregateOutput};
+    use arrow_schema::DataType;
+
+    super::AggregatePlan {
+        group_by: vec![0],
+        aggregates: vec![
+            AggregateExpr::new(F::Sum, 1, DataType::Int64, "s"),
+            AggregateExpr::new(F::Max, 2, DataType::Int64, "m"),
+        ],
+        distinct: vec![false, false],
+        output: AggregateOutput::Partial,
+        unique_keys: false,
+        sorted_key: None,
+    }
+}
+
+/// `merge <- Exchange(Single) <- partial <- Range`.
+fn merged_chain(
+    partial: super::AggregatePlan,
+    merge: super::AggregatePlan,
+) -> (crate::physical::PhysNode, super::AggregatePlan) {
+    use crate::physical::{ExchangeId, ExchangePlan, Partitioning, PhysNode, RangeNode};
+
+    let rows = PhysNode::Range(RangeNode {
+        start: 0,
+        end: 10,
+        step: 1,
+        num_slices: None,
+        output: krishiv_plan::AttrId(0),
+    });
+    let moved = PhysNode::Exchange(ExchangePlan {
+        id: ExchangeId(0),
+        input: Box::new(PhysNode::Aggregate {
+            input: Box::new(rows),
+            aggregate: partial,
+        }),
+        partitioning: Partitioning::Single,
+        filters: Vec::new(),
+        schema: None,
+    });
+    (moved, merge)
+}
+
+/// A merged partial's merge phase fuses with its partial phase into one
+/// aggregation that keeps emitting states, with one row per key.
+#[test]
+fn a_merged_partial_chain_fuses_into_one_partial_aggregation() {
+    let p = partial();
+    let merge = super::merge_of(&p).unwrap();
+    assert!(merge.unique_keys);
+    assert_eq!(merge.output, crate::aggregate::AggregateOutput::Partial);
+    let (input, merge) = merged_chain(p.clone(), merge);
+    let (_, below, fused) = super::fused_partial_merge(&merge, &input).unwrap();
+    assert!(matches!(below, crate::physical::PhysNode::Range(_)));
+    assert_eq!(
+        fused,
+        super::AggregatePlan {
+            unique_keys: true,
+            ..p
+        }
+    );
+}
+
+/// The distinct merge phase (no `unique_keys`), a merge that is not the
+/// partial's own, and a partial that already promises unique keys do not
+/// fuse as a merged partial.
+#[test]
+fn only_a_merged_partials_own_merge_phase_fuses() {
+    let single = single();
+    let (merge, _) = written(&single);
+    let crate::physical::PhysNode::Aggregate {
+        input,
+        aggregate: distinct_merge,
+    } = &merge
+    else {
+        panic!("not an aggregate: {merge:?}");
+    };
+    assert!(super::fused_partial_merge(distinct_merge, input).is_none());
+    let p = partial();
+    let mut other = super::merge_of(&p).unwrap();
+    other.aggregates.swap(0, 1);
+    let (input, other) = merged_chain(p.clone(), other);
+    assert!(super::fused_partial_merge(&other, &input).is_none());
+    let unique = super::AggregatePlan {
+        unique_keys: true,
+        ..p.clone()
+    };
+    let (input, merge) = merged_chain(unique, super::merge_of(&p).unwrap());
+    assert!(super::fused_partial_merge(&merge, &input).is_none());
+}
+
+/// A plan promising one row per key that would not run as one hash
+/// aggregate breaker (a `DISTINCT` aggregation) is refused.
+#[test]
+fn unique_keys_only_run_as_one_hash_aggregate() {
+    let mut s = single();
+    super::check_unique_keys(&s).unwrap();
+    s.unique_keys = true;
+    let e = super::check_unique_keys(&s).unwrap_err();
+    assert!(e.to_string().contains("one row per key"), "{e}");
+    super::check_unique_keys(&super::AggregatePlan {
+        unique_keys: true,
+        ..partial()
+    })
+    .unwrap();
 }

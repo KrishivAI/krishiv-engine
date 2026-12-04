@@ -353,6 +353,14 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
     if !env.zone_name_matches_zone() {
         return Err(corrupt("a session zone name that is not its offset"));
     }
+    if std::iter::once(&root)
+        .chain(shared.iter().map(|s| &s.plan))
+        .any(crate::features::finalize_state_misplaced)
+    {
+        return Err(corrupt(
+            "a finalized aggregate state outside a projection item",
+        ));
+    }
     PhysicalPlan::new(root, schema_from(&m.schema)?, explain, env)
         .with_warnings(m.warnings.clone())
         .with_shared(shared)
@@ -399,6 +407,7 @@ fn expr_children(m: &pb::Expr) -> impl Iterator<Item = u32> + '_ {
         Some(Kind::EvalMode(m)) => (Some(m.expr), &[]),
         Some(Kind::Lambda(l)) => (Some(l.body), &[]),
         Some(Kind::Field(f)) => (Some(f.base), &[]),
+        Some(Kind::FinalizeState(f)) => (None, &f.columns),
         Some(Kind::Function(f)) => (f.filter, &f.args),
         Some(Kind::Literal(_) | Kind::Column(_) | Kind::OuterColumn(_) | Kind::LambdaVar(_))
         | None => (None, &[]),
@@ -1087,6 +1096,18 @@ impl Decoder {
                 nullable: m.nullable,
             }),
             Kind::Function(f) => ExprNode::Resolved(ResolvedExpr::Function(self.function(f)?)),
+            Kind::FinalizeState(f) => {
+                let function = self.function(required(&f.function, "a finalized call")?)?;
+                // The states carry the arguments: a call with any is corrupt.
+                if !function.args.is_empty() || function.filter.is_some() {
+                    return Err(corrupt("a finalized call with arguments"));
+                }
+                ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                    function: Box::new(function),
+                    columns: self.exprs_of(&f.columns)?,
+                    raw_type: spark_type(required(&f.raw_type, "a finalized raw type")?)?,
+                })
+            }
             Kind::Field(f) => ExprNode::Resolved(ResolvedExpr::Field {
                 base: self.expr_ref(f.base)?,
                 ordinal: usize::try_from(f.ordinal)
@@ -1198,6 +1219,7 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
             Final => AggregateOutput::Final,
             Partial => AggregateOutput::Partial,
         })?,
+        unique_keys: a.unique_keys,
         sorted_key,
     })
 }
