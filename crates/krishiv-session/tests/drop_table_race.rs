@@ -167,3 +167,60 @@ fn a_cascading_drop_that_waited_for_the_policy_never_removes_a_table_created_mea
         2
     );
 }
+
+#[test]
+fn a_truncate_that_waited_for_the_policy_never_clears_a_table_created_meanwhile() {
+    for partitioned in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let wh = tmp.path().canonicalize().unwrap().join("wh");
+        std::fs::create_dir_all(&wh).unwrap();
+        let rt = EngineRuntime::builder().build().unwrap();
+        let owner = Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new("owner", PrincipalKind::User))
+            .access_policy(Arc::new(AllowAll))
+            .config("spark.sql.warehouse.dir", wh.to_str().unwrap())
+            .build()
+            .unwrap();
+        let create = if partitioned {
+            "CREATE TABLE t (a INT, p INT) USING parquet PARTITIONED BY (p)"
+        } else {
+            "CREATE TABLE t (a INT, p INT) USING parquet"
+        };
+        run(&owner, create).unwrap();
+        run(&owner, "INSERT INTO t VALUES (1, 1)").unwrap();
+
+        let other = owner.clone();
+        let hook: Hook = Box::new(move || {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    run(&other, "DROP TABLE t").unwrap();
+                    run(&other, create).unwrap();
+                    // A partitioned TRUNCATE holds the location's DDL lock while it waits, so a
+                    // write into the new table would wait for the statement under test.
+                    if !partitioned {
+                        run(&other, "INSERT INTO t VALUES (7, 1), (8, 1)").unwrap();
+                    }
+                });
+            });
+        });
+        let policy = Arc::new(PauseOnFirstPath {
+            hook: Mutex::new(Some(hook)),
+            asked: Mutex::new(0),
+        });
+        let ana = Session::builder()
+            .runtime(rt)
+            .principal(Principal::new("ana", PrincipalKind::User))
+            .access_policy(policy)
+            .config("spark.sql.warehouse.dir", wh.to_str().unwrap())
+            .build()
+            .unwrap();
+        let sql = if partitioned {
+            "TRUNCATE TABLE t PARTITION (p = 1)"
+        } else {
+            "TRUNCATE TABLE t"
+        };
+        run(&ana, sql).expect_err("the table was replaced meanwhile");
+        assert_eq!(count(&owner), if partitioned { 0 } else { 2 });
+    }
+}

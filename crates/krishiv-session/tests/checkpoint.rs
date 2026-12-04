@@ -492,3 +492,56 @@ fn a_checkpoint_directory_the_policy_does_not_allow_is_denied() {
         .unwrap();
     assert_eq!(ids(&block_on(df.checkpoint(true)).unwrap()), vec![1, 2]);
 }
+
+/// A lazy checkpoint writes at the first action: the policy is asked again then, so a permission
+/// withdrawn since the call writes nothing.
+#[test]
+fn a_lazy_checkpoint_asks_the_policy_again_before_it_writes() {
+    use krishiv_common::error::KrishivError;
+    use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
+    use krishiv_session::{AccessDecision, AccessPolicy, Principal, Privilege, Securable};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct Withdrawable(AtomicBool);
+    impl AccessPolicy for Withdrawable {
+        fn version(&self) -> PolicyVersion {
+            PolicyVersion(u64::from(self.0.load(Ordering::SeqCst)))
+        }
+        fn check<'a>(
+            &'a self,
+            _: &'a Principal,
+            securable: &'a Securable,
+            _: Privilege,
+        ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+            let denied = self.0.load(Ordering::SeqCst) && matches!(securable, Securable::Path(_));
+            Box::pin(std::future::ready(Ok(if denied {
+                AccessDecision::Deny {
+                    reason: "withdrawn".to_owned(),
+                }
+            } else {
+                AccessDecision::Allow
+            })))
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let cp_dir = root.join("cp");
+    let policy = Arc::new(Withdrawable::default());
+    let s = Session::builder()
+        .access_policy(Arc::<Withdrawable>::clone(&policy))
+        .config("spark.sql.warehouse.dir", root.join("wh").to_str().unwrap())
+        .config("spark.checkpoint.dir", cp_dir.to_str().unwrap())
+        .build()
+        .unwrap();
+    let df = block_on(s.sql("SELECT 1 AS id")).unwrap();
+    let lazy = block_on(df.checkpoint(false)).unwrap();
+    policy.0.store(true, Ordering::SeqCst);
+    let err = block_on(lazy.collect()).err().unwrap();
+    assert_eq!(err.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(files(&cp_dir), 0);
+    policy.0.store(false, Ordering::SeqCst);
+    assert_eq!(ids(&lazy), vec![1]);
+}

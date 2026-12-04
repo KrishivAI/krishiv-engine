@@ -171,3 +171,42 @@ fn a_variable_default_keeps_its_string_collation() {
     assert_eq!(text(&s, "v = 'a'"), "true");
     assert_eq!(text(&s, "typeof(v)"), "string collate UTF8_LCASE");
 }
+
+/// Spark 4.2.0 keeps a collation inside an `ARRAY`, `STRUCT` or `MAP` variable. A struct field
+/// compares with it. Where Krishiv does not compute with a collation inside a nested value yet,
+/// reading is refused, never answered with the collation dropped (silently false).
+#[test]
+fn nested_variables_never_drop_their_collation() {
+    let s = Session::new().unwrap();
+    run(&s, "DECLARE w DEFAULT array(collate('A', 'UTF8_LCASE'))");
+    run(
+        &s,
+        "DECLARE st DEFAULT named_struct('f', collate('A', 'UTF8_LCASE'))",
+    );
+    run(&s, "DECLARE d ARRAY<STRING COLLATE UTF8_LCASE>");
+    run(&s, "DECLARE n INT");
+    run(&s, "SET VAR (d, n) = (SELECT array('Q'), 1)");
+    let outcome = |sql: &str| match block_on(async {
+        s.sql(&format!("SELECT CAST(({sql}) AS STRING)"))
+            .await?
+            .collect()
+            .await
+    }) {
+        Ok(out) => out[0].column(0).as_string_view().value(0).to_owned(),
+        Err(e) => e.error_class().name().to_owned(),
+    };
+    let got: Vec<String> = [
+        "array_contains(w, 'a')",
+        "st.f = 'a'",
+        "array_contains(d, 'q')",
+    ]
+    .iter()
+    .map(|sql| outcome(sql))
+    .collect();
+    let refused = "KRISHIV_UNSUPPORTED_FEATURE";
+    assert_eq!(got, [refused, "true", refused]);
+    assert_eq!(text(&s, "typeof(w)"), "array<string collate UTF8_LCASE>");
+    run(&s, "DECLARE x STRING COLLATE UTF8_LCASE");
+    run(&s, "SET VAR (x, n) = (SELECT 'Q', 2)");
+    assert_eq!(text(&s, "x = 'q'"), "true");
+}

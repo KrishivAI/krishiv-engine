@@ -1950,7 +1950,7 @@ use assign::{Source, assign, can_store, overflow_in_table_insert};
 mod files;
 pub(crate) use files::CheckedDir;
 mod questions;
-use files::remove_dir;
+use files::{clear_dir, remove_dir};
 mod location;
 mod options;
 use location::qualified_namespace_location;

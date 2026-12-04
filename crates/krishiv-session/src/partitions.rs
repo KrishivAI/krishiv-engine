@@ -1440,6 +1440,8 @@ impl Session {
             self.authorize_dir_for(&p.location, Privilege::Modify)
                 .await?;
         }
+        // The policy was awaited: a table dropped and created again meanwhile keeps its files.
+        self.fresh_entry(table, name)?;
         self.forget_cached(name);
         let moves: Vec<(PathBuf, Option<PathBuf>)> =
             matched.iter().map(|p| (p.location.clone(), None)).collect();

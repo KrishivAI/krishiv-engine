@@ -34,7 +34,30 @@ pub(crate) fn arrow_variable_value(
     if !is_nested(array.data_type()) {
         return arrow_value(array, row).map(|(t, l)| (t, l.into()));
     }
-    let data_type = DataType::from_arrow(array.data_type())?;
+    nested_variable_value(array, row, DataType::from_arrow(array.data_type())?)
+}
+
+/// [`arrow_variable_value`] of a value whose analyzed or declared type is `declared`: a nested
+/// type holding a collation is kept, as the Arrow carrier is a plain string.
+pub(crate) fn declared_variable_value(
+    array: &ArrayRef,
+    row: usize,
+    declared: Option<&DataType>,
+) -> Result<(DataType, VariableValue), KrishivError> {
+    match declared {
+        Some(t) if is_nested(array.data_type()) && t.contains_collation() => {
+            nested_variable_value(array, row, t.clone())
+        }
+        _ => arrow_variable_value(array, row),
+    }
+}
+
+/// The nested value of `array` at `row` as the constructor cast to `data_type`.
+fn nested_variable_value(
+    array: &ArrayRef,
+    row: usize,
+    data_type: DataType,
+) -> Result<(DataType, VariableValue), KrishivError> {
     if array.is_null(row) {
         return Ok((data_type.clone(), Literal::Null(Some(data_type)).into()));
     }

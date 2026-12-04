@@ -965,8 +965,12 @@ impl Run<'_> {
                 let values: Vec<VariableValue> = match batches.iter().find(|b| b.num_rows() > 0) {
                     Some(batch) => (0..types.len())
                         .map(|i| {
-                            crate::nested_value::arrow_variable_value(batch.column(i), 0)
-                                .map(|(_, v)| v)
+                            crate::nested_value::declared_variable_value(
+                                batch.column(i),
+                                0,
+                                types.get(i),
+                            )
+                            .map(|(_, v)| v)
                         })
                         .collect::<Result<_, _>>()?,
                     None => types

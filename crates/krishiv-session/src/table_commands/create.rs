@@ -857,13 +857,34 @@ impl Session {
             None
         };
         self.forget_cached(&name);
-        let deleted = self.delete_table_files(&table, true).await;
+        let deleted = self.clear_table_files(&table, &name).await;
         // Data may have changed even when the cleanup failed part way.
         self.state.catalog.store.bump();
         self.forget_cached(&name);
         self.forget_column_stats(&name);
         deleted?;
         self.empty_frame().await
+    }
+
+    /// Removes what is in the managed `table`'s directory. The check awaits the access policy: when
+    /// `name` was dropped or created again meanwhile, nothing is removed (the directory may hold the
+    /// new table's files) and the statement fails.
+    async fn clear_table_files(
+        &self,
+        table: &Arc<CatalogTable>,
+        name: &TableName,
+    ) -> Result<(), KrishivError> {
+        let Some(dir) = self.deletable_dir(table).await? else {
+            return Ok(());
+        };
+        let now = self.state.catalog.store.table(&name.namespace, &name.name);
+        if !now.is_some_and(|now| Arc::ptr_eq(&now, table)) {
+            return Err(crate::session::internal(format!(
+                "the table `{}`.`{}` was changed by another statement during TRUNCATE TABLE",
+                name.namespace, name.name
+            )));
+        }
+        clear_dir(&dir)
     }
 
     /// `ANALYZE TABLE name COMPUTE STATISTICS [NOSCAN | FOR COLUMNS ...]`.
