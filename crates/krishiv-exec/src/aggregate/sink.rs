@@ -1703,7 +1703,11 @@ impl Sink for HashAggregate {
             // Committed runs' held rows go first (design §4): they are
             // finished output, while pending runs and the table still grow.
             let pre = match global(&l.global)?.finished.as_ref() {
-                Some(f) => Arc::clone(f).spill_unread(target).await?,
+                Some(f) => match Arc::clone(f).spill_first(target).await? {
+                    Some(freed) => freed,
+                    // Another write of them just freed memory: retry first.
+                    None => return Ok(0),
+                },
                 None => 0,
             };
             if pre > 0 && pre >= target {

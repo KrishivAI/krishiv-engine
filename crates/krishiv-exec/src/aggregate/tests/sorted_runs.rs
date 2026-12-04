@@ -415,10 +415,13 @@ async fn a_weighted_batch_counts_as_a_decrease() {
 
 #[tokio::test]
 async fn held_rows_spill_before_pending_runs() {
-    // One row per key, 120,000 keys, row groups of 2,000 keys read as one
-    // morsel each, no output filter: the finished rows outgrow the limit.
-    // A refused commit spills the held rows first (§4), so every interior
-    // key still commits and the hash table never spills a run.
+    // One row per key, 120,000 keys, row groups of 2,000 keys, no output
+    // filter: the finished rows outgrow the limit. A refused commit spills
+    // the held rows first (§4), so every interior key still commits and the
+    // hash table never spills a run. Morsels of one row group: the two
+    // drivers' spills meet, and one waits for the other's write of the held
+    // rows instead of moving its pending runs. One morsel: the runs commit
+    // inside a batch's walk, so a refused commit leaves it part-way.
     const KEYS: i64 = 120_000;
     const GROUP: usize = 2_000;
     let rows: Vec<_> = (0..KEYS).map(|k| (Some(k), k)).collect();
@@ -436,23 +439,35 @@ async fn held_rows_spill_before_pending_runs() {
         None,
     );
     let want = run_cut(hash, 1, 1 << 30, 500, GROUP).await.unwrap();
-    let (_dir, scope) = spill_dir();
-    let (plan, agg) = plan_cut(
-        &rows,
-        500,
-        Some(cell(&ranges)),
-        sorted_spec(Some(scope)),
-        |_| Weights::Const(1),
-        None,
-    );
-    let got = run_cut(plan, 2, 4 << 20, 500, GROUP).await.unwrap();
-    assert_eq!(got, want);
     let interior = u64::try_from(KEYS).unwrap() - 2 * u64::try_from(ranges.len()).unwrap();
-    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), interior);
-    assert!(sink_metric(&agg, "sorted_held_spills") > 0);
-    assert_eq!(sink_metric(&agg, "spill_runs"), 0);
-    // A refused commit left its batch part-way; the driver retried it.
-    assert!(agg.sorted_resumed() > 0);
+    for (morsel, many) in [(GROUP, true), (rows.len(), false)] {
+        let (_dir, scope) = spill_dir();
+        let (plan, agg) = plan_cut(
+            &rows,
+            500,
+            Some(cell(&ranges)),
+            sorted_spec(Some(scope)),
+            |_| Weights::Const(1),
+            None,
+        );
+        let got = run_cut(plan, 2, 4 << 20, 500, morsel).await.unwrap();
+        assert_eq!(got, want, "morsel {morsel}");
+        assert_eq!(
+            sink_metric(&agg, "sorted_runs_committed"),
+            interior,
+            "morsel {morsel}"
+        );
+        assert!(
+            sink_metric(&agg, "sorted_held_spills") > 0,
+            "morsel {morsel}"
+        );
+        assert_eq!(sink_metric(&agg, "spill_runs"), 0, "morsel {morsel}");
+        if many {
+            assert!(agg.sorted_waited() > 0);
+        } else {
+            assert!(agg.sorted_resumed() > 0);
+        }
+    }
 }
 
 #[tokio::test]

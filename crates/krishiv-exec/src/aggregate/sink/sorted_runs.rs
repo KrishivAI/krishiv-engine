@@ -80,6 +80,9 @@ pub(crate) struct SortedRuns {
     held_spills: AtomicU64,
     /// Batches taken part-way and then retried (tests only read it).
     resumed: AtomicU64,
+    /// Driver spills that waited for a held-rows write already running
+    /// (tests only read it).
+    waited: AtomicU64,
 }
 
 impl SortedRuns {
@@ -94,6 +97,7 @@ impl SortedRuns {
             outside: AtomicU64::new(0),
             held_spills: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
+            waited: AtomicU64::new(0),
         }
     }
 
@@ -101,6 +105,12 @@ impl SortedRuns {
     #[cfg(test)]
     pub(crate) fn resumed(&self) -> u64 {
         self.resumed.load(AtomicOrdering::Relaxed)
+    }
+
+    /// Driver spills that waited for a held-rows write already running.
+    #[cfg(test)]
+    pub(crate) fn waited(&self) -> u64 {
+        self.waited.load(AtomicOrdering::Relaxed)
     }
 
     /// The proved ranges, when the run path is on.
@@ -383,6 +393,12 @@ impl HashAggregate {
     #[cfg(test)]
     pub(crate) fn sorted_resumed(&self) -> u64 {
         self.sorted.as_ref().map_or(0, |s| s.resumed())
+    }
+
+    /// Driver spills that waited for a held-rows write already running.
+    #[cfg(test)]
+    pub(crate) fn sorted_waited(&self) -> u64 {
+        self.sorted.as_ref().map_or(0, |s| s.waited())
     }
 
     /// The run path is on for this driver's input.
@@ -856,6 +872,30 @@ impl Drop for Writing<'_> {
     fn drop(&mut self) {
         lock(&self.0.state).writing = false;
         self.0.changed.notify();
+    }
+}
+
+impl Finished {
+    /// The driver's own spill asks the held rows first (design §4): the
+    /// bytes their write freed, or `None` when another caller's write of
+    /// them was already running and this one waited for it to end (its
+    /// bytes are back in the pool, so the driver retries its reservation
+    /// before it moves pending runs or writes its table).
+    pub(super) async fn spill_first(self: Arc<Self>, target: usize) -> Result<Option<usize>> {
+        let mut waited = false;
+        loop {
+            let changed = self.changed.listen();
+            if !lock(&self.state).writing {
+                break;
+            }
+            waited = true;
+            changed.await;
+        }
+        if waited {
+            self.sorted.waited.fetch_add(1, AtomicOrdering::Relaxed);
+            return Ok(None);
+        }
+        self.spill_unread(target).await.map(Some)
     }
 }
 
