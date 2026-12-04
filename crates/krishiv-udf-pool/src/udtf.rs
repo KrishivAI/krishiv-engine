@@ -64,7 +64,10 @@ pub(crate) fn analyze(
         Ok(r) => r,
         Err(e) => return ready(Err(e)),
     };
-    let input = match analyze_input(spec) {
+    let input = match analyze_input(&UdtfAnalyzeSpec {
+        name: registered.name.clone(),
+        ..spec.clone()
+    }) {
         Ok(input) => input,
         Err(e) => return ready(Err(e)),
     };

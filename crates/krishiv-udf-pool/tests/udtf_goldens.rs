@@ -485,7 +485,7 @@ fn register(
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
         .collect();
     udfs.register(
-        name.to_lowercase(),
+        name,
         entry.version,
         PythonPayload {
             command: Arc::from(command),
@@ -704,25 +704,11 @@ fn hive_row(batch: &RecordBatch, r: usize) -> String {
 /// reason.
 const SUITE_GAPS: &[(usize, &str)] = &[
     (16, "Spark refuses the non-deterministic lateral subquery"),
-    (31, "the message names the function in lower case"),
-    (34, "the message names the function in lower case"),
-    (53, "the message names the function in lower case"),
-    (54, "the message names the function in lower case"),
-    (55, "the message names the function in lower case"),
     (56, "a named argument given twice is not refused"),
-    (57, "the message names the function in lower case"),
-    (58, "the message names the function in lower case"),
-    (59, "the message names the function in lower case"),
-    (60, "the message names the function in lower case"),
-    (61, "the message names the function in lower case"),
     (
         62,
         "the analysis raises another class than Spark's constructor check",
     ),
-    (63, "the message names the function in lower case"),
-    (64, "the message names the function in lower case"),
-    (65, "the message names the function in lower case"),
-    (66, "the message names the function in lower case"),
     (67, "a named argument given twice is not refused"),
 ];
 
