@@ -448,6 +448,17 @@ def test_report_shows_the_cache_mode_and_warns_on_a_mix():
     assert cache_mode_lines({"old": {}}) == ["- Page cache: old warm"]  # results from before --cold
 
 
+def test_report_shows_the_clock_and_warns_on_a_mix():
+    from krishiv_bench.report import clock_lines
+
+    engine, harness = {"timed_run": True}, {"timed_run": False}
+    assert clock_lines({"duckdb": engine, "krishiv": engine}) == ["- Clock: duckdb engine, krishiv engine"]
+    mixed = clock_lines({"duckdb": engine, "krishiv": harness})
+    assert mixed[0] == "- Clock: duckdb engine, krishiv harness"
+    assert any("not comparable" in line for line in mixed)
+    assert clock_lines({"old": {}}) == ["- Clock: old harness"]  # results from before the record had the key
+
+
 def test_a_cpu_delta_needs_a_reading_taken_after_the_baseline():
     """When every read after the baseline fails the window has no CPU figure, not a made-up 0."""
     import subprocess

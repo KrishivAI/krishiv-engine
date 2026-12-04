@@ -43,6 +43,21 @@ def cache_mode_lines(results: dict[str, dict]) -> list[str]:
     return lines
 
 
+def clock_lines(results: dict[str, dict]) -> list[str]:
+    """The clock of each result: the engine's own timed call (``run``'s default) or the harness's clock around the
+    row fetch (``--no-timed-run``, and every result from before the record had the key). Warns on a mix."""
+    clocks = {e: ("engine" if r.get("timed_run") else "harness") for e, r in results.items()}
+    lines = ["- Clock: " + ", ".join(f"{e} {c}" for e, c in clocks.items())]
+    if len(set(clocks.values())) > 1:
+        lines += [
+            "",
+            "**Warning: engine-timed and harness-timed results are mixed; a harness-timed result includes the row "
+            "fetch, so their ratios are not comparable on short queries.**",
+            "",
+        ]
+    return lines
+
+
 def invalid_sample_lines(results: dict[str, dict], qids) -> list[str]:
     """A section listing timed runs discarded because the host reclaimed memory (``--min-mem-avail``); empty if none."""
     rows = []
@@ -87,6 +102,7 @@ def render(results: dict[str, dict], baseline: str | None = None) -> str:
         f"- Iterations: {first['iterations']} timed + {first['warmup']} discarded warm-up runs per query; p99 is nearest-rank (== max for < 100 samples)",
         "- Absolute numbers from a shared laptop are for relative A/B only (see krishiv-benchmark skill).",
         *cache_mode_lines(results),
+        *clock_lines(results),
         "",
     ]
     L += ["| Engine | Version | Commit (dirty) | Result file | Config |", "|---|---|---|---|---|"]

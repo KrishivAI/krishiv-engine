@@ -97,6 +97,14 @@ def test_krishiv_conf_and_timed_run_reach_every_krishiv_mode(monkeypatch):
     assert seen["krishiv-flightsql"]["binary"] == "/x/krishiv"
 
 
+def test_run_times_the_engine_by_default_and_no_timed_run_keeps_the_harness_clock(monkeypatch):
+    seen = _capture(monkeypatch)
+    cli.main(["run", "--engine", "duckdb", "--suite", "tpch"])
+    assert seen["duckdb"]["_timed_run"] is True
+    cli.main(["run", "--engine", "duckdb", "--suite", "tpch", "--no-timed-run"])
+    assert seen["duckdb"]["_timed_run"] is False
+
+
 def test_krishiv_conf_needs_key_value():
     with pytest.raises(SystemExit):
         cli.main(["run", "--engine", "krishiv", "--krishiv-conf", "novalue"])
@@ -472,7 +480,7 @@ def _suite(monkeypatch, tmp_path, engine: Engine, **kw):
     monkeypatch.setattr(runner, "make_engine", lambda *a, **k: engine)
     monkeypatch.setattr(runner, "load_queries", lambda *a, **k: [Query("q01", "select 1", "tpch")])
     monkeypatch.setattr(runner, "dataset_provenance", lambda *a, **k: {})
-    out = runner.run_suite("fake", "tpch", 1, min_mem_avail=None, timed_run=True, **kw)
+    out = runner.run_suite("fake", "tpch", 1, min_mem_avail=None, **kw)
     return json.loads(out.read_text())
 
 
@@ -533,6 +541,17 @@ def test_timed_run_times_the_arrow_path_and_checks_one_untimed_run(monkeypatch, 
     assert q["rows_returned"] == 2
     assert rec["timed_run"] is True
     assert rec["setup_s"] >= 0
+
+
+def test_the_harness_clock_is_used_only_on_request(monkeypatch, tmp_path):
+    eng = _Fake()
+    rec = _suite(monkeypatch, tmp_path, eng, iterations=2, warmup=1, timed_run=False)
+    q = rec["queries"]["q01"]
+    assert eng.calls == ["flush", "run", "run", "run"]  # the timed runs give the rows; no answer run, no markers
+    assert rec["timed_run"] is False
+    assert len(q["times_s"]) == 2
+    assert all(t < 0.25 for t in q["times_s"])  # the harness's clock around `run`, not the engine's seconds
+    assert q["rows_returned"] == 2
 
 
 def test_a_slow_answer_run_is_cancelled_and_the_timings_are_kept(monkeypatch, tmp_path):
