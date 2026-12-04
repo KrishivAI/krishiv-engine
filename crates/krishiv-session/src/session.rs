@@ -808,7 +808,7 @@ impl Session {
     /// for constructs the IR lacks.
     pub fn expr(&self, text: &str) -> Result<Column, KrishivError> {
         let lowered = krishiv_sql::parse_and_lower_named_expression(
-            text,
+            &self.substituted(text),
             &self.parser_options(),
             SourceId(0),
         )

@@ -120,6 +120,9 @@ pub(super) async fn run(
         let PlanNode::Sql { query: text, args } = &plan.root().node else {
             return Err(internal("a SQL relation did not translate to SQL text"));
         };
+        // The translation and `bind_sql_args` substitute `${..}` and the run below substitutes
+        // again, which changes nothing: substitution is recursive, leaves unknown names, and a
+        // bound value's `$` is written as an escape.
         query = session.bind_sql_args(text, args)?;
     }
     match session.sql_command_with(&query, options).await? {

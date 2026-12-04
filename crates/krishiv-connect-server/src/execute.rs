@@ -79,8 +79,8 @@ use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::plan::compressed_operation::OpType as CompressedOpType;
 use krishiv_connect::translate::{
     Built, CachedRemoteIds, Command as RunCommand, LocalRelations, LocalRequest, TranslateConf,
-    UdfHost as TranslateHost, cached_remote_table, cached_request, command_not_supported,
-    translate_command, translate_relation_with,
+    UdfHost as TranslateHost, Variables, cached_remote_table, cached_request,
+    command_not_supported, translate_command, translate_relation_with,
 };
 use krishiv_connect::wire;
 use krishiv_memory::ConsumerHandle;
@@ -719,7 +719,9 @@ enum Executed {
 
 /// The session's `spark.sql.sources.default` for translation.
 fn translate_conf(session: &krishiv_session::Session) -> TranslateConf {
+    let substituting = session.clone();
     TranslateConf {
+        variables: Variables::new(move |text| substituting.substitute_variables(text)),
         default_data_source: session
             .conf()
             .get("spark.sql.sources.default")

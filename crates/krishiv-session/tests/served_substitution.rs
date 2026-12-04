@@ -162,3 +162,30 @@ fn a_served_reference_to_a_hidden_setting_stays_as_written() {
     assert_eq!(selected(&s, "${spark.my.token}"), "tok-123");
     assert_eq!(selected(&s, "${spark.my.dsn}"), "postgres://u:pw@h/db");
 }
+
+// Spark 4.2.0: `selectExpr` and `filter(str)` substitute when they are called, not when the frame
+// runs; a served session keeps what it hides on these paths too.
+#[test]
+fn an_expression_string_is_substituted_when_the_dataframe_method_is_called() {
+    let served = caller_session(&runtime(DeclMode::Server, &[("spark.my.token", "tok-123")]));
+    let embedded = Session::new().unwrap();
+    for (s, hidden) in [(&served, "${spark.my.token}"), (&embedded, "tok-123")] {
+        s.conf().set("spark.my.token", "tok-123").ok();
+        s.conf().set("my.x", "one").unwrap();
+        let df = block_on(s.sql("SELECT 'one' AS one")).unwrap();
+        let selected = df.select_expr(["'${my.x}' AS v"]).unwrap();
+        let kept = df.filter_expr("one = '${my.x}'").unwrap();
+        let column = df.select([s.expr("'${my.x}'").unwrap()]);
+        let secret = df.select_expr(["'${spark.my.token}'"]).unwrap();
+        s.conf().set("my.x", "two").unwrap();
+        for (frame, want) in [
+            (selected, "one"),
+            (kept, "one"),
+            (column, "one"),
+            (secret, hidden),
+        ] {
+            let batches = block_on(frame.collect()).unwrap();
+            assert_eq!(first(batches[0].column(0)), want);
+        }
+    }
+}

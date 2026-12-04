@@ -8,6 +8,7 @@
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
+use krishiv_connect::proto::v4_3::expression::ExprType;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -281,4 +282,91 @@ async fn a_connect_client_never_reads_a_hidden_setting_through_substitution() {
             .expect("view"),
         "visible"
     );
+}
+
+/// A root relation over `rel_type`.
+fn root(rel_type: RelType) -> pb::Plan {
+    plan_of(OpType::Root(Box::new(pb::Relation {
+        common: None,
+        rel_type: Some(rel_type),
+    })))
+}
+
+/// `df.selectExpr(text)` over one row.
+fn select_expr(text: &str) -> pb::Plan {
+    let input = pb::Relation {
+        common: None,
+        rel_type: Some(RelType::Sql(pb::Sql {
+            query: "SELECT 1 AS one".to_owned(),
+            ..Default::default()
+        })),
+    };
+    root(RelType::Project(Box::new(pb::Project {
+        input: Some(Box::new(input)),
+        expressions: vec![pb::Expression {
+            common: None,
+            expr_type: Some(ExprType::ExpressionString(
+                pb::expression::ExpressionString {
+                    expression: text.to_owned(),
+                },
+            )),
+        }],
+    })))
+}
+
+// Spark 4.2.0 over Connect: the text of a `spark.sql` relation, and of an expression string, is
+// substituted at every analysis, with and without arguments.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connect_clients_sql_text_is_substituted_at_every_analysis() {
+    let (channel, _stop) = start(&[("spark.my.token", "tok-123")]).await;
+    run(
+        &channel,
+        command("CREATE TEMPORARY VIEW t AS SELECT 'row' AS r"),
+    )
+    .await
+    .expect("view");
+    for value in ["one", "two"] {
+        config_set(&channel, "my.x", value).await.expect("set");
+        let positional = root(RelType::Sql(pb::Sql {
+            query: "SELECT '${my.x}' AS s WHERE ? = 1".to_owned(),
+            pos_arguments: vec![one()],
+            ..Default::default()
+        }));
+        for plan in [
+            query("SELECT '${my.x}' AS s"),
+            query("SELECT '${my.x}' AS s FROM t"),
+            positional,
+            select_expr("'${my.x}'"),
+        ] {
+            assert_eq!(run(&channel, plan).await.expect("query"), value);
+        }
+    }
+    // A hidden setting stays as written on every one of these paths.
+    for plan in [
+        query("SELECT '${spark.my.token}' AS s"),
+        query("SELECT '${spark.my.token}' AS s FROM t"),
+        select_expr("'${spark.my.token}'"),
+    ] {
+        assert_eq!(
+            run(&channel, plan).await.expect("query"),
+            "${spark.my.token}"
+        );
+    }
+    config_set(&channel, "spark.sql.variable.substitute", "false")
+        .await
+        .expect("set");
+    for plan in [query("SELECT '${my.x}' AS s"), select_expr("'${my.x}'")] {
+        assert_eq!(run(&channel, plan).await.expect("query"), "${my.x}");
+    }
+}
+
+/// The positional argument `1`.
+fn one() -> pb::Expression {
+    pb::Expression {
+        common: None,
+        expr_type: Some(ExprType::Literal(pb::expression::Literal {
+            literal_type: Some(pb::expression::literal::LiteralType::Integer(1)),
+            ..Default::default()
+        })),
+    }
 }

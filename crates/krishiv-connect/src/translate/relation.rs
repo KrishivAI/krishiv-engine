@@ -878,7 +878,7 @@ impl Translator<'_> {
             SqlArgs::None
         };
         Ok(PlanNode::Sql {
-            query: s.query.clone(),
+            query: self.conf.variables.apply(&s.query),
             args,
         })
     }

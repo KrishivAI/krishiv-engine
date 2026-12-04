@@ -353,8 +353,9 @@ impl DataFrame {
         let options = self.session.parser_options();
         let mut lowered = Vec::new();
         for text in exprs {
+            let text = self.session.substituted(text.as_ref());
             lowered.push(
-                krishiv_sql::parse_and_lower_named_expression(text.as_ref(), &options, DF_SOURCE)
+                krishiv_sql::parse_and_lower_named_expression(&text, &options, DF_SOURCE)
                     .map_err(|e| e.error)?,
             );
         }
@@ -405,7 +406,7 @@ impl DataFrame {
     /// for constructs the IR lacks.
     pub fn filter_expr(&self, condition: &str) -> Result<Self, KrishivError> {
         let predicate = krishiv_sql::parse_and_lower_named_expression(
-            condition,
+            &self.session.substituted(condition),
             &self.session.parser_options(),
             DF_SOURCE,
         )

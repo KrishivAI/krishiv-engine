@@ -127,7 +127,49 @@ pub struct TranslateConf {
     pub local_relations: LocalRelations,
     /// Where the ids of the plan's cached remote relations are recorded (the host resolves them).
     pub cached_remote: CachedRemoteIds,
+    /// The session's `${name}` substitution of SQL text.
+    pub variables: Variables,
 }
+
+/// The session's `${name}` substitution, applied to the text of a `SQL` relation and of an
+/// `ExpressionString` before it is bound or parsed (Spark's parser does it at every analysis).
+/// The default leaves text as written; two values are equal when they are the same one.
+#[derive(Clone, Default)]
+pub struct Variables(Option<Arc<Substitute>>);
+
+type Substitute = dyn Fn(&str) -> String + Send + Sync;
+
+impl Variables {
+    /// Substitution by `substitute`.
+    #[must_use]
+    pub fn new(substitute: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(substitute)))
+    }
+
+    fn apply(&self, text: &str) -> String {
+        match &self.0 {
+            Some(substitute) if text.contains("${") => substitute(text),
+            _ => text.to_owned(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Variables {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Variables").field(&self.0.is_some()).finish()
+    }
+}
+
+impl PartialEq for Variables {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
+impl Eq for Variables {}
 
 impl Default for TranslateConf {
     /// Spark 4.2's defaults.
@@ -138,6 +180,7 @@ impl Default for TranslateConf {
             case_sensitive: false,
             local_relations: LocalRelations::default(),
             cached_remote: CachedRemoteIds::default(),
+            variables: Variables::default(),
         }
     }
 }

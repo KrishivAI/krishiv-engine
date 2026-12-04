@@ -21,7 +21,7 @@ impl crate::Session {
     /// `query` as this session's parser reads it: its `${name}` references replaced from the
     /// session's configuration, unless `spark.sql.variable.substitute` is false (Spark's
     /// `SparkSqlParser` substitutes before it parses). For callers that parse SQL text themselves
-    /// (the golden harness); outside semver, like the rest of `unstable-ir`.
+    /// (the golden harness, the Connect translator); outside semver, like the rest of `unstable-ir`.
     #[cfg(feature = "unstable-ir")]
     #[must_use]
     pub fn substitute_variables(&self, query: &str) -> String {
