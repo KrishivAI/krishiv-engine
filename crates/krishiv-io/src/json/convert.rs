@@ -13,7 +13,7 @@ use krishiv_kernels::text::{
 use super::decode::JVal;
 use crate::csv::convert::{Conv, Kind, Val, interval_of_text};
 use crate::error::unsupported;
-use crate::text::{Datetimes, spark_type_name};
+use crate::text::{Datetimes, Parsed, spark_type_name};
 use krishiv_common::error::{
     CannotParseJsonField, EmptyJsonFieldValue, MalformedRecordInParsingCannotParseStringAsDatatype,
 };
@@ -56,6 +56,15 @@ pub(crate) struct JsonConverter<'a> {
     pub text: NonString,
 }
 
+/// The texts a datetime parse of the string `s` reads (`pat`: its text for a
+/// user's pattern when it holds a lone surrogate).
+fn parsed<'a>(s: &'a str, pat: &'a Option<Box<str>>) -> Parsed<'a> {
+    Parsed {
+        text: s,
+        pattern: pat.as_deref().unwrap_or(s),
+    }
+}
+
 /// Jackson's token type of a value, for conversion errors.
 fn token_type(v: &JVal) -> &'static str {
     match v {
@@ -64,7 +73,7 @@ fn token_type(v: &JVal) -> &'static str {
         JVal::Bool(false) => "VALUE_FALSE",
         JVal::Num(_, false) => "VALUE_NUMBER_INT",
         JVal::Num(_, true) => "VALUE_NUMBER_FLOAT",
-        JVal::Str(_) | JVal::Broken(_) => "VALUE_STRING",
+        JVal::Str(_, _) | JVal::Broken(_) => "VALUE_STRING",
         JVal::Object(..) => "START_OBJECT",
         JVal::Array(..) => "START_ARRAY",
     }
@@ -98,7 +107,7 @@ impl JsonConverter<'_> {
         let bad = || Conv::Malformed;
         Ok(match (kind, v) {
             (_, JVal::Null) | (Kind::Null, _) => Val::Null,
-            (Kind::Str, JVal::Str(s)) => Val::Text(s.clone()),
+            (Kind::Str, JVal::Str(s, _)) => Val::Text(s.clone()),
             (Kind::Str, JVal::Broken(_)) => return Err(bad()),
             (Kind::Str, _) if self.text == NonString::Malformed => return Err(bad()),
             (Kind::Str, _) if self.text == NonString::Compact => {
@@ -111,7 +120,7 @@ impl JsonConverter<'_> {
             (Kind::Str, JVal::Object(_, span) | JVal::Array(_, span)) => {
                 Val::Text(span.text(record).to_owned())
             }
-            (Kind::Bin, JVal::Str(s)) => Val::Bytes(decode_base64(s).ok_or_else(bad)?),
+            (Kind::Bin, JVal::Str(s, _)) => Val::Bytes(decode_base64(s).ok_or_else(bad)?),
             (Kind::Bool, JVal::Bool(b)) => Val::Bool(*b),
             (Kind::Int(bits), JVal::Num(t, false)) => {
                 Val::I64(java_parse_integral(t, *bits).ok_or_else(bad)?)
@@ -122,7 +131,7 @@ impl JsonConverter<'_> {
             (Kind::F64, JVal::Num(t, _)) => {
                 Val::F64(java_parse_double(java_number(t)).ok_or_else(bad)?)
             }
-            (Kind::F32, JVal::Str(s)) if !s.is_empty() => {
+            (Kind::F32, JVal::Str(s, _)) if !s.is_empty() => {
                 let v = self
                     .non_numeric_value(s)
                     .ok_or_else(|| not_a_float(record, name, s, target))?;
@@ -135,7 +144,7 @@ impl JsonConverter<'_> {
                     f32::NEG_INFINITY
                 })
             }
-            (Kind::F64, JVal::Str(s)) if !s.is_empty() => Val::F64(
+            (Kind::F64, JVal::Str(s, _)) if !s.is_empty() => Val::F64(
                 self.non_numeric_value(s)
                     .ok_or_else(|| not_a_float(record, name, s, target))?,
             ),
@@ -143,15 +152,15 @@ impl JsonConverter<'_> {
                 let sc = u8::try_from(*sc).map_err(|_| bad())?;
                 Val::I128(java_parse_decimal(t, *p, sc).ok_or_else(bad)?)
             }
-            (Kind::Decimal(p, sc), JVal::Str(s)) if !s.is_empty() => {
+            (Kind::Decimal(p, sc), JVal::Str(s, _)) if !s.is_empty() => {
                 let sc = u8::try_from(*sc).map_err(|_| bad())?;
                 Val::I128(java_parse_decimal(s, *p, sc).ok_or_else(bad)?)
             }
-            (Kind::Date, JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(i64::from(self.dt.parse_date(s)?.ok_or_else(bad)?))
-            }
-            (Kind::Timestamp, JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_timestamp(s)?.ok_or_else(bad)?)
+            (Kind::Date, JVal::Str(s, pat)) if !s.is_empty() => Val::I64(i64::from(
+                self.dt.parse_date(parsed(s, pat))?.ok_or_else(bad)?,
+            )),
+            (Kind::Timestamp, JVal::Str(s, pat)) if !s.is_empty() => {
+                Val::I64(self.dt.parse_timestamp(parsed(s, pat))?.ok_or_else(bad)?)
             }
             // An integral number is seconds since the epoch (Spark's
             // `getLongValue * 1000000L` wraps on overflow).
@@ -160,23 +169,29 @@ impl JsonConverter<'_> {
                     .ok_or_else(bad)?
                     .wrapping_mul(1_000_000),
             ),
-            (Kind::TimestampNtz, JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_ntz(s)?.ok_or_else(bad)?)
+            (Kind::TimestampNtz, JVal::Str(s, pat)) if !s.is_empty() => {
+                Val::I64(self.dt.parse_ntz(parsed(s, pat))?.ok_or_else(bad)?)
             }
             // Only a string: the nanosecond types take no epoch-seconds number (Spark 4.3).
-            (Kind::TimestampNanos(p), JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_timestamp_nanos(s, *p)?.ok_or_else(bad)?)
-            }
-            (Kind::TimestampNtzNanos(p), JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_ntz_nanos(s, *p)?.ok_or_else(bad)?)
-            }
+            (Kind::TimestampNanos(p), JVal::Str(s, pat)) if !s.is_empty() => Val::I64(
+                self.dt
+                    .parse_timestamp_nanos(parsed(s, pat), *p)?
+                    .ok_or_else(bad)?,
+            ),
+            (Kind::TimestampNtzNanos(p), JVal::Str(s, pat)) if !s.is_empty() => Val::I64(
+                self.dt
+                    .parse_ntz_nanos(parsed(s, pat), *p)?
+                    .ok_or_else(bad)?,
+            ),
             // A `TIME` reads only a string, as `CAST(text AS TIME)` (Spark 4.3.0).
-            (Kind::Time, JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_time(s)?.ok_or_else(bad)?)
+            (Kind::Time, JVal::Str(s, pat)) if !s.is_empty() => {
+                Val::I64(self.dt.parse_time(parsed(s, pat))?.ok_or_else(bad)?)
             }
-            (Kind::YearMonth(..) | Kind::DayTime(..), JVal::Str(s)) => interval_of_text(kind, s)?,
+            (Kind::YearMonth(..) | Kind::DayTime(..), JVal::Str(s, _)) => {
+                interval_of_text(kind, s)?
+            }
             // An empty string is not a value of a non-string type.
-            (_, JVal::Str(s)) if s.is_empty() => {
+            (_, JVal::Str(s, _)) if s.is_empty() => {
                 let e: KrishivError = EmptyJsonFieldValue {
                     data_type: format!("\"{}\"", target.to_uppercase()),
                 }
@@ -243,7 +258,7 @@ fn push_compact(v: &JVal, out: &mut String) {
         JVal::Null | JVal::Broken(_) => out.push_str("null"),
         JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         JVal::Num(t, is_float) => push_json_number(t, *is_float, out),
-        JVal::Str(s) => push_string(s, out),
+        JVal::Str(s, _) => push_string(s, out),
         JVal::Object(fields, _) => {
             out.push('{');
             for (i, (name, v)) in fields.iter().enumerate() {
@@ -299,7 +314,7 @@ fn scalar_text(v: &JVal, record: &str) -> String {
         JVal::Broken(_) => String::new(),
         JVal::Bool(b) => b.to_string(),
         JVal::Num(t, _) => t.clone(),
-        JVal::Str(s) => s.clone(),
+        JVal::Str(s, _) => s.clone(),
         JVal::Object(_, span) | JVal::Array(_, span) => span.text(record).to_owned(),
     }
 }

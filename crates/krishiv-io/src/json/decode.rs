@@ -40,6 +40,11 @@ use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata};
 /// bug, so every arm maps to malformed-record handling.
 pub(crate) type Reason = &'static str;
 
+/// What a lone surrogate is in the text a datetime pattern reads: the
+/// noncharacter U+FFFF, one UTF-16 unit as the surrogate is, and no digit,
+/// letter or space. Only a pattern holding U+FFFF as a literal tells them apart.
+pub(crate) const LONE_SURROGATE: char = '\u{FFFF}';
+
 /// One scalar of a flat JSON object.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum JVal {
@@ -48,8 +53,10 @@ pub(crate) enum JVal {
     /// The raw number text and whether it is fractional (`1.5`, `1e3`,
     /// `NaN`): fractional numbers never read as integers or dates.
     Num(String, bool),
-    /// An unescaped string.
-    Str(String),
+    /// An unescaped string, a lone surrogate read as `?`, and, when it
+    /// holds one, the text a user's datetime pattern reads
+    /// ([`Cur::pattern_text`]).
+    Str(String, Option<Box<str>>),
     /// An object: its members as written (duplicates included: a struct
     /// takes the last, a map keeps every one, as Spark does) and where its
     /// text is in the record (a string column holds that text exactly as
@@ -281,6 +288,9 @@ struct Cur<'t> {
     /// The high surrogate read last and where it ends: a low one there makes
     /// a pair with it.
     high: Option<(usize, u32)>,
+    /// Where the string being read holds a `?` for a lone surrogate (byte
+    /// offsets in it): a user's datetime pattern reads the surrogate there.
+    lone: Vec<usize>,
     /// The string just parsed cannot be decoded (see [`JVal::Broken`]).
     broken: Option<Broken>,
     /// A string before the cursor cannot be decoded.
@@ -296,6 +306,7 @@ impl<'t> Cur<'t> {
             syntax,
             marks: &[],
             high: None,
+            lone: Vec::new(),
             broken: None,
             failed: false,
         }
@@ -321,6 +332,26 @@ impl Cur<'_> {
         Ok(read)
     }
 
+    /// The text a user's datetime pattern reads of the string `s` just read:
+    /// each `?` that stands for a lone surrogate is [`LONE_SURROGATE`], which no
+    /// pattern matches, as none matches the surrogate in Spark's Java string
+    /// (Spark 4.2.0 and 4.3.0 runs); `None` when it holds none.
+    fn pattern_text(&mut self, s: &str) -> Option<Box<str>> {
+        if self.lone.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len() + 2 * self.lone.len());
+        let mut from = 0;
+        for &at in &self.lone {
+            out.push_str(s.get(from..at)?);
+            out.push(LONE_SURROGATE);
+            from = at + 1;
+        }
+        out.push_str(s.get(from..)?);
+        self.lone.clear();
+        Some(out.into_boxed_str())
+    }
+
     /// Appends the surrogate `unit` read from `start` to the cursor: a pair
     /// with the one before it, else `?`, as Java writes it.
     fn push_surrogate(&mut self, start: usize, unit: u32, out: &mut String) {
@@ -330,12 +361,14 @@ impl Cur<'_> {
             && let Some(ch) = char::from_u32(0x1_0000 + ((high - 0xD800) << 10) + (unit - 0xDC00))
         {
             out.pop();
+            self.lone.pop();
             out.push(ch);
             return;
         }
         if unit < 0xDC00 {
             self.high = Some((self.pos, unit));
         }
+        self.lone.push(out.len());
         out.push('?');
     }
 
@@ -477,6 +510,7 @@ fn parse_quoted(c: &mut Cur<'_>, text: &str, in_name: bool) -> Result<String, Re
         return Err("expected a string");
     }
     c.pos += 1;
+    c.lone.clear();
     let mut out = String::new();
     loop {
         let b = c.at().ok_or("truncated string")?;
@@ -589,7 +623,10 @@ fn parse_string(c: &mut Cur<'_>, text: &str) -> Result<JVal, Reason> {
             c.failed = true;
             JVal::Broken(how)
         }
-        None => JVal::Str(s),
+        None => {
+            let pattern = c.pattern_text(&s);
+            JVal::Str(s, pattern)
+        }
     })
 }
 

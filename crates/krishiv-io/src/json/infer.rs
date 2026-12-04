@@ -250,14 +250,14 @@ impl Infer<'_> {
             // the fields are merged).
             // A record holding one is corrupt before its fields are looked at.
             JVal::Broken(_) => Ty::Str,
-            JVal::Str(s) if s.is_empty() => Ty::Null,
-            JVal::Str(s) => {
+            JVal::Str(s, _) if s.is_empty() => Ty::Null,
+            JVal::Str(s, pat) => {
                 if self.prefers_decimal
                     && let Some((p, sc)) = string_decimal(s)
                 {
                     Ty::Decimal(p, sc)
                 } else if self.infer_timestamp {
-                    self.timestamp_of_string(s)
+                    self.timestamp_of_string(s, pat)
                 } else {
                     Ty::Str
                 }
@@ -290,12 +290,17 @@ impl Infer<'_> {
     /// `timestampFormat` without the fallback, and under LEGACY a
     /// `TIMESTAMP` for any zone-less timestamp text (SPARK-46769). A parse
     /// failure of any kind is no match (`allCatch`, `parseOptional`).
-    fn timestamp_of_string(&self, s: &str) -> Ty {
-        if self.time_type && matches!(self.dt.parse_time(s), Ok(Some(_))) {
+    fn timestamp_of_string(&self, s: &str, pat: &Option<Box<str>>) -> Ty {
+        // A user's pattern reads a lone surrogate as Spark's Java string holds it.
+        let p = || crate::text::Parsed {
+            text: s,
+            pattern: pat.as_deref().unwrap_or(s),
+        };
+        if self.time_type && matches!(self.dt.parse_time(p()), Ok(Some(_))) {
             Ty::Time
-        } else if self.default_ntz && matches!(self.dt.parse_ntz_exact(s), Ok(Some(_))) {
+        } else if self.default_ntz && matches!(self.dt.parse_ntz_exact(p()), Ok(Some(_))) {
             Ty::Ntz
-        } else if matches!(self.dt.parse_timestamp_exact(s), Ok(Some(_)))
+        } else if matches!(self.dt.parse_timestamp_exact(p()), Ok(Some(_)))
             || (self.legacy && krishiv_kernels::text::spark_string_to_timestamp_ntz(s).is_some())
         {
             Ty::Timestamp

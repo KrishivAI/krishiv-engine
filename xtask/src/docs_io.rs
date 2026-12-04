@@ -50,6 +50,7 @@ fn kind_text(kind: OptionKind) -> String {
 fn default_text(spec: &OptionSpec) -> String {
     match spec.default {
         OptionDefault::None => "unset".to_owned(),
+        OptionDefault::WhenSet => "unset (the session conf only when set)".to_owned(),
         OptionDefault::Bool(b) => format!("`{b}`"),
         OptionDefault::Int(i) => format!("`{i}`"),
         OptionDefault::Str(s) => format!("`{s}`"),

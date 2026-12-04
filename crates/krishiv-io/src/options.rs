@@ -103,6 +103,11 @@ impl OptionKind {
 pub enum OptionDefault {
     /// No default: the option is unset unless given.
     None,
+    /// No default, and the session conf counts only when it is set, never
+    /// its registry default: an option that says whether the user chose
+    /// (`krishiv.io.text.javaCharsets`, which decides over
+    /// `spark.sql.legacy.javaCharsets` only when set).
+    WhenSet,
     /// A boolean.
     Bool(bool),
     /// An integer.
@@ -310,7 +315,9 @@ impl OptionSchema {
             if values.contains_key(spec.name) {
                 continue;
             }
-            let fallback = spec.conf_fallback.and_then(|k| conf_value(session, k));
+            let fallback = spec
+                .conf_fallback
+                .and_then(|k| conf_value_of(spec, session, k));
             if let Some(raw) = fallback {
                 // A boolean conf is trimmed (`booleanConf`), an option not.
                 let raw = if spec.kind.is_bool() {
@@ -393,7 +400,7 @@ impl OptionSchema {
             {
                 continue;
             }
-            if let Some(raw) = conf_value(session, conf) {
+            if let Some(raw) = conf_value_of(spec, session, conf) {
                 // Spark trims a boolean conf (`booleanConf`), but an option
                 // is not trimmed (`toBoolean`): carry the conf as it reads.
                 let raw = if spec.kind.is_bool() {
@@ -530,6 +537,18 @@ impl OptionSchema {
 
 /// The session value of `key`: a registered key (or Spark alias) through the
 /// registry, any other key as given.
+/// The session's value of `spec`'s fallback `key`: only a set one for
+/// [`OptionDefault::WhenSet`].
+fn conf_value_of(spec: &OptionSpec, session: &Config, key: &str) -> Option<String> {
+    if spec.default == OptionDefault::WhenSet
+        && let Some(entry) = krishiv_common::config::lookup(key)
+        && !session.is_set(entry)
+    {
+        return None;
+    }
+    conf_value(session, key)
+}
+
 fn conf_value(session: &Config, key: &str) -> Option<String> {
     match krishiv_common::config::lookup(key) {
         Some(entry) => session.get(entry).map(ToString::to_string),
@@ -550,7 +569,7 @@ fn push_material(material: &mut String, name: &str, text: &SecretString) {
 
 fn default_value(d: OptionDefault) -> Option<Value> {
     match d {
-        OptionDefault::None => None,
+        OptionDefault::None | OptionDefault::WhenSet => None,
         OptionDefault::Bool(b) => Some(Value::Bool(b)),
         OptionDefault::Int(i) => Some(Value::Int(i)),
         OptionDefault::Str(s) => Some(Value::Str(s.to_owned())),

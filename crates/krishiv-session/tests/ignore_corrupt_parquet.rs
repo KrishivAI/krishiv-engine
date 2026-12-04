@@ -421,3 +421,74 @@ fn partitions_and_declared_tables_skip_a_corrupt_footer() {
     assert_eq!(run(&partitioned), no_hint);
     assert_eq!(run(declared), no_hint);
 }
+
+/// The error's `path` parameter, or the rows' `_metadata.file_path` and `file_name`.
+fn shown(s: &Session, path: &Path) -> Result<(String, String), (String, String)> {
+    let df = s.read().parquet([path.to_str().unwrap().to_owned()]);
+    let got = block_on(async {
+        df.create_or_replace_temp_view("t").await?;
+        s.sql("SELECT _metadata.file_path, _metadata.file_name FROM t LIMIT 1")
+            .await?
+            .collect()
+            .await
+    });
+    match got {
+        Ok(b) => {
+            let text = |i: usize| match b[0].column(i).as_string_opt::<i32>() {
+                Some(a) => a.value(0).to_owned(),
+                None => b[0].column(i).as_string_view().value(0).to_owned(),
+            };
+            Ok((text(0), text(1)))
+        }
+        Err(e) => {
+            let path = e.message_parameters().iter().find(|(k, _)| *k == "path");
+            let path = path.map_or_else(String::new, |(_, v)| v.clone());
+            Err((e.error_class().name().to_owned(), path))
+        }
+    }
+}
+
+/// A directory named `pct%41` (a `%` followed by hex digits) is a name, never
+/// an escape: Spark 4.2.0 (`spark.read.parquet`, `local[1]`, the same layout)
+/// prints it `pct%41` in a footer error and a missing path (a Hadoop `Path`),
+/// and `pct%2541` in a scan error and `_metadata.file_path` (the file's URI),
+/// whether the file was listed from its directory or named.
+#[test]
+fn a_percent_in_a_local_name_is_printed_as_spark_prints_it() {
+    let s = Session::new().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let good = good_file(&s, tmp.path());
+    let half = &good[..good.len() / 2];
+    let root = tmp.path().join("pct%41");
+    let ok = layout(&root, "good", &[("g.parquet", &good)]);
+    let bad = layout(&root, "bad", &[("f.parquet", half)]);
+    let scan = layout(
+        &root,
+        "badscan",
+        &[("a.parquet", &good), ("b.parquet", half)],
+    );
+    let base = tmp.path().to_str().unwrap().trim_start_matches('/');
+    let hadoop = |rest: &str| format!("file:/{base}/pct%41/{rest}");
+    let uri = |rest: &str| format!("file:///{base}/pct%2541/{rest}");
+    let meta = (
+        format!("file:/{base}/pct%2541/good/g.parquet"),
+        "g.parquet".to_owned(),
+    );
+    assert_eq!(shown(&s, &ok), Ok(meta.clone()), "listed");
+    assert_eq!(shown(&s, &ok.join("g.parquet")), Ok(meta), "named");
+    let footer = "FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER".to_owned();
+    let want = Err((footer, hadoop("bad/f.parquet")));
+    assert_eq!(shown(&s, &bad), want, "footer, listed");
+    assert_eq!(shown(&s, &bad.join("f.parquet")), want, "footer, named");
+    let no_hint = "FAILED_READ_FILE.NO_HINT".to_owned();
+    assert_eq!(
+        shown(&s, &scan),
+        Err((no_hint, uri("badscan/b.parquet"))),
+        "scan"
+    );
+    assert_eq!(
+        shown(&s, &root.join("nothere")),
+        Err(("PATH_NOT_FOUND".to_owned(), hadoop("nothere"))),
+        "missing"
+    );
+}

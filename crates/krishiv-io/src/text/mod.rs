@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use arrow_schema::{Schema, SchemaRef};
 
-pub(crate) use self::datetime::Datetimes;
+pub(crate) use self::datetime::{Datetimes, Parsed};
 
 /// The session's `TIME` gate, carried to the CSV and JSON readers as an
 /// option named as the conf (`OptionSchema::with_conf_fallbacks`): schema
@@ -651,7 +651,7 @@ const SPARK_CHARSETS: [&str; 7] = [
 ];
 
 /// The `encoding` (`charset`) of a CSV or JSON read or write by `class` (Spark's options class, named
-/// in the error). Spark 4 takes only [`SPARK_CHARSETS`]; with Java's names on
+/// in the error). Spark 4 takes only [`SPARK_CHARSETS`]; with Java's names on (`krishiv.io.text.javaCharsets` when set, else `spark.sql.legacy.javaCharsets`)
 /// ([`java_charsets_spec`]) any alias Krishiv has a decoder for is taken.
 ///
 /// # Errors
@@ -662,9 +662,10 @@ pub(crate) fn file_charset(
     class: &str,
 ) -> crate::error::Result<Charset> {
     let name = o.str("encoding").or_else(|| o.str("charset"));
-    let java = [JAVA_CHARSETS_CONF, LEGACY_JAVA_CHARSETS_CONF]
-        .iter()
-        .any(|c| o.bool(c) == Some(true));
+    // The Krishiv key decides when set (its Spark 3.5 profile default counts as set); else Spark's.
+    let java = o
+        .bool(JAVA_CHARSETS_CONF)
+        .unwrap_or_else(|| o.bool(LEGACY_JAVA_CHARSETS_CONF) == Some(true));
     if let Some(n) = name
         && !java
         && !SPARK_CHARSETS.iter().any(|s| s.eq_ignore_ascii_case(n))
@@ -689,7 +690,12 @@ pub(crate) fn java_charsets_spec(conf: &'static str) -> crate::options::OptionSp
     crate::options::OptionSpec {
         name: conf,
         kind: crate::options::OptionKind::Bool,
-        default: crate::options::OptionDefault::Bool(false),
+        // The Krishiv key is read only when set, so that it decides then (`file_charset`).
+        default: if conf == JAVA_CHARSETS_CONF {
+            crate::options::OptionDefault::WhenSet
+        } else {
+            crate::options::OptionDefault::Bool(false)
+        },
         conf_fallback: Some(conf),
         metadata_key: false,
         doc: "The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does.",

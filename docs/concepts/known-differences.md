@@ -98,8 +98,9 @@ UTF-16BE and UTF-32 files as Spark does (a JSON file that starts with a byte ord
 U+10FFFF anywhere in such a file makes it a corrupt record, where Spark reads only as far as its buffer). The `encoding` (`charset`) option takes Spark's names: from the 4.0 profile
 those seven, in any case, with `INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`).
 Without `multiLine` a UTF-16 or UTF-32 read fails: for JSON with Spark's message, and for CSV with
-`KRISHIV_UNSUPPORTED_FEATURE`, where Spark returns damaged rows. A JSON read in UTF-16LE or UTF-16BE with a `lineSep`,
-which Spark reads line by line, fails too, as do writes in these charsets. Under the 3.5 profile, or with
+`KRISHIV_UNSUPPORTED_FEATURE`, where Spark returns damaged rows. A JSON read in UTF-16LE or UTF-16BE with a `lineSep`
+and without `multiLine`, which Spark reads line by line, fails too (with `multiLine` it reads as in Spark), as do
+writes in these charsets. Under the 3.5 profile, or with
 `spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
 charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
 

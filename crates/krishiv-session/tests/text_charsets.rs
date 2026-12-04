@@ -91,6 +91,33 @@ fn java_charset_names_follow_the_profile_and_the_legacy_switch() {
             ["x\u{e9}y"],
             "{format}"
         );
+        // The Krishiv key, when set, decides for files: under 3.5, whose profile also turns
+        // `spark.sql.legacy.javaCharsets` on (for `encode` and `decode`), `false` refuses `latin1`;
+        // from 4.0 `false` wins over Spark's switch, `true` takes it without it.
+        let set = |s: &Session, sql: &str| {
+            block_on(async { s.sql(sql).await?.collect().await }).expect("set");
+        };
+        set(&old, "SET krishiv.io.text.javaCharsets=false");
+        let e = values(&old, format, "latin1").expect_err("the Krishiv key is off");
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::InvalidParameterValueCharset,
+            "{format}: {e}"
+        );
+        set(&s, "SET krishiv.io.text.javaCharsets=false");
+        let e = values(&s, format, "latin1").expect_err("the Krishiv key is off");
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::InvalidParameterValueCharset,
+            "{format}: {e}"
+        );
+        set(&s, "RESET spark.sql.legacy.javaCharsets");
+        set(&s, "SET krishiv.io.text.javaCharsets=true");
+        assert_eq!(
+            values(&s, format, "latin1").expect("the Krishiv key is on"),
+            ["x\u{e9}y"],
+            "{format}"
+        );
     }
 }
 

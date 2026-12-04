@@ -81,6 +81,11 @@ pub(crate) struct RawStr<'a> {
     pub quote: u8,
 }
 
+/// What a lone surrogate reads as for a datetime pattern ([`RawStr::unescape_for_pattern`]): the
+/// noncharacter U+FFFF, one UTF-16 unit as the surrogate is. Only a pattern holding U+FFFF as a
+/// literal could tell them apart.
+pub(crate) const LONE_SURROGATE: char = '\u{FFFF}';
+
 impl<'a> RawStr<'a> {
     /// The string's value, unescaped; `None` for a bad escape or a lone
     /// surrogate. With `allowBackslashEscapingAnyCharacter` any other escaped
@@ -95,6 +100,17 @@ impl<'a> RawStr<'a> {
     /// Spark's strings keep it.
     pub(crate) fn unescape_value(&self, allow_backslash_escaping_any: bool) -> Option<String> {
         unescape(self.raw, allow_backslash_escaping_any, Some('?'))
+    }
+
+    /// [`Self::unescape_value`] for a user's datetime pattern to parse: Spark parses the Java
+    /// string, where a lone surrogate is still one UTF-16 unit that no pattern matches (no digit,
+    /// letter, space or literal), so it becomes [`LONE_SURROGATE`], which none of those matches
+    /// either, never `?`, which a `'?'` literal matches.
+    pub(crate) fn unescape_for_pattern(
+        &self,
+        allow_backslash_escaping_any: bool,
+    ) -> Option<String> {
+        unescape(self.raw, allow_backslash_escaping_any, Some(LONE_SURROGATE))
     }
 
     /// The string's value as UTF-16 units, as Java holds it (a lone surrogate
