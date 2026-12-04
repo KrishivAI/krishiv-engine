@@ -106,11 +106,14 @@ where
     F: FnOnce() -> Result<T> + Send + 'static,
 {
     let guard = query.blocking_started();
-    run_blocking(&**executor, move || {
-        let _guard = guard;
-        f()
-    })
-    .await
+    // The guard travels with the result, as in `TaskContext::run_blocking`:
+    // a result that holds memory (a group writer's scratch reservation) and
+    // is dropped because its caller went away (a failed query) is dropped
+    // before the query counts the closure as done (a tuple drops its fields
+    // in order).
+    let (out, guard) = run_blocking(&**executor, move || f().map(|v| (v, guard))).await?;
+    drop(guard);
+    Ok(out)
 }
 
 /// [`blocking`] whose run time is added to `ran`, a source's

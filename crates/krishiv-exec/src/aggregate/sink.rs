@@ -1966,10 +1966,10 @@ async fn read_file(
     }
     let reader = l.reader.take();
     let consumer = Arc::clone(&l.consumer);
-    // File I/O runs on the blocking pool, never on a worker.
-    let guard = l.query.blocking_started();
-    let (reader, next) = run_blocking(&*l.executor, move || {
-        let _guard = guard;
+    // File I/O runs on the blocking pool, never on a worker; `blocking`
+    // counts the closure until its reader (which holds the frames'
+    // reservation) is delivered or dropped.
+    let (reader, next) = crate::operators::blocking(&l.query, &l.executor, move || {
         let mut r = match (reader, file) {
             (Some(r), _) => r,
             (None, Some(f)) => f

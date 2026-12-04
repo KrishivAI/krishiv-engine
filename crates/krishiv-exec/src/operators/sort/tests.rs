@@ -1779,3 +1779,71 @@ async fn a_sort_sources_merge_counts_on_its_context() {
     drop((local, source_global, source_ctx, global, sink_ctx));
     assert_eq!(root.reserved(), 0);
 }
+
+/// A result of a source's blocking closure (a group writer holding its
+/// scratch reservation) whose caller went away is dropped while the query
+/// still counts the closure: `blocking_done` does not return first, so a
+/// failed query's end does not see that memory still reserved (the as-of
+/// flake "the query's memory is released at its end", 16384 bytes).
+#[test]
+fn a_dropped_blocking_result_is_dropped_before_the_closure_counts_as_done() {
+    use std::future::Future;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use futures::FutureExt;
+
+    /// Reports, when dropped, whether the query already counted no
+    /// blocking closure.
+    struct Probe(Arc<QueryContext>, mpsc::Sender<bool>);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let done = self.0.blocking_done().now_or_never().is_some();
+            self.1.send(done).ok();
+        }
+    }
+
+    let executor: Arc<dyn Executor> =
+        TokioExecutor::new(&crate::ExecutorConfig::default()).unwrap();
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = QueryContext::new(
+        QueryId(1),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", None),
+    );
+    let (started_tx, started) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel::<()>();
+    let (dropped_tx, dropped) = mpsc::channel();
+    let probe_query = Arc::clone(&query);
+    let ran = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut waiting = Box::pin(super::counted(&query, &executor, &ran, move || {
+        started_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        Ok(Probe(probe_query, dropped_tx))
+    }));
+    let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
+    loop {
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        if started.recv_timeout(Duration::from_millis(10)).is_ok() {
+            break;
+        }
+    }
+    // The caller goes away (its query failed) while the closure runs.
+    drop(waiting);
+    go.send(()).unwrap();
+    let done_first = dropped.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(
+        !done_first,
+        "the closure counted as done before its result was dropped"
+    );
+    // The guard drops right after the result: the closure then counts as done.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while query.blocking_done().now_or_never().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the closure never ended"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
