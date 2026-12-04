@@ -1546,16 +1546,28 @@ fn show_table_extended_leaves_out_a_view_it_may_not_read() {
 }
 
 /// An access policy whose rules and version change while a session lives.
+/// With `mixed_in_analysis`, an analysis' own `version()` is a fresh untrusted value, as an
+/// `external` provider gives one whose answers came from two versions, while the version outside
+/// any analysis stays put.
+#[derive(Default)]
 struct Flip {
     deny_views: std::sync::atomic::AtomicBool,
     version: std::sync::atomic::AtomicU64,
+    mixed_in_analysis: std::sync::atomic::AtomicBool,
+    untrusted: std::sync::atomic::AtomicU64,
 }
 
 impl AccessPolicy for Flip {
     fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
-        krishiv_plan::analyzer::PolicyVersion(
-            self.version.load(std::sync::atomic::Ordering::SeqCst),
-        )
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.mixed_in_analysis.load(SeqCst)
+            && krishiv_session::AnalysisStage::current().is_some()
+        {
+            return krishiv_plan::analyzer::PolicyVersion(
+                (1 << 63) | self.untrusted.fetch_add(1, SeqCst),
+            );
+        }
+        krishiv_plan::analyzer::PolicyVersion(self.version.load(SeqCst))
     }
 
     fn check<'a>(
@@ -1584,8 +1596,8 @@ fn a_new_policy_version_invalidates_cached_analysis() {
     use std::sync::atomic::Ordering::SeqCst;
     let dir = tempfile::tempdir().unwrap();
     let policy = Arc::new(Flip {
-        deny_views: std::sync::atomic::AtomicBool::new(false),
         version: std::sync::atomic::AtomicU64::new(1),
+        ..Flip::default()
     });
     let s = session_in(
         Arc::clone(&policy) as Arc<dyn AccessPolicy>,
@@ -1602,6 +1614,48 @@ fn a_new_policy_version_invalidates_cached_analysis() {
     policy.deny_views.store(true, SeqCst);
     policy.version.store(2, SeqCst);
     assert_eq!(class(block_on(df.collect())), DENIED);
+}
+
+/// A DataFrame keeps its analysis under the version read in the analysis' own stage, not only
+/// the one read before it: an analysis whose stage took answers from two policy versions is
+/// analysed again on the frame's next action, though the version outside any analysis is
+/// unchanged (Fable review of #1154, finding 1: a revoked allow kept by a reused analysis).
+#[test]
+fn an_analysis_of_mixed_versions_is_not_reused() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let policy = Arc::new(Flip {
+        version: std::sync::atomic::AtomicU64::new(7),
+        ..Flip::default()
+    });
+    let s = session_in(
+        Arc::clone(&policy) as Arc<dyn AccessPolicy>,
+        dir.path().to_str().unwrap(),
+    );
+    // A view that reads no file: a frame over files is analysed again by every action anyway.
+    block_on(async {
+        s.sql("CREATE VIEW v AS SELECT id FROM range(3)")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap();
+    // `schema` then `collect` (Spark Connect's analyze then execute): with one version
+    // throughout, `collect` reuses the analysis `schema` made, so a rule changed without a new
+    // version is not seen (the provider's contract: a change moves the version).
+    let steady = block_on(s.sql("SELECT * FROM v")).unwrap();
+    block_on(steady.schema()).unwrap();
+    policy.deny_views.store(true, SeqCst);
+    assert_eq!(class(block_on(steady.collect())), "OK", "reused");
+    policy.deny_views.store(false, SeqCst);
+    // The analysis' stage mixed versions: `collect` analyses again and is refused.
+    policy.mixed_in_analysis.store(true, SeqCst);
+    let mixed = block_on(s.sql("SELECT * FROM v")).unwrap();
+    block_on(mixed.schema()).unwrap();
+    policy.mixed_in_analysis.store(false, SeqCst);
+    policy.deny_views.store(true, SeqCst);
+    assert_eq!(policy.version().0, 7, "the version outside is unchanged");
+    assert_eq!(class(block_on(mixed.collect())), DENIED);
 }
 
 fn no_modifying(_: &Securable, p: Privilege) -> AccessDecision {

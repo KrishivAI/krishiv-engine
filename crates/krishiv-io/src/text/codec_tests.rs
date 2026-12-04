@@ -393,6 +393,21 @@ fn only_the_record_counts_towards_the_zstd_limit() {
     assert_too_large(&e);
 }
 
+/// A line behind more than [`MAX_PUSH_OUTPUT`] of short lines reads although
+/// a decoder run ends in the middle of it, leaving the buffer without a line
+/// end while the chunk is past the limit.
+#[test]
+fn a_line_cut_by_a_run_past_the_zstd_limit_reads() {
+    let (filler, long) = (1024, 3 * ZSTD_STEP);
+    let lines = MAX_PUSH_OUTPUT / filler + 128;
+    let mut plain = [vec![b'b'; filler - 1], vec![b'\n']].concat().repeat(lines);
+    plain.extend(vec![b'a'; long]);
+    plain.push(b'\n');
+    let lengths = line_lengths(&plain).expect("every line is short");
+    assert_eq!(lengths.len(), lines + 1);
+    assert_eq!(lengths[lines], long);
+}
+
 /// A few header bytes cannot make the decoder allocate more than zstd's
 /// default window: a frame declaring 256 MiB is refused before it is held.
 #[test]

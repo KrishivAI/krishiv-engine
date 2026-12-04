@@ -1299,7 +1299,7 @@ impl<'a> Planner<'a> {
             });
         }
         let pushdowns = ScanPushdowns {
-            projection: Some(projection.clone()),
+            projection: crate::operators::named_projection(&table, &projection),
             filters: pushed,
             row_id,
             metadata,

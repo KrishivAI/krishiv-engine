@@ -116,11 +116,11 @@ fn lexer_edges_for_skips_escapes_and_keys() {
     let st = out.as_any().downcast_ref::<StructArray>().unwrap();
     assert!(!st.is_null(0));
     assert_eq!(st.column(0).as_string_view().value(0), "a/b");
-    // A pair whose second half is not `\u` fails.
+    // A high surrogate without a `\u` after it reads as `?` (Spark runs).
     let out = read(&[Some("{\"a\":\"\\uD834ab\"}")], &t, &opts);
     let st = out.as_any().downcast_ref::<StructArray>().unwrap();
     assert!(!st.is_null(0));
-    assert!(st.column(0).is_null(0));
+    assert_eq!(st.column(0).as_string_view().value(0), "?ab");
     // `+` and `/` decode, and every padding shape works.
     let target = DataType::BinaryView;
     for text in ["\"++++\"", "\"////\"", "\"ABCD\"", "\"ABC=\"", "\"AB==\""] {
