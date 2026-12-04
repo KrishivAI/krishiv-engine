@@ -37,7 +37,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `dateFormat` | string | unset | — | The pattern of DATE values (default: Spark's lenient grammar). |
 | `dropFieldIfAllNull` | boolean | `false` | — | Inference drops columns that are null in every record. |
 | `enableDateTimeParsingFallback` | boolean | unset | — | Parse with the lenient grammar when the pattern fails (default: on under `timeParserPolicy=LEGACY`, else off). |
-| `encoding` | string | unset | — | The charset: UTF-8, ISO-8859-1 or US-ASCII. |
+| `encoding` | string | unset | — | The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (writes in those are refused). |
 | `ignoreCorruptFiles` | boolean | `false` | `spark.sql.files.ignoreCorruptFiles` | Inference: a compressed file that breaks counts the lines decoded before the break, as the scan does (`spark.sql.files.ignoreCorruptFiles`). |
 | `ignoreNullFields` | boolean | `true` | `spark.sql.jsonGenerator.ignoreNullFields` | Write: omit fields whose value is null (default: the session conf, true). |
 | `inferenceMaxPartitionBytes` | string | unset | `spark.sql.files.maxPartitionBytes` | Sampling: the split planning conf. |
@@ -48,17 +48,19 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `inferTimestamp` | boolean | `false` | — | Inference reads timestamp-like strings as timestamps. |
 | `krishiv.io.text.compressionSuffixes` | `exact`, `anyCase`, `extended` | `extended` | `krishiv.io.text.compressionSuffixes` | The session's `krishiv.io.text.compressionSuffixes` (from its Spark profile): which file suffixes name a compression codec. |
 | `krishiv.io.text.inferTime` | boolean | `true` | `krishiv.io.text.inferTime` | The session's `krishiv.io.text.inferTime` (from its Spark profile): inference may give `TIME` (Spark 4.3), never under 4.2. |
+| `krishiv.io.text.javaCharsets` | boolean | `false` | `krishiv.io.text.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
 | `krishiv.io.text.secondOffsets` | boolean | `true` | `krishiv.io.text.secondOffsets` | The session's `krishiv.io.text.secondOffsets` (`spark.sql.files.supportSecondOffsetFormat`, from its Spark profile): the default `timestampFormat` of a write keeps the seconds of a zone offset. |
 | `krishiv.io.text.timeNanos` | boolean | `true` | `krishiv.io.text.timeNanos` | The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six. |
 | `lineSep` | string | unset | — | The line separator (read: \r, \r\n, \n; write: \n). |
 | `locale` | string | unset | — | The locale of decimals and dates (only en-US). |
-| `mode` | `PERMISSIVE`, `DROPMALFORMED`, `FAILFAST` | `PERMISSIVE` | — | How malformed records are handled. |
+| `mode` | string | `PERMISSIVE` | — | How malformed records are handled. |
 | `multiLine` | boolean | `false` | — | Records may span lines (the file is read whole). |
 | `prefersDecimal` | boolean | `false` | — | Infer decimals instead of doubles. |
 | `pretty` | boolean | `false` | — | Write: indent records over several lines (refused when on: not implemented). |
 | `primitivesAsString` | boolean | `false` | — | Read every primitive value as a string. |
 | `samplingRatio` | string | unset | — | The fraction of records inference reads (default 1.0). |
 | `sortKeys` | boolean | `false` | — | Write: sort the fields of a record by name (refused when on: not implemented). |
+| `spark.sql.legacy.javaCharsets` | boolean | `false` | `spark.sql.legacy.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
 | `spark.sql.legacy.timeParserPolicy` | string | `EXCEPTION` | `spark.sql.legacy.timeParserPolicy` | The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback. |
 | `spark.sql.timestampType` | string | `TIMESTAMP_LTZ` | `spark.sql.timestampType` | The session's `spark.sql.timestampType`: with `TIMESTAMP_NTZ`, `inferTimestamp` infers a zone-less timestamp text as `TIMESTAMP_NTZ`. |
 | `spark.sql.timeType.enabled` | boolean | `false` | `spark.sql.timeType.enabled` | The session's `spark.sql.timeType.enabled`: inference may give `TIME`. |
