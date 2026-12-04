@@ -61,7 +61,8 @@ CI: PR gates use default features; `--all-features`, coverage, mutation and fuzz
 runners (`.github/workflows/nightly.yml`); self-hosted runners are banned by `workflow-lint`. Never `pull_request_target`.
 macOS jobs run on a pull request only with the `ci:macos` label (add it before the run starts, or push after adding
 it); nightly, release and manual runs always build them.
-Pre-commit hook (fmt and clippy for the touched crates only, deny when a Cargo.toml changed; skips clippy/deny for docs-only commits or with `SKIP_CLIPPY=1`; `KRISHIV_HOOKS_FULL=1` for the workspace). Git config is
+Pre-commit hook (fmt and clippy for the touched crates only, and `cargo fmt --all` when a staged `.rs` file belongs to
+none of them; deny when a Cargo.toml changed; skips clippy/deny for docs-only commits or with `SKIP_CLIPPY=1`; `KRISHIV_HOOKS_FULL=1` for the workspace). Git config is
 not versioned, so enable it once per fresh clone (repo-local, never `--global`): `git config core.hooksPath .githooks`.
 
 `.claude/settings.json` permission rules use mid-pattern `*` globs (e.g. `Bash(git push * --force*)`): a **recent

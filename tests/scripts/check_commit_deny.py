@@ -42,6 +42,13 @@ MUST_BLOCK = [
     # Fail closed: message text that looks like the flag.
     'git commit -s -m "see the -nm flag"',
 ]
+# Spellings that skip the hooks and that the patterns do not refuse. Listed apart
+# from the generated set, so a clean run does not read as full coverage.
+KNOWN_GAPS = [
+    "git commit -asqvn -m x",
+    "git commit -ssn -m x",
+    "git -C dir commit -n -m x",
+]
 MUST_ALLOW = [
     'git commit -s -m "xtask: pgo (build-amd64 adds KRISHIV_PGO_CHECK)"',
     'git commit -sm "ci: x"',
@@ -85,6 +92,12 @@ def main() -> int:
         if any(p.match(cmd) for p in pats):
             print(f"wrongly blocked: {cmd}")
             bad += 1
+    for cmd in KNOWN_GAPS:
+        if any(p.match(cmd) for p in pats):
+            print(f"now blocked, move it to MUST_BLOCK: {cmd}")
+            bad += 1
+        else:
+            print(f"known gap (not blocked): {cmd}")
     return 1 if bad else 0
 
 
