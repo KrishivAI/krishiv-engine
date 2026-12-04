@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use object_store::path::Path;
 use serde_json::{Value, json};
 
@@ -26,6 +26,12 @@ pub const CHECKPOINT_EVERY: u64 = 64;
 const FORMAT: u64 = 1;
 /// Commits re-tried after losing a race to an append.
 const MAX_RACES: u32 = 32;
+/// How often a read lists the log again when a concurrent prune removed what it listed.
+const MAX_PRUNED_REREADS: u32 = 3;
+/// The most objects one prune deletes. The first prune of a log grown before pruning existed
+/// (QA3-4: 11,980 entries) would otherwise delete all of it inside one commit; the oldest go first,
+/// so the next checkpoint's prune continues where this one stopped.
+const MAX_PRUNED_OBJECTS: usize = 1024;
 
 /// A data file a commit adds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,11 +189,109 @@ impl<'a> CommitLog<'a> {
     /// # Errors
     /// As [`Self::snapshot`].
     pub async fn snapshot_if_exists(&self) -> Result<Option<Snapshot>> {
-        let (entries, checkpoint) = self.versions().await?;
-        if entries.is_empty() && checkpoint.is_none() {
-            return Ok(None);
+        let listed = self.versions().await?;
+        self.snapshot_listed(listed).await
+    }
+
+    /// The newest snapshot from `listed` (entries and the newest checkpoint of one listing); `None`
+    /// for an empty log. When a writer pruned what the listing named (two checkpoints were written
+    /// since it was made), the log is listed again: a fresh listing starts from a newer checkpoint.
+    async fn snapshot_listed(
+        &self,
+        mut listed: (Vec<u64>, Option<u64>),
+    ) -> Result<Option<Snapshot>> {
+        let mut attempt = 0;
+        loop {
+            let (entries, checkpoint) = listed;
+            if entries.is_empty() && checkpoint.is_none() {
+                return Ok(None);
+            }
+            match self.replay(entries, checkpoint, u64::MAX).await {
+                Ok(snap) => return Ok(Some(snap)),
+                Err(e) if attempt < MAX_PRUNED_REREADS && self.pruned_since(checkpoint).await? => {
+                    tracing::debug!(%e, "commit log pruned during a read; listing again");
+                    attempt += 1;
+                    listed = self.versions().await?;
+                }
+                Err(e) => return Err(e),
+            }
         }
-        self.replay(entries, checkpoint, u64::MAX).await.map(Some)
+    }
+
+    /// Whether the log may have been pruned since a listing whose newest checkpoint was
+    /// `checkpoint`: it now has a newer checkpoint (or one at all, when the listing had none). A
+    /// prune of anything that listing named needs one, written before the prune's first delete, so
+    /// this holds while a prune is still deleting and after one that stopped part way (the
+    /// listing's own checkpoint may still be there); a log that has not moved since answers `false`.
+    async fn pruned_since(&self, checkpoint: Option<u64>) -> Result<bool> {
+        let (_, checkpoints) = self.listing().await?;
+        Ok(match (checkpoints.last(), checkpoint) {
+            (Some(newest), Some(c)) => *newest > c,
+            (Some(_), None) => true,
+            (None, _) => false,
+        })
+    }
+
+    /// The checkpoints at or after the entry slot `version` (ascending) when it was pruned: the log
+    /// has two of them. A prune deletes entries only up to a checkpoint older than the one that
+    /// triggered it, and later prunes keep the two newest checkpoints, so from before a slot's
+    /// entry is deleted the log always has two checkpoints at or after it. A slot taken in a live
+    /// log gets two only once others have committed more than [`CHECKPOINT_EVERY`] versions after
+    /// it. `None` when the slot was not pruned. A listing that fails is tried once more.
+    async fn pruned_slot_checkpoints(&self, version: u64) -> Result<Option<Vec<u64>>> {
+        let (_, checkpoints) = match self.listing().await {
+            Ok(listed) => listed,
+            Err(e) => {
+                tracing::debug!(%e, version, "commit log listing failed after a put; listing again");
+                self.listing().await?
+            }
+        };
+        let after: Vec<u64> = checkpoints.into_iter().filter(|c| *c >= version).collect();
+        Ok((after.len() >= 2).then_some(after))
+    }
+
+    /// Deletes what no reader starting now needs, after the checkpoint of `version` was written:
+    /// the entries up to the checkpoint before it and every older checkpoint. The entries between
+    /// the two checkpoints stay, so a reader that listed the log before `version`'s checkpoint
+    /// existed still replays from the older one; a pinned version older than that one is no longer
+    /// readable ([`Self::snapshot_at`]). Without an older checkpoint nothing is deleted. Objects are
+    /// deleted oldest first, at most [`MAX_PRUNED_OBJECTS`] per prune, so a prune that stops part
+    /// way (or at the cap) leaves the log readable and the next one deletes the rest.
+    async fn prune(&self, version: u64) -> Result<()> {
+        let (entries, checkpoints) = self.listing().await?;
+        let Some(keep) = checkpoints.iter().rev().find(|c| **c < version).copied() else {
+            return Ok(());
+        };
+        let mut doomed: Vec<(u64, Path)> = entries
+            .into_iter()
+            .filter(|v| *v <= keep)
+            .map(|v| (v, self.entry_path(v)))
+            .chain(
+                checkpoints
+                    .into_iter()
+                    .filter(|c| *c < keep)
+                    .map(|c| (c, self.checkpoint_path(c))),
+            )
+            .collect();
+        doomed.sort_by_key(|(v, _)| *v);
+        doomed.truncate(MAX_PRUNED_OBJECTS);
+        // Oldest first in chunks of 16, as replay reads: a chunk ends before the next one starts.
+        // Every chunk is tried: one object that cannot be deleted must not keep the rest (later
+        // prunes would stop at it again). A gap below the newest checkpoint is what a prune that
+        // stopped part way already leaves: readers start at a checkpoint ([`Self::snapshot_at`]).
+        let mut first_error = None;
+        for chunk in doomed.chunks(16) {
+            let deletes: Vec<_> = chunk
+                .iter()
+                .map(|(_, path)| self.io.delete(&self.store, path))
+                .collect();
+            for result in futures::future::join_all(deletes).await {
+                if let Err(e) = result {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     /// The files visible at exactly `version`, not at a later one: what a catalog entry that pins the version it
@@ -199,12 +303,26 @@ impl<'a> CommitLog<'a> {
     /// `KRISHIV_COMMIT_LOG_CORRUPT` when the log does not reach `version` (a version that was never written, or one
     /// a gap hides), or for a gap or an unreadable entry; storage failures.
     pub async fn snapshot_at(&self, version: u64) -> Result<Snapshot> {
-        let snap = self.snapshot_to(version).await?;
-        if snap.version == Some(version) {
-            Ok(snap)
-        } else {
-            Err(self.corrupt(&format!("version {version} does not exist")))
-        }
+        let failed = match self.snapshot_to(version).await {
+            Ok(snap) if snap.version == Some(version) => return Ok(snap),
+            Ok(_) => None,
+            // A gap below the oldest checkpoint is what a prune that stopped part way leaves.
+            Err(e) if e.error_class() == ErrorClass::KrishivCommitLogCorrupt => Some(e),
+            Err(e) => return Err(e),
+        };
+        // A log was pruned once it has two checkpoints (the second one's commit prunes); the oldest
+        // readable version is then the oldest checkpoint (an entry before it is one a prune that
+        // stopped part way left, and no reader replays it).
+        let (_, checkpoints) = self.listing().await?;
+        let oldest = checkpoints.first().filter(|_| checkpoints.len() >= 2);
+        Err(match oldest.copied() {
+            Some(oldest) if version < oldest => self.corrupt(&format!(
+                "version {version} was pruned: the log keeps versions from {oldest}"
+            )),
+            _ => {
+                failed.unwrap_or_else(|| self.corrupt(&format!("version {version} does not exist")))
+            }
+        })
     }
 
     /// Entry versions (ascending) and the newest checkpoint.
@@ -314,18 +432,27 @@ impl<'a> CommitLog<'a> {
         recheck_key: bool,
     ) -> Result<Keyed> {
         let bytes = Bytes::from(encode_entry(entry));
-        let mut version = base.map_or(0, |b| b + 1);
+        let first = base.map_or(0, |b| b + 1);
+        let mut version = first;
         for _ in 0..=MAX_RACES {
-            match self
+            let put = self
                 .io
                 .put_if_absent(&self.store, &self.entry_path(version), bytes.clone())
-                .await?
-            {
+                .await?;
+            match self.live_put(put, version, entry).await? {
                 PutIfAbsent::Created => {
                     if (version + 1).is_multiple_of(CHECKPOINT_EVERY) {
                         // A failed checkpoint only costs a longer replay.
-                        if let Err(e) = self.write_checkpoint(version).await {
-                            tracing::warn!(%e, version, "commit log checkpoint failed");
+                        match self.write_checkpoint(version).await {
+                            // A failed prune only leaves old objects for the next checkpoint's.
+                            Ok(()) => {
+                                if let Err(e) = self.prune(version).await {
+                                    tracing::warn!(%e, version, "commit log prune failed");
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(%e, version, "commit log checkpoint failed");
+                            }
                         }
                     }
                     return Ok(Keyed::Committed(version));
@@ -346,7 +473,7 @@ impl<'a> CommitLog<'a> {
                         // The key and the next slot come from one snapshot: a commit of the same
                         // key after it takes that slot, so this append loses again and looks again.
                         let snap = self.snapshot_if_exists().await?;
-                        if let Some(found) = self.key_in(snap.as_ref(), key, entry).await? {
+                        if let Some(found) = self.key_in(snap.as_ref(), key, entry, first).await? {
                             return Ok(found);
                         }
                         snap.and_then(|s| s.version)
@@ -363,6 +490,84 @@ impl<'a> CommitLog<'a> {
         Err(self.conflict(version))
     }
 
+    /// `put` (of `entry` into the slot `version`), with a slot that was pruned taken as
+    /// [`PutIfAbsent::Exists`]: a writer whose base is older than the pruned range finds its slot
+    /// empty again, and an entry there is one no reader replays (they start from a newer
+    /// checkpoint). The entry just written is deleted and the commit goes on as if the slot were
+    /// taken (an overwrite conflicts, an append takes the version after the newest).
+    ///
+    /// A slot can also look pruned because others committed more than two checkpoints after this
+    /// put before its listing ran: the entry was replayed into those checkpoints and is this
+    /// commit's own. It is told apart by the oldest checkpoint at or after `version` that reads:
+    /// the entry is its own when that checkpoint has the entry's idempotency key at `version`, or
+    /// (without a key) when the entry adds files and the checkpoint has every one of them. Such a
+    /// put is [`PutIfAbsent::Created`]. An own entry is taken as stale only when it has no key and
+    /// a later overwrite before that checkpoint removed a file it added (or it adds none): an
+    /// append then commits again on the newest version (the append ordered after that overwrite)
+    /// and an overwrite conflicts (its result was replaced anyway); neither loses a committed file.
+    ///
+    /// # Errors
+    /// Storage failures. A listing that fails twice after the put is an error although the entry
+    /// may be committed: the caller deletes nothing on an error, and a keyed commit finds its own
+    /// entry when it looks for its key again ([`Self::commit_keyed`]).
+    async fn live_put(
+        &self,
+        put: PutIfAbsent,
+        version: u64,
+        entry: &LogEntry,
+    ) -> Result<PutIfAbsent> {
+        if put != PutIfAbsent::Created {
+            return Ok(put);
+        }
+        let Some(checkpoints) = self.pruned_slot_checkpoints(version).await? else {
+            return Ok(put);
+        };
+        if self.replayed_into(&checkpoints, version, entry).await? {
+            tracing::debug!(
+                version,
+                "commit log slot looked pruned, but the entry is in a later checkpoint"
+            );
+            return Ok(PutIfAbsent::Created);
+        }
+        tracing::debug!(
+            version,
+            "commit log slot was pruned; committing on the newest version"
+        );
+        self.io
+            .delete(&self.store, &self.entry_path(version))
+            .await?;
+        Ok(PutIfAbsent::Exists)
+    }
+
+    /// Whether `entry`, put at `version`, is in the oldest of `checkpoints` (all at or after
+    /// `version`, ascending) that still reads: see [`Self::live_put`]. `false` when none reads.
+    async fn replayed_into(
+        &self,
+        checkpoints: &[u64],
+        version: u64,
+        entry: &LogEntry,
+    ) -> Result<bool> {
+        for c in checkpoints {
+            // A checkpoint pruned since the listing is gone; a newer one keeps the keys too.
+            let Some(bytes) = self
+                .io
+                .get_object(&self.store, &self.checkpoint_path(*c))
+                .await?
+            else {
+                continue;
+            };
+            let snap = self.parse_checkpoint(&bytes, *c)?;
+            return Ok(match &entry.idempotency_key {
+                Some(key) => snap.idempotency_keys.get(key) == Some(&version),
+                None => {
+                    !entry.add.is_empty()
+                        && entry.add.iter().all(|f| snap.files.contains_key(&f.path))
+                }
+            });
+        }
+        Ok(false)
+    }
+
     /// [`Self::commit`] for an entry that may carry an idempotency key: when the log already has a
     /// commit with the key (before the first try, and again after every lost race), nothing is
     /// written and the version that has it is returned. An entry without a key commits as usual.
@@ -377,7 +582,8 @@ impl<'a> CommitLog<'a> {
             return self.commit_inner(base, entry, false).await;
         };
         let snap = self.snapshot_if_exists().await?;
-        if let Some(found) = self.key_in(snap.as_ref(), key, entry).await? {
+        // Before this attempt wrote anything every entry is older than it.
+        if let Some(found) = self.key_in(snap.as_ref(), key, entry, u64::MAX).await? {
             return Ok(found);
         }
         match self.commit_inner(base, entry, true).await {
@@ -386,7 +592,8 @@ impl<'a> CommitLog<'a> {
             // failed may have landed: look again before reporting the error.
             Err(e) => {
                 let snap = self.snapshot_if_exists().await?;
-                match self.key_in(snap.as_ref(), key, entry).await? {
+                let first = base.map_or(0, |b| b + 1);
+                match self.key_in(snap.as_ref(), key, entry, first).await? {
                     Some(found) => Ok(found),
                     None => Err(e),
                 }
@@ -396,20 +603,26 @@ impl<'a> CommitLog<'a> {
 
     /// The version of `snap` that carries `key`: [`Keyed::Committed`] when that entry is `entry`'s
     /// own (the same query and write ids), else [`Keyed::Replayed`] (an earlier commit of the key).
+    /// `first` is the first version this attempt could have taken (`u64::MAX` before it wrote).
     async fn key_in(
         &self,
         snap: Option<&Snapshot>,
         key: &str,
         entry: &LogEntry,
+        first: u64,
     ) -> Result<Option<Keyed>> {
         let Some(v) = snap.and_then(|s| s.idempotency_keys.get(key).copied()) else {
             return Ok(None);
         };
-        // An entry no longer listed (behind a checkpoint) is older than this attempt.
+        // An entry that is gone was pruned (its key lives on in a checkpoint). One older than this
+        // attempt is not its own; one at or after `first` may be (pruned after more than
+        // CHECKPOINT_EVERY later commits), and is taken as its own: a replay would have the caller
+        // delete files the log names, while a foreign commit taken as own only leaves this
+        // attempt's files unlogged.
         let own = match self.io.get_object(&self.store, &self.entry_path(v)).await? {
             Some(bytes) => decode_entry(&bytes)
                 .is_ok_and(|e| e.write_id == entry.write_id && e.query_id == entry.query_id),
-            None => false,
+            None => v >= first,
         };
         Ok(Some(if own {
             Keyed::Committed(v)
@@ -436,15 +649,16 @@ impl<'a> CommitLog<'a> {
     /// # Errors
     /// Storage failures; `KRISHIV_UNSUPPORTED_FEATURE` on a store without put-if-absent.
     pub async fn initialize(&self, entry: &LogEntry) -> Result<bool> {
-        match self
+        let put = self
             .io
             .put_if_absent(
                 &self.store,
                 &self.entry_path(0),
                 Bytes::from(encode_entry(entry)),
             )
-            .await?
-        {
+            .await?;
+        // A version 0 that was pruned is taken: the log is not empty.
+        match self.live_put(put, 0, entry).await? {
             PutIfAbsent::Created => Ok(true),
             PutIfAbsent::Exists => Ok(false),
             PutIfAbsent::Unsupported => Err(crate::error::unsupported(format!(
@@ -463,8 +677,18 @@ impl<'a> CommitLog<'a> {
     }
 
     /// Writes the checkpoint of `version`: a snapshot replayed to there.
+    ///
+    /// # Errors
+    /// `KRISHIV_COMMIT_LOG_CORRUPT` when the log no longer reaches `version` (a writer that stalled
+    /// past two later checkpoints finds it pruned): no checkpoint is written, since an empty
+    /// replay would claim the version had no files.
     async fn write_checkpoint(&self, version: u64) -> Result<()> {
         let snap = self.snapshot_to(version).await?;
+        if snap.version != Some(version) {
+            return Err(self.corrupt(&format!(
+                "version {version} was pruned before its checkpoint was written"
+            )));
+        }
         let files: Vec<Value> = snap.files.values().map(encode_file).collect();
         let keys: Vec<Value> = snap
             .idempotency_keys

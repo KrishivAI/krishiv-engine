@@ -55,7 +55,12 @@ concurrent writers cannot both take a version and Krishiv readers see only commi
 writing files under their final names plus `_SUCCESS`. The underscore prefix hides the directory from Krishiv and
 Spark readers, but other tools that list the directory see it. `krishiv.sql.files.commitProtocol=NONE` selects
 Spark's plain commit for a new directory; a directory that already has a log keeps being written through it, so
-do not delete the log from a table you still append to.
+do not delete the log from a table you still append to. Every 64 commits the log writes a checkpoint and deletes
+the entries and checkpoints older than the checkpoint before it, so once pruning has caught up it holds two
+checkpoints and about 128 entries however often the directory is written. One prune deletes at most 1,024 objects
+and a delete that fails is left for a later prune, so a log grown by an earlier release, or one whose deletes
+failed, holds more until later checkpoints' prunes catch up (0.3.0 and earlier never pruned it, and reads and
+writes slowed as it grew; writing to a new directory was the workaround).
 
 Files that another engine or writer adds to such a directory are not read: after `MSCK REPAIR TABLE` or
 `ALTER TABLE .. RECOVER PARTITIONS` the new partition is listed by `SHOW PARTITIONS`, but `SELECT` returns none of its
@@ -84,6 +89,21 @@ A read of a compressed CSV, JSON or text file fails with `KRISHIV_COMPRESSED_CHU
 of it inflates to more than 128 MiB that Krishiv would have to hold at once: for Zstandard, one record, or a file
 read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
 limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
+
+## UTF-16 and other character sets in CSV and JSON
+
+Krishiv reads and writes CSV and JSON as UTF-8, ISO-8859-1 or US-ASCII. The `encoding` (`charset`) option takes
+Spark's names: from the 4.0 profile `iso-8859-1`, `us-ascii` and `utf-8` in any case, with
+`INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`). UTF-16 and UTF-32 fail with
+`KRISHIV_UNSUPPORTED_FEATURE`: Spark 4.3.0 reads a UTF-16 file with `multiLine`; without it, Spark refuses such a
+JSON file and returns damaged rows for CSV. Convert the file to UTF-8 first. Under the 3.5 profile, or with
+`spark.sql.legacy.javaCharsets`, the three supported charsets are also taken by their Java aliases; Spark takes every
+Java charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
+
+## A JSON field name with a lone surrogate under the 3.5 profile
+
+A `\ud800` escape without its pair reads as `?` in a JSON string value, as in Spark. In a field name it leaves the
+record malformed under every profile, as in Spark 4; Spark 3.5.9 reads such a name as `?`.
 
 ## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
 
@@ -404,11 +424,16 @@ client in three places:
 An Arrow producer other than a `pyarrow.Table` (a Polars result, categorical columns included) is accepted and its
 columns are matched to an explicit schema by position; PySpark does not read such objects as Arrow data.
 
-In a session zone with daylight saving time, the Connect client raises for a naive time in a `pyarrow.Table` that
-the clock skips or repeats, and for a pandas time it skips (a pandas cell nested in a struct, array or map also for a
-repeated one). Krishiv converts them: a skipped time of an Arrow table or of pandas becomes the end of the gap, a
-repeated time of an Arrow table is the earlier instant, and a repeated pandas time is the later one, which is Spark's
-answer for a pandas datetime column.
+## SQL functions over `TIME` with `spark.sql.timeType.enabled` off
+
+With the setting off, Spark 4.3.0 creates a SQL function that takes a `TIME` parameter (`f(x TIME) RETURNS INT`) or
+returns a table with a `TIME` column (`RETURNS TABLE(x TIME)`) and refuses only a call of it. Krishiv refuses the
+`CREATE` already, with the same class (`UNSUPPORTED_TIME_TYPE`). Both refuse before any value is read, so no query that
+succeeds in Spark gives another answer here. Since no function exists afterwards, a later call fails with
+`UNRESOLVED_ROUTINE` (`UNRESOLVABLE_TABLE_VALUED_FUNCTION` for the table form) where Spark's is
+`UNSUPPORTED_TIME_TYPE`, and `DROP TEMPORARY FUNCTION` without `IF EXISTS` fails with `ROUTINE_NOT_FOUND` where Spark's
+succeeds; a script ported from Spark that drops such a function should say `IF EXISTS`. A function created while the
+setting was on is refused at the call, as in Spark. Pinned by `crates/krishiv-session/tests/time_gate_off.rs`.
 
 ## `describe`, `summary`, `freqItems` and sampling in Python
 

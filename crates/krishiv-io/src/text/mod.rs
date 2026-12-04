@@ -260,29 +260,58 @@ impl Charset {
         }
     }
 
-    /// `bytes` as text; malformed input becomes U+FFFD.
+    /// `bytes` as text; malformed input becomes U+FFFD. A text that has to be
+    /// built is built at its length ([`Self::decoded_len`]), so it never holds
+    /// more than that.
     pub(crate) fn decode<'a>(self, bytes: &'a [u8]) -> Cow<'a, str> {
+        if let Ok(s) = std::str::from_utf8(bytes)
+            && (matches!(self, Self::Utf8) || s.is_ascii())
+        {
+            return Cow::Borrowed(s);
+        }
+        let mut text = String::with_capacity(self.decoded_len(bytes));
+        let replacement = char::REPLACEMENT_CHARACTER;
         match self {
-            Self::Utf8 => String::from_utf8_lossy(bytes),
-            Self::Latin1 => match std::str::from_utf8(bytes) {
-                Ok(s) if s.is_ascii() => Cow::Borrowed(s),
-                _ => Cow::Owned(bytes.iter().map(|&b| char::from(b)).collect()),
-            },
-            Self::Ascii => match std::str::from_utf8(bytes) {
-                Ok(s) if s.is_ascii() => Cow::Borrowed(s),
-                _ => Cow::Owned(
-                    bytes
-                        .iter()
-                        .map(|&b| {
-                            if b.is_ascii() {
-                                char::from(b)
-                            } else {
-                                '\u{fffd}'
-                            }
-                        })
-                        .collect(),
-                ),
-            },
+            Self::Utf8 => {
+                for chunk in bytes.utf8_chunks() {
+                    text.push_str(chunk.valid());
+                    if !chunk.invalid().is_empty() {
+                        text.push(replacement);
+                    }
+                }
+            }
+            Self::Latin1 => text.extend(bytes.iter().map(|&b| char::from(b))),
+            Self::Ascii => text.extend(bytes.iter().map(|&b| {
+                if b.is_ascii() {
+                    char::from(b)
+                } else {
+                    replacement
+                }
+            })),
+        }
+        Cow::Owned(text)
+    }
+
+    /// The length of [`Self::decode`]'s text for `bytes`: more than the
+    /// bytes' for ISO-8859-1's high bytes and for malformed input.
+    pub(crate) fn decoded_len(self, bytes: &[u8]) -> usize {
+        let replacement = char::REPLACEMENT_CHARACTER.len_utf8();
+        let high = || bytes.iter().filter(|b| !b.is_ascii()).count();
+        let extra = |per_byte: usize| bytes.len().saturating_add(high().saturating_mul(per_byte));
+        match self {
+            Self::Utf8 => bytes
+                .utf8_chunks()
+                .map(|c| {
+                    let bad = if c.invalid().is_empty() {
+                        0
+                    } else {
+                        replacement
+                    };
+                    c.valid().len().saturating_add(bad)
+                })
+                .sum(),
+            Self::Latin1 => extra(1),
+            Self::Ascii => extra(replacement.saturating_sub(1)),
         }
     }
 
@@ -297,6 +326,81 @@ impl Charset {
                     .map(|c| u8::try_from(c).ok().filter(u8::is_ascii).unwrap_or(b'?')),
             ),
         }
+    }
+}
+
+/// Spark's `ParseMode.fromString` over a source's `mode` option: the three names in any case, and
+/// PERMISSIVE, with a warning, for any other text (not trimmed).
+pub(crate) fn parse_mode(format: &str, value: Option<&str>) -> krishiv_kernels::csv::ParseMode {
+    use krishiv_kernels::csv::ParseMode;
+    match value {
+        Some(m) if m.eq_ignore_ascii_case("DROPMALFORMED") => ParseMode::DropMalformed,
+        Some(m) if m.eq_ignore_ascii_case("FAILFAST") => ParseMode::FailFast,
+        Some(m) if !m.eq_ignore_ascii_case("PERMISSIVE") => {
+            tracing::warn!(
+                format,
+                "unknown parse mode {m:?}: reading in PERMISSIVE mode"
+            );
+            ParseMode::Permissive
+        }
+        _ => ParseMode::Permissive,
+    }
+}
+
+/// The charset names Spark 4 takes for CSV and JSON files (any case), as its error lists them.
+const SPARK_CHARSETS: [&str; 7] = [
+    "iso-8859-1",
+    "us-ascii",
+    "utf-16",
+    "utf-16be",
+    "utf-16le",
+    "utf-32",
+    "utf-8",
+];
+
+/// The `encoding` (`charset`) of a CSV or JSON read or write by `class` (Spark's options class, named
+/// in the error). Spark 4 takes only [`SPARK_CHARSETS`]; with Java's names on
+/// ([`java_charsets_spec`]) any alias Krishiv has a decoder for is taken.
+///
+/// # Errors
+/// `INVALID_PARAMETER_VALUE.CHARSET` for another name; `KRISHIV_UNSUPPORTED_FEATURE` for a charset
+/// without a decoder (UTF-16, UTF-32).
+pub(crate) fn file_charset(
+    o: &crate::options::FormatOptions,
+    class: &str,
+) -> crate::error::Result<Charset> {
+    let name = o.str("encoding").or_else(|| o.str("charset"));
+    let java = [JAVA_CHARSETS_CONF, LEGACY_JAVA_CHARSETS_CONF]
+        .iter()
+        .any(|c| o.bool(c) == Some(true));
+    if let Some(n) = name
+        && !java
+        && !SPARK_CHARSETS.iter().any(|s| s.eq_ignore_ascii_case(n))
+    {
+        return Err(krishiv_common::error::InvalidParameterValueCharset {
+            parameter: "`charset`".to_owned(),
+            function_name: format!("`{class}`"),
+            charsets: SPARK_CHARSETS.join(", "),
+            charset: n.to_owned(),
+        }
+        .into());
+    }
+    Charset::parse(name)
+}
+
+pub(crate) const JAVA_CHARSETS_CONF: &str = "krishiv.io.text.javaCharsets";
+pub(crate) const LEGACY_JAVA_CHARSETS_CONF: &str = "spark.sql.legacy.javaCharsets";
+
+/// One of the session's two switches for Java charset names in CSV and JSON files
+/// ([`JAVA_CHARSETS_CONF`], [`LEGACY_JAVA_CHARSETS_CONF`]), as a conf option.
+pub(crate) fn java_charsets_spec(conf: &'static str) -> crate::options::OptionSpec {
+    crate::options::OptionSpec {
+        name: conf,
+        kind: crate::options::OptionKind::Bool,
+        default: crate::options::OptionDefault::Bool(false),
+        conf_fallback: Some(conf),
+        metadata_key: false,
+        doc: "The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does.",
     }
 }
 
