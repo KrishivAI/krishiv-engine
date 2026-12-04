@@ -257,6 +257,8 @@ fn spawn_server(spill: &std::path::Path, conf: &[String], json_logs: bool) -> Ru
     let mut command = krishiv();
     if json_logs {
         command.env("KRISHIV_LOG", "json");
+    } else {
+        command.env_remove("KRISHIV_LOG");
     }
     let mut child = command
         // `--allow-root`: CI containers may run as root.
@@ -768,6 +770,76 @@ fn the_editors_denials_count_under_the_ui_surface() {
             .iter()
             .any(|l| l.contains(r#"surface="connect""#) && !l.ends_with(" 0")),
         "{denied:?}"
+    );
+}
+
+/// R1-AD-4: with the `external` access provider and nothing listening at its endpoint, a statement
+/// is refused and `krishiv server` says so on standard error without `KRISHIV_LOG` (the defect:
+/// nothing in the server's output, only a missing privilege for the client).
+#[cfg(all(unix, feature = "ui"))]
+#[test]
+fn an_unreachable_access_service_is_named_on_standard_error() {
+    use std::io::Read as _;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let token = "editor-external-token-0123456789abcdef";
+    let path = dir.path().join("op");
+    std::fs::write(&path, token).expect("write secret");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    let conf = [
+        format!("krishiv.auth.tokens.op.secret=file:{}", path.display()),
+        "krishiv.auth.tokens.op.principal=editor".to_owned(),
+        "krishiv.auth.tokens.op.role=operator".to_owned(),
+        "krishiv.access.provider=external".to_owned(),
+        // Nothing listens on the discard port.
+        "krishiv.access.external.endpoint=http://127.0.0.1:9".to_owned(),
+    ];
+    let mut server = start_with(dir.path(), &conf);
+    let started = http_post_as(
+        &server.admin,
+        "/api/internal/sql",
+        r#"{"sql": "SHOW TABLES"}"#,
+        token,
+    );
+    assert!(started.starts_with("HTTP/1.1 202"), "{started}");
+    let run = started
+        .split("\"run_id\":\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("run id")
+        .to_owned();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        let status = http_get_as(
+            &server.admin,
+            &format!("/api/internal/sql/{run}"),
+            Some(token),
+        );
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        if !status.contains("\"running\"") && !status.contains("\"queued\"") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the run did not end: {status}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // The outage is a refusal for the client...
+    assert!(status.contains(r#""state":"failed""#), "{status}");
+    // ...and a line for the operator, with the logs off.
+    let _ = server.child.kill();
+    let _ = server.child.wait();
+    let mut stderr = String::new();
+    server
+        .child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("stderr is utf-8");
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.starts_with("krishiv server: a call to the access policy service failed")),
+        "{stderr}"
     );
 }
 

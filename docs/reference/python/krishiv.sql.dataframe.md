@@ -104,8 +104,8 @@ def coalesce(self, numPartitions: int) -> DataFrame
 
 Returns a new `DataFrame` with exactly `numPartitions` partitions.
 
-.. note:: Embedded Krishiv runs on one node: the partition count is accepted and
-    ignored, and the rows never change.
+.. note:: Embedded Krishiv runs on one node: the rows never change. A count of 1
+    shapes a write (one output file); other counts are accepted and ignored.
 
 **Parameters**
 
@@ -143,6 +143,8 @@ at any depth, by its Arrow type.
 @property
 def columns(self) -> list[str]
 ```
+
+The column names, in order.
 
 ### `corr`
 
@@ -433,7 +435,7 @@ Deduplicate values on 'name' and 'height' columns.
 def dropDuplicatesWithinWatermark(self, subset: list[str] | None=None) -> DataFrame
 ```
 
-Not available: streaming is not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming is not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `dropna`
 
@@ -527,6 +529,8 @@ Example 4: Drop rows with null and NaN values in the specified columns.
 @property
 def dtypes(self) -> list[tuple[str, str]]
 ```
+
+The `(name, type)` pair of each column, the type as its SQL name.
 
 ### `exceptAll`
 
@@ -791,8 +795,9 @@ parameters : str, list, float or int
 **Notes**
 
 A hint the engine cannot follow (an unknown hint, a hint naming no relation, or a
-partitioning hint, which has no effect on one node) comes back as a warning, as Spark
-logs it; the rows never change. Use `explain` to see the recorded hint.
+partitioning hint other than one partition, which only shapes a write) comes back as
+a warning, as Spark logs it; the rows never change. Use `explain` to see the
+recorded hint.
 
 ### `inputFiles`
 
@@ -1139,8 +1144,9 @@ def repartition(self, numPartitions: int | ColumnOrName, *cols: ColumnOrName) ->
 
 Returns a new `DataFrame` partitioned by the given partitioning expressions.
 
-.. note:: Embedded Krishiv runs on one node: the partitioning is accepted and ignored,
-    and the rows never change. `spark_partition_id` is not available.
+.. note:: Embedded Krishiv runs on one node: the rows never change and
+    `spark_partition_id` is not available. One partition shapes a write (one output
+    file); other counts and the columns are accepted and ignored.
 
 **Parameters**
 
@@ -1423,6 +1429,8 @@ Sorts each partition; the embedded engine has one partition, so this is `orderBy
 @property
 def sparkSession(self) -> SparkSession
 ```
+
+The session that created this DataFrame.
 
 ### `stat`
 
@@ -2036,7 +2044,7 @@ Rename with an empty dictionary (no-op)
 def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame
 ```
 
-Not available: streaming is not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming is not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `write`
 
@@ -2054,7 +2062,7 @@ Writes this `DataFrame`'s rows to files, as `pyspark.sql.DataFrame.write`.
 def writeStream(self) -> Any
 ```
 
-Not available: streaming writes are not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming writes are not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `writeTo`
 

@@ -103,6 +103,23 @@ use crate::payload_above;
 use crate::restrict::{MAX_ID, max_id};
 use crate::stats::{RelStats, Statistics};
 
+/// Whether `p` is a distinct (an aggregate grouped by columns that outputs
+/// exactly them) directly over a semi or anti join: the `INTERSECT` and
+/// `EXCEPT` shape [`semi`] splits (K5), which `SemiJoinThroughJoin` leaves
+/// in place for it.
+pub(crate) fn distinct_over_semi(p: &LogicalPlan) -> bool {
+    let PlanNode::Aggregate { input, .. } = &p.node else {
+        return false;
+    };
+    matches!(
+        input.node,
+        PlanNode::Join {
+            kind: JoinKind::LeftSemi | JoinKind::LeftAnti,
+            ..
+        }
+    ) && semi::distinct_keys(p).is_some()
+}
+
 mod expand;
 
 /// The least fraction of `S`'s rows the join must keep.
@@ -444,6 +461,7 @@ impl<'a> Shape<'a> {
             keys: keys.iter().map(column).collect(),
             aggregates: calls.iter().map(|(c, _)| Arc::clone(c)).collect(),
             states: states.clone(),
+            merged: false,
         }));
         let (new_left, new_right) = if left_side {
             (partial, Arc::clone(right))

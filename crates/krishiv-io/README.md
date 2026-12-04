@@ -1,6 +1,6 @@
 # krishiv-io
 
-An internal crate of [Krishiv](https://krishiv.ai), a Spark alternative in Rust: Spark SQL and DataFrames without the JVM.
+An internal crate of [Krishiv](https://krishiv.ai), the compute engine for machine-generated data: Spark SQL and DataFrames without the JVM.
 It is published only because the `krishiv` crate depends on it. Use the [`krishiv`](https://crates.io/crates/krishiv)
 crate instead; this crate's API is not stable and can change in any release.
 

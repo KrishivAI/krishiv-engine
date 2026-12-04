@@ -49,8 +49,14 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           mode=$(.github/scripts/pgo-check-mode.sh)
+          VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           docker buildx build --platform linux/amd64 -f docker/Dockerfile \
-            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg "KRISHIV_PGO_CHECK=$mode" --load -t krishiv:ci .
+            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg "KRISHIV_VERSION=$VERSION" --build-arg "KRISHIV_PGO_CHECK=$mode" --load -t krishiv:ci .
+          # The labels GHCR reads (docker/Dockerfile).
+          for want in source=https://github.com/KrishivAI/krishiv-engine licenses=Apache-2.0 "version=$VERSION" "revision=$SHA"; do
+            got=$(docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.${want%%=*}\"}}" krishiv:ci)
+            [ "$got" = "${want#*=}" ] || { echo "::error::label ${want%%=*} is '$got', want '${want#*=}'"; exit 1; }
+          done
       - name: Smoke test
         timeout-minutes: 20
         run: |
@@ -109,8 +115,9 @@ jobs:
           # Memory and swap use once a minute, so a failed link shows what it ran out of.
           (while sleep 60; do free -m | sed -n '2,3p'; done) &
           trap 'kill $!' EXIT
+          VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           docker buildx build --platform linux/arm64 -f docker/Dockerfile \
-            --build-arg "KRISHIV_GIT_SHA=$SHA" --load -t krishiv:ci .
+            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg "KRISHIV_VERSION=$VERSION" --load -t krishiv:ci .
       - name: Smoke test
         timeout-minutes: 20
         run: |

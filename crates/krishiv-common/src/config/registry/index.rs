@@ -546,6 +546,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &NDV_SAMPLING_TIMEOUT,
     ),
     (
+        "krishiv.optimizer.semiJoinThroughJoin",
+        &SEMI_JOIN_THROUGH_JOIN,
+    ),
+    (
         "krishiv.sql.pyspark.plotting.max_rows",
         &PYSPARK_PLOTTING_MAX_ROWS,
     ),
@@ -592,6 +596,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.optimizer.discoverKeys.timeout",
         &DISCOVER_KEYS_TIMEOUT,
+    ),
+    (
+        "krishiv.optimizer.rollupFinalizePerSet",
+        &ROLLUP_FINALIZE_PER_SET,
     ),
     (
         "krishiv.runtimeFilter.adaptive.minRows",

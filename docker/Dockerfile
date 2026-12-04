@@ -84,6 +84,15 @@ RUN mkdir -p /out/data /out/home/tls /out/etc \
     && printf '%s\n' 'root:x:0:' 'nobody:x:65534:' 'nonroot:x:65532:' 'krishiv:x:10001:' > /out/etc/group
 
 FROM ${RUNTIME_BASE} AS runtime
+# OCI image labels: `source` links a GHCR package to this repository and `description` is shown on
+# its page. A build passes the version and commit; without them the labels say `unknown`.
+ARG KRISHIV_VERSION=unknown
+ARG KRISHIV_GIT_SHA=unknown
+LABEL org.opencontainers.image.source="https://github.com/KrishivAI/krishiv-engine" \
+    org.opencontainers.image.description="Krishiv server: Spark Connect, Arrow Flight SQL and the web console. Runs Spark SQL and PySpark without the JVM." \
+    org.opencontainers.image.licenses="Apache-2.0" \
+    org.opencontainers.image.version="${KRISHIV_VERSION}" \
+    org.opencontainers.image.revision="${KRISHIV_GIT_SHA}"
 COPY --from=build /out/etc/passwd /out/etc/group /etc/
 COPY --from=build --chown=10001:10001 /out/data /data
 COPY --from=build --chown=10001:10001 /out/home /var/lib/krishiv

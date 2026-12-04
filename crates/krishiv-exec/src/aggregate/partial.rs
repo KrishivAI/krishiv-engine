@@ -30,6 +30,10 @@ use crate::operator::{LocalState, Operator, OperatorOutput};
 /// work and the partial phase stops costing a hash probe per row. The
 /// defaults (100,000 rows, 80%) are Velox's
 /// `abandon_partial_aggregation_min_rows` / `_min_pct`.
+///
+/// A bypassing phase emits a key more than once, so a plan with
+/// [`unique_keys`](crate::physical::AggregatePlan::unique_keys) must never
+/// run under one (it instantiates as a [`HashAggregate`](super::HashAggregate)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BypassPolicy {
     /// Input rows a driver sees before it may switch to pass-through.
@@ -58,7 +62,10 @@ impl Default for BypassPolicy {
 /// partial states per driver and streams them out (to an exchange, or to a
 /// [`HashAggregate`](super::HashAggregate) that merges them). It flushes
 /// when its table is full or memory is short, never spills, and bypasses
-/// itself when it does not reduce its input ([`BypassPolicy`]).
+/// itself when it does not reduce its input ([`BypassPolicy`]). Its output
+/// may hold a key more than once, so a plan with
+/// [`unique_keys`](crate::physical::AggregatePlan::unique_keys) never
+/// lowers to it; no plan builds one today (only tests do).
 #[derive(Debug)]
 pub struct PartialAggregate {
     core: Arc<AggCore>,
