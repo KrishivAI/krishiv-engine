@@ -86,7 +86,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         conf("ignoreCorruptFiles", OptionKind::Bool, OptionDefault::Bool(false), "spark.sql.files.ignoreCorruptFiles", "Inference: a compressed file that breaks counts the lines decoded before the break, as the scan does (`spark.sql.files.ignoreCorruptFiles`).");
         conf("timeZone", OptionKind::String, OptionDefault::Str("UTC"), "spark.sql.session.timeZone", "The time zone of timestamps without an offset.");
         string("locale", "The locale of decimals and dates (only en-US).");
-        string("encoding", "The charset: UTF-8, ISO-8859-1 or US-ASCII.");
+        string("encoding", "The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (writes in those are refused).");
         string("charset", "Alias of `encoding`.");
         string("lineSep", "The line separator (read: \\r, \\r\\n, \\n; write: \\n).");
         string("samplingRatio", "The fraction of records inference reads (default 1.0).");
@@ -178,6 +178,8 @@ pub(crate) struct JsonOptions {
     pub mode: Mode,
     pub corrupt_column: String,
     pub charset: Charset,
+    /// `encoding` (or `charset`) is set.
+    pub charset_named: bool,
     pub line_sep: LineSep,
     pub drop_field_if_all_null: bool,
     pub ignore_null_fields: bool,
@@ -216,6 +218,12 @@ impl JsonOptions {
             "JSONOptionsInRead"
         };
         let charset = file_charset(o, class)?;
+        charset.check_scan(
+            "json",
+            o.bool("multiLine").unwrap_or(false),
+            writing,
+            o.str("lineSep").is_some(),
+        )?;
         let line_sep = LineSep::parse(o.str("lineSep"), charset, "json")?;
         let mode = match parse_mode("json", o.str("mode")) {
             ParseMode::DropMalformed => Mode::DropMalformed,
@@ -244,12 +252,22 @@ impl JsonOptions {
                 .unwrap_or("_corrupt_record")
                 .to_owned(),
             charset,
+            charset_named: o.str("encoding").or_else(|| o.str("charset")).is_some(),
             line_sep,
             drop_field_if_all_null: o.bool("dropFieldIfAllNull").unwrap_or(false),
             ignore_null_fields: o.bool("ignoreNullFields").unwrap_or(true),
             ignore_corrupt_files: o.bool("ignoreCorruptFiles").unwrap_or(false),
             suffixes: crate::text::codec::CompressionSuffixes::of(o),
         })
+    }
+
+    /// The charset of a file read whole and what is decoded of it: as named,
+    /// every byte; without an `encoding`, as Spark's parser detects it.
+    pub(crate) fn whole_file<'a>(&self, bytes: &'a [u8]) -> (Charset, &'a [u8]) {
+        if self.charset_named {
+            return (self.charset, bytes);
+        }
+        Charset::of_json(bytes)
     }
 }
 
