@@ -51,39 +51,6 @@ pub(crate) fn binary_array(rows: Vec<Vec<u8>>) -> Result<BinaryArray> {
     Ok(BinaryArray::from_iter_values(rows))
 }
 
-/// The bytes of the largest `ARRAY<INT>` or `ARRAY<BIGINT>` value of a raw column: the one buffer the sketch update
-/// builds from an array (`len * width`) is held while it hashes; 0 for any other column.
-pub(crate) fn largest_array_bytes(a: &dyn arrow_array::Array) -> usize {
-    use arrow_array::cast::AsArray;
-    use arrow_schema::DataType;
-    let width = |t: &DataType| match t {
-        DataType::Int32 => 4_usize,
-        DataType::Int64 => 8,
-        _ => 0,
-    };
-    match a.data_type() {
-        DataType::List(f) => {
-            let w = width(f.data_type());
-            a.as_list::<i32>()
-                .value_offsets()
-                .windows(2)
-                .map(|o| usize::try_from(o[1] - o[0]).unwrap_or(0).saturating_mul(w))
-                .max()
-                .unwrap_or(0)
-        }
-        DataType::LargeList(f) => {
-            let w = width(f.data_type());
-            a.as_list::<i64>()
-                .value_offsets()
-                .windows(2)
-                .map(|o| usize::try_from(o[1] - o[0]).unwrap_or(0).saturating_mul(w))
-                .max()
-                .unwrap_or(0)
-        }
-        _ => 0,
-    }
-}
-
 /// The byte length of the largest sketch of a sketch column: a fold decodes one input at a time.
 pub(crate) fn largest_sketch_bytes(a: &dyn arrow_array::Array) -> usize {
     (0..a.len())
@@ -380,7 +347,7 @@ impl ThetaSketchAcc {
             };
             let rebuild = rows.saturating_add(self.retained) > 1_usize << self.lg_nom();
             let scratch = if rebuild { table(full) } else { 0 };
-            (landing.saturating_add(scratch), fresh, state_bytes)
+            (landing.saturating_add(scratch), fresh, 0)
         } else {
             let input = state_bytes
                 .saturating_mul(TABLE_BYTES_PER_STATE_BYTE)

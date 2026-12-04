@@ -20,6 +20,8 @@
 use datasketches::hash::value::{canonical_float, raw_bytes};
 pub use datasketches::theta::{CompactThetaSketch, ThetaIntersection, ThetaSketch, ThetaUnion};
 use datasketches::theta::{ThetaSketchBuilder, ThetaUnionBuilder};
+
+use super::LeWords;
 use krishiv_common::error::{
     InternalError, KrishivError, SketchInvalidLgNomEntries, ThetaInvalidInputSketchBuffer,
     ThetaInvalidInputSketchBufferFamily,
@@ -199,15 +201,10 @@ pub fn update_ints(sketch: &mut ThetaSketch, values: &[i32]) {
     update_int_words(sketch, values.len(), values.iter().copied());
 }
 
-/// `ARRAY<INT>` input from an iterator of `len` elements: the words are written straight into the one buffer the
-/// sketch hashes, so no second copy of the elements is held.
+/// `ARRAY<INT>` input from an iterator of `len` elements: the words are hashed as they come, with no buffer.
 pub fn update_int_words(sketch: &mut ThetaSketch, len: usize, values: impl Iterator<Item = i32>) {
     if len > 0 {
-        let mut bytes = Vec::with_capacity(len.saturating_mul(4));
-        for v in values {
-            bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        sketch.update(raw_bytes::from_vec(bytes));
+        sketch.update(LeWords::new(values));
     }
 }
 
@@ -219,11 +216,7 @@ pub fn update_longs(sketch: &mut ThetaSketch, values: &[i64]) {
 /// `ARRAY<BIGINT>` input from an iterator of `len` elements (see [`update_int_words`]).
 pub fn update_long_words(sketch: &mut ThetaSketch, len: usize, values: impl Iterator<Item = i64>) {
     if len > 0 {
-        let mut bytes = Vec::with_capacity(len.saturating_mul(8));
-        for v in values {
-            bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        sketch.update(raw_bytes::from_vec(bytes));
+        sketch.update(LeWords::new(values));
     }
 }
 
@@ -377,6 +370,32 @@ mod tests {
             update_long(&mut s, *v);
         }
         compact(&mut s)
+    }
+
+    #[test]
+    fn array_input_hashes_as_its_little_endian_bytes() {
+        // Streamed words land on the same hash as one buffer of the same bytes, at every length mod 16.
+        let mut streamed = new_sketch(12, "t").unwrap();
+        let mut buffered = new_sketch(12, "t").unwrap();
+        for len in 1..=40_i32 {
+            let ints: Vec<i32> = (0..len)
+                .map(|i| i.wrapping_mul(0x9E37_79B9_u32 as i32))
+                .collect();
+            update_ints(&mut streamed, &ints);
+            buffered.update(raw_bytes::from_vec(
+                ints.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            ));
+            let longs: Vec<i64> = (0..i64::from(len)).map(|i| i << 40 | i).collect();
+            update_longs(&mut streamed, &longs);
+            buffered.update(raw_bytes::from_vec(
+                longs.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            ));
+        }
+        assert_eq!(
+            to_bytes(&compact(&mut streamed)),
+            to_bytes(&compact(&mut buffered))
+        );
+        assert_eq!(compact(&mut streamed).estimate(), 80.0);
     }
 
     #[test]

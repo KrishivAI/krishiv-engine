@@ -16,6 +16,7 @@ use krishiv_common::error::{
     InternalError, KrishivError, TupleInvalidInputSketchBuffer, TupleInvalidSketchMode,
 };
 
+use super::LeWords;
 use super::theta::{self, CompactThetaSketch};
 
 /// Spark's `TupleSummaryMode`.
@@ -335,52 +336,27 @@ pub fn update_bytes<V: Value>(s: &mut TupleSketch<Policy<V>>, key: &[u8], value:
     }
 }
 
-/// `ARRAY<INT>` keys: little-endian 4-byte words; an empty array is ignored.
-///
-/// `scratch` holds the encoding; callers keep one across rows so no row allocates.
+/// `ARRAY<INT>` keys: little-endian 4-byte words, hashed as they come; an empty array is ignored.
 pub fn update_int_words<V: Value>(
     s: &mut TupleSketch<Policy<V>>,
-    scratch: &mut Vec<u8>,
     len: usize,
     keys: impl Iterator<Item = i32>,
     value: V,
 ) {
     if len > 0 {
-        refill(scratch, len.saturating_mul(4));
-        for v in keys {
-            scratch.extend_from_slice(&v.to_le_bytes());
-        }
-        s.update(raw_bytes::from_slice(scratch), value);
+        s.update(LeWords::new(keys), value);
     }
 }
 
-/// `ARRAY<BIGINT>` keys: little-endian 8-byte words; an empty array is ignored.
-///
-/// `scratch` holds the encoding; callers keep one across rows so no row allocates.
+/// `ARRAY<BIGINT>` keys: little-endian 8-byte words, hashed as they come; an empty array is ignored.
 pub fn update_long_words<V: Value>(
     s: &mut TupleSketch<Policy<V>>,
-    scratch: &mut Vec<u8>,
     len: usize,
     keys: impl Iterator<Item = i64>,
     value: V,
 ) {
     if len > 0 {
-        refill(scratch, len.saturating_mul(8));
-        for v in keys {
-            scratch.extend_from_slice(&v.to_le_bytes());
-        }
-        s.update(raw_bytes::from_slice(scratch), value);
-    }
-}
-
-/// Empties `scratch` with room for `bytes` and no more: the aggregate reserves memory for the largest key array of a
-/// batch, so the buffer must not double past it, and a smaller buffer is freed before the larger one is allocated.
-fn refill(scratch: &mut Vec<u8>, bytes: usize) {
-    if scratch.capacity() < bytes {
-        *scratch = Vec::new();
-        scratch.reserve_exact(bytes);
-    } else {
-        scratch.clear();
+        s.update(LeWords::new(keys), value);
     }
 }
 
@@ -677,17 +653,26 @@ mod tests {
         "02030901000ACC93020000000000000015F97DCBBD86A1050300000000C397FC1281709D1E0300000000";
 
     #[test]
-    fn the_key_buffer_holds_the_largest_array_and_no_more() {
-        let mut s = new_sketch::<f64>(12, Mode::Sum, "t").unwrap();
-        let mut scratch = Vec::new();
-        for len in [32_768, 32_769, 3] {
-            update_int_words(&mut s, &mut scratch, len, std::iter::repeat_n(1, len), 1.0);
+    fn array_keys_hash_as_their_little_endian_bytes() {
+        // Streamed words land on the same hash as one buffer of the same bytes: same keys, same summaries.
+        let mut streamed = new_sketch::<f64>(12, Mode::Sum, "t").unwrap();
+        let mut buffered = new_sketch::<f64>(12, Mode::Sum, "t").unwrap();
+        for len in 1..=40_i32 {
+            let ints: Vec<i32> = (0..len)
+                .map(|i| i.wrapping_mul(0x9E37_79B9_u32 as i32))
+                .collect();
+            update_int_words(&mut streamed, ints.len(), ints.iter().copied(), 1.0);
+            let bytes: Vec<u8> = ints.iter().flat_map(|v| v.to_le_bytes()).collect();
+            buffered.update(raw_bytes::from_vec(bytes), 1.0);
+            let longs: Vec<i64> = (0..i64::from(len)).map(|i| i << 40 | i).collect();
+            update_long_words(&mut streamed, longs.len(), longs.iter().copied(), 2.0);
+            let bytes: Vec<u8> = longs.iter().flat_map(|v| v.to_le_bytes()).collect();
+            buffered.update(raw_bytes::from_vec(bytes), 2.0);
         }
-        assert_eq!(scratch.capacity(), 32_769 * 4);
-        for len in [20_000, 20_001, 3] {
-            update_long_words(&mut s, &mut scratch, len, std::iter::repeat_n(1, len), 1.0);
-        }
-        assert_eq!(scratch.capacity(), 20_001 * 8);
+        update_int_words(&mut streamed, 0, std::iter::empty(), 1.0);
+        let (a, b) = (to_bytes(&compact(&streamed)), to_bytes(&compact(&buffered)));
+        assert_eq!(a, b);
+        assert_eq!(compact(&streamed).estimate(), 80.0);
     }
 
     #[test]

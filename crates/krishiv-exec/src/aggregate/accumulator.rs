@@ -809,17 +809,6 @@ impl Accumulator {
         }
     }
 
-    /// Whether raw values go into a sketch (`theta_sketch_agg` over a batch, not partial states): an array
-    /// argument is first copied into one buffer, which the projection must hold.
-    pub(crate) fn theta_raw_values(&self, states: bool) -> bool {
-        match &self.kind {
-            Kind::ThetaSketch(h) => !states && !h.takes_sketches(),
-            // A Tuple key array is copied into one byte buffer the same way.
-            Kind::TupleSketch(h) => !states && !h.takes_sketches(),
-            _ => false,
-        }
-    }
-
     /// Whether [`projected_part`](Self::projected_part) already covers the rows of a batch (the HLL sketches).
     pub(crate) fn projects_by_partition(&self) -> bool {
         matches!(
@@ -906,16 +895,13 @@ impl Accumulator {
             Kind::CountMin(c) => c.projected(new),
             Kind::HllSketch(h) => h.projected(new, arg.map_or(0, arrow_array::Array::len), states),
             Kind::TupleSketch(h) => {
-                // Raw rows carry no sketches: `state_bytes` is then the largest key array, which the fold copies
-                // into one buffer while it hashes (zero for a scalar key), as the row table projects it.
+                // Raw rows carry no sketches (an array key is hashed word by word, with no buffer).
                 let takes = states || h.takes_sketches();
-                let state_bytes = arg.map_or(0, |c| {
-                    if takes {
-                        super::theta_sketch::sketch_bytes(c.as_ref())
-                    } else {
-                        super::theta_sketch::largest_array_bytes(c.as_ref())
-                    }
-                });
+                let state_bytes = if takes {
+                    arg.map_or(0, |c| super::theta_sketch::sketch_bytes(c.as_ref()))
+                } else {
+                    0
+                };
                 let largest = if takes && state_bytes > 0 {
                     arg.map_or(0, |c| super::theta_sketch::largest_sketch_bytes(c.as_ref()))
                 } else {
@@ -949,14 +935,12 @@ impl Accumulator {
                 )
             }
             Kind::ThetaSketch(h) => {
-                // Raw rows: the largest key array, as for the Tuple sketch above.
-                let state_bytes = arg.map_or(0, |c| {
-                    if states || h.takes_sketches() {
-                        super::theta_sketch::sketch_bytes(c.as_ref())
-                    } else {
-                        super::theta_sketch::largest_array_bytes(c.as_ref())
-                    }
-                });
+                // Raw rows carry no sketches, as for the Tuple sketch above.
+                let state_bytes = if states || h.takes_sketches() {
+                    arg.map_or(0, |c| super::theta_sketch::sketch_bytes(c.as_ref()))
+                } else {
+                    0
+                };
                 h.projected(
                     new,
                     arg.map_or(0, arrow_array::Array::len),

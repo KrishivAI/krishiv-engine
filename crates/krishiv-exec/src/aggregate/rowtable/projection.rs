@@ -81,12 +81,6 @@ impl RowTable {
                                     .or_else(|| cols.get(i).map(|c| sketch_bytes(c.as_ref())))
                             })
                             .unwrap_or(0)
-                        } else if n > 0 && a.theta_raw_values(states) {
-                            // The one buffer an array value is copied into while it hashes.
-                            a.args()
-                                .first()
-                                .and_then(|&i| cols.get(i))
-                                .map_or(0, |c| largest_array_bytes(c.as_ref()))
                         } else {
                             0
                         };

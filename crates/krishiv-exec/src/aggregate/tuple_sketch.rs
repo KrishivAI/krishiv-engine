@@ -248,14 +248,14 @@ impl<V: Value> Acc<V> {
             self.charges.capacity(),
             std::mem::size_of::<usize>(),
         ));
-        // Raw rows: `state_bytes` is the largest key array, copied into one buffer while it hashes.
+        // Raw rows hash their keys in place (an array key word by word), so they hold nothing transient.
         let transient = if states || self.takes_sketches() {
             // `tuple::from_bytes` decodes one input sketch whole into an owned compact sketch, folds it into the
             // (capped) union and drops it, whatever the destination's `lgNomEntries`: scratch in proportion to the
             // largest input, not to the batch.
             largest.saturating_mul(TABLE_BYTES_PER_STATE_BYTE)
         } else {
-            state_bytes
+            0
         };
         self.size()
             .saturating_add(transient)
@@ -436,9 +436,7 @@ impl<V: Value> Acc<V> {
                 s, k, v
             ));
         } else if let Some(a) = any.downcast_ref::<ListArray>() {
-            // One encoding buffer for every row of the batch, and the child is borrowed once: `a.value(i)` would
-            // slice it into a new `Arc` per row.
-            let mut scratch: Vec<u8> = Vec::new();
+            // The child is borrowed once: `a.value(i)` would slice it into a new `Arc` per row.
             let offsets = a.value_offsets();
             let child = a.values().as_any();
             let ints = child.downcast_ref::<Int32Array>();
@@ -460,7 +458,6 @@ impl<V: Value> Acc<V> {
                     self.apply(g as usize, |s| {
                         tuple::update_int_words(
                             s,
-                            &mut scratch,
                             hi - lo,
                             (lo..hi).map(|j| if w.is_valid(j) { w.value(j) } else { 0 }),
                             v,
@@ -470,7 +467,6 @@ impl<V: Value> Acc<V> {
                     self.apply(g as usize, |s| {
                         tuple::update_long_words(
                             s,
-                            &mut scratch,
                             hi - lo,
                             (lo..hi).map(|j| if w.is_valid(j) { w.value(j) } else { 0 }),
                             v,

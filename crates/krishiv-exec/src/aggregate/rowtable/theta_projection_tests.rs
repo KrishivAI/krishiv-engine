@@ -137,10 +137,10 @@ fn a_sketch_is_charged_to_the_partition_that_reads_it() {
     );
 }
 
-/// A raw `ARRAY<BIGINT>` value is copied into one buffer before it is hashed: the projection holds the largest
-/// array's bytes (`len * 8`), once, and nothing for a column without one.
+/// A raw `ARRAY<BIGINT>` value is hashed word by word, with no buffer: a million-element array projects what a
+/// four-element one does.
 #[test]
-fn the_buffer_of_the_largest_array_is_projected() {
+fn a_large_array_projects_no_buffer() {
     use arrow_array::ListArray;
     use arrow_array::types::Int64Type;
     let item = Arc::new(Field::new("item", DataType::Int64, true));
@@ -179,7 +179,7 @@ fn the_buffer_of_the_largest_array_is_projected() {
     };
     let small = growth(vec![vec![Some(1); 4]; 2]);
     let big = growth(vec![vec![Some(1); 4], vec![Some(1); 1_000_000]]);
-    assert!(big >= small + 7_900_000, "{big} against {small}");
+    assert_eq!(big, small);
 }
 
 /// The KLL merge and Tuple union charge the sketch column they read, from raw rows and from partial states, through
