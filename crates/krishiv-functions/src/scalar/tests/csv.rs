@@ -664,7 +664,7 @@ fn from_csv_option_names_and_values() {
     }
     // A corrupt-record column that is not a string is refused.
     let err = from_csv_bind_error("a INT, _corrupt_record INT", &[("mode", "PERMISSIVE")]);
-    assert!(err.contains("from_csv("), "{err}");
+    assert!(err.contains("INVALID_CORRUPT_RECORD_TYPE"), "{err}");
 }
 
 /// The option patterns are compiled for the operation: a format-only letter
