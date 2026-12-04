@@ -39,6 +39,7 @@ mod hof;
 mod in_prefix;
 mod interval;
 pub(crate) mod logic;
+mod narrow;
 mod nested_cast;
 #[cfg(test)]
 mod short_circuit_tests;
@@ -128,9 +129,7 @@ pub(crate) fn eval_where(
     if selected == 0 {
         return Ok(new_null_array(e.data_type(), rows));
     }
-    let chosen =
-        arrow_select::filter::filter_record_batch(batch, &BooleanArray::new(mask.clone(), None))
-            .map_err(|err| internal(&err.to_string()))?;
+    let chosen = narrow::selected_rows(batch, mask, e.columns_read())?;
     let values = e.eval(&chosen, partition)?.into_array(selected)?;
     scatter(values.as_ref(), mask)
 }
@@ -186,6 +185,11 @@ pub(crate) trait PhysExpr: Send + Sync + fmt::Debug {
     /// This expression with a row's own arithmetic overflow as NULL instead of
     /// an error, if it can do that without running again by row (`TryEval`).
     fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
+        None
+    }
+    /// The input columns it reads, by index, when it is known to read no
+    /// others: [`eval_where`] then copies only those (see [`narrow`]).
+    fn columns_read(&self) -> Option<&[bool]> {
         None
     }
 }
@@ -657,7 +661,14 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
             let right_first = divides_right_first(f, &args, input.env.ansi);
             let split = if right_first || guards_right_operand(f, &args, input.env.ansi) {
                 let (right, left) = (args.pop(), args.pop());
-                left.zip(right)
+                left.zip(right).zip(f.args.first().zip(f.args.get(1))).map(
+                    |((l, r), (left_ir, right_ir))| {
+                        (
+                            narrow::operand(left_ir, input, l),
+                            narrow::operand(right_ir, input, r),
+                        )
+                    },
+                )
             } else {
                 None
             };
@@ -847,8 +858,11 @@ fn builtin(
     let env = input.env;
     Ok(match (b, args.len()) {
         (Builtin::And | Builtin::Or, 2) => {
-            let r = args.pop().ok_or_else(arity)?;
+            let mut r = args.pop().ok_or_else(arity)?;
             let l = args.pop().ok_or_else(arity)?;
+            if let Some(right_ir) = f.args.get(1) {
+                r = narrow::operand(right_ir, input, r);
+            }
             let r_never_raises = runs_anywhere(f, 1, env.ansi);
             let r_costly = f.args.get(1).is_some_and(|a| cost::costly(a));
             logic::and_or(b == Builtin::And, l, r, r_never_raises, r_costly)
@@ -937,9 +951,13 @@ fn builtin(
             None => cond::in_list(args, env)?,
         },
         (Builtin::Between, 3) => {
-            let hi = args.pop().ok_or_else(arity)?;
-            let lo = args.pop().ok_or_else(arity)?;
+            let mut hi = args.pop().ok_or_else(arity)?;
+            let mut lo = args.pop().ok_or_else(arity)?;
             let v = args.pop().ok_or_else(arity)?;
+            if let [_, lo_ir, hi_ir] = f.args.as_slice() {
+                lo = narrow::operand(lo_ir, input, lo);
+                hi = narrow::operand(hi_ir, input, hi);
+            }
             let never_raises = [runs_anywhere(f, 1, env.ansi), runs_anywhere(f, 2, env.ansi)];
             between::between(v, lo, hi, never_raises, env)?
         }
@@ -985,7 +1003,7 @@ fn conjunction_of(f: &ResolvedFunction, input: Input<'_>) -> Result<Arc<dyn Phys
         .into_iter()
         .map(|c| {
             Ok(conjunction::Part {
-                expr: compile(c, input)?,
+                expr: narrow::operand(c, input, compile(c, input)?),
                 movable: !krishiv_plan::may_raise(c, input.env.ansi)
                     && krishiv_plan::is_deterministic(c),
                 cost: cost::class(c),
