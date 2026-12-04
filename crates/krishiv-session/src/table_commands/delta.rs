@@ -399,6 +399,115 @@ impl Session {
         self.add_table(table, mode, true).await
     }
 
+    /// `DELTA_TABLE_LOCATION_MISMATCH` when a replace of `old` names another location than its
+    /// own (both as delta-spark prints them, `file:/abs/dir`).
+    pub(super) fn refuse_moved_replace(
+        &self,
+        name: &TableName,
+        old: &CatalogTable,
+        given: &std::path::Path,
+    ) -> Result<(), KrishivError> {
+        let env = self.query_env();
+        let root = |p: &std::path::Path| -> Result<String, KrishivError> {
+            let source = super::delta_source(&self.qualify_path(&p.display().to_string())?);
+            Ok(env
+                .catalog
+                .delta
+                .hadoop_root(&source)?
+                .trim_end_matches('/')
+                .to_owned())
+        };
+        let (existing, specified) = (root(&old.location)?, root(given)?);
+        if existing == specified {
+            return Ok(());
+        }
+        Err(krishiv_common::error::DeltaTableLocationMismatch {
+            table_name: name.quoted(),
+            existing_table_location: existing,
+            table_location: specified,
+        }
+        .into())
+    }
+
+    /// Swaps the catalog entry `old` for `table`; an entry dropped or replaced meanwhile fails
+    /// the statement rather than being undone.
+    pub(super) fn replace_entry(
+        &self,
+        old: &Arc<CatalogTable>,
+        table: CatalogTable,
+    ) -> Result<(), KrishivError> {
+        let id = format!("{}.{}", old.namespace, old.name);
+        self.state
+            .catalog
+            .store
+            .replace_table_entry(old, table)
+            .map(drop)
+            .ok_or_else(|| {
+                crate::session::internal(format!(
+                    "{id} was changed by another statement while this one ran; retry"
+                ))
+            })
+    }
+
+    /// `REPLACE TABLE t (columns) USING delta` / `CREATE OR REPLACE` with columns and no query:
+    /// one commit at the replaced table's version + 1 with the declared schema and no rows,
+    /// then the catalog entry swapped.
+    ///
+    /// # Errors
+    /// `CLUSTERED BY` and a table `COMMENT`, refused by name as for a new table; the table's read
+    /// and commit errors; a catalog entry changed meanwhile.
+    pub(super) async fn replace_delta_table_empty(
+        &self,
+        mut table: CatalogTable,
+        t: &CreateTable,
+        specified: &[StoreColumn],
+        name: &TableName,
+        partition_names: &[String],
+        replaced: &super::create::Replaced,
+    ) -> Result<(), KrishivError> {
+        let quoted = name.quoted();
+        if t.bucket.is_some() {
+            return Err(delta_write_refused(quoted, "CREATE TABLE ... CLUSTERED BY"));
+        }
+        if table.comment.is_some() {
+            return Err(delta_write_refused(
+                quoted,
+                "CREATE TABLE ... COMMENT on a new Delta table",
+            ));
+        }
+        self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Ddl)
+            .await?;
+        let fields: Vec<_> = specified.iter().map(log_field).collect();
+        let schema = std::sync::Arc::new(arrow_schema::Schema::new(fields));
+        let source =
+            super::delta_source(&self.qualify_path(&table.location.display().to_string())?);
+        let env = self.query_env();
+        let label = Some(format!("{}.{}", name.namespace, name.name));
+        let old = env.catalog.delta.open(&source, label.clone()).await?;
+        let new = env
+            .catalog
+            .delta
+            .new_table(
+                &source,
+                &schema,
+                partition_names.to_vec(),
+                table.properties.clone(),
+                label,
+            )?
+            .replacing((*old).clone(), replaced.or_create, table.managed);
+        let user_metadata = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
+        new.create_empty(&crate::session::job_uuid(), user_metadata.as_deref())
+            .await?;
+        table.columns = specified.to_vec();
+        table.layout = TableLayout {
+            partition_columns: partition_names.to_vec(),
+            ..TableLayout::default()
+        };
+        self.replace_entry(&replaced.old, table)?;
+        self.refresh_files();
+        Ok(())
+    }
+
     /// The Delta path a `CREATE TABLE delta.`<path>` .. USING delta` names, as written: `delta`
     /// and an absolute path (delta-spark's `isPathIdentifier`: Hadoop's `Path.isAbsolute`, so
     /// `delta.`rel/dir`` is a table `dir`.. in namespace `delta`), no catalog table of that name, `USING delta`. Any other target is

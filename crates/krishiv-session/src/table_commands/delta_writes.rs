@@ -54,7 +54,6 @@ pub(crate) enum DeltaTarget {
     /// A table that replaces the Delta table `source` reads (`CREATE OR REPLACE TABLE`,
     /// `REPLACE TABLE`, `createOrReplace`): one commit at the read version + 1, as delta-spark
     /// writes it.
-    #[expect(dead_code, reason = "wired into CREATE OR REPLACE in the next commit")]
     Replace {
         source: ReadSource,
         name: Option<String>,

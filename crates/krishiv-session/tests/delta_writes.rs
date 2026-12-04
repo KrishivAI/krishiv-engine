@@ -4,7 +4,7 @@
 //! /out writes`): every write mode as SQL and as DataFrame writes, replayed on a Krishiv-created
 //! table and compared with the oracle's rows and commits (`write_modes_match_oracle`), v1
 //! `saveAsTable` overwrite (`delta_v1_save_as_table_overwrite`), the replace refusals
-//! (`delta_replace_is_refused`), the change-data-feed overwrite refusal, and a round trip.
+//! (`delta_replace_commits_in_place`), the change-data-feed overwrite refusal, and a round trip.
 #![cfg(test)]
 
 use std::path::{Path, PathBuf};
@@ -492,8 +492,11 @@ fn delta_replace_decides_by_what_is_there() {
     );
 }
 
+/// `REPLACE TABLE` / `CREATE OR REPLACE` over an existing Delta catalog table: one commit each at
+/// the read version + 1 in the table's own location (another location is
+/// `DELTA_TABLE_LOCATION_MISMATCH`); `overwriteSchema` stays refused.
 #[test]
-fn delta_replace_is_refused() {
+fn delta_replace_commits_in_place() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");
     let path = dir.to_string_lossy().into_owned();
@@ -503,18 +506,46 @@ fn delta_replace_is_refused() {
         &format!("CREATE TABLE r USING delta LOCATION '{path}' AS SELECT CAST(1 AS BIGINT) AS id"),
     )
     .unwrap();
-    for sql in [
-        "REPLACE TABLE r USING delta AS SELECT CAST(2 AS BIGINT) AS id".to_owned(),
-        "CREATE OR REPLACE TABLE r USING delta AS SELECT CAST(2 AS BIGINT) AS id".to_owned(),
-        "REPLACE TABLE r (id BIGINT) USING delta".to_owned(),
-    ] {
-        let e = run(&s, &sql).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::UnsupportedFeatureTableOperation,
-            "{sql}: {e}"
-        );
-    }
+    run(
+        &s,
+        "REPLACE TABLE r USING delta AS SELECT CAST(2 AS BIGINT) AS id",
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM r"), serde_json::json!([[2]]));
+    run(
+        &s,
+        "CREATE OR REPLACE TABLE r USING delta AS SELECT 'x' AS name, CAST(3 AS BIGINT) AS id",
+    )
+    .unwrap();
+    assert_eq!(
+        query(&s, "SELECT name, id FROM r"),
+        serde_json::json!([["x", 3]])
+    );
+    run(&s, "REPLACE TABLE r (id BIGINT, v STRING) USING delta").unwrap();
+    assert_eq!(
+        query(&s, "SELECT count(*) FROM r"),
+        serde_json::json!([[0]])
+    );
+    assert_eq!(versions(&dir), 4);
+    let other = tmp.path().join("elsewhere").to_string_lossy().into_owned();
+    let e = run(
+        &s,
+        &format!("REPLACE TABLE r USING delta LOCATION '{other}' AS SELECT 1 AS id"),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::DeltaTableLocationMismatch,
+        "{e}"
+    );
+    assert!(e.to_string().contains(&format!("file:{path}")), "{e}");
+    // The table's own location, as written, is no mismatch.
+    run(
+        &s,
+        &format!("REPLACE TABLE r USING delta LOCATION '{path}' AS SELECT CAST(5 AS BIGINT) AS id"),
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM r"), serde_json::json!([[5]]));
     let e = block_on(
         block_on(s.sql("SELECT CAST(2 AS BIGINT) AS id"))
             .unwrap()
@@ -530,8 +561,27 @@ fn delta_replace_is_refused() {
         ErrorClass::UnsupportedFeatureTableOperation,
         "{e}"
     );
-    assert_eq!(query(&s, "SELECT id FROM r"), serde_json::json!([[1]]));
-    assert_eq!(versions(&dir), 1);
+    assert_eq!(versions(&dir), 5);
+}
+
+/// A managed Delta table is replaced in its warehouse directory, which a failed replace keeps.
+#[test]
+fn a_managed_delta_table_is_replaced_in_place() {
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        "CREATE TABLE m USING delta AS SELECT CAST(1 AS BIGINT) AS id",
+    )
+    .unwrap();
+    run(
+        &s,
+        "CREATE OR REPLACE TABLE m USING delta AS SELECT CAST(2 AS BIGINT) AS id",
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM m"), serde_json::json!([[2]]));
+    let e = run(&s, "REPLACE TABLE m USING delta AS SELECT 1 / 0 AS id").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DivideByZero, "{e}");
+    assert_eq!(query(&s, "SELECT id FROM m"), serde_json::json!([[2]]));
 }
 
 #[test]

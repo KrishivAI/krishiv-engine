@@ -1227,7 +1227,7 @@ impl Session {
             partition_by: &spec.partitioned_by,
             bucket: spec.bucket.as_ref(),
         };
-        self.create_table_from(table, df, CreateMode::ErrorIfExists, &layout, pre)
+        self.create_table_from(table, df, CreateMode::ErrorIfExists, &layout, pre, None)
             .await
     }
 

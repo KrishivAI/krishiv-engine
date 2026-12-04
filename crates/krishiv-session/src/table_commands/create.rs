@@ -31,19 +31,12 @@ impl Session {
             provider_written,
             replacing,
         } = new;
-        // The replace of an existing Delta table is wired next (handoff 2026-12-04 step 2b); until then
-        // it keeps its refusal, while a missing table under `CREATE OR REPLACE` is created.
+        // Without the feature `replaced_table` never names a table to replace.
+        #[cfg(not(feature = "delta"))]
         if replacing.is_some() {
-            return Err(UnsupportedFeatureTableOperation {
-                table_name: name.quoted(),
-                operation: if t.as_query.is_some() {
-                    "REPLACE TABLE AS SELECT on a Delta table"
-                } else {
-                    "REPLACE TABLE on a Delta table"
-                }
-                .to_owned(),
-            }
-            .into());
+            return Err(internal(
+                "a replaced table without the delta feature".to_owned(),
+            ));
         }
         let mut options = options_of(refuse_secret_options(&t.options, original)?, original);
         // Stored store options redirect every later read of the table: a server-scoped key
@@ -81,6 +74,34 @@ impl Session {
             stamp: 0,
         };
         #[cfg(feature = "delta")]
+        let replacing = match replacing {
+            Some(old) => {
+                // delta-spark keeps the replaced table's location; another one given is refused.
+                if located {
+                    self.refuse_moved_replace(&name, &old, &table.location)?;
+                }
+                table.location.clone_from(&old.location);
+                table.managed = old.managed;
+                Some(Replaced {
+                    old,
+                    or_create: !t.replace_only,
+                })
+            }
+            None => None,
+        };
+        #[cfg(feature = "delta")]
+        if let Some(replaced) = &replacing
+            && t.as_query.is_none()
+        {
+            let mut declared = self.declared_columns(t, original, &typed_partitions)?;
+            super::delta::keep_not_null(&mut declared, t, &typed_partitions);
+            self.replace_delta_table_empty(table, t, &declared, &name, &partition_names, replaced)
+                .await?;
+            return self.empty_frame().await;
+        }
+        #[cfg(not(feature = "delta"))]
+        let replacing: Option<Replaced> = None;
+        #[cfg(feature = "delta")]
         if is_delta_table(&table) && t.as_query.is_none() {
             // delta-spark compares the whole declared schema, typed partition columns and
             // `NOT NULL` included, with the log's.
@@ -96,7 +117,7 @@ impl Session {
         };
         match &t.as_query {
             Some(query) => {
-                self.create_table_as(table, query, mode, &layout, ids)
+                self.create_table_as(table, query, mode, &layout, ids, replacing.as_ref())
                     .await?;
             }
             None => {
@@ -460,6 +481,7 @@ impl Session {
         mode: CreateMode,
         layout: &LayoutRequest<'_>,
         ids: &[krishiv_sql::ast::Span],
+        replace: Option<&Replaced>,
     ) -> Result<(), KrishivError> {
         let plan = krishiv_sql::lower_identified(
             query,
@@ -469,7 +491,7 @@ impl Session {
         )
         .map_err(|e| e.error)?;
         let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
-        self.create_table_from(table, &df, mode, layout, &mut None)
+        self.create_table_from(table, &df, mode, layout, &mut None, replace)
             .await
     }
 
@@ -483,6 +505,7 @@ impl Session {
         mode: CreateMode,
         layout: &LayoutRequest<'_>,
         pre: &mut Option<Admitted>,
+        replace: Option<&Replaced>,
     ) -> Result<(), KrishivError> {
         let env = self.query_env();
         let analysis = df.analyzed_in(self.query_env()).await?;
@@ -502,7 +525,8 @@ impl Session {
             layout.bucket,
             env.analysis.conf.case_sensitive,
         )?;
-        if table.managed && table.location.exists() {
+        // A replace writes into the table's own directory.
+        if replace.is_none() && table.managed && table.location.exists() {
             return Err(LocationAlreadyExists {
                 identifier: quoted(&table.namespace, &table.name),
                 location: table.location.display().to_string(),
@@ -528,7 +552,12 @@ impl Session {
         // An external location keeps `errorifexists`: a CTAS never replaces files already there.
         // The policy is asked about the destination first: a denied CTAS must not create the warehouse or
         // the table directory on the way to being refused (the writer asks again for the files it writes).
-        let owned = if table.managed {
+        let owned = if replace.is_some() {
+            // The replaced table's directory: written, never made.
+            self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Write)
+                .await?;
+            None
+        } else if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
             let checked = self
                 .authorize_path(
@@ -593,7 +622,10 @@ impl Session {
             })
             .await
             .map_err(|e| internal(format!("reading a Delta location: {e}")))?;
-            if !table.managed && (occupied || env.catalog.delta.exists(&source).await?) {
+            if replace.is_none()
+                && !table.managed
+                && (occupied || env.catalog.delta.exists(&source).await?)
+            {
                 let krishiv_plan::ReadSource::Files { paths, .. } = &source else {
                     return Err(internal("a Delta location that is not a path".to_owned()));
                 };
@@ -610,14 +642,28 @@ impl Session {
                     .into(),
                 );
             }
+            let name = Some(format!("{}.{}", table.namespace, table.name));
+            let partition_by = table.layout.partition_columns.clone();
+            let properties = table.properties.clone();
+            let target = match replace {
+                Some(r) => super::DeltaTarget::Replace {
+                    source,
+                    name,
+                    partition_by,
+                    properties,
+                    or_create: r.or_create,
+                    managed: table.managed,
+                },
+                None => super::DeltaTarget::Create {
+                    source,
+                    name,
+                    partition_by,
+                    properties,
+                },
+            };
             self.write_delta(
                 &df,
-                super::DeltaTarget::Create {
-                    source,
-                    name: Some(format!("{}.{}", table.namespace, table.name)),
-                    partition_by: table.layout.partition_columns.clone(),
-                    properties: table.properties.clone(),
-                },
+                target,
                 krishiv_exec::planner::WriteMode::Append,
                 super::delta_writes::writer_options(&table.options),
                 &quoted(&table.namespace, &table.name),
@@ -631,8 +677,16 @@ impl Session {
             table.options.retain(|k, _| {
                 !k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION)
             });
-            self.add_table(table, mode, true).await?;
+            match replace {
+                Some(r) => self.replace_entry(&r.old, table)?,
+                None => self.add_table(table, mode, true).await?,
+            }
             return Ok(());
+        }
+        if replace.is_some() {
+            return Err(internal(
+                "a replace of a table that is not Delta".to_owned(),
+            ));
         }
         let write_mode = if owned.is_some() {
             "append"
@@ -1267,6 +1321,18 @@ pub(super) struct NewTable<'t> {
     pub(super) provider_written: String,
     /// The Delta table a `CREATE OR REPLACE` / `REPLACE TABLE` replaces (its catalog entry as read).
     pub(super) replacing: Option<Arc<CatalogTable>>,
+}
+
+/// The Delta table a `CREATE OR REPLACE` / `REPLACE TABLE` replaces.
+#[cfg_attr(
+    not(feature = "delta"),
+    expect(dead_code, reason = "only a Delta table is replaced")
+)]
+pub(super) struct Replaced {
+    /// Its catalog entry as read: the replace swaps exactly this entry.
+    pub(super) old: Arc<CatalogTable>,
+    /// `CREATE OR REPLACE` rather than `REPLACE` (the commit's operation name).
+    pub(super) or_create: bool,
 }
 
 /// Whether the new table `name` is external and its location: `LOCATION`, else a `path` option (removed
