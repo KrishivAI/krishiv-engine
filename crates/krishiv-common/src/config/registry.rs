@@ -89,9 +89,10 @@ pub use runtime_filter_bloom::{
 pub use server::*;
 pub use sql_session::{
     ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_PARQUET_INFER_EMPTY_FILES,
-    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
-    MAP_KEY_DEDUP_POLICY, SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH,
-    SQL_PATH_ENABLED, STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS,
+    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, MAP_KEY_DEDUP_POLICY,
+    SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED,
+    STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
 };
 pub use ui_embed::{
     UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
@@ -125,6 +126,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_TEXT_INFER_TIME,
     &TIME_TYPE,
     &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_TEXT_JAVA_CHARSETS,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_SECOND_OFFSETS,
     &SQL_PATH_ENABLED,
@@ -551,7 +553,7 @@ pub static EXEC_SEED: ConfigEntry = ConfigEntry {
 /// `spark.sql.shuffle.partitions`, accepted as a hint only.
 pub static SHUFFLE_PARTITIONS_HINT: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.shuffle.partitionsHint",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: 1 },
     default: None,
     doc: "Shuffle partition count requested by the user. Treated as a hint: partitioning \
           is driven by `krishiv.exec.targetPartitionBytes`.",
@@ -1538,7 +1540,7 @@ pub static IO_CREDENTIALS_REFRESH_SKEW: ConfigEntry = ConfigEntry {
 /// `spark.sql.optimizer.windowGroupLimitThreshold`.
 pub static WINDOW_GROUP_LIMIT_THRESHOLD: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.optimizer.windowGroupLimitThreshold",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: -1 },
     default: Some(ConfigValue::Int(1000)),
     doc: "Highest rank a filter on row_number, rank or dense_rank may keep for the rows past it \
           in each window partition to be dropped before the window is evaluated (Spark's window \
