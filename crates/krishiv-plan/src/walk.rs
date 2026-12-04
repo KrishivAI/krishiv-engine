@@ -612,7 +612,10 @@ impl Teardown {
                 self.exprs
                     .extend(within_group.into_iter().map(|SortOrder { expr, .. }| expr));
             }
-            ExprNode::Resolved(ResolvedExpr::StateInput { columns, .. }) => {
+            ExprNode::Resolved(
+                ResolvedExpr::StateInput { columns, .. }
+                | ResolvedExpr::FinalizeState { columns, .. },
+            ) => {
                 self.exprs.extend(columns);
             }
             ExprNode::Cast { expr, .. }

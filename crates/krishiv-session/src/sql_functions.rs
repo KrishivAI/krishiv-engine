@@ -11,7 +11,7 @@
 //! [`FunctionRegistry::version`], so a cached resolved plan keyed by the
 //! analysis context's fingerprint never outlives the function it inlined.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use krishiv_common::redact::RedactedSql;
@@ -38,6 +38,8 @@ pub(crate) struct FunctionMap {
     /// By lower-case name: Spark's function names are case-insensitive
     /// whatever `spark.sql.caseSensitive` says.
     entries: BTreeMap<String, Entry>,
+    /// The built-in table functions the session dropped (before Spark 4.2), by lower-case name.
+    dropped_tables: BTreeSet<String>,
 }
 
 impl FunctionMap {
@@ -66,6 +68,11 @@ impl FunctionMap {
         next.entries.remove(&name.to_lowercase());
         next.version += 1;
         next
+    }
+
+    /// Whether the session dropped the built-in table function `name`.
+    pub(crate) fn dropped_table(&self, name: &str) -> bool {
+        !self.dropped_tables.is_empty() && self.dropped_tables.contains(&name.to_lowercase())
     }
 
     /// The version: how many changes the session has made.
@@ -108,6 +115,15 @@ impl SqlFunctions {
         }
         *map = Arc::new(map.with(entry));
         true
+    }
+
+    /// Takes the built-in table function `name` out of the session.
+    pub(crate) fn drop_table_function(&self, name: &str) {
+        let mut map = self.map.write().unwrap_or_else(PoisonError::into_inner);
+        let mut next = (**map).clone();
+        next.dropped_tables.insert(name.to_lowercase());
+        next.version += 1;
+        *map = Arc::new(next);
     }
 
     /// Drops `name`; whether it was defined.
@@ -921,7 +937,8 @@ impl QueryFunctions {
         profile: SparkProfile,
         rule: CallRule<'_>,
     ) -> Option<String> {
-        if name.contains(krishiv_plan::TABLE_FUNCTION_NAME_SEP) || builtin_table(name, profile) {
+        if name.contains(krishiv_plan::TABLE_FUNCTION_NAME_SEP) || self.builtin_table(name, profile)
+        {
             return None;
         }
         let mut parts = self.stored_qualifier(name, namespace, path, rule)?;
@@ -977,7 +994,7 @@ impl QueryFunctions {
         while let Some(p) = plans.pop() {
             if let PlanNode::TableFunction { name, .. } = &p.node
                 && !name.contains(krishiv_plan::TABLE_FUNCTION_NAME_SEP)
-                && !builtin_table(name, profile)
+                && !self.builtin_table(name, profile)
             {
                 bind(name);
             }
@@ -1073,6 +1090,20 @@ impl QueryFunctions {
     }
 }
 
+impl QueryFunctions {
+    /// Whether a bare table function call of `name` is a built-in's: not one the session dropped
+    /// and then defined itself. A dropped name nobody redefined stays bare, so a stored view that
+    /// calls it fails on that name, as in Spark.
+    fn builtin_table(&self, name: &str, profile: SparkProfile) -> bool {
+        builtin_table(name, profile) && !self.replaces_dropped(name)
+    }
+
+    /// Whether the session dropped the built-in table function `name` and defined its own.
+    fn replaces_dropped(&self, name: &str) -> bool {
+        self.map.dropped_table(name) && self.map.get(name).is_some()
+    }
+}
+
 /// Whether a built-in table function (or `json_tuple`) answers a bare table function call of `name`.
 fn builtin_table(name: &str, profile: SparkProfile) -> bool {
     name.eq_ignore_ascii_case("json_tuple")
@@ -1156,7 +1187,7 @@ impl QueryFunctions {
             return temporary || udf;
         }
         let builtin = if table {
-            builtin_table(name, profile)
+            self.builtin_table(name, profile)
         } else {
             name == "qualify"
                 || Builtin::from_name(name).is_some()
@@ -1202,9 +1233,13 @@ impl QueryFunctions {
 
 impl FunctionRegistry for QueryFunctions {
     fn lookup(&self, name: &[String], profile: SparkProfile) -> FunctionLookup {
-        match self.base.lookup(name, profile) {
-            FunctionLookup::NotFound => {}
-            found => return found,
+        // A temporary function under a dropped built-in's name answers in the built-in's place.
+        let replaced = matches!(name, [f] if self.replaces_dropped(f));
+        if !replaced {
+            match self.base.lookup(name, profile) {
+                FunctionLookup::NotFound => {}
+                found => return found,
+            }
         }
         // Temporary functions also answer under `session.f` and
         // `system.session.f`, as session UDFs do; stored ones under their

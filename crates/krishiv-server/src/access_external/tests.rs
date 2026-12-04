@@ -25,6 +25,8 @@ enum Mode {
     Slow,
     /// Fail the call.
     Fail,
+    /// Fail the first call, answer by the rule after it.
+    FailOnce,
     /// Answer by the rule, each call under a policy version one higher than the last.
     Moving,
     /// The first call answers by the rule under the version; every later call denies everything
@@ -89,6 +91,11 @@ impl AccessPolicyService for Fake {
             Mode::Unknown => decisions.iter_mut().for_each(|d| *d = 99),
             Mode::Slow => tokio::time::sleep(Duration::from_secs(2)).await,
             Mode::Fail => return Err(tonic::Status::unavailable("down")),
+            Mode::FailOnce => {
+                if self.requests.lock().unwrap().len() <= 1 {
+                    return Err(tonic::Status::unavailable("down"));
+                }
+            }
         }
         let call = self
             .calls
@@ -655,10 +662,10 @@ async fn an_answer_older_than_the_last_recorded_call_is_ignored() {
     let s = serve(Mode::Fail, None).await;
     let early = s.access.begin_call();
     let late = s.access.begin_call();
-    s.access.note(late, Some(9));
-    s.access.note(early, Some(4));
+    s.access.note(late, Ok(9), true);
+    s.access.note(early, Ok(4), true);
     assert_eq!(s.access.current_version(), PolicyVersion(9));
-    s.access.note(early, None);
+    s.access.note(early, Err(CallFailure::Timeout), true);
     assert_eq!(
         s.access.current_version(),
         PolicyVersion(9),
@@ -1141,4 +1148,144 @@ async fn the_debug_form_hides_the_token() {
     let s = serve(Mode::Rule, Some("Canary-token-91c2")).await;
     let shown = format!("{:?} {:?}", s.access, s.access.policy());
     assert!(!shown.contains("Canary-token-91c2"), "{shown}");
+}
+
+/// R1-AD-4: the host is told when the service stops answering and when it answers again, once
+/// for each change and without a word of the service's.
+#[tokio::test]
+async fn the_host_is_told_of_an_outage_and_of_its_end() {
+    for (mode, line) in [
+        (Mode::Fail, "gRPC status"),
+        (Mode::Slow, "no answer in time"),
+        (Mode::Short, "wrong number of decisions"),
+    ] {
+        let s = serve(mode, None).await;
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&told);
+        s.access
+            .report_to(move |state| sink.lock().unwrap().push(state.to_string()));
+        // A second registration is dropped.
+        s.access.report_to(|_| panic!("only the first one counts"));
+        let policy = s.access.policy();
+        for _ in 0..2 {
+            let d = policy
+                .check(&ana(), &table("t"), Privilege::Select)
+                .await
+                .unwrap();
+            assert!(!allowed(&d), "{mode:?}");
+        }
+        let told = told.lock().unwrap();
+        assert_eq!(told.len(), 1, "{mode:?}: {told:?}");
+        assert!(told[0].contains(line), "{mode:?}: {told:?}");
+    }
+}
+
+/// R1-AD-4: the end of an outage is told when a `Check` is answered again, in order after the
+/// failure.
+#[tokio::test]
+async fn the_host_is_told_when_the_service_answers_again() {
+    let s = serve(Mode::FailOnce, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let policy = s.access.policy();
+    let d = policy
+        .check(&ana(), &table("t"), Privilege::Select)
+        .await
+        .unwrap();
+    assert!(!allowed(&d));
+    let d = policy
+        .check(&ana(), &table("t2"), Privilege::Select)
+        .await
+        .unwrap();
+    assert!(allowed(&d));
+    let told = told.lock().unwrap();
+    assert!(
+        matches!(
+            told.as_slice(),
+            [ServiceState::Failing(_), ServiceState::Answering]
+        ),
+        "{told:?}"
+    );
+}
+
+/// R1-AD-4: a `Version` answer does not end an outage `Check` is in, and a failing `Version`
+/// does not start one: only `Check` outcomes are told.
+#[tokio::test]
+async fn a_version_answer_does_not_end_a_check_outage() {
+    let s = serve(Mode::Fail, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let policy = s.access.policy();
+    let d = policy
+        .check(&ana(), &table("t"), Privilege::Select)
+        .await
+        .unwrap();
+    assert!(!allowed(&d));
+    let done = s.access.version_done.notified();
+    tokio::pin!(done);
+    done.as_mut().enable();
+    // Starts the background `Version` call, which the fake answers.
+    let _ = policy.version();
+    done.await;
+    let told = told.lock().unwrap();
+    assert!(
+        matches!(told.as_slice(), [ServiceState::Failing(_)]),
+        "no `Answering` while `Check` still fails: {told:?}"
+    );
+}
+
+#[test]
+fn failures_are_reported_once_an_interval_and_answers_only_after_one() {
+    let failure = Some(CallFailure::Timeout);
+    let failing = Some(ServiceState::Failing(CallFailure::Timeout));
+    let mut noted = Noted::default();
+    let t0 = Instant::now();
+    assert_eq!(
+        noted.report(None, t0),
+        None,
+        "an answer with no failure before"
+    );
+    assert_eq!(noted.report(failure, t0), failing);
+    assert_eq!(
+        noted.report(failure, t0 + REPORT_INTERVAL),
+        None,
+        "it still stands"
+    );
+    assert_eq!(noted.report(None, t0), Some(ServiceState::Answering));
+    assert_eq!(noted.report(None, t0), None);
+    let soon = t0 + REPORT_INTERVAL / 2;
+    assert_eq!(noted.report(failure, soon), None, "within the interval");
+    assert_eq!(noted.report(None, soon), None, "nothing was reported");
+    assert_eq!(noted.report(failure, t0 + REPORT_INTERVAL), failing);
+    assert_eq!(
+        ServiceState::Answering.to_string(),
+        "the access policy service answers again"
+    );
+}
+
+#[test]
+fn a_status_at_the_deadline_is_a_timeout() {
+    use tonic::Code;
+    let limit = Duration::from_millis(500);
+    let early = limit / 2;
+    for code in [Code::Cancelled, Code::DeadlineExceeded] {
+        assert_eq!(
+            CallFailure::of_status(code, limit, limit),
+            CallFailure::Timeout,
+            "{code:?}"
+        );
+        assert_eq!(
+            CallFailure::of_status(code, early, limit),
+            CallFailure::Status(code),
+            "{code:?} before the deadline is the service's or the connection's"
+        );
+    }
+    assert_eq!(
+        CallFailure::of_status(Code::Unavailable, limit, limit),
+        CallFailure::Status(Code::Unavailable)
+    );
 }
