@@ -42,7 +42,7 @@ pub(crate) struct FinalizeCall {
     expr: AggregateExpr,
     /// `spark.sql.ansi.enabled`.
     ansi: bool,
-    /// The session rules the moment aggregates follow.
+    /// The release's rules for the statistical aggregates.
     moments: super::MomentRules,
     /// The result column's type and nullability.
     field: Field,

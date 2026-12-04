@@ -70,7 +70,18 @@ fn project(expr: AggregateExpr, states: &[ArrayRef]) -> (Arc<FinalizeProject>, S
         .enumerate()
         .map(|(i, s)| Arc::new(Col(i + 1, s.data_type().clone())) as Arc<dyn ScalarExpr>)
         .collect();
-    let call = FinalizeCall::try_new("sum", cols, expr, false, Default::default(), true).unwrap();
+    let call = FinalizeCall::try_new(
+        "sum",
+        cols,
+        expr,
+        false,
+        crate::aggregate::MomentRules {
+            legacy_nan: false,
+            spark_4_3: false,
+        },
+        true,
+    )
+    .unwrap();
     let items = vec![
         FinalizeItem::Plain(ProjectItem::column(0)),
         FinalizeItem::Finalize(Box::new(call)),
