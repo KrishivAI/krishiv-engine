@@ -19,8 +19,8 @@ use krishiv_common::error::{
     DefaultPlacementInvalid, DuplicateAssignments, DuplicateRoutineParameterNames,
     DuplicateRoutineReturnsColumns, DuplicateVariableNameInsideDeclare, ErrorClass,
     ErrorQueryContext, InvalidDefaultValueSubqueryExpression, InvalidSqlFunctionDataAccess,
-    KrishivError, KrishivUnsupportedFeature, RoutineAlreadyExists, RowSubqueryTooManyRows,
-    TableOrViewNotFound, TempTableOrViewAlreadyExists, UnresolvedVariable,
+    KrishivError, KrishivInvalidStorageLevel, KrishivUnsupportedFeature, RoutineAlreadyExists,
+    RowSubqueryTooManyRows, TableOrViewNotFound, TempTableOrViewAlreadyExists, UnresolvedVariable,
     UnsupportedCharOrVarcharAsString, UnsupportedFeatureSetPathWhenDisabled,
     UnsupportedFeatureSetVariableUsingSet, UserDefinedFunctionsCannotReplaceNonSqlUdfWithSqlUdf,
     UserDefinedFunctionsNotAValidDefaultExpression,
@@ -40,11 +40,12 @@ use krishiv_sql::ast::{
     Cache, CacheKind, ColumnDef, ColumnName, CreateFunction, CreateView, DataTypeSpec, DdlName,
     DeclareVariable, DropVariable, Expr, ExprKind, FunctionBodyKind, FunctionReturnsKind, Ident,
     ObjectName, Refresh, RefreshKind, Reset, Set, SetKind, SetVariable, SetVariableKind, Span,
-    SqlDataAccess, TimeZone,
+    SqlDataAccess, TableOption, TimeZone,
 };
 use krishiv_types::DataType;
 
 use self::default_row::{default_row_query, row_query_has_embedded_default};
+use crate::StorageLevel;
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
 use crate::catalog::TempTable;
@@ -469,6 +470,37 @@ impl Session {
     /// # Errors
     /// `TABLE_OR_VIEW_NOT_FOUND` for `UNCACHE TABLE` of a missing table
     /// without `IF EXISTS`; `KRISHIV_UNSUPPORTED_FEATURE` for `CACHE TABLE`.
+    /// The level of a `CACHE TABLE`: its `storageLevel` option (the key in any case, the value
+    /// upper-cased, as Spark's `CacheTableExec`), else the session's default. Spark logs and
+    /// ignores other options.
+    fn cache_level_of(&self, options: &[TableOption]) -> Result<StorageLevel, KrishivError> {
+        let named = options.iter().rev().find(|o| {
+            let key: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
+            key.join(".").eq_ignore_ascii_case("storageLevel")
+        });
+        let Some(value) = named.and_then(|o| o.value.as_ref()) else {
+            return Ok(StorageLevel::default_of(&self.state.conf.snapshot()));
+        };
+        let text = match &value.kind {
+            ExprKind::Literal(krishiv_sql::ast::Literal::String(text)) => text.to_uppercase(),
+            _ => {
+                return Err(KrishivUnsupportedFeature {
+                    feature: "a storageLevel option that is not a string".to_owned(),
+                }
+                .into());
+            }
+        };
+        // `from_name` trims, Spark's `StorageLevel.fromString` does not.
+        StorageLevel::from_name(&text)
+            .filter(|_| text.trim() == text)
+            .ok_or_else(|| {
+                KrishivInvalidStorageLevel {
+                    level: text.clone(),
+                }
+                .into()
+            })
+    }
+
     pub(crate) async fn exec_cache(
         &self,
         c: &Cache,
@@ -512,6 +544,8 @@ impl Session {
                     }
                     .into());
                 };
+                // Before the view is made: Spark refuses an unknown level without one.
+                let level = self.cache_level_of(options)?;
                 // `CACHE TABLE t AS query` first makes the temporary view `t`.
                 if let Some(q) = query {
                     let [view] = parts.as_slice() else {
@@ -529,6 +563,11 @@ impl Session {
                 }
                 // Registered at once (`is_cached` answers from the call on); `LAZY` stops there,
                 // else one `count()` reads every batch into the cache without keeping the rows.
+                let label = parts
+                    .iter()
+                    .map(|p| crate::introspection::quote_if_needed(p))
+                    .collect::<Vec<_>>()
+                    .join(".");
                 let frame = self
                     .table(
                         &parts
@@ -537,7 +576,7 @@ impl Session {
                             .collect::<Vec<_>>()
                             .join("."),
                     )
-                    .cache();
+                    .persist_as(level, Some(&label));
                 let filled = if *lazy {
                     frame.is_cached().await.map(drop)
                 } else {

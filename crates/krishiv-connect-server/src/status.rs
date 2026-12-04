@@ -207,6 +207,9 @@ pub(crate) fn exception_classes(class: ErrorClass) -> &'static [&'static str] {
         ),
         ("INVALID_ARRAY_INDEX", SPARK_ARRAY_INDEX_EXCEPTION),
         ("INVALID_PARAMETER_VALUE", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
+        // `StorageLevel.fromString` throws a classless `IllegalArgumentException` (the class is
+        // Krishiv's).
+        ("KRISHIV_INVALID_STORAGE_LEVEL", ILLEGAL_ARGUMENT_EXCEPTION),
         // `StatFunctions.summary` throws a `SparkIllegalArgumentException`.
         ("UNRECOGNIZED_STATISTIC", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
         // Its `require` on the percentiles' range (the class is Krishiv's).

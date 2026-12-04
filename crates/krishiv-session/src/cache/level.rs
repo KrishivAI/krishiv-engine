@@ -43,6 +43,22 @@ impl StorageLevel {
         })
     }
 
+    /// Spark's `StorageLevel.toString`, as `EXPLAIN` prints it.
+    pub(crate) fn spark_text(self) -> String {
+        let flags = [
+            (self.use_disk, "disk"),
+            (self.use_memory, "memory"),
+            (self.use_off_heap, "offheap"),
+            (self.deserialized, "deserialized"),
+        ];
+        let mut text = String::from("StorageLevel(");
+        for (_, name) in flags.iter().filter(|(on, _)| *on) {
+            text.push_str(name);
+            text.push_str(", ");
+        }
+        format!("{text}{} replicas)", self.replication)
+    }
+
     /// The level `cache()`, `catalog.cacheTable` and `CACHE TABLE` use under `config`
     /// (`MEMORY_AND_DISK` unless `spark.sql.defaultCacheStorageLevel` says otherwise).
     pub(crate) fn default_of(config: &Config) -> Self {
