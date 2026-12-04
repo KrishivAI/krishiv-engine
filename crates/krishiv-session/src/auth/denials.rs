@@ -123,7 +123,7 @@ impl DeniedCounts {
     /// A transport's refusal of act-as metadata it decides nothing about (authentication off, or no
     /// impersonation configured), by `service`: an `impersonation` audit event with decision
     /// `denied` and no end user (the metadata was never read). Not counted: no privilege was asked.
-    /// Sent only once a bus is set ([`Self::send_events_to`]); with none, nothing goes out.
+    /// Sent only once a bus with a sink is set ([`Self::send_events_to`]); with none, nothing goes out.
     pub fn impersonation_refused(&self, service: &str) {
         if let Some(bus) = self.events.get().filter(|b| b.is_active()) {
             bus.audit(AuditEventKind::Impersonation {
