@@ -702,6 +702,12 @@ fn on_condition_passes_and_errors(s: &Session) {
         // `timestampadd` takes any timestamp: the NTZ stays one in Spark too.
         ("t.k = q.k AND timestampadd(HOUR, 1, t.n) > q.n", written),
         ("t.k = q.k AND convert_timezone('UTC', t.n) > q.n", written),
+        // Two-argument `convert_timezone` casts a TIMESTAMP source to TIMESTAMP_NTZ, a zoned cast
+        // `wall_clock_input` reads as written (`rev-f2-asof-ref4/n.sql`).
+        (
+            "t.k = q.k AND convert_timezone('UTC', t.trade_time) > q.n",
+            rewritten,
+        ),
         // A condition that resolves and is not a boolean fails a later check, after the as-of one.
         ("t.k + q.k", written),
     ] {
@@ -718,29 +724,6 @@ fn on_condition_passes_and_errors(s: &Session) {
                 ("refs2".to_owned(), "\"quote_time\"".to_owned()),
             ],
             "{sql}"
-        );
-    }
-    // Known gap (PR open item): two-argument `convert_timezone` casts a TIMESTAMP source to TIMESTAMP_NTZ, a
-    // zoned cast Krishiv's `wall_clock_input` reads as written, so Spark names the rewritten
-    // `refs1` (`rev-f2-asof-ref4/n.sql`); the pass model for a non-zoned call over a delayed
-    // argument is not built yet and Krishiv names it as written. When it is, this fails: move it
-    // back into the table above with `rewritten`.
-    {
-        let on = "t.k = q.k AND convert_timezone('UTC', t.trade_time) > q.n";
-        let sql = format!(
-            "SELECT * FROM trades_d t ASOF JOIN quotes_d q \
-             MATCH_CONDITION (t.trade_time + (q.quote_time - t.trade_time) >= q.quote_time) ON {on}"
-        );
-        let (class, params) = failure(s, &sql);
-        assert_eq!(class, "ASOF_JOIN_MATCH_CONDITION_TABLE_REFERENCE", "{sql}");
-        // Krishiv names the condition as written; Spark names `rewritten`.
-        assert_eq!(
-            params.first().cloned(),
-            Some((
-                "refs1".to_owned(),
-                "\"(trade_time + (quote_time - trade_time))\"".to_owned()
-            )),
-            "{sql}: if it is Spark's `{rewritten}` now, move it back into the table"
         );
     }
     // An `ON` condition that does not resolve is the error, before the as-of checks.
@@ -1366,11 +1349,7 @@ fn a_null_comparison_ends_the_scan_without_ansi() {
             &["5|1"][..],
         ),
     ] {
-        assert_eq!(
-            error(&s, sql),
-            "KRISHIV_UNSUPPORTED_FEATURE",
-            "{sql} (Spark: {spark:?})"
-        );
+        assert_eq!(rows(&s, sql), spark, "{sql}");
     }
 }
 
