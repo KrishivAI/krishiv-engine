@@ -2235,3 +2235,108 @@ fn an_element_of_a_map_with_a_number_key_meets_only_its_own_type() {
         );
     }
 }
+
+/// The missing context passes through maps and structs read out of such a map, and through
+/// `map_from_arrays` and a NULL key (Spark 4.2.0 runs).
+#[test]
+fn a_missing_context_passes_through_maps_and_structs() {
+    let c = "collate('A','UTF8_LCASE')";
+    for sql in [
+        format!("SELECT map(1, map('a', {c}))[1]['a'] = 'a'"),
+        format!("SELECT element_at(map(1, map('a', {c})), 1)['a'] = 'a'"),
+        format!("SELECT map('k', map(1, {c}))['k'][1] = 'a'"),
+        format!("SELECT map(1, map('a', map('b', {c})))[1]['a']['b'] = 'a'"),
+        format!("SELECT map(1, named_struct('f', {c}))[1].f = 'a'"),
+        format!("SELECT map(1, named_struct('s', named_struct('f', {c})))[1].s.f = 'a'"),
+        format!("SELECT map(NULL, {c})[NULL] = 'a'"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchBinaryOpDiffTypes,
+            "{sql}"
+        );
+    }
+    let m = format!("map(1, {c})[1]");
+    for sql in [
+        format!("SELECT CASE WHEN true THEN {m} ELSE 'b' END = 'a'"),
+        format!("SELECT nvl({m}, 'b')"),
+        format!("SELECT ifnull({m}, 'b')"),
+        format!("SELECT nvl2(1, {m}, 'b')"),
+        format!("SELECT decode(1, 1, {m}, 'b')"),
+        format!("SELECT elt(1, {m}, 'b')"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchDataDiffTypes,
+            "{sql}"
+        );
+    }
+}
+
+/// An array inside or around such a map, `try_element_at` and a function over such an element
+/// leave a default binary string (Spark 4.2.0 runs).
+#[test]
+fn a_dropped_context_compares_as_binary() {
+    let c = "collate('A','UTF8_LCASE')";
+    let m = format!("map(1, {c})[1]");
+    let t = format!("try_element_at(map(1, {c}), 1)");
+    for sql in [
+        format!("map(1, array({c}))[1][0] = 'a'"),
+        format!("array(map(1, {c}))[0][1] = 'a'"),
+        format!("named_struct('s', map(1, {c})).s[1] = 'a'"),
+        format!("map(1, named_struct('f', array({c})))[1].f[0] = 'a'"),
+        format!("{t} = 'a'"),
+        format!("{t} IN ('a')"),
+        format!("concat({t}, 'x') = 'ax'"),
+        format!("try_element_at(map(1, map('a', {c})), 1)['a'] = 'a'"),
+        format!("upper({m}) = 'a'"),
+        format!("lower({m}) = 'A'"),
+        format!("trim({m}) = 'a'"),
+        format!("substr({m}, 1) = 'a'"),
+        format!("left({m}, 1) = 'a'"),
+        format!("reverse({m}) = 'a'"),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST({sql} AS STRING)")),
+            "false",
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("{t} = collate('a','UTF8_LCASE')"),
+        format!("{t} = {m}"),
+        "try_element_at(map(1, 'A'), 1) = collate('a','UTF8_LCASE')".to_owned(),
+        format!("upper({m}) = collate('a','UTF8_LCASE')"),
+        format!("{m} = map(2, collate('a','UTF8_LCASE'))[2]"),
+        format!("instr({m}, 'a') = 1"),
+        format!("contains({m}, 'a')"),
+        format!("CASE WHEN true THEN map('k', {c})['k'] ELSE 'b' END = 'a'"),
+        format!("map('k', NULL, 'j', {c})['j'] = 'a'"),
+        format!("map('k', array({c}))['k'][0] = 'a'"),
+        format!("map('k', named_struct('f', {c}))['k'].f = 'a'"),
+        format!("map('k', map('j', {c}))['k']['j'] = 'a'"),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST({sql} AS STRING)")),
+            "true",
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        one(&format!("SELECT typeof(upper({m}))")),
+        "string collate UTF8_LCASE"
+    );
+    assert_eq!(
+        one("SELECT collation(concat(CAST(1 AS STRING COLLATE UTF8_LCASE), 'x'))"),
+        "null"
+    );
+}
+
+/// A key of type `void` is `NULL_MAP_KEY`, with one pair as with more.
+#[test]
+fn a_void_map_key_is_a_null_map_key() {
+    assert_eq!(
+        class("SELECT CAST(map(NULL, 'A') AS STRING)"),
+        ErrorClass::NullMapKey
+    );
+}

@@ -15,6 +15,14 @@ pub(super) fn strength_of(e: &Expr, memo: &mut Memo) -> Option<(Collation, Stren
 }
 
 fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strength)> {
+    if context(e) == Context::Dropped
+        && matches!(
+            crate::raises::type_of(e),
+            Some(DataType::String | DataType::CollatedString(_))
+        )
+    {
+        return Some(DROPPED);
+    }
     match &e.node {
         ExprNode::Collate { collation, .. } => Some((*collation, Strength::Explicit)),
         ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::OuterColumn(c)) => {
@@ -105,7 +113,12 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
             let mut index = 0;
             e.for_each_child(&mut |k| {
                 if index >= skip && index < end && is_result_arg(name, index, count) {
-                    kids.extend(strength_of(k, memo));
+                    // A function over a value with no context gives a default binary string.
+                    if context(k) == Context::Carried {
+                        kids.extend(strength_of(k, memo));
+                    } else {
+                        kids.push(DROPPED);
+                    }
                 }
                 index += 1;
             });
@@ -169,24 +182,127 @@ fn from_stringless_cast(mut e: &Expr) -> bool {
     }
 }
 
-/// Whether `e` is an element of a `map(..)` with a key or value that is no string. Spark gives
-/// such an element no collation context (`CreateMap`), so no operand is coerced to meet it.
-pub(super) fn contextless_element(e: &Expr) -> bool {
-    let Some((name, container)) = first_arg(unaliased(e)) else {
-        return false;
+/// What Spark's collation context is for a value read out of a `map(..)` that holds something
+/// other than strings (Spark's `CreateMap` gives no context there; Spark 4.2.0 runs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Context {
+    /// An ordinary value: its type says its collation.
+    Carried,
+    /// No context: nothing is coerced to meet it, and a string of another type fails.
+    Contextless,
+    /// The context is gone: the value compares as a default `UTF8_BINARY` string.
+    Dropped,
+}
+
+fn context(e: &Expr) -> Context {
+    let e = unaliased(e);
+    if let ExprNode::Resolved(ResolvedExpr::Field { base, .. }) = &e.node {
+        return match context(base) {
+            Context::Carried if holds_contextless_map(base) => Context::Dropped,
+            inherited => inherited,
+        };
+    }
+    let Some((name, container)) = first_arg(e) else {
+        return Context::Carried;
     };
     if !is_lookup(name) {
+        return Context::Carried;
+    }
+    let found = if maps_read(container).iter().any(|m| is_contextless_map(m)) {
+        Context::Contextless
+    } else {
+        match context(container) {
+            // A map read out of such a map passes the missing context on; an array does not.
+            Context::Contextless
+                if matches!(crate::raises::type_of(container), Some(DataType::Map(_))) =>
+            {
+                Context::Contextless
+            }
+            Context::Carried if !holds_contextless_map(container) => Context::Carried,
+            _ => Context::Dropped,
+        }
+    };
+    // `try_element_at` of a value with no context compares as a binary string.
+    if found == Context::Contextless && name.eq_ignore_ascii_case("try_element_at") {
+        Context::Dropped
+    } else {
+        found
+    }
+}
+
+/// The constructors `e` may stand for: `e` itself, or, when `e` is an element read out of
+/// `map(..)` constructors, their values (a map read out of a map keeps its missing context).
+fn maps_read(e: &Arc<Expr>) -> Vec<Arc<Expr>> {
+    let Some((_, container)) = first_arg(unaliased(e)).filter(|(n, _)| is_lookup(n)) else {
+        return vec![Arc::clone(e)];
+    };
+    let mut values = Vec::new();
+    for map in maps_read(container) {
+        let map = unaliased(&map);
+        if first_arg(map).is_some_and(|(n, _)| n.eq_ignore_ascii_case("map")) {
+            let mut index = 0;
+            map.for_each_child(&mut |k| {
+                if index % 2 == 1 {
+                    values.push(Arc::clone(k));
+                }
+                index += 1;
+            });
+        }
+    }
+    values
+}
+
+/// Whether `e` builds a map Spark gives no collation context: `map(..)` with a key or value that
+/// is no string (a NULL key counts, a NULL value does not), or any `map_from_arrays(..)`.
+fn is_contextless_map(e: &Expr) -> bool {
+    let e = unaliased(e);
+    let Some((name, _)) = first_arg(e) else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case("map_from_arrays") {
+        return true;
+    }
+    let (mut other, mut index) = (false, 0);
+    e.for_each_child(&mut |k| {
+        let null = matches!(unaliased(k).node, ExprNode::Literal(Literal::Null(_)));
+        other |= holds_string(k) == Some(false) && !(null && index % 2 == 1);
+        index += 1;
+    });
+    name.eq_ignore_ascii_case("map") && other
+}
+
+/// Whether an array or struct constructor, itself or read by fields and elements, holds a map
+/// with no collation context.
+fn holds_contextless_map(e: &Expr) -> bool {
+    let e = unaliased(e);
+    if let ExprNode::Resolved(ResolvedExpr::Field { base, .. }) = &e.node {
+        return holds_contextless_map(base);
+    }
+    let Some((name, first)) = first_arg(e) else {
+        return false;
+    };
+    if is_lookup(name) {
+        return holds_contextless_map(first);
+    }
+    if !["array", "struct", "named_struct"]
+        .iter()
+        .any(|c| name.eq_ignore_ascii_case(c))
+    {
         return false;
     }
-    let container = unaliased(container);
-    let is_map = first_arg(container).is_some_and(|(n, _)| n.eq_ignore_ascii_case("map"));
-    let mut other = false;
-    container.for_each_child(&mut |k| {
-        other |= !matches!(unaliased(k).node, ExprNode::Literal(Literal::Null(_)))
-            && holds_string(k) == Some(false);
-    });
-    is_map && other
+    let mut found = false;
+    e.for_each_child(&mut |k| found |= is_contextless_map(k) || holds_contextless_map(k));
+    found
 }
+
+/// Whether `e` has no collation context: a comparison or merge of it with a string of another
+/// type is a type mismatch.
+pub(super) fn is_contextless(e: &Expr) -> bool {
+    context(e) == Context::Contextless
+}
+
+/// The default binary strength of a value of type `string` whose context is gone.
+const DROPPED: (Collation, Strength) = (Collation::UTF8_BINARY, Strength::Default);
 
 /// The collation and strength of an element looked up in the first argument of `lookup`: the
 /// container's, and of a `map(..)` constructor its values' alone. `None` (a column, a cast of the

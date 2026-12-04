@@ -21,7 +21,7 @@ mod strength;
 use names::{
     binary_result, collation_args, is_lookup, is_result_arg, keeps_arg_collation, selector_args,
 };
-use strength::{contextless_element, merge, strength_of};
+use strength::{is_contextless, merge, strength_of};
 
 /// How firmly an operand carries its collation, weakest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -1831,7 +1831,7 @@ impl Resolver<'_> {
     }
 
     /// Spark's type mismatch for a comparison or merge of an element that has no collation
-    /// context ([`contextless_element`]) with a string of another type: nothing is coerced to
+    /// context ([`is_contextless`]) with a string of another type: nothing is coerced to
     /// meet it (Spark 4.2.0 runs).
     fn check_contextless(
         &self,
@@ -1850,7 +1850,7 @@ impl Resolver<'_> {
             })
             .collect();
         let differ = strings.windows(2).any(|w| w[0].1 != w[1].1);
-        if !differ || !strings.iter().any(|(k, _)| contextless_element(&k.shown())) {
+        if !differ || !strings.iter().any(|(k, _)| is_contextless(&k.shown())) {
             return Ok(());
         }
         let types: Vec<Option<DataType>> =
@@ -1859,8 +1859,9 @@ impl Resolver<'_> {
             "==" | "<=>" | "<" | "<=" | ">" | ">=" if types.len() == 2 => {
                 Mismatch::DiffTypes(types[0].clone(), types[1].clone())
             }
-            "concat" | "coalesce" => Mismatch::DataDiff(types, false),
-            "in" | "greatest" | "least" | "if" | "array" => Mismatch::DataDiff(types, true),
+            "concat" | "coalesce" | "nvl" | "ifnull" | "nvl2" => Mismatch::DataDiff(types, false),
+            "in" | "greatest" | "least" | "if" | "when" | "casewhen" | "decode" | "elt"
+            | "array" => Mismatch::DataDiff(types, true),
             "nullif" | "between" => {
                 let shown = with_children(e, kids[..n].iter().map(Bound::shown).collect());
                 return Err(AnalysisError::new(
