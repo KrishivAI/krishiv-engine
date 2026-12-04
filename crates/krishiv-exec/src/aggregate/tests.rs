@@ -557,6 +557,7 @@ mod merged_partial;
 mod misc;
 mod output_filter;
 mod simple;
+mod sorted_runs;
 mod spill_writers;
 mod structs;
 

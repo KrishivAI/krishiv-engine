@@ -176,6 +176,7 @@ fn single() -> super::AggregatePlan {
         distinct: vec![true, false, false],
         output: AggregateOutput::Final,
         unique_keys: false,
+        sorted_key: None,
     }
 }
 
@@ -225,6 +226,7 @@ fn a_partial_keeping_map_order_does_not_fuse_with_its_final() {
     let exchange = |unsorted: Option<usize>| {
         let partial = super::AggregatePlan {
             unsorted_map_keys_from: unsorted,
+            sorted_key: None,
             group_by: vec![0],
             aggregates: vec![AggregateExpr::new(F::Count, 0, DataType::Int64, "c")],
             distinct: vec![false],
@@ -296,6 +298,7 @@ fn partial() -> super::AggregatePlan {
         output: AggregateOutput::Partial,
         unique_keys: false,
         unsorted_map_keys_from: None,
+        sorted_key: None,
     }
 }
 

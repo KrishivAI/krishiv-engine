@@ -258,6 +258,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
             distinct: vec![false],
             output: AggregateOutput::Final,
             unique_keys: false,
+            sorted_key: None,
         },
     };
     let legacy = || {
@@ -368,6 +369,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
                 distinct: vec![false],
                 output: AggregateOutput::Final,
                 unique_keys: false,
+                sorted_key: None,
             },
         },
         legacy(),
@@ -1935,6 +1937,7 @@ fn a_nested_type_only_in_an_arrow_field_needs_the_feature() {
                 aggregates: vec![aggregate],
                 output: krishiv_exec::aggregate::AggregateOutput::Partial,
                 unique_keys: false,
+                sorted_key: None,
             },
         }),
         // The plan's output schema.

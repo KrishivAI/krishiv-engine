@@ -87,7 +87,7 @@ fn by(b: Builtin, c: Arc<Expr>, v: Arc<Expr>) -> Arc<Expr> {
 
 /// A table `t` of `schema` at format `version`, partitioned by `fields`
 /// (source name, transform), with `props`.
-fn create_with(
+pub(super) fn create_with(
     env: &Env,
     schema: iceberg::spec::Schema,
     version: u8,

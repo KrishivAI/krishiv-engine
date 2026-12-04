@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The wire forms of the aggregate functions that carry parameters (`percentile`, `percentile_approx`,
-//! `percentile_disc`, `approx_count_distinct`, `histogram_numeric`), checked on decode (moved out of `decode.rs` to
-//! keep it under 2,000 lines).
+//! `percentile_disc`, `approx_count_distinct`, `histogram_numeric`) and of an aggregate UDF's call, checked on decode
+//! (moved out of `decode.rs` to keep it under 2,000 lines).
 
-use krishiv_exec::aggregate::AggregateFunction;
+use krishiv_exec::aggregate::{AggregateFunction, UdafCall};
 
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
@@ -117,4 +117,43 @@ pub(crate) fn map_order_boundary(a: &pb::AggregateNode) -> Result<Option<usize>>
         ));
     }
     Ok(from)
+}
+
+/// The call of an aggregate UDF from its wire form.
+pub(crate) fn udaf_call(u: Option<&pb::UdafCall>) -> Result<UdafCall> {
+    let u = u.ok_or_else(|| corrupt("an aggregate UDF without its call"))?;
+    let fields = |b: &[u8]| -> Result<Vec<arrow_schema::Field>> {
+        Ok(crate::arrow::schema_from(b)?
+            .fields()
+            .iter()
+            .map(|f| f.as_ref().clone())
+            .collect())
+    };
+    let state = fields(&u.state)?;
+    if state.is_empty() {
+        return Err(corrupt("an aggregate UDF without state columns"));
+    }
+    let args = fields(&u.args)?;
+    if u.arg_types.len() != args.len() {
+        return Err(corrupt(
+            "an aggregate UDF whose argument types and columns differ",
+        ));
+    }
+    Ok(UdafCall {
+        name: u.name.clone(),
+        version: u32::try_from(u.version).map_err(|_| corrupt("a UDF version out of range"))?,
+        arg_types: u
+            .arg_types
+            .iter()
+            .map(crate::decode::spark_type)
+            .collect::<Result<_>>()?,
+        args,
+        result: crate::decode::spark_type(
+            u.result
+                .as_ref()
+                .ok_or_else(|| corrupt("an aggregate UDF without its result type"))?,
+        )?,
+        nullable: u.nullable,
+        state,
+    })
 }

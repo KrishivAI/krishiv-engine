@@ -822,6 +822,7 @@ async fn distinct_without_the_map_order_boundary_sorts_as_written() {
         output: AggregateOutput::Final,
         unique_keys: false,
         unsorted_map_keys_from: None,
+        sorted_key: None,
     };
     let env =
         crate::planner::eval::EvalEnv::new(&krishiv_common::config::Config::new(), "t".into());
@@ -849,6 +850,7 @@ async fn unfused_distinct_phases_keep_map_entry_order() {
         output: AggregateOutput::Final,
         unique_keys: false,
         unsorted_map_keys_from: None,
+        sorted_key: None,
     };
     assert!(crate::planner::distinct_holds_map(&s, &single));
     let env =

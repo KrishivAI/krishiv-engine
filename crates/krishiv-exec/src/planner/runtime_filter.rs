@@ -755,6 +755,7 @@ mod tests {
                 distinct: Vec::new(),
                 output: AggregateOutput::Final,
                 unique_keys: false,
+                sorted_key: None,
             },
         }
     }

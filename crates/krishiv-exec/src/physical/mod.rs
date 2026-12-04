@@ -927,6 +927,12 @@ pub struct AggregatePlan {
     /// other lowering of such a plan, a flushing or bypassing
     /// [`PartialAggregate`](crate::aggregate::PartialAggregate) included.
     pub unique_keys: bool,
+    /// The grouping key column (always `group_by[0]`, the only key) whose
+    /// equal values may arrive in runs: the planner marks a sorted-runs
+    /// candidate (design `P3-sortagg-morsel-runs.md` §1) and the scan below
+    /// proves the runs at run time. A hint: ignoring it gives the same
+    /// rows.
+    pub sorted_key: Option<usize>,
 }
 
 /// The conjuncts of a join's residual filter, over probe then build
@@ -1338,7 +1344,7 @@ plan_data!(
 );
 plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
 plan_data!(struct AggregatePlan {
-    group_by, aggregates, distinct, output, unique_keys, unsorted_map_keys_from
+    group_by, aggregates, distinct, output, unique_keys, unsorted_map_keys_from, sorted_key
 });
 plan_data!(struct Residual { layout, conjuncts });
 plan_data!(struct HashJoinPlan {
