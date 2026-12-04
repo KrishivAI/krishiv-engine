@@ -1115,3 +1115,21 @@ fn a_predicate_enforced_below_an_aggregate_is_not_stacked_above_a_cse_projection
         again.root()
     );
 }
+
+/// Seed 14612641515193155032 of `random_queries_reach_the_lowest_operator`: join ordering left
+/// `c1 = c2` above a leaf over a computed `c2`; the tidy after it pushed the filter below the
+/// projection (`a = a + 1`), estimated differently there, so a second optimization swapped the
+/// join sides.
+#[test]
+fn a_filter_ordering_leaves_on_a_leaf_is_ordered_where_tidying_puts_it() {
+    let seed = 14_612_641_515_193_155_032_u64;
+    let ctx = support::ctx();
+    let plan = support::resolve(&Gen::new(seed).top(), &ctx);
+    let optimized = optimize(&plan).unwrap();
+    assert!(optimize(&optimized).unwrap().structurally_eq(&optimized));
+    let db = data::small(seed);
+    assert_eq!(
+        eval::rows(&db, optimized.root()),
+        eval::rows(&db, plan.root())
+    );
+}
