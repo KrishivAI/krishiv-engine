@@ -692,7 +692,7 @@ fn nested_execute_immediate_and_row_assignment_follow_spark() {
 }
 
 #[test]
-fn scripts_return_ansi_interval_results_but_a_for_loop_refuses_them() {
+fn scripts_return_ansi_interval_results_and_for_loop_variables_hold_them() {
     let s = Session::new().unwrap();
     // A result goes through an in-memory table: any column type the engine holds.
     let df =
@@ -706,6 +706,13 @@ fn scripts_return_ansi_interval_results_but_a_for_loop_refuses_them() {
             .sum::<usize>(),
         1
     );
-    let sql = "BEGIN FOR r AS SELECT INTERVAL '1' YEAR AS i DO SELECT typeof(r.i); END FOR; END";
-    assert_eq!(class(&s, sql), "KRISHIV_UNSUPPORTED_FEATURE", "{sql}");
+    // Spark 4.2.0: `interval year`, `INTERVAL '1' YEAR`, 2021-01-01.
+    let sql = "BEGIN FOR r AS SELECT INTERVAL '1' YEAR AS i DO \
+               SELECT concat_ws('|', typeof(r.i), CAST(r.i AS STRING), CAST(DATE'2020-01-01' + i AS STRING)); \
+               END FOR; END";
+    let out = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    assert_eq!(
+        arrow_array::cast::AsArray::as_string_view(out[0].column(0).as_ref()).value(0),
+        "interval year|INTERVAL '1' YEAR|2021-01-01"
+    );
 }

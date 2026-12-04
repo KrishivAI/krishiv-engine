@@ -37,17 +37,18 @@ pub(crate) fn arrow_variable_value(
     nested_variable_value(array, row, DataType::from_arrow(array.data_type())?)
 }
 
-/// [`arrow_variable_value`] of a value whose analyzed or declared type is `declared`: a nested
-/// type holding a collation is kept, as the Arrow carrier is a plain string.
+/// [`arrow_variable_value`] of a value whose analyzed or declared type is `declared`: a collation
+/// (the Arrow carrier is a plain string) and an interval's fields are kept.
 pub(crate) fn declared_variable_value(
     array: &ArrayRef,
     row: usize,
     declared: Option<&DataType>,
 ) -> Result<(DataType, VariableValue), KrishivError> {
+    if !is_nested(array.data_type()) {
+        return crate::command::declared_value(array, row, declared).map(|(t, l)| (t, l.into()));
+    }
     match declared {
-        Some(t) if is_nested(array.data_type()) && t.contains_collation() => {
-            nested_variable_value(array, row, t.clone())
-        }
+        Some(t) if t.contains_collation() => nested_variable_value(array, row, t.clone()),
         _ => arrow_variable_value(array, row),
     }
 }

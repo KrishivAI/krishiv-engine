@@ -1826,15 +1826,7 @@ impl Session {
         let (batch, declared) = self
             .eval_variable_row(sql, text, command_span, expr_span)
             .await?;
-        if crate::nested_value::is_nested(batch.column(0).data_type()) {
-            return crate::nested_value::declared_variable_value(
-                batch.column(0),
-                0,
-                declared.as_ref(),
-            );
-        }
-        let (t, l) = declared_value(batch.column(0), 0, declared.as_ref())?;
-        Ok((t, l.into()))
+        crate::nested_value::declared_variable_value(batch.column(0), 0, declared.as_ref())
     }
 
     /// The one-row, one-column batch of `sql`.

@@ -90,8 +90,8 @@ impl LazyCheckpoint {
                     message: "a lazy checkpoint lost its source before taking its rows".to_owned(),
                 })
             })?;
-        // The files are written now, maybe long after the call: the policy is asked again, and
-        // the directory must still resolve to the one it was first asked about.
+        // The files are written now, maybe long after the call: the policy is asked again, about what
+        // the directory resolves to now, and the files are written there.
         let dir = match &self.dir {
             Some(dir) => Some(source.session.authorize_checkpoint_dir(dir).await?),
             None => None,

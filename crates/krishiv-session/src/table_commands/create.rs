@@ -878,11 +878,8 @@ impl Session {
             return Ok(());
         };
         let now = self.state.catalog.store.table(&name.namespace, &name.name);
-        if !now.is_some_and(|now| Arc::ptr_eq(&now, table)) {
-            return Err(crate::session::internal(format!(
-                "the table `{}`.`{}` was changed by another statement during TRUNCATE TABLE",
-                name.namespace, name.name
-            )));
+        if !now.is_some_and(|now| now.is_same_entry(table)) {
+            return Err(concurrent_change(name));
         }
         clear_dir(&dir)
     }

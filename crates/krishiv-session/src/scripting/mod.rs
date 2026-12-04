@@ -418,6 +418,12 @@ impl Run<'_> {
             .iter()
             .map(|c| c.name.clone())
             .collect();
+        let types: Vec<_> = analysis
+            .analyzed
+            .output
+            .iter()
+            .map(|c| c.data_type.clone())
+            .collect();
         let mut seen = HashSet::new();
         for name in &names {
             if !seen.insert(self.fold(name)) {
@@ -436,7 +442,9 @@ impl Run<'_> {
         let run = handle.run_analyzed_variable_query(&analysis);
         let batches = Box::pin(crate::session::as_script_statement(own, READ, run)).await?;
         let held = self.control.hold(&batches)?;
-        let flow = self.for_rows(&batches, &names, &label, &variable, f).await;
+        let flow = self
+            .for_rows(&batches, &names, &types, &label, &variable, f)
+            .await;
         self.control.release(held);
         flow
     }
@@ -446,6 +454,7 @@ impl Run<'_> {
         &mut self,
         batches: &[RecordBatch],
         names: &[String],
+        types: &[krishiv_types::DataType],
         label: &Option<String>,
         variable: &Option<String>,
         f: &ForStatement,
@@ -455,8 +464,11 @@ impl Run<'_> {
                 tokio::task::yield_now().await;
                 let mut vars = BTreeMap::new();
                 for (i, name) in names.iter().enumerate() {
-                    let (data_type, value) =
-                        crate::nested_value::arrow_variable_value(batch.column(i), row)?;
+                    let (data_type, value) = crate::nested_value::declared_variable_value(
+                        batch.column(i),
+                        row,
+                        types.get(i),
+                    )?;
                     vars.insert(
                         self.fold(name),
                         Local {

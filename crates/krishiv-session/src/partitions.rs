@@ -1137,7 +1137,7 @@ impl Session {
             .catalog
             .store
             .table(&name.namespace, &name.name)
-            .filter(|t| t.created_ms == table.created_ms && t.location == table.location)
+            .filter(|t| t.is_same_entry(table))
             .ok_or_else(|| crate::table_commands::concurrent_change(name))
     }
 
