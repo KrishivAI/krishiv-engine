@@ -41,7 +41,7 @@ use super::properties::{Distribution, Placement, range_keys};
 use super::python_udf::has_python_udf;
 use super::runtime_filter::{Settings, Site, column_type, kept, key_source, renamed};
 pub(crate) use super::subquery::has_subquery;
-use super::subquery::{ByPlan, SubqueryValue, subqueries, with_subquery_columns};
+use super::subquery::{ByPlan, Found, SubqueryValue, subqueries, with_subquery_columns};
 use crate::error::Result;
 use crate::operator::{Operator, Source};
 use crate::operators::{FilterPushdown, Limit, Project, ProjectItem, ScanPushdowns, SortKey, TopN};
@@ -1073,7 +1073,7 @@ impl<'a> Planner<'a> {
             values: Vec::new(),
             explain: Vec::new(),
         };
-        for (kind, plan) in found {
+        for Found { kind, plan, site } in found {
             let key = (
                 kind == SubqueryValueKind::Scalar,
                 Arc::as_ptr(&plan) as usize,
@@ -1116,6 +1116,7 @@ impl<'a> Planner<'a> {
                 kind,
                 data_type: arrow.clone(),
                 plan: planned.node,
+                site,
             });
             prepared.values.push((
                 id.attr(),

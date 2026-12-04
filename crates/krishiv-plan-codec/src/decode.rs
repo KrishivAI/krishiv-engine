@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use krishiv_common::error::ErrorSite;
 use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{
@@ -828,6 +829,11 @@ impl Decoder {
                     })?,
                     data_type: type_from(&s.data_type)?,
                     plan: self.take(s.plan, self.slots.len())?,
+                    site: s.site.map(|e| ErrorSite {
+                        source: e.source,
+                        start: e.start,
+                        end: e.end,
+                    }),
                 })
             })
             .collect()

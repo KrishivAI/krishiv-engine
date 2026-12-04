@@ -567,6 +567,11 @@ impl Encoder {
                     } as i32,
                     data_type: arrow_bytes(&s.data_type, &self.nested),
                     plan: self.node_index(&s.plan)?,
+                    site: s.site.map(|e| pb::SqlSpan {
+                        source: e.source,
+                        start: e.start,
+                        end: e.end,
+                    }),
                 })
             })
             .collect()

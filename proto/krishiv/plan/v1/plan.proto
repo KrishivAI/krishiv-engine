@@ -537,6 +537,8 @@ message SubqueryPlan {
   // Arrow IPC `Schema` flatbuffer of one field.
   bytes data_type = 3;
   uint32 plan = 4;
+  // ignorable: a reader that skips it raises the same errors without their SQL position.
+  optional SqlSpan site = 5;
 }
 
 enum SubqueryValueKind {

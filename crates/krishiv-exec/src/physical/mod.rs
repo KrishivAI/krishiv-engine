@@ -53,6 +53,7 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use krishiv_common::error::ErrorSite;
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_kernels::hash::routing;
@@ -900,6 +901,9 @@ pub struct SubqueryPlan {
     pub data_type: DataType,
     /// The subquery (one column for a scalar subquery).
     pub plan: PhysNode,
+    /// The span of SQL text the subquery was written at: a second row of a scalar subquery
+    /// raises its error there (Spark's `ScalarSubquery` query context).
+    pub site: Option<ErrorSite>,
 }
 
 /// The keys and aggregates of a [`PhysNode::Aggregate`] (the
@@ -1332,7 +1336,7 @@ plan_data!(
         Exists,
     }
 );
-plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
+plan_data!(struct SubqueryPlan { id, kind, data_type, plan, site });
 plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output, unique_keys });
 plan_data!(struct Residual { layout, conjuncts });
 plan_data!(struct HashJoinPlan {

@@ -707,6 +707,9 @@ pub struct SubqueryPlan {
     pub data_type: ::prost::alloc::vec::Vec<u8>,
     #[prost(uint32, tag = "4")]
     pub plan: u32,
+    /// ignorable: a reader that skips it raises the same errors without their SQL position.
+    #[prost(message, optional, tag = "5")]
+    pub site: ::core::option::Option<SqlSpan>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LimitNode {
