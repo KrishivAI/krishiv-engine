@@ -216,7 +216,10 @@ async fn drive(run: Arc<PipelineRun>, partition: u32, base: u32) -> Result<()> {
 /// is left out ([`charged`]). Nor does time its cgroup reports as stalled on
 /// memory (`memory.pressure`): reclaim and the throttling of a cgroup over its
 /// `memory.high` put the thread to sleep inside an allocation, which is the
-/// machine's memory, not the driver's work. Where the kernel does not report these, and when
+/// machine's memory, not the driver's work. In a slice that took a major page
+/// fault, neither is time its cgroup reports as stalled on I/O (`io.pressure`):
+/// behind a busy disk one fault can block for a second, far past the bounded
+/// time a fault alone excuses. Where the kernel does not report these, and when
 /// stalls are only counted, the slice is wall time.
 struct Timed {
     inner: BoxFuture<'static, ()>,
@@ -275,13 +278,14 @@ impl Future for Timed {
                 this.query.fail(internal(format!(
                     "a driver ran {held:?} without yielding (stall threshold {:?}, batch size {}; \
                      slice {slice:?}, of which {:?} runnable but not running, {:?} on a CPU, {} \
-                     major page faults, {:?} of its cgroup stalled on memory)",
+                     major page faults, {:?} of its cgroup stalled on memory, {:?} on I/O)",
                     config.stall_threshold,
                     config.batch_size,
                     used.unrunnable,
                     used.on_cpu,
                     used.major_faults,
-                    used.memory_stall
+                    used.memory_stall,
+                    used.io_stall
                 )));
             }
         }
@@ -301,6 +305,9 @@ struct ThreadTimes {
     /// Time some task of the thread's cgroup was stalled on memory (reclaim,
     /// `memory.high` throttling, refaults): an upper bound of this thread's.
     memory_stall: Duration,
+    /// Time some task of the thread's cgroup was stalled on I/O: an upper
+    /// bound of the time this thread's major page faults blocked it.
+    io_stall: Duration,
 }
 
 impl ThreadTimes {
@@ -310,6 +317,7 @@ impl ThreadTimes {
             unrunnable: self.unrunnable.saturating_sub(before.unrunnable),
             major_faults: self.major_faults.saturating_sub(before.major_faults),
             memory_stall: self.memory_stall.saturating_sub(before.memory_stall),
+            io_stall: self.io_stall.saturating_sub(before.io_stall),
         }
     }
 }
@@ -331,12 +339,23 @@ const FAULT_ALLOWANCE: Duration = Duration::from_millis(10);
 /// cgroup's, so other tasks' stalls count as well: like the summed throttled
 /// time, it can only excuse more than was lost, never fail a query that was not
 /// slow.
+///
+/// In a slice that took a major fault, time the cgroup stalled on I/O excuses
+/// off-CPU time too (behind a busy disk one fault can block for a second; the
+/// fault's own blocked time isn't reported). Without a fault it excuses
+/// nothing: blocking I/O inside a poll is the driver's own work.
 fn charged(slice: Duration, used: ThreadTimes) -> Duration {
     let held = slice.saturating_sub(used.unrunnable);
     let faults = u32::try_from(used.major_faults).unwrap_or(u32::MAX);
+    let paged = if faults > 0 {
+        used.io_stall
+    } else {
+        Duration::ZERO
+    };
     let excuse = FAULT_ALLOWANCE
         .saturating_mul(faults)
-        .max(used.memory_stall);
+        .max(used.memory_stall)
+        .max(paged);
     let excused = held.saturating_sub(used.on_cpu).min(excuse);
     held.saturating_sub(excused)
 }
@@ -348,7 +367,8 @@ fn charged(slice: Duration, used: ThreadTimes) -> Duration {
 /// each cgroup's `cpu.stat`) adds to the wait: a throttled thread is off the
 /// run queue, so schedstat does not count it. The memory stall is the `some`
 /// total of the thread's own cgroup's `memory.pressure` (0 where missing): a
-/// task's stall counts in every ancestor too, so the leaf already holds it.
+/// task's stall counts in every ancestor too, so the leaf already holds it; the
+/// I/O stall likewise from its `io.pressure`.
 /// `None` where the kernel does not report the run-queue wait.
 ///
 /// The files are opened once per thread and read with `pread`: a sample
@@ -373,6 +393,10 @@ fn thread_times() -> Option<ThreadTimes> {
         /// The `memory.pressure` of the thread's own cgroup (cgroup v2).
         static MEMORY_PRESSURE: Option<std::fs::File> = cgroup_path().and_then(|dir| {
             std::fs::File::open(format!("/sys/fs/cgroup/{dir}/memory.pressure")).ok()
+        });
+        /// The `io.pressure` of the thread's own cgroup (cgroup v2).
+        static IO_PRESSURE: Option<std::fs::File> = cgroup_path().and_then(|dir| {
+            std::fs::File::open(format!("/sys/fs/cgroup/{dir}/io.pressure")).ok()
         });
     }
     /// The thread's cgroup v2 path below `/sys/fs/cgroup`, without slashes
@@ -430,16 +454,19 @@ fn thread_times() -> Option<ThreadTimes> {
         }
         total
     });
-    let memory_stall = MEMORY_PRESSURE.with(|file| {
+    let pressure = |file: &Option<std::fs::File>| {
         let mut buf = [0u8; 256];
         let n = file.as_ref()?.read_at(&mut buf, 0).ok()?;
         pressure_some_total(std::str::from_utf8(&buf[..n]).ok()?)
-    });
+    };
+    let memory_stall = MEMORY_PRESSURE.with(pressure);
+    let io_stall = IO_PRESSURE.with(pressure);
     Some(ThreadTimes {
         on_cpu,
         unrunnable: waited + throttled,
         major_faults: major_faults.unwrap_or(0),
         memory_stall: memory_stall.unwrap_or_default(),
+        io_stall: io_stall.unwrap_or_default(),
     })
 }
 
@@ -1304,6 +1331,7 @@ mod stall_tests {
             unrunnable: ms(unrunnable),
             major_faults,
             memory_stall: Duration::ZERO,
+            io_stall: Duration::ZERO,
         };
         // Work and blocking count, the wait for a CPU doesn't.
         assert_eq!(charged(ms(50), used(2, 8, 0)), ms(42));
@@ -1327,6 +1355,7 @@ mod stall_tests {
             unrunnable: Duration::ZERO,
             major_faults,
             memory_stall: ms(memory_stall),
+            io_stall: Duration::ZERO,
         };
         // An allocation throttled over memory.high: 840 ms asleep, 2 ms on a CPU.
         assert_eq!(charged(ms(851), used(2, 1, 849)), ms(2));
@@ -1337,6 +1366,25 @@ mod stall_tests {
         assert_eq!(charged(ms(500), used(0, 20, 100)), ms(300));
         assert_eq!(charged(ms(500), used(0, 20, 150)), ms(300));
         assert_eq!(charged(ms(500), used(0, 20, 250)), ms(250));
+    }
+
+    #[test]
+    fn io_stall_excuses_only_a_slice_that_paged_something_in() {
+        let ms = Duration::from_millis;
+        let used = |on_cpu, major_faults, io_stall| ThreadTimes {
+            on_cpu: ms(on_cpu),
+            unrunnable: Duration::ZERO,
+            major_faults,
+            memory_stall: Duration::ZERO,
+            io_stall: ms(io_stall),
+        };
+        // One fault blocked 1.17 s behind a busy disk, 1 ms on a CPU.
+        assert_eq!(charged(ms(1_170), used(1, 1, 1_169)), ms(1));
+        // Blocking I/O without a fault is the driver's own read.
+        assert_eq!(charged(ms(1_170), used(1, 0, 1_169)), ms(1_170));
+        // Not the CPU's own time, and not past the stall.
+        assert_eq!(charged(ms(500), used(2, 1, 300)), ms(200));
+        assert_eq!(charged(ms(100), used(90, 1, 100)), ms(90));
     }
 
     #[cfg(unix)]
