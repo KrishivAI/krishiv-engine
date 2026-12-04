@@ -14,7 +14,8 @@
 //!   otherwise. Nothing else is cached, so a change in the service applies from the next stage
 //!   of analysis. An answer that reports another policy version than the analysis' earlier
 //!   answers (its prefetches' and checks', and those of the analyses nested in it) drops its
-//!   prefetched answers, and for the rest of the analysis its `version()` is untrusted; so is
+//!   prefetched answers (so does a prefetch whose answer differs from a `check` that finished
+//!   while it waited), and for the rest of the analysis its `version()` is untrusted; so is
 //!   it while its answers' version is not the current one: no analysis that took allows from
 //!   another version than the one it is keyed by is fingerprinted or kept. This state is kept
 //!   per analysis (`krishiv_session::AnalysisStage`), so two analyses running at once in one
@@ -798,6 +799,9 @@ impl AccessPolicy for ExternalPolicy {
             let asked: Vec<(Securable, Privilege)> = items
                 .iter()
                 .filter(|(s, p)| self.access.decides(s) && convert::known(s, *p))
+                // The memo keeps at most `MEMO_LIMIT` answers, so no more are asked ahead: a
+                // check past them asks the service itself.
+                .take(MEMO_LIMIT)
                 .cloned()
                 .collect();
             if asked.is_empty() {
@@ -824,8 +828,20 @@ impl AccessPolicy for ExternalPolicy {
                 );
                 return;
             }
-            if let Some(v) = version {
-                stages.record(analysis.as_ref(), v);
+            // A `check` that finished while this prefetch waited for the service has already
+            // recorded the version it saw (review 8976a61d1): merge with it, never overwrite. A
+            // stage already mixed, or one this answer makes mixed, keeps no prefetched allow: a
+            // later `check` of the same pair would take it from the memo without asking.
+            let mixed = stages.of(analysis.as_ref()).answered.mixed
+                || version.is_some_and(|v| stages.record(analysis.as_ref(), v));
+            if mixed {
+                drop(stages);
+                tracing::warn!(
+                    target: "krishiv::access",
+                    provider = "external",
+                    "the policy version changed during a prefetch; its answers are not kept"
+                );
+                return;
             }
             let stage = stages.of(analysis.as_ref());
             for ((securable, privilege), allow) in asked.into_iter().zip(answers).take(MEMO_LIMIT) {

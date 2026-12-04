@@ -32,6 +32,9 @@ enum Mode {
     /// The first call answers by the rule under the version; every later call denies everything
     /// under the next version (a revocation between the stage's prefetch and its checks).
     Revoke,
+    /// Answer by the rule; a call that asks about a table named `old` reports the version, every
+    /// other call the next one.
+    OldTable,
 }
 
 struct Fake {
@@ -76,7 +79,7 @@ impl AccessPolicyService for Fake {
             })
             .collect();
         match self.mode {
-            Mode::Rule | Mode::Moving => {}
+            Mode::Rule | Mode::Moving | Mode::OldTable => {}
             Mode::Revoke => {
                 if self.calls.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                     decisions.fill(pb::Decision::Deny.into());
@@ -100,6 +103,17 @@ impl AccessPolicyService for Fake {
         let policy_version = match self.mode {
             Mode::Moving => self.version + call,
             Mode::Revoke if call > 0 => self.version + 1,
+            Mode::OldTable
+                if message.items.iter().any(|i| {
+                    matches!(
+                        i.securable.as_ref().and_then(|s| s.kind.as_ref()),
+                        Some(pb::securable::Kind::Table(t)) if t.name == "old"
+                    )
+                }) =>
+            {
+                self.version
+            }
+            Mode::OldTable => self.version + 1,
             _ => self.version,
         };
         Ok(tonic::Response::new(pb::CheckResponse {
@@ -321,6 +335,23 @@ async fn a_large_prefetch_is_split_into_calls_of_the_cap() {
 }
 
 #[tokio::test]
+async fn a_prefetch_asks_no_more_pairs_than_the_memo_keeps() {
+    let s = serve(Mode::Rule, None).await;
+    let policy = s.access.policy();
+    let items: Vec<_> = (0..MEMO_LIMIT + 5)
+        .map(|i| (table(&format!("t{i}")), Privilege::Select))
+        .collect();
+    policy.prefetch(&ana(), &items).await;
+    let asked: usize = s.requests().iter().map(|(r, _)| r.items.len()).sum();
+    assert_eq!(asked, MEMO_LIMIT);
+    // A pair past the bound is asked alone.
+    let before = s.access.calls();
+    let (last, privilege) = items.last().cloned().unwrap();
+    policy.check(&ana(), &last, privilege).await.unwrap();
+    assert_eq!(s.access.calls(), before + 1);
+}
+
+#[tokio::test]
 async fn every_failure_is_a_denial() {
     for mode in [Mode::Short, Mode::Unknown, Mode::Slow, Mode::Fail] {
         let s = serve(mode, None).await;
@@ -460,6 +491,87 @@ async fn a_version_change_drops_the_outside_prefetch() {
     assert!(!allowed(&d), "{d:?}");
     assert_eq!(s.requests().len(), 3, "the check asked the service itself");
     assert_eq!(policy.version().0, 42);
+}
+
+/// Review 8976a61d1 (a): a `check` that finishes while a prefetch waits for the service records
+/// its version first; the prefetch's answer, under another version, then merges with it: the
+/// stage is mixed and the prefetched answers are not kept (they are never overwritten as one
+/// version).
+#[tokio::test]
+async fn a_check_during_a_prefetch_under_another_version_mixes_the_stage() {
+    use futures::FutureExt as _;
+    let s = serve(Mode::Moving, None).await;
+    let policy = s.access.policy();
+    let p = ana();
+    let items = [(table("a"), Privilege::Select)];
+    // The untrusted version is per analysis (outside one it is the service's).
+    AnalysisStage::scope(async {
+        let mut prefetch = policy.prefetch(&p, &items);
+        assert!(
+            (&mut prefetch).now_or_never().is_none(),
+            "the call is in flight"
+        );
+        // Each call answers under the next version, so the check's and the prefetch's differ.
+        let b = policy
+            .check(&p, &table("b"), Privilege::Select)
+            .await
+            .unwrap();
+        assert!(allowed(&b), "{b:?}");
+        prefetch.await;
+        assert_eq!(s.access.calls(), 2);
+        let v = policy.version();
+        assert_ne!(
+            v.0 & (1 << 63),
+            0,
+            "a stage with two versions is untrusted: {v:?}"
+        );
+        // The prefetched answer was not kept: the check asks the service.
+        policy
+            .check(&p, &table("a"), Privilege::Select)
+            .await
+            .unwrap();
+        assert_eq!(s.access.calls(), 3, "the prefetch's answers were dropped");
+    })
+    .await;
+}
+
+/// A prefetch that answers under the stage's latest version keeps no allow once the stage is
+/// already mixed: two checks during the prefetch saw two versions, and a later check of a
+/// prefetched pair asks the service rather than take the prefetch's answer.
+#[tokio::test]
+async fn a_prefetch_into_a_mixed_stage_keeps_no_answer() {
+    use futures::FutureExt as _;
+    let s = serve(Mode::OldTable, None).await;
+    let policy = s.access.policy();
+    let p = ana();
+    let items = [(table("a"), Privilege::Select)];
+    // The untrusted version is per analysis (outside one it is the service's).
+    AnalysisStage::scope(async {
+        let mut prefetch = policy.prefetch(&p, &items);
+        assert!(
+            (&mut prefetch).now_or_never().is_none(),
+            "the call is in flight"
+        );
+        // `old` reports the version, `b` the next one: the stage is mixed under the next version.
+        policy
+            .check(&p, &table("old"), Privilege::Select)
+            .await
+            .unwrap();
+        policy
+            .check(&p, &table("b"), Privilege::Select)
+            .await
+            .unwrap();
+        // The prefetch reports the next version too, the one the stage saw last.
+        prefetch.await;
+        assert_eq!(s.access.calls(), 3);
+        assert_ne!(policy.version().0 & (1 << 63), 0, "the stage is mixed");
+        policy
+            .check(&p, &table("a"), Privilege::Select)
+            .await
+            .unwrap();
+        assert_eq!(s.access.calls(), 4, "the prefetch's answers were dropped");
+    })
+    .await;
 }
 
 /// Checks that all report one version keep the version trusted.

@@ -45,7 +45,6 @@ enum Next {
 
 pub(crate) struct TextDecoder {
     source: Source,
-    o: TextOptions,
     outs: Vec<Out>,
     column: Column,
     schema: SchemaRef,
@@ -121,7 +120,6 @@ impl TextDecoder {
             });
         Ok(Self {
             source,
-            o: opts,
             outs,
             column,
             schema,
@@ -165,7 +163,7 @@ impl TextDecoder {
                         } else {
                             &bytes[..]
                         };
-                        let line = self.o.charset.decode(bytes).into_owned();
+                        let line = String::from_utf8_lossy(bytes).into_owned();
                         return Ok(Next::Row(line));
                     }
                 },
@@ -179,7 +177,7 @@ impl TextDecoder {
                         }
                         match reader.take() {
                             Some(bytes) => {
-                                *text = Some(self.o.charset.decode(&bytes).into_owned());
+                                *text = Some(String::from_utf8_lossy(&bytes).into_owned());
                                 *pos = 0;
                             }
                             None => return Ok(Next::End),
