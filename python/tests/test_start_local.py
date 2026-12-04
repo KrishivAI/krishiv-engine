@@ -180,3 +180,39 @@ def test_stopping_clients_skips_dead_weak_proxies(monkeypatch: pytest.MonkeyPatc
     assert bare.is_closed
     assert not other.is_closed
     assert held
+
+
+def test_stopping_clients_without_pyspark_or_with_a_foreign_builder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QA2-5: no Connect client module, or one without ``SparkConnectClient``, stops nothing;
+    a client whose builder raises on ``endpoint`` is left alone and does not fail the stop."""
+    import types
+
+    from krishiv import _local
+
+    monkeypatch.delitem(sys.modules, "pyspark.sql.connect.client.core", raising=False)
+    monkeypatch.delitem(sys.modules, "pyspark.sql.connect.session", raising=False)
+    _local._stop_clients_of(4711)  # pyspark never imported: returns at once
+
+    core = types.ModuleType("pyspark.sql.connect.client.core")
+    monkeypatch.setitem(sys.modules, "pyspark.sql.connect.client.core", core)
+    _local._stop_clients_of(4711)  # a module without the client type: returns at once
+
+    class Foreign:
+        @property
+        def endpoint(self) -> str:
+            raise RuntimeError("not a Connect builder")
+
+    class Client:
+        def __init__(self) -> None:
+            self._builder = Foreign()
+            self.is_closed = False
+
+        def close(self) -> None:
+            self.is_closed = True
+
+    setattr(core, "SparkConnectClient", Client)  # noqa: B010
+    foreign = Client()
+    _local._stop_clients_of(4711)  # no session module: bare clients only
+    assert not foreign.is_closed
