@@ -1304,6 +1304,9 @@ fn encode_settings(
         ),
         chunk_size,
         time_zone: conf.get("spark.sql.session.timeZone").map(Arc::from),
+        time_type: conf
+            .get(krishiv_common::config::TIME_TYPE_ENABLED)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
     }
 }
 
@@ -1573,6 +1576,7 @@ async fn produce(
     let mut first = sender.response(None);
     first.schema = Some(schema_response);
     sender.send(first).await?;
+    arrow::check_time_gate(schema, settings)?;
     #[cfg(test)]
     hooks::encoding(sender.op.id().as_str());
     let mut stream: RecordBatchStream = df.execute_stream_boxed().await?;

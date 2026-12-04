@@ -27,6 +27,7 @@ fn settings(max_rows: Option<usize>, max_bytes: usize) -> EncodeSettings {
         compression: None,
         chunk_size: None,
         time_zone: None,
+        time_type: false,
     }
 }
 

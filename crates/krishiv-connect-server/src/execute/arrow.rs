@@ -49,6 +49,34 @@ pub struct EncodeSettings {
     /// The session time zone timestamps are labelled with; `None` keeps the
     /// engine's label.
     pub time_zone: Option<Arc<str>>,
+    /// `spark.sql.timeType.enabled`: a result may carry `TIME` ([`check_time_gate`]).
+    pub time_type: bool,
+}
+
+/// Spark refuses to send a result with a `TIME` column, at any depth, while
+/// `spark.sql.timeType.enabled` is off (4.2.0 and 4.3.0 over Connect; the
+/// schema, `count` and `show` of such a result are answered).
+///
+/// # Errors
+/// `UNSUPPORTED_TIME_TYPE`.
+pub fn check_time_gate(schema: &Schema, settings: &EncodeSettings) -> Result<(), KrishivError> {
+    if !settings.time_type && schema.fields().iter().any(|f| has_time(f.data_type())) {
+        return Err(krishiv_common::error::UnsupportedTimeType {}.into());
+    }
+    Ok(())
+}
+
+fn has_time(t: &ArrowType) -> bool {
+    match t {
+        ArrowType::Time32(_) | ArrowType::Time64(_) => true,
+        ArrowType::List(f)
+        | ArrowType::LargeList(f)
+        | ArrowType::FixedSizeList(f, _)
+        | ArrowType::Map(f, _) => has_time(f.data_type()),
+        ArrowType::Struct(fields) => fields.iter().any(|f| has_time(f.data_type())),
+        ArrowType::Dictionary(_, values) => has_time(values),
+        _ => false,
+    }
 }
 
 /// The Arrow type Spark sends for a column held as `t`.
