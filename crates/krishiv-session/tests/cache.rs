@@ -1117,3 +1117,19 @@ fn extended_explain_names_the_cached_plan_as_spark_does_in_each_section() {
     assert!(!physical.contains("InMemoryRelation"), "{text}");
     assert!(!text.contains("__krishiv_cache"), "{text}");
 }
+
+/// Spark 4.2.0 `EXPLAIN FORMATTED` over a filled cache: the node is `InMemoryTableScan`, in the
+/// outline and in its detail block, and `Arguments:` lists what it reads, not a node name.
+#[test]
+fn formatted_explain_names_the_cache_scan_node_as_spark_does() {
+    let s = int_session(vec![1, 2]);
+    let df = s.table("t").cache();
+    let _ = block_on(df.collect()).unwrap();
+    let text = block_on(df.explain(krishiv_session::ExplainMode::Formatted)).unwrap();
+    assert!(text.contains("InMemoryTableScan (1)\n"), "{text}");
+    assert!(
+        text.contains("(1) InMemoryTableScan\nArguments: ["),
+        "{text}"
+    );
+    assert!(!text.contains("__krishiv_cache"), "{text}");
+}

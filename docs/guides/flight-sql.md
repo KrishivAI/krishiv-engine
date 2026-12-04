@@ -56,7 +56,7 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
 | What a client does | What happens | Use instead |
 |---|---|---|
 | Bulk ingestion (`CommandStatementIngest`; ADBC `adbc_ingest`) | refused with `UNIMPLEMENTED` | `INSERT` with a prepared statement, or write files and load them with SQL |
-| JDBC `executeUpdate` or `executeBatch` of an `INSERT` | the rows are written, but the update count is `0` (`[0]` for a batch) | count the rows with a query |
+| JDBC `executeUpdate` or `executeBatch` of an `INSERT` | the rows are written, but the update count is `0` (`[0]` for a batch) | none: no client call returns the count. To learn it, count the rows of the source query before the `INSERT` (a separate read: it differs if the source changes in between) |
 | ADBC `adbc_get_objects` with temporary views | the views are not listed (the JDBC driver lists them) | `SHOW TABLES` |
 | Reading a year-month interval result with pyarrow | pyarrow raises `KeyError: 21`: it has no type for it | cast the column to `STRING` in the query |
 | Any other Flight SQL command or action, such as transactions or Substrait plans | refused with `UNIMPLEMENTED` | send SQL text |

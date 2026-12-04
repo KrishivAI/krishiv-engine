@@ -460,7 +460,11 @@ impl DataFrame {
                             .into_iter()
                             .map(|s| s.table)
                             .collect();
-                    (optimized, physical.explain_all(), scanned)
+                    let mut tree = physical.explain_all();
+                    if substituted.is_some() {
+                        in_memory_scans(&mut tree);
+                    }
+                    (optimized, tree, scanned)
                 }
                 Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
                 Err(e) => return Err(e),
@@ -780,6 +784,24 @@ fn f64_to_u64(v: f64) -> u64 {
     )]
     let n = v.max(0.0).min(u64::MAX as f64) as u64;
     n
+}
+
+/// Names the physical scans of hidden cache snapshots `InMemoryTableScan`, with what they read as
+/// their detail, so that `FORMATTED` shows Spark's node too.
+fn in_memory_scans(node: &mut ExplainNode) {
+    if let Some(at) = node
+        .detail
+        .to_ascii_lowercase()
+        .find(crate::cache::CACHE_PREFIX)
+    {
+        let rest = &node.detail[at..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        node.detail = rest[end..].trim_start().to_owned();
+        "InMemoryTableScan".clone_into(&mut node.name);
+    }
+    node.children.iter_mut().for_each(in_memory_scans);
 }
 
 /// Renames the scans of hidden cache snapshots (`__krishiv_cache_<n>`) in a rendered plan to
