@@ -8,8 +8,9 @@ use arrow_array::{ArrayRef, BooleanArray, Int32Array, Int64Array, RecordBatch, U
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_io::key_bounds::KeyBoundsRefusal;
 use krishiv_io::{
-    CmpOp, Collation, ColumnPath, FieldMapping, FileFormat, FileRef, FormatOptions, IoConfig,
-    IoContext, IoScheduler, PushdownExpr, ScalarValue, ScanOptions, StoreId,
+    CmpOp, Collation, ColumnPath, FieldMapping, FileFormat, FileRef, FilterId, FilterSnapshot,
+    FormatOptions, IoConfig, IoContext, IoScheduler, KeyFilterBuilder, KeyFilterOptions,
+    PushdownExpr, RuntimeFilter, ScalarValue, ScanOptions, StoreId,
 };
 use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};
 use object_store::memory::InMemory;
@@ -19,7 +20,8 @@ use object_store::{ObjectStore, ObjectStoreExt};
 use super::FileScan;
 use crate::operator::Source;
 use crate::operators::{
-    BoundsRefusal, FnPredicate, PushedFilter, ScanPushdowns, SortedBounds, SortedBoundsTarget,
+    BoundsRefusal, FnPredicate, PushedFilter, RuntimeFilters, ScanPushdowns, SortedBounds,
+    SortedBoundsTarget,
 };
 use crate::{
     ExecConfig, ExecutorConfig, OperatorId, QueryContext, QueryId, TaskContext, TokioExecutor,
@@ -79,6 +81,8 @@ struct Case<'a> {
     null: Option<i64>,
     /// Each file's value of a partition column `p` (`p=<v>` directories).
     partitions: Option<&'a [i64]>,
+    /// The scan's runtime filters.
+    dynamic: RuntimeFilters,
 }
 
 impl<'a> Case<'a> {
@@ -95,6 +99,7 @@ impl<'a> Case<'a> {
             filters: Vec::new(),
             null: None,
             partitions: None,
+            dynamic: RuntimeFilters::default(),
         }
     }
 }
@@ -190,6 +195,7 @@ fn filled(case: Case<'_>) -> Arc<SortedBounds> {
         .source(ScanPushdowns {
             mapping: case.mapping,
             filters: case.filters,
+            dynamic: case.dynamic,
             sorted_bounds: Some(SortedBoundsTarget {
                 column: ColumnPath::new(case.column),
                 cell: Arc::clone(&cell),
@@ -303,6 +309,29 @@ fn a_dropped_partition_leaves_its_files_out() {
     let mut case = Case::new(&[&[1, 5], &[2, 6]], 2);
     case.partitions = Some(&[1, 2]);
     case.filters = vec![partition_equals(1)];
+    assert_eq!(
+        filled(case).bounds().map(|b| b.ranges().to_vec()),
+        Some(vec![(1, 5)])
+    );
+}
+
+#[test]
+fn a_runtime_filter_on_the_partition_leaves_its_files_out() {
+    // The same interleaving files; a published runtime filter on `p`
+    // keeping only 1 drops the second file, so the proof holds.
+    let mut case = Case::new(&[&[1, 5], &[2, 6]], 2);
+    case.partitions = Some(&[1, 2]);
+    let filter = Arc::new(RuntimeFilter::new(
+        FilterId(1),
+        ColumnPath::new("p"),
+        DataType::Int64,
+    ));
+    let mut keys = KeyFilterBuilder::new(DataType::Int64, KeyFilterOptions::default())
+        .unwrap_or_else(|| unreachable!("int64"));
+    keys.add(&Int64Array::from(vec![1]), None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    filter.publish(FilterSnapshot::Final(Arc::new(keys.finish())));
+    case.dynamic = RuntimeFilters::new(vec![filter]);
     assert_eq!(
         filled(case).bounds().map(|b| b.ranges().to_vec()),
         Some(vec![(1, 5)])
