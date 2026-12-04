@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 
-use super::tests::{options, read, rows_of};
+use krishiv_common::error::ErrorClass;
+
+use super::tests::{classes_of, options, read, rows_of};
 use crate::request::ScanRequest;
 
 const GOLDEN: &str =
@@ -165,6 +167,43 @@ fn a_scalar_that_does_not_convert_in_a_list_skips_the_list_as_spark_does() {
                 got[0][0].as_deref() == Some("1"),
                 kept,
                 "{multi} {record:?}"
+            );
+        }
+    }
+}
+
+/// A `FAILFAST` read of a record holding a string that cannot be decoded and
+/// a member that does not convert keeps that member's cause, as Spark 4.3.0
+/// (`badRecordException.orElse`): the replay leaves the member to its column.
+#[test]
+fn a_member_that_does_not_convert_keeps_its_cause_under_failfast() {
+    use ErrorClass::{
+        CannotParseJsonField, FailedReadFileNoHint, MalformedRecordInParsingWithoutSuggestion,
+    };
+    let columns: SchemaRef = Arc::new(Schema::new(vec![
+        Field::new("a", DataType::Int64, true),
+        Field::new("t", DataType::Utf8View, true),
+        Field::new("_corrupt_record", DataType::Utf8View, true),
+    ]));
+    // `ED A0 80` is not UTF-8; Jackson skips it without decoding.
+    let records: [&[u8]; 2] = [
+        b"{\"a\":\"w\",\"u\":\"\xED\xA0\x80\"}",
+        b"{\"a\":\"w\",\"u\":\"\xED\xA0\x80\",\"t\":\"k\"}",
+    ];
+    for multi_line in [false, true] {
+        let o = options(&serde_json::json!({"mode": "FAILFAST", "multiLine": multi_line}));
+        for record in records {
+            let e =
+                read(record, &o, &ScanRequest::all(Arc::clone(&columns))).expect_err("failfast");
+            assert_eq!(
+                classes_of(&e),
+                [
+                    FailedReadFileNoHint,
+                    MalformedRecordInParsingWithoutSuggestion,
+                    CannotParseJsonField
+                ],
+                "{} multiLine {multi_line}",
+                String::from_utf8_lossy(record)
             );
         }
     }

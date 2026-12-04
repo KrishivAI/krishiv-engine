@@ -1479,9 +1479,6 @@ impl JsonDecoder {
             let Some(r) = replay::record(fields, column, &converts) else {
                 return Ok(None);
             };
-            if r.partial {
-                bad = Some(None);
-            }
             Some(r)
         } else {
             None
@@ -1531,6 +1528,11 @@ impl JsonDecoder {
                     }
                 }
             });
+        }
+        // A partial replay makes the record malformed; a column's own cause,
+        // when one gave it, comes first (Spark's `badRecordException.orElse`).
+        if bad.is_none() && replay.as_ref().is_some_and(|r| r.partial) {
+            bad = Some(None);
         }
         Ok(Some((vals, bad)))
     }

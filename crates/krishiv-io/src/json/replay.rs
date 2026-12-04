@@ -402,7 +402,9 @@ impl<'v> Jackson<'v> {
                 && let Some(m) = r.members.get_mut(n)
             {
                 *m = match got {
-                    Ok(()) | Err(Fault::Partial) if in_place(self, n) => Member::Read,
+                    // A scalar that does not convert is read in place, so the
+                    // column's own conversion gives the record its cause.
+                    Ok(()) | Err(Fault::Partial | Fault::Conv) if in_place(self, n) => Member::Read,
                     _ => Member::Null,
                 };
             }
