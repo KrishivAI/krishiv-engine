@@ -39,6 +39,8 @@ impl Session {
     ) -> Result<Option<TableName>, KrishivError> {
         if self.session_qualifier()
             && let Some(view) = crate::catalog::session_view_name(parts)
+            // A hidden name or a global view's key is never written behind the qualifier.
+            && !crate::catalog::is_reserved_view_name(view)
             && self
                 .state
                 .catalog
@@ -356,8 +358,10 @@ impl Session {
             _ => return None,
         };
         let case_sensitive = self.query_env().analysis.conf.case_sensitive;
-        (self.session_qualifier() && self.state.catalog.exists(view, case_sensitive))
-            .then_some(view)
+        (self.session_qualifier()
+            && !crate::catalog::is_reserved_view_name(view)
+            && self.state.catalog.exists(view, case_sensitive))
+        .then_some(view)
     }
 
     /// `REQUIRES_SINGLE_PART_NAMESPACE` for a `system.x.table` name that is no temporary view.

@@ -1049,6 +1049,7 @@ impl Session {
             && self.session_qualifier()
             && crate::system::is_system(&t.catalog)
             && matches!(t.namespace.as_slice(), [n] if n.eq_ignore_ascii_case("session"))
+            && !crate::catalog::is_reserved_view_name(&t.name)
             && self.is_temp_name(&t.name, env)
     }
 

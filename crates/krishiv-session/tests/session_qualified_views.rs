@@ -499,6 +499,21 @@ fn a_reserved_name_is_a_missing_table_behind_the_session_qualifier() {
         let sql = format!("SELECT * FROM {qualifier}.`\u{1}global_temp\u{1}g`");
         assert_eq!(class(&s, &sql), "TABLE_OR_VIEW_NOT_FOUND", "{qualifier}");
     }
+    // A command takes such a name for no temporary view either: nothing is dropped.
+    let pin = "__krishiv_snapshot_1";
+    for name in ["\u{1}global_temp\u{1}g", pin] {
+        for if_exists in ["", "IF EXISTS "] {
+            let sql = format!("DROP VIEW {if_exists}session.`{name}`");
+            if if_exists.is_empty() {
+                assert_eq!(class(&s, &sql), "TABLE_OR_VIEW_NOT_FOUND", "{sql}");
+            } else {
+                rows(&s, &sql).unwrap();
+            }
+            let sql = format!("DROP VIEW {if_exists}system.session.`{name}`");
+            assert_eq!(class(&s, &sql), "KRISHIV_RESERVED_NAME", "{sql}");
+        }
+    }
+    assert_eq!(rows(&s, "SELECT * FROM global_temp.g").unwrap(), [5]);
 }
 
 #[test]
