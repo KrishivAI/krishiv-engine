@@ -272,6 +272,34 @@ async fn drain(mut s: Responses) -> Read {
     Read { responses, end }
 }
 
+/// Where a reattach loop that never ended stands: whether the producer
+/// stopped (`produced` stands still, the state is `Running`) or the streams
+/// do not carry what was produced.
+fn progress(run: &Running, op: &str, got: &[pb::ExecutePlanResponse], empty: usize) -> String {
+    let rows = got.iter().rev().find_map(|r| match &r.response_type {
+        Some(ResponseType::ArrowBatch(b)) => Some(b.start_offset.unwrap_or(0) + b.row_count),
+        _ => None,
+    });
+    let server = run.entry().operations().get(op).map_or_else(
+        || "no live operation".to_owned(),
+        |o| {
+            let replay = o.replay();
+            let produced = replay.produced();
+            std::thread::sleep(Duration::from_secs(1));
+            format!(
+                "state {:?}, {produced} responses produced ({} one second later), {} bytes buffered",
+                o.state(),
+                replay.produced(),
+                replay.bytes()
+            )
+        },
+    );
+    format!(
+        "{} responses reattached, up to row {rows:?}, the last {empty} streams empty; {server}",
+        got.len()
+    )
+}
+
 /// Reattaches after `last` until `ResultComplete`, as the stock client
 /// does; returns every response and how many streams it took.
 async fn reattach_to_end(
@@ -281,9 +309,15 @@ async fn reattach_to_end(
 ) -> (Vec<pb::ExecutePlanResponse>, usize) {
     let mut all = Vec::new();
     let mut streams = 0;
+    // The streams since the last one that gave a response.
+    let mut empty = 0;
     loop {
         streams += 1;
-        assert!(streams < 1000, "the client never got ResultComplete");
+        assert!(
+            streams < 1000,
+            "the client never got ResultComplete: {}",
+            progress(run, op, &all, empty)
+        );
         let s = stream(
             &run.channel,
             "ReattachExecute",
@@ -296,6 +330,9 @@ async fn reattach_to_end(
         let done = read.responses.iter().any(is_complete);
         if let Some(r) = read.responses.last() {
             last = Some(r.response_id.clone());
+            empty = 0;
+        } else {
+            empty += 1;
         }
         all.extend(read.responses);
         if done {
