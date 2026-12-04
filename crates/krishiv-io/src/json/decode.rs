@@ -1328,22 +1328,31 @@ impl JsonDecoder {
                         }
                         let shown = self.o.mode == Mode::FailFast
                             || self.outs.iter().any(|o| matches!(o, Out::Corrupt));
-                        // The text and the marks of a malformed file are
-                        // reserved before they are built: a step without
-                        // ranges has the framework ask for them.
+                        // The decoded text (with the marks of a malformed
+                        // file) and the shown text are reserved before they
+                        // are built, beside the bytes: a step without ranges
+                        // has the framework ask for them.
                         match planned {
                             Plan::Unknown => {
-                                let size = reader.whole().and_then(|bytes| {
+                                let size = reader.whole().map(|bytes| {
                                     let (charset, body) = self.o.whole_file(bytes);
-                                    let size = WholeText::malformed_size(&self.o, charset, body)?;
-                                    let raw = if shown {
+                                    let malformed =
+                                        WholeText::malformed_size(&self.o, charset, body);
+                                    // The shown text is built unless it is
+                                    // the decoded text (`same` below).
+                                    let same = charset == Charset::Utf8
+                                        && body.len() == bytes.len()
+                                        && malformed.is_none();
+                                    let raw = if shown && !same {
                                         Charset::Utf8.decoded_len(bytes)
                                     } else {
                                         0
                                     };
-                                    Some(size.saturating_add(raw))
+                                    malformed
+                                        .unwrap_or_else(|| charset.decoded_len(body))
+                                        .saturating_add(raw)
                                 });
-                                if let Some(size) = size {
+                                if let Some(size) = size.filter(|s| *s > 0) {
                                     *planned = Plan::Asked(size);
                                     return Ok(Next::Reserve);
                                 }

@@ -230,7 +230,7 @@ pub(super) fn classes_of(e: &KrishivError) -> Vec<ErrorClass> {
         .collect()
 }
 
-fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
+pub(super) fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
     let sched = IoScheduler::new(IoConfig::default());
     let store = Arc::new(object_store::memory::InMemory::new());
     let id = StoreId::new("memory://json");
