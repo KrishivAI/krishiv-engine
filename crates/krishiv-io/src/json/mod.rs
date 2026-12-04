@@ -140,6 +140,8 @@ impl FileFormat for JsonFormat {
 }
 
 #[cfg(test)]
+mod charset_tests;
+#[cfg(test)]
 mod corrupt_tests;
 #[cfg(test)]
 mod count_tests;

@@ -315,6 +315,22 @@ fn the_catalog_api_never_lists_embedded_namespaces_as_a_declared_catalogs() {
         [("spark_catalog".to_owned(), "default".to_owned())]
     );
     assert_eq!(class(block_on(c.list_tables(None, None))), unsupported);
+    // A name of several parts is the current declared catalog's too, as `USE NAMESPACE a.b` reads
+    // it, and a declared catalog's name leads at every length.
+    for name in ["a.b", "a.b.c", "lake.a.b"] {
+        assert_eq!(class(block_on(c.get_database(name))), unsupported, "{name}");
+        assert_eq!(
+            class(block_on(c.list_functions_in(Some(name), None))),
+            unsupported,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        class(block_on(async {
+            s.sql("USE NAMESPACE a.b").await?.collect().await
+        })),
+        unsupported
+    );
     for name in ["default", "lake.db"] {
         assert_eq!(class(block_on(c.get_database(name))), unsupported, "{name}");
         assert_eq!(
@@ -332,6 +348,21 @@ fn the_catalog_api_never_lists_embedded_namespaces_as_a_declared_catalogs() {
         assert_eq!(class(block_on(c.get_table(name))), unsupported, "{name}");
         assert_eq!(class(block_on(c.table_exists(name))), unsupported, "{name}");
     }
+    // A nested name under `spark_catalog` is the session catalog's refusal whatever the current
+    // catalog is (Spark 4.2.0).
+    for name in ["spark_catalog.a.b", "SPARK_CATALOG.a.b.c"] {
+        for e in [
+            class(block_on(c.list_tables(Some(name), None))),
+            class(block_on(c.list_functions_in(Some(name), None))),
+        ] {
+            assert_eq!(
+                e, "NESTED_DATABASE_UNSUPPORTED_BY_V1_SESSION_CATALOG",
+                "{name}"
+            );
+        }
+    }
+    assert!(block_on(c.list_tables(Some("spark_catalog.default"), None)).is_ok());
+    assert!(block_on(c.list_functions_in(Some("spark_catalog.default"), Some("abs"))).is_ok());
     // Qualified with `spark_catalog`, the embedded namespace and table are its own.
     let d = block_on(c.get_database("spark_catalog.default")).unwrap();
     assert_eq!(d.catalog, "spark_catalog");
