@@ -158,6 +158,8 @@ mod profile_tests;
 #[cfg(test)]
 mod spark_text_tests;
 #[cfg(test)]
+mod split_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod time_tests;
