@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the `VARIANT` annotation read check against Spark 4.2.0's
-//! messages (probe logs of the p4-1 lane, `tests/scripts/variant_parquet_read.scala`).
+//! messages (`tests/fixtures/parquet/variant/annotation-reads-4.2.0.txt`, written by
+//! `tests/scripts/variant_parquet_annotation.scala`).
 
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Fields, Schema};
 use krishiv_common::error::ErrorClass;
-use parquet::basic::{LogicalType, Repetition, Type as PhysicalType, VariantType};
+use parquet::basic::{ConvertedType, LogicalType, Repetition, Type as PhysicalType, VariantType};
 use parquet::schema::types::{SchemaDescriptor, Type, TypePtr};
 
 use super::{Step, annotated_groups, check};
@@ -163,7 +164,7 @@ fn a_struct_over_a_variant_is_refused_as_spark_prints_it() {
         "Invalid Spark read type: expected required group v (VARIANT(1)) {\n  required binary \
          value;\n} to be variant type but found STRUCT<value: BINARY>"
     );
-    // Both fields selected (Spark 4.1.0's probe), in the read schema's order.
+    // Both fields selected (annotation-reads-4.1.0.txt), in the read schema's order.
     let requested = Schema::new(vec![Field::new(
         "V",
         bin_struct(&["metadata", "value"]),
@@ -232,4 +233,108 @@ fn nested_list_and_map_variants_are_checked() {
 fn columns_not_read_are_not_checked() {
     let requested = Schema::new(vec![Field::new("k", DataType::Int64, true)]);
     check(&annotated_groups(&descr()), &requested, false).unwrap();
+}
+
+/// Spark's own text for fields the file lacks, from the golden file.
+#[test]
+fn fields_missing_from_the_file_print_as_spark_converts_them() {
+    let golden = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/parquet/variant/annotation-reads-4.2.0.txt"),
+    )
+    .unwrap();
+    let line = golden
+        .lines()
+        .find(|l| {
+            l.starts_with(
+                "spark-4.2.0-written | ignore=false | k BIGINT, v STRUCT<value: BINARY, t:",
+            )
+        })
+        .unwrap();
+    let want = line
+        .split_once("[_LEGACY_ERROR_TEMP_3071]: ")
+        .unwrap()
+        .1
+        .replace("\\n", "\n");
+    let f = |n: &str, t: DataType| Field::new(n, t, true);
+    let us = arrow_schema::TimeUnit::Microsecond;
+    let v = DataType::Struct(Fields::from(vec![
+        f("value", DataType::Binary),
+        f("t", DataType::Timestamp(us, Some("UTC".into()))),
+        f("n", DataType::Timestamp(us, None)),
+        f("d", DataType::Decimal128(9, 2)),
+        f("e", DataType::Decimal128(18, 4)),
+        f("f", DataType::Decimal128(38, 6)),
+        f("o", DataType::Date32),
+        f(
+            "a",
+            DataType::List(Arc::new(Field::new("element", DataType::Int32, true))),
+        ),
+        Field::new_map(
+            "m",
+            "key_value",
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Int32, true),
+            false,
+            true,
+        ),
+        f(
+            "r",
+            DataType::Struct(Fields::from(vec![f("y", DataType::Int32)])),
+        ),
+    ]));
+    let requested = Schema::new(vec![Field::new("v", v, true)]);
+    let msg = message(check(&annotated_groups(&descr()), &requested, false).unwrap_err());
+    assert_eq!(msg, want);
+}
+
+#[test]
+fn decimals_take_the_fewest_bytes() {
+    // `Decimal.minBytesForPrecision`.
+    assert_eq!(
+        [19, 20, 21, 28, 38].map(super::decimal_bytes),
+        [9, 9, 9, 12, 16]
+    );
+}
+
+#[test]
+fn converted_types_print_as_their_logical_types() {
+    let leaf = |physical, converted| {
+        Type::primitive_type_builder("x", physical)
+            .with_converted_type(converted)
+            .with_precision(if converted == ConvertedType::DECIMAL {
+                9
+            } else {
+                -1
+            })
+            .with_scale(if converted == ConvertedType::DECIMAL {
+                2
+            } else {
+                -1
+            })
+            .build()
+            .unwrap()
+    };
+    for (physical, converted, want) in [
+        (PhysicalType::INT32, ConvertedType::INT_8, "INTEGER(8,true)"),
+        (
+            PhysicalType::INT64,
+            ConvertedType::TIMESTAMP_MICROS,
+            "TIMESTAMP(MICROS,true)",
+        ),
+        (PhysicalType::INT32, ConvertedType::DECIMAL, "DECIMAL(9,2)"),
+        (PhysicalType::BYTE_ARRAY, ConvertedType::UTF8, "STRING"),
+    ] {
+        assert_eq!(
+            super::annotation(&leaf(physical, converted)).as_deref(),
+            Some(want)
+        );
+    }
+}
+
+/// Spark lower-cases names (`Locale.ROOT`), not only their ASCII letters.
+#[test]
+fn names_fold_as_the_schema_mapper_folds_them() {
+    assert!(super::same_name("\u{c9}t\u{e9}", "\u{e9}T\u{c9}", false));
+    assert!(!super::same_name("\u{c9}", "\u{e9}", true));
 }

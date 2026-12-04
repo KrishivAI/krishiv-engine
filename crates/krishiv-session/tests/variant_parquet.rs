@@ -557,8 +557,9 @@ fn read_as(file: &str, ddl: &str, ignore: bool) -> String {
     }
 }
 
-/// V-A read side, as Spark 4.1.0 and 4.2.0 read it (probe of 2026-12-01,
-/// lane p4-1): a group annotated `VARIANT` reads only as a `variant`; a
+/// V-A read side, as Spark 4.1.0 and 4.2.0 read it
+/// (`annotation-reads-<version>.txt`, written by
+/// `tests/scripts/variant_parquet_annotation.scala`): a group annotated `VARIANT` reads only as a `variant`; a
 /// struct or string read schema there fails with `FAILED_READ_FILE.NO_HINT`
 /// caused by `_LEGACY_ERROR_TEMP_3071`, unless the session sets
 /// `spark.sql.parquet.ignoreVariantAnnotation`. A file without the
@@ -619,7 +620,7 @@ fn a_non_variant_read_of_an_annotated_group_fails_as_in_spark() {
     // A column the read schema leaves out is not checked.
     assert_eq!(read_as(ANNOTATED, "k BIGINT", false), "3 rows");
     // Spark reads the key from the session only: a read option of its name
-    // changes nothing (probe `ann struct opt-ignore`).
+    // changes nothing (the golden's `read option` line).
     let df = session()
         .read()
         .option("spark.sql.parquet.ignoreVariantAnnotation", "true")
@@ -628,4 +629,81 @@ fn a_non_variant_read_of_an_annotated_group_fails_as_in_spark() {
         .parquet([fixtures().join(ANNOTATED).to_str().unwrap().to_owned()]);
     let err = block_on(df.collect()).unwrap_err();
     assert_eq!(err.error_class().name(), "FAILED_READ_FILE.NO_HINT");
+}
+
+/// Spark's line for `file` with the key at `ignore` in `annotation-reads-<version>.txt`.
+fn golden_read(version: &str, file: &str, ignore: bool, what: &str) -> String {
+    let text = std::fs::read_to_string(fixtures().join(format!("annotation-reads-{version}.txt")))
+        .unwrap();
+    let prefix = format!("{file} | ignore={ignore} | {what} | ");
+    text.lines()
+        .find_map(|l| l.strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("no {prefix} in {version}"))
+        .to_owned()
+}
+
+/// Schema inference does not read `ignoreVariantAnnotation`: Spark 4.1.0 and
+/// 4.2.0 infer `variant` for an annotated group with or without Spark's
+/// schema in the footer, the key on or off (`ParquetFileFormat`'s converter
+/// does not get the session's value).
+#[test]
+fn inference_ignores_the_ignore_key_as_in_spark() {
+    for file in ["spark-4.2.0-written", "spark-4.2.0-no-spark-schema"] {
+        for ignore in [false, true] {
+            for version in ["4.1.0", "4.2.0"] {
+                assert_eq!(
+                    golden_read(version, file, ignore, "schema"),
+                    "k BIGINT,v VARIANT,s STRUCT<x: VARIANT>"
+                );
+            }
+            let s = session();
+            block_on(s.sql(&format!(
+                "SET spark.sql.parquet.ignoreVariantAnnotation = {ignore}"
+            )))
+            .unwrap();
+            let df = s.read().parquet([fixtures()
+                .join(format!("{file}.parquet"))
+                .to_str()
+                .unwrap()
+                .to_owned()]);
+            let batches = block_on(df.collect()).unwrap();
+            let schema = batches[0].schema();
+            let types: Vec<String> = schema
+                .fields()
+                .iter()
+                .map(|f| {
+                    krishiv_types::DataType::from_arrow(f.data_type())
+                        .unwrap()
+                        .sql()
+                })
+                .collect();
+            assert_eq!(
+                types,
+                ["BIGINT", "VARIANT", "STRUCT<x: VARIANT>"],
+                "{file} {ignore}"
+            );
+        }
+    }
+}
+
+/// Why the 4.0 profile writes no annotation: Spark 4.0.0 cannot open the
+/// annotated file Krishiv writes under the other profiles.
+#[test]
+fn spark_4_0_fails_on_the_annotated_file() {
+    assert!(
+        !variant_annotations(&fixtures().join("krishiv-written.parquet"))
+            .0
+            .is_empty()
+    );
+    for what in ["schema", "collect"] {
+        let got = golden_read("4.0.0", "krishiv-written", false, what);
+        assert!(
+            got.contains("[FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER] <- NullPointerException"),
+            "{got}"
+        );
+    }
+    assert_eq!(
+        golden_read("4.2.0", "krishiv-written", false, "collect"),
+        "300 rows"
+    );
 }

@@ -360,6 +360,8 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 - A `string` read of a variant group with no annotation, or of an annotated one with `ignoreVariantAnnotation` on,
   fails in Spark with an internal `ClassCastException` or `NullPointerException`; Krishiv fails with
   `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
+- An `array` of structs read over an annotated variant group fails in Spark with an internal `AssertionError` whether or
+  not `ignoreVariantAnnotation` is set; with it off, Krishiv fails with the error of any other non-variant read.
 
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 

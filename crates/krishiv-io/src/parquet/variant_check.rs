@@ -12,7 +12,7 @@
 //! Only by-name reads are checked (Spark's file sources); table formats that
 //! match by field id read through their own readers in Spark.
 
-use arrow_schema::{DataType, Schema};
+use arrow_schema::{DataType, Schema, TimeUnit as ArrowUnit};
 use krishiv_common::error::LegacyErrorTemp3071;
 use krishiv_types::DataType as SparkType;
 use parquet::basic::{ConvertedType, LogicalType, Repetition, TimeUnit, Type as PhysicalType};
@@ -101,7 +101,8 @@ fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         a == b
     } else {
-        a.eq_ignore_ascii_case(b)
+        // As `SchemaMapper` folds names.
+        a.to_lowercase() == b.to_lowercase()
     }
 }
 
@@ -168,8 +169,8 @@ pub(super) fn check(
 /// `t` as parquet-java's `Type.toString` prints it, clipped to `read` as
 /// Spark's `ParquetReadSupport.clipParquetType` clips it: a group read as a
 /// struct keeps the struct's fields in its order (a field the file lacks
-/// is printed as Spark converts it, when it is a simple type); anything
-/// else is printed whole.
+/// is printed as Spark converts it, [`converted`]); anything else is printed
+/// whole.
 fn render(t: &Type, read: Option<&DataType>, case_sensitive: bool, indent: &str, out: &mut String) {
     let info = t.get_basic_info();
     out.push_str(indent);
@@ -188,7 +189,7 @@ fn render(t: &Type, read: Option<&DataType>, case_sensitive: bool, indent: &str,
         out.push(' ');
         out.push_str(t.name());
     }
-    if let Some(a) = annotation(info.logical_type_ref(), info.converted_type()) {
+    if let Some(a) = annotation(t) {
         out.push_str(&format!(" ({a})"));
     }
     if info.has_id() {
@@ -207,11 +208,7 @@ fn render(t: &Type, read: Option<&DataType>, case_sensitive: bool, indent: &str,
                     .find(|c| same_name(c.name(), f.name(), case_sensitive))
                 {
                     Some(c) => member(c, Some(f.data_type()), case_sensitive, &inner, out),
-                    None => {
-                        if let Some(p) = converted(f.data_type(), f.name()) {
-                            out.push_str(&format!("{inner}optional {p};\n"));
-                        }
-                    }
+                    None => converted(f.data_type(), f.name(), "optional", &inner, out),
                 }
             }
         }
@@ -234,22 +231,76 @@ fn member(c: &Type, read: Option<&DataType>, case_sensitive: bool, indent: &str,
 }
 
 /// Spark's `SparkToParquetSchemaConverter` for a field `name` missing from
-/// the file, for the simple types.
-fn converted(dt: &DataType, name: &str) -> Option<String> {
-    let (physical, annotation) = match dt {
-        DataType::Boolean => ("boolean", ""),
-        DataType::Int8 => ("int32", " (INTEGER(8,true))"),
-        DataType::Int16 => ("int32", " (INTEGER(16,true))"),
-        DataType::Int32 => ("int32", ""),
-        DataType::Int64 => ("int64", ""),
-        DataType::Float32 => ("float", ""),
-        DataType::Float64 => ("double", ""),
-        DataType::Binary | DataType::LargeBinary => ("binary", ""),
-        DataType::Utf8 | DataType::LargeUtf8 => ("binary", " (STRING)"),
-        DataType::Date32 => ("int32", " (DATE)"),
-        _ => return None,
+/// the file, as parquet-java prints it. A `timestamp` is `int96`, the
+/// default of `spark.sql.parquet.outputTimestampType`; a type with no
+/// Parquet form here (a nested variant, an interval) is left out.
+fn converted(dt: &DataType, name: &str, rep: &str, indent: &str, out: &mut String) {
+    let leaf = |out: &mut String, physical: &str, annotation: &str| {
+        out.push_str(&format!("{indent}{rep} {physical} {name}{annotation};\n"));
     };
-    Some(format!("{physical} {name}{annotation}"))
+    let inner = format!("{indent}  ");
+    let opt = |nullable: bool| if nullable { "optional" } else { "required" };
+    match dt {
+        DataType::Boolean => leaf(out, "boolean", ""),
+        DataType::Int8 => leaf(out, "int32", " (INTEGER(8,true))"),
+        DataType::Int16 => leaf(out, "int32", " (INTEGER(16,true))"),
+        DataType::Int32 => leaf(out, "int32", ""),
+        DataType::Int64 => leaf(out, "int64", ""),
+        DataType::Float32 => leaf(out, "float", ""),
+        DataType::Float64 => leaf(out, "double", ""),
+        DataType::Binary | DataType::LargeBinary => leaf(out, "binary", ""),
+        DataType::Utf8 | DataType::LargeUtf8 => leaf(out, "binary", " (STRING)"),
+        DataType::Date32 => leaf(out, "int32", " (DATE)"),
+        DataType::Timestamp(ArrowUnit::Microsecond, Some(_)) => leaf(out, "int96", ""),
+        DataType::Timestamp(ArrowUnit::Microsecond, None) => {
+            leaf(out, "int64", " (TIMESTAMP(MICROS,false))");
+        }
+        DataType::Decimal128(p, s) => {
+            let physical = match p {
+                0..=9 => "int32".to_owned(),
+                10..=18 => "int64".to_owned(),
+                _ => format!("fixed_len_byte_array({})", decimal_bytes(*p)),
+            };
+            leaf(out, &physical, &format!(" (DECIMAL({p},{s}))"));
+        }
+        DataType::List(e) | DataType::LargeList(e) => {
+            out.push_str(&format!("{indent}{rep} group {name} (LIST) {{\n"));
+            out.push_str(&format!("{inner}repeated group list {{\n"));
+            let deep = format!("{inner}  ");
+            converted(e.data_type(), "element", opt(e.is_nullable()), &deep, out);
+            out.push_str(&format!("{inner}}}\n{indent}}}\n"));
+        }
+        DataType::Map(entries, _) => {
+            let DataType::Struct(kv) = entries.data_type() else {
+                return;
+            };
+            let [k, v] = &kv[..] else {
+                return;
+            };
+            out.push_str(&format!("{indent}{rep} group {name} (MAP) {{\n"));
+            out.push_str(&format!("{inner}repeated group key_value {{\n"));
+            let deep = format!("{inner}  ");
+            converted(k.data_type(), "key", "required", &deep, out);
+            converted(v.data_type(), "value", opt(v.is_nullable()), &deep, out);
+            out.push_str(&format!("{inner}}}\n{indent}}}\n"));
+        }
+        DataType::Struct(fields) if !krishiv_types::arrow::is_variant_struct(dt) => {
+            out.push_str(&format!("{indent}{rep} group {name} {{\n"));
+            for f in fields {
+                converted(f.data_type(), f.name(), opt(f.is_nullable()), &inner, out);
+            }
+            out.push_str(&format!("{indent}}}\n"));
+        }
+        _ => {}
+    }
+}
+
+/// Spark's `Decimal.minBytesForPrecision`: the fewest bytes that hold every
+/// signed value of `precision` digits.
+fn decimal_bytes(precision: u8) -> usize {
+    let max = 10_u128.pow(u32::from(precision.min(38))) - 1;
+    let bits = usize::try_from(128 - max.leading_zeros()).unwrap_or(128);
+    bits / 8 + 1
 }
 
 fn repetition(r: Repetition) -> &'static str {
@@ -282,10 +333,11 @@ fn unit(u: &TimeUnit) -> &'static str {
     }
 }
 
-/// parquet-java's `LogicalTypeAnnotation.toString` (from the converted
-/// type for a file that has only that).
-fn annotation(logical: Option<&LogicalType>, converted: ConvertedType) -> Option<String> {
-    Some(match logical {
+/// parquet-java's `LogicalTypeAnnotation.toString`; for a file that has only
+/// converted types, of the logical type parquet-java reads each as.
+fn annotation(t: &Type) -> Option<String> {
+    let info = t.get_basic_info();
+    Some(match info.logical_type_ref() {
         Some(LogicalType::String) => "STRING".to_owned(),
         Some(LogicalType::Map) => "MAP".to_owned(),
         Some(LogicalType::List) => "LIST".to_owned(),
@@ -306,9 +358,27 @@ fn annotation(logical: Option<&LogicalType>, converted: ConvertedType) -> Option
         }
         Some(LogicalType::Unknown) => "UNKNOWN".to_owned(),
         Some(other) => format!("{other:?}").to_ascii_uppercase(),
-        None => match converted {
+        None => match info.converted_type() {
             ConvertedType::NONE => return None,
             ConvertedType::UTF8 => "STRING".to_owned(),
+            ConvertedType::INT_8 => "INTEGER(8,true)".to_owned(),
+            ConvertedType::INT_16 => "INTEGER(16,true)".to_owned(),
+            ConvertedType::INT_32 => "INTEGER(32,true)".to_owned(),
+            ConvertedType::INT_64 => "INTEGER(64,true)".to_owned(),
+            ConvertedType::UINT_8 => "INTEGER(8,false)".to_owned(),
+            ConvertedType::UINT_16 => "INTEGER(16,false)".to_owned(),
+            ConvertedType::UINT_32 => "INTEGER(32,false)".to_owned(),
+            ConvertedType::UINT_64 => "INTEGER(64,false)".to_owned(),
+            ConvertedType::TIME_MILLIS => "TIME(MILLIS,true)".to_owned(),
+            ConvertedType::TIME_MICROS => "TIME(MICROS,true)".to_owned(),
+            ConvertedType::TIMESTAMP_MILLIS => "TIMESTAMP(MILLIS,true)".to_owned(),
+            ConvertedType::TIMESTAMP_MICROS => "TIMESTAMP(MICROS,true)".to_owned(),
+            ConvertedType::DECIMAL => match t {
+                Type::PrimitiveType {
+                    precision, scale, ..
+                } => format!("DECIMAL({precision},{scale})"),
+                Type::GroupType { .. } => "DECIMAL".to_owned(),
+            },
             other => other.to_string(),
         },
     })
