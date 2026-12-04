@@ -25,6 +25,7 @@ use crate::error::{
 };
 
 mod agg_output_filter;
+mod agg_sorted_runs;
 mod agg_top_n_bound;
 mod build_projection;
 mod direct_keys;
@@ -42,6 +43,7 @@ mod text_charsets_tests;
 mod ui_hosts_tests;
 
 pub use agg_output_filter::EXEC_AGG_OUTPUT_FILTER;
+pub use agg_sorted_runs::EXEC_AGG_SORTED_RUNS;
 pub use agg_top_n_bound::EXEC_AGG_TOP_N_BOUND;
 pub use build_projection::EXEC_JOIN_BUILD_PROJECTION;
 pub use direct_keys::EXEC_AGG_DIRECT_KEYS;
