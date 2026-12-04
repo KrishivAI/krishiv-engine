@@ -449,6 +449,49 @@ fn delta_v1_save_as_table_overwrite() {
     compare(&append, &dir);
 }
 
+/// What a `CREATE OR REPLACE` / `REPLACE TABLE ... USING delta` does before any replace, as Spark
+/// 4.2.0 with delta-spark 4.4.1 does (probe of 2026-12-03): a missing table is created by `OR REPLACE`
+/// and not found by `REPLACE`; a view or a table of another provider is refused by Delta's classes.
+#[test]
+fn delta_replace_decides_by_what_is_there() {
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        "CREATE OR REPLACE TABLE fresh USING delta AS SELECT CAST(1 AS BIGINT) AS id",
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM fresh"), serde_json::json!([[1]]));
+    let e = run(&s, "REPLACE TABLE gone USING delta AS SELECT 1 AS a").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    assert!(e.to_string().contains("`default`.`gone`"), "{e}");
+    run(&s, "CREATE VIEW v8 AS SELECT 1 AS a").unwrap();
+    let e = run(
+        &s,
+        "CREATE OR REPLACE TABLE v8 USING delta AS SELECT 1 AS a",
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DeltaCannotWriteIntoView, "{e}");
+    run(&s, "CREATE TABLE t4 (a INT) USING parquet").unwrap();
+    let e = run(
+        &s,
+        "CREATE OR REPLACE TABLE t4 USING delta AS SELECT 1 AS a",
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DeltaNotADeltaTable, "{e}");
+    assert!(e.to_string().contains("t4 is not a Delta table"), "{e}");
+    // The statement's provider decides: another one is refused, missing table or not.
+    let e = run(
+        &s,
+        "CREATE OR REPLACE TABLE t4p USING parquet AS SELECT 1 AS a",
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+}
+
 #[test]
 fn delta_replace_is_refused() {
     let tmp = tempfile::tempdir().unwrap();

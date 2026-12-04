@@ -29,7 +29,22 @@ impl Session {
             typed_partitions,
             provider,
             provider_written,
+            replacing,
         } = new;
+        // The replace of an existing Delta table is wired next (handoff 2026-12-04 step 2b); until then
+        // it keeps its refusal, while a missing table under `CREATE OR REPLACE` is created.
+        if replacing.is_some() {
+            return Err(UnsupportedFeatureTableOperation {
+                table_name: name.quoted(),
+                operation: if t.as_query.is_some() {
+                    "REPLACE TABLE AS SELECT on a Delta table"
+                } else {
+                    "REPLACE TABLE on a Delta table"
+                }
+                .to_owned(),
+            }
+            .into());
+        }
         let mut options = options_of(refuse_secret_options(&t.options, original)?, original);
         // Stored store options redirect every later read of the table: a server-scoped key
         // (endpoint, region, account, key file) is `Manage` on the cluster, asked before the
@@ -139,8 +154,8 @@ impl Session {
     }
 
     /// The checks of a `CREATE TABLE` up to the location of the new table, which change nothing: the
-    /// name, provider and layout clauses Krishiv refuses, the namespace, `OR REPLACE` (refused), and
-    /// whether the table exists (`TABLE_OR_VIEW_ALREADY_EXISTS`; `None` with `IF NOT EXISTS`, the
+    /// name, provider and layout clauses Krishiv refuses, the namespace, `OR REPLACE` ([`Self::replaced_table`]),
+    /// and whether the table exists (`TABLE_OR_VIEW_ALREADY_EXISTS`; `None` with `IF NOT EXISTS`, the
     /// statement does nothing). The run's first steps, and analyze's (`questions.rs`).
     pub(super) fn new_table<'t>(
         &self,
@@ -187,31 +202,17 @@ impl Session {
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
         self.check_namespace(&name)?;
+        let existing = self.state.catalog.store.table(&name.namespace, &name.name);
+        let mut replacing = None;
         if t.or_replace {
-            // Spark's file-source tables cannot be replaced either.
-            return Err(UnsupportedFeatureTableOperation {
-                table_name: name.quoted(),
-                operation: if t.as_query.is_some() {
-                    "REPLACE TABLE AS SELECT"
-                } else {
-                    "REPLACE TABLE"
-                }
-                .to_owned(),
-            }
-            .into());
+            replacing = self.replaced_table(t, &name, &provider, existing.as_ref())?;
         }
         let mode = if t.if_not_exists {
             CreateMode::IfNotExists
         } else {
             CreateMode::ErrorIfExists
         };
-        if self
-            .state
-            .catalog
-            .store
-            .table(&name.namespace, &name.name)
-            .is_none()
-        {
+        if replacing.is_some() || existing.is_none() {
             // A name taken by a temporary view is not a table; the table is
             // created beside it in its namespace, as in Spark.
         } else if mode == CreateMode::IfNotExists {
@@ -230,7 +231,61 @@ impl Session {
             typed_partitions,
             provider,
             provider_written,
+            replacing,
         }))
+    }
+
+    /// The table a `CREATE OR REPLACE TABLE` or `REPLACE TABLE` replaces, as delta-spark 4.4.1 decides
+    /// (`~/krishiv-data/tmp/opus-2/rtas/spark-findings.md`): only a `USING delta` statement replaces, and
+    /// only a Delta table; `None` when there is no table and the statement creates one (`OR REPLACE`).
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` under any other provider (Spark's file-source tables cannot
+    /// be replaced, missing or not); `DELTA_CANNOT_WRITE_INTO_VIEW` over a persistent view;
+    /// `DELTA_NOT_A_DELTA_TABLE` over a table of another provider; `TABLE_OR_VIEW_NOT_FOUND` for
+    /// `REPLACE TABLE` of a missing table.
+    fn replaced_table(
+        &self,
+        t: &CreateTable,
+        name: &TableName,
+        provider: &str,
+        existing: Option<&Arc<CatalogTable>>,
+    ) -> Result<Option<Arc<CatalogTable>>, KrishivError> {
+        #[cfg(feature = "delta")]
+        if provider.eq_ignore_ascii_case(crate::delta::DELTA) {
+            return match existing {
+                Some(old) if old.view.is_some() => {
+                    Err(krishiv_common::error::DeltaCannotWriteIntoView {
+                        table: name.quoted(),
+                    }
+                    .into())
+                }
+                Some(old) if !is_delta_table(old) => {
+                    Err(krishiv_common::error::DeltaNotADeltaTable {
+                        table_name: name.name.clone(),
+                    }
+                    .into())
+                }
+                Some(old) => Ok(Some(Arc::clone(old))),
+                None if t.replace_only => Err(TableOrViewNotFound {
+                    relation_name: name.quoted(),
+                    search_path: self.search_path(),
+                }
+                .into()),
+                None => Ok(None),
+            };
+        }
+        let _ = (provider, existing);
+        Err(UnsupportedFeatureTableOperation {
+            table_name: name.quoted(),
+            operation: if t.as_query.is_some() {
+                "REPLACE TABLE AS SELECT"
+            } else {
+                "REPLACE TABLE"
+            }
+            .to_owned(),
+        }
+        .into())
     }
 
     /// The declared columns of a `CREATE TABLE` without a query: its column elements, then its typed
@@ -1210,6 +1265,8 @@ pub(super) struct NewTable<'t> {
     pub(super) provider: String,
     /// The provider as written.
     pub(super) provider_written: String,
+    /// The Delta table a `CREATE OR REPLACE` / `REPLACE TABLE` replaces (its catalog entry as read).
+    pub(super) replacing: Option<Arc<CatalogTable>>,
 }
 
 /// Whether the new table `name` is external and its location: `LOCATION`, else a `path` option (removed
