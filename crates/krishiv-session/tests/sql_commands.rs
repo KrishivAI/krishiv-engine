@@ -424,6 +424,21 @@ fn static_and_core_spark_keys_are_set_when_the_session_is_built() {
             ErrorClass::CannotModifyConfig
         );
     }
+    // A core key Krishiv registers as a startup setting is refused with the same class (Spark 4.2.0,
+    // 4.2.1 and 4.3.0 runs 2026-12-04).
+    let net = "spark.network.timeout";
+    assert_eq!(
+        class(s.conf().set(net, "100")),
+        ErrorClass::CannotModifyConfig
+    );
+    assert_eq!(
+        class(block_on(s.sql(&format!("SET {net}=100")))),
+        ErrorClass::CannotModifyConfig
+    );
+    assert_eq!(
+        class(block_on(s.sql(&format!("RESET {net}")))),
+        ErrorClass::CannotModifyConfig
+    );
     // Spark exempts `spark.default.parallelism` from the refusal (SPARK-48773; Spark 4.3.0 run 2026-11-28: set,
     // `SET k=v` and unset succeed), while `isModifiable` is false for it.
     let par = "spark.default.parallelism";

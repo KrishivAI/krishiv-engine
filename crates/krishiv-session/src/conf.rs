@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use krishiv_common::config::{
     ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_PARQUET_INFER_EMPTY_FILES,
     IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
-    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, SPARK_DOC_ROOT, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -497,7 +497,7 @@ pub(crate) fn is_modifiable(key: &str, profile: SparkProfile) -> bool {
 /// `CANNOT_MODIFY_CONFIG` for a core Spark key, else `CANNOT_MODIFY_STATIC_CONFIG`.
 fn cannot_modify(key: &str) -> KrishivError {
     let quoted = format!("\"{key}\"");
-    if lookup(key).is_none() && krishiv_common::config::is_spark_core_key(key) {
+    if krishiv_common::config::is_spark_core_key(key) {
         CannotModifyConfig {
             key: quoted,
             docroot: SPARK_DOC_ROOT.to_owned(),
@@ -507,9 +507,6 @@ fn cannot_modify(key: &str) -> KrishivError {
         CannotModifyStaticConfig { key: quoted }.into()
     }
 }
-
-/// Spark's `DOCROOT` in error messages.
-const SPARK_DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
 
 /// What Spark's `spark.conf.get(key)` answers for a key ([`RuntimeConf::get_as_spark`]).
 #[derive(Debug, Clone, PartialEq, Eq)]

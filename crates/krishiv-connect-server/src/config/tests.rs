@@ -18,6 +18,16 @@ fn config_settable_by() {
     check_static("my.app.flag").unwrap();
 }
 
+/// A core Spark key that is also a `Startup` key is Spark's `CANNOT_MODIFY_CONFIG`
+/// (executed on 4.2.0, 4.2.1 and 4.3.0).
+#[test]
+fn a_core_spark_startup_key_is_cannot_modify_config() {
+    let e = check_static("spark.network.timeout").unwrap_err();
+    assert_eq!(e.error_class().name(), "CANNOT_MODIFY_CONFIG");
+    let e = check_static("krishiv.network.timeout").unwrap_err();
+    assert_eq!(e.error_class().name(), "CANNOT_MODIFY_STATIC_CONFIG");
+}
+
 #[test]
 fn redaction_matches_the_key_or_the_value() {
     assert!(is_redacted("spark.my.secret.value", Some("x")));
