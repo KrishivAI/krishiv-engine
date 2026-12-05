@@ -555,3 +555,41 @@ fn compact_views_keeps_a_width_zero_fixed_size_list() {
     assert_eq!(compacted.len(), 3);
     assert_eq!(compacted.null_count(), 0);
 }
+
+/// The per-row object overhead of a nested value does not grow with the
+/// payload the rows share: 1,024 lists (or maps) of 1,024 values each count
+/// the same as 1,024 lists of one value.
+#[test]
+fn nested_overhead_does_not_count_shared_buffers() {
+    use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder};
+    let lists = |per: i64| -> ArrayRef {
+        let mut b = ListBuilder::new(Int64Builder::new());
+        for _ in 0..1024 {
+            for v in 0..per {
+                b.values().append_value(v);
+            }
+            b.append(true);
+        }
+        Arc::new(b.finish())
+    };
+    let maps = |per: i64| -> ArrayRef {
+        let mut b = MapBuilder::new(None, Int64Builder::new(), Int64Builder::new());
+        for _ in 0..1024 {
+            for v in 0..per {
+                b.keys().append_value(v);
+                b.values().append_value(v);
+            }
+            b.append(true).unwrap();
+        }
+        Arc::new(b.finish())
+    };
+    for (small, big) in [(lists(1), lists(1024)), (maps(1), maps(1024))] {
+        assert_eq!(nested_overhead(&big), nested_overhead(&small));
+        // Far below the 8 MiB (16 MiB for maps) of values the rows share.
+        assert!(
+            nested_overhead(&big) < big.get_array_memory_size(),
+            "{}",
+            nested_overhead(&big)
+        );
+    }
+}

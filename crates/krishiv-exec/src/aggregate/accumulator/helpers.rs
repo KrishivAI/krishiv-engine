@@ -474,8 +474,11 @@ pub(super) fn byte_values(a: &ArrayRef) -> Result<Vec<&[u8]>> {
 /// The array objects a nested value taken from `a` owns on its own (the
 /// array and its children's, without buffers), once per row of `a`: what a
 /// nested `first`/`last`/`max_by` may keep beyond the value bytes.
+///
+/// An empty array of `a`'s type measures the objects alone: a zero-length
+/// slice of `a` would keep (and count) the parent's offset and child buffers.
 pub(super) fn nested_overhead(a: &ArrayRef) -> usize {
-    a.slice(0, 0)
+    arrow_array::new_empty_array(a.data_type())
         .get_array_memory_size()
         .saturating_mul(a.len())
 }
