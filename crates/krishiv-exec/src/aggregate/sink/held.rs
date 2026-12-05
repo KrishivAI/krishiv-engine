@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reservation helpers of the aggregate's breaker: growing a table's
 //! reservation to what it needs, handing bytes between reservations, and
-//! the spill headroom lent to a writer and taken back.
+//! the spill headroom lent to a writer and taken back; what a driver's
+//! spill would free, published and judged against a refusal.
 
-use krishiv_memory::Reservation;
+use std::sync::atomic::Ordering as AtomicOrdering;
 
-use super::HEADROOM;
+use krishiv_memory::{Reservation, Spillable as _};
+
+use super::{HEADROOM, HashAggregate, Local, global, sorted_runs};
 use crate::aggregate::table::Table;
 use crate::context::TaskContext;
 
@@ -95,5 +98,38 @@ pub(super) fn lend_headroom_above(r: &mut Reservation, used: usize) -> usize {
 pub(super) fn regrow(r: &mut Reservation, lent: usize) {
     if r.try_grow(lent).is_err() {
         // Not fatal: the headroom is requested again with the next batch.
+    }
+}
+
+impl HashAggregate {
+    /// Publishes what this driver's spill frees: its table, its run table
+    /// (moved into the table, which the spill writes) and the tables
+    /// finished drivers combined (`spill` writes both). Without the run
+    /// table a driver whose memory is in its runs offers its self-spill
+    /// nothing, and a refusal fails where the hash path would spill.
+    pub(super) fn publish_spillable(&self, l: &Local) -> crate::error::Result<()> {
+        if self.core.spec.spill.is_some() {
+            let combined = global(&l.global)?.combined.load(AtomicOrdering::Relaxed);
+            let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+            l.signal
+                .set_spillable_bytes(l.table.memory_size() + runs + combined);
+        }
+        Ok(())
+    }
+
+    /// Whether the driver's self-spill would free the `missing` bytes a
+    /// slice was refused: a spilling aggregate whose table and combined
+    /// tables (what that spill writes, as the refusal published them on
+    /// its signal) hold at least that much spills rather than applies smaller slices. A
+    /// table a spill would not shrink (a global aggregate's one group) slices.
+    pub(super) fn spill_makes_room(&self, l: &Local, missing: usize) -> bool {
+        let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+        if self.core.spec.spill.is_none() || (l.table.not_worth_spilling() && runs == 0) {
+            return false;
+        }
+        // What the refused slice published: one read of `combined`, so a
+        // combine in between cannot make the driver ask for a spill its
+        // signal does not offer.
+        l.signal.spillable_bytes() >= missing
     }
 }

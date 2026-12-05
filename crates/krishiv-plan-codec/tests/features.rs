@@ -257,6 +257,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
             distinct: vec![false],
             output: AggregateOutput::Final,
             unique_keys: false,
+            sorted_key: None,
         },
     };
     let legacy = || {
@@ -366,6 +367,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
                 distinct: vec![false],
                 output: AggregateOutput::Final,
                 unique_keys: false,
+                sorted_key: None,
             },
         },
         legacy(),
@@ -1068,6 +1070,36 @@ fn a_reader_without_local_descent_refuses_an_as_of_join_that_descends() {
         }
     );
     assert_eq!(Feature::AsOfJoinLocalDescent.kind(), FeatureKind::Semantic);
+}
+
+/// A Connect as-of join that checks its matches' local times (`AsOfMergeSpec::local_zone` with
+/// `distance_on_every_pair`) needs `as_of_join_local_check`, not the SQL form's descent: a reader
+/// without it would return the nearest instant where Spark's `min_by` takes another row.
+#[test]
+fn a_reader_without_local_check_refuses_a_connect_as_of_join_that_checks() {
+    let plan = cases()
+        .into_iter()
+        .find(|(n, _)| n == "as_of_join_local_check")
+        .expect("case")
+        .1;
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoinLocalCheck), "{used:?}");
+    assert!(!used.contains(&Feature::AsOfJoinLocalDescent), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::AsOfJoinLocalCheck)
+        .chain([Feature::SortMergeJoin, Feature::AsOfJoinLocalDescent])
+        .collect();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only(known)).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join_local_check".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoinLocalCheck.kind(), FeatureKind::Semantic);
 }
 
 /// The features an as-of join's distance expression uses are named in the header: a distance
@@ -1905,6 +1937,7 @@ fn a_nested_type_only_in_an_arrow_field_needs_the_feature() {
                 aggregates: vec![aggregate],
                 output: krishiv_exec::aggregate::AggregateOutput::Partial,
                 unique_keys: false,
+                sorted_key: None,
             },
         }),
         // The plan's output schema.

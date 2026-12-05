@@ -252,6 +252,7 @@ impl StoreCatalog {
             name: name.to_owned(),
             written: info.ident.to_string(),
             bare: false,
+            session_view: false,
         };
         let layout = crate::partitions::table_layout(
             &table,
