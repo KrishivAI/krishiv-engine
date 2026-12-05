@@ -72,11 +72,11 @@ impl fmt::Debug for InstanceRole {
 }
 
 impl InstanceRole {
-    /// The instance role `builder` would use.
+    /// The instance role `builder` would use. `clients` is the connector `builder` was given, if
+    /// any (the builder does not return it).
     ///
     /// # Errors
     /// What the builder refuses.
-    /// `clients` is the connector `builder` was given, if any (the builder does not return it).
     pub(super) fn new(
         builder: &AmazonS3Builder,
         bucket: &str,
@@ -120,6 +120,8 @@ impl CredentialProvider for InstanceRole {
         if self.answered.load(Ordering::Acquire) {
             return self.after.get_credential().await;
         }
+        // A status left by an earlier failed ask must not decide this one.
+        self.last_status.store(0, Ordering::Release);
         let credential = match self.first.get_credential().await {
             Ok(credential) => credential,
             Err(e) if unreachable(&e) => {
