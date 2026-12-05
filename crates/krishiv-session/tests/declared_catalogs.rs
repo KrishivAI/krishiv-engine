@@ -57,13 +57,15 @@ impl Catalog for OneTable {
         };
         Box::pin(async move {
             Ok(
-                (id.namespace == ["db"] && id.name == "t").then(|| TableMeta {
-                    ident: id.clone(),
-                    columns: vec![TableColumn::new("x", ty, true)],
-                    version: None,
-                    kind: TableKind::Table,
-                    file_metadata: Default::default(),
-                    column_comments: Default::default(),
+                ((id.namespace == ["db"] && id.name == "t") || id.name == "bare").then(|| {
+                    TableMeta {
+                        ident: id.clone(),
+                        columns: vec![TableColumn::new("x", ty, true)],
+                        version: None,
+                        kind: TableKind::Table,
+                        file_metadata: Default::default(),
+                        column_comments: Default::default(),
+                    }
                 }),
             )
         })
@@ -184,6 +186,22 @@ fn declared_catalog_resolves_through_its_factory() {
     run(&s, "USE lake").unwrap();
     assert_eq!(strings(&s, "SELECT current_catalog()", 0), ["lake"]);
     assert_eq!(strings(&s, "SHOW CURRENT NAMESPACE", 0), ["lake"]);
+}
+
+/// A temporary view created while a declared catalog is current keeps reading that catalog by a
+/// bare name, with calls in its text, after the session leaves the catalog.
+#[test]
+fn a_temporary_view_binds_the_declared_catalog_it_was_created_in() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    run(&s, "USE lake").unwrap();
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW lv AS SELECT x, upper('a') AS u FROM bare",
+    )
+    .unwrap();
+    run(&s, "USE spark_catalog").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM lv").unwrap(), ["x", "u"]);
 }
 
 /// A declared catalog whose factory serves no procedures refuses `CALL` with Spark's class,

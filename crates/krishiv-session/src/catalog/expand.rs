@@ -516,7 +516,17 @@ impl Expander<'_> {
     /// The last field: the rule, a definer view's text calling only the functions it bound when
     /// it was created (review r8 item 1).
     fn call_scope(&self) -> Option<(&str, &[Vec<String>], CallRule<'_>)> {
-        let namespace = self.view_namespace.as_deref()?;
+        let Some(namespace) = self.view_namespace.as_deref() else {
+            // A SQL temporary view's text, created in the session catalog.
+            let binding = self.binding.as_deref()?;
+            return binding.declared_catalog().is_none().then(|| {
+                (
+                    binding.namespace.as_str(),
+                    binding.path.as_deref().unwrap_or_default(),
+                    CallRule::TempView(&binding.functions),
+                )
+            });
+        };
         if self.in_stored_view > 0 {
             let rule = match &self.view_functions {
                 Some(bound) => CallRule::Bound(bound),

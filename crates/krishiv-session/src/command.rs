@@ -307,6 +307,8 @@ impl Session {
             &self.state.catalog,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            env.sql_functions
+                .called_temporaries(plan.root(), self.state.profile),
         );
         let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
         let case_sensitive = env.analysis.conf.case_sensitive;

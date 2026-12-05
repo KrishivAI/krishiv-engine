@@ -143,3 +143,99 @@ fn a_table_read_bound_by_a_view_is_no_recursive_reference_to_a_later_temporary_v
     let error = rows(&s, "CREATE OR REPLACE TEMPORARY VIEW k AS SELECT * FROM b").unwrap_err();
     assert!(error.to_string().contains("RECURSIVE_VIEW"), "{error}");
 }
+
+#[test]
+fn a_temporary_function_created_later_does_not_take_over_a_call_of_the_view() {
+    let (s, _dir) = session();
+    ok(
+        &s,
+        "CREATE FUNCTION default.f() RETURNS STRING RETURN 'perm'",
+    );
+    ok(
+        &s,
+        "CREATE TEMPORARY VIEW qv AS SELECT f() AS v, upper('a') AS u",
+    );
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION f() RETURNS STRING RETURN 'temp'",
+    );
+    assert_eq!(ok(&s, "SELECT * FROM qv"), ["perm,A"]);
+    ok(&s, "CREATE TEMPORARY VIEW qv2 AS SELECT f() AS v");
+    ok(
+        &s,
+        "CREATE OR REPLACE TEMPORARY FUNCTION f() RETURNS STRING RETURN 'temp2'",
+    );
+    assert_eq!(ok(&s, "SELECT * FROM qv2"), ["temp2"]);
+    ok(&s, "DROP TEMPORARY FUNCTION f");
+    assert_eq!(ok(&s, "SELECT * FROM qv2"), ["perm"]);
+}
+
+#[test]
+fn a_temporary_function_the_view_called_falls_back_in_the_creation_database() {
+    let (s, _dir) = session();
+    ok(
+        &s,
+        "CREATE FUNCTION default.g() RETURNS STRING RETURN 'default'",
+    );
+    ok(&s, "CREATE DATABASE other");
+    ok(
+        &s,
+        "CREATE FUNCTION other.g() RETURNS STRING RETURN 'other'",
+    );
+    ok(&s, "CREATE TEMPORARY VIEW plain AS SELECT g() AS v");
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION g() RETURNS STRING RETURN 'temp'",
+    );
+    ok(&s, "CREATE TEMPORARY VIEW over_temp AS SELECT g() AS v");
+    ok(&s, "USE other");
+    assert_eq!(ok(&s, "SELECT * FROM plain"), ["default"]);
+    assert_eq!(ok(&s, "SELECT * FROM over_temp"), ["temp"]);
+    ok(&s, "DROP TEMPORARY FUNCTION g");
+    assert_eq!(ok(&s, "SELECT * FROM over_temp"), ["default"]);
+}
+
+#[test]
+fn a_temporary_table_function_created_later_does_not_take_over_a_call_of_the_view() {
+    let (s, _dir) = session();
+    ok(
+        &s,
+        "CREATE FUNCTION default.tf() RETURNS TABLE(v STRING) RETURN SELECT 'perm'",
+    );
+    ok(&s, "CREATE TEMPORARY VIEW tv AS SELECT * FROM tf()");
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION tf() RETURNS TABLE(v STRING) RETURN SELECT 'temp'",
+    );
+    assert_eq!(ok(&s, "SELECT * FROM tv"), ["perm"]);
+    assert_eq!(ok(&s, "SELECT * FROM tf()"), ["temp"]);
+}
+
+#[test]
+fn a_data_frame_view_keeps_the_function_it_found() {
+    let (s, _dir) = session();
+    ok(
+        &s,
+        "CREATE FUNCTION default.g() RETURNS STRING RETURN 'default'",
+    );
+    let view = |name: &str| {
+        block_on(async {
+            s.sql("SELECT g() AS v")
+                .await
+                .unwrap()
+                .create_or_replace_temp_view(name)
+                .await
+                .unwrap();
+        });
+    };
+    view("dfplain");
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION g() RETURNS STRING RETURN 'temp'",
+    );
+    assert_eq!(ok(&s, "SELECT * FROM dfplain"), ["default"]);
+    view("dftemp");
+    ok(&s, "DROP TEMPORARY FUNCTION g");
+    assert_eq!(ok(&s, "SELECT * FROM dfplain"), ["default"]);
+    assert_eq!(ok(&s, "SELECT * FROM dftemp"), ["temp"]);
+}

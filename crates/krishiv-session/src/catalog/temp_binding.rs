@@ -18,6 +18,9 @@ pub(crate) struct ViewBinding {
     /// The bare names of the text that named a temporary table or view, in lower case. Such a name
     /// is looked up again at each read, and falls back to a table when the object is gone.
     temps: BTreeSet<String>,
+    /// The temporary functions the text called, in lower case. Such a call is looked up by name
+    /// at each read; no other call of the text reaches a temporary function.
+    pub(super) functions: BTreeSet<String>,
 }
 
 impl ViewBinding {
@@ -26,6 +29,7 @@ impl ViewBinding {
         catalog: &SessionCatalog,
         plan: &Arc<LogicalPlan>,
         case_sensitive: bool,
+        functions: BTreeSet<String>,
     ) -> Arc<Self> {
         let (current, namespace) = catalog.position_pair();
         let mut temps = BTreeSet::new();
@@ -35,6 +39,7 @@ impl ViewBinding {
             namespace,
             path: catalog.stored_path().map(|_| catalog.sql_path("")),
             temps,
+            functions,
         })
     }
 
