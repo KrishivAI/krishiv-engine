@@ -17,7 +17,7 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Reason, Top, WholeText, no_record};
+use super::decode::{JVal, Lone, Reason, Top, WholeText, no_record};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;
@@ -26,8 +26,8 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
 use crate::text::Datetimes;
-use crate::text::drive::{InferPartition, infer_partition};
-use crate::text::reader::{LineReader, ReadChunk, WholeReader};
+use crate::text::drive::{InferPartition, Run, infer_partition};
+use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 use krishiv_common::error::{
     ColumnAlreadyExists, InvalidJsonRecordType, MalformedRecordInParsingWithoutSuggestion,
 };
@@ -55,7 +55,22 @@ enum Ty {
 
 /// Java's `String.compareTo`: UTF-16 code unit order.
 fn java_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+    java_units(a).cmp(java_units(b))
+}
+
+/// The UTF-16 units of a Java name: a lone surrogate of a keyed member name
+/// ([`super::decode::lone_unit`]) is its own unit.
+fn java_units(s: &str) -> impl Iterator<Item = u16> + '_ {
+    s.chars()
+        .flat_map(|c| {
+            if let Some(u) = super::decode::lone_unit(c).and_then(|u| u16::try_from(u).ok()) {
+                return [Some(u), None];
+            }
+            let mut buf = [0u16; 2];
+            let units = c.encode_utf16(&mut buf);
+            [units.first().copied(), units.get(1).copied()]
+        })
+        .flatten()
 }
 
 /// Spark's `JsonInferSchema.compatibleType` (default `StringType`): the
@@ -250,14 +265,14 @@ impl Infer<'_> {
             // the fields are merged).
             // A record holding one is corrupt before its fields are looked at.
             JVal::Broken(_) => Ty::Str,
-            JVal::Str(s) if s.is_empty() => Ty::Null,
-            JVal::Str(s) => {
+            JVal::Str(s, _) if s.is_empty() => Ty::Null,
+            JVal::Str(s, pat) => {
                 if self.prefers_decimal
                     && let Some((p, sc)) = string_decimal(s)
                 {
                     Ty::Decimal(p, sc)
                 } else if self.infer_timestamp {
-                    self.timestamp_of_string(s)
+                    self.timestamp_of_string(s, pat)
                 } else {
                     Ty::Str
                 }
@@ -270,7 +285,7 @@ impl Infer<'_> {
                 NumberDecimal::Decimal(p, s) => Ty::Decimal(p, s),
                 NumberDecimal::Double => Ty::Double,
             },
-            JVal::Object(fields, _) => self.object(fields)?,
+            JVal::Object(fields, ..) => self.object(fields)?,
             JVal::Array(items, _) => self.array(items)?,
         })
     }
@@ -290,12 +305,17 @@ impl Infer<'_> {
     /// `timestampFormat` without the fallback, and under LEGACY a
     /// `TIMESTAMP` for any zone-less timestamp text (SPARK-46769). A parse
     /// failure of any kind is no match (`allCatch`, `parseOptional`).
-    fn timestamp_of_string(&self, s: &str) -> Ty {
-        if self.time_type && matches!(self.dt.parse_time(s), Ok(Some(_))) {
+    fn timestamp_of_string(&self, s: &str, lone: &Option<Box<Lone>>) -> Ty {
+        // A user's pattern reads a lone surrogate as Spark's Java string holds it.
+        let p = || crate::text::Parsed {
+            text: s,
+            pattern: lone.as_ref().map_or(s, |l| &l.pattern),
+        };
+        if self.time_type && matches!(self.dt.parse_time(p()), Ok(Some(_))) {
             Ty::Time
-        } else if self.default_ntz && matches!(self.dt.parse_ntz_exact(s), Ok(Some(_))) {
+        } else if self.default_ntz && matches!(self.dt.parse_ntz_exact(p()), Ok(Some(_))) {
             Ty::Ntz
-        } else if matches!(self.dt.parse_timestamp_exact(s), Ok(Some(_)))
+        } else if matches!(self.dt.parse_timestamp_exact(p()), Ok(Some(_)))
             || (self.legacy && krishiv_kernels::text::spark_string_to_timestamp_ntz(s).is_some())
         {
             Ty::Timestamp
@@ -375,7 +395,7 @@ fn sql_type(t: &Ty) -> String {
             "STRUCT<{}>",
             fields
                 .iter()
-                .map(|(n, t)| format!("{n}: {}", sql_type(t)))
+                .map(|(n, t)| format!("{}: {}", super::decode::shown_name(n), sql_type(t)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -449,6 +469,8 @@ struct Part {
     splits: VecDeque<(FileRef, ByteRange)>,
     /// The split being read and its file.
     reading: Option<(FileRef, LineReader)>,
+    /// The split's line with its text, reserved before the text is built.
+    line_room: LineRoom,
     sampler: Option<Sampler>,
     /// No type before the partition's first record ([`Root::absorb`]).
     ty: Option<Ty>,
@@ -469,20 +491,28 @@ fn line_reader(file: &FileRef, range: ByteRange, o: &JsonOptions) -> LineReader 
 impl InferPartition for Part {
     type Shared = Shared;
 
-    fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+    fn run(&mut self, sh: &Shared) -> FormatResult<Run> {
         let (inf, root) = (sh.infer(), sh.root());
         loop {
             let Some((file, r)) = &mut self.reading else {
                 let Some((file, range)) = self.splits.pop_front() else {
-                    return Ok(None);
+                    return Ok(Run::Done);
                 };
                 let r = line_reader(&file, range, &sh.opts);
                 self.reading = Some((file, r));
                 continue;
             };
-            match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+            let o = &sh.opts;
+            let chunk = self
+                .line_room
+                .next(r, |b| WholeText::line_size(o, b))
+                .map_err(|e| e.at(&file.display_path()))?;
+            let Some(chunk) = chunk else {
+                return Ok(Run::Reserve);
+            };
+            match chunk {
                 ReadChunk::End => self.reading = None,
-                ReadChunk::NeedData(need) => return Ok(Some((file.clone(), need))),
+                ReadChunk::NeedData(need) => return Ok(Run::Read(file.clone(), need)),
                 ReadChunk::Line(line, at) => {
                     let line = if at == 0 {
                         line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
@@ -513,7 +543,7 @@ impl InferPartition for Part {
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes()) + self.line_room.room()
     }
 }
 
@@ -688,6 +718,7 @@ pub(crate) fn infer<'a>(
                         .map(|s| (files[s.file].clone(), s.range))
                         .collect(),
                     reading: None,
+                    line_room: LineRoom::default(),
                     sampler: (ratio <= 0.99).then(|| Sampler::new(ratio, p.index)),
                     ty: None,
                 })

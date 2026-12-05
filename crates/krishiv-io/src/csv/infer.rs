@@ -13,7 +13,7 @@ use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
 use krishiv_kernels::text::{java_parse_double, java_parse_long};
 use krishiv_memory::Reservation;
 
-use super::decode::skip_line;
+use super::decode::{skip_line, token_slots};
 use super::options::CsvOptions;
 use super::sampling::Sampler;
 use super::tokenizer::{Eol, Token, TokenizeError, Tokenizer};
@@ -22,8 +22,8 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
 use crate::text::Datetimes;
-use crate::text::drive::{InferPartition, infer_partition};
-use crate::text::reader::{LineReader, ReadChunk, WholeReader};
+use crate::text::drive::{InferPartition, Run, infer_partition};
+use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 
 /// The types inference moves through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,7 +343,8 @@ pub fn ddl_of_string(csv: &str, options: &FormatOptions) -> FormatResult<String>
 }
 
 /// Reads `range` of `file` line by line, calling `f` with each line until
-/// it returns `false`.
+/// it returns `false`. The reader's bytes and each line with its decoded text
+/// are reserved from the query's pool before they are held.
 async fn for_each_line(
     io: &IoContext,
     file: &FileRef,
@@ -352,8 +353,18 @@ async fn for_each_line(
     mut f: impl FnMut(&[u8], u64) -> FormatResult<bool>,
 ) -> FormatResult<()> {
     let mut r = line_reader(file, range, o);
+    let mut room = LineRoom::default();
+    let mut held = io.reservation();
     loop {
-        match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+        let chunk = room
+            .next(&mut r, |b| o.charset.decoded_len(b))
+            .map_err(|e| e.at(&file.display_path()))?;
+        let Some(chunk) = chunk else {
+            io.resize_reservation(&mut held, r.buffered_bytes() + room.room())
+                .await?;
+            continue;
+        };
+        match chunk {
             ReadChunk::End => return Ok(()),
             ReadChunk::Line(line, at) => {
                 if !f(&line, at)? {
@@ -368,6 +379,8 @@ async fn for_each_line(
                     .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
                 r.push(&need, &bytes)
                     .map_err(|e| e.at(&file.display_path()))?;
+                io.resize_reservation(&mut held, r.buffered_bytes() + room.room())
+                    .await?;
             }
         }
     }
@@ -415,6 +428,9 @@ struct Part {
     splits: std::collections::VecDeque<(FileRef, ByteRange)>,
     /// The split being read and its file.
     reading: Option<(FileRef, LineReader)>,
+    /// The split's line with its text and tokens, reserved before they are
+    /// built.
+    line_room: LineRoom,
     sampler: Option<Sampler>,
     types: Vec<T>,
 }
@@ -422,21 +438,37 @@ struct Part {
 impl InferPartition for Part {
     type Shared = Shared;
 
-    fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+    fn run(&mut self, sh: &Shared) -> FormatResult<Run> {
         let inf = sh.infer();
         let mut tokens = Vec::new();
         loop {
             let Some((file, r)) = &mut self.reading else {
                 let Some((file, range)) = self.splits.pop_front() else {
-                    return Ok(None);
+                    return Ok(Run::Done);
                 };
                 let r = line_reader(&file, range, &sh.opts);
                 self.reading = Some((file, r));
                 continue;
             };
-            match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+            // The decoded line and its tokens are each at most the line's
+            // text; the token vector grows to twice the line's slots.
+            let o = &sh.opts;
+            let chunk = self
+                .line_room
+                .next(r, |b| {
+                    let slots = token_slots(o, b).saturating_mul(2);
+                    o.charset
+                        .decoded_len(b)
+                        .saturating_mul(2)
+                        .saturating_add(slots.saturating_mul(size_of::<Token>()))
+                })
+                .map_err(|e| e.at(&file.display_path()))?;
+            let Some(chunk) = chunk else {
+                return Ok(Run::Reserve);
+            };
+            match chunk {
                 ReadChunk::End => self.reading = None,
-                ReadChunk::NeedData(need) => return Ok(Some((file.clone(), need))),
+                ReadChunk::NeedData(need) => return Ok(Run::Read(file.clone(), need)),
                 ReadChunk::Line(bytes, at) => {
                     if let Some(sm) = &mut self.sampler
                         && !sm.take()
@@ -469,7 +501,7 @@ impl InferPartition for Part {
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes()) + self.line_room.room()
     }
 }
 
@@ -709,6 +741,7 @@ pub(crate) fn infer<'a>(
                             .map(|s| (files[s.file].clone(), s.range))
                             .collect(),
                         reading: None,
+                        line_room: LineRoom::default(),
                         sampler: (ratio <= 0.99).then(|| Sampler::new(ratio, p.index)),
                         types: vec![T::Null; width],
                     });

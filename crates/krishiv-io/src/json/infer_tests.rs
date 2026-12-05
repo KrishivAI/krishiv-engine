@@ -16,7 +16,7 @@ use super::tests::{classes_of, infer, options};
 use crate::error::FormatResult;
 use crate::format::FileFormat;
 use crate::io::{FileRef, IoConfig, IoScheduler, StoreId};
-use crate::text::drive::{InferPartition, infer_partition};
+use crate::text::drive::{InferPartition, Run, infer_partition};
 
 fn failfast(multi_line: bool) -> crate::options::FormatOptions {
     options(&serde_json::json!({
@@ -383,11 +383,11 @@ struct Probe {
 impl InferPartition for Probe {
     type Shared = ();
 
-    fn run(&mut self, (): &()) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+    fn run(&mut self, (): &()) -> FormatResult<Run> {
         assert!(!self.panics, "probe panic");
-        Ok(self.ask.take().map(|f| {
+        Ok(self.ask.take().map_or(Run::Done, |f| {
             let all = 0..f.size;
-            (f, all)
+            Run::Read(f, all)
         }))
     }
 
@@ -511,4 +511,42 @@ fn multi_line_inference_reserves_the_bytes_and_the_text_together() {
         query.peak_reserved()
     );
     assert_eq!(query.reserved(), 0, "everything is released");
+}
+
+/// A line's bytes, text and the raw text beside a marked text are reserved
+/// before inference builds them (follow-up of #1140: a line reserved
+/// nothing); a pool that holds the read bytes but not the line's text
+/// refuses the inference.
+#[test]
+fn line_inference_reserves_a_line_before_it_is_built() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    // Malformed UTF-8 without an `encoding`, past one read: the text with
+    // its marks and the raw text are both built.
+    let mut line = format!("{{\"a\":\"{}", "x".repeat(4 << 20)).into_bytes();
+    line.extend_from_slice(b"\xFF\"}\n");
+    let (rt, sched, files) = stage(&[("f.json", &line)]);
+    let o = options(&serde_json::json!({}));
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    rt.block_on(JsonFormat.infer_schema(&io, &files, &o))
+        .map_err(|e| e.into_error("f.json"))
+        .expect("infer");
+    // The reader's bytes, and the line with its text and raw text.
+    assert!(
+        query.peak_reserved() >= 4 * line.len(),
+        "{}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
+    let tiny = TreePool::new(&MemoryConfig {
+        limit: Some(3 * line.len()),
+        ..MemoryConfig::default()
+    });
+    let io = sched.context().with_memory(tiny.child("q", None));
+    let e = rt
+        .block_on(JsonFormat.infer_schema(&io, &files, &o))
+        .expect_err("the pool cannot hold the line's text")
+        .into_error("f.json");
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
 }

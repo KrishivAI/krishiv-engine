@@ -61,7 +61,7 @@ use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
     IoContext, MetadataCols, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel, ScanOptions,
     ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
-    decode_store_path, uri_path,
+    uri_path,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -1703,17 +1703,17 @@ fn spark_file_path(file: &FileRef, roots: &PathRoots) -> String {
         &file.store,
         &file.path,
         roots,
-        &uri_path(&decode_store_path(file.path.as_ref())),
+        &uri_path(file.path.as_ref()),
     )
 }
 
 /// The directory `dir` of `store` as Spark's errors print a Hadoop `Path` (`Path.toString`): as
 /// [`spark_file_path`] prints a file, the path not quoted (`file:/tmp/données x/k=1`).
 pub(crate) fn spark_dir_text(store: &StoreId, dir: &Path, roots: &PathRoots) -> String {
-    spark_location(store, dir, roots, &decode_store_path(dir.as_ref()))
+    spark_location(store, dir, roots, dir.as_ref())
 }
 
-/// `path` (the key `key` of `store`, decoded) under the root Spark prints it with.
+/// `path` (the key `key` of `store`, as the store names it) under the root Spark prints it with.
 fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) -> String {
     let store = roots
         .root(store, key)
@@ -1732,7 +1732,7 @@ fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) ->
 /// `FileFormat`: `filePath.toUri.getRawPath` split on `/`; a run prints `with%20space%25.parquet`
 /// for the key `with space%.parquet`).
 fn spark_file_name(file: &FileRef) -> String {
-    uri_path(&decode_store_path(file.path.filename().unwrap_or("")))
+    uri_path(file.path.filename().unwrap_or(""))
 }
 
 impl Source for FileScanSource {
