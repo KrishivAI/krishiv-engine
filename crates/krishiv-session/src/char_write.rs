@@ -338,6 +338,16 @@ mod tests {
             let e = run(&s, "insert into c4 values ('NetEase!', 'x', 'z')").unwrap_err();
             assert_eq!(e.error_class().name(), "EXCEED_LIMIT_LENGTH", "{profile:?}");
         }
+        // A collated column keeps the explicit `UTF8_BINARY` test: under `UTF8_LCASE` only spaces may still be cut.
+        let s = Session::new().unwrap();
+        run(
+            &s,
+            "create table cl(v varchar(3) collate UTF8_LCASE) using parquet",
+        )
+        .unwrap();
+        run(&s, "insert into cl values ('AbC  ')").unwrap();
+        let e = run(&s, "insert into cl values ('abcd')").unwrap_err();
+        assert_eq!(e.error_class().name(), "EXCEED_LIMIT_LENGTH");
     }
 
     /// Spark 4.2.0 `TableOutputResolver.checkNullability` wraps the value in `AssertNotNull(value, colPath)`, whose
