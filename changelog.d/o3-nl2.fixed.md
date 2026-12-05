@@ -1,0 +1,1 @@
+A nested-loop join build whose segments fill the memory pool spills them as one file instead of failing with `UNABLE_TO_ACQUIRE_MEMORY`, and an S3 read with no credentials fails within seconds naming the missing settings instead of retrying the instance metadata service for over a minute.
