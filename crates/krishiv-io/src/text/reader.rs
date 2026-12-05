@@ -179,8 +179,8 @@ impl Feed {
 
 /// Memory for one line and what is built from it, taken before it is built:
 /// a line that needs more than the room reserved so far is held, and the
-/// room grows to the next power of two of its need, so lines of one size do
-/// not ask the pool each time. The held line is inside the room, so a
+/// room grows to exactly its need (the longest line so far), so lines no
+/// longer than an earlier one do not ask the pool again. The held line is inside the room, so a
 /// reader's `buffered_bytes` adds [`Self::room`] and not the line.
 #[derive(Debug, Default)]
 pub(crate) struct LineRoom {
@@ -189,8 +189,7 @@ pub(crate) struct LineRoom {
 }
 
 impl LineRoom {
-    /// The bytes reserved for a line: the most any line needed so far,
-    /// rounded up to a power of two.
+    /// The bytes reserved for a line: the most any line needed so far.
     pub(crate) fn room(&self) -> usize {
         self.room
     }
@@ -218,7 +217,7 @@ impl LineRoom {
         };
         let need = bytes.len().saturating_add(built(body));
         if need > self.room {
-            self.room = need.checked_next_power_of_two().unwrap_or(need);
+            self.room = need;
             self.held = Some((bytes, offset));
             return Ok(None);
         }

@@ -40,10 +40,8 @@ use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata};
 /// bug, so every arm maps to malformed-record handling.
 pub(crate) type Reason = &'static str;
 
-/// What a lone surrogate is in the text a datetime pattern reads: the
-/// noncharacter U+FFFF, one UTF-16 unit as the surrogate is, and no digit,
-/// letter or space. Only a pattern holding U+FFFF as a literal tells them apart.
-pub(crate) const LONE_SURROGATE: char = '\u{FFFF}';
+/// What a lone surrogate is in the text a datetime pattern reads (the kernels' JSON reader's own).
+pub(crate) use krishiv_kernels::json::LONE_SURROGATE;
 
 /// One scalar of a flat JSON object.
 #[derive(Debug, Clone, PartialEq)]

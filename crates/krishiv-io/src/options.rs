@@ -535,8 +535,6 @@ impl OptionSchema {
     }
 }
 
-/// The session value of `key`: a registered key (or Spark alias) through the
-/// registry, any other key as given.
 /// The session's value of `spec`'s fallback `key`: only a set one for
 /// [`OptionDefault::WhenSet`].
 fn conf_value_of(spec: &OptionSpec, session: &Config, key: &str) -> Option<String> {
@@ -549,6 +547,8 @@ fn conf_value_of(spec: &OptionSpec, session: &Config, key: &str) -> Option<Strin
     conf_value(session, key)
 }
 
+/// The session value of `key`: a registered key (or Spark alias) through the
+/// registry, any other key as given.
 fn conf_value(session: &Config, key: &str) -> Option<String> {
     match krishiv_common::config::lookup(key) {
         Some(entry) => session.get(entry).map(ToString::to_string),

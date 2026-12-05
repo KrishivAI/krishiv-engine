@@ -956,16 +956,17 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         .ok_or(Poison)?;
     // A user's datetime pattern parses the string with its lone surrogates (Spark 4.2.0 and 4.3.0
     // runs: `dateFormat '?'yyyy-MM-dd` matches no `"\ud8002024-01-02"`); a string column, the
-    // default grammars and the fallbacks read `?` (`UTF8String.fromString`).
-    let patterned: Cow<'_, str> = if text.contains('?') {
-        Cow::Owned(
+    // default grammars and the fallbacks read `?` (`UTF8String.fromString`). Only a pattern arm
+    // builds the second text, and only when a `?` may stand for an escaped surrogate.
+    let pat = || -> Result<Cow<'_, str>, Fault> {
+        if text.contains('?') && raw.may_hold_lone_surrogate() {
             raw.unescape_for_pattern(ctx.opts.allow_backslash_escaping_any)
-                .ok_or(Poison)?,
-        )
-    } else {
-        Cow::Borrowed(&text)
+                .map(Cow::Owned)
+                .ok_or_else(|| Poison.into())
+        } else {
+            Ok(Cow::Borrowed(&text))
+        }
     };
-    let pat = patterned.as_ref();
     match out {
         Scalar::Str(b) => {
             b.append_value(&text);
@@ -973,7 +974,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         }
         Scalar::Date(b) => {
             let parsed = match &ctx.opts.date_format {
-                Some(pattern) => match pattern.parse_date(pat).map_err(|_| Poison)? {
+                Some(pattern) => match pattern.parse_date(&pat()?).map_err(|_| Poison)? {
                     None if ctx.opts.datetime_fallback => legacy_date_fallback(&text),
                     other => other,
                 },
@@ -994,7 +995,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             let micros_only = ctx.opts.time_micros_only;
             let parsed = match &ctx.opts.time_format {
                 Some(pattern) => pattern
-                    .parse_time_of_day_nanos(pat)
+                    .parse_time_of_day_nanos(&pat()?)
                     // Every digit the pattern reads, under Spark 4.2 too (4.2.1 run).
                     .map_err(|_| Poison)?,
                 None if micros_only => crate::cast::time::parse_time(&text),
@@ -1011,13 +1012,16 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         Scalar::Timestamp { builder, ntz } => {
             let parsed = if *ntz {
                 match &ctx.opts.timestamp_ntz_format {
-                    Some(pattern) => pattern.parse_local(pat, false).map_err(|_| Poison)?,
+                    Some(pattern) => pattern.parse_local(&pat()?, false).map_err(|_| Poison)?,
                     None => spark_string_to_timestamp_ntz(&text),
                 }
             } else {
                 match &ctx.opts.timestamp_format {
                     Some(pattern) => {
-                        match pattern.parse_timestamp(pat, ctx.zone).map_err(|_| Poison)? {
+                        match pattern
+                            .parse_timestamp(&pat()?, ctx.zone)
+                            .map_err(|_| Poison)?
+                        {
                             None if ctx.opts.datetime_fallback => {
                                 let clean = text.replace("GMT", "");
                                 spark_string_to_timestamp(&clean, ctx.zone, ctx.today)
@@ -1048,14 +1052,16 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             // the default grammar, with no fallback after a pattern fails.
             let parsed = if zone.is_none() {
                 match &ctx.opts.timestamp_ntz_format {
-                    Some(pattern) => pattern.parse_local_nanos(pat, false).map_err(|_| Poison)?,
+                    Some(pattern) => pattern
+                        .parse_local_nanos(&pat()?, false)
+                        .map_err(|_| Poison)?,
                     None => spark_string_to_timestamp_ntz(&text)
                         .map(|m| (m, timestamp_string_sub_micros(&text))),
                 }
             } else {
                 match &ctx.opts.timestamp_format {
                     Some(pattern) => pattern
-                        .parse_timestamp_nanos(pat, ctx.zone)
+                        .parse_timestamp_nanos(&pat()?, ctx.zone)
                         .map_err(|_| Poison)?,
                     None => spark_string_to_timestamp(&text, ctx.zone, ctx.today)
                         .map_err(|_| Poison)?

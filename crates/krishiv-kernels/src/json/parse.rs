@@ -84,7 +84,7 @@ pub(crate) struct RawStr<'a> {
 /// What a lone surrogate reads as for a datetime pattern ([`RawStr::unescape_for_pattern`]): the
 /// noncharacter U+FFFF, one UTF-16 unit as the surrogate is. Only a pattern holding U+FFFF as a
 /// literal could tell them apart.
-pub(crate) const LONE_SURROGATE: char = '\u{FFFF}';
+pub const LONE_SURROGATE: char = '\u{FFFF}';
 
 impl<'a> RawStr<'a> {
     /// The string's value, unescaped; `None` for a bad escape or a lone
@@ -111,6 +111,11 @@ impl<'a> RawStr<'a> {
         allow_backslash_escaping_any: bool,
     ) -> Option<String> {
         unescape(self.raw, allow_backslash_escaping_any, Some(LONE_SURROGATE))
+    }
+
+    /// Whether the raw text holds a `\u` escape, without which no lone surrogate can be in it.
+    pub(crate) fn may_hold_lone_surrogate(&self) -> bool {
+        self.raw.contains("\\u")
     }
 
     /// The string's value as UTF-16 units, as Java holds it (a lone surrogate

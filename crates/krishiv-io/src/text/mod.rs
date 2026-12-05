@@ -651,8 +651,9 @@ const SPARK_CHARSETS: [&str; 7] = [
 ];
 
 /// The `encoding` (`charset`) of a CSV or JSON read or write by `class` (Spark's options class, named
-/// in the error). Spark 4 takes only [`SPARK_CHARSETS`]; with Java's names on (`krishiv.io.text.javaCharsets` when set, else `spark.sql.legacy.javaCharsets`)
-/// ([`java_charsets_spec`]) any alias Krishiv has a decoder for is taken.
+/// in the error). Spark 4 takes only [`SPARK_CHARSETS`]; with Java's names on
+/// (`krishiv.io.text.javaCharsets` when set, else `spark.sql.legacy.javaCharsets`;
+/// [`java_charsets_spec`]) any alias Krishiv has a decoder for is taken.
 ///
 /// # Errors
 /// `INVALID_PARAMETER_VALUE.CHARSET` for another name; `KRISHIV_UNSUPPORTED_FEATURE` for a charset

@@ -454,12 +454,17 @@ fn skip_bare(o: &CsvOptions, bytes: &[u8], first: bool) -> bool {
     }
 }
 
-/// What a line's bytes are built into: its text and its tokens (each at
-/// most the text, beside the `columns` token slots).
+/// What a line's bytes are built into: its text (none when [`line_text`]
+/// takes UTF-8 bytes without a copy) and its tokens (at most the text,
+/// beside the `columns` token slots).
 fn line_built(charset: Charset, bytes: &[u8], columns: usize) -> usize {
-    charset
-        .decoded_len(bytes)
-        .saturating_mul(2)
+    let text = charset.decoded_len(bytes);
+    let copies = if charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok() {
+        1
+    } else {
+        2
+    };
+    text.saturating_mul(copies)
         .saturating_add(columns.saturating_mul(size_of::<Token>()))
 }
 

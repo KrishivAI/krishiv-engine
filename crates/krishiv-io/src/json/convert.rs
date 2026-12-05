@@ -3,6 +3,8 @@
 //! value conversions for the scalar types, over the CSV column builders
 //! (structs, arrays and maps are `super::nested`).
 
+use std::fmt::Write as _;
+
 use arrow_schema::Field;
 use krishiv_common::error::KrishivError;
 use krishiv_kernels::json::push_json_number;
@@ -291,7 +293,7 @@ fn push_string(s: &str, lone: &[(usize, u32)], out: &mut String) {
     let mut lone = lone.iter().peekable();
     for (at, c) in s.char_indices() {
         if let Some((_, unit)) = lone.next_if(|(l, _)| *l == at) {
-            out.push_str(&format!("\\u{unit:04X}"));
+            let _ = write!(out, "\\u{unit:04X}");
             continue;
         }
         match c {
