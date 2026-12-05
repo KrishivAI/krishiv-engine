@@ -895,16 +895,45 @@ pub(crate) async fn request_plan(
     limits: &ExecuteLimits,
     options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
+    prepared_plan(entry, plan, limits, options, Memo::default()).await
+}
+
+/// [`request_plan`] for a request that answers only the plan's schema: `describe` and
+/// `summary` are not computed (Spark builds them lazily), their relations are empty.
+///
+/// # Errors
+/// As [`request_plan`].
+pub(crate) async fn request_schema_plan(
+    entry: &SessionEntry,
+    plan: &pb::Plan,
+    limits: &ExecuteLimits,
+    options: &QueryOptions,
+) -> Result<Requested, KrishivError> {
+    let memo = Memo {
+        schema_only: true,
+        ..Memo::default()
+    };
+    prepared_plan(entry, plan, limits, options, memo).await
+}
+
+async fn prepared_plan(
+    entry: &SessionEntry,
+    plan: &pb::Plan,
+    limits: &ExecuteLimits,
+    options: &QueryOptions,
+    mut memo: Memo,
+) -> Result<Requested, KrishivError> {
     let session = entry.session();
     let decompressed = decompressed(plan, limits).await?;
     // Inline Python UDFs are typed, never registered: analysis runs no client code.
     let mut udfs = InlineUdfs::analysis(entry.python());
-    let (translated, cached) = translate_locals(
+    let (translated, cached) = translate_locals_memo(
         entry,
         Input::Plan(plan),
         decompressed.as_deref(),
         &mut udfs,
         options,
+        &mut memo,
     )
     .await?;
     match translated {
@@ -1009,6 +1038,9 @@ fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, KrishivError> {
 struct Memo {
     /// How many requests of the pre-pass are being answered inside one another.
     depth: usize,
+    /// Only the schema of the plan is asked: `describe` and `summary` are left empty. Off
+    /// while the rows of a request are needed (a pivot's values, a `crosstab`).
+    schema_only: bool,
     /// The values of pivots, by the encoded pivot input and column.
     pivots: std::collections::HashMap<Vec<u8>, Vec<krishiv_plan::Literal>>,
     /// The rows of `describe`, `summary` and `crosstab`, by the encoded input and the call.
@@ -1075,9 +1107,12 @@ async fn translate_locals_memo(
     let mut built = Vec::with_capacity(requests.len());
     for request in requests {
         built.push(match request {
-            LocalRequest::PivotValues { input, column } => Built::PivotValues(
-                pivot_values::collect(entry, &input, &column, options, memo).await?,
-            ),
+            LocalRequest::PivotValues { input, column } => {
+                let schema_only = std::mem::take(&mut memo.schema_only);
+                let values = pivot_values::collect(entry, &input, &column, options, memo).await;
+                memo.schema_only = schema_only;
+                Built::PivotValues(values?)
+            }
             LocalRequest::Statistics { input, call } => {
                 Built::Relation(statistics::run(entry, &input, &call, options, memo).await?)
             }

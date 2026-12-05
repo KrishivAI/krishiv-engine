@@ -2101,6 +2101,84 @@ async fn a_crosstab_over_its_cells_is_refused() {
     assert!(status.message().contains("67108864 bytes"), "{status:?}");
 }
 
+/// The column names of `AnalyzePlan(Schema)` over `rel`.
+async fn schema_names(run: &Running, rel: pb::Relation) -> Result<Vec<String>, tonic::Status> {
+    use pb::analyze_plan_request::{Analyze, Schema};
+    use pb::analyze_plan_response::Result as Answer;
+    let request = pb::AnalyzePlanRequest {
+        session_id: SESSION.to_owned(),
+        user_context: Some(pb::UserContext {
+            user_id: "someone".to_owned(),
+            ..Default::default()
+        }),
+        analyze: Some(Analyze::Schema(Box::new(Schema {
+            plan: Some(pb::Plan {
+                op_type: Some(OpType::Root(Box::new(rel))),
+            }),
+        }))),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let response = grpc
+        .unary(
+            tonic::Request::new(request),
+            "/spark.connect.SparkConnectService/AnalyzePlan"
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<pb::AnalyzePlanRequest, pb::AnalyzePlanResponse>::default(),
+        )
+        .await?
+        .into_inner();
+    let answer = response.result.and_then(|result| match result {
+        Answer::Schema(s) => s.schema.and_then(|s| s.kind),
+        _ => None,
+    });
+    let columns = answer.and_then(|kind| match kind {
+        pb::data_type::Kind::Struct(columns) => Some(columns),
+        _ => None,
+    });
+    let columns = columns.expect("a struct schema");
+    Ok(columns.fields.into_iter().map(|f| f.name).collect())
+}
+
+/// Spark 4.2.0 builds `describe` and `summary` lazily: their schema is answered over rows that
+/// fail to evaluate, and the failure belongs to the execution.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schema_request_does_not_run_the_statistics() {
+    let server = start_with(Some(("spark.sql.ansi.enabled", "true"))).await;
+    let bad = "SELECT CAST(IF(id = 1, 'x', '1') AS INT) AS v, id FROM range(3)";
+    for rel in [
+        describe(sql(bad), &[]),
+        summary(sql(bad), &["count", "50%"]),
+        describe(describe(sql(bad), &[]), &["v"]),
+    ] {
+        let names = schema_names(&server, rel.clone()).await.expect("analyzes");
+        assert_eq!(names.first().map(String::as_str), Some("summary"));
+        assert_eq!(names.get(1).map(String::as_str), Some("v"));
+        let status = run(&server, rel).await.expect_err("runs the cast");
+        assert_eq!(error_class(&status), "CAST_INVALID_INPUT");
+    }
+    // The checks that come before the rows are looked at still fail the schema request.
+    let status = schema_names(&server, summary(sql(bad), &["foo"]))
+        .await
+        .expect_err("refused");
+    assert_eq!(error_class(&status), "UNRECOGNIZED_STATISTIC");
+    // `crosstab` names its columns after the values, so it is eager, as in Spark; the
+    // statistics it reads are computed for it.
+    let names = schema_names(
+        &server,
+        crosstab(describe(sql(VALUES), &["id"]), "summary", "id"),
+    )
+    .await
+    .expect("analyzes");
+    assert_eq!(names.len(), 6, "{names:?}");
+    let status = schema_names(&server, crosstab(sql(bad), "v", "id"))
+        .await
+        .expect_err("runs the cast");
+    assert_eq!(error_class(&status), "CAST_INVALID_INPUT");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_describes_compute_each_layer_once() {
     let server = start().await;

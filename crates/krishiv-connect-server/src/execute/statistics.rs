@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `describe`, `summary` and `crosstab` (Spark's `StatFunctions`), run while the plan is
-//! prepared: their aggregates run over the input through the whole pre-pass, as the client's own
+//! prepared (a schema request leaves `describe` and `summary` empty): their aggregates run over the input through the whole pre-pass, as the client's own
 //! plan does, and the answer is a local relation of the result rows (Spark's `crosstab` is eager
 //! the same way). The statistics and their text are those of `df.summary` in the Python package.
 
@@ -120,7 +120,9 @@ async fn compute(
     memo: &mut Memo,
 ) -> Result<LocalRelation, KrishivError> {
     let input = input.get().ok_or_else(gone)?;
-    let key = super::deep(|| (input.encode_to_vec(), format!("{call:?}")))?;
+    // An empty result of a schema request never stands in for the rows.
+    let schema_only = memo.schema_only;
+    let key = super::deep(|| (input.encode_to_vec(), format!("{call:?} {schema_only}")))?;
     // A statistics call over another translates its input for its schema and for each of its
     // queries: without the memo each layer would compute the ones below it again every time.
     if let Some(batch) = memo.statistics.get(&key) {
@@ -170,7 +172,13 @@ async fn compute(
             check_percentiles(&statistics)?;
             summary(&mut run, input, &statistics, Some(last_wins)).await?
         }
-        StatisticsCall::Crosstab { col1, col2 } => crosstab(&mut run, input, col1, col2).await?,
+        // Its columns are values of the input: eager in Spark too, over computed rows.
+        StatisticsCall::Crosstab { col1, col2 } => {
+            run.memo.schema_only = false;
+            let batch = crosstab(&mut run, input, col1, col2).await;
+            run.memo.schema_only = schema_only;
+            batch?
+        }
     };
     let relation = local(entry, &batch).await?;
     memo.statistics.insert(key, batch);
@@ -381,6 +389,11 @@ fn aggregate(statistic: &str, column: &str, string: bool) -> Result<pb::Expressi
     ))
 }
 
+/// A column of a `describe` or `summary` result: a nullable string.
+fn summary_field(name: &str) -> Field {
+    Field::new(name, arrow_schema::DataType::Utf8, true)
+}
+
 /// A `summary` column of the statistic names and one string column for each numeric or string
 /// column of `input`. `checked` is set when the names are the caller's (`summary`): whether a
 /// repeated one keeps the last.
@@ -442,6 +455,11 @@ async fn summary(
              alike)",
         ));
     }
+    if run.memo.schema_only {
+        let mut fields = vec![summary_field("summary")];
+        fields.extend(columns.iter().map(|(name, _)| summary_field(name)));
+        return Ok(RecordBatch::new_empty(Arc::new(Schema::new(fields))));
+    }
     let width = columns.len();
     // The result has one cell per statistic and column; refuse a size no response could hold
     // before anything of that size is allocated.
@@ -493,10 +511,10 @@ async fn summary(
             }
         }
     }
-    let mut fields = vec![Field::new("summary", arrow_schema::DataType::Utf8, true)];
+    let mut fields = vec![summary_field("summary")];
     let mut arrays: Vec<ArrayRef> = vec![Arc::new(StringArray::from_iter_values(statistics))];
     for (j, (name, _)) in columns.iter().enumerate() {
-        fields.push(Field::new(name, arrow_schema::DataType::Utf8, true));
+        fields.push(summary_field(name));
         let column: StringArray = (0..statistics.len())
             .map(|i| cells.get(i * width + j).cloned().flatten())
             .collect();
