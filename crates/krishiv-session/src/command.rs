@@ -300,6 +300,7 @@ impl Session {
             &key,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         )?;
         let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
         let case_sensitive = env.analysis.conf.case_sensitive;
@@ -990,6 +991,7 @@ impl Session {
                 name: part.value.clone(),
                 written: String::new(),
                 bare: false,
+                session_view: false,
             })?;
             (Some(namespace), part)
         };
@@ -1486,6 +1488,7 @@ impl Session {
             &self.state.catalog,
             &entry.def.body,
             self.query_env().analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(krishiv_common::error::InvalidTempObjReference {
                 obj_name: object,
