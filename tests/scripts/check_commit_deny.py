@@ -23,8 +23,8 @@ from itertools import permutations
 from pathlib import Path
 
 # git commit's short options that take no argument (`-S` takes an optional one).
-# `-p` (interactive) and `-z` (implies `--dry-run`) are left out: neither makes a
-# commit from an unattended command.
+# `-z` (implies `--dry-run`) makes no commit. `-p` is not generated either, though
+# with changes already staged `-pn` commits unattended: see KNOWN_GAPS.
 FLAGS = "asqveSio"
 # Short options that take an argument, which may be attached to the cluster.
 WITH_ARGUMENT = "mFCct"
@@ -49,6 +49,7 @@ MUST_BLOCK = [
 KNOWN_GAPS = [
     "git commit -asqvn -m x",
     "git commit -ssn -m x",
+    "git commit -pn -m x",
     "git -C dir commit -n -m x",
 ]
 MUST_ALLOW = [

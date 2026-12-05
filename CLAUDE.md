@@ -57,8 +57,8 @@ taplo fmt --check; typos                         # TOML format, spelling (markdo
 **Every commit needs a DCO sign-off: `git commit -s`** (ADR 0033; CI fails otherwise). Source files start with
 `SPDX-License-Identifier: Apache-2.0`. Lint exceptions are `#[expect(lint, reason = "...")]`, never bare `#[allow]`.
 Pre-push hook refuses pushes to `main` and force pushes unless `KRISHIV_ALLOW_MAIN_PUSH=1` (`cargo xtask setup`); it also runs `workflow-lint` (when `.github` changed) and nextest for the touched crates only (`KRISHIV_HOOKS_FULL=1` runs the workspace, `KRISHIV_SKIP_TESTS=1` skips the tests; CI runs everything). It skips these
-scoped checks when there is no comparison base (`origin/main` not fetched and the branch is new on the remote) or the pushed commit is not checked out, and
-runs no tests when no changed path belongs to a crate or `cargo-nextest` is missing.
+scoped checks when there is no comparison base (no merge base with `origin/main`, for example not fetched or an orphan branch, and the branch is new on the remote) or the pushed commit is not checked out, and
+runs no tests when the selected scope is empty or `cargo-nextest` is missing.
 CI: PR gates use default features; `--all-features`, coverage, mutation and fuzz run nightly on GitHub-hosted
 runners (`.github/workflows/nightly.yml`); self-hosted runners are banned by `workflow-lint`. Never `pull_request_target`.
 macOS jobs run on a pull request only with the `ci:macos` label (add it before the run starts, or push after adding
