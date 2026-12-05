@@ -2177,3 +2177,19 @@ fn an_object_store_table_lists_its_url() {
         "{text}\n{listed:?}"
     );
 }
+
+/// CR-5: analysis leaves an oversized `repeat` a call (it is not folded into
+/// a literal of a billion characters); the optimized plan still holds it.
+#[test]
+fn an_oversized_repeat_is_not_folded_by_analysis() {
+    let s = krishiv_session::Session::new().unwrap();
+    let df = futures::executor::block_on(s.sql("SELECT length(repeat('x', 1000000000))")).unwrap();
+    let text =
+        futures::executor::block_on(df.explain(krishiv_session::ExplainMode::Extended)).unwrap();
+    let optimized = text.split("== Optimized Logical Plan ==").nth(1).unwrap();
+    assert!(
+        optimized.contains("repeat("),
+        "{}",
+        optimized.chars().take(500).collect::<String>()
+    );
+}

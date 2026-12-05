@@ -287,6 +287,17 @@ fn format_number_pattern_mode() {
     assert_eq!(class(&err), ErrorClass::KrishivUnsupportedFeature);
 }
 
+#[test]
+fn format_number_pattern_mode_many_rows() {
+    // The pattern column is read once per batch, not once per row (65536 rows). Correctness
+    // only: the test passes without the CR-17 fix too, it has no bound on time.
+    let n = 65_536;
+    let x = doubles(&vec![Some(66.421); n]);
+    let (f, fmt) = with_format("format_number", &x, Some("###.###"));
+    let out = f.invoke(&[col(&x), lit(&fmt)], n).unwrap();
+    assert_eq!(text(&out), super::owned(&vec![Some("66.421"); n]));
+}
+
 fn doubles(v: &[Option<f64>]) -> ArrayRef {
     Arc::new(arrow_array::Float64Array::from(v.to_vec()))
 }

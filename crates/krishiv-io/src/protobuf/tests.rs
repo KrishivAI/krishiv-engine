@@ -503,6 +503,32 @@ fn two_malformed_embedded_pieces_do_not_merge_into_a_valid_message() {
 
 #[cfg(unix)]
 #[test]
+fn a_descriptor_path_that_is_a_fifo_is_refused_not_opened() {
+    // CR-3: opening a FIFO for reading blocks until a writer comes; it is not a file to read.
+    let dir = std::env::temp_dir().join(format!("krishiv-pb-fifo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("pipe.desc");
+    let _ = std::fs::remove_file(&fifo);
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    if made.is_ok_and(|s| s.success()) {
+        let path = fifo.to_str().unwrap().to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(DescriptorSet::read_file("pipe", &path));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("read_file blocked on a FIFO");
+        assert_eq!(
+            got.unwrap_err().error_class().name(),
+            "CANNOT_PARSE_PROTOBUF_DESCRIPTOR"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_descriptor_file_that_is_a_symbolic_link_is_read_as_spark_reads_it() {
     let dir = std::env::temp_dir().join(format!("krishiv-pb-link-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

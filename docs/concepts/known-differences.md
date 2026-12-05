@@ -240,6 +240,14 @@ expands the star first, so it leaves the added column out of a bare `*`. Three c
 - A `*` next to a window call in a `WHERE` or `ORDER BY`, and `struct(*)` next to one, are not pinned against a
   Spark run; the star may include a trailing `window` column.
 
+## `session_window` next to a table column named `__sw_start`
+
+`session_window` adds helper columns named `__sw_start`, `__sw_end`, `__sw_prev` and `__sw_id` to its input. Krishiv
+picks names no column of the query spells out, but the columns of a catalog table, a file or Connect read, a view
+or a `SELECT *` are not known before binding. A table with a column of one of those names that the query does not
+name fails with `AMBIGUOUS_REFERENCE` where Spark returns the sessions. Pinned by
+`crates/krishiv-session/tests/time_window_oracle.rs` (`a_catalog_column_named_like_a_helper_is_ambiguous_known_difference`).
+
 ## Grouping a `session_window` column
 
 `session_window(..)` merges sessions when `GROUP BY` names it: the call itself, its select item's position or

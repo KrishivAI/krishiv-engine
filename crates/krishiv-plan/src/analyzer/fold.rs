@@ -844,6 +844,7 @@ fn registry(
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };
+    super::fold_size::within_limit(name, &args)?;
     // The folder has no session time zone, so a datetime function over a
     // timestamp does not fold here (dates never read the zone). It stays
     // unfolded, for the executor to evaluate once.
