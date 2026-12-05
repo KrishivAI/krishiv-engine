@@ -220,6 +220,24 @@ impl WholeText {
         })
     }
 
+    /// The bytes [`Self::line`] and the record's raw text (built when the
+    /// line has marks) hold beside `bytes`.
+    pub(crate) fn line_size(o: &JsonOptions, bytes: &[u8]) -> usize {
+        let named_malformed = o.charset_named
+            && match o.charset {
+                Charset::Utf8 => std::str::from_utf8(bytes).is_err(),
+                Charset::Ascii => !bytes.is_ascii(),
+                _ => false,
+            };
+        if named_malformed {
+            return Charset::Utf8.decoded_len(bytes);
+        }
+        match Self::malformed_size(o, o.charset, bytes) {
+            Some(marked) => marked.saturating_add(Charset::Utf8.decoded_len(bytes)),
+            None => o.charset.decoded_len(bytes),
+        }
+    }
+
     /// A line's `bytes`.
     pub(crate) fn line(o: &JsonOptions, bytes: &[u8]) -> Self {
         let malformed = o.charset_named
@@ -1091,6 +1109,37 @@ enum Source {
     },
 }
 
+/// The next chunk of `reader`, or the line `held` for memory: `None` when
+/// a line needs more than `room` (its bytes, its text and the raw text built
+/// beside it); the line is then held and `room` grown to the next power of
+/// two, which the framework reserves before the next step.
+fn reserved_line(
+    held: &mut Option<(Vec<u8>, u64)>,
+    room: &mut usize,
+    o: &JsonOptions,
+    reader: &mut LineReader,
+) -> FormatResult<Option<ReadChunk>> {
+    let (bytes, offset) = match held.take() {
+        Some(line) => line,
+        None => match reader.next_line()? {
+            ReadChunk::Line(bytes, offset) => (bytes, offset),
+            other => return Ok(Some(other)),
+        },
+    };
+    let body = if offset == 0 {
+        bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)
+    } else {
+        &bytes[..]
+    };
+    let need = bytes.len().saturating_add(WholeText::line_size(o, body));
+    if need > *room {
+        *room = need.checked_next_power_of_two().unwrap_or(need);
+        *held = Some((bytes, offset));
+        return Ok(None);
+    }
+    Ok(Some(ReadChunk::Line(bytes, offset)))
+}
+
 /// What decoding a malformed file will hold beside its bytes.
 #[derive(Clone, Copy)]
 enum Plan {
@@ -1144,6 +1193,13 @@ pub(crate) struct JsonDecoder {
     pending_held: usize,
     rows: usize,
     held_text: usize,
+    /// A line taken from the active line reader (the prefix reader while
+    /// it lasts) and held until memory for its text is reserved.
+    held_line: Option<(Vec<u8>, u64)>,
+    /// The memory reserved for one line with its text: the most any line
+    /// needed so far, rounded up to a power of two, so lines of one size
+    /// do not ask the framework each time.
+    line_room: usize,
     done: bool,
     /// A reader error held back while the rows read before it are returned.
     failed: Option<FormatError>,
@@ -1249,6 +1305,8 @@ impl JsonDecoder {
             pending_held: 0,
             rows: 0,
             held_text: 0,
+            held_line: None,
+            line_room: 0,
             done: units.units.is_empty(),
             failed: None,
             metrics,
@@ -1261,7 +1319,12 @@ impl JsonDecoder {
                 let prefix = self.prefix.as_mut().ok_or_else(|| {
                     FormatError::Other(internal("a JSON prefix reader is missing"))
                 })?;
-                match prefix.next_line()? {
+                let Some(chunk) =
+                    reserved_line(&mut self.held_line, &mut self.line_room, &self.o, prefix)?
+                else {
+                    return Ok(Next::Reserve);
+                };
+                match chunk {
                     ReadChunk::NeedData(range) => return Ok(Next::NeedData(range)),
                     ReadChunk::End => {
                         self.prefix = None;
@@ -1285,27 +1348,30 @@ impl JsonDecoder {
                 }
             }
             match &mut self.source {
-                Source::Lines(main) => match main.next_line()? {
-                    ReadChunk::NeedData(range) => return Ok(Next::NeedData(range)),
-                    ReadChunk::End => return Ok(Next::End),
-                    ReadChunk::Line(bytes, offset) => {
-                        let bytes = if offset == 0 {
-                            bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)
-                        } else {
-                            &bytes[..]
-                        };
-                        let mut line = WholeText::line(&self.o, bytes);
-                        if no_record(line.text(), self.syntax) {
-                            continue;
+                Source::Lines(main) => {
+                    match reserved_line(&mut self.held_line, &mut self.line_room, &self.o, main)? {
+                        None => return Ok(Next::Reserve),
+                        Some(ReadChunk::NeedData(range)) => return Ok(Next::NeedData(range)),
+                        Some(ReadChunk::End) => return Ok(Next::End),
+                        Some(ReadChunk::Line(bytes, offset)) => {
+                            let bytes = if offset == 0 {
+                                bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)
+                            } else {
+                                &bytes[..]
+                            };
+                            let mut line = WholeText::line(&self.o, bytes);
+                            if no_record(line.text(), self.syntax) {
+                                continue;
+                            }
+                            let parsed = line.parse_line(self.syntax);
+                            self.undecoded = line.failed;
+                            // The marks stand for other bytes than the text's.
+                            let raw = (!line.marks.is_empty())
+                                .then(|| Charset::Utf8.decode(bytes).into_owned());
+                            return Ok(Next::Record(parsed, line.text, raw));
                         }
-                        let parsed = line.parse_line(self.syntax);
-                        self.undecoded = line.failed;
-                        // The marks stand for other bytes than the text's.
-                        let raw = (!line.marks.is_empty())
-                            .then(|| Charset::Utf8.decode(bytes).into_owned());
-                        return Ok(Next::Record(parsed, line.text, raw));
                     }
-                },
+                }
                 Source::Whole {
                     reader,
                     text,
@@ -1754,7 +1820,9 @@ impl Decoder for JsonDecoder {
 
     fn buffered_bytes(&self) -> usize {
         let source = match &self.source {
-            Source::Lines(r) => r.buffered_bytes(),
+            // The held line is inside its room (the prefix reader's too:
+            // it runs only in line mode).
+            Source::Lines(r) => r.buffered_bytes() + self.line_room,
             Source::Whole {
                 reader,
                 text,

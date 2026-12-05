@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the JSON decoder holds is reserved from the query's pool before it is
 //! built: a file read whole (`multiLine`) holds its bytes, the decoded text
-//! and, with a corrupt column, the text shown there.
+//! and, with a corrupt column, the text shown there; a line holds its bytes,
+//! its text and, when the text has marks, the raw text of the record.
 
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ fn scan(
     rt: &tokio::runtime::Runtime,
     sched: &Arc<IoScheduler>,
     file: &FileRef,
+    split: ByteRange,
     req: &ScanRequest,
     o: &crate::options::FormatOptions,
     pool: &Arc<dyn MemoryPool>,
@@ -30,7 +32,7 @@ fn scan(
             &sched.context(),
             &JsonFormat,
             file.clone(),
-            ByteRange::whole(file.size),
+            split,
             req,
             o,
             Reservation::new(Arc::clone(pool), id),
@@ -91,7 +93,16 @@ fn a_file_read_whole_reserves_its_decoded_and_shown_text() {
         let (sched, file) = in_memory_file(&bytes, "f.json");
         let root = TreePool::new(&MemoryConfig::default());
         let query = root.child("q", None);
-        let got = scan(&rt, &sched, &file, &req, &o, &query).expect("scan");
+        let got = scan(
+            &rt,
+            &sched,
+            &file,
+            ByteRange::whole(file.size),
+            &req,
+            &o,
+            &query,
+        )
+        .expect("scan");
         let rows = rows_of(&got);
         assert_eq!(rows.len(), 1, "{encoding} {columns}");
         assert_eq!(rows[0][1].as_deref(), Some(long.as_str()));
@@ -106,13 +117,82 @@ fn a_file_read_whole_reserves_its_decoded_and_shown_text() {
             limit: Some(bytes.len() + (held - bytes.len()) / 2),
             ..MemoryConfig::default()
         });
-        let e = scan(&rt, &sched, &file, &req, &o, &tiny.child("q", None))
-            .expect_err("the pool cannot hold the text");
+        let e = scan(
+            &rt,
+            &sched,
+            &file,
+            ByteRange::whole(file.size),
+            &req,
+            &o,
+            &tiny.child("q", None),
+        )
+        .expect_err("the pool cannot hold the text");
         assert!(
             std::iter::once(&e)
                 .chain(e.causes())
                 .any(|c| c.error_class() == ErrorClass::UnableToAcquireMemory),
             "{e}"
+        );
+    }
+}
+
+/// A line reserves its bytes, its text and the raw text built beside a
+/// marked text before they are built (follow-up of #1140: a line reserved
+/// nothing), in the main reader and in the reader of the rows before a split
+/// (`_metadata.row_index`); a pool that cannot hold them refuses the scan.
+#[test]
+fn a_line_reserves_its_text_before_it_is_built() {
+    let long = "x".repeat(1 << 20);
+    // Malformed UTF-8 without an `encoding`: the text with its marks and
+    // the record's raw text are both built.
+    let mut line = format!("{{\"a\":2,\"b\":\"{long}").into_bytes();
+    line.extend_from_slice(b"\xFF\"}");
+    let mut bytes = b"{\"a\":1}\n".to_vec();
+    bytes.extend_from_slice(&line);
+    bytes.extend_from_slice(b"\n{\"a\":3}\n");
+    // Bytes, text and raw text, each about the line's length.
+    let held = 3 * line.len();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let o = options(&serde_json::json!({}));
+    let (sched, file) = in_memory_file(&bytes, "f.json");
+    let mut indexed = ScanRequest::all(ddl("a bigint, _corrupt_record string"));
+    indexed.metadata_cols.row_index = true;
+    // The whole file, and a split whose prefix reader reads the
+    // long line (it starts at byte 8, before the split; the split reads only
+    // the last line).
+    let runs = [
+        (
+            ScanRequest::all(ddl("a bigint, _corrupt_record string")),
+            ByteRange::whole(file.size),
+            3,
+        ),
+        (indexed, ByteRange::new(9, file.size), 1),
+    ];
+    for (req, split, rows) in runs {
+        let root = TreePool::new(&MemoryConfig::default());
+        let query = root.child("q", None);
+        let got = scan(&rt, &sched, &file, split, &req, &o, &query).expect("scan");
+        assert_eq!(rows_of(&got).len(), rows, "{split:?}");
+        assert!(
+            query.peak_reserved() >= held,
+            "{split:?}: {} < {held}",
+            query.peak_reserved()
+        );
+        assert_eq!(query.reserved(), 0, "everything is released");
+        let tiny = TreePool::new(&MemoryConfig {
+            limit: Some(2 * line.len()),
+            ..MemoryConfig::default()
+        });
+        let e = scan(&rt, &sched, &file, split, &req, &o, &tiny.child("q", None))
+            .expect_err("the pool cannot hold the line's text");
+        assert!(
+            std::iter::once(&e)
+                .chain(e.causes())
+                .any(|c| c.error_class() == ErrorClass::UnableToAcquireMemory),
+            "{split:?}: {e}"
         );
     }
 }
