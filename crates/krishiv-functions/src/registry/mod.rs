@@ -515,6 +515,14 @@ impl Registry {
         self.spark.get(name)
     }
 
+    /// Every name in Spark's catalog (all release lines, implemented or not), sorted.
+    #[must_use]
+    pub fn spark_function_names(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = self.spark.keys().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
     /// The number of names in Spark's catalog (all release lines).
     #[must_use]
     pub fn spark_function_count(&self) -> usize {

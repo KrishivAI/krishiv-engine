@@ -219,7 +219,7 @@ impl Parser<'_> {
                 DataTypeKind::Array(None) | DataTypeKind::Map(None) | DataTypeKind::Struct(None)
             ) && self.sym_at(0, Sym::Lt))
             || ((is("TIMESTAMP") || is("TIME")) && self.any_kw_at(0, &["WITH", "WITHOUT"]))
-            || (is("STRING") && self.kw_at(0, "COLLATE"))
+            || (is("STRING") && !self.opts.spark_3_5_grammar && self.kw_at(0, "COLLATE"))
             || (is("INTERVAL") && self.any_kw_at(0, UNITS))
     }
 
@@ -290,6 +290,7 @@ impl Parser<'_> {
                         || is_kw(name, "CHARACTER")
                         || is_kw(name, "CHAR")
                         || is_kw(name, "VARCHAR"))
+                && !p.opts.spark_3_5_grammar
                 && p.kw_at(0, "COLLATE")
             {
                 let save = p.checkpoint();

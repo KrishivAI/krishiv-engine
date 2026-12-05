@@ -746,7 +746,17 @@ impl<'s> Parser<'s> {
         for t in &toks {
             let (class, case_bits) = if t.kind == TokenKind::Word {
                 let text = t.span.text(src);
-                let class = classify(text);
+                let mut class = classify(text);
+                // Spark 3.5 reserves none of the collation words (`COLLATE` is non-reserved there,
+                // `COLLATION` and `COLLATIONS` are no keywords).
+                if opts.spark_3_5_grammar
+                    && class & RESERVED_WORD != 0
+                    && ["COLLATE", "COLLATION", "COLLATIONS"]
+                        .iter()
+                        .any(|w| text.eq_ignore_ascii_case(w))
+                {
+                    class = 0;
+                }
                 let bits = if class & RESERVED_WORD != 0 {
                     case::case_word(text)
                 } else {
@@ -906,6 +916,12 @@ impl<'s> Parser<'s> {
 
     fn kw_at(&self, n: usize, kw: &str) -> bool {
         self.kind(n) == Some(TokenKind::Word) && is_kw(self.text(n), kw)
+    }
+
+    /// `DEFAULT COLLATION` here: a clause from Spark 4.0 on; Spark 3.5 has no collation grammar,
+    /// so its parser fails at `DEFAULT` (`PARSE_SYNTAX_ERROR`).
+    fn default_collation_at(&self) -> bool {
+        !self.opts.spark_3_5_grammar && self.kw_at(0, "DEFAULT") && self.kw_at(1, "COLLATION")
     }
 
     fn any_kw_at(&self, n: usize, kws: &[&str]) -> bool {
@@ -1335,9 +1351,12 @@ impl<'s> Parser<'s> {
         {
             return Ok(None);
         }
+        // The collation words start nothing that may follow an item (a `COLLATE` here is
+        // not a clause, see `collate_clause_at`), so no reading competes with the alias:
+        // `SELECT 1 collation FROM t`, `FROM (..) collate WHERE x` (Spark 4.2.0 run).
         let keyword = !self.opts.enforce_reserved_keywords
             && self.kind(0) == Some(TokenKind::Word)
-            && self.item_end_at(1)
+            && (self.item_end_at(1) || self.any_kw_at(0, &["COLLATE", "COLLATION", "COLLATIONS"]))
             && (strict || self.class(0) & STRICT_WORD == 0);
         let clause = self.kind(0) == Some(TokenKind::Word) && self.class(0) & CLAUSE_WORD != 0;
         if !self.is_ident_at(0, keyword) || (clause && !keyword) {
