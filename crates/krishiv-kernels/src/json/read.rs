@@ -61,7 +61,7 @@ use super::options::ParseMode;
 use super::parse::{Error as ParseError, Lexer, RawKey, RawStr, Token, non_numeric_value};
 use crate::cast::TimeZoneRules;
 use crate::text::{
-    java_parse_double, spark_string_to_date, spark_string_to_timestamp,
+    java_double_string, java_parse_double, spark_string_to_date, spark_string_to_timestamp,
     spark_string_to_timestamp_ntz, timestamp_nanos_of, timestamp_string_sub_micros, today_in,
 };
 
@@ -724,8 +724,8 @@ fn append_key(keys: &mut Builder, key: Key) {
 }
 
 /// One JSON value at the cursor as compact JSON text (for a `STRING`
-/// field holding a nested value): numbers and booleans as written,
-/// strings re-quoted, arrays and objects without whitespace, `null` as
+/// field holding a nested value): numbers as [`push_json_number`] writes
+/// them, booleans as written, strings re-quoted, arrays and objects without whitespace, `null` as
 /// `null`. Past [`super::parse::MAX_JSON_DEPTH`] (Jackson's default, 1000)
 /// is a conversion failure.
 fn render_compact_value(
@@ -741,7 +741,7 @@ fn render_compact_value(
         Some(Token::Null) => text.push_str("null"),
         Some(Token::Bool(true)) => text.push_str("true"),
         Some(Token::Bool(false)) => text.push_str("false"),
-        Some(Token::Num(raw, _)) => text.push_str(raw),
+        Some(Token::Num(raw, is_float)) => push_json_number(raw, is_float, text),
         Some(Token::Str(raw)) => {
             let s = lexer.unescape(raw).ok_or(Poison)?;
             super::write::push_quoted(&s, text);
@@ -751,6 +751,33 @@ fn render_compact_value(
         None | Some(_) => return Err(Poison.into()),
     }
     Ok(())
+}
+
+/// Appends the JSON number `raw` as Jackson's generator writes it back: a
+/// fraction or exponent is a double's Java text (`1e2` is `100.0`), the
+/// infinities and `NaN` are quoted, and an integer keeps its digits without
+/// leading zeros (`-0` is `0`).
+#[inline(never)]
+pub fn push_json_number(raw: &str, is_float: bool, text: &mut String) {
+    if is_float {
+        match non_numeric_value(raw).or_else(|| java_parse_double(raw)) {
+            Some(v) if v.is_finite() => text.push_str(&java_double_string(v)),
+            Some(v) => super::write::push_quoted(&java_double_string(v), text),
+            None => text.push_str(raw),
+        }
+        return;
+    }
+    let (sign, digits) = match raw.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", raw),
+    };
+    match digits.trim_start_matches('0') {
+        "" => text.push('0'),
+        digits => {
+            text.push_str(sign);
+            text.push_str(digits);
+        }
+    }
 }
 
 /// The rest of a JSON array after its `[`, rendered compactly into `text`, nested `deeper` deep. Its
@@ -1124,7 +1151,7 @@ fn f32_from_f64(v: f64) -> f32 {
 }
 
 /// One JSON number into `out`: a `STRING` field accepts any number as
-/// its JSON text (as Spark does); a float into an integral stays `NULL`,
+/// its JSON text ([`push_json_number`], as Spark does); a float into an integral stays `NULL`,
 /// as does a string like `"1"` into an integral.
 fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault> {
     if is_float {
@@ -1132,7 +1159,9 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
         // `allowNonNumericNumbers`, so no flag check is needed here.
         return match out {
             Scalar::Str(b) => {
-                b.append_value(text);
+                let mut number = String::new();
+                push_json_number(text, true, &mut number);
+                b.append_value(&number);
                 Ok(())
             }
             Scalar::F32(b) => match non_numeric_value(text).or_else(|| java_parse_double(text)) {
@@ -1165,7 +1194,9 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
     // parse at their own width.
     match out {
         Scalar::Str(b) => {
-            b.append_value(text);
+            let mut number = String::new();
+            push_json_number(text, false, &mut number);
+            b.append_value(&number);
             Ok(())
         }
         // Jackson's `getByteValue`: -128 to 255, the upper half wrapping.

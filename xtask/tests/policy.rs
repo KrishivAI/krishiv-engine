@@ -97,8 +97,47 @@ fn pre_push_hook_refuses_main_and_force_pushes() {
 
 #[test]
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn scope_helper_maps_changed_files_to_packages_and_the_push_skips_work_it_may() {
+    let script = root().join(".githooks/test-scope.sh");
+    let out = Command::new("sh").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn the_release_gate_script_refuses_red_dispatched_and_stale_nightly_runs() {
+    let script = root().join(".github/scripts/test-require-green-nightly.sh");
+    let out = Command::new("bash").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn commit_msg_hook_adds_the_sign_off_and_still_refuses_ai_attribution() {
     let script = root().join(".githooks/test-commit-msg.sh");
+    let out = Command::new("sh").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn the_identity_check_refuses_emails_off_the_allowlist() {
+    let script = root().join(".githooks/test-identity.sh");
     let out = Command::new("sh").arg(&script).output().unwrap();
     assert!(
         out.status.success(),
@@ -730,10 +769,10 @@ fn security_workflows_are_wired() {
         !licenses.contains(&"CC0-1.0"),
         "CC0-1.0 must stay out of deny.toml's global allow list"
     );
-    // Per-package exceptions, in two deliberate categories only: Rust crates, which must be
-    // exactly deny.toml's `[licenses] exceptions`, and GitHub Actions used only in CI
+    // Per-package exceptions, in deliberate categories only: Rust crates, which must be
+    // exactly deny.toml's `[licenses] exceptions`; GitHub Actions used only in CI
     // (tooling on the build runner, never distributed or linked), which must really be used
-    // by a workflow and never be a dependency of the workspace.
+    // by a workflow and never be a dependency of the workspace; and the two named lists below.
     let listed = sec
         .split("allow-dependencies-licenses: >-")
         .nth(1)
@@ -775,6 +814,32 @@ fn security_workflows_are_wired() {
         cargo, exception_crates,
         "pkg:cargo purls must be deny.toml's exceptions (plus the license-string list)"
     );
+    // A fourth, named category: PyPI packages of the Jupyter example image (never shipped in
+    // a Krishiv artifact) whose permissive compound license identifiers GitHub cannot match.
+    // The list is exact, and each package must really be pinned in that requirements file.
+    const EXAMPLE_PYPI: [&str; 6] = [
+        "cffi",
+        "defusedxml",
+        "parso",
+        "protobuf",
+        "typing-extensions",
+        "wcwidth",
+    ];
+    let pypi: Vec<&str> = purls
+        .iter()
+        .filter_map(|p| p.strip_prefix("pkg:pypi/"))
+        .collect();
+    assert_eq!(
+        pypi, EXAMPLE_PYPI,
+        "pkg:pypi purls must be the Jupyter example's"
+    );
+    let requirements = read("examples/docker-compose/jupyter/requirements.txt");
+    for name in EXAMPLE_PYPI {
+        assert!(
+            requirements.contains(&format!("\n{name}==")),
+            "{name} is a license exception but the Jupyter example does not pin it"
+        );
+    }
     let workflows: String = std::fs::read_dir(root().join(".github/workflows"))
         .unwrap()
         .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
@@ -787,7 +852,7 @@ fn security_workflows_are_wired() {
             );
         } else {
             assert!(
-                purl.starts_with("pkg:cargo/"),
+                purl.starts_with("pkg:cargo/") || purl.starts_with("pkg:pypi/"),
                 "unknown exception category: {purl}"
             );
         }
@@ -1346,4 +1411,30 @@ fn macos_jobs_need_the_label_on_pull_requests_only() {
     ] {
         assert!(sizes.contains(needle), "wheels.yml sizes lacks {needle:?}");
     }
+}
+
+/// The `@claude` review reads a diff an outsider may have written: it runs only on main's tree
+/// (`issue_comment`), the model gets no shell or web tool, secrets are scrubbed from its
+/// subprocesses and a review that contains a secret is not posted.
+#[test]
+fn claude_review_runs_on_main_with_a_confined_session() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wf = std::fs::read_to_string(root.join("../.github/workflows/claude-review.yml")).unwrap();
+    let code: Vec<_> = wf
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    let code = code.join("\n");
+    for need in [
+        "--permission-mode dontAsk",
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: \"1\"",
+        "--disallowedTools \"Bash,WebFetch,WebSearch,Read(./.git/**),Read(//proc/**),Read(//home/runner/work/_temp/**)\"",
+        "--allowedTools \"Read(./**),Grep(./**),Glob(./**),Edit(./.review/review.md),Write(./.review/review.md)\"",
+        "grep -qF -- \"$KEY\"",
+        "grep -qF -- \"$GH_TOKEN\"",
+    ] {
+        assert!(code.contains(need), "claude-review.yml lost {need}");
+    }
+    assert!(!code.contains("pull_request_review_comment"));
+    assert!(!code.contains("issues: write"));
 }

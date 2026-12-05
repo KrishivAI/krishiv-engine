@@ -1,0 +1,5 @@
+df dup -> ERR [TEMP_TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create the temporary view `gv` because it already exists.
+df dup upper -> ERR [TEMP_TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create the temporary view `gv` because it already exists.
+sql dup -> ERR [TEMP_TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create the temporary view `gv` because it already exists.
+df local dup -> ERR [TEMP_TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create the temporary view `lv` because it already exists.
+sql local dup -> ERR [TEMP_TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create the temporary view `lv` because it already exists.

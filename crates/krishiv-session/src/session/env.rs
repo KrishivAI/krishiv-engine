@@ -458,3 +458,12 @@ mod planning_clock_tests {
         assert!(clock.take() >= 2_000_000);
     }
 }
+
+/// Whether queries fold into the metrics registry: `krishiv.metrics.enabled`
+/// (default false).
+pub(crate) fn metrics_enabled(config: &Config) -> bool {
+    config
+        .get(&METRICS_ENABLED)
+        .and_then(ConfigValue::as_bool)
+        .unwrap_or(false)
+}

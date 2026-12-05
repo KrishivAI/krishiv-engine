@@ -86,9 +86,24 @@ pub enum ProcedureValue {
 
 /// Who runs a procedure, for the table rights and the commit identity.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ProcedureContext {
     /// The catalog's name as the statement wrote or resolved it.
     pub catalog: String,
+    /// The pool a procedure charges its working sets to (the session's); `None` leaves them
+    /// uncharged, as a caller without a pool does.
+    pub memory: Option<std::sync::Arc<dyn krishiv_memory::MemoryPool>>,
+}
+
+impl ProcedureContext {
+    /// The context of a procedure run in `catalog`, charging `memory`.
+    #[must_use]
+    pub fn new(
+        catalog: String,
+        memory: Option<std::sync::Arc<dyn krishiv_memory::MemoryPool>>,
+    ) -> Self {
+        Self { catalog, memory }
+    }
 }
 
 /// A procedure of a catalog.

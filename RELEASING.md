@@ -174,11 +174,17 @@ or delete the release tag** (`v0.2.0`): a published tag is permanent.
 2. Tag it `vX.Y.Z-publishN` (for 0.2.0: `v0.2.0-publish`, `-publish2`, `-publish3`) and push the tag.
 3. Dispatch the publish workflows (`publish-pypi.yml`, `publish-crates.yml`, and `publish-testpypi.yml` for a
    rehearsal) on that tag. `.github/scripts/require-green-nightly.sh` (called by `release.yml` and `binaries.yml`, the
-   artifact workflows; `publish-crates.yml` runs `ci.yml` on the ref instead and does not call it) first accepts a
-   completed Nightly (heavy) run on exactly the commit (scheduled or dispatched; a release branch has no schedule) whose
-   `ci /` jobs are green, else the latest scheduled run on main; the fallback accepts exactly one
-   `.github`-only commit whose parent a green scheduled nightly covers; any second commit, a commit that touches
-   other paths, or a file list too long to check (300 files) is refused.
+   artifact workflows; `publish-crates.yml` runs `ci.yml` on the ref instead and does not call it) decides in this order
+   (only the `ci /` jobs of a Nightly (heavy) run count):
+   1. The newest completed run on exactly the commit, scheduled or dispatched (a release branch has no schedule). A red
+      run blocks only while it is the newest completed run on the commit (a later green run on the same commit
+      accepts it); a green run of other commits never outvotes it.
+   2. Parent coverage, only for a publish tag: the tag commit is exactly one commit that changes only `.github` files
+      (at most 299 files; a second commit, a commit touching other paths, or a longer file list gets no parent
+      coverage). Then the newest completed run on its parent decides the same way.
+   3. Without a run on either: a green scheduled run on main at or after the commit, or, for a publish tag, at or after
+      its parent. A run dispatched by hand never counts unless it ran on exactly the commit (or the parent of a
+      publish tag).
 
 Two things learned from 0.2.0:
 
@@ -248,11 +254,12 @@ databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and th
 `> after.json` afterwards, then run `cargo xtask ci-time --compare before.json after.json` (median and p90 of the
 PR gate). Then, in order (each step after the check is the owner's):
 
-1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`; the latest scheduled nightly is green on the commit.
+1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`.
 2. After step 1, with its changes committed (the version and the lockfile are part of every crate id the profile is keyed by, so a profile trained before them applies to nothing; training on an uncommitted tree records the previous commit with `+dirty`, which does not name the source trained), on an x86-64 Linux machine with `rustup component add llvm-tools`, `zstd` and the bench harness (`uv`), regenerate the PGO profile: `cargo xtask pgo train` (SF1 TPC-H and TPC-DS and ClickBench from `$KRISHIV_DATA/clickbench/`, under the three kernel targets; it refuses unless every query ran) and commit `pgo/krishiv-x86_64.profdata.zst` and `pgo/krishiv-x86_64.provenance.toml` in the release PR. Training builds `krishiv-cli` (with the release features) and the bench runner in one cargo invocation for `--target x86_64-unknown-linux-gnu`, so the CLI's crates get the ids of the CLI built alone that way. The x86-64-v3 and compat CLI binaries in `binaries.yml` and the amd64 image in `docker/Dockerfile` build that way with the flags `cargo xtask pgo use` prints (`-Cprofile-use=` and `-C llvm-args=-pgso=false`) and then fail unless their crate ids are the profile's (`cargo xtask pgo check-ids`; a mismatched build would get no profile data and no warning; a pull request that does not touch `pgo/` or `xtask/src/pgo.rs` only warns); the bench runner builds with `cargo xtask pgo runner`. An old profile of the same version only costs speed (rustc builds the changed functions unprofiled). The wheels, aarch64 and macOS builds have no profile yet (maturin builds `krishiv-python`, whose crates have other ids; none is trained for the other targets). No dependency, version or feature change may merge between training and the "Release artifacts" run (step 4): it changes crate ids, and the profiled builds then fail at `check-ids`.
 3. `cargo xtask changelog assemble X.Y.Z`, review the section, merge the release PR.
-3a. Package pages (at T-3, before the tag): `cargo xtask package-pages` writes "What's new in X.Y" from the release's Highlights (`docs/releases/X.Y.Z.md`) into `python/PYPI.md`, `crates/krishiv/README.md` and `crates/krishiv-cli/README.md`; commit it. `cargo xtask package-pages --check` and `source-guard` fail on a stale page or on "Spark alternative". Check the PyPI, crates.io, npm and GHCR pages read right.
-4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`.
+3a. Package pages (at T-3, before the tag): `cargo xtask package-pages` writes "What's new in X.Y" from the release's Highlights (`docs/releases/X.Y.Z.md`) into `python/PYPI.md`, `crates/krishiv/README.md` and `crates/krishiv-cli/README.md`; commit it and merge it into `main` through a PR. `cargo xtask package-pages --check` and `source-guard` fail on a stale page or on "Spark alternative". Check the PyPI, crates.io, npm and GHCR pages read right.
+3b. A green nightly run must cover the final commit, the one step 4 builds, which is `main` with step 3a merged: dispatch one on it (`gh workflow run nightly.yml --ref main`) and continue only when the run has completed (the gate reads completed runs only) and its `ci /` jobs are green. Merge nothing between this run and step 4, and check that both runs show the same commit SHA. `.github/scripts/require-green-nightly.sh` accepts that dispatched run (v0.3.0's binaries run failed because only the scheduled run on `main` counted).
+4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.
 5. Sign and push the tag (`git tag -s`, `git verify-tag`).
 6. TestPyPI rehearsal, PyPI, crates.io, then the GitHub Release (see the step-by-step above).
 7. `cargo-semver-checks` (nightly job `semver-checks`) is blocking against the last release tag. For a minor release
