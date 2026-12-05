@@ -129,7 +129,7 @@ fn icu_refusals_name_the_build() {
         .to_string();
     assert!(!msg.contains("no ICU collations"), "{msg}");
     // A refusal that is not ICU's keeps its text.
-    let msg = run("SELECT decode('a' COLLATE utf8_lcase, 'a', 'b')")
+    let msg = run("SELECT 'a' COLLATE utf8_lcase IN ('a', 1)")
         .unwrap_err()
         .to_string();
     assert!(!msg.contains("ICU"), "{msg}");
@@ -1021,14 +1021,13 @@ fn collated_comparisons_inside_case_and_decode() {
         ),
         ["in", "in", "in", "in", "out"]
     );
-    // `DECODE`'s null-safe equality is not lifted either: the CASE comparisons above run on
-    // collation keys, but DECODE reaches the guard and reports SQLSTATE 0A000 .
-    let e =
-        block_on(s.sql("select decode(a, 'AAA', 'hit', 'miss') from t621 order by n")).unwrap_err();
+    // `DECODE` compares with `<=>`, on the same keys (Spark 4.3.0).
     assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
+        column(
+            &s,
+            "select decode(a, 'AAA', 'hit', 'miss') from t621 order by n"
+        ),
+        ["hit", "hit", "miss", "miss", "miss"]
     );
 }
 
@@ -1063,18 +1062,13 @@ fn tables_filter_and_join_on_collation_keys() {
         ),
         ErrorClass::CollationMismatchExplicit
     );
-    // Opus review of #530: against a timestamp, number or binary the other operand is cast to the
-    // string's type, so the lowered key must never be cast instead of the text: those comparisons
-    // stay with the guard.
+    // Opus review of #530: against a timestamp or a number the string is cast to the other type,
+    // so it is the text that is cast, never the lowered key (Spark 4.3.0).
     for sql in [
-        "select count(*) from (select timestamp '2020-01-01 10:00:00' as ts) where ts = '2020-01-01T10:00:00' collate utf8_lcase",
-        "select count(*) from c1 where n = '1' collate utf8_lcase",
+        "select cast(count(*) as string) from (select timestamp '2020-01-01 10:00:00' as ts) where ts = '2020-01-01T10:00:00' collate utf8_lcase",
+        "select cast(count(*) as string) from c1 where n = '1' collate utf8_lcase",
     ] {
-        assert_eq!(
-            class_of(&s, sql),
-            ErrorClass::KrishivUnsupportedFeature,
-            "{sql}"
-        );
+        assert_eq!(column(&s, sql), ["1"], "{sql}");
     }
     // ICU has no key without `collations-icu`; with it the comparison runs.
     let icu = "select count(*) from c1 where a = 'aaa' collate unicode_ci";
@@ -1777,25 +1771,87 @@ fn lcase_search_over_an_aggregate_is_planned_as_an_aggregate() {
 }
 
 /// The CASE-like `decode(expr, search, result, ...)` is typed by its result positions and compares
-/// by collation in Spark (4.2.0: `typeof(decode(1, 1, 'a', 'b' COLLATE utf8_lcase))` is
-/// `string collate UTF8_LCASE`, and `decode(...) = 'A'` is true); the engine refuses a collated
-/// operand instead of answering as bytes. The two-argument charset decoder and plain strings are
-/// unaffected.
+/// `expr` with each `search` by collation (Spark 4.3.0). The two-argument charset decoder is
+/// another function.
 #[test]
-fn case_like_decode_over_a_collated_string_is_refused() {
-    for sql in [
-        "select typeof(decode(1, 1, 'a' collate utf8_lcase, 'b'))",
-        "select typeof(decode(1, 1, 'a', 'b' collate utf8_lcase))",
-        "select cast(decode(1, 1, 'a', 'b' collate utf8_lcase) = 'A' as string)",
-        "select cast(decode('a' collate utf8_lcase, 'A', 'p', 'q') as string)",
+fn case_like_decode_over_collated_strings() {
+    for (sql, want) in [
+        (
+            "typeof(decode(1, 1, 'a' collate utf8_lcase, 'b'))",
+            "string collate UTF8_LCASE",
+        ),
+        (
+            "typeof(decode(1, 1, 'a', 'b' collate utf8_lcase))",
+            "string collate UTF8_LCASE",
+        ),
+        ("decode(1, 1, 'a', 'b' collate utf8_lcase) = 'A'", "true"),
+        ("decode('a' collate utf8_lcase, 'A', 'p', 'q')", "p"),
+        ("decode('a', 'A' collate utf8_lcase, 'p', 'q')", "p"),
+        ("decode('a ' collate utf8_binary_rtrim, 'a', 'p', 'q')", "p"),
+        ("decode(collate('a', 'utf8_lcase'), 'b', 1, 'A', 2, 3)", "2"),
+        ("decode('1' collate utf8_lcase, 1, 'x', 'y')", "x"),
+        (
+            "typeof(decode('a' collate utf8_lcase, 'A', 'p', 'q'))",
+            "string",
+        ),
+        (
+            "decode(date'2020-01-01', '2020-01-01' collate utf8_lcase, 'x', 'y')",
+            "x",
+        ),
+        (
+            "decode(array('a' collate utf8_lcase), array('A'), 'p', 'q')",
+            "p",
+        ),
+        ("decode(2, 1, 'a', 'b')", "b"),
     ] {
-        assert_eq!(class(sql), ErrorClass::KrishivUnsupportedFeature, "{sql}");
+        assert_eq!(one(&format!("select cast({sql} as string)")), want, "{sql}");
     }
-    assert_eq!(one("select cast(decode(2, 1, 'a', 'b') as string)"), "b");
+    for sql in [
+        "select decode('a' collate utf8_lcase, 'A' collate utf8_binary, 'p', 'q')",
+        "select decode('x', 'x', 'p' collate utf8_lcase, 'q' collate unicode)",
+    ] {
+        assert_eq!(class(sql), ErrorClass::CollationMismatchExplicit, "{sql}");
+    }
     assert_eq!(
         one("select cast(decode(encode('a' collate utf8_lcase, 'utf-8'), 'utf-8') as string)"),
         "a"
     );
+    let s = Session::new().unwrap();
+    let setup = "create temporary view d as select * from (values \
+             (cast('aaa' as string collate utf8_lcase), 1), \
+             (cast('AAA' as string collate utf8_lcase), 2), \
+             (cast('bbb' as string collate utf8_lcase), 3), \
+             (cast(null as string collate utf8_lcase), 4)) v(a, n)";
+    block_on(block_on(s.sql(setup)).unwrap().collect()).unwrap();
+    for (sql, want) in [
+        (
+            "decode(a, 'AAA', 'hit', 'miss')",
+            ["hit", "hit", "miss", "miss"],
+        ),
+        ("decode(a, null, 'nul', 'x')", ["x", "x", "x", "nul"]),
+        (
+            "decode(a, 'AAA', a, 'BBB', 'y', 'z')",
+            ["aaa", "AAA", "y", "z"],
+        ),
+        (
+            "cast(decode(1, 1, a, 'zz') = 'AAA' as string)",
+            ["true", "true", "false", "NULL"],
+        ),
+        (
+            "cast(decode(a, 'AAA', 1, 'bbb', 2, 0) as string)",
+            ["1", "1", "2", "0"],
+        ),
+        (
+            "decode(n, 1, a, 2, 'k' collate utf8_lcase, 'z')",
+            ["aaa", "k", "z", "z"],
+        ),
+    ] {
+        assert_eq!(
+            column(&s, &format!("select {sql} from d order by n")),
+            want,
+            "{sql}"
+        );
+    }
 }
 
 /// Follow-up S4 (Spark 4.2.0 local run, 2026-11-13): a written cast to STRING ends the inherited
@@ -2053,4 +2109,31 @@ fn listagg_distinct_keeps_the_collation() {
             "{call}"
         );
     }
+}
+
+/// A collated string against a number, a boolean, a date, a timestamp or a binary is cast to that
+/// type, as Spark casts it: the collation takes no part (Spark 4.3.0).
+#[test]
+fn a_collated_string_meets_another_type_by_cast() {
+    for sql in [
+        "'1' collate utf8_lcase = 1",
+        "'1 ' collate utf8_binary_rtrim = 1",
+        "'2' collate utf8_lcase < 10",
+        "'1.5' collate utf8_lcase = 1.5",
+        "'1.5' collate utf8_lcase <=> 1.5d",
+        "'2020-01-01T10:00:00' collate utf8_lcase = timestamp'2020-01-01 10:00:00'",
+        "date'2020-01-01' = '2020-01-01' collate utf8_lcase",
+        "'TRUE' collate utf8_lcase = true",
+        "'A' collate utf8_lcase = X'41'",
+    ] {
+        assert_eq!(
+            one(&format!("select cast({sql} as string)")),
+            "true",
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        class("select 'a' collate utf8_lcase = 1"),
+        ErrorClass::CastInvalidInput
+    );
 }
