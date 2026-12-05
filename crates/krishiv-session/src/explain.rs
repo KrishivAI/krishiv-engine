@@ -916,11 +916,13 @@ fn name_caches<'a>(detail: &mut String, table_of: impl Fn(&str) -> &'a str) {
     }
 }
 
-/// Where the first hidden cache name of `detail` starts and ends.
+/// Where the first hidden cache name of `detail` starts and ends. A hidden name starts a word:
+/// no user name starts with the reserved prefix, but one may hold it (`v__krishiv_cache_1`).
 fn hidden_name(detail: &str) -> Option<(usize, usize)> {
-    let at = detail
-        .to_ascii_lowercase()
-        .find(crate::cache::CACHE_PREFIX)?;
+    let lower = detail.to_ascii_lowercase();
+    let (at, _) = lower
+        .match_indices(crate::cache::CACHE_PREFIX)
+        .find(|(at, _)| !lower[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))?;
     let end = detail[at..]
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .map_or(detail.len(), |n| at + n);
@@ -950,12 +952,8 @@ fn in_memory_nodes(text: &str) -> String {
             } else {
                 "InMemoryTableScan"
             };
-            let lower = line.to_ascii_lowercase();
-            match lower.find(crate::cache::CACHE_PREFIX) {
-                Some(at) => {
-                    let end = line[at..]
-                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                        .map_or(line.len(), |n| at + n);
+            match hidden_name(line) {
+                Some((at, end)) => {
                     let head = &line[..at];
                     // `... Scan <provider> __krishiv_cache_1` -> `... <node>`.
                     let cut = head.rfind("Scan").unwrap_or(head.len());
@@ -971,7 +969,7 @@ fn in_memory_nodes(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::name_caches;
+    use super::{in_memory_nodes, name_caches};
 
     #[test]
     fn a_cache_label_holding_a_hidden_name_is_read_once() {
@@ -981,5 +979,22 @@ mod tests {
             _ => "w",
         });
         assert_eq!(detail, "filter v__krishiv_cache_1.a, w.b");
+    }
+
+    #[test]
+    fn a_name_holding_the_cache_prefix_is_kept_in_every_section() {
+        let text = "== Optimized Logical Plan ==\n\
+                    SubqueryAlias v__krishiv_cache_1\n\
+                    +- Scan memory __krishiv_cache_2\n\
+                    == Physical Plan ==\n\
+                    Scan In-memory table v__krishiv_cache_1\n";
+        assert_eq!(
+            in_memory_nodes(text),
+            "== Optimized Logical Plan ==\n\
+             SubqueryAlias v__krishiv_cache_1\n\
+             +- InMemoryRelation\n\
+             == Physical Plan ==\n\
+             Scan In-memory table v__krishiv_cache_1\n"
+        );
     }
 }
