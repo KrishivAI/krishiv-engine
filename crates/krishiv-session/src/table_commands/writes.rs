@@ -1248,6 +1248,7 @@ impl Session {
             view: None,
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,

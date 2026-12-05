@@ -133,6 +133,7 @@ exclude = [
     "tests/pyspark_udf/window_iter/gen_goldens.py",
     "tests/pyspark_udf/udtf/gen_goldens.py",
     "tests/pyspark_udf/udtf/export_cases.py",
+    "tests/pyspark_udf/udtf/export_suite.py",
 ]
 
 [tool.ty.analysis]

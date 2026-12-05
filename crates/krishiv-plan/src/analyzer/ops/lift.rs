@@ -481,6 +481,17 @@ pub(in crate::analyzer) fn at_most_one_row(p: &LogicalPlan) -> bool {
     match &p.node {
         PlanNode::OneRowRelation => true,
         PlanNode::InlineTable { rows, .. } => rows.len() <= 1,
+        // At most one value: the first step already reaches the end.
+        PlanNode::Range {
+            start, end, step, ..
+        } => {
+            let next = i128::from(*start) + i128::from(*step);
+            if *step > 0 {
+                next >= i128::from(*end)
+            } else {
+                next <= i128::from(*end)
+            }
+        }
         PlanNode::Limit { limit, .. } => matches!(
             &limit.node,
             ExprNode::Literal(Literal::Integer(v)) if (0..=1).contains(v)

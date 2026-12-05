@@ -1742,7 +1742,7 @@ fn create_statement(
         if !c.nullable {
             out.push_str(" NOT NULL");
         }
-        if c.data_type == DataType::String {
+        if c.data_type == DataType::String && !shown.contains(" COLLATE ") {
             out.push_str(" COLLATE UTF8_BINARY");
         }
         if let Some(default) = &c.default {
@@ -1775,6 +1775,9 @@ fn create_statement(
         if let Some(c) = &t.comment {
             out.push_str(&format!("COMMENT {}\n", sql_literal(c)));
         }
+        if !view.collation.is_utf8_binary() {
+            out.push_str(&format!("DEFAULT COLLATION {}\n", view.collation.name()));
+        }
         if !t.properties.is_empty() {
             let props = t
                 .properties
@@ -1802,6 +1805,9 @@ fn create_statement(
         "CREATE TABLE {name} (\n{cols})\nUSING {}\n",
         t.provider_written
     );
+    if let Some(c) = t.collation.filter(|c| !c.is_utf8_binary()) {
+        out.push_str(&format!("DEFAULT COLLATION {}\n", c.name()));
+    }
     let partitioning = |out: &mut String| {
         if t.is_partitioned() {
             out.push_str(&format!(
