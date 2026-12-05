@@ -165,6 +165,10 @@ impl ConnectServerConfig {
 /// How long the listener may take to stop after every session was closed.
 pub const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a closed connection keeps reading what its client still sends
+/// (the lingering close in [`CappedStream`]'s `Drop`).
+pub const LINGER: Duration = CLOSE_WAIT;
+
 /// The grace period when `krishiv.server.shutdownTimeout` overflows a clock.
 const MAX_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -342,11 +346,13 @@ impl ConnectServer {
             config.execute.maintenance_interval,
             config.execute.detached_timeout,
         )));
+        let lingering = Lingering::default();
         let incoming = capped(
             listener,
             config.max_connections,
             config.handshake_timeout,
             tls.map(TlsAcceptor::from),
+            lingering.clone(),
         );
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let server = router.serve_with_incoming_shutdown(incoming, async {
@@ -385,16 +391,26 @@ impl ConnectServer {
                         "closed the remaining sessions"
                     );
                 }
-                match stopped {
+                let close = close_by(deadline);
+                let result = match stopped {
                     Some(result) => result,
-                    // The cancelled streams end at once. tonic runs each
+                    // The cancelled streams end at once, but a finished
+                    // stream may still have its last responses in the
+                    // HTTP/2 buffers of a slow reader: the connections
+                    // get the rest of the grace period (at least
+                    // `CLOSE_WAIT`) to flush them. tonic runs each
                     // connection as a task of its own, which outlives this
                     // future: the caller drops the tokio runtime to end a
                     // connection that still holds on.
-                    None => tokio::time::timeout(CLOSE_WAIT, &mut server)
+                    None => tokio::time::timeout_at(close, &mut server)
                         .await
                         .unwrap_or(Ok(())),
-                }
+                };
+                // The connections tonic closed are still in their lingering
+                // close (`CappedStream`): a client reading the end of a
+                // response must not get a reset from the dropped runtime.
+                let _ = tokio::time::timeout_at(close, lingering.closed()).await;
+                result
             }
         };
         manager.close_all();
@@ -418,6 +434,13 @@ fn transport_error(e: &dyn std::fmt::Display) -> KrishivError {
         message: format!("Spark Connect listener: {e}"),
     }
     .into()
+}
+
+/// When the listener must have stopped once every session is closed: the
+/// drain deadline, but never less than [`CLOSE_WAIT`] from now.
+fn close_by(deadline: tokio::time::Instant) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    deadline.max(now.checked_add(CLOSE_WAIT).unwrap_or(deadline))
 }
 
 /// Waits until no session runs a query or holds a live operation (a stream
@@ -463,11 +486,12 @@ fn capped(
     max: usize,
     handshake: Duration,
     tls: Option<TlsAcceptor>,
+    lingering: Lingering,
 ) -> impl futures::Stream<Item = io::Result<CappedStream>> + Send + 'static {
     let permits = Arc::new(Semaphore::new(max.clamp(1, Semaphore::MAX_PERMITS)));
     let (tx, rx) = tokio::sync::mpsc::channel::<io::Result<CappedStream>>(64);
     let acceptor = AbortOnDrop(tokio::spawn(accept_loop(
-        listener, permits, tx, handshake, tls,
+        listener, permits, tx, handshake, tls, lingering,
     )));
     futures::stream::unfold((rx, acceptor), |(mut rx, acceptor)| async move {
         rx.recv().await.map(|item| (item, (rx, acceptor)))
@@ -480,6 +504,7 @@ async fn accept_loop(
     tx: tokio::sync::mpsc::Sender<io::Result<CappedStream>>,
     handshake: Duration,
     tls: Option<TlsAcceptor>,
+    lingering: Lingering,
 ) {
     let mut backoff = Duration::from_millis(10);
     loop {
@@ -503,6 +528,7 @@ async fn accept_loop(
         let _ = stream.set_nodelay(true);
         let sender = tx.clone();
         let tls = tls.clone();
+        let lingering = lingering.clone();
         tokio::spawn(async move {
             let opened = async {
                 let mut first = [0_u8; 1];
@@ -546,7 +572,10 @@ async fn accept_loop(
                             remote: Some(remote),
                             leaf,
                         },
-                        _permit: permit,
+                        held: Some(Held {
+                            _permit: permit,
+                            _open: lingering.open(),
+                        }),
                     }))
                     .await;
             }
@@ -582,14 +611,130 @@ pub struct PeerInfo {
 enum Conn {
     Plain(TcpStream),
     Tls(Box<TlsStream<TcpStream>>),
+    /// Handed to the lingering close (only while the stream is dropped).
+    Gone,
 }
 
 /// A connection that holds one of the listener's permits until it closes.
+///
+/// Dropping it closes the connection lingeringly, as HTTP servers do: the
+/// socket is shut down for writing (a FIN after everything sent), then what
+/// the client still sends is read and discarded until it closes its side,
+/// for at most [`LINGER`], on a task of its own that keeps the permit.
+/// Closing a socket that has unread bytes makes the kernel answer a reset,
+/// and a client that gets one while it still sends (an HTTP/2
+/// `WINDOW_UPDATE` for the last frames of a stream it reads) fails its
+/// write and drops the end of the response it had already received: a
+/// fetch that ends as the server shuts down lost its trailers that way.
 #[derive(Debug)]
 pub struct CappedStream {
     inner: Conn,
     info: PeerInfo,
+    /// Taken by the lingering close.
+    held: Option<Held>,
+}
+
+/// What a connection holds until it is closed: its listener permit and its
+/// place in [`Lingering`].
+#[derive(Debug)]
+struct Held {
     _permit: OwnedSemaphorePermit,
+    _open: Open,
+}
+
+impl Drop for CappedStream {
+    fn drop(&mut self) {
+        let conn = std::mem::replace(&mut self.inner, Conn::Gone);
+        let held = self.held.take();
+        // Without a runtime (one being dropped) the socket just closes.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn(async move {
+                linger(conn).await;
+                drop(held);
+            }));
+        }
+    }
+}
+
+/// The lingering close of a connection: shut it down for writing, then
+/// read until the client closes, fails, or [`LINGER`] passed.
+async fn linger(conn: Conn) {
+    let mut tcp = match conn {
+        Conn::Plain(tcp) => tcp,
+        Conn::Tls(mut tls) => {
+            // `close_notify`, if HTTP/2 did not send it already.
+            let _ = tokio::time::timeout(
+                LINGER,
+                std::future::poll_fn(|cx| Pin::new(tls.as_mut()).poll_shutdown(cx)),
+            )
+            .await;
+            tls.into_inner().0
+        }
+        Conn::Gone => return,
+    };
+    let _ = std::future::poll_fn(|cx| Pin::new(&mut tcp).poll_shutdown(cx)).await;
+    let mut buf = [0_u8; 4096];
+    let _ = tokio::time::timeout(LINGER, async {
+        loop {
+            if tcp.readable().await.is_err() {
+                return;
+            }
+            match tcp.try_read(&mut buf) {
+                Ok(0) => return,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => return,
+            }
+        }
+    })
+    .await;
+}
+
+#[cfg(test)]
+mod linger_tests;
+
+/// The connections of a listener still open or in their lingering close:
+/// `serve` waits for them (within its close deadline) before it returns, so
+/// a caller that drops the runtime next does not cut a lingering close.
+#[derive(Debug, Clone, Default)]
+struct Lingering(Arc<LingerCount>);
+
+#[derive(Debug, Default)]
+struct LingerCount {
+    open: std::sync::atomic::AtomicUsize,
+    closed: tokio::sync::Notify,
+}
+
+/// One connection counted in [`Lingering`] until it is dropped.
+#[derive(Debug)]
+struct Open(Arc<LingerCount>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if self.0.open.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.closed.notify_waiters();
+        }
+    }
+}
+
+impl Lingering {
+    fn open(&self) -> Open {
+        self.0.open.fetch_add(1, Ordering::AcqRel);
+        Open(Arc::clone(&self.0))
+    }
+
+    /// Returns once no connection is open or lingering.
+    async fn closed(&self) {
+        loop {
+            let notified = self.0.closed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.0.open.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 impl Connected for CappedStream {
@@ -611,6 +756,7 @@ macro_rules! conn {
                 let $s = Pin::new($s.as_mut());
                 $e
             }
+            Conn::Gone => Poll::Ready(Err(io::ErrorKind::NotConnected.into())),
         }
     };
 }
@@ -654,6 +800,7 @@ impl AsyncWrite for CappedStream {
         match &self.inner {
             Conn::Plain(s) => s.is_write_vectored(),
             Conn::Tls(s) => s.is_write_vectored(),
+            Conn::Gone => false,
         }
     }
 }

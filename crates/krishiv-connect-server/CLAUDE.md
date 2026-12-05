@@ -184,7 +184,12 @@ Paths are relative to this crate.
   `SUCCEEDED`, the removed operation `FAILED`; needs a pool refusal on the last response).
 - **Decode only through `wire`** (`#![deny(clippy::disallowed_methods)]`): the codec is the one decode path.
 - Shutdown: draining flag (new work `KRISHIV_SERVER_DRAINING`, `/readyz` 503), stop accepting, queries get
-  `krishiv.server.shutdownTimeout`, then every session is closed (queries cancelled). The engine runtime is dropped
+  `krishiv.server.shutdownTimeout`, then every session is closed (queries cancelled); the connections then get the rest of
+  that grace period (at least `CLOSE_WAIT`) to flush a slow reader's buffered responses (`server.rs` `close_by`; `tests/server.rs`
+  `a_slow_reader_gets_its_whole_result_after_the_drain`). Every connection closes lingeringly (`CappedStream`'s `Drop`:
+  shut down for writing, then read and discard until the client closes, at most `LINGER`, keeping its permit), so a
+  client still sending `WINDOW_UPDATE`s for the last frames gets a FIN, not a reset that would drop the trailers it had
+  received (`src/server/linger_tests.rs`); `serve` waits for those closes within the same deadline. The engine runtime is dropped
   by the caller after `serve` returns, which removes the spill directory.
 - tonic refuses a message over `spark.connect.grpc.maxInboundMessageSize` with `OUT_OF_RANGE` from its length
   prefix (grpc-java answers `RESOURCE_EXHAUSTED`): a recorded difference.

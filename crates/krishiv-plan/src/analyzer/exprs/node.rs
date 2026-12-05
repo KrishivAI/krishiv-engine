@@ -1500,13 +1500,10 @@ impl Resolver<'_> {
                     ));
                 }
                 let nullable = child.nullable
-                    || child.data_type.as_ref().is_some_and(|from| {
-                        if mode == CastMode::Try {
-                            coerce::try_nullable(from, to)
-                        } else {
-                            coerce::force_nullable(from, to)
-                        }
-                    });
+                    || child
+                        .data_type
+                        .as_ref()
+                        .is_some_and(|from| coerce::cast_may_yield_null(from, to, mode));
                 Bound {
                     expr: rebuilt(ExprNode::Cast {
                         expr: Arc::clone(&args[0]),
