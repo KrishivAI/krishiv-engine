@@ -1284,6 +1284,11 @@ mod tests {
         assert!(e.options().double_quoted_identifiers);
         e.apply_set("RESET spark.sql.ansi.doubleQuotedIdentifiers");
         assert!(!e.options().double_quoted_identifiers);
+        // The grammar follows the tag's profile, as the session's does.
+        let e = e.with_tag("v3.5.9");
+        assert!(e.options().spark_3_5_grammar && !e.options().spark_4_3_grammar);
+        let e = e.with_tag("v4.3.0");
+        assert!(!e.options().spark_3_5_grammar && e.options().spark_4_3_grammar);
         Ok(())
     }
 
