@@ -892,7 +892,10 @@ mod stack_tests {
     /// Now each row moves at most once, and the result is unchanged.
     #[test]
     fn a_wide_deep_level_moves_once_per_row() -> Result<(), String> {
-        let text = deep_and_wide(STEP + 1, 100_000);
+        // Any width shows a move per value as that many moves; Miri walks 100,000 values for over
+        // 30 minutes (the miri-kernels job's budget is 45), so it checks a narrower level.
+        let width = if cfg!(miri) { 200 } else { 100_000 };
+        let text = deep_and_wide(STEP + 1, width);
         let json = StringArray::from(vec![text.as_str(), text.as_str(), "[1]"]);
         let before = moves();
         let got = crate::json::get_json_object(&json, &StringArray::from(vec!["$"; 3]))
