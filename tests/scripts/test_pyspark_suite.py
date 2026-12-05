@@ -4,6 +4,7 @@
 Run: (cd tests/scripts && uv run --project ../../python pytest test_pyspark_suite.py)
 """
 
+import json
 import sys
 import textwrap
 from pathlib import Path
@@ -15,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from pyspark_suite import manifest as mf
 from pyspark_suite.denominator import compute
 from pyspark_suite.junit import oracle_skips, parse
-from pyspark_suite.report import dashboard, ratchet_regressions, summarize
+from pyspark_suite.report import dashboard, load_held, ratchet_regressions, summarize
 from pyspark_suite.static_count import census
 
 
@@ -116,6 +117,32 @@ def test_pass_rates_ratchet_and_dashboard(tmp_path):
     worse = dict(s, passed_ids=[])
     assert ratchet_regressions(s, worse) == sorted(s["passed_ids"])
     assert "| 4.3.0 | run |" in dashboard([s])
+
+
+def test_held_ids_never_enter_the_pass_list(tmp_path):
+    ids = {"d.py::T::a", "d.py::T::b"}
+    den, remaining = compute("4.3.0", ids, set(), set(), [])
+    x = tmp_path / "r.xml"
+    x.write_text('<testsuite><testcase classname="m.T" name="a"/><testcase classname="m.T" name="b"/></testsuite>')
+    recs = parse(x, "4.3.0", "d.py")
+    held_file = tmp_path / "held.toml"
+    held_file.write_text('["4.3.0"]\nids = ["d.py::T::b"]\n["4.2.1"]\nids = ["d.py::T::a"]\n')
+    held = load_held(held_file, "4.3.0")
+    assert held == frozenset({"d.py::T::b"})
+    assert load_held(held_file, "4.1.4") == frozenset()
+    assert load_held(tmp_path / "missing.toml", "4.3.0") == frozenset()
+    s = summarize(den, remaining, recs, source="run", held=held)
+    assert s["passed_ids"] == ["d.py::T::a"]
+    assert s["passed"] == 1
+    # A committed summary without the held id makes the ratchet ask nothing of it.
+    assert ratchet_regressions(s, dict(s)) == []
+
+
+def test_the_committed_held_ids_are_not_in_the_committed_pass_lists() -> None:
+    data = Path(__file__).resolve().parents[1] / "pyspark"
+    for summary in sorted((data / "summary").glob("*.json")):
+        s = json.loads(summary.read_text())
+        assert not load_held(data / "held.toml", s["version"]) & set(s["passed_ids"]), summary.name
 
 
 def test_file_level_failure_is_reported() -> None:
