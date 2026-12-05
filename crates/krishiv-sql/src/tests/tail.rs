@@ -129,6 +129,37 @@ fn collate_is_an_identifier_in_the_spark_3_5_grammar() {
         panic!("{:?}", s.projection[0]);
     };
     assert_eq!(alias.value, "collate");
+    // Nor does `COLLATE` continue an expression after `NOT <word>`: `THEN not END collate` closes
+    // the `CASE` with the column `not` and names the item `collate`, and `not AND collate` is
+    // `NOT AND` named `collate` (Spark 3.5.7: one column `collate` each).
+    for (sql, is_case) in [
+        (
+            "SELECT CASE WHEN true THEN not END collate FROM (SELECT 1 AS not)",
+            true,
+        ),
+        (
+            "SELECT CASE WHEN true THEN not ELSE not END collate FROM (SELECT 2 AS not)",
+            true,
+        ),
+        (
+            "SELECT not AND collate FROM (SELECT true AS not, true AS AND)",
+            false,
+        ),
+    ] {
+        let q = parse_query(sql, &v35).unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let SetExprKind::Select(s) = &q.body.kind else {
+            panic!()
+        };
+        let Some(crate::ast::Alias::Name(alias)) = &s.projection[0].alias else {
+            panic!("{sql}: {:?}", s.projection[0]);
+        };
+        assert_eq!(alias.value, "collate", "{sql}");
+        assert_eq!(
+            matches!(s.projection[0].expr.kind, ExprKind::Case { .. }),
+            is_case,
+            "{sql}"
+        );
+    }
     // Nor is there `DEFAULT COLLATION` on a view, table or namespace: Spark 3.5.10 fails at
     // `DEFAULT`.
     for sql in [

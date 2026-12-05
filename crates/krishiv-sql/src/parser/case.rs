@@ -216,7 +216,7 @@ impl Parser<'_> {
 
     /// Whether the token at offset `n` continues an expression before it: a
     /// field or element access, call arguments, a string (a typed literal),
-    /// `::`, `COLLATE`, `DIV` or a predicate (`IS NULL`, `IN`, `BETWEEN`,
+    /// `::`, `COLLATE` (not under the Spark 3.5 grammar), `DIV` or a predicate (`IS NULL`, `IN`, `BETWEEN`,
     /// `LIKE`, ..., also after `NOT`).
     pub(super) fn expr_continues_at(&self, n: usize) -> bool {
         const PREDICATES: &[&str] = &["IN", "BETWEEN", "LIKE", "ILIKE", "RLIKE", "REGEXP"];
@@ -228,7 +228,9 @@ impl Parser<'_> {
             || self.single_string_at(n)
             || self.sym_at(n, Sym::DoubleColon)
             || self.any_kw_at(n, PREDICATES)
-            || self.any_kw_at(n, &["COLLATE", "DIV"])
+            || self.kw_at(n, "DIV")
+            // Spark 3.5 has no `collateClause`: there `COLLATE` is a word.
+            || (!self.opts.spark_3_5_grammar && self.kw_at(n, "COLLATE"))
             || (self.kw_at(n, "IS") && self.any_kw_at(n + 1, IS_TAIL))
             || (self.kw_at(n, "NOT") && self.any_kw_at(n + 1, PREDICATES))
     }
