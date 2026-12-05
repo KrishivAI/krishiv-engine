@@ -732,6 +732,29 @@ mod tests {
     }
 
     #[test]
+    fn an_implemented_function_without_a_since_line_fails_and_one_with_it_names_its_release() {
+        let doc = SparkDoc {
+            name: "abs".to_owned(),
+            registry: String::new(),
+            group: "math_funcs".to_owned(),
+            since: "1.2.0".to_owned(),
+            deprecated: String::new(),
+            usage: "abs(expr) - Returns the absolute value.".to_owned(),
+            examples: String::new(),
+        };
+        let groups = BTreeMap::new();
+        let err = page(&doc, builtins(), &json!({}), &groups, &BTreeMap::new()).unwrap_err();
+        assert!(err.contains("abs is implemented but has no line"), "{err}");
+        let since = BTreeMap::from([("abs", "0.3.1")]);
+        let md = page(&doc, builtins(), &json!({}), &groups, &since).unwrap();
+        assert!(
+            md.contains("**Applies to:** Krishiv 0.3.1 and above."),
+            "{md}"
+        );
+        assert!(md.contains("- Added in Krishiv 0.3.1.\n"), "{md}");
+    }
+
+    #[test]
     fn the_shipped_since_table_parses_and_names_plain_releases() {
         let t = parse_since(SINCE_TSV).unwrap();
         for v in t.values() {
