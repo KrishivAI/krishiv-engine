@@ -656,6 +656,14 @@ impl Rewriter {
                 // After the inlining: Spark checks the plan with its CTEs
                 // inlined, so a bound behind a `WITH` reference counts.
                 let inlined = super::subquery_cte::inline(plan, &mut self.next_id)?;
+                // Spark's `checkSubqueryExpression` refuses a correlated
+                // scalar subquery that may have several rows before it checks
+                // the correlation's operators: Spark 3.5.7 answers
+                // `(select a from values (1) v(a) where a = c1 limit 5)` with
+                // `MUST_AGGREGATE_CORRELATED_SCALAR_SUBQUERY`.
+                if matches!(kind, SubqueryKind::Scalar) && has_outer(Node::Plan(&inlined)) {
+                    self.check_single(&inlined)?;
+                }
                 self.check_bounds(&inlined)?;
                 let mut rewritten = self.plan(&inlined)?;
                 if self.legacy_exists_in_count
