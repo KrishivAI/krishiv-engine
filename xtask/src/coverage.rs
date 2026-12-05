@@ -498,6 +498,43 @@ pub fn coverage_scope(paths: &[String], pkgs: &[crate::precheck::Pkg]) -> Covera
     }
 }
 
+/// The files whose change is tested against the whole workspace in a pull request's test run, as a
+/// self-test of the scoping: the gate files and the workflow that runs the scoped test shards.
+const TEST_GATE_FILES: &[&str] = &[".github/workflows/ci.yml"];
+
+/// Decides the *test run* scope of a pull request (`ci.yml` `changes.scope`): [`coverage_scope`],
+/// except that a path that can affect every crate makes it the whole workspace even beside a
+/// crate's own change. Such a path is one `precheck` calls workspace-wide (the root manifest and
+/// lock file, toolchain and lint configuration, `.cargo/`, `proto/`), a gate file, or any path
+/// that is neither coverage-neutral nor inside a package directory (`.config/nextest.toml`,
+/// `tests/` goldens, `fuzz/`, `ui/`). A pull request with only coverage-neutral paths is
+/// [`CoverageScope::None`].
+#[must_use]
+pub fn test_scope(paths: &[String], pkgs: &[crate::precheck::Pkg]) -> CoverageScope {
+    let owned = |path: &str| {
+        pkgs.iter().any(|pkg| {
+            !pkg.dir.is_empty()
+                && path
+                    .strip_prefix(pkg.dir.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let workspace_wide = paths
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .any(|path| {
+            TEST_GATE_FILES.contains(&path)
+                || crate::precheck::is_workspace_wide(path)
+                || (!is_coverage_neutral(path) && !owned(path))
+        });
+    if workspace_wide {
+        CoverageScope::Workspace
+    } else {
+        coverage_scope(paths, pkgs)
+    }
+}
+
 /// The `rust`, `packages` and `workspace` outputs of a scope: `packages` is `-p a -p b`, empty
 /// for the whole workspace; `workspace` is true only for a whole-workspace run (the only run
 /// that uploads to Codecov, so a partial run never replaces the carried-forward flag).
@@ -518,21 +555,28 @@ pub fn scope_outputs(scope: &CoverageScope) -> (bool, String, bool) {
     }
 }
 
-/// `xtask coverage-scope --base REF [--head REF] [--repo DIR]`: prints and exports to
+/// `xtask coverage-scope [--tests] --base REF [--head REF] [--repo DIR]`: prints and exports to
 /// `GITHUB_OUTPUT` `rust=true|false` and `packages=-p a -p b` (empty for the whole workspace),
-/// the inputs of the PR coverage run.
+/// the inputs of the PR coverage run; with `--tests`, of the PR test run ([`test_scope`]).
 ///
 /// # Errors
 /// Returns an error for bad flags, a git failure or a cargo metadata failure.
 pub fn run_coverage_scope(root: &Path, flags: &[&str]) -> Result<(), String> {
-    let args = crate::policy::DiffArgs::parse(flags, root)?;
+    let tests = flags.contains(&"--tests");
+    let flags: Vec<&str> = flags.iter().copied().filter(|f| *f != "--tests").collect();
+    let args = crate::policy::DiffArgs::parse(&flags, root)?;
     // Cargo reports absolute manifest paths, so a relative `--repo` must be resolved first.
     let repo = args
         .repo()
         .canonicalize()
         .map_err(|e| format!("cannot resolve --repo {}: {e}", args.repo().display()))?;
     let pkgs = crate::precheck::workspace_packages(&repo)?;
-    let scope = coverage_scope(&args.changed_paths()?, &pkgs);
+    let paths = args.changed_paths()?;
+    let scope = if tests {
+        test_scope(&paths, &pkgs)
+    } else {
+        coverage_scope(&paths, &pkgs)
+    };
     let (rust, packages, workspace) = scope_outputs(&scope);
     println!("coverage scope: {scope:?}");
     println!("rust={rust}");
@@ -1443,6 +1487,50 @@ mod tests {
         );
         let x = super::coverage_scope(&paths(&["xtask/NOTES.md"]), &workspace());
         assert_eq!(x, super::CoverageScope::Packages(vec!["xtask".to_owned()]));
+    }
+
+    #[test]
+    fn a_workspace_wide_path_beside_a_crate_tests_the_workspace() {
+        for p in [
+            "Cargo.lock",
+            "Cargo.toml",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "proto/krishiv/plan/v1/plan.proto",
+            ".config/nextest.toml",
+            "tests/spark-golden/known-failures.json",
+            "fuzz/fuzz_targets/a.rs",
+            ".github/workflows/ci.yml",
+        ] {
+            assert_eq!(
+                super::test_scope(&paths(&["crates/krishiv-ui/src/a.rs", p]), &workspace()),
+                super::CoverageScope::Workspace,
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_test_run_otherwise_scopes_as_coverage() {
+        assert_eq!(
+            super::test_scope(
+                &paths(&[
+                    "crates/krishiv-exec/src/lib.rs",
+                    "crates/krishiv-exec/Cargo.toml",
+                    "docs/guide.md",
+                    ".github/workflows/nightly.yml",
+                ]),
+                &workspace()
+            ),
+            super::CoverageScope::Packages(vec![
+                "krishiv-exec".to_owned(),
+                "krishiv-session".to_owned()
+            ])
+        );
+        assert_eq!(
+            super::test_scope(&paths(&["docs/guide.md"]), &workspace()),
+            super::CoverageScope::None
+        );
     }
 
     #[test]

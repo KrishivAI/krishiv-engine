@@ -111,9 +111,11 @@ jobs:
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
       # The test scope of a pull request: the changed crates and every crate that depends on them
-      # (`cargo xtask coverage-scope`, as coverage.yml). No crate source changed (only manifests, the lock file,
-      # protos, shared test data) or a gate file changed: the whole workspace. Past 20 crates the scoped run is
-      # about as large as the workspace one, so the staged workspace run is used (it bounds the disk).
+      # (`cargo xtask coverage-scope --tests`). A path that can affect every crate (the root manifest, the lock file,
+      # toolchain and lint configuration, `.cargo/`, protos, `.config/`, shared test data, this workflow, anything
+      # outside a crate that is not documentation) gives the whole workspace, beside a crate's own change too.
+      # Past 20 crates the scoped run is about as large as the workspace one, so the workspace run is used.
+      # `GITHUB_OUTPUT` is unset for xtask, which would also write its own `rust` / `workspace` outputs.
       - id: scope
         env:
           EVENT: ${{ github.event_name }}
@@ -122,7 +124,8 @@ jobs:
         run: |
           packages=""
           if [ "$EVENT" = "pull_request" ]; then
-            packages=$(cargo xtask coverage-scope --base "$BASE_SHA" --head "$HEAD_SHA" | sed -n 's/^packages=//p')
+            packages=$(env -u GITHUB_OUTPUT cargo xtask coverage-scope --tests --base "$BASE_SHA" --head "$HEAD_SHA" |
+              sed -n 's/^packages=//p')
             count=$(grep -o -- '-p ' <<< "$packages" | wc -l)
             if [ "$count" -gt 20 ]; then packages=""; fi
           fi
@@ -479,31 +482,55 @@ jobs:
             df -h /
           }
           df -h /
-          # Tier 1, a pull request's crates and their dependents (at most 20, `changes.scope`): one run with that
-          # selection, so its feature unification is the one `cargo nextest run -p ...` has locally.
+          # Tier 1, a pull request's crates and their dependents (at most 20, `changes.scope`): the same stages with
+          # that `-p` selection on each, so its feature unification is the one `cargo nextest run -p ...` has locally
+          # (one krishiv-session change selects ~480 of the ~580 test executables: one stage would fill the disk).
+          # The features each package has under that selection come from `cargo tree` (normal, build and dev edges,
+          # as a test build resolves them); the workspace run takes them from the `cargo metadata` resolve.
+          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
           if [ -n "$PACKAGES" ]; then
             echo "scope: $PACKAGES"
+            select=$PACKAGES
             # shellcheck disable=SC2086
-            stage $PACKAGES
-            exit 0
+            cargo tree --locked $PACKAGES -e normal,build,dev --prefix none -f '{p}|{f}' > "$RUNNER_TEMP/features.txt"
+          else
+            select=--workspace
+            : > "$RUNNER_TEMP/features.txt"
           fi
-          stage --workspace --lib --bins
-          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
+          # shellcheck disable=SC2086
+          stage $select --lib --bins
           for range in a-c d-l m-r s t-z; do
-            args=$(python3 -I - "$range" "$RUNNER_TEMP/meta.json" << 'PY'
+            args=$(python3 -I - "$range" "$RUNNER_TEMP/meta.json" "$RUNNER_TEMP/features.txt" "$PACKAGES" << 'PY'
           import json, re, sys
-          rng, path = sys.argv[1], sys.argv[2]
+          rng, path, tree, scope = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
           meta = json.load(open(path))
-          on = {n["id"]: set(n["features"]) for n in meta["resolve"]["nodes"]}
-          names = sorted({t["name"] for p in meta["packages"] if p["id"] in meta["workspace_members"] for t in p["targets"]
-                          if "test" in t["kind"] and set(t.get("required-features") or []) <= on[p["id"]]
+          members = [p for p in meta["packages"] if p["id"] in meta["workspace_members"]]
+          if scope:
+              # `name vX.Y.Z (/path)|f1,f2` per package of the selection's resolve (` (*)` marks a repeat); a
+              # workspace member is the one whose manifest directory is in the parentheses.
+              names_in = set(scope.split()) - {"-p"}
+              feats = {}
+              for line in open(tree):
+                  head, _, f = line.rstrip("\n").removesuffix(" (*)").rpartition("|")
+                  m = re.match(r"(\S+) v\S+ \((/[^)]*)\)", head)
+                  if m:
+                      feats.setdefault((m[1], m[2]), set()).update(x for x in f.split(",") if x)
+              def on(p):
+                  return feats.get((p["name"], p["manifest_path"].rsplit("/", 1)[0]), set())
+              members = [p for p in members if p["name"] in names_in]
+          else:
+              resolve = {n["id"]: set(n["features"]) for n in meta["resolve"]["nodes"]}
+              def on(p):
+                  return resolve[p["id"]]
+          names = sorted({t["name"] for p in members for t in p["targets"]
+                          if "test" in t["kind"] and set(t.get("required-features") or []) <= on(p)
                           and re.match("[" + rng + "]", t["name"])})
           print(" ".join("--test " + n for n in names))
           PY
             )
             [ -n "$args" ] || { echo "no test targets in $range"; continue; }
             # shellcheck disable=SC2086
-            stage --workspace $args
+            stage $select $args
           done
       - name: Disk left
         if: always()
@@ -671,7 +698,8 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: hack
-          save-if: ${{ github.event_name == 'pull_request' && matrix.shard == 1 }}
+          # The job runs nightly and on release branches only (no pull request), so the nightly run saves.
+          save-if: ${{ github.event_name == 'schedule' && matrix.shard == 1 }}
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/install-tool
         with:
@@ -1431,16 +1459,25 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RESULT: ${{ needs.wheels.result }}
           TARGETS: ${{ needs.wheels-targets.result }}
+          EVENT: ${{ github.event_name }}
+          RUST: ${{ needs.changes.outputs.rust }}
+          PYTHON: ${{ needs.changes.outputs.python }}
         run: |
-          echo "changes: $CHANGES, wheels: $RESULT, wheel targets: $TARGETS"
-          # A skip only counts when `changes` itself succeeded.
+          echo "changes: $CHANGES, wheels: $RESULT, wheel targets: $TARGETS, event: $EVENT"
+          # A skip only counts when `changes` itself succeeded and the job's own condition allows it: the main
+          # wheels skip on a pull request or without a Rust change, the wheel targets outside nightly and release
+          # runs or without a Python change.
           [ "$CHANGES" = success ] || exit 1
-          for r in "$RESULT" "$TARGETS"; do
-            case "$r" in
-              success | skipped) ;;
-              *) exit 1 ;;
-            esac
-          done
+          case "$RESULT" in
+            success) ;;
+            skipped) [ "$EVENT" = pull_request ] || [ "$RUST" != true ] || exit 1 ;;
+            *) exit 1 ;;
+          esac
+          case "$TARGETS" in
+            success) ;;
+            skipped) [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ] || [ "$PYTHON" != true ] || exit 1 ;;
+            *) exit 1 ;;
+          esac
 
   # Budget and wheel-size gates are in this workflow, after the jobs they judge
   # (`needs`), so no job holds a runner while it waits for a measurement. Adding or

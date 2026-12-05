@@ -231,7 +231,9 @@ CI runs in three tiers, so a pull request gets its answer in about 20 minutes:
 
 - **Pull request:** the fast gates (format, clippy, lint, deny, machete, layering, protos, policy, docs,
   Python quality) and the tests of the crates you changed plus every crate that depends on them
-  (`cargo xtask coverage-scope`), with diff coverage of the added lines. A change to `unsafe` code also runs
+  (`cargo xtask coverage-scope --tests`), with diff coverage of the added lines. A change that can affect every
+  crate (the root `Cargo.toml` or `Cargo.lock`, toolchain or lint configuration, `.cargo/`, protos, `.config/`,
+  shared test data, `ci.yml`) runs the whole workspace, beside a crate's own change too. A change to `unsafe` code also runs
   Miri for that crate; a change to the Python package or bindings builds one smoke wheel (abi3, CPython 3.11)
   and runs the Python tests; a change to the benchmarked paths runs CodSpeed. The build-time and size budgets
   are measured on the pull request; wheel sizes are measured on `main` every night.

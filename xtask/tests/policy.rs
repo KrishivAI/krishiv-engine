@@ -209,7 +209,8 @@ fn ci_policy_wiring() {
     // (`coverage-scope`), with the shard count and the wheel legs that scope needs.
     let changes = job(&ci, "changes");
     for needle in [
-        "cargo xtask coverage-scope --base \"$BASE_SHA\" --head \"$HEAD_SHA\"",
+        // `--tests`: a workspace-wide path beside a crate's change tests the workspace.
+        "env -u GITHUB_OUTPUT cargo xtask coverage-scope --tests --base \"$BASE_SHA\" --head \"$HEAD_SHA\"",
         "      packages: ${{ steps.scope.outputs.packages }}\n",
         "      shards: ${{ steps.scope.outputs.shards }}\n",
         "      wheel-legs: ${{ steps.wheel-legs.outputs.legs }}\n",
@@ -222,10 +223,27 @@ fn ci_policy_wiring() {
         "        shard: ${{ fromJSON(needs.changes.outputs.shards) }}\n",
         "          PACKAGES: ${{ needs.changes.outputs.packages }}\n",
         "--partition \"hash:$SHARD/$TOTAL\"",
-        "          stage --workspace --lib --bins\n",
+        // The scoped run is staged as the workspace one (one krishiv-session change selects ~480 test
+        // executables): the selection is on every stage and no stage runs the scope whole.
+        "            select=$PACKAGES\n",
+        "            select=--workspace\n",
+        "          stage $select --lib --bins\n",
+        "            stage $select $args\n",
+        "cargo tree --locked $PACKAGES -e normal,build,dev",
     ] {
         assert!(shard.contains(needle), "test-shard lacks {needle:?}");
     }
+    assert!(
+        !shard.contains("            stage $PACKAGES\n") && !shard.contains("exit 0"),
+        "the scoped run builds its whole selection in one stage"
+    );
+    // The `hack` cache is saved by the nightly run (the job no longer runs on a pull request).
+    assert!(
+        job(&ci, "hack-shard").contains(
+            "          save-if: ${{ github.event_name == 'schedule' && matrix.shard == 1 }}\n"
+        ),
+        "hack-shard never saves its cache"
+    );
     assert!(
         job(&ci, "wheels")
             .contains("      matrix: ${{ fromJSON(needs.changes.outputs.wheel-legs) }}\n"),
