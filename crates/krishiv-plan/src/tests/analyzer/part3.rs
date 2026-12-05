@@ -1182,3 +1182,33 @@ fn having_and_order_by_prefer_grouping_over_duplicate_outputs() {
     assert_eq!(params.get("objectName").map(String::as_str), Some("`a`"));
     assert_eq!(params.get("proposal").map(String::as_str), Some("`a`, `a`"));
 }
+
+/// Spark Connect treats `Union` as a leaf when it looks a DataFrame reference up (Spark 4.2.0
+/// Connect server: `a.union(b).select(a.c)` and `.filter(a.c > 0)` raise, the union's own and a
+/// later `select`'s references resolve).
+#[test]
+fn dataframe_reference_below_a_union_does_not_resolve() {
+    let ctx = ctx();
+    let union = |by_name| {
+        with_id(
+            LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::new(df("t", 1)), Arc::new(df("t", 2))],
+                by_name,
+                allow_missing_columns: false,
+            }),
+            3,
+        )
+    };
+    for by_name in [false, true] {
+        for below in [1, 2] {
+            let r = run(union(by_name).project(vec![col("a", below)]), &ctx);
+            assert_eq!(
+                class(&r),
+                "CANNOT_RESOLVE_DATAFRAME_COLUMN",
+                "{by_name} {below}"
+            );
+        }
+        let own = run(union(by_name).project(vec![col("a", 3)]), &ctx);
+        assert!(own.is_ok(), "{by_name}: {}", class(&own));
+    }
+}

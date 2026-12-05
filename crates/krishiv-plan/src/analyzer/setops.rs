@@ -107,7 +107,11 @@ impl Resolver<'_> {
             allow_missing_columns: false,
         };
         let refs: Vec<&Rel> = kids.iter().collect();
-        Ok(self.make(o, node, out, &refs))
+        let mut union = self.make(o, node, out, &refs);
+        // Spark Connect's plan-id resolution treats `Union` as a leaf: `a.union(b).select(a["c"])`
+        // is `CANNOT_RESOLVE_DATAFRAME_COLUMN`; only the union's own `plan_id` names its columns.
+        Arc::make_mut(&mut union.carriers).retain(|id, _| Some(*id) == o.plan_id);
+        Ok(union)
     }
 
     /// An inline table (`VALUES ...`, Spark's `ResolveInlineTables`):
