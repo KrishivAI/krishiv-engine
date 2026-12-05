@@ -26,8 +26,8 @@ echo "ok: second allowed identity accepted"
 out=$(run "$TYPO") && fail "typo author accepted"
 case "$out" in *"author: $TYPO"*) echo "ok: 44521022 typo author refused, named" ;; *) fail "no message naming it: $out" ;; esac
 msg "Signed-off-by: IG-ABHINAV <IG-ABHINAV@users.noreply.github.com>"
-run "$GOOD" >/dev/null || fail "outside contributor refused"
-echo "ok: approved outside contributor accepted"
+out=$(run "$GOOD") && fail "unlisted contributor accepted"
+case "$out" in *"ig-abhinav@users.noreply.github.com"*|*"IG-ABHINAV@users.noreply.github.com"*) echo "ok: unlisted contributor refused, named" ;; *) fail "unnamed: $out" ;; esac
 msg "Signed-off-by: a <$TYPO>"
 out=$(run "$GOOD") && fail "typo sign-off accepted"
 case "$out" in *"$TYPO"*) echo "ok: 44521022 typo sign-off refused, named" ;; *) fail "unnamed: $out" ;; esac

@@ -24,7 +24,7 @@ from pathlib import Path
 
 # git commit's short options that take no argument (`-S` takes an optional one).
 # `-z` (implies `--dry-run`) makes no commit. `-p` is not generated either, though
-# with changes already staged `-pn` commits unattended: see KNOWN_GAPS.
+# with changes already staged `git commit -pn` commits unattended: see KNOWN_GAPS.
 FLAGS = "asqveSio"
 # Short options that take an argument, which may be attached to the cluster.
 WITH_ARGUMENT = "mFCct"
@@ -32,6 +32,8 @@ MAX_PREFIX = 3
 
 PREFIXES = ["".join(p) for k in range(MAX_PREFIX + 1) for p in permutations(FLAGS, k)]
 PATTERNS = [f"Bash(*git commit* -{prefix}n*)" for prefix in PREFIXES] + [
+    # Within `-n*` above; listed by name by owner decision (2026-12-05).
+    "Bash(*git commit* -nm*)",
     "Bash(*git commit* --no-veri*)",
 ]
 
@@ -40,6 +42,7 @@ MUST_BLOCK = [
     'git commit -m "x" -n',
     "cd a && git commit -sn -m x",
     "git commit --no-verify -m x",
+    "git commit -nmtmsg",
     "git commit -s --no-verif",
     # Fail closed: message text that looks like the flag.
     'git commit -s -m "see the -nm flag"',

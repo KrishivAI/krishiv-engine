@@ -156,6 +156,7 @@
       "Bash(*release-plz release*)",
       "Bash(*--no-verify*)",
       "Bash(*git commit* -n*)",
+      "Bash(*git commit* -nm*)",
       "Bash(*git commit* -an*)",
       "Bash(*git commit* -sn*)",
       "Bash(*git commit* -qn*)",

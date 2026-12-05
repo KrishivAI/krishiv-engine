@@ -6,6 +6,3 @@
 # maintainers
 44522021+techgopal@users.noreply.github.com
 343708768+shehatathe@users.noreply.github.com
-
-# outside contributors
-ig-abhinav@users.noreply.github.com  # #729 (DCO); owner approved 2026-12-03 (#1122)
