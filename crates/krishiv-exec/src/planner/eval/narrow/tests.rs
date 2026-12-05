@@ -75,6 +75,14 @@ fn only_the_columns_read_are_filtered() {
     assert_eq!(values(&chosen, 0), [10, 11, 12]);
     assert_eq!(values(&chosen, 2), [30, 31, 32]);
 
+    // Two columns read, and none.
+    let two = selected_rows(&batch, &mask, Some(&[true, false, true])).unwrap();
+    assert_eq!(values(&two, 0), [11, 13, 14]);
+    assert_eq!(values(&two, 2), [31, 33, 34]);
+    let none = selected_rows(&batch, &mask, Some(&[false; 3])).unwrap();
+    assert_eq!(none.num_rows(), 3);
+    assert_eq!(values(&none, 0), [10, 11, 12]);
+
     let whole = selected_rows(&batch, &mask, None).unwrap();
     assert_eq!(values(&whole, 0), [11, 13, 14]);
 }

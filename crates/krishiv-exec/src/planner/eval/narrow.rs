@@ -24,7 +24,9 @@ struct Operand {
 
 /// `compiled`, the form of `e` over `input`, with the columns it reads. It is
 /// returned as it is when it reads every column, is constant, or its reads
-/// cannot be told (a subquery).
+/// cannot be told (a subquery). `compiled` must run over a batch with the
+/// layout of `input`: never pass the arguments of a split operator, which see
+/// the two columns of its operands' values.
 pub(super) fn operand(
     e: &Expr,
     input: Input<'_>,
@@ -77,20 +79,25 @@ pub(super) fn selected_rows(
     let Some(reads) = reads.filter(|r| r.len() == batch.num_columns()) else {
         return arrow_select::filter::filter_record_batch(batch, &keep).map_err(failed);
     };
-    let predicate = arrow_select::filter::FilterBuilder::new(&keep)
-        .optimize()
-        .build();
-    let rows = predicate.count();
+    let rows = mask.count_set_bits();
+    let read = reads.iter().filter(|r| **r).count();
+    // As `filter_record_batch`: working out the selection first pays only when
+    // more than one column is copied; with none there is nothing to build.
+    let predicate = (read > 0).then(|| {
+        let builder = arrow_select::filter::FilterBuilder::new(&keep);
+        if read > 1 {
+            builder.optimize().build()
+        } else {
+            builder.build()
+        }
+    });
     let columns = batch
         .columns()
         .iter()
         .zip(reads)
-        .map(|(column, read)| {
-            if *read {
-                predicate.filter(column.as_ref())
-            } else {
-                Ok(column.slice(0, rows))
-            }
+        .map(|(column, read)| match &predicate {
+            Some(predicate) if *read => predicate.filter(column.as_ref()),
+            _ => Ok(column.slice(0, rows)),
         })
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(failed)?;

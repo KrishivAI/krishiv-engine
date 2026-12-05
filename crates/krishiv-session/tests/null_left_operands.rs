@@ -169,7 +169,7 @@ fn try_divide_and_try_mod_are_null_for_a_zero_or_null_divisor_with_ansi_on() {
     let got = strings(
         "select cast(try_mod(cast(id as bigint) + 9223372036854775800, nullif(id, 2)) as string) from range(3) order by id",
     );
-    assert_eq!(got.unwrap().len(), 3);
+    assert_eq!(got.unwrap(), some(&[None, Some("0"), None]));
 }
 
 #[test]
