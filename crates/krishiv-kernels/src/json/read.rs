@@ -79,98 +79,100 @@ pub fn read_json(
     zone: &dyn TimeZoneRules,
     query_start_micros: i64,
 ) -> Result<ArrayRef, KrishivError> {
-    let mut out = Builder::for_type(target)?;
-    let today = today_in(query_start_micros, zone);
-    let ctx = Ctx {
-        opts,
-        zone,
-        today,
-        malformed: AtomicBool::new(false),
-    };
-    let fail_fast = matches!(opts.mode, ParseMode::FailFast);
-    // The corrupt-record column: the last top-level field of that name (a
-    // string, which the caller checks).
-    let corrupt = match target {
-        ArrowType::Struct(fields) => fields
-            .iter()
-            .rposition(|f| f.name() == opts.corrupt_column_name())
-            .filter(|&i| {
-                fields
-                    .get(i)
-                    .is_some_and(|f| f.data_type() == &ArrowType::Utf8View)
-            }),
-        _ => None,
-    };
-    let mut records = corrupt.map(|_| StringViewBuilder::with_capacity(json.len()));
-    for i in 0..json.len() {
-        ctx.malformed.store(false, Relaxed);
-        if json.is_null(i) {
-            out.append_null().map_err(|e| match e {
-                Fault::Internal(e) => e,
-                // Appending `NULL` never reads a value, so a row can neither
-                // poison nor seal here.
-                Fault::Poison | Fault::Sealed => InternalError {
-                    message: "appending a NULL JSON row poisoned it".to_owned(),
-                }
-                .into(),
-            })?;
-            if let Some(records) = records.as_mut() {
-                records.append_null();
-            }
-            continue;
-        }
-        let text = json.value(i);
-        match super::parse::per_row(text, || {
-            read_top(&mut Lexer::new(text, opts.lexer()), &mut out, &ctx)
-        }) {
-            Err(Fault::Poison | Fault::Sealed)
-                if fail_fast
-                    && matches!(out, Builder::Struct { .. })
-                    && text.trim_start().starts_with('[') =>
-            {
-                return Err(MalformedRecordInParsingCannotParseJsonArraysAsStructs {
-                    bad_record: text.to_owned(),
-                    fail_fast_mode: "FAILFAST".to_owned(),
-                }
-                .into());
-            }
-            Err(Fault::Poison | Fault::Sealed) if fail_fast => {
-                return Err(MalformedRecordInParsingWithoutSuggestion {
-                    bad_record: text.to_owned(),
-                    fail_fast_mode: "FAILFAST".to_owned(),
-                }
-                .into());
-            }
-            // A row that read: complete.
-            Ok(()) => {}
-            // A row that sealed itself as `NULL`: complete.
-            Err(Fault::Sealed) => ctx.malformed.store(true, Relaxed),
-            Err(Fault::Poison) => {
-                ctx.malformed.store(true, Relaxed);
-                append_malformed(&mut out).map_err(|e| match e {
+    super::parse::per_batch(json, || {
+        let mut out = Builder::for_type(target)?;
+        let today = today_in(query_start_micros, zone);
+        let ctx = Ctx {
+            opts,
+            zone,
+            today,
+            malformed: AtomicBool::new(false),
+        };
+        let fail_fast = matches!(opts.mode, ParseMode::FailFast);
+        // The corrupt-record column: the last top-level field of that name (a
+        // string, which the caller checks).
+        let corrupt = match target {
+            ArrowType::Struct(fields) => fields
+                .iter()
+                .rposition(|f| f.name() == opts.corrupt_column_name())
+                .filter(|&i| {
+                    fields
+                        .get(i)
+                        .is_some_and(|f| f.data_type() == &ArrowType::Utf8View)
+                }),
+            _ => None,
+        };
+        let mut records = corrupt.map(|_| StringViewBuilder::with_capacity(json.len()));
+        for i in 0..json.len() {
+            ctx.malformed.store(false, Relaxed);
+            if json.is_null(i) {
+                out.append_null().map_err(|e| match e {
                     Fault::Internal(e) => e,
-                    // A poisoned row appends nothing, so the fallback
-                    // cannot seal either.
+                    // Appending `NULL` never reads a value, so a row can neither
+                    // poison nor seal here.
                     Fault::Poison | Fault::Sealed => InternalError {
-                        message: "a poisoned JSON row poisoned its fallback".to_owned(),
+                        message: "appending a NULL JSON row poisoned it".to_owned(),
                     }
                     .into(),
                 })?;
+                if let Some(records) = records.as_mut() {
+                    records.append_null();
+                }
+                continue;
             }
-            Err(Fault::Internal(e)) => return Err(e),
+            let text = json.value(i);
+            match super::parse::per_row(text, || {
+                read_top(&mut Lexer::new(text, opts.lexer()), &mut out, &ctx)
+            }) {
+                Err(Fault::Poison | Fault::Sealed)
+                    if fail_fast
+                        && matches!(out, Builder::Struct { .. })
+                        && text.trim_start().starts_with('[') =>
+                {
+                    return Err(MalformedRecordInParsingCannotParseJsonArraysAsStructs {
+                        bad_record: text.to_owned(),
+                        fail_fast_mode: "FAILFAST".to_owned(),
+                    }
+                    .into());
+                }
+                Err(Fault::Poison | Fault::Sealed) if fail_fast => {
+                    return Err(MalformedRecordInParsingWithoutSuggestion {
+                        bad_record: text.to_owned(),
+                        fail_fast_mode: "FAILFAST".to_owned(),
+                    }
+                    .into());
+                }
+                // A row that read: complete.
+                Ok(()) => {}
+                // A row that sealed itself as `NULL`: complete.
+                Err(Fault::Sealed) => ctx.malformed.store(true, Relaxed),
+                Err(Fault::Poison) => {
+                    ctx.malformed.store(true, Relaxed);
+                    append_malformed(&mut out).map_err(|e| match e {
+                        Fault::Internal(e) => e,
+                        // A poisoned row appends nothing, so the fallback
+                        // cannot seal either.
+                        Fault::Poison | Fault::Sealed => InternalError {
+                            message: "a poisoned JSON row poisoned its fallback".to_owned(),
+                        }
+                        .into(),
+                    })?;
+                }
+                Err(Fault::Internal(e)) => return Err(e),
+            }
+            if let Some(records) = records.as_mut() {
+                records.append_option(ctx.malformed.load(Relaxed).then_some(text));
+            }
         }
-        if let Some(records) = records.as_mut() {
-            records.append_option(ctx.malformed.load(Relaxed).then_some(text));
+        // The corrupt-record column replaces the `NULL`s its builder collected.
+        if let (Some(index), Some(records), Builder::Struct { children, .. }) =
+            (corrupt, records, &mut out)
+            && let Some(child) = children.get_mut(index)
+        {
+            *child = Builder::Scalar(Scalar::Str(records));
         }
-    }
-    // The corrupt-record column replaces the `NULL`s its builder collected.
-    if let (Some(index), Some(records), Builder::Struct { children, .. }) =
-        (corrupt, records, &mut out)
-        && let Some(child) = children.get_mut(index)
-    {
-        *child = Builder::Scalar(Scalar::Str(records));
-    }
-    out.finish(target)
+        out.finish(target)
+    })
 }
 
 /// A malformed record in `PERMISSIVE` mode: a struct target reads as a struct

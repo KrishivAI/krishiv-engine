@@ -170,66 +170,68 @@ pub fn json_table_rows(
     path: &str,
     error_on_error: bool,
 ) -> Result<ArrayRef, KrishivError> {
-    let mut steps = parse_path(path).ok_or_else(|| InternalError {
-        message: format!("JSON_TABLE row path '{path}' was not validated"),
-    })?;
-    let wildcard = matches!(steps.last(), Some(Step::Wildcard));
-    if wildcard {
-        steps.pop();
-    }
-    let mut items = StringViewBuilder::new();
-    let mut offsets = vec![0_i32];
-    for i in 0..json.len() {
-        let malformed = |text: &str| -> KrishivError {
-            MalformedRecordInParsingWithoutSuggestion {
-                bad_record: text.to_owned(),
-                fail_fast_mode: "FAILFAST".to_owned(),
+    super::parse::per_batch::<ArrayRef>(json, || {
+        let mut steps = parse_path(path).ok_or_else(|| InternalError {
+            message: format!("JSON_TABLE row path '{path}' was not validated"),
+        })?;
+        let wildcard = matches!(steps.last(), Some(Step::Wildcard));
+        if wildcard {
+            steps.pop();
+        }
+        let mut items = StringViewBuilder::new();
+        let mut offsets = vec![0_i32];
+        for i in 0..json.len() {
+            let malformed = |text: &str| -> KrishivError {
+                MalformedRecordInParsingWithoutSuggestion {
+                    bad_record: text.to_owned(),
+                    fail_fast_mode: "FAILFAST".to_owned(),
+                }
+                .into()
+            };
+            if json.is_null(i) {
+                if error_on_error {
+                    return Err(malformed("null"));
+                }
+            } else if json.value(i).trim().is_empty() {
+                if error_on_error {
+                    return Err(malformed(json.value(i)));
+                }
+            } else {
+                let text = json.value(i);
+                match parse_document(text)? {
+                    None if error_on_error => return Err(malformed(text)),
+                    None => {}
+                    Some(doc) => match (navigate(&doc, &steps), wildcard) {
+                        (Some(Owned::Array(elements)), true) => {
+                            for e in elements {
+                                items.append_value(render_string(e));
+                            }
+                        }
+                        // A value the `[*]` follows that is no array is malformed for Spark; a missing one has no rows.
+                        (Some(_), true) if error_on_error => return Err(malformed(text)),
+                        (Some(node), false) => items.append_value(render_string(node)),
+                        _ => {}
+                    },
+                }
+            }
+            offsets.push(i32::try_from(items.len()).map_err(|_| InternalError {
+                message: "JSON_TABLE rows past the 32-bit offset limit".to_owned(),
+            })?);
+        }
+        let field = Arc::new(Field::new("element", ArrowType::Utf8View, false));
+        arrow_array::ListArray::try_new(
+            field,
+            OffsetBuffer::new(ScalarBuffer::from(offsets)),
+            Arc::new(items.finish()),
+            None,
+        )
+        .map(|a| Arc::new(a) as ArrayRef)
+        .map_err(|e| {
+            InternalError {
+                message: e.to_string(),
             }
             .into()
-        };
-        if json.is_null(i) {
-            if error_on_error {
-                return Err(malformed("null"));
-            }
-        } else if json.value(i).trim().is_empty() {
-            if error_on_error {
-                return Err(malformed(json.value(i)));
-            }
-        } else {
-            let text = json.value(i);
-            match parse_document(text)? {
-                None if error_on_error => return Err(malformed(text)),
-                None => {}
-                Some(doc) => match (navigate(&doc, &steps), wildcard) {
-                    (Some(Owned::Array(elements)), true) => {
-                        for e in elements {
-                            items.append_value(render_string(e));
-                        }
-                    }
-                    // A value the `[*]` follows that is no array is malformed for Spark; a missing one has no rows.
-                    (Some(_), true) if error_on_error => return Err(malformed(text)),
-                    (Some(node), false) => items.append_value(render_string(node)),
-                    _ => {}
-                },
-            }
-        }
-        offsets.push(i32::try_from(items.len()).map_err(|_| InternalError {
-            message: "JSON_TABLE rows past the 32-bit offset limit".to_owned(),
-        })?);
-    }
-    let field = Arc::new(Field::new("element", ArrowType::Utf8View, false));
-    arrow_array::ListArray::try_new(
-        field,
-        OffsetBuffer::new(ScalarBuffer::from(offsets)),
-        Arc::new(items.finish()),
-        None,
-    )
-    .map(|a| Arc::new(a) as ArrayRef)
-    .map_err(|e| {
-        InternalError {
-            message: e.to_string(),
-        }
-        .into()
+        })
     })
 }
 
@@ -238,24 +240,26 @@ pub fn json_table_rows(
 /// # Errors
 /// `INTERNAL_ERROR` when a deeply nested row cannot start the thread it is read on.
 pub fn json_table_value(row: &StringArray, path: &StringArray) -> Result<ArrayRef, KrishivError> {
-    let mut out = Vec::with_capacity(row.len());
-    for i in 0..row.len() {
-        let steps = (row.is_valid(i) && path.is_valid(i))
-            .then(|| parse_path(path.value(i)))
-            .flatten();
-        let value = match steps {
-            None => None,
-            Some(steps) => {
-                parse_document(row.value(i))?.and_then(|doc| match navigate(&doc, &steps)? {
-                    Owned::Null => None,
-                    Owned::Str(s) => Some(s.clone()),
-                    other => Some(render_string(other)),
-                })
-            }
-        };
-        out.push(value);
-    }
-    Ok(Arc::new(StringArray::from(out)))
+    super::parse::per_batch::<ArrayRef>(row, || {
+        let mut out = Vec::with_capacity(row.len());
+        for i in 0..row.len() {
+            let steps = (row.is_valid(i) && path.is_valid(i))
+                .then(|| parse_path(path.value(i)))
+                .flatten();
+            let value = match steps {
+                None => None,
+                Some(steps) => {
+                    parse_document(row.value(i))?.and_then(|doc| match navigate(&doc, &steps)? {
+                        Owned::Null => None,
+                        Owned::Str(s) => Some(s.clone()),
+                        other => Some(render_string(other)),
+                    })
+                }
+            };
+            out.push(value);
+        }
+        Ok(Arc::new(StringArray::from(out)))
+    })
 }
 
 /// Whether `path` exists in each row text (a JSON `null` exists); NULL for a NULL row or path.
@@ -263,21 +267,22 @@ pub fn json_table_value(row: &StringArray, path: &StringArray) -> Result<ArrayRe
 /// # Errors
 /// `INTERNAL_ERROR` when a deeply nested row cannot start the thread it is read on.
 pub fn json_table_exists(row: &StringArray, path: &StringArray) -> Result<ArrayRef, KrishivError> {
-    let mut out = BooleanBuilder::with_capacity(row.len());
-    for i in 0..row.len() {
-        if row.is_null(i) || path.is_null(i) {
-            out.append_null();
-            continue;
-        }
-        let found = match parse_path(path.value(i)) {
-            None => false,
-            Some(steps) => {
-                parse_document(row.value(i))?.is_some_and(|doc| navigate(&doc, &steps).is_some())
+    super::parse::per_batch::<ArrayRef>(row, || {
+        let mut out = BooleanBuilder::with_capacity(row.len());
+        for i in 0..row.len() {
+            if row.is_null(i) || path.is_null(i) {
+                out.append_null();
+                continue;
             }
-        };
-        out.append_value(found);
-    }
-    Ok(Arc::new(out.finish()))
+            let found = match parse_path(path.value(i)) {
+                None => false,
+                Some(steps) => parse_document(row.value(i))?
+                    .is_some_and(|doc| navigate(&doc, &steps).is_some()),
+            };
+            out.append_value(found);
+        }
+        Ok(Arc::new(out.finish()))
+    })
 }
 
 #[cfg(test)]
