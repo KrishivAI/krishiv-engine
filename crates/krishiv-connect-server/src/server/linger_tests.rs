@@ -102,3 +102,89 @@ fn a_connection_dropped_outside_a_runtime_closes_at_once() {
     assert_eq!(lingering.0.open.load(Ordering::Acquire), 0);
     drop((client, runtime));
 }
+
+/// A TLS connection's lingering close sends `close_notify` first: the client
+/// reads the last bytes and a clean TLS end.
+#[tokio::test]
+async fn a_dropped_tls_connection_sends_close_notify_and_lingers() {
+    use tokio_rustls::rustls::pki_types::pem::PemObject as _;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+    let fixture = |name: &str| {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../krishiv-session/tests/fixtures/tls/{name}"))
+    };
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+    let server_config = ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from_pem_file(fixture("server.pem")).expect("cert")],
+            PrivateKeyDer::from_pem_file(fixture("server.key")).expect("key"),
+        )
+        .expect("server config");
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_file(fixture("ca.pem")).expect("ca"))
+        .expect("add ca");
+    let client_config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let client = tokio::spawn(async move {
+        let tcp = TcpStream::connect(addr).await.expect("connect");
+        let name = ServerName::try_from("localhost").expect("name");
+        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(client_config))
+            .connect(name, tcp)
+            .await
+            .expect("handshake");
+        let mut got = Vec::new();
+        tls.read_to_end(&mut got).await.expect("a clean TLS end");
+        got
+    });
+    let (tcp, remote) = listener.accept().await.expect("accept");
+    let tls = TlsAcceptor::from(Arc::new(server_config))
+        .accept(tcp)
+        .await
+        .expect("server handshake");
+    let lingering = Lingering::default();
+    let permit = Arc::new(Semaphore::new(1))
+        .try_acquire_owned()
+        .expect("permit");
+    let mut server = CappedStream {
+        inner: Conn::Tls(Box::new(tls)),
+        info: PeerInfo {
+            remote: Some(remote),
+            leaf: None,
+        },
+        held: Some(Held {
+            _permit: permit,
+            _open: lingering.open(),
+        }),
+    };
+    server
+        .write_all(b"last frames")
+        .await
+        .expect("server write");
+    server.flush().await.expect("flush");
+    drop(server);
+    assert_eq!(client.await.expect("client"), b"last frames");
+    tokio::time::timeout(Duration::from_secs(5), lingering.closed())
+        .await
+        .expect("the TLS close ends when the client closes");
+}
+
+/// A stream already handed over closes nothing and writes nothing vectored.
+#[tokio::test]
+async fn a_handed_over_stream_lingers_no_more() {
+    linger(Conn::Gone).await;
+    let lingering = Lingering::default();
+    let (mut stream, _client) = pair(&lingering).await;
+    stream.inner = Conn::Gone;
+    assert!(!stream.is_write_vectored());
+}
