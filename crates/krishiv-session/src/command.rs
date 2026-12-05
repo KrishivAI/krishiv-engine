@@ -282,7 +282,13 @@ impl Session {
             }
             .into());
         }
-        let env = self.query_env();
+        let mut env = self.query_env();
+        // The view's `DEFAULT COLLATION`: its query analyses under it, and it is kept with the view.
+        let collation = match &v.collation {
+            Some(c) => krishiv_types::Collation::parse(&c.value)?,
+            None => krishiv_types::Collation::UTF8_BINARY,
+        };
+        env.analysis.conf.default_collation = collation;
         if !v.or_replace
             && self
                 .state
@@ -301,6 +307,7 @@ impl Session {
             &key,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         )?;
         let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
         let case_sensitive = env.analysis.conf.case_sensitive;
@@ -382,6 +389,7 @@ impl Session {
             original
                 .and_then(|o| o.get(v.query.span.start..v.query.span.end))
                 .map(str::to_owned),
+            collation,
         );
         if v.or_replace {
             self.state.catalog.put(&key, table);
@@ -1010,6 +1018,7 @@ impl Session {
                 name: part.value.clone(),
                 written: String::new(),
                 bare: false,
+                session_view: false,
             })?;
             (Some(namespace), part)
         };
@@ -1506,6 +1515,7 @@ impl Session {
             &self.state.catalog,
             &entry.def.body,
             self.query_env().analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(krishiv_common::error::InvalidTempObjReference {
                 obj_name: object,

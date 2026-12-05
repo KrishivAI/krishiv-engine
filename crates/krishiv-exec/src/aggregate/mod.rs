@@ -123,6 +123,7 @@ pub(crate) use output_filter::{OutputBound, OutputFilter};
 pub use partial::{BypassPolicy, PartialAggregate};
 
 pub(crate) use quantile::decimal_to_double;
+pub(crate) use sink::SortedRuns;
 #[cfg(test)]
 use sink::row_merge_running;
 pub use sink::{AggregateMetrics, HashAggregate};
@@ -690,7 +691,7 @@ impl AggregateExpr {
                 t.clone()
             }
             (F::First { .. } | F::Last { .. } | F::AnyValue { .. }, t)
-                if accumulator::min_max_supported(t) =>
+                if accumulator::min_max_supported(t) || accumulator::nested_pick_supported(t) =>
             {
                 t.clone()
             }
@@ -815,7 +816,9 @@ impl AggregateExpr {
             (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _) => match self.by_types()
             {
                 Some((v, k))
-                    if accumulator::min_max_supported(v) && accumulator::min_max_supported(k) =>
+                    if (accumulator::min_max_supported(v)
+                        || accumulator::nested_pick_supported(v))
+                        && accumulator::min_max_supported(k) =>
                 {
                     v.clone()
                 }

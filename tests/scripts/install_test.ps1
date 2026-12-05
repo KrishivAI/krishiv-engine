@@ -48,15 +48,28 @@ try {
     Assert 'broken build refused' (($log -match 'does not run') -and ((& $exe) -eq 'krishiv 2')) $log
     Assert 'broken build leaves nothing' (@(Get-ChildItem -Force $dir).Count -eq 1) (Get-ChildItem -Force $dir | Out-String)
 
-    # The final move fails after the old program was moved aside: the old one comes back.
-    function global:Move-Item {
-        param($Path, $Destination)
-        if ($Path -like '*.new.exe') { throw 'injected move failure' }
-        Microsoft.PowerShell.Management\Move-Item $Path $Destination
-    }
-    try { $log = Invoke-Install $good $dir } finally { Remove-Item function:global:Move-Item }
+    # The replacement fails (the new build removes its own file after it ran): the old one stays.
+    $gone = New-Release 'gone' 'rm -- "$0"; echo krishiv 3'
+    $log = Invoke-Install $gone $dir
     Assert 'failed replace keeps the old install' (($log -match 'earlier install is unchanged') -and ((& $exe) -eq 'krishiv 2')) $log
     Assert 'failed replace leaves nothing' (@(Get-ChildItem -Force $dir).Count -eq 1) (Get-ChildItem -Force $dir | Out-String)
+
+    # A first install whose rename fails installs nothing.
+    $fresh = Join-Path $Work 'fresh'
+    function global:Move-Item {
+        param($LiteralPath, $Destination)
+        if ($LiteralPath -like '*.new.exe') { throw 'injected move failure' }
+        Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination
+    }
+    try { $log = Invoke-Install $good $fresh } finally { Remove-Item -LiteralPath Function:\Move-Item }
+    Assert 'failed first install leaves nothing' (($log -match 'could not replace') -and (@(Get-ChildItem -Force $fresh).Count -eq 0)) $log
+
+    # Brackets in the directory are not a wildcard pattern.
+    $odd = Join-Path $Work 'od[d] bin'
+    $null = Invoke-Install $good $odd
+    $log = Invoke-Install $next $odd
+    $files = @(Get-ChildItem -Force -LiteralPath $odd)
+    Assert 'install and upgrade under brackets' (($files.Count -eq 1) -and ((& (Join-Path $odd 'krishiv.exe')) -eq 'krishiv 2')) $log
 } finally {
     Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
 }

@@ -119,8 +119,8 @@ The script installs nothing, and says what to use instead, where there is no bui
   it was.
 
 Running a script again upgrades or downgrades. `install.sh` replaces `krishiv` in the target directory in one step.
-`install.ps1` takes two: it renames the old `krishiv.exe` aside, which Windows allows while it runs, then moves the
-new one into place, and puts the old one back if that fails. When that directory is not on `PATH`, the script prints the `export PATH=...` line to add; it never
+`install.ps1` replaces `krishiv.exe` in one call and, where Windows refuses that, renames the old program aside
+(allowed while it runs), moves the new one into place and puts the old one back if that fails. When that directory is not on `PATH`, the script prints the `export PATH=...` line to add; it never
 edits a shell start-up file and never uses `sudo`.
 
 To uninstall, run the script with `--uninstall` (add `--dry-run` to see which file it would remove). It removes the

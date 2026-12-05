@@ -33,7 +33,8 @@ impl Session {
         env: &QueryEnv,
         access: Access,
     ) -> Result<Arc<CatalogTable>, KrishivError> {
-        if let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name)
+        if !name.session_view
+            && let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name)
             && !self.temp_entry_of(name, env)
         {
             if table.view.is_none() {
@@ -149,7 +150,7 @@ impl Session {
             let env = self.query_env();
             let mut targets = Vec::with_capacity(clauses.len());
             for clause in &clauses {
-                let name = self.table_name(&clause.name, &env)?;
+                let name = self.table_or_session_view(&clause.name, &env)?;
                 if clause.replace_where.is_some()
                     || clause.replace_on.is_some()
                     || clause.replace_using.is_some()
@@ -177,12 +178,13 @@ impl Session {
         name: &TableName,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        let permanent_view = self
-            .state
-            .catalog
-            .store
-            .table(&name.namespace, &name.name)
-            .is_some_and(|t| t.view.is_some())
+        let permanent_view = !name.session_view
+            && self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some_and(|t| t.view.is_some())
             && !self.temp_entry_of(name, env);
         if permanent_view {
             return Err(krishiv_common::error::ViewWriteNotAllowed {
@@ -206,7 +208,7 @@ impl Session {
         let env = self.query_env();
         let replace =
             c.replace_where.is_some() || c.replace_on.is_some() || c.replace_using.is_some();
-        let name = self.table_name(&c.name, &env)?;
+        let name = self.table_or_session_view(&c.name, &env)?;
         if replace {
             self.refuse_replace_into_view(&name, &env)?;
         }
@@ -644,10 +646,24 @@ impl Session {
         table: &str,
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
+        let parts = self.writer_parts(table)?;
+        self.refuse_declared_table(&parts)?;
+        TableName::resolve(&parts, &self.namespace_for_stored(&parts, env)?, env)
+    }
+
+    /// [`Self::writer_table_name`] for `insertInto`, which meets a temporary view named
+    /// `session.view` as `INSERT INTO` does.
+    fn writer_insert_target(&self, table: &str, env: &QueryEnv) -> Result<TableName, KrishivError> {
+        match self.session_view_target(&self.writer_parts(table)?, env)? {
+            Some(view) => Ok(view),
+            None => self.writer_table_name(table, env),
+        }
+    }
+
+    fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
         let parsed = krishiv_sql::parse_multipart_identifier(table, &self.parser_options())
             .map_err(|e| e.error)?;
-        let parts: Vec<String> = parsed.parts.iter().map(|p| p.value.clone()).collect();
-        TableName::resolve(&parts, &self.namespace_for_stored(&parts, env)?, env)
+        Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())
     }
 
     /// Whether this keyed `saveAsTable` is the retry of a write the managed file table's commit log
@@ -1093,7 +1109,7 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
-        let name = self.writer_table_name(table, &env)?;
+        let name = self.writer_insert_target(table, &env)?;
         self.authorize_equivalent(
             &name,
             if overwrite {
@@ -1219,6 +1235,7 @@ impl Session {
             view: None,
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,

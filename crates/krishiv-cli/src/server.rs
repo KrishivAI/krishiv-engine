@@ -36,8 +36,8 @@ use krishiv_common::config::{
     CONNECT_ADDRESS, CONNECT_PORT, CONNECT_SPARK_PROFILE, Config, ConfigValue,
     IO_EGRESS_PRIVATE_ADDRESSES, METRICS_ENABLED, SERVER_ALLOW_CORE_DUMPS, SERVER_METRICS_PUBLIC,
     SERVER_READINESS_FAILURE_THRESHOLD, SERVER_READINESS_INTERVAL, SERVER_READINESS_REQUIRED,
-    SERVER_READINESS_TIMEOUT, SERVER_SHUTDOWN_TIMEOUT, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS,
-    UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
+    SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT, UI_ALLOWED_HOSTS,
+    UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
 };
 use krishiv_connect_server::{
     ConnectAuth, ConnectServer, ConnectServerConfig, ExtraProvider, ProfileChoice, SessionFactory,
@@ -401,6 +401,7 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     if host::is_root() && !args.allow_root {
         return Err("refusing to run as root; pass --allow-root to override".to_owned());
     }
+    standalone_role(&config)?;
     let core_dumps = flag(&config, &SERVER_ALLOW_CORE_DUMPS, false);
     if !core_dumps {
         host::disable_core_dumps().map_err(|e| format!("cannot turn core dumps off: {e}"))?;
@@ -549,6 +550,24 @@ fn flight_sql(
     Ok(Some((flight, sweeper)))
 }
 
+/// Refuses `krishiv.server.role` values other than `standalone`: `coordinator` and `worker` are
+/// reserved for distributed mode (design P2-T171), so a deployment that names one fails at start
+/// instead of running every query in one process unnoticed.
+fn standalone_role(config: &Config) -> Result<(), String> {
+    let role = config
+        .get(&SERVER_ROLE)
+        .and_then(ConfigValue::as_str)
+        .unwrap_or("standalone");
+    if role == "standalone" {
+        Ok(())
+    } else {
+        Err(format!(
+            "krishiv.server.role={role} is reserved for distributed mode, which this release \
+             does not run; use `standalone`"
+        ))
+    }
+}
+
 fn flag(config: &Config, entry: &krishiv_common::config::ConfigEntry, default: bool) -> bool {
     config
         .get(entry)
@@ -600,7 +619,9 @@ async fn run_listeners(
     .with_profile_choice(profiles);
     // One Python UDF worker pool per server (P3-T014): every Connect session's UDFs run on it, in
     // workers of their own owner, once the session passed the `Usage` check on `System("udf")`.
-    // Starting it runs each listed interpreter once and writes the worker package: off the async workers.
+    // Starting it writes the worker package (off the async workers); the listed interpreters are inspected
+    // on a thread of the pool's, so the listeners below open without waiting for Python to import its
+    // libraries; the first UDF call waits for that inspection.
     #[cfg(not(target_os = "linux"))]
     let udf_workers: Option<UdfWorkersProvider> = None;
     #[cfg(target_os = "linux")]
@@ -1341,6 +1362,20 @@ mod tests {
         ] {
             assert!(list.iter().any(|f| f == name), "{name} in {list:?}");
         }
+    }
+
+    #[test]
+    fn only_the_standalone_role_starts() {
+        assert_eq!(standalone_role(&config(&[])), Ok(()));
+        assert_eq!(
+            standalone_role(&config(&[("krishiv.server.role", "standalone")])),
+            Ok(())
+        );
+        for role in ["coordinator", "worker"] {
+            let err = standalone_role(&config(&[("krishiv.server.role", role)])).unwrap_err();
+            assert!(err.contains("reserved for distributed mode"), "{err}");
+        }
+        assert!(Config::new().set("krishiv.server.role", "driver").is_err());
     }
 
     #[test]

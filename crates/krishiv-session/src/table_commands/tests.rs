@@ -170,3 +170,38 @@ fn only_a_relative_location_needs_the_warehouse() {
     );
     assert!(qualified_namespace_location("rel", no_warehouse).is_err());
 }
+
+/// A command that took `session.v` as the temporary view was authorized for that view only: once
+/// the view is gone it finds nothing, never the permanent table of the bare name.
+#[test]
+fn a_vanished_session_qualified_view_never_stands_for_the_permanent_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .profile(krishiv_plan::analyzer::SparkProfile::V4_3)
+        .build()
+        .unwrap();
+    let run = |sql: &str| {
+        futures::executor::block_on(async { s.sql(sql).await?.collect().await }).unwrap()
+    };
+    run("CREATE TABLE v USING parquet AS SELECT 1 AS x");
+    run("CREATE TEMPORARY VIEW v AS SELECT 2 AS y");
+    let env = s.query_env();
+    let parts = ["system".to_owned(), "session".to_owned(), "v".to_owned()];
+    let target = s.session_view_target(&parts, &env).unwrap().unwrap();
+    run("DROP VIEW v");
+    let missing = |e: KrishivError| {
+        assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
+    };
+    futures::executor::block_on(async {
+        missing(s.drop_named_table(&target, &env, false).await.unwrap_err());
+        s.drop_named_table(&target, &env, true).await.unwrap();
+        missing(
+            s.columns_of_relation(&target, Privilege::Browse, true)
+                .await
+                .unwrap_err(),
+        );
+    });
+    missing(s.table_for_write(&target, "INSERT", &env).unwrap_err());
+    assert_eq!(run("SELECT x FROM v")[0].num_rows(), 1);
+}

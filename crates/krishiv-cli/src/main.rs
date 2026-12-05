@@ -24,6 +24,7 @@ mod format;
 mod health;
 mod highlight;
 mod history;
+mod pipe;
 mod repl;
 #[cfg(feature = "server")]
 mod server;

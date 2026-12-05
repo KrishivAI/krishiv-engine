@@ -40,16 +40,19 @@ try {
     }
 
     $want = $null
-    foreach ($line in Get-Content (Join-Path $Tmp 'SHA256SUMS')) {
+    foreach ($line in Get-Content -LiteralPath (Join-Path $Tmp 'SHA256SUMS')) {
         $parts = $line -split '\s+', 2
         if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -eq $Artifact) { $want = $parts[0]; break }
     }
     if (-not $want) { throw "krishiv-install: SHA256SUMS has no entry for $Artifact" }
-    $got = (Get-FileHash -Algorithm SHA256 (Join-Path $Tmp $Artifact)).Hash.ToLower()
+    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Tmp $Artifact)).Hash.ToLower()
     if ($want.ToLower() -ne $got) { throw "krishiv-install: checksum mismatch for $Artifact (expected $want, got $got); nothing installed" }
     Write-Host 'krishiv-install: checksum ok'
 
-    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    # A full path, taken literally from here on: the directory may hold brackets, and the .NET calls do
+    # not follow PowerShell's current directory.
+    $Dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)
+    [IO.Directory]::CreateDirectory($Dir) | Out-Null
     # Stage inside the target directory (so the final step is a rename on one volume) and run the new
     # file there: a build that does not start must not replace a working install (as install.sh does).
     $Target = Join-Path $Dir 'krishiv.exe'
@@ -58,30 +61,43 @@ try {
     $Old = Join-Path $Dir ".krishiv-$Run.old.exe"
     $Installed = $false
     try {
-        Copy-Item (Join-Path $Tmp $Artifact) $Staged
+        Copy-Item -LiteralPath (Join-Path $Tmp $Artifact) -Destination $Staged
         $ver = & $Staged --version
         if ($LASTEXITCODE -ne 0) { throw "krishiv-install: the downloaded binary does not run; nothing installed" }
-        # Windows does not overwrite a running program but does rename it, so move the old one aside.
-        if (Test-Path $Target) { Move-Item $Target $Old }
-        try {
-            Move-Item $Staged $Target
-            $Installed = $true
-        } catch {
-            if (Test-Path $Old) { Move-Item $Old $Target }
-            throw "krishiv-install: could not replace $Target; the earlier install is unchanged: $_"
+        # One call that replaces the program and keeps the old one as $Old: krishiv.exe is never missing.
+        if (Test-Path -LiteralPath $Target) {
+            try {
+                [IO.File]::Replace($Staged, $Target, $Old)
+                $Installed = $true
+            } catch {
+                Write-Host "krishiv-install: could not replace $Target in one step, renaming it aside: $_"
+            }
+        }
+        if (-not $Installed) {
+            # Windows does not overwrite a running program but does rename it, so move the old one aside.
+            if (Test-Path -LiteralPath $Target) { Move-Item -LiteralPath $Target -Destination $Old }
+            try {
+                Move-Item -LiteralPath $Staged -Destination $Target
+                $Installed = $true
+            } catch {
+                if (Test-Path -LiteralPath $Old) { Move-Item -LiteralPath $Old -Destination $Target }
+                throw "krishiv-install: could not replace $Target; the earlier install is unchanged: $_"
+            }
         }
     } finally {
-        # A stop between the two moves leaves only the old program: put it back.
-        if (-not $Installed -and (Test-Path $Old) -and -not (Test-Path $Target)) { Move-Item $Old $Target }
-        Remove-Item -Force $Staged -ErrorAction SilentlyContinue
+        # A stop between two renames leaves only the old program: put it back.
+        if (-not $Installed -and (Test-Path -LiteralPath $Old) -and -not (Test-Path -LiteralPath $Target)) {
+            Move-Item -LiteralPath $Old -Destination $Target
+        }
+        Remove-Item -LiteralPath $Staged -Force -ErrorAction SilentlyContinue
         # Never delete the old program unless the new one is in place.
-        if ($Installed) {
-            Remove-Item -Force $Old -ErrorAction SilentlyContinue
-            if (Test-Path $Old) { Write-Host "krishiv-install: the old program is still running; delete $Old later" }
+        if ($Installed -and (Test-Path -LiteralPath $Old)) {
+            Remove-Item -LiteralPath $Old -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $Old) { Write-Host "krishiv-install: the old program is still running; delete $Old later" }
         }
     }
     Write-Host "krishiv-install: installed $Target ($ver)"
     if (($env:PATH -split ';') -notcontains $Dir) { Write-Host "krishiv-install: add it to your PATH:  `$env:PATH = `"$Dir;`$env:PATH`"" }
 } finally {
-    Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

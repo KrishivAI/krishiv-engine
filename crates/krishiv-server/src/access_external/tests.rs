@@ -718,6 +718,22 @@ async fn an_answer_older_than_the_last_recorded_call_is_ignored() {
     );
 }
 
+/// Without the order of `Check`s, the older failure here would be reported: nothing was reported
+/// before it that could suppress it.
+#[tokio::test]
+async fn an_earlier_checks_late_failure_starts_no_outage() {
+    let s = serve(Mode::Fail, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let early = s.access.begin_call();
+    let late = s.access.begin_call();
+    s.access.note(late, Ok(9), true);
+    s.access.note(early, Err(CallFailure::DecisionCount), true);
+    assert_eq!(*told.lock().unwrap(), []);
+}
+
 /// A `Version` call that finished first never hides what an earlier `Check` has to tell the host;
 /// among `Check` calls, an earlier one's late outcome is still ignored.
 #[tokio::test]
@@ -741,11 +757,6 @@ async fn a_later_version_call_never_drops_a_checks_report() {
     let version = s.access.begin_call();
     s.access.note(version, Err(CallFailure::Timeout), false);
     s.access.note(check, Ok(4), true);
-    // An earlier check's outcome after a later check's starts nothing.
-    let early = s.access.begin_call();
-    let late = s.access.begin_call();
-    s.access.note(late, Ok(9), true);
-    s.access.note(early, Err(CallFailure::DecisionCount), true);
     assert_eq!(
         *told.lock().unwrap(),
         [

@@ -24,7 +24,9 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{
     InternalError, KrishivError, TableValuedFunctionFailedToAnalyzeInPython,
 };
-use krishiv_exec::python_udtf::{UdtfAnalysis, UdtfAnalyzeSpec, UdtfOrdering, UdtfSelect};
+use krishiv_exec::python_udtf::{
+    UdtfAnalysis, UdtfAnalyzeArg, UdtfAnalyzeSpec, UdtfOrdering, UdtfSelect,
+};
 use krishiv_types::DataType;
 use serde_json::{Value, json};
 
@@ -64,7 +66,7 @@ pub(crate) fn analyze(
         Ok(r) => r,
         Err(e) => return ready(Err(e)),
     };
-    let input = match analyze_input(spec) {
+    let input = match analyze_input(&registered.name, &spec.args) {
         Ok(input) => input,
         Err(e) => return ready(Err(e)),
     };
@@ -116,11 +118,11 @@ const ANALYZE_METADATA: &str = "krishiv.udtf.analyze";
 /// [`ANALYZE_METADATA`] the call's name and its arguments (`{type, is_table, name, column}`: the Spark JSON
 /// type, and the batch column of a constant's value). A value that is not one row is the caller's
 /// inconsistency.
-fn analyze_input(spec: &UdtfAnalyzeSpec) -> Result<RecordBatch, KrishivError> {
+fn analyze_input(name: &str, spec_args: &[UdtfAnalyzeArg]) -> Result<RecordBatch, KrishivError> {
     let mut fields = Vec::new();
     let mut columns = Vec::new();
-    let mut args = Vec::with_capacity(spec.args.len());
-    for (i, a) in spec.args.iter().enumerate() {
+    let mut args = Vec::with_capacity(spec_args.len());
+    for (i, a) in spec_args.iter().enumerate() {
         let column = match &a.value {
             None => Value::Null,
             Some(value) if value.len() == 1 => {
@@ -132,7 +134,7 @@ fn analyze_input(spec: &UdtfAnalyzeSpec) -> Result<RecordBatch, KrishivError> {
                 return Err(InternalError {
                     message: format!(
                         "the constant argument {i} of a call of the Python UDTF {} holds {} rows, not one",
-                        spec.name,
+                        name,
                         value.len()
                     ),
                 }
@@ -146,7 +148,7 @@ fn analyze_input(spec: &UdtfAnalyzeSpec) -> Result<RecordBatch, KrishivError> {
             "column": column,
         }));
     }
-    let meta = json!({"name": spec.name, "args": args}).to_string();
+    let meta = json!({"name": name, "args": args}).to_string();
     let schema =
         Schema::new_with_metadata(fields, HashMap::from([(ANALYZE_METADATA.to_owned(), meta)]));
     RecordBatch::try_new_with_options(
@@ -156,7 +158,7 @@ fn analyze_input(spec: &UdtfAnalyzeSpec) -> Result<RecordBatch, KrishivError> {
     )
     .map_err(|e| {
         InternalError {
-            message: format!("cannot build the analyze input of {}: {e}", spec.name),
+            message: format!("cannot build the analyze input of {}: {e}", name),
         }
         .into()
     })

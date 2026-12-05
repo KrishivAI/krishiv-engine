@@ -573,7 +573,7 @@ impl Session {
                 }
                 let columns = match namespace {
                     None => {
-                        let name = self.table_name(table, &env)?;
+                        let name = self.table_or_session_view(table, &env)?;
                         self.columns_of_relation(&name, Privilege::Browse, true)
                             .await?
                     }
@@ -1055,6 +1055,15 @@ impl Session {
                 return Err(crate::table_commands::nested_namespace(&parts));
             }
         }
+        // `t IN session` names the temporary view `t` too.
+        if let ([qualifier], [written, _]) = (from.as_slice(), parts.as_slice())
+            && qualifier.eq_ignore_ascii_case(written)
+            && let Some(view) = self.session_view_target(&parts, env)?
+        {
+            return self
+                .columns_of_relation(&view, Privilege::Browse, true)
+                .await;
+        }
         let name = TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)?;
         let columns = self
             .columns_of_relation(&name, Privilege::Browse, true)
@@ -1078,7 +1087,7 @@ impl Session {
     /// The (name, type, comment) of the columns of a table, view or temporary view. A permanent
     /// view is checked for `privilege`: `Browse` for its schema, `Select` when the statement also
     /// shows statistics or partitions (ADR 0046 §4).
-    async fn columns_of_relation(
+    pub(crate) async fn columns_of_relation(
         &self,
         name: &TableName,
         privilege: Privilege,
@@ -1117,6 +1126,9 @@ impl Session {
                 .iter()
                 .map(|c| (c.name.clone(), c.data_type.clone(), None))
                 .collect());
+        }
+        if name.session_view {
+            return Err(name.not_found(self.search_path()));
         }
         let table = self.stored_relation_on(name, table_only).await?;
         if table.view.is_some() {
@@ -1205,14 +1217,15 @@ impl Session {
                         )
                         .await;
                 }
-                let name = self.table_name(table, &env)?;
+                let name = self.table_or_session_view(table, &env)?;
                 let privilege = if mode.is_some() || partition.is_some() {
                     Privilege::Select
                 } else {
                     Privilege::Browse
                 };
                 let columns = self.columns_of_relation(&name, privilege, false).await?;
-                let temp = self.temp_entry_of(&name, &env)
+                let temp = name.session_view
+                    || self.temp_entry_of(&name, &env)
                     || (!name.bare
                         && name
                             .namespace
@@ -1733,7 +1746,7 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
         if !c.nullable {
             out.push_str(" NOT NULL");
         }
-        if c.data_type == DataType::String {
+        if c.data_type == DataType::String && !shown.contains(" COLLATE ") {
             out.push_str(" COLLATE UTF8_BINARY");
         }
         if let Some(default) = &c.default {
@@ -1758,6 +1771,9 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
         let mut out = format!("CREATE VIEW {}.{} (\n{cols})\n", t.namespace, t.name);
         if let Some(c) = &t.comment {
             out.push_str(&format!("COMMENT {}\n", sql_literal(c)));
+        }
+        if !view.collation.is_utf8_binary() {
+            out.push_str(&format!("DEFAULT COLLATION {}\n", view.collation.name()));
         }
         if !t.properties.is_empty() {
             let props = t
@@ -1786,6 +1802,9 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
         "CREATE TABLE {name} (\n{cols})\nUSING {}\n",
         t.provider_written
     );
+    if let Some(c) = t.collation.filter(|c| !c.is_utf8_binary()) {
+        out.push_str(&format!("DEFAULT COLLATION {}\n", c.name()));
+    }
     let partitioning = |out: &mut String| {
         if t.is_partitioned() {
             out.push_str(&format!(
