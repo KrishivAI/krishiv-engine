@@ -103,8 +103,7 @@ pub fn infer_json_with(
             continue;
         }
         let text = json.value(i);
-        let mut lexer = Lexer::new(text, opts.lexer());
-        match infer_top(&mut lexer, &cx) {
+        match super::parse::per_row(text, || infer_top(&mut Lexer::new(text, opts.lexer()), &cx)) {
             Ok(ty) => out.push(Some(ty)),
             Err(WalkError::Parse(ParseError::TooDeep)) => out.push(None),
             Err(WalkError::Parse(ParseError::Malformed)) => {

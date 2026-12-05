@@ -63,17 +63,119 @@ impl LexerFlags {
     }
 }
 
-/// Runs `walk`, one level `depth` containers deep of a recursive walk over a document, on the
-/// current stack, or every [`krishiv_common::stack::STEP`] levels on a stack of its own
-/// ([`krishiv_common::stack::on_big_stack`]), so a walk down to [`MAX_JSON_DEPTH`] needs at most
-/// `STEP` levels of any one stack, however large a level's frame is (sanitizer and debug builds
-/// overflowed the 2 MiB stack of a test thread). [`Error::TooDeep`] when no thread can be started.
+std::thread_local! {
+    /// Whether this thread is a big-stack thread a row moved to ([`per_row`], [`on_own_stack`]):
+    /// a walk there never moves again.
+    static ON_BIG_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A closure [`moved`] hands to the thread starter.
+type Moved<'a, T, E> = Box<dyn FnOnce() -> Option<Result<T, E>> + Send + 'a>;
+
+/// Runs `f` on a new big stack ([`krishiv_common::stack::on_big_stack`]) marked as one, or on the
+/// current stack when no thread can be started.
+fn moved<T: Send, E: From<Error> + Send>(f: impl FnOnce() -> Result<T, E> + Send) -> Result<T, E> {
+    moved_with(f, |g: Moved<'_, T, E>| {
+        krishiv_common::stack::on_big_stack(g)
+    })
+}
+
+/// [`moved`] with the thread starter `start`, which runs the closure it is given on a new thread
+/// and returns its value, or drops it unrun and returns `None` when no thread can be started:
+/// `f` then stays in its slot and runs here.
+fn moved_with<'a, T: Send + 'a, E: From<Error> + Send + 'a>(
+    f: impl FnOnce() -> Result<T, E> + Send + 'a,
+    start: impl FnOnce(Moved<'_, T, E>) -> Option<Option<Result<T, E>>>,
+) -> Result<T, E> {
+    #[cfg(test)]
+    MOVES.with(|m| m.set(m.get().wrapping_add(1)));
+    let mut slot = Some(f);
+    let taken = &mut slot;
+    let ran = start(Box::new(move || {
+        ON_BIG_STACK.with(|b| b.set(true));
+        taken.take().map(|f| f())
+    }))
+    .flatten();
+    match (ran, slot.take()) {
+        (Some(out), _) => out,
+        (None, Some(f)) => f(),
+        // The thread took `f` and gave nothing back: no starter does that (a run returns its
+        // value, a panic is resumed here).
+        (None, None) => Err(Error::TooDeep.into()),
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many times this thread moved a walk to a big stack (tests count threads with it).
+    pub(crate) static MOVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs one row's walk over `text`: on the current stack when the text nests fewer than
+/// [`krishiv_common::stack::STEP`] containers, else once on a big stack, where no level of the
+/// walk moves again ([`on_own_stack`]). So a row starts at most one thread, however many values
+/// sit at a deep level.
+pub(crate) fn per_row<T: Send, E: From<Error> + Send>(
+    text: &str,
+    row: impl FnOnce() -> Result<T, E> + Send,
+) -> Result<T, E> {
+    if ON_BIG_STACK.with(std::cell::Cell::get) || !nests(text, krishiv_common::stack::STEP) {
+        row()
+    } else {
+        moved(row)
+    }
+}
+
+/// Whether `text` opens `limit` containers inside one another, skipping quoted strings (double
+/// or single quotes, backslash escapes). A bracket the lexer would read differently (in a
+/// comment, or in a text that is not JSON) only moves the row to a big stack when it need not,
+/// or leaves it to [`on_own_stack`]'s fallback: never a different result.
+fn nests(text: &str, limit: usize) -> bool {
+    let mut depth = 0_usize;
+    let mut quote = None;
+    let mut escaped = false;
+    for &b in text.as_bytes() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'[' | b'{' => {
+                depth = depth.saturating_add(1);
+                if depth >= limit {
+                    return true;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Runs `walk`, one level `depth` containers deep of a recursive walk over a document. A row
+/// [`per_row`] moved to a big stack runs every level there. Otherwise (a walk not started through
+/// [`per_row`], or a row whose nesting it underestimated) every
+/// [`krishiv_common::stack::STEP`] levels move to a big stack, where the walk then stays, so a walk
+/// down to [`MAX_JSON_DEPTH`] never overflows the caller's stack (sanitizer and debug builds
+/// overflowed the 2 MiB stack of a test thread). When no thread can be started the level runs on
+/// the current stack.
 pub(crate) fn on_own_stack<T: Send, E: From<Error> + Send>(
     depth: usize,
     walk: impl FnOnce() -> Result<T, E> + Send,
 ) -> Result<T, E> {
-    if depth > 0 && depth.checked_rem(krishiv_common::stack::STEP) == Some(0) {
-        krishiv_common::stack::on_big_stack(walk).unwrap_or_else(|| Err(Error::TooDeep.into()))
+    if depth > 0
+        && depth.checked_rem(krishiv_common::stack::STEP) == Some(0)
+        && !ON_BIG_STACK.with(std::cell::Cell::get)
+    {
+        moved(walk)
     } else {
         walk()
     }
@@ -725,4 +827,113 @@ fn unescape(raw: &str, allow_backslash_escaping_any: bool, lone: Option<char>) -
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use std::sync::Arc;
+
+    use arrow_array::{Array, Int32Array, StringArray};
+
+    use super::{Error, MOVES, ON_BIG_STACK, moved_with, nests, on_own_stack};
+    use krishiv_common::stack::STEP;
+
+    fn moves() -> usize {
+        MOVES.with(std::cell::Cell::get)
+    }
+
+    /// A text `levels` arrays deep whose innermost array holds `width` scalars.
+    fn deep_and_wide(levels: usize, width: usize) -> String {
+        let inner = vec!["1"; width].join(",");
+        format!("{}{inner}{}", "[".repeat(levels), "]".repeat(levels))
+    }
+
+    /// Fable review of #1168 row 2: a deep level with many values moved to a new thread per value.
+    /// Now each row moves at most once, and the result is unchanged.
+    #[test]
+    fn a_wide_deep_level_moves_once_per_row() -> Result<(), String> {
+        let text = deep_and_wide(STEP + 1, 100_000);
+        let json = StringArray::from(vec![text.as_str(), text.as_str(), "[1]"]);
+        let before = moves();
+        let got = crate::json::get_json_object(&json, &StringArray::from(vec!["$"; 3]));
+        assert_eq!(
+            moves() - before,
+            2,
+            "one move per deep row, none for the shallow one"
+        );
+        let got = got
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or("not a string array")?;
+        assert_eq!(got.value(0), text);
+        assert_eq!(got.value(2), "[1]");
+        let before = moves();
+        let lengths = crate::json::json_array_length(&json);
+        assert_eq!(moves() - before, 2);
+        let lengths = lengths
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .ok_or("not an int array")?;
+        assert_eq!(lengths.value(0), 1);
+        Ok(())
+    }
+
+    /// A walk not started through `per_row` moves at the first `STEP` level, then stays.
+    #[test]
+    fn a_moved_walk_never_moves_again() -> Result<(), Error> {
+        let before = moves();
+        let deep = on_own_stack(STEP, || {
+            on_own_stack(STEP * 2, || {
+                Ok::<_, Error>(ON_BIG_STACK.with(std::cell::Cell::get))
+            })
+        })?;
+        assert!(deep);
+        assert_eq!(moves() - before, 1);
+        assert_eq!(on_own_stack(STEP - 1, || Ok::<_, Error>(7))?, 7);
+        assert_eq!(moves() - before, 1);
+        Ok(())
+    }
+
+    /// Fable review of #1168 row 3: a failed spawn ran as `TooDeep` (a NULL); it now runs here.
+    #[test]
+    fn a_failed_spawn_runs_on_the_current_stack() -> Result<(), Error> {
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        let out = moved_with(
+            move || {
+                seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok::<_, Error>(ON_BIG_STACK.with(std::cell::Cell::get))
+            },
+            |g| {
+                drop(g);
+                None
+            },
+        )?;
+        assert!(ran.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!out, "ran on the current stack, unmarked");
+        // A starter that took the closure and lost its value is the one impossible case.
+        let lost = moved_with(
+            || Ok::<_, Error>(1),
+            |g| {
+                let _ = g();
+                Some(None)
+            },
+        );
+        assert_eq!(lost, Err(Error::TooDeep));
+        Ok(())
+    }
+
+    #[test]
+    fn nests_skips_strings_and_counts_depth() {
+        assert!(nests(&"[".repeat(STEP), STEP));
+        assert!(!nests(&"[".repeat(STEP - 1), STEP));
+        assert!(!nests(&"[]".repeat(STEP * 4), STEP));
+        let quoted = format!("[\"{}\"]", "[".repeat(STEP));
+        assert!(!nests(&quoted, STEP));
+        let single = format!("['{}']", "{".repeat(STEP));
+        assert!(!nests(&single, STEP));
+        let escaped = format!("[\"\\\"{}\"]", "[".repeat(STEP));
+        assert!(!nests(&escaped, STEP));
+        assert!(nests(&format!("{{\"a\":{}", "[".repeat(STEP - 1)), STEP));
+    }
 }

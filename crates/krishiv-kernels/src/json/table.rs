@@ -24,16 +24,23 @@ use krishiv_common::error::{
     InternalError, KrishivError, MalformedRecordInParsingWithoutSuggestion,
 };
 
-use super::parse::{Lexer, LexerFlags};
+use super::parse::{Error as ParseError, Lexer, LexerFlags, per_row};
 use super::path::{Owned, Step, capture, parse_path};
 use super::write::push_quoted;
 
 /// The document text as a value: one JSON value and nothing after it.
 fn parse_document(text: &str) -> Option<Owned> {
-    let mut lexer = Lexer::new(text, LexerFlags::path_functions());
-    let value = capture(&mut lexer, 0).ok()?;
-    lexer.skip_trivia().ok()?;
-    lexer.peek().ok()?.is_none().then_some(value)
+    per_row(text, || {
+        let mut lexer = Lexer::new(text, LexerFlags::path_functions());
+        let value = capture(&mut lexer, 0)?;
+        lexer.skip_trivia()?;
+        lexer
+            .peek()?
+            .is_none()
+            .then_some(value)
+            .ok_or(ParseError::Malformed)
+    })
+    .ok()
 }
 
 /// The value `steps` (fields and indexes only) reach in `v`; the first of duplicate keys.

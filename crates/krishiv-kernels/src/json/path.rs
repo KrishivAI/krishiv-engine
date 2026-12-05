@@ -32,7 +32,9 @@ use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType as ArrowType, Field};
 use krishiv_common::error::KrishivError;
 
-use super::parse::{Error as ParseError, Lexer, LexerFlags, RawKey, RawStr, Token, on_own_stack};
+use super::parse::{
+    Error as ParseError, Lexer, LexerFlags, RawKey, RawStr, Token, on_own_stack, per_row,
+};
 use super::write::{push_quoted, push_quoted_escaping_surrogates};
 
 /// Looks `path` up in each row's JSON text.
@@ -43,8 +45,13 @@ pub fn get_json_object(json: &StringArray, path: &StringArray) -> ArrayRef {
         let value = if json.is_null(i) || path.is_null(i) {
             None
         } else {
-            parse_path(path.value(i))
-                .and_then(|steps| lookup(Lexer::new(json.value(i), flags), &steps))
+            parse_path(path.value(i)).and_then(|steps| {
+                let text = json.value(i);
+                per_row(text, || {
+                    lookup(Lexer::new(text, flags), &steps).ok_or(ParseError::Malformed)
+                })
+                .ok()
+            })
         };
         out.push(value);
     }
@@ -60,8 +67,8 @@ pub fn json_array_length(json: &StringArray) -> ArrayRef {
             out.append_null();
             continue;
         }
-        let mut lexer = Lexer::new(json.value(i), flags);
-        match array_length(&mut lexer) {
+        let text = json.value(i);
+        match per_row(text, || array_length(&mut Lexer::new(text, flags))) {
             Ok(n) => out.append_value(n),
             Err(_) => out.append_null(),
         }
@@ -85,8 +92,8 @@ pub fn json_object_keys(json: &StringArray) -> Result<ArrayRef, KrishivError> {
             valid.push(false);
             continue;
         }
-        let mut lexer = Lexer::new(json.value(i), flags);
-        match object_keys(&mut lexer) {
+        let text = json.value(i);
+        match per_row(text, || object_keys(&mut Lexer::new(text, flags))) {
             Ok(keys) => {
                 for key in keys {
                     items.append_value(&key);
