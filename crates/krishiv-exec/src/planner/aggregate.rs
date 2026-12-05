@@ -36,8 +36,18 @@ use crate::physical::{
     AggregatePlan, PhysNode, ProjectItemPlan, aggregate_node, aggregate_spec, merge_of,
 };
 
+/// Whether `DISTINCT` aggregates compare map arguments with their entries
+/// sorted by key: Spark 4.3's `InsertMapSortInDistinctAggregates` (its
+/// setting's default, on). Spark up to 4.2 keeps the entry order (4.2.1 run:
+/// `count(DISTINCT m)` over `map(1, 'a', 2, 'b')` and `map(2, 'b', 1, 'a')` is
+/// 2; 4.3.0 gives 1, golden `distinct-map-aggregates` case 1).
+pub(crate) fn distinct_sorts_maps(env: &super::eval::EvalEnv) -> bool {
+    env.kernels.spark_version() >= krishiv_kernels::SparkVersion::V4_3
+}
+
 /// Whether a distinct aggregate of `a` reads a column of `schema` holding a
-/// map, which its phases must group by in entry order.
+/// map, which its phases must group by in entry order (unless
+/// [`distinct_sorts_maps`]).
 pub(crate) fn distinct_holds_map(schema: &arrow_schema::Schema, a: &AggregatePlan) -> bool {
     let mut args = a.aggregates.iter().zip(&a.distinct);
     args.any(|(e, d)| {
@@ -191,9 +201,10 @@ impl Planner<'_> {
             let plan = crate::physical::final_of(&partial)?;
             let partial = self.partial_node(input, partial, "PartialHashAggregate", &detail)?;
             (self.require(partial, required)?, plan)
-        } else if let Some([first, merge, last]) =
-            crate::physical::distinct_phases(&single, distinct_holds_map(&input.schema, &single))
-        {
+        } else if let Some([first, merge, last]) = crate::physical::distinct_phases(
+            &single,
+            !distinct_sorts_maps(&self.env) && distinct_holds_map(&input.schema, &single),
+        ) {
             // Spark's plan for a distinct aggregate: the partial phase groups
             // by the keys and the distinct arguments, the exchange hashes the
             // keys, and after it a partial merge removes the pairs several
@@ -232,6 +243,7 @@ impl Planner<'_> {
             spec,
             &plan.distinct,
             crate::aggregate::distinct_count_at_merge(None),
+            !distinct_sorts_maps(&self.env),
         )?;
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
         layout.extend(calls.iter().map(|c| c.id));
@@ -336,6 +348,7 @@ impl Planner<'_> {
             spec,
             &plan.distinct,
             crate::aggregate::distinct_count_at_merge(None),
+            !distinct_sorts_maps(&self.env),
         )?;
         let k = plan.group_by.len();
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
@@ -445,6 +458,7 @@ impl Planner<'_> {
             spec,
             &plan.distinct,
             crate::aggregate::distinct_count_at_merge(None),
+            !distinct_sorts_maps(&self.env),
         )?;
         // The optimizer typed the states without the executor's help.
         let produced = schema.fields().iter().skip(k).map(|f| f.data_type());

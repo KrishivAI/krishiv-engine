@@ -28,6 +28,7 @@
 mod aggregate;
 #[cfg(test)]
 pub(crate) use aggregate::distinct_holds_map;
+pub(crate) use aggregate::distinct_sorts_maps;
 pub(crate) use aggregate::finalize_expr;
 mod barrier;
 mod build;

@@ -712,9 +712,11 @@ async fn distinct_dedups_before_the_accumulator() {
     assert_eq!(mrun(plan).await, ["3"]);
 }
 
-/// Spark 4.3 counts `map('a',1,'b',2)` and `map('b',2,'a',1)` as two
-/// `DISTINCT` values (goldens `distinct-map-aggregates` 21), though a grouping
-/// key sorts the entries.
+/// With map entry order kept (Spark up to 4.2, and 4.3 with
+/// `spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled` off: goldens
+/// `distinct-map-aggregates` 21), `map('a',1,'b',2)` and `map('b',2,'a',1)` are
+/// two `DISTINCT` values, though a grouping key sorts the entries. Spark 4.3's
+/// default sorts them (`planner::distinct_sorts_maps`).
 #[tokio::test]
 async fn distinct_keeps_the_entry_order_of_map_arguments() {
     use arrow_array::builder::{Int32Builder, MapBuilder, StringBuilder};
