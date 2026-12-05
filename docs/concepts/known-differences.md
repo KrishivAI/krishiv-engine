@@ -143,13 +143,26 @@ a matched partition whose directory does not resolve to its own path inside the 
 `LOCATION` elsewhere, or reached through a link), so a truncate never deletes outside the table. Drop the partition, or
 `ALTER TABLE ... PARTITION ... SET LOCATION` it into the table, to truncate.
 
-## A malformed value of a Spark config key fails at `SET`
+## A value of a Spark config key that Spark accepts and Krishiv refuses
 
-A Spark key that Krishiv maps to a typed setting (for example
-`spark.sql.autoBroadcastJoinThreshold`) is checked when it is set: a value
-that does not parse fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE`.
-Spark stores the string and fails when a query reads it, with
-`INVALID_CONF_VALUE.TYPE_MISMATCH` (SQLSTATE 22022).
+A Spark key that Krishiv maps to a typed setting is checked when it is set, as Spark checks a registered key
+(`SET spark.sql.autoBroadcastJoinThreshold=abc` is `INVALID_CONF_VALUE.TYPE_MISMATCH` in both). What is left
+of the difference: a value Spark accepts but Krishiv does not, such as `spark.sql.files.openCostInBytes=-1`
+(a size Krishiv holds as unsigned). It fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE` (SQLSTATE 22023).
+
+## Encryption keys in column names
+
+The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as `***` in column names, plans and
+errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
+column with an alias to read it by name.
+
+## Errors without Spark's position or class
+
+- `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
+- A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
+  Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
+- Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
+  zone that does not exist give NULL; Spark refuses the zone.
 
 ## JARs, archives and ORC
 

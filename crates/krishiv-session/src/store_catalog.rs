@@ -511,6 +511,7 @@ impl CatalogWrite for StoreCatalog {
                 view: None,
                 layout,
                 column_stats: BTreeMap::new(),
+                collation: None,
                 incarnation: 0,
                 data_version: 0,
                 stamp: 0,
@@ -1526,6 +1527,7 @@ mod tests {
             revision: 0,
             author: String::new(),
             kind: crate::store::ViewKind::Sql,
+            collation: krishiv_types::Collation::UTF8_BINARY,
         });
         let current = c.store.table("db", "v").unwrap();
         assert!(c.store.replace_table(&current, view));
@@ -1883,6 +1885,7 @@ mod tests {
             revision: 0,
             author: String::new(),
             kind: crate::store::ViewKind::Sql,
+            collation: krishiv_types::Collation::UTF8_BINARY,
         });
         assert!(c.store.replace_table(&current, view));
         let e = rename(c, "v", "w").unwrap_err();

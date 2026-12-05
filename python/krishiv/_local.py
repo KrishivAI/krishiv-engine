@@ -153,13 +153,19 @@ def start_local(config: Mapping[str, str] | None = None) -> LocalConnect:
     ``SparkSession.builder.remote(server.url).getOrCreate()``. ``config`` holds ``krishiv.*``
     settings of the server's sessions.
 
+    Stop the client (``spark.stop()``) before the server: ``pyspark-client`` runs a cleanup command
+    when the interpreter exits, and against a server that is already stopped it retries for minutes.
+
     This is not ``SparkSession.builder.remote("local")``, which starts a JVM and is not supported.
 
     Example::
 
         with krishiv.start_local() as server:
             spark = SparkSession.builder.remote(server.url).getOrCreate()  # pyspark-client
-            spark.range(3).show()
+            try:
+                spark.range(3).show()
+            finally:
+                spark.stop()  # before the server stops, also when a statement fails
     """
     pairs = [(str(k), str(v)) for k, v in (config or {}).items()]
     return LocalConnect(_native.LocalConnectServer(pairs or None))
