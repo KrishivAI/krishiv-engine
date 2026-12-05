@@ -78,6 +78,7 @@ fn expanding_a_cycle_is_an_internal_error() {
         pins: Vec::new(),
         text: None,
         keeps: ViewKeeps::default(),
+        binding: None,
     };
     session.put("a", view("b"));
     session.put("b", view("a"));
@@ -1104,6 +1105,7 @@ fn a_view_expansion_carries_the_keeps_of_the_entry_it_inlined() {
             pins: Vec::new(),
             text: None,
             keeps: ViewKeeps(vec![Arc::clone(keep)]),
+            binding: None,
         };
         assert!(catalog.put_with_pins("v", view, Vec::new(), None));
     };

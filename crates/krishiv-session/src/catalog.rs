@@ -57,6 +57,8 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+mod temp_binding;
+pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
 pub(crate) use temp_reads::{TempRead, reads_temporary};
 
@@ -154,11 +156,15 @@ pub(crate) enum TempTable {
         /// inlines this entry runs its observed nodes, so it completes them. Part of the entry, so a
         /// query reads the handles of the definition it expanded, and they are published with it.
         keeps: ViewKeeps,
+        /// What a SQL view bound when it was created; `None` for a DataFrame view, whose analyzed
+        /// plan already holds its reads.
+        binding: Option<Arc<ViewBinding>>,
     },
 }
 
 impl TempTable {
     /// A view `CREATE TEMPORARY VIEW` made over `plan`, with its query `text`: no pins, no keeps.
+    /// The command adds its [`ViewBinding`] with [`Self::bound`].
     pub(crate) fn sql_view(
         plan: Arc<LogicalPlan>,
         columns: Vec<TableColumn>,
@@ -170,7 +176,16 @@ impl TempTable {
             pins: Vec::new(),
             text,
             keeps: ViewKeeps::default(),
+            binding: None,
         }
+    }
+
+    /// This view with the `binding` of its creation.
+    pub(crate) fn bound(mut self, binding: Arc<ViewBinding>) -> Self {
+        if let Self::View { binding: slot, .. } = &mut self {
+            *slot = Some(binding);
+        }
+        self
     }
 }
 
@@ -1541,6 +1556,7 @@ pub(crate) fn check_view_cycle(
         target: name,
         stack: vec![name.to_owned()],
         scope: Vec::new(),
+        binding: None,
     }
     .check(plan)
 }
@@ -1565,6 +1581,8 @@ struct Checker<'a> {
     target: &'a str,
     stack: Vec<String>,
     scope: Vec<String>,
+    /// The binding of the view whose definition is being walked.
+    binding: Option<Arc<ViewBinding>>,
 }
 
 impl Checker<'_> {
@@ -1580,7 +1598,10 @@ impl Checker<'_> {
                     if !self
                         .scope
                         .iter()
-                        .any(|c| same_name(c, view, self.case_sensitive)) =>
+                        .any(|c| same_name(c, view, self.case_sensitive))
+                        && self.binding.as_ref().is_none_or(|b| {
+                            b.reads_temp(self.catalog, view, self.case_sensitive)
+                        }) =>
                 {
                     Some(view.clone())
                 }
@@ -1596,7 +1617,9 @@ impl Checker<'_> {
                 }
             } else if let Some(entry) = self.catalog.get(&view, self.case_sensitive)
                 && let TempTable::View {
-                    plan: definition, ..
+                    plan: definition,
+                    binding,
+                    ..
                 } = &*entry
             {
                 let key = view.to_lowercase();
@@ -1607,7 +1630,9 @@ impl Checker<'_> {
                 // A view's definitions are its own: outer `WITH` names do
                 // not reach into it.
                 let outer = std::mem::take(&mut self.scope);
+                let outer_binding = std::mem::replace(&mut self.binding, binding.clone());
                 let found = self.check(definition);
+                self.binding = outer_binding;
                 self.scope = outer;
                 self.stack.pop();
                 found?;

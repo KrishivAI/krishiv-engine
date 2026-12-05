@@ -47,7 +47,7 @@ use krishiv_types::DataType;
 use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
-use crate::catalog::TempTable;
+use crate::catalog::{TempTable, ViewBinding};
 use crate::catalog::{is_reserved_view_name, reserved_temp_view_name};
 use crate::column::Column;
 use crate::conf::{RuntimeConf, shown};
@@ -302,6 +302,12 @@ impl Session {
             env.analysis.conf.case_sensitive,
             self.session_qualifier(),
         )?;
+        // Taken before the analysis: what the view's names mean is what they mean now.
+        let binding = ViewBinding::capture(
+            &self.state.catalog,
+            plan.root(),
+            env.analysis.conf.case_sensitive,
+        );
         let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
         let case_sensitive = env.analysis.conf.case_sensitive;
         let analysis = df.analyzed_in(env.clone()).await?;
@@ -382,7 +388,8 @@ impl Session {
             original
                 .and_then(|o| o.get(v.query.span.start..v.query.span.end))
                 .map(str::to_owned),
-        );
+        )
+        .bound(binding);
         if v.or_replace {
             self.state.catalog.put(&key, table);
         } else if !self.state.catalog.put_new(&key, table, case_sensitive) {

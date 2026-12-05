@@ -194,6 +194,7 @@ impl DataFrame {
             keeps: crate::catalog::ViewKeeps(
                 self.observation_handles_with(&analysis.env.observers),
             ),
+            binding: None,
         };
         if !self
             .session
