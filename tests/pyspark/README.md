@@ -10,8 +10,9 @@ krishiv-internal `design/P3-pyspark-suite-runner.md`.
 
 Current summaries are `source: run` (2026-11-28, pandas<3 in the venvs: pandas 3 breaks `pyspark.pandas`); a new run replaces them via `run --out` and a commit of the summary.
 
-Removed from the pass lists by hand on 2026-12-05 (they are failures to fix, listed here so the removal is seen;
-add each back with its fix):
+Held out of the pass lists (since 2026-12-05): failures to fix that a run may pass by chance. `held.toml` lists them per
+version; `run` never counts their pass, so a later committed summary cannot put them back and the ratchet never
+requires them. Remove an id from `held.toml` with its fix:
 
 - Row order across partitions is not kept, so these passed only by chance in the 11-28 run: `mapInPandas` /
   `mapInArrow` (`test_chain_map_partitions_in_pandas`, `test_large_variable_types`,

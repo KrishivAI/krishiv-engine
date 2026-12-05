@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from collections import Counter
 from pathlib import Path
 
@@ -19,10 +20,29 @@ CLIENT_ONLY_FILES = (
 )
 
 
-def summarize(den: Denominator, remaining: set[str], records: list[Record], *, source: str) -> dict:
-    """`source` is `static` (ast census, nothing run) or `collected` (pytest) / `run`."""
+def load_held(path: Path, version: str) -> frozenset[str]:
+    """The ids `held.toml` keeps out of `version`'s pass list (`[version] ids = [...]`); none without the file."""
+    if not path.is_file():
+        return frozenset()
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    return frozenset(data.get(version, {}).get("ids", []))
+
+
+def summarize(
+    den: Denominator,
+    remaining: set[str],
+    records: list[Record],
+    *,
+    source: str,
+    held: frozenset[str] = frozenset(),
+) -> dict:
+    """`source` is `static` (ast census, nothing run) or `collected` (pytest) / `run`.
+
+    `held` (`tests/pyspark/held.toml`) are known failures that pass only by chance: a pass of one is
+    not a pass, so it never enters `passed_ids` and the ratchet never requires it.
+    """
     status = {r.test_id: r.status for r in records if r.test_id in remaining}
-    passed = {t for t, s in status.items() if s == "pass"}
+    passed = {t for t, s in status.items() if s == "pass"} - held
     # A whole-file timeout, crash or missing XML is a `<file>` record; keep it visible, not just in `not_run`.
     # Also a collection error (pytest reports it as an error testcase that matches no census id).
     file_failures = sorted(
