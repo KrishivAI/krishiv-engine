@@ -222,7 +222,7 @@ fn a_join_on_an_aggregated_key_exchanges_only_the_other_side() {
        +- Project [a#0, count(1)#4611686018427387907 AS n#3] (ids +4)
           +- HashAggregate keys=[a#0], functions=[count(1)], sorted runs candidate: [a#0]
              +- Exchange hashpartitioning(a#0)
-                +- PartialHashAggregate keys=[a#0], functions=[count(1)], sorted runs candidate: [a#0]
+                +- PartialHashAggregate keys=[a#0], functions=[count(1)]
                    +- Project [a#0]
                       +- Scan spark_catalog.default.big [a#0], PushedFilters: [isnotnull(a#0)]
     ");
