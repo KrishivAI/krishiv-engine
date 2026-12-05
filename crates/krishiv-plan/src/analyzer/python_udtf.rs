@@ -34,10 +34,11 @@ use krishiv_types::{DataType, StructField, StructType};
 use super::AnalysisError;
 use super::exprs::{check_argument_order, pretty};
 use super::resolve::{Attr, Env, Rel, Resolver};
+use super::subquery::typed;
 use crate::udtf::{ResolvedUdtf, UdtfAnalysis, UdtfAnalyzeArg, UdtfAnalyzeSpec};
 use crate::{
-    BoundColumn, Expr, ExprNode, LogicalPlan, NullOrdering, Origin, PlanNode, PythonEvalType,
-    ResolvedExpr, SortDirection, SortOrder, SubqueryKind, TableArg, TableArgSpec,
+    AttrId, BoundColumn, Expr, ExprNode, LogicalPlan, NullOrdering, Origin, PlanNode,
+    PythonEvalType, ResolvedExpr, SortDirection, SortOrder, SubqueryKind, TableArg, TableArgSpec,
 };
 
 /// The operator name errors cite.
@@ -277,30 +278,55 @@ impl Resolver<'_> {
         }
         let rel = t.rel.clone();
         let rels = [&rel];
-        let parse_bind =
-            |r: &mut Self, text: &str| -> Result<(Arc<Expr>, Arc<Expr>), AnalysisError> {
-                let parsed = r.parse_expression(text, o)?;
-                let cx = Self::cx(&rel.out, &rels, env, OP);
-                let inner = match &parsed.node {
-                    ExprNode::Alias { expr, .. } => expr,
-                    _ => &parsed,
-                };
-                Ok((Arc::clone(&parsed), r.bind(inner, &cx)?.expr))
+        let parse_bind = |r: &mut Self,
+                          scope: &[Attr],
+                          text: &str|
+         -> Result<(Arc<Expr>, Arc<Expr>), AnalysisError> {
+            let parsed = r.parse_expression(text, o)?;
+            let cx = Self::cx(scope, &rels, env, OP);
+            let inner = match &parsed.node {
+                ExprNode::Alias { expr, .. } => expr,
+                _ => &parsed,
             };
+            Ok((Arc::clone(&parsed), r.bind(inner, &cx)?.expr))
+        };
         if a.with_single_partition {
             t.arg.single_partition = true;
         }
         if !a.partition_by.is_empty() {
             let mut keys = Vec::with_capacity(a.partition_by.len());
             for text in &a.partition_by {
-                keys.push(parse_bind(self, text)?.1);
+                keys.push(parse_bind(self, &rel.out, text)?.1);
             }
             t.arg.partition_by = keys;
+        }
+        // Spark projects each partitioning expression beside the argument's
+        // columns as `partition_by_N`; `orderBy` and `select` see them too.
+        let mut scope = rel.out.to_vec();
+        let mut keys: Vec<(AttrId, Arc<Expr>)> = Vec::new();
+        for (i, key) in t.arg.partition_by.iter().enumerate() {
+            let (data_type, nullable) = typed(key);
+            let Some(data_type) = data_type else {
+                continue;
+            };
+            let col = BoundColumn {
+                id: self.fresh(),
+                name: format!("partition_by_{i}"),
+                data_type,
+                nullable,
+            };
+            keys.push((col.id, Arc::clone(key)));
+            scope.push(Attr {
+                col,
+                qual: Arc::from(Vec::new()),
+                source: None,
+                duplicate: false,
+            });
         }
         if !a.order_by.is_empty() {
             let mut orders = Vec::with_capacity(a.order_by.len());
             for c in &a.order_by {
-                let (parsed, expr) = parse_bind(self, &c.name)?;
+                let (parsed, expr) = parse_bind(self, &scope, &c.name)?;
                 if let ExprNode::Alias { name, .. } = &parsed.node {
                     return Err(AnalysisError::new(
                         UdtfInvalidAliasInRequestedOrderingStringFromAnalyzeMethod {
@@ -319,7 +345,7 @@ impl Resolver<'_> {
                     (Some(false), _) | (None, false) => NullOrdering::NullsLast,
                 };
                 orders.push(SortOrder {
-                    expr,
+                    expr: partition_keys_in(expr, &keys),
                     direction,
                     nulls,
                 });
@@ -329,9 +355,16 @@ impl Resolver<'_> {
         if !a.select.is_empty() {
             let mut select = Vec::with_capacity(a.select.len());
             for s in &a.select {
-                let (_, expr) = parse_bind(self, &s.name)?;
+                let (_, expr) = parse_bind(self, &scope, &s.name)?;
                 let shown = if s.alias.is_empty() {
                     match &expr.node {
+                        // A partitioning column keeps its `partition_by_N` name.
+                        ExprNode::Resolved(ResolvedExpr::Column(c))
+                            if keys.iter().any(|(id, _)| *id == c.id) =>
+                        {
+                            let name = c.name.clone();
+                            self.named_arg(expr, Some(name))
+                        }
                         ExprNode::Resolved(ResolvedExpr::Column(_)) => expr,
                         _ => {
                             return Err(AnalysisError::new(
@@ -345,7 +378,7 @@ impl Resolver<'_> {
                 } else {
                     self.named_arg(expr, Some(s.alias.clone()))
                 };
-                select.push(shown);
+                select.push(partition_keys_in(shown, &keys));
             }
             t.arg.select = select;
         }
@@ -422,6 +455,27 @@ impl Resolver<'_> {
             )));
         }
         Ok(Some(array))
+    }
+}
+
+/// `e` with every reference to a `partition_by_N` column replaced by the
+/// partitioning expression it stands for.
+fn partition_keys_in(e: Arc<Expr>, keys: &[(AttrId, Arc<Expr>)]) -> Arc<Expr> {
+    if keys.is_empty() {
+        return e;
+    }
+    let replaced: Result<_, std::convert::Infallible> = e.transform_up(&mut |x: Arc<Expr>| {
+        Ok(match &x.node {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) => keys
+                .iter()
+                .find(|(id, _)| *id == c.id)
+                .map_or_else(|| Arc::clone(&x), |(_, key)| Arc::clone(key)),
+            _ => x,
+        })
+    });
+    match replaced {
+        Ok(e) => e,
+        Err(never) => match never {},
     }
 }
 

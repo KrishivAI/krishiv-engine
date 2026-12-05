@@ -30,7 +30,7 @@ pub(in crate::analyzer) fn unresolved_field(
 }
 
 /// `UNRESOLVED_COLUMN`, with up to five of `scope`'s columns ranked by edit
-/// distance (qualified by their last qualifier part when `parts` is).
+/// distance (qualified as [`strip_shared_qualifiers`] leaves them).
 /// Distances are over the quoted candidate and the unquoted target with
 /// ties in name order, as Spark's `orderSuggestedIdentifiersBySimilarity`
 /// orders them (checked against Spark 4.2.0: `` `id`, `name`, `power`,
@@ -41,21 +41,15 @@ pub(in crate::analyzer) fn unresolved(
     scope: &[Attr],
     origin: Origin,
 ) -> AnalysisError {
-    let qualified = parts.len() > 1;
     let candidates = scope
         .iter()
         .map(|a| {
-            let mut p: Vec<String> = a
-                .qual
-                .last()
-                .filter(|_| qualified)
-                .cloned()
-                .into_iter()
-                .collect();
+            let mut p = a.qual.to_vec();
             p.push(a.col.name.clone());
             p
         })
         .collect();
+    let candidates = strip_shared_qualifiers(parts.len(), candidates);
     let ranked = closest(&parts.join("."), candidates);
     let object_name = quoted(parts);
     if ranked.is_empty() {

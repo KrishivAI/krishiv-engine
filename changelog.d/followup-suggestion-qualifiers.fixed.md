@@ -1,0 +1,1 @@
+`UNRESOLVED_COLUMN.WITH_SUGGESTION` proposes column names qualified as Spark does (qualifiers kept where they differ, dropped where all candidates share them), and a Python table function's `orderBy` and `select` can name a partitioning expression as `partition_by_N`.

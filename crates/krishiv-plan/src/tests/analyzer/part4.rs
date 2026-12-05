@@ -579,7 +579,8 @@ fn group_by_with_subquery_keys_resolves() {
 /// grouping attributes still get their try. A `HAVING` that grew the
 /// aggregate leaves a projection the sort never resolves through, and
 /// without a grouping column of the name the duplicates stay
-/// `UNRESOLVED_COLUMN` (as over the aggregate directly).
+/// `UNRESOLVED_COLUMN` (as over the aggregate directly; checked against
+/// Spark 4.2.0).
 #[test]
 fn order_by_through_having_reports_duplicates_as_unresolved() {
     let ctx = ctx();
@@ -608,7 +609,7 @@ fn order_by_through_having_reports_duplicates_as_unresolved() {
     assert_eq!(params.get("objectName").map(String::as_str), Some("`z`"));
     assert_eq!(
         params.get("proposal").map(String::as_str),
-        Some("`z`, `z`, `a`")
+        Some("`z`, `z`, `spark_catalog`.`default`.`t`.`a`")
     );
     // `SELECT 1 AS a, 2 AS a FROM t GROUP BY b HAVING b = 'x' ORDER BY a`:
     // the `HAVING` grows the aggregate (a projection the sort never

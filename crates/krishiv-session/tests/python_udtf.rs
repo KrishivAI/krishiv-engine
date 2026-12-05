@@ -189,6 +189,22 @@ fn scripted_analysis(name: &str, schema: DataType) -> Option<UdtfAnalysis> {
             ],
             ..base
         },
+        // Selecting and ordering by the partitioning column under its `partition_by_0` name.
+        "keyed_by_name" => UdtfAnalysis {
+            partition_by: vec!["upper(g)".to_owned()],
+            order_by: vec![order("partition_by_0"), order("id")],
+            select: vec![
+                UdtfSelect {
+                    name: "id".to_owned(),
+                    alias: String::new(),
+                },
+                UdtfSelect {
+                    name: "partition_by_0".to_owned(),
+                    alias: String::new(),
+                },
+            ],
+            ..base
+        },
         // A result schema that is no struct.
         "not_a_struct" => UdtfAnalysis {
             schema: DataType::Integer,
@@ -937,4 +953,31 @@ async fn analyze_partitioning_ordering_and_selection_reach_the_tasks() {
         .await
         .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
+}
+
+/// `select` and `orderBy` may name a partitioning expression as `partition_by_N`, and a bare selection keeps that
+/// name (Spark 4.2.0).
+#[tokio::test]
+async fn analyze_may_select_a_partitioning_expression_by_its_name() {
+    let (session, seen) = session();
+    session.sql(T).await.unwrap();
+    session
+        .register_python_udtf(udtf("keyed_by_name", PythonEvalType::TableUdf, &[]))
+        .unwrap();
+    rows(&session, "SELECT * FROM keyed_by_name(TABLE(t))")
+        .await
+        .unwrap();
+    let inputs = seen.lock().unwrap().inputs.clone();
+    let mut keys = Vec::new();
+    for input in inputs.iter().filter(|b| b.num_rows() > 0) {
+        let table = input.column(0).as_struct();
+        let names: Vec<&str> = table.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(&names[..2], ["id", "partition_by_0"], "{names:?}");
+        let key = table.column(1);
+        keys.extend(
+            (0..key.len()).map(|r| arrow_cast::display::array_value_to_string(key, r).unwrap()),
+        );
+    }
+    keys.sort();
+    assert_eq!(keys, ["A", "A", "B", "B", "C"]);
 }

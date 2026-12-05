@@ -12,6 +12,37 @@ use super::catalog::quoted;
 /// How many names Spark proposes at most.
 const MAX_PROPOSALS: usize = 5;
 
+/// `candidates` (each a qualified column name as its parts) with the
+/// qualifiers that do not tell them apart removed, for a target written with
+/// `written` name parts (Spark's `orderSuggestedIdentifiersBySimilarity`):
+/// a one-part target takes bare names when every candidate has the same
+/// qualifier; a target of up to two parts takes the last two when what is
+/// above them is the same for all; otherwise the names stay whole.
+pub(in crate::analyzer) fn strip_shared_qualifiers(
+    written: usize,
+    mut candidates: Vec<Vec<String>>,
+) -> Vec<Vec<String>> {
+    let shared = |keep: usize| {
+        let mut above = candidates
+            .iter()
+            .map(|c| &c[..c.len().saturating_sub(keep)]);
+        above
+            .next()
+            .is_some_and(|first| above.all(|other| other == first))
+    };
+    let keep = if written == 1 && shared(1) {
+        1
+    } else if written <= 2 && shared(2) {
+        2
+    } else {
+        return candidates;
+    };
+    for c in &mut candidates {
+        c.drain(..c.len().saturating_sub(keep));
+    }
+    candidates
+}
+
 /// Up to five of `candidates` (each a name as its parts) closest to
 /// `target` (the name as written, parts joined by `.`, unquoted), by edit
 /// distance between the candidate as it is quoted in the message
@@ -64,6 +95,34 @@ mod tests {
 
     fn flat(found: &[Vec<String>]) -> Vec<String> {
         found.iter().map(|p| p.join(".")).collect()
+    }
+
+    #[test]
+    fn a_one_part_target_drops_a_qualifier_all_candidates_share() {
+        let same = names(&[&["c", "d", "t", "a"], &["c", "d", "t", "b"]]);
+        assert_eq!(flat(&strip_shared_qualifiers(1, same.clone())), ["a", "b"]);
+        assert_eq!(
+            flat(&strip_shared_qualifiers(2, same.clone())),
+            ["t.a", "t.b"]
+        );
+        assert_eq!(
+            flat(&strip_shared_qualifiers(3, same)),
+            ["c.d.t.a", "c.d.t.b"]
+        );
+    }
+
+    #[test]
+    fn differing_qualifiers_stay() {
+        let tables = names(&[&["c", "d", "t", "a"], &["c", "d", "u", "a"]]);
+        assert_eq!(flat(&strip_shared_qualifiers(1, tables)), ["t.a", "u.a"]);
+        let schemas = names(&[&["c", "d", "t", "a"], &["c", "e", "u", "a"]]);
+        assert_eq!(
+            flat(&strip_shared_qualifiers(1, schemas)),
+            ["c.d.t.a", "c.e.u.a"]
+        );
+        let bare = names(&[&["t", "a"], &["b"]]);
+        assert_eq!(flat(&strip_shared_qualifiers(1, bare)), ["t.a", "b"]);
+        assert!(strip_shared_qualifiers(1, Vec::new()).is_empty());
     }
 
     #[test]

@@ -322,11 +322,15 @@ fn check(s: &Session, tables: &[&str], case: &Value) -> String {
                 .collect();
             // The fixture's tables are temporary views in Spark, whose
             // suggestions qualify columns by the view's name; here they are
-            // catalog tables, which Spark's suggestions do not qualify.
+            // catalog tables, which Spark qualifies in full where it keeps a
+            // qualifier.
             let mut want_params = case["message_parameters"].as_object().unwrap().clone();
             if let Some(Value::String(p)) = want_params.get_mut("proposal") {
                 for name in tables {
-                    *p = p.replace(&format!("`{name}`."), "");
+                    *p = p.replace(
+                        &format!("`{name}`."),
+                        &format!("`spark_catalog`.`default`.`{name}`."),
+                    );
                 }
             }
             if class != want || params != want_params {

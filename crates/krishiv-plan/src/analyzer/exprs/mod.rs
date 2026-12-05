@@ -49,7 +49,7 @@ use super::catalog::quoted;
 use super::coerce::{self, Arg, BadCast, Mismatch, list_types, ordinal, quoted_type};
 use super::fold;
 use super::resolve::{Attr, Env, RESOLVE_STEP, Rel, Resolver};
-use super::suggest::closest;
+use super::suggest::{closest, strip_shared_qualifiers};
 use super::{
     AnalysisError, ArgType, CallTypes, Constant, FunctionEntry, FunctionLookup, InputType, Inputs,
 };
