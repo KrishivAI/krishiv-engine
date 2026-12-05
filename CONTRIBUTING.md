@@ -61,8 +61,8 @@ cargo xtask coverage-summary                 # per-crate line/branch %
 cargo xtask diff-coverage --base origin/main --fail-under 90 # the merge gate, on your branch
 ```
 
-Pull requests get a diff-coverage report in the job summary; the nightly job publishes the full HTML and JSON report
-as an artifact. Both upload to [Codecov](https://about.codecov.io/), which is informational only and never blocks a merge.
+Pull requests get a diff-coverage report in the job summary; the daily run of main (`coverage-main.yml`) publishes
+the full HTML and JSON report as an artifact. Both upload to [Codecov](https://about.codecov.io/), which is informational only and never blocks a merge.
 
 ## Changelog
 
