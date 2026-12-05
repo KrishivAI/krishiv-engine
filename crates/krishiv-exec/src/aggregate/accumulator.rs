@@ -1043,10 +1043,13 @@ impl Accumulator {
                 ..
             }
             | Kind::MinMaxStruct { heap, .. } => heap + arg.map_or(0, value_bytes),
-            // Each kept nested value is an array of its own: its buffers, and
-            // the array objects (`nested_overhead`) per row at most.
+            // Each kept nested value is an array of its own: its buffers'
+            // lengths, their allocation floor (`nested_buffer_floor`) and the
+            // array objects (`nested_overhead`) per row at most.
             Kind::PickNested { heap, .. } => {
-                heap + arg.map_or(0, |a| value_bytes(a) + nested_overhead(a))
+                heap + arg.map_or(0, |a| {
+                    value_bytes(a) + nested_buffer_floor(a) + nested_overhead(a)
+                })
             }
             Kind::By {
                 values, keys, heap, ..
@@ -1062,7 +1065,9 @@ impl Accumulator {
                     Values::Bytes(_) => key.map_or(0, value_bytes),
                     _ => 0,
                 };
-                heap + arg.map_or(0, |a| value_bytes(a) + nested_overhead(a)) + key_bytes
+                heap + arg.map_or(0, |a| {
+                    value_bytes(a) + nested_buffer_floor(a) + nested_overhead(a)
+                }) + key_bytes
             }
             Kind::MinMax { heap, .. } | Kind::Pick { heap, .. } => *heap,
             Kind::Exact(e) => e.projected(new, arg.map_or(0, arrow_array::Array::len)),

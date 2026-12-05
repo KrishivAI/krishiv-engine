@@ -738,3 +738,48 @@ fn running_snapshots_count_a_shared_nested_row_once() {
         assert_eq!(acc.size(), fresh.size(), "{name}");
     }
 }
+
+/// A nested `first`/`last` that keeps one row per group holds a one-row
+/// array per group whose buffers each take at least Arrow's 64-byte
+/// allocation: `projected` covers that retained size.
+#[test]
+fn projected_covers_nested_values_kept_one_row_per_group() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder};
+    let rows = 1024_usize;
+    let mut lists = ListBuilder::new(Int64Builder::new());
+    let mut maps = MapBuilder::new(None, Int64Builder::new(), Int64Builder::new());
+    for v in 0..i64::try_from(rows).unwrap() {
+        lists.values().append_value(v);
+        lists.append(true);
+        maps.keys().append_value(v);
+        maps.values().append_value(v);
+        maps.append(true).unwrap();
+    }
+    let lists: ArrayRef = Arc::new(lists.finish());
+    let maps: ArrayRef = Arc::new(maps.finish());
+    let groups: Vec<u32> = (0..u32::try_from(rows).unwrap()).collect();
+    for col in [lists, maps] {
+        for f in [
+            F::First {
+                ignore_nulls: false,
+            },
+            F::Last {
+                ignore_nulls: false,
+            },
+        ] {
+            let expr = AggregateExpr::new(f, 0, col.data_type().clone(), "x");
+            let mut acc = Accumulator::new(&expr, true).unwrap();
+            let projected = acc.projected(rows, Some(&col), None, false);
+            acc.resize(rows);
+            acc.update(&groups, std::slice::from_ref(&col), &Weights::Const(1))
+                .unwrap();
+            assert!(
+                projected >= acc.size(),
+                "{}: projected {projected} < retained {}",
+                col.data_type(),
+                acc.size()
+            );
+        }
+    }
+}

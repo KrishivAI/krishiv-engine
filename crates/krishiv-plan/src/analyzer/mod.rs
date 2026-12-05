@@ -472,6 +472,9 @@ pub struct ResolutionConf {
     /// `spark.sql.prioritizeOrdinalResolutionInSort.enabled`: off, an `ORDER BY` ordinal counts the columns
     /// the sort's other keys added to the select list (Spark's legacy order of the two rules).
     pub prioritize_ordinal_in_sort: bool,
+    /// `spark.sql.optimizer.optimizeOneRowRelationSubquery`: a lateral subquery that is a
+    /// Python table function over arguments may be nondeterministic beside any outer side.
+    pub optimize_one_row_subquery: bool,
 }
 
 impl Default for ResolutionConf {
@@ -515,13 +518,14 @@ impl Default for ResolutionConf {
             timestamp_nanos_types: false,
             default_collation: krishiv_types::Collation::UTF8_BINARY,
             prioritize_ordinal_in_sort: true,
+            optimize_one_row_subquery: true,
         }
     }
 }
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 36] = [
+    pub const KEYS: [&'static str; 37] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -558,6 +562,7 @@ impl ResolutionConf {
         "spark.sql.legacy.charVarcharAsString",
         "spark.sql.timestampNanosTypes.enabled",
         "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
+        "spark.sql.optimizer.optimizeOneRowRelationSubquery",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -634,6 +639,8 @@ impl ResolutionConf {
             timestamp_nanos_types: on(Self::KEYS[34]),
             default_collation: d.default_collation,
             prioritize_ordinal_in_sort: conf(Self::KEYS[35])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
+            optimize_one_row_subquery: conf(Self::KEYS[36])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
@@ -819,6 +826,7 @@ impl ContextFingerprint {
             c.char_varchar_as_string,
             c.timestamp_nanos_types,
             c.prioritize_ordinal_in_sort,
+            c.optimize_one_row_subquery,
         ];
         num(
             &mut b,

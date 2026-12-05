@@ -414,6 +414,7 @@ impl krishiv_plan::analyzer::TableFunctionRegistry for SessionTableFunctions {
             }
         };
         Some(krishiv_plan::udtf::ResolvedUdtf {
+            registered_name: def.name.clone(),
             udf: krishiv_plan::PythonUdfRef {
                 name: def.name.to_lowercase(),
                 version,

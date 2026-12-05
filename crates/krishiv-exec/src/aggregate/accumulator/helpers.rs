@@ -483,6 +483,22 @@ pub(super) fn nested_overhead(a: &ArrayRef) -> usize {
         .saturating_mul(a.len())
 }
 
+/// The allocation floor of the buffers a nested value taken from `a` owns,
+/// once per row of `a`: a one-row `take` allocates each of its buffers (the
+/// validity bitmaps included) apart, and Arrow rounds every allocation up to
+/// 64 bytes. Each buffer counts 128 bytes: the 64-byte floor, plus the
+/// rounding of a buffer longer than that and its offsets' extra entry, past
+/// the lengths [`value_bytes`] counts. Independent of the payload.
+pub(super) fn nested_buffer_floor(a: &ArrayRef) -> usize {
+    fn buffers(d: &arrow_data::ArrayData) -> usize {
+        // Its validity bitmap, its own buffers and its children's.
+        1 + d.buffers().len() + d.child_data().iter().map(buffers).sum::<usize>()
+    }
+    buffers(&arrow_array::new_empty_array(a.data_type()).to_data())
+        .saturating_mul(128)
+        .saturating_mul(a.len())
+}
+
 /// An upper bound of the bytes `min`/`max` may keep from `a`: the lengths
 /// of its values (not the buffers it shares with other arrays).
 pub(super) fn value_bytes(a: &ArrayRef) -> usize {
