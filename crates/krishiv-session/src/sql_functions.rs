@@ -1323,7 +1323,7 @@ impl QueryFunctions {
                     .collect();
                 let f = parts.pop().unwrap_or_default();
                 if self.temporary_answers(&parts, &f, true, profile) {
-                    return Some(f.to_lowercase());
+                    return Some(f);
                 }
             }
             p.for_each_expr(&mut |e| exprs.push(e));
@@ -1332,7 +1332,7 @@ impl QueryFunctions {
                 if let ExprNode::Function(call) = &e.node
                     && self.temporary_answers(&call.qualifier, &call.name, false, profile)
                 {
-                    return Some(call.name.to_lowercase());
+                    return Some(call.name.clone());
                 }
                 if let ExprNode::Subquery { plan, .. } = &e.node {
                     plans.push(plan);
@@ -1513,7 +1513,7 @@ pub(crate) fn reads_temporary_view(
     body: &Arc<Expr>,
     case_sensitive: bool,
     session_qualifier: bool,
-) -> Option<String> {
+) -> Option<crate::catalog::TempRead> {
     crate::catalog::reads_temporary(
         catalog,
         &one_row_project(vec![Arc::clone(body)]),

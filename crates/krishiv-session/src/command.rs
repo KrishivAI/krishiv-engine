@@ -1362,8 +1362,9 @@ impl Session {
     }
 
     /// The first temporary SQL function or session UDF (Spark: a temporary function too) the body
-    /// or a default of `def` calls by a bare or session-qualified name (built-ins rank first).
-    fn reads_temporary_function(&self, def: &SqlFunction) -> Option<String> {
+    /// or a default of `def` calls by a bare or session-qualified name (built-ins rank first):
+    /// the qualifier and name as the call wrote them.
+    fn reads_temporary_function(&self, def: &SqlFunction) -> Option<(Vec<String>, String)> {
         let temporary = self.state.sql_functions.snapshot();
         let mut stack: Vec<&PlanExpr> = std::iter::once(&*def.body)
             .chain(def.params.iter().filter_map(|p| p.default.as_deref()))
@@ -1395,7 +1396,7 @@ impl Session {
                     )
                 };
                 if (bare || session) && !builtin && (temporary.get(&call.name).is_some() || udf()) {
-                    return Some(call.name.to_lowercase());
+                    return Some((call.qualifier.clone(), call.name.clone()));
                 }
             }
             if let ExprNode::Subquery { plan, .. } = &e.node {
@@ -1422,7 +1423,11 @@ impl Session {
                                 .get(f)
                                 .is_some_and(|t| t.def.returns_table.is_some())
                         {
-                            return Some(f.to_lowercase());
+                            let qualifier = &parts[..parts.len() - 1];
+                            return Some((
+                                qualifier.iter().map(|q| (*q).to_owned()).collect(),
+                                f.to_owned(),
+                            ));
                         }
                     }
                     p.for_each_expr(&mut |x| stack.push(x));
@@ -1493,12 +1498,13 @@ impl Session {
             return Err(krishiv_common::error::InvalidTempObjReference {
                 obj_name: object,
                 obj: "FUNCTION".to_owned(),
-                temp_obj_name: format!("`{temp}`"),
+                temp_obj_name: temp.in_function(),
                 temp_obj: "VIEW".to_owned(),
             }
             .into());
         }
-        if let Some(temp) = self.reads_temporary_function(&entry.def) {
+        if let Some((qualifier, temp)) = self.reads_temporary_function(&entry.def) {
+            self.refuse_qualified_session_call(&qualifier, &temp)?;
             return Err(krishiv_common::error::InvalidTempObjReference {
                 obj_name: object,
                 obj: "FUNCTION".to_owned(),
