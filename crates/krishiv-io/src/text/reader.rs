@@ -177,6 +177,55 @@ impl Feed {
     }
 }
 
+/// Memory for one line and what is built from it, taken before it is built:
+/// a line that needs more than the room reserved so far is held, and the
+/// room grows to the next power of two of its need, so lines of one size do
+/// not ask the pool each time. The held line is inside the room, so a
+/// reader's `buffered_bytes` adds [`Self::room`] and not the line.
+#[derive(Debug, Default)]
+pub(crate) struct LineRoom {
+    held: Option<(Vec<u8>, u64)>,
+    room: usize,
+}
+
+impl LineRoom {
+    /// The bytes reserved for a line: the most any line needed so far,
+    /// rounded up to a power of two.
+    pub(crate) fn room(&self) -> usize {
+        self.room
+    }
+
+    /// The held line, else the next chunk of `reader`; `None` when the line
+    /// needs more than the room: its bytes plus `built(bytes)`, the bytes
+    /// built from it (a byte-order mark at byte 0 is left out of `built`'s
+    /// input). The caller then has the room reserved and asks again.
+    pub(crate) fn next(
+        &mut self,
+        reader: &mut LineReader,
+        built: impl FnOnce(&[u8]) -> usize,
+    ) -> FormatResult<Option<ReadChunk>> {
+        let (bytes, offset) = match self.held.take() {
+            Some(line) => line,
+            None => match reader.next_line()? {
+                ReadChunk::Line(bytes, offset) => (bytes, offset),
+                other => return Ok(Some(other)),
+            },
+        };
+        let body = if offset == 0 {
+            bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)
+        } else {
+            &bytes[..]
+        };
+        let need = bytes.len().saturating_add(built(body));
+        if need > self.room {
+            self.room = need.checked_next_power_of_two().unwrap_or(need);
+            self.held = Some((bytes, offset));
+            return Ok(None);
+        }
+        Ok(Some(ReadChunk::Line(bytes, offset)))
+    }
+}
+
 /// The lines of one split of a file (see the module docs of
 /// [`crate::text`]): a split starting after byte 0 skips its first line,
 /// and lines are read while they start at or before the split's end.

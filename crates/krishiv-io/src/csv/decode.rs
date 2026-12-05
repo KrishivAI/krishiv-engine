@@ -20,7 +20,7 @@ use crate::error::{FormatError, FormatResult};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
-use crate::text::reader::{LineReader, ReadChunk, WholeReader};
+use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata};
 
 /// What one output column is.
@@ -49,6 +49,8 @@ enum Next {
     /// A record of a read with no columns, not tokenized.
     Bare,
     NeedData(Range<u64>),
+    /// A line is held until memory for its text and tokens is reserved.
+    Reserve,
     End,
 }
 
@@ -75,6 +77,9 @@ pub(crate) struct CsvDecoder {
     /// Reads the lines before a split that starts after byte 0, to count
     /// the rows `_metadata.row_index` continues from (only then).
     prefix: Option<LineReader>,
+    /// A line of the active line reader (the prefix reader while it lasts)
+    /// with its text and tokens, reserved before they are built.
+    line_room: LineRoom,
     /// Rows accepted so far in the file, prefix included.
     row_no: i64,
     rows: usize,
@@ -216,6 +221,7 @@ impl CsvDecoder {
             bare,
             rows: 0,
             held_text: 0,
+            line_room: LineRoom::default(),
             metrics,
         })
     }
@@ -228,31 +234,36 @@ impl CsvDecoder {
         loop {
             let prefix = &mut self.prefix;
             match &mut self.source {
-                Source::Lines(main) => match prefix.as_mut().unwrap_or(main).next_line()? {
-                    ReadChunk::NeedData(range) => return Ok(Next::NeedData(range)),
-                    ReadChunk::End if prefix.is_some() => {
-                        // The rows before the split are counted.
-                        *prefix = None;
-                        self.header_pending = false;
-                        continue;
-                    }
-                    ReadChunk::End => return Ok(Next::End),
-                    ReadChunk::Line(bytes, offset) => {
-                        if self.bare && !self.header_pending {
-                            if skip_bare(&self.o, &bytes, offset == 0) {
-                                continue;
-                            }
-                            return Ok(Next::Bare);
-                        }
-                        let line = line_text(self.o.charset, bytes, offset == 0);
-                        if self.skip_line(&line) {
+                Source::Lines(main) => {
+                    match self.line_room.next(prefix.as_mut().unwrap_or(main), |b| {
+                        line_built(self.o.charset, b, self.data_names.len())
+                    })? {
+                        None => return Ok(Next::Reserve),
+                        Some(ReadChunk::NeedData(range)) => return Ok(Next::NeedData(range)),
+                        Some(ReadChunk::End) if prefix.is_some() => {
+                            // The rows before the split are counted.
+                            *prefix = None;
+                            self.header_pending = false;
                             continue;
                         }
-                        let mut tokens = Vec::with_capacity(self.data_names.len());
-                        let res = self.tok.record(&line, 0, &mut tokens).map(|_| tokens);
-                        return Ok(Next::Record(line, res));
+                        Some(ReadChunk::End) => return Ok(Next::End),
+                        Some(ReadChunk::Line(bytes, offset)) => {
+                            if self.bare && !self.header_pending {
+                                if skip_bare(&self.o, &bytes, offset == 0) {
+                                    continue;
+                                }
+                                return Ok(Next::Bare);
+                            }
+                            let line = line_text(self.o.charset, bytes, offset == 0);
+                            if self.skip_line(&line) {
+                                continue;
+                            }
+                            let mut tokens = Vec::with_capacity(self.data_names.len());
+                            let res = self.tok.record(&line, 0, &mut tokens).map(|_| tokens);
+                            return Ok(Next::Record(line, res));
+                        }
                     }
-                },
+                }
                 Source::Whole { reader, text, pos } => {
                     if text.is_none() {
                         if let Some(r) = reader.need() {
@@ -443,6 +454,15 @@ fn skip_bare(o: &CsvOptions, bytes: &[u8], first: bool) -> bool {
     }
 }
 
+/// What a line's bytes are built into: its text and its tokens (each at
+/// most the text, beside the `columns` token slots).
+fn line_built(charset: Charset, bytes: &[u8], columns: usize) -> usize {
+    charset
+        .decoded_len(bytes)
+        .saturating_mul(2)
+        .saturating_add(columns.saturating_mul(size_of::<Token>()))
+}
+
 /// A line's text: the bytes themselves when they are UTF-8 in a UTF-8 file
 /// (no copy), else decoded by `charset`; the first line of a file drops a
 /// UTF-8 byte order mark.
@@ -483,6 +503,9 @@ impl Decoder for CsvDecoder {
             };
             match next {
                 Next::NeedData(r) => return Ok(Step::NeedData(vec![r])),
+                // Nothing to read: the framework reserves the room grown
+                // for the held line, then steps again.
+                Next::Reserve => return Ok(Step::NeedData(Vec::new())),
                 Next::Record(raw, tokens) => {
                     self.add(&raw, &tokens)?;
                     if self.rows >= BATCH_ROWS {
@@ -532,7 +555,9 @@ impl Decoder for CsvDecoder {
 
     fn buffered_bytes(&self) -> usize {
         let source = match &self.source {
-            Source::Lines(r) => r.buffered_bytes(),
+            // The held line is inside its room (the prefix reader's too:
+            // it runs only in line mode).
+            Source::Lines(r) => r.buffered_bytes() + self.line_room.room(),
             Source::Whole { reader, text, .. } => {
                 reader.buffered_bytes() + text.as_ref().map_or(0, String::capacity)
             }

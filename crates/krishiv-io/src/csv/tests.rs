@@ -322,7 +322,7 @@ fn camel(class: &str) -> String {
         .collect()
 }
 
-fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
+pub(super) fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
     in_memory_file_on(IoScheduler::new(IoConfig::default()), bytes, name)
 }
 

@@ -33,7 +33,7 @@ use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
-use crate::text::reader::{LineReader, ReadChunk, WholeReader};
+use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata};
 
 /// Why a record is not a flat object: always the record's defect, never a
@@ -1109,37 +1109,6 @@ enum Source {
     },
 }
 
-/// The next chunk of `reader`, or the line `held` for memory: `None` when
-/// a line needs more than `room` (its bytes, its text and the raw text built
-/// beside it); the line is then held and `room` grown to the next power of
-/// two, which the framework reserves before the next step.
-fn reserved_line(
-    held: &mut Option<(Vec<u8>, u64)>,
-    room: &mut usize,
-    o: &JsonOptions,
-    reader: &mut LineReader,
-) -> FormatResult<Option<ReadChunk>> {
-    let (bytes, offset) = match held.take() {
-        Some(line) => line,
-        None => match reader.next_line()? {
-            ReadChunk::Line(bytes, offset) => (bytes, offset),
-            other => return Ok(Some(other)),
-        },
-    };
-    let body = if offset == 0 {
-        bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)
-    } else {
-        &bytes[..]
-    };
-    let need = bytes.len().saturating_add(WholeText::line_size(o, body));
-    if need > *room {
-        *room = need.checked_next_power_of_two().unwrap_or(need);
-        *held = Some((bytes, offset));
-        return Ok(None);
-    }
-    Ok(Some(ReadChunk::Line(bytes, offset)))
-}
-
 /// What decoding a malformed file will hold beside its bytes.
 #[derive(Clone, Copy)]
 enum Plan {
@@ -1193,13 +1162,9 @@ pub(crate) struct JsonDecoder {
     pending_held: usize,
     rows: usize,
     held_text: usize,
-    /// A line taken from the active line reader (the prefix reader while
-    /// it lasts) and held until memory for its text is reserved.
-    held_line: Option<(Vec<u8>, u64)>,
-    /// The memory reserved for one line with its text: the most any line
-    /// needed so far, rounded up to a power of two, so lines of one size
-    /// do not ask the framework each time.
-    line_room: usize,
+    /// A line of the active line reader (the prefix reader while it
+    /// lasts) with its text, reserved before the text is built.
+    line_room: LineRoom,
     done: bool,
     /// A reader error held back while the rows read before it are returned.
     failed: Option<FormatError>,
@@ -1305,8 +1270,7 @@ impl JsonDecoder {
             pending_held: 0,
             rows: 0,
             held_text: 0,
-            held_line: None,
-            line_room: 0,
+            line_room: LineRoom::default(),
             done: units.units.is_empty(),
             failed: None,
             metrics,
@@ -1319,8 +1283,10 @@ impl JsonDecoder {
                 let prefix = self.prefix.as_mut().ok_or_else(|| {
                     FormatError::Other(internal("a JSON prefix reader is missing"))
                 })?;
-                let Some(chunk) =
-                    reserved_line(&mut self.held_line, &mut self.line_room, &self.o, prefix)?
+                let o = &self.o;
+                let Some(chunk) = self
+                    .line_room
+                    .next(prefix, |b| WholeText::line_size(o, b))?
                 else {
                     return Ok(Next::Reserve);
                 };
@@ -1349,7 +1315,8 @@ impl JsonDecoder {
             }
             match &mut self.source {
                 Source::Lines(main) => {
-                    match reserved_line(&mut self.held_line, &mut self.line_room, &self.o, main)? {
+                    let o = &self.o;
+                    match self.line_room.next(main, |b| WholeText::line_size(o, b))? {
                         None => return Ok(Next::Reserve),
                         Some(ReadChunk::NeedData(range)) => return Ok(Next::NeedData(range)),
                         Some(ReadChunk::End) => return Ok(Next::End),
@@ -1822,7 +1789,7 @@ impl Decoder for JsonDecoder {
         let source = match &self.source {
             // The held line is inside its room (the prefix reader's too:
             // it runs only in line mode).
-            Source::Lines(r) => r.buffered_bytes() + self.line_room,
+            Source::Lines(r) => r.buffered_bytes() + self.line_room.room(),
             Source::Whole {
                 reader,
                 text,

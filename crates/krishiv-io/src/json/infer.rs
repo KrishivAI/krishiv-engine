@@ -26,8 +26,8 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
 use crate::text::Datetimes;
-use crate::text::drive::{InferPartition, infer_partition};
-use crate::text::reader::{LineReader, ReadChunk, WholeReader};
+use crate::text::drive::{InferPartition, Run, infer_partition};
+use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 use krishiv_common::error::{
     ColumnAlreadyExists, InvalidJsonRecordType, MalformedRecordInParsingWithoutSuggestion,
 };
@@ -454,6 +454,8 @@ struct Part {
     splits: VecDeque<(FileRef, ByteRange)>,
     /// The split being read and its file.
     reading: Option<(FileRef, LineReader)>,
+    /// The split's line with its text, reserved before the text is built.
+    line_room: LineRoom,
     sampler: Option<Sampler>,
     /// No type before the partition's first record ([`Root::absorb`]).
     ty: Option<Ty>,
@@ -474,20 +476,28 @@ fn line_reader(file: &FileRef, range: ByteRange, o: &JsonOptions) -> LineReader 
 impl InferPartition for Part {
     type Shared = Shared;
 
-    fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+    fn run(&mut self, sh: &Shared) -> FormatResult<Run> {
         let (inf, root) = (sh.infer(), sh.root());
         loop {
             let Some((file, r)) = &mut self.reading else {
                 let Some((file, range)) = self.splits.pop_front() else {
-                    return Ok(None);
+                    return Ok(Run::Done);
                 };
                 let r = line_reader(&file, range, &sh.opts);
                 self.reading = Some((file, r));
                 continue;
             };
-            match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+            let o = &sh.opts;
+            let chunk = self
+                .line_room
+                .next(r, |b| WholeText::line_size(o, b))
+                .map_err(|e| e.at(&file.display_path()))?;
+            let Some(chunk) = chunk else {
+                return Ok(Run::Reserve);
+            };
+            match chunk {
                 ReadChunk::End => self.reading = None,
-                ReadChunk::NeedData(need) => return Ok(Some((file.clone(), need))),
+                ReadChunk::NeedData(need) => return Ok(Run::Read(file.clone(), need)),
                 ReadChunk::Line(line, at) => {
                     let line = if at == 0 {
                         line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
@@ -518,7 +528,7 @@ impl InferPartition for Part {
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes()) + self.line_room.room()
     }
 }
 
@@ -693,6 +703,7 @@ pub(crate) fn infer<'a>(
                         .map(|s| (files[s.file].clone(), s.range))
                         .collect(),
                     reading: None,
+                    line_room: LineRoom::default(),
                     sampler: (ratio <= 0.99).then(|| Sampler::new(ratio, p.index)),
                     ty: None,
                 })
