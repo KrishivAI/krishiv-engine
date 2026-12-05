@@ -1604,7 +1604,8 @@ fn s3_store(
     }
     let failed = |e: object_store::Error| store_failed(&url.display, 1, &e.to_string());
     if provider.is_none() && instance_role::applies(&builder) {
-        let role = instance_role::InstanceRole::new(&builder, &url.bucket).map_err(failed)?;
+        let role =
+            instance_role::InstanceRole::new(&builder, &url.bucket, clients).map_err(failed)?;
         builder = builder.with_credentials(Arc::new(role));
     }
     let store = builder
