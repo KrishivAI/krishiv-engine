@@ -794,8 +794,14 @@ fn a_wide_entry_is_charged_what_it_holds() {
 #[test]
 fn a_dropped_call_deletes_the_manifests_it_wrote() {
     use std::future::Future;
-    use std::task::{Context, Poll, Waker};
+    use std::task::{Context, Poll, Wake, Waker};
     use std::time::Duration;
+    struct Flag(AtomicBool);
+    impl Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     let env = env();
     let catalog = appended(
         &env,
@@ -811,15 +817,29 @@ fn a_dropped_call_deletes_the_manifests_it_wrote() {
     let args = RewriteManifestsArgs::default();
     env.rt.block_on(async {
         let mut call = Box::pin(rewrite_manifests(&*catalog, &io, &clock, MAX, &args, None));
-        // One poll, then a wait for the I/O it started: the call advances one request at a time,
-        // so the first manifest is seen settled before the next write or the commit starts.
+        // One poll, then a wait for the wake-up of the I/O it started, then a look at the store
+        // before the next poll: the call advances one request at a time, so the first manifest is
+        // seen settled before the next write or the commit starts. (Polling on a timer instead
+        // lets an I/O finish between the look and the poll, and that poll runs on to the commit.)
+        let woken = Arc::new(Flag(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&woken));
         loop {
-            let mut cx = Context::from_waker(Waker::noop());
+            woken.0.store(false, Ordering::SeqCst);
+            let mut cx = Context::from_waker(&waker);
             assert!(
                 matches!(call.as_mut().poll(&mut cx), Poll::Pending),
                 "the rewrite finished before it was dropped"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            for _ in 0..12_000 {
+                if woken.0.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(
+                woken.0.load(Ordering::SeqCst),
+                "the rewrite was never woken"
+            );
             if avro_files(&catalog.metadata()) > before {
                 break;
             }
