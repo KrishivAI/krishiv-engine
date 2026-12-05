@@ -304,12 +304,10 @@ mod tests {
     #[test]
     fn a_refused_literal_prints_as_sql() {
         let text = Literal::String("2024-01-01 00:00:00".to_owned());
-        let Err(FilterRefusal::Unsupported(what)) = translate(&eq(&["ts"], text), &[]) else {
-            panic!("a string against a TIMESTAMP partition is refused");
-        };
+        let what = "the literal '2024-01-01 00:00:00' for a timestamp column";
         assert_eq!(
-            what,
-            "the literal '2024-01-01 00:00:00' for a timestamp column"
+            translate(&eq(&["ts"], text), &[]),
+            Err(FilterRefusal::Unsupported(what.to_owned()))
         );
     }
 
