@@ -399,6 +399,19 @@ pub trait Sink: Send + Sync {
     fn lane_safe(&self) -> bool {
         false
     }
+    /// Whether what the sink hands on depends on the order of its input rows
+    /// the way Spark's does (a `mapInPandas`, an order-dependent aggregate):
+    /// the rows of each input partition together, the partitions in order.
+    /// Its pipeline then runs as logical partitions that each read one block
+    /// of consecutive morsels ([`Lane::contiguous`](crate::Lane)), also
+    /// without `krishiv.deterministicOrder`, where the source can be split
+    /// and every operator is lane safe; the sink must be
+    /// [lane safe](Self::lane_safe) and order its drivers' results by
+    /// [`TaskContext::partition`]. Default `false`: drivers claim morsels as
+    /// they come.
+    fn keeps_source_order(&self) -> bool {
+        false
+    }
     /// Whether `combine` may run in any lane order. The result sink's `combine` only marks
     /// the lane ended, which releases batches other lanes hold back; making it wait for
     /// lower lanes could deadlock (an exhausted lane parked behind a lane that is blocked on

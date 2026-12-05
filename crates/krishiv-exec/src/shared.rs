@@ -45,6 +45,7 @@ use krishiv_types::batch::Batch;
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, internal};
 use crate::executor::{Executor, run_blocking};
+use crate::morsel::{Lane, MorselCursor};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::operators::{global_ref, local_mut, owned_rows};
 use crate::output_spill::{OutputSpill, SpillUnread, refused};
@@ -109,16 +110,18 @@ pub(crate) fn memory_batches(state: &GlobalState) -> Option<Vec<Batch>> {
 /// What one driver collected: spilled segments first, then the batches in
 /// memory.
 struct SinkLocal {
+    /// The driver's partition id: where its pieces go in the list.
+    partition: u32,
     segments: Vec<Segment>,
     batches: Vec<Batch>,
     reservation: Reservation,
     signal: Arc<SpillSignal>,
 }
 
-/// The sink side's global state: the segments of every driver, in the order
-/// they were combined, and the published list once finalized.
+/// The sink side's global state: the segments of every driver, each with its
+/// driver's partition id, and the published list once finalized.
 pub(crate) struct SinkGlobal {
-    parts: Mutex<Vec<Segment>>,
+    parts: Mutex<Vec<(u32, Segment)>>,
     done: std::sync::OnceLock<Arc<Output>>,
 }
 
@@ -422,8 +425,9 @@ impl SharedSink {
         self.scope.is_some()
     }
 
-    /// Adds `batches`, charged to `reservation`, after the parts combined so
-    /// far: what a `PythonEval` finishes once its drivers have combined.
+    /// Adds `batches`, charged to `reservation`, after the parts the driver of
+    /// `partition` added so far: what a `PythonEval` finishes once its drivers
+    /// have combined.
     /// Call before `finalize`.
     ///
     /// # Errors
@@ -431,6 +435,7 @@ impl SharedSink {
     pub(crate) fn add_part(
         &self,
         global: &GlobalState,
+        partition: u32,
         batches: Vec<Batch>,
         reservation: Reservation,
     ) -> Result<()> {
@@ -438,10 +443,11 @@ impl SharedSink {
             return Ok(());
         }
         let g = global_ref::<SinkGlobal>(global, "SharedSink")?;
-        lock(&g.parts).push(Segment::Memory {
+        let part = Segment::Memory {
             batches,
             reservation,
-        });
+        };
+        lock(&g.parts).push((partition, part));
         Ok(())
     }
 
@@ -455,6 +461,7 @@ impl SharedSink {
     pub(crate) async fn add_spilled_part(
         &self,
         global: &GlobalState,
+        partition: u32,
         batches: Vec<Batch>,
         ctx: &TaskContext,
     ) -> Result<()> {
@@ -465,7 +472,7 @@ impl SharedSink {
                 .sum();
             let mut reservation = ctx.consumer().reservation();
             reservation.grow(bytes).await.map_err(KrishivError::from)?;
-            return self.add_part(global, batches, reservation);
+            return self.add_part(global, partition, batches, reservation);
         };
         if batches.is_empty() {
             return Ok(());
@@ -486,7 +493,7 @@ impl SharedSink {
                 writer.finish().map_err(KrishivError::from)
             })
             .await?;
-        lock(&g.parts).push(Segment::File(Arc::new(file)));
+        lock(&g.parts).push((partition, Segment::File(Arc::new(file))));
         Ok(())
     }
 }
@@ -502,6 +509,7 @@ impl Sink for SharedSink {
     fn local_state(&self, ctx: &TaskContext, _global: &GlobalState) -> Result<LocalState> {
         let memory = ctx.consumer();
         Ok(Box::new(SinkLocal {
+            partition: ctx.partition(),
             segments: Vec::new(),
             batches: Vec::new(),
             reservation: memory.reservation(),
@@ -538,18 +546,20 @@ impl Sink for SharedSink {
             .downcast::<SinkLocal>()
             .map_err(|_| internal("wrong local state for SharedSink".to_owned()))?;
         let SinkLocal {
+            partition,
             segments,
             batches,
             reservation,
             ..
         } = *l;
         let mut parts = lock(&g.parts);
-        parts.extend(segments);
+        parts.extend(segments.into_iter().map(|s| (partition, s)));
         if !batches.is_empty() {
-            parts.push(Segment::Memory {
+            let rest = Segment::Memory {
                 batches,
                 reservation,
-            });
+            };
+            parts.push((partition, rest));
         }
         Ok(())
     }
@@ -561,7 +571,11 @@ impl Sink for SharedSink {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let g = global_ref::<SinkGlobal>(global, "SharedSink")?;
-            let mut segments = std::mem::take(&mut *lock(&g.parts));
+            let mut parts = std::mem::take(&mut *lock(&g.parts));
+            // In driver-partition order, whatever order the drivers combined
+            // in; stable, so each driver's pieces keep theirs.
+            parts.sort_by_key(|(partition, _)| *partition);
+            let mut segments: Vec<Segment> = parts.into_iter().map(|(_, s)| s).collect();
             let spill = match &self.scope {
                 Some(scope) => {
                     // The list gets a consumer of its own: charged to the
@@ -675,6 +689,9 @@ impl Sink for SharedSink {
 /// One `SharedRead`: reads every batch of the list.
 pub(crate) struct SharedSource {
     schema: SchemaRef,
+    /// The list's order shows (a Python node's output): the reader reports
+    /// positions, and splits into lanes a segment at a time.
+    ordered: bool,
     /// The list read when it is not a finalized shared plan's.
     fixed: Option<Arc<Output>>,
 }
@@ -685,6 +702,7 @@ impl SharedSource {
     pub(crate) fn over(output: Arc<Output>) -> Arc<Self> {
         Arc::new(Self {
             schema: Arc::clone(&output.schema),
+            ordered: false,
             fixed: Some(output),
         })
     }
@@ -693,6 +711,17 @@ impl SharedSource {
     pub(crate) fn new(schema: SchemaRef) -> Arc<Self> {
         Arc::new(Self {
             schema,
+            ordered: false,
+            fixed: None,
+        })
+    }
+
+    /// As [`new`](Self::new), keeping the list's order: the rows a Python
+    /// node made, which Spark returns in the order of their partitions.
+    pub(crate) fn ordered(schema: SchemaRef) -> Arc<Self> {
+        Arc::new(Self {
+            schema,
+            ordered: true,
             fixed: None,
         })
     }
@@ -711,6 +740,8 @@ struct ReaderGlobal {
     cursor: Mutex<Cursor>,
     file_gate: tokio::sync::Mutex<()>,
     batches: u64,
+    /// The list's segments, for the lanes of an ordered reader.
+    segments: MorselCursor,
     /// The drivers reading: a claim in memory takes a run of batches sized
     /// so every driver still gets some of the segment's rest. A sizing hint
     /// only: it counts the local states made and never goes down.
@@ -742,11 +773,20 @@ struct ReaderLocal {
     consumer: Arc<ConsumerHandle>,
     /// Batches claimed in memory and not yet returned, in order.
     queue: VecDeque<Batch>,
+    /// Where the last claim came from ([`Source::position`]).
+    position: Option<u64>,
+    /// A logical partition of an ordered reader: its lane, the segments it
+    /// claimed and where it is in the last one.
+    lane: Option<Lane>,
+    taken: usize,
+    own: Option<Cursor>,
 }
 
 struct Cursor {
     segment: usize,
     index: u64,
+    /// The batches claimed before this place (the shared cursor's).
+    claimed: u64,
     /// The reader of a segment on disk, positioned at `index`.
     file: Option<SpillReader>,
 }
@@ -778,11 +818,14 @@ impl Source for SharedSource {
                 })?
             };
         let batches = output.batches();
+        let segments = MorselCursor::new(lock(&output.state).len(), None);
         Ok(Arc::new(ReaderGlobal {
             output,
+            segments,
             cursor: Mutex::new(Cursor {
                 segment: 0,
                 index: 0,
+                claimed: 0,
                 file: None,
             }),
             file_gate: tokio::sync::Mutex::new(()),
@@ -808,6 +851,10 @@ impl Source for SharedSource {
         Ok(Box::new(ReaderLocal {
             consumer: Arc::clone(ctx.consumer().consumer()),
             queue: VecDeque::new(),
+            position: None,
+            lane: ctx.lane().filter(|_| self.ordered),
+            taken: 0,
+            own: None,
         }))
     }
 
@@ -821,6 +868,9 @@ impl Source for SharedSource {
             let local = local_mut::<ReaderLocal>(local, "SharedSource")?;
             if let Some(b) = local.queue.pop_front() {
                 return Ok(Some(b));
+            }
+            if local.lane.is_some() {
+                return g.next_of_lane(local).await;
             }
             let consumer = Arc::clone(&local.consumer);
             let drivers = g.drivers.load(Ordering::Relaxed);
@@ -842,6 +892,8 @@ impl Source for SharedSource {
                         }
                         Place::Memory(run) => {
                             c.index += run.len() as u64;
+                            local.position = Some(c.claimed);
+                            c.claimed += run.len() as u64;
                             let mut run = VecDeque::from(run);
                             let first = run.pop_front();
                             local.queue = run;
@@ -858,39 +910,106 @@ impl Source for SharedSource {
                     gate = Some(g.file_gate.lock().await);
                     continue;
                 };
-                let reservation = consumer.reservation();
-                let (batch, reader) = run_blocking(&*g.output.executor, move || {
-                    let mut reader = match reader {
-                        Some(r) => r,
-                        None => {
-                            let mut r = file.reader(reservation).map_err(KrishivError::from)?;
-                            // A segment spilled under this reader
-                            // continues where it was.
-                            for _ in 0..want {
-                                r.next().transpose().map_err(KrishivError::from)?;
-                            }
-                            r
-                        }
-                    };
-                    let batch = reader.next().transpose().map_err(KrishivError::from)?;
-                    Ok((batch, reader))
-                })
-                .await?;
+                let (batch, reader) = g.read_file(file, want, reader, &consumer).await?;
                 {
                     let mut c = lock(&g.cursor);
                     c.index += 1;
+                    local.position = Some(c.claimed);
+                    c.claimed += 1;
                     c.file = Some(reader);
                 }
-                return match batch {
-                    Some(b) => Ok(Some(b)),
-                    // The file ended early: a short result is never
-                    // returned.
-                    None => Err(internal(
-                        "a shared plan's spill file ended early".to_owned(),
-                    )),
-                };
+                return batch.map(Some).ok_or_else(ended_early);
             }
         })
+    }
+
+    fn reports_positions(&self) -> bool {
+        self.ordered
+    }
+
+    fn position(&self, local: &LocalState) -> Option<u64> {
+        local.downcast_ref::<ReaderLocal>().and_then(|l| l.position)
+    }
+
+    fn deterministic_split(&self, global: &GlobalState) -> Option<usize> {
+        let g = global.downcast_ref::<ReaderGlobal>()?;
+        self.ordered.then(|| g.segments.len().max(1))
+    }
+}
+
+/// A short result is never returned.
+fn ended_early() -> KrishivError {
+    internal("a shared plan's spill file ended early".to_owned())
+}
+
+impl ReaderGlobal {
+    /// The next batch of `file` from `reader`, or from a new one positioned at
+    /// batch `want` (a segment spilled under its reader continues where it
+    /// was).
+    async fn read_file(
+        &self,
+        file: Arc<SpillFile>,
+        want: u64,
+        reader: Option<SpillReader>,
+        consumer: &Arc<ConsumerHandle>,
+    ) -> Result<(Option<Batch>, SpillReader)> {
+        let reservation = consumer.reservation();
+        run_blocking(&*self.output.executor, move || {
+            let mut reader = match reader {
+                Some(r) => r,
+                None => {
+                    let mut r = file.reader(reservation).map_err(KrishivError::from)?;
+                    for _ in 0..want {
+                        r.next().transpose().map_err(KrishivError::from)?;
+                    }
+                    r
+                }
+            };
+            let batch = reader.next().transpose().map_err(KrishivError::from)?;
+            Ok((batch, reader))
+        })
+        .await
+    }
+
+    /// The next batch of a lane: the segments dealt to it, each read from its
+    /// start by this driver alone. The position is the segment's ordinal.
+    async fn next_of_lane(&self, local: &mut ReaderLocal) -> Result<Option<Batch>> {
+        loop {
+            self.output.query.check_cancelled()?;
+            let Some(c) = &mut local.own else {
+                let Some((ordinal, segment)) =
+                    self.segments.claim_for(local.lane, &mut local.taken)
+                else {
+                    return Ok(None);
+                };
+                local.position = Some(ordinal);
+                local.own = Some(Cursor {
+                    segment,
+                    index: 0,
+                    claimed: 0,
+                    file: None,
+                });
+                continue;
+            };
+            match self.output.at(c.segment, c.index, |_, _| 1) {
+                Place::End | Place::NextSegment => local.own = None,
+                Place::Memory(run) => {
+                    c.index += run.len() as u64;
+                    let mut run = VecDeque::from(run);
+                    let first = run.pop_front();
+                    local.queue = run;
+                    return Ok(first);
+                }
+                Place::File(file) => {
+                    let (batch, reader) = self
+                        .read_file(file, c.index, c.file.take(), &local.consumer)
+                        .await?;
+                    c.index += 1;
+                    c.file = Some(reader);
+                    return batch.map(Some).ok_or_else(ended_early);
+                }
+            }
+        }
     }
 }
 
@@ -1066,6 +1185,82 @@ mod tests {
             out.extend(values(&b));
         }
         out
+    }
+
+    /// Drivers' pieces are listed by driver partition, whatever order they
+    /// combined in, and the parts a driver adds later follow its own.
+    #[tokio::test]
+    async fn the_list_is_in_driver_partition_order() {
+        let (sink, _, query, ctx, _dir) = finalized(vec![batch(0, 1)], false).await;
+        let global = sink.global_state(&ctx).unwrap();
+        for p in [2, 0, 1] {
+            let d = reader_ctx(&query, &global).with_partition(p);
+            let mut local = sink.local_state(&d, &global).unwrap();
+            sink.sink(batch(i64::from(p) * 10, 2), &mut local, &global)
+                .unwrap();
+            sink.combine(local, &global).unwrap();
+        }
+        let b = batch(2, 1);
+        let mut reservation = ctx.consumer().reservation();
+        reservation
+            .try_grow(b.data().get_array_memory_size())
+            .unwrap();
+        sink.add_part(&global, 0, vec![b], reservation).unwrap();
+        sink.add_spilled_part(&global, 1, vec![batch(12, 1)], &ctx)
+            .await
+            .unwrap();
+        sink.finalize(&global, &ctx).await.unwrap();
+        let source = SharedSource::new(schema());
+        assert_eq!(
+            read_all(&source, &query, &global).await,
+            [0, 1, 2, 10, 11, 12, 20, 21]
+        );
+    }
+
+    /// The lanes of an ordered reader deal the segments out in blocks: read in
+    /// lane order they are the list, from a file as from memory, and each
+    /// batch reports its segment as its position.
+    #[tokio::test]
+    async fn the_lanes_of_an_ordered_reader_read_the_list_in_order() {
+        let (_sink, global, query, _ctx, _dir) =
+            finalized(vec![batch(0, 3), batch(3, 3), batch(6, 3)], true).await;
+        let source = SharedSource::ordered(schema());
+        assert!(source.reports_positions());
+        let ctx = reader_ctx(&query, &global);
+        let g = source.global_state(&ctx).unwrap();
+        let segments = source.deterministic_split(&g).unwrap();
+        assert!(segments >= 2, "a spilled and a memory segment");
+        for lanes in [1, 2, 5] {
+            let g = source.global_state(&ctx).unwrap();
+            let mut got = Vec::new();
+            let mut positions = Vec::new();
+            for index in 0..lanes {
+                let lane = Lane {
+                    index,
+                    count: lanes,
+                    contiguous: true,
+                };
+                let d = reader_ctx(&query, &global).with_lane(Some(lane));
+                let mut local = source.local_state(&d, &g).unwrap();
+                while let Some(b) = source.get_data(&mut local, &g).await.unwrap() {
+                    got.extend(values(&b));
+                    positions.push(source.position(&local).unwrap());
+                }
+            }
+            assert_eq!(got, (0..9).collect::<Vec<i64>>(), "{lanes} lanes");
+            assert!(positions.is_sorted(), "{positions:?}");
+        }
+        // Without lanes the position counts the batches claimed before.
+        let g = source.global_state(&ctx).unwrap();
+        let mut local = source.local_state(&ctx, &g).unwrap();
+        let mut positions = Vec::new();
+        while source.get_data(&mut local, &g).await.unwrap().is_some() {
+            positions.push(source.position(&local).unwrap());
+        }
+        assert!(positions.is_sorted() && positions.first() == Some(&0));
+        let unordered = SharedSource::new(schema());
+        assert!(!unordered.reports_positions());
+        assert_eq!(unordered.deterministic_split(&g), None);
     }
 
     #[tokio::test]

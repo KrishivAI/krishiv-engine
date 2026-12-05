@@ -46,7 +46,7 @@ enum Mode {
 }
 
 #[derive(Debug, Default)]
-struct Runtime {
+pub(super) struct Runtime {
     /// Every frame: `B<side>:<rows>`, `G`, `E`.
     log: Arc<std::sync::Mutex<Vec<String>>>,
     /// Each task's own frames.
@@ -346,7 +346,7 @@ impl UdfTask for Task {
     }
 }
 
-fn udf(name: &str, eval_type: PythonEvalType) -> PythonUdfRef {
+pub(super) fn udf(name: &str, eval_type: PythonEvalType) -> PythonUdfRef {
     PythonUdfRef {
         name: name.to_owned(),
         version: 1,
@@ -356,13 +356,13 @@ fn udf(name: &str, eval_type: PythonEvalType) -> PythonUdfRef {
     }
 }
 
-fn col(c: &BoundColumn) -> Arc<Expr> {
+pub(super) fn col(c: &BoundColumn) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
         c.clone(),
     ))))
 }
 
-fn bound(id: u64, name: &str, data_type: DataType) -> BoundColumn {
+pub(super) fn bound(id: u64, name: &str, data_type: DataType) -> BoundColumn {
     BoundColumn {
         id: AttrId(id),
         name: name.to_owned(),
@@ -372,7 +372,7 @@ fn bound(id: u64, name: &str, data_type: DataType) -> BoundColumn {
 }
 
 /// The analyzed `sql` and its columns.
-fn input(env: &Env, sql: &str) -> (Arc<LogicalPlan>, Vec<BoundColumn>) {
+pub(super) fn input(env: &Env, sql: &str) -> (Arc<LogicalPlan>, Vec<BoundColumn>) {
     let plan = env.analyze(sql);
     let root = Arc::clone(plan.root());
     let cols = root.resolved_output().unwrap();
@@ -385,7 +385,7 @@ fn counted() -> Vec<BoundColumn> {
 }
 
 /// `node` planned and run with `runtime` (none: no runtime).
-fn run_with(
+pub(super) fn run_with(
     env: &Env,
     node: LogicalPlan,
     runtime: Option<Arc<Runtime>>,
@@ -757,7 +757,7 @@ fn udaf_named(name: &str, arg: &BoundColumn) -> Arc<Expr> {
     ))))
 }
 
-fn alias(e: Arc<Expr>, id: u64, name: &str) -> Arc<Expr> {
+pub(super) fn alias(e: Arc<Expr>, id: u64, name: &str) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Alias {
         expr: e,
         output: bound(id, name, DataType::Long),
@@ -810,7 +810,7 @@ fn a_python_aggregate_groups_a_collated_key_by_its_collation() {
 }
 
 /// A scalar Python UDF call `plus1(arg)`.
-fn plus1(arg: Arc<Expr>) -> Arc<Expr> {
+pub(super) fn plus1(arg: Arc<Expr>) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             id: udf("plus1", PythonEvalType::ScalarArrow).function_id(),

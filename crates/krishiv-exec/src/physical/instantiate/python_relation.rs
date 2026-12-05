@@ -133,7 +133,11 @@ impl Instantiation<'_> {
             },
             self.spill.clone(),
         )?;
-        let source = SharedSource::new(sink.schema());
+        let source = if sink.keeps_source_order() {
+            SharedSource::ordered(sink.schema())
+        } else {
+            SharedSource::new(sink.schema())
+        };
         Ok(Built {
             schema: sink.schema(),
             node: Arc::new(BreakerNode {
@@ -453,7 +457,7 @@ impl Instantiation<'_> {
             },
             self.spill.clone(),
         )?;
-        let source = SharedSource::new(sink.schema());
+        let source = SharedSource::ordered(sink.schema());
         Ok(Built {
             schema: sink.schema(),
             node: Arc::new(BreakerNode {
