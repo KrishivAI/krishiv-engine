@@ -125,3 +125,34 @@ fn documents_nest_to_jacksons_limit_and_no_further() {
     let objects = format!("{}1{}", "{\"a\":".repeat(100_000), "}".repeat(100_000));
     assert_eq!(get(&objects, &format!("${}", ".a".repeat(100_000))), None);
 }
+
+/// The walks hop to a stack of their own every 32 levels, so a document as deep as Jackson allows
+/// needs only those levels of the caller's stack: here a 1 MiB thread, which 1000 levels of debug
+/// or sanitizer frames overflowed (nightly `asan-kernels`, 2 MiB test thread, 2026-12-05).
+#[test]
+fn deep_documents_fit_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let deepest = nested(1000);
+            assert_eq!(get(&deepest, "$"), Some(deepest.clone()));
+            assert_eq!(get(&deepest, "$[*][*]"), Some("[1]".to_owned()));
+            assert_eq!(
+                get(&deepest, &format!("${}", "[0]".repeat(1000))),
+                Some("1".to_owned())
+            );
+            assert_eq!(
+                get(&deepest, &format!("${}", "[*]".repeat(1000))),
+                Some(nested(500))
+            );
+            let skipped = format!("{{\"a\":{},\"b\":2}}", nested(999));
+            assert_eq!(get(&skipped, "$.b"), Some("2".to_owned()));
+            let lengths = json_array_length(&StringArray::from(vec![deepest.as_str()]));
+            assert_eq!(lengths.as_primitive::<Int32Type>().value(0), 1);
+            let keys = json_object_keys(&StringArray::from(vec![skipped.as_str()])).unwrap();
+            assert!(keys.is_valid(0));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

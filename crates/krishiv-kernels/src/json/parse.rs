@@ -68,12 +68,12 @@ impl LexerFlags {
 /// ([`krishiv_common::stack::on_big_stack`]), so a walk down to [`MAX_JSON_DEPTH`] needs at most
 /// `STEP` levels of any one stack, however large a level's frame is (sanitizer and debug builds
 /// overflowed the 2 MiB stack of a test thread). [`Error::TooDeep`] when no thread can be started.
-pub(crate) fn on_own_stack<T: Send>(
+pub(crate) fn on_own_stack<T: Send, E: From<Error> + Send>(
     depth: usize,
-    walk: impl FnOnce() -> Result<T, Error> + Send,
-) -> Result<T, Error> {
+    walk: impl FnOnce() -> Result<T, E> + Send,
+) -> Result<T, E> {
     if depth > 0 && depth.checked_rem(krishiv_common::stack::STEP) == Some(0) {
-        krishiv_common::stack::on_big_stack(walk).unwrap_or(Err(Error::TooDeep))
+        krishiv_common::stack::on_big_stack(walk).unwrap_or_else(|| Err(Error::TooDeep.into()))
     } else {
         walk()
     }

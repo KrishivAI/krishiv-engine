@@ -306,6 +306,15 @@ fn infer_number(raw: &str, floating: bool, opts: &JsonOptions) -> Result<Inferre
 
 /// One JSON value's inferred type, nested `depth` deep.
 fn infer_value(lexer: &mut Lexer<'_>, depth: usize, cx: &Cx<'_>) -> Result<Inferred, WalkError> {
+    super::parse::on_own_stack(depth, || infer_value_here(lexer, depth, cx))
+}
+
+/// [`infer_value`] on the current stack.
+fn infer_value_here(
+    lexer: &mut Lexer<'_>,
+    depth: usize,
+    cx: &Cx<'_>,
+) -> Result<Inferred, WalkError> {
     if depth > super::parse::MAX_JSON_DEPTH {
         return Err(ParseError::TooDeep.into());
     }

@@ -733,6 +733,15 @@ fn render_compact_value(
     text: &mut String,
     depth: usize,
 ) -> Result<(), Fault> {
+    super::parse::on_own_stack(depth, || render_compact_value_here(lexer, text, depth))
+}
+
+/// [`render_compact_value`] on the current stack.
+fn render_compact_value_here(
+    lexer: &mut Lexer<'_>,
+    text: &mut String,
+    depth: usize,
+) -> Result<(), Fault> {
     if depth > super::parse::MAX_JSON_DEPTH {
         return Err(Poison.into());
     }
