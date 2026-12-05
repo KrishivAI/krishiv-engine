@@ -81,7 +81,7 @@ pub(crate) struct RawStr<'a> {
     pub quote: u8,
 }
 
-/// What a lone surrogate reads as for a datetime pattern ([`RawStr::unescape_for_pattern`]): the
+/// What a lone surrogate reads as for a datetime pattern (`RawStr::unescape_for_pattern`): the
 /// noncharacter U+FFFF, one UTF-16 unit as the surrogate is. Only a pattern holding U+FFFF as a
 /// literal could tell them apart.
 pub const LONE_SURROGATE: char = '\u{FFFF}';
