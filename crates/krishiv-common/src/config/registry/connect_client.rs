@@ -9,7 +9,7 @@ use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 /// `spark.sql.timestampType`.
 pub static SQL_TIMESTAMP_TYPE: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.timestampType",
-    value_type: ValueType::Enum(&["TIMESTAMP_LTZ", "TIMESTAMP_NTZ"]),
+    value_type: ValueType::Enum(&["TIMESTAMP_NTZ", "TIMESTAMP_LTZ"]),
     default: Some(ConfigValue::String(Cow::Borrowed("TIMESTAMP_LTZ"))),
     doc: "The type a bare `TIMESTAMP` literal, `to_timestamp` and `make_timestamp` produce (a bare `TIMESTAMP` cast target or column type does not follow it yet): `TIMESTAMP_LTZ` (with the session time zone) or `TIMESTAMP_NTZ` (without a zone).",
     scope: Scope::Session,

@@ -8,7 +8,7 @@ description: "this function is used and can only be used to calculate a measure 
 
 this function is used and can only be used to calculate a measure defined in a metric view.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -40,7 +40,7 @@ Error: TABLE_OR_VIEW_NOT_FOUND
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

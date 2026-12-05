@@ -195,6 +195,7 @@ impl DataFrame {
                 self.observation_handles_with(&analysis.env.observers),
             ),
             binding: None,
+            collation: krishiv_types::Collation::UTF8_BINARY,
         };
         if !self
             .session

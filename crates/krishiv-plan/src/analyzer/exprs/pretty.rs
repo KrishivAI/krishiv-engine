@@ -392,6 +392,12 @@ pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> St
             // print lower case.
             let text = if let FunctionId::PythonUdf { name, .. } = &f.id {
                 format!("{name}({})", kids.join(", "))
+            } else if matches!(f.id, FunctionId::Udf { .. })
+                && f.id.name().eq_ignore_ascii_case("spark_partition_id")
+            {
+                // Only the built-in is Spark's `SPARK_PARTITION_ID`; a
+                // session UDF of that name keeps the lower-case call name.
+                format!("{}({})", f.id.name().to_lowercase(), kids.join(", "))
             } else {
                 call(f.id.name(), op, f.distinct, kids, None, Some(&f.data_type))
             };
@@ -775,7 +781,8 @@ pub(super) fn call(
         // two-argument math (`power`, `atan2`, `hypot`) print upper case,
         // as Spark's `UnaryMathExpression` / `BinaryMathExpression` do;
         // aliases (`pow`, `sign`) and the rest print lower case.
-        _ if is_upper_math(name) => {
+        // `SparkPartitionID.prettyName` is `SPARK_PARTITION_ID`.
+        _ if is_upper_math(name) || name.eq_ignore_ascii_case("spark_partition_id") => {
             let d = if distinct { "DISTINCT " } else { "" };
             format!("{}({d}{})", name.to_uppercase(), named(k, arg_names))
         }
@@ -843,7 +850,6 @@ pub(super) fn is_upper_math(name: &str) -> bool {
             | "sec"
             | "degrees"
             | "radians"
-            | "rint"
             | "signum"
             | "power"
             | "atan2"
