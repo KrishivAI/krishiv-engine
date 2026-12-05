@@ -161,14 +161,20 @@ pub(crate) fn per_row<T: Send, E: From<Error> + Send>(
 }
 
 /// Whether `text` opens `limit` containers inside one another, skipping quoted strings (double
-/// or single quotes, backslash escapes). A bracket the lexer would read differently (in a
-/// comment, or in a text that is not JSON) only moves the row to a big stack when it need not,
-/// or leaves it to [`on_own_stack`]'s moves: never a different result.
+/// or single quotes, backslash escapes) and `//` and `/* */` comments, as the lexer skips them
+/// with `allowComments` (a quote inside a comment must not hide the brackets after it). Without
+/// `allowComments` the lexer stops at the first `/` outside a string, so the brackets a skipped
+/// comment held are never walked. A bracket the lexer would read differently (in a text that is
+/// not JSON) only moves the row to a big stack when it need not, or leaves it to
+/// [`on_own_stack`]'s moves: never a different result.
 fn nests(text: &str, limit: usize) -> bool {
+    let bytes = text.as_bytes();
     let mut depth = 0_usize;
     let mut quote = None;
     let mut escaped = false;
-    for &b in text.as_bytes() {
+    let mut i = 0_usize;
+    while let Some(&b) = bytes.get(i) {
+        i = i.saturating_add(1);
         if let Some(q) = quote {
             if escaped {
                 escaped = false;
@@ -188,6 +194,25 @@ fn nests(text: &str, limit: usize) -> bool {
                 }
             }
             b']' | b'}' => depth = depth.saturating_sub(1),
+            b'/' if bytes.get(i) == Some(&b'/') => {
+                while let Some(&c) = bytes.get(i) {
+                    if matches!(c, b'\n' | b'\r') {
+                        break;
+                    }
+                    i = i.saturating_add(1);
+                }
+            }
+            b'/' if bytes.get(i) == Some(&b'*') => {
+                // As `skip_trivia`: the comment ends at the first `/` after its opening whose
+                // previous byte is `*` (so `/*/` is a whole comment).
+                i = i.saturating_add(1);
+                while let Some(&c) = bytes.get(i) {
+                    i = i.saturating_add(1);
+                    if c == b'/' && bytes.get(i.saturating_sub(2)) == Some(&b'*') {
+                        break;
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -922,6 +947,30 @@ mod stack_tests {
         Ok(())
     }
 
+    /// CodeRabbit on #1168: with `allowComments`, a quote inside a comment hid the brackets after
+    /// it from `nests`, so the row stayed on the caller's stack and moved once per value of its
+    /// deep level. It moves once, as the comment-free control does.
+    #[test]
+    fn a_comment_hides_no_nesting() -> Result<(), Error> {
+        let width = if cfg!(miri) { 20 } else { 1_000 };
+        let flags = super::LexerFlags {
+            allow_comments: true,
+            ..super::LexerFlags::strict()
+        };
+        // The values sit at depth `STEP`, where a walk left on the caller's stack moves once each.
+        let plain = deep_and_wide(STEP, width);
+        for text in [
+            plain.clone(),
+            format!("/* ' */{plain}"),
+            format!("// \"\n{plain}"),
+        ] {
+            let before = moves();
+            per_row(&text, || super::Lexer::new(&text, flags).skip_value())?;
+            assert_eq!(moves() - before, 1, "{}", &text[..12]);
+        }
+        Ok(())
+    }
+
     /// A walk not started through `per_row` moves at the first `STEP` level, then stays.
     #[test]
     fn a_moved_walk_never_moves_again() -> Result<(), Error> {
@@ -1028,5 +1077,16 @@ mod stack_tests {
         let escaped = format!("[\"\\\"{}\"]", "[".repeat(STEP));
         assert!(!nests(&escaped, STEP));
         assert!(nests(&format!("{{\"a\":{}", "[".repeat(STEP - 1)), STEP));
+        // A quote inside a comment does not hide the brackets after it (with `allowComments`
+        // the lexer walks them), and brackets inside a comment do not count.
+        let deep = "[".repeat(STEP);
+        assert!(nests(&format!("/* ' */{deep}"), STEP));
+        assert!(nests(&format!("/* \" */{deep}"), STEP));
+        assert!(nests(&format!("// '\n{deep}"), STEP));
+        assert!(nests(&format!("// '\r{deep}"), STEP));
+        assert!(nests(&format!("/*/{deep}"), STEP));
+        assert!(!nests(&format!("/* {deep} */"), STEP));
+        assert!(!nests(&format!("// {deep}"), STEP));
+        assert!(!nests(&format!("/* {deep}"), STEP));
     }
 }

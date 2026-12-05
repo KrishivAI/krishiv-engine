@@ -405,6 +405,20 @@ impl Resolver<'_> {
                         .chain(cx.rels.iter().flat_map(|r| r.hidden.iter()))
                         .any(|b| b.col.id == a.col.id)
                 };
+                // A column of the DataFrame as the operator reads it: from its scope, or a
+                // key a `USING` join merged away, which is hidden, not gone (Spark 4.0.5:
+                // `a.join(b, "id").select(b["*"])` is `id, y`), read as `b["id"]` reads it
+                // (`columns.rs`), with the scope's nullability where it has one.
+                let shown = |a: &Attr| {
+                    let seen = cx
+                        .scope
+                        .iter()
+                        .chain(cx.rels.iter().flat_map(|r| r.hidden.iter()))
+                        .find(|b| b.col.id == a.col.id)?;
+                    let mut col = a.col.clone();
+                    col.nullable = seen.col.nullable;
+                    Some(Attr { col, ..a.clone() })
+                };
                 let origin = Origin {
                     plan_id: origin.plan_id.or(Some(id)),
                     ..origin
@@ -426,12 +440,7 @@ impl Resolver<'_> {
                         ));
                     }
                     match kept.first() {
-                        Some(c) => c
-                            .out
-                            .iter()
-                            .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
-                            .cloned()
-                            .collect(),
+                        Some(c) => c.out.iter().filter_map(&shown).collect(),
                         // No column of it reaches the operator, or it is no DataFrame below
                         // (`df1.select(df2["*"])`, `resolveDataFrameStar` l. 686-696).
                         None => {
@@ -447,8 +456,7 @@ impl Resolver<'_> {
                     found
                         .iter()
                         .flat_map(|c| c.out.iter())
-                        .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
-                        .cloned()
+                        .filter_map(&shown)
                         .collect()
                 }
             }

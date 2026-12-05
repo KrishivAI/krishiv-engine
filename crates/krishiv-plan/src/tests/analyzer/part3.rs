@@ -1287,7 +1287,7 @@ fn dataframe_star_below_a_union_expands_the_first_input() {
 
 /// Spark 3.5 has no union leaf rule: on the 3.5 profile a reference to the first input below a
 /// union resolves to the union's column (3.5.7 Connect run: `a.union(b).select(a.c)` is
-/// `[1, 5, 7]`).
+/// `[1, 5, 7]`), exactly as the bare name does.
 #[test]
 fn dataframe_reference_below_a_union_on_3_5() {
     let mut ctx = ctx();
@@ -1300,10 +1300,48 @@ fn dataframe_reference_below_a_union_on_3_5() {
         }),
         3,
     );
+    let c = |n: &str| Expr::new(ExprNode::Column(ColumnRef::new(vec![n.to_owned()])));
+    let bare = run(union.clone().project(vec![c("a")]), &ctx).unwrap();
     for id in [1, 3] {
-        let r = run(union.clone().project(vec![col("a", id)]), &ctx);
-        assert!(r.is_ok(), "{id}: {}", class(&r));
+        let r = run(union.clone().project(vec![col("a", id)]), &ctx).unwrap();
+        assert_eq!(r.output, bare.output, "{id}");
     }
+    // The second input's column, and the first input's once widening cast it, do not reach
+    // the projection: Spark 3.5.7 resolves the reference to the input's own attribute and
+    // `CheckAnalysis` refuses the operator (Connect run: `a.union(b).select(b["id"])`,
+    // `a.union(c).select(a["id"])` with `c`'s `id` a double).
+    let r = run(union.project(vec![col("a", 2)]), &ctx);
+    assert_eq!(
+        class(&r),
+        "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION"
+    );
+    let widened = with_id(
+        LogicalPlan::new(PlanNode::Union {
+            inputs: vec![
+                Arc::new(with_id(df("t", 1).project(vec![c("a")]), 5)),
+                Arc::new(with_id(df("t", 2).project(vec![c("c")]), 6)),
+            ],
+            by_name: false,
+            allow_missing_columns: false,
+        }),
+        9,
+    );
+    let r = run(widened.project(vec![col("a", 5)]), &ctx);
+    assert_eq!(
+        class(&r),
+        "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION"
+    );
+    // A column of no input of that name: the other class.
+    let r = run(
+        with_id(df("t", 1), 7)
+            .project(vec![c("b")])
+            .project(vec![col("a", 7)]),
+        &ctx,
+    );
+    assert_eq!(
+        class(&r),
+        "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+    );
 }
 
 /// A DataFrame star is all or nothing, and two inputs keeping it are ambiguous, from Spark 4.0
@@ -1327,6 +1365,9 @@ fn dataframe_star_is_all_or_nothing() {
         )
     };
     let c = |n: &str| Expr::new(ExprNode::Column(ColumnRef::new(vec![n.to_owned()])));
+    let using = |kind: JoinKind| {
+        df("t", 1).join(df("u", 2), kind, JoinCondition::Using(vec!["a".to_owned()]))
+    };
     // (case, plan, Spark's columns or error class)
     type Case = (
         &'static str,
@@ -1384,6 +1425,33 @@ fn dataframe_star_is_all_or_nothing() {
             )
             .project(vec![star_of(Some(6))]),
             Ok(vec!["c"]),
+        ),
+        // Spark 4.0.5: `a.join(b, "id").select(b["*"])` is `id, y`, the key the join merged
+        // read from the hidden list (inner, left outer, through a filter).
+        (
+            "using_right_star",
+            with_id(using(JoinKind::Inner), 20).project(vec![star_of(Some(2))]),
+            Ok(vec!["a", "d"]),
+        ),
+        (
+            "using_left_outer_right_star",
+            with_id(using(JoinKind::LeftOuter), 20).project(vec![star_of(Some(2))]),
+            Ok(vec!["a", "d"]),
+        ),
+        (
+            "using_filter_right_star",
+            with_id(
+                with_id(using(JoinKind::Inner), 20)
+                    .filter(Expr::new(ExprNode::Literal(crate::Literal::Boolean(true)))),
+                21,
+            )
+            .project(vec![star_of(Some(2))]),
+            Ok(vec!["a", "d"]),
+        ),
+        (
+            "using_left_star",
+            with_id(using(JoinKind::Inner), 20).project(vec![star_of(Some(1))]),
+            Ok(vec!["a", "b", "c"]),
         ),
     ];
     for (name, plan, want) in cases {
