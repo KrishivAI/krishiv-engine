@@ -981,3 +981,54 @@ async fn analyze_may_select_a_partitioning_expression_by_its_name() {
     keys.sort();
     assert_eq!(keys, ["A", "A", "B", "B", "C"]);
 }
+
+/// The call's own `ORDER BY` sees its `PARTITION BY` expressions as `partition_by_N` too, its `PARTITION BY` does
+/// not, and the proposed names follow (Spark 4.2.0).
+#[tokio::test]
+async fn a_call_may_order_by_its_partitioning_expression_by_name() {
+    let (session, _) = session();
+    session.sql(T).await.unwrap();
+    session
+        .register_python_udtf(udtf("rows", PythonEvalType::TableUdf, &["n", "first"]))
+        .unwrap();
+    for partition in ["g", "upper(g)"] {
+        let sql = format!(
+            "SELECT * FROM rows(TABLE(t) PARTITION BY {partition} ORDER BY (partition_by_0, id))"
+        );
+        rows(&session, &sql).await.unwrap();
+    }
+    for (clause, proposal) in [
+        (
+            "PARTITION BY g ORDER BY nope",
+            "`t`.`g`, `t`.`id`, `partition_by_0`",
+        ),
+        ("PARTITION BY partition_by_0", "`id`, `g`"),
+        ("WITH SINGLE PARTITION ORDER BY nope", "`g`, `id`"),
+        (
+            "PARTITION BY g ORDER BY partition_by_1",
+            "`partition_by_0`, `t`.`g`, `t`.`id`",
+        ),
+    ] {
+        let err = rows(&session, &format!("SELECT * FROM rows(TABLE(t) {clause})"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::UnresolvedColumnWithSuggestion,
+            "{err}"
+        );
+        assert!(err.to_string().contains(proposal), "{clause}: {err}");
+    }
+    session
+        .sql("CREATE OR REPLACE TEMP VIEW c AS SELECT 1 AS partition_by_0, 'a' AS g")
+        .await
+        .unwrap();
+    let sql = "SELECT * FROM rows(TABLE(c) PARTITION BY g ORDER BY partition_by_0)";
+    let err = rows(&session, sql).await.unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::AmbiguousReference, "{err}");
+    assert!(
+        err.to_string()
+            .contains("[`c`.`partition_by_0`, `partition_by_0`]"),
+        "{err}"
+    );
+}

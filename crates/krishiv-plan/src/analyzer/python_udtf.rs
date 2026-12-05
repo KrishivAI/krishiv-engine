@@ -65,6 +65,10 @@ pub(super) fn is_table_argument(e: &Expr) -> bool {
     )
 }
 
+/// A `TABLE` argument's columns with its `partition_by_N` ones, and the
+/// partitioning expression each of those stands for.
+type PartitionScope = (Vec<Attr>, Vec<(AttrId, Arc<Expr>)>);
+
 impl Resolver<'_> {
     /// A call of the registered Python UDTF `entry` with `args` at `p`.
     #[inline(never)]
@@ -223,15 +227,47 @@ impl Resolver<'_> {
             for e in &spec.partition_by {
                 arg.partition_by.push(self.bind(e, &cx)?.expr);
             }
-            for s in &spec.order_by {
-                let b = self.bind(&s.expr, &cx)?;
-                arg.order_by.push(SortOrder {
-                    expr: b.expr,
-                    ..s.clone()
-                });
+            if !spec.order_by.is_empty() {
+                let (scope, keys) = self.partition_scope(&rel.out, &arg.partition_by);
+                let cx = Self::cx(&scope, &rels, env, OP);
+                for s in &spec.order_by {
+                    let b = self.bind(&s.expr, &cx)?;
+                    arg.order_by.push(SortOrder {
+                        expr: partition_keys_in(b.expr, &keys),
+                        ..s.clone()
+                    });
+                }
             }
         }
         Ok(Table { rel, arg })
+    }
+
+    /// The columns a `TABLE` argument's ordering and selection see: Spark
+    /// projects each partitioning expression beside the argument's columns
+    /// as `partition_by_N`. With them, which expression each stands for.
+    fn partition_scope(&mut self, out: &[Attr], partition_by: &[Arc<Expr>]) -> PartitionScope {
+        let mut scope = out.to_vec();
+        let mut keys: Vec<(AttrId, Arc<Expr>)> = Vec::new();
+        for (i, key) in partition_by.iter().enumerate() {
+            let (data_type, nullable) = typed(key);
+            let Some(data_type) = data_type else {
+                continue;
+            };
+            let col = BoundColumn {
+                id: self.fresh(),
+                name: format!("partition_by_{i}"),
+                data_type,
+                nullable,
+            };
+            keys.push((col.id, Arc::clone(key)));
+            scope.push(Attr {
+                col,
+                qual: Arc::from(Vec::new()),
+                source: None,
+                duplicate: false,
+            });
+        }
+        (scope, keys)
     }
 
     /// `PythonUDTFAnalyzeResult.applyToTableArgument` (v4.2.0): the
@@ -300,29 +336,7 @@ impl Resolver<'_> {
             }
             t.arg.partition_by = keys;
         }
-        // Spark projects each partitioning expression beside the argument's
-        // columns as `partition_by_N`; `orderBy` and `select` see them too.
-        let mut scope = rel.out.to_vec();
-        let mut keys: Vec<(AttrId, Arc<Expr>)> = Vec::new();
-        for (i, key) in t.arg.partition_by.iter().enumerate() {
-            let (data_type, nullable) = typed(key);
-            let Some(data_type) = data_type else {
-                continue;
-            };
-            let col = BoundColumn {
-                id: self.fresh(),
-                name: format!("partition_by_{i}"),
-                data_type,
-                nullable,
-            };
-            keys.push((col.id, Arc::clone(key)));
-            scope.push(Attr {
-                col,
-                qual: Arc::from(Vec::new()),
-                source: None,
-                duplicate: false,
-            });
-        }
+        let (scope, keys) = self.partition_scope(&rel.out, &t.arg.partition_by);
         if !a.order_by.is_empty() {
             let mut orders = Vec::with_capacity(a.order_by.len());
             for c in &a.order_by {
