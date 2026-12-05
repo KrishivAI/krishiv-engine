@@ -13,7 +13,7 @@ unset KRISHIV_ALLOW_MAIN_PUSH || true
 git init -q --bare "$tmp/remote.git"
 git init -q -b main "$tmp/work"
 cd "$tmp/work"
-mkdir "$tmp/hooks" && cp "$hooks/pre-push" "$tmp/hooks/pre-push"
+mkdir "$tmp/hooks" && cp "$hooks/pre-push" "$hooks/scope.sh" "$tmp/hooks/"
 git config core.hooksPath "$tmp/hooks"
 git config commit.gpgsign false
 git remote add origin "$tmp/remote.git"

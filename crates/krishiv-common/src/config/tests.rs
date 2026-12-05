@@ -8,6 +8,7 @@ use crate::error::ErrorClass;
 
 mod handled_booleans;
 mod readiness;
+mod spark_value_errors;
 
 #[test]
 fn defaults_are_returned_when_unset() {
@@ -437,12 +438,16 @@ fn invalid_values_are_typed_errors() {
         ("spark.sql.legacy.ctePrecedencePolicy", "sometimes"),
     ] {
         let e = c.set(k, v).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivInvalidConfigValue,
-            "{k}"
-        );
-        assert_eq!(e.sql_state(), Some("22023"));
+        // A Spark key fails with Spark's class and state (Spark 4.2.0 and 4.3.0 runs).
+        let (class, state) = match k {
+            "spark.sql.ansi.enabled" => (ErrorClass::InvalidConfValueTypeMismatch, "22022"),
+            "spark.sql.legacy.ctePrecedencePolicy" => {
+                (ErrorClass::InvalidConfValueOutOfRangeOfOptions, "22022")
+            }
+            _ => (ErrorClass::KrishivInvalidConfigValue, "22023"),
+        };
+        assert_eq!(e.error_class(), class, "{k}");
+        assert_eq!(e.sql_state(), Some(state), "{k}");
     }
     // A failed set leaves the previous value in place.
     assert_eq!(c.get(&ANSI_ENABLED), Some(&ConfigValue::Bool(true)));
@@ -470,7 +475,11 @@ fn cte_precedence_policy_parses_and_defaults() {
     let e = c
         .set("spark.sql.legacy.ctePrecedencePolicy", "sometimes")
         .unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+    // Spark 4.2.0 and 4.3.0 (run 2026-12-01) raise this class and list the same three options.
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidConfValueOutOfRangeOfOptions
+    );
     assert!(e.message().contains("sometimes"), "{e}");
     assert!(e.message().contains("EXCEPTION, LEGACY, CORRECTED"), "{e}");
     // A rejected value leaves the previous one in place.
@@ -779,7 +788,10 @@ fn partition_overwrite_mode_defaults_to_static() {
     let e = c
         .set("spark.sql.sources.partitionOverwriteMode", "SMART")
         .unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidConfValueOutOfRangeOfOptions
+    );
 }
 
 #[test]
@@ -842,28 +854,6 @@ fn the_lookup_index_is_sorted_and_complete() {
     want.sort_unstable_by_key(|(n, _)| (n.len(), *n));
     let got: Vec<(&str, &str)> = INDEX.iter().map(|(n, e)| (*n, e.key)).collect();
     assert_eq!(got, want, "INDEX must hold exactly every key and alias");
-}
-
-#[test]
-fn positive_ints_reject_zero_and_negatives() {
-    for key in [
-        "spark.sql.files.minPartitionNum",
-        "spark.sql.files.maxPartitionNum",
-        "spark.sql.leafNodeDefaultParallelism",
-        "spark.sql.sources.bucketing.maxBuckets",
-    ] {
-        let mut c = Config::new();
-        for bad in ["0", "-3", "x"] {
-            let e = c.set(key, bad).unwrap_err();
-            assert_eq!(
-                e.error_class(),
-                crate::error::ErrorClass::KrishivInvalidConfigValue,
-                "{key}={bad}"
-            );
-        }
-        assert!(c.set(key, "4").is_ok());
-    }
-    assert_eq!(ValueType::PositiveInt.to_string(), "positive int");
 }
 
 #[test]
@@ -1800,20 +1790,4 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
     assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some(" TRUE "));
 }
 
-#[test]
-fn the_connect_spark_profile_parses_and_defaults_to_auto() {
-    let mut c = Config::new();
-    let get = |c: &Config| {
-        c.get(&CONNECT_SPARK_PROFILE)
-            .and_then(ConfigValue::as_str)
-            .map(str::to_owned)
-    };
-    assert_eq!(get(&c).as_deref(), Some("auto"));
-    for v in ["3.5", "4.0", "4.1", "4.2", "4.3", "auto"] {
-        c.set("krishiv.connect.sparkProfile", v).unwrap();
-        assert_eq!(get(&c).as_deref(), Some(v));
-    }
-    for bad in ["3.4", "4", "4.4", "latest", ""] {
-        assert!(c.set("krishiv.connect.sparkProfile", bad).is_err(), "{bad}");
-    }
-}
+mod profile_aliases;
