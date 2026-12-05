@@ -1148,6 +1148,22 @@ impl Catalog<'_> {
         Ok(())
     }
 
+    /// `spark.catalog.cacheTable(name, storageLevel)`: caches `name` at `level` under that name
+    /// (`EXPLAIN` prints `Scan In-memory table <name>`), after the checks of
+    /// [`check_cache_target`](Self::check_cache_target). The returned frame reads the table;
+    /// nothing is filled until an action runs.
+    ///
+    /// # Errors
+    /// The access error `CACHE TABLE` would give, `TABLE_OR_VIEW_NOT_FOUND`.
+    pub async fn cache_table_at(
+        &self,
+        name: &str,
+        level: crate::StorageLevel,
+    ) -> Result<crate::DataFrame, KrishivError> {
+        self.check_cache_target(name).await?;
+        Ok(self.session.table(name).persist_as(level, Some(name)))
+    }
+
     /// `CACHE TABLE name`.
     ///
     /// # Errors

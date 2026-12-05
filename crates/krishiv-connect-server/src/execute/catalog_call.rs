@@ -281,9 +281,8 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
             match level {
                 Some(level) => {
                     // A missing or forbidden table fails this request, as `CACHE TABLE` does.
-                    c.check_cache_target(&table).await?;
-                    // The frame holds the cache entry; the level is the client's.
-                    let _held = session.table(&table).persist(storage_level_of(&level));
+                    // The cache goes by the table's name; the level is the client's.
+                    let _held = c.cache_table_at(&table, storage_level_of(&level)).await?;
                 }
                 None => c.cache_table(&table).await?,
             }

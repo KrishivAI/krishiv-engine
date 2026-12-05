@@ -919,7 +919,12 @@ impl Encoder {
                 columns,
             } => {
                 self.tag("SubqueryAlias");
-                self.text(alias);
+                // A relation cache finds a view in any letter case of its name, as Spark does.
+                if self.unversioned {
+                    self.text(&alias.to_lowercase());
+                } else {
+                    self.text(alias);
+                }
                 self.num(columns.len() as u64);
                 for c in columns {
                     self.text(c);
