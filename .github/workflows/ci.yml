@@ -141,6 +141,7 @@ jobs:
       - name: Docs links and the generated migration guide
         run: |
           python3 tests/scripts/check_docs_links.py
+          python3 tests/scripts/check_commit_deny.py
           python3 tests/scripts/gen_migration_guide.py --check \
             || { echo "::error::docs/guides/pyspark-migration.md is stale: run tests/scripts/gen_migration_guide.py"; exit 1; }
       - name: markdownlint
@@ -597,6 +598,7 @@ jobs:
       - uses: $/.github/actions/setup-mold
       - run: cargo xtask layering
       - run: cargo xtask quarantine
+      - run: cargo xtask check-format-neutral
 
   # The generated Spark Connect types match the vendored protos (P2-T091a).
   # `tools/connect-protogen` is a workspace of its own (protox, prost-build),
