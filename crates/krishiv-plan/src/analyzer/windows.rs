@@ -51,6 +51,8 @@ use krishiv_common::error::{
     WindowFunctionNotAllowedInClause, WindowFunctionWithoutOverClause,
 };
 
+use range_value::{BoundText, MICROS_PER_DAY, RANGE_BOUND_TYPES, RangeValue, casts_to_interval};
+
 use super::bind::unsupported;
 use super::coerce::{orderable, quoted_type};
 use super::exprs::{Bound, Cx, WindowUse, builtin_name, pretty, semantic_key};
@@ -61,6 +63,8 @@ use crate::{
     Expr, ExprNode, FrameBound, FrameUnits, FunctionKind, Literal, Origin, PlanNode, ResolvedExpr,
     ResolvedFunction, SortOrder, WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
 };
+
+mod range_value;
 
 /// Spark's documentation root, as its error messages link it.
 const SPARK_DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
@@ -195,78 +199,6 @@ fn offset_type(e: &Expr) -> bool {
 
 fn is_null_literal(e: &Expr) -> bool {
     matches!(e.node, ExprNode::Literal(Literal::Null(_)))
-}
-
-/// Spark's `expectedType` of a `RANGE` frame bound.
-const RANGE_BOUND_TYPES: &str =
-    "(\"NUMERIC\" or \"INTERVAL DAY TO SECOND\" or \"INTERVAL YEAR TO MONTH\" or \"INTERVAL\")";
-
-const MICROS_PER_DAY: i64 = 86_400_000_000;
-
-/// A `RANGE` frame bound's value in the units of its ordering key: whole
-/// numbers (integers, dates, and decimals unscaled) or floating point.
-#[derive(Clone, Debug)]
-enum RangeValue {
-    Int(i128),
-    Float(f64),
-    /// A year-month interval over a date or timestamp key: calendar months, with the interval type's fields
-    /// (the bound stays an interval literal; the executor moves the key by months).
-    Months(
-        i32,
-        krishiv_types::YearMonthField,
-        krishiv_types::YearMonthField,
-    ),
-    /// A day-time interval over a timestamp key: microseconds, with the interval type's fields (the bound stays an
-    /// interval literal, so a stored plan analyzes again; the executor adds whole days on the zone's clock).
-    DayTime(
-        i64,
-        krishiv_types::DayTimeField,
-        krishiv_types::DayTimeField,
-    ),
-}
-
-impl RangeValue {
-    fn above(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Int(a), Self::Int(b)) => a > b,
-            // Spark orders NaN above every other value (and equal to itself).
-            (Self::Float(a), Self::Float(b)) => (a.is_nan() && !b.is_nan()) || a > b,
-            (Self::Months(a, ..), Self::Months(b, ..)) => a > b,
-            (Self::DayTime(a, ..), Self::DayTime(b, ..)) => a > b,
-            _ => false,
-        }
-    }
-
-    /// The literal of the key's type (`None` past that type's range).
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a double bound narrowed to a FLOAT key, as Spark's cast does"
-    )]
-    fn literal(&self, key: &krishiv_types::DataType) -> Option<Literal> {
-        use krishiv_types::DataType as T;
-        Some(match (self, key) {
-            (Self::Int(v), T::Byte) => Literal::Byte(i8::try_from(*v).ok()?),
-            (Self::Int(v), T::Short) => Literal::Short(i16::try_from(*v).ok()?),
-            (Self::Int(v), T::Long) => Literal::Long(i64::try_from(*v).ok()?),
-            (Self::Int(v), T::Decimal(d)) => Literal::Decimal {
-                unscaled: *v,
-                data_type: *d,
-            },
-            (Self::Int(v), _) => Literal::Integer(i32::try_from(*v).ok()?),
-            (Self::DayTime(micros, start, end), _) => Literal::DayTimeInterval {
-                micros: *micros,
-                start: *start,
-                end: *end,
-            },
-            (Self::Months(months, start, end), _) => Literal::YearMonthInterval {
-                months: *months,
-                start: *start,
-                end: *end,
-            },
-            (Self::Float(v), T::Float) => Literal::Float(*v as f32),
-            (Self::Float(v), _) => Literal::Double(*v),
-        })
-    }
 }
 
 fn is_numeric_key(key: &krishiv_types::DataType) -> bool {
@@ -1331,8 +1263,8 @@ impl Resolver<'_> {
     /// string or boolean key's type), numeric bounds
     /// (`SPECIFIED_WINDOW_FRAME_UNACCEPTED_TYPE`), the lower not above the
     /// upper. The bounds become signed literals of the key's type (an `int`
-    /// for a date). Interval bounds (`DATE`, `TIMESTAMP` keys) are not
-    /// supported yet.
+    /// for a date). A date or timestamp key keeps an interval bound; an
+    /// interval key casts every bound to its own type (`range_value`).
     fn range_frame_bounds(
         &self,
         frame: &mut WindowFrame,
@@ -1419,18 +1351,22 @@ impl Resolver<'_> {
         let is_interval =
             |t: &T| matches!(t, T::YearMonthInterval { .. } | T::DayTimeInterval { .. });
         // A number beside an interval is cast to the key's type, which is what the message names for it.
+        let interval_key = is_interval(&key);
         let as_cast = |t: &T| {
-            if matches!(key, T::Float | T::Double) && !is_interval(t) {
+            if (matches!(key, T::Float | T::Double) && !is_interval(t))
+                || (interval_key && casts_to_interval(t, &key))
+            {
                 key.clone()
             } else {
                 t.clone()
             }
         };
         if let [Some(lt), Some(ut)] = &bound_types[..]
-            && matches!(
-                key,
-                T::Date | T::Timestamp | T::TimestampNtz | T::Float | T::Double
-            )
+            && (interval_key
+                || matches!(
+                    key,
+                    T::Date | T::Timestamp | T::TimestampNtz | T::Float | T::Double
+                ))
             && as_cast(lt) != as_cast(ut)
             && let (Some(FrameBound::Offset(l)), Some(FrameBound::Offset(u))) = (
                 shown.frame.as_ref().map(|f| &f.lower),
@@ -1617,6 +1553,15 @@ impl Resolver<'_> {
                     ));
                 }
                 T::Date => {}
+                T::YearMonthInterval { .. } | T::DayTimeInterval { .. } => {
+                    let text = BoundText {
+                        spec: spec_sql(shown),
+                        frame: frame_sql(shown),
+                        location,
+                    };
+                    values[k] = Some(self.interval_key_bound(x, &bt, &key, text, origin)?);
+                    continue;
+                }
                 _ => {
                     return Err(AnalysisError::new(
                         DatatypeMismatchRangeFrameInvalidType {
