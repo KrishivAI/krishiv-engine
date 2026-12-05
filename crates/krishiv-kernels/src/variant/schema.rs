@@ -214,7 +214,10 @@ impl Schema {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    out.push_str(&quote_if_needed(k));
+                    out.push_str(&krishiv_common::names::quote_if_needed(
+                        k,
+                        krishiv_common::names::NameRule::Spark4,
+                    ));
                     out.push_str(": ");
                     t.write(out);
                 }
@@ -269,18 +272,5 @@ fn merge_fields(a: Vec<(String, Schema)>, b: Vec<(String, Schema)>) -> Vec<(Stri
             Ordering::Greater => b.next(),
         };
         out.extend(next);
-    }
-}
-
-/// `QuotingUtils.quoteIfNeeded`: backquoted unless letters, digits and `_`
-/// (and not only digits).
-fn quote_if_needed(name: &str) -> String {
-    let bare = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.chars().all(|c| c.is_ascii_digit());
-    if bare {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
     }
 }
