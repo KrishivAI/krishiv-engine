@@ -13,11 +13,15 @@ mod bundle;
 mod check_compat;
 mod common;
 mod complete;
+#[cfg(all(feature = "server", unix))]
+mod container;
 mod deadline;
 #[cfg(feature = "server")]
 mod doctor;
 mod editor;
 mod format;
+#[cfg(feature = "server")]
+mod health;
 mod highlight;
 mod history;
 mod repl;
@@ -99,6 +103,10 @@ enum Command {
     /// TLS files, ports, directories and path allow lists; exit 1 when a check fails.
     #[cfg(feature = "server")]
     Doctor(doctor::DoctorArgs),
+    /// Ask the `krishiv server` on this host whether it is up (`/healthz`, HTTP or HTTPS):
+    /// exit 0 when it answers 200, else 1.
+    #[cfg(feature = "server")]
+    Health(health::HealthArgs),
     /// Open stored query profiles in the web UI with no server and no engine (`krishiv.history.path` stores).
     #[cfg(feature = "ui")]
     Ui(ui::UiArgs),
@@ -164,11 +172,28 @@ fn install_allocator_policy() {
     krishiv_memory::set_resident_probe(krishiv_memory::process_resident_bytes);
 }
 
+/// [`container::rewrite`], exiting 1 with its message when the container cannot be set up.
+#[cfg(all(feature = "server", unix))]
+#[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
+fn container_args(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    match container::rewrite(args, &|name| std::env::var(name).ok()) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("krishiv-image: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 #[inline(never)]
 fn run() {
     #[cfg(feature = "tokio-console")]
     krishiv::maybe_init_tokio_console();
-    let cli = Cli::parse();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // The container image starts `krishiv container-entrypoint ...`: it becomes another command line.
+    #[cfg(all(feature = "server", unix))]
+    let args = container_args(args);
+    let cli = Cli::parse_from(args);
     match cli.command {
         Command::CheckCompat(args) => std::process::exit(check_compat::run(&args)),
         Command::Sql(args) => std::process::exit(sql::run(&args)),
@@ -180,6 +205,8 @@ fn run() {
         Command::Server(args) => std::process::exit(server::run(&args)),
         #[cfg(feature = "server")]
         Command::Doctor(args) => std::process::exit(doctor::run(&args)),
+        #[cfg(feature = "server")]
+        Command::Health(args) => std::process::exit(health::run(&args)),
         #[cfg(feature = "ui")]
         Command::Ui(args) => std::process::exit(ui::run(&args)),
     }

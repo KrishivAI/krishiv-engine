@@ -627,8 +627,10 @@ class SparkSession:
     def newSession(self) -> SparkSession:
         """A new session with separate SQL configuration and temporary views,
         as ``pyspark.sql.SparkSession.newSession``: it starts from the options
-        this session was built with, not from later ``conf.set`` changes."""
-        return SparkSession(_native.Session(list(self._config)), self._config)
+        this session was built with, not from later ``conf.set`` changes, and
+        shares this session's engine: its catalog, warehouse and global
+        temporary views."""
+        return SparkSession(self._native.new_session(), self._config)
 
     def _create_from_rows(
         self, data: list[Any], schema: list[Any] | tuple[Any, ...] | None, verify: bool = True

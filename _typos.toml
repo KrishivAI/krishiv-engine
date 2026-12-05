@@ -37,6 +37,8 @@ extend-exclude = [
     "python/tests/pyspark_udf/test_arrow_python_udf.py",
     "python/tests/pyspark_udf/goldenutils.py",
     "python/tests/pyspark_udf/coercion/**",
+    # Spark's test table functions, copied as written (one column name is misspelled on purpose)
+    "python/tests/pyspark_udf/udtf/suite_udtfs.py",
     "crates/krishiv-connect/src/proto/**",
     "tests/sqllogictest/**",
     "crates/krishiv-ui-assets/assets/**",

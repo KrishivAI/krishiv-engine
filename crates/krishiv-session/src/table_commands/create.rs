@@ -351,6 +351,7 @@ impl Session {
             name: table.name.clone(),
             written: String::new(),
             bare: false,
+            session_view: false,
         };
         if mode == CreateMode::ErrorIfExists
             && self
@@ -438,6 +439,7 @@ impl Session {
             name: table.name.clone(),
             written: String::new(),
             bare: false,
+            session_view: false,
         };
         self.refuse_collated_namespace(&name)?;
         table.layout = crate::partitions::table_layout(
@@ -732,7 +734,7 @@ impl Session {
     /// `DROP TABLE [IF EXISTS] name [PURGE]`.
     pub(crate) async fn exec_drop_table(&self, d: &DropTable) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
-        let name = self.table_name(&d.name, &env)?;
+        let name = self.table_or_session_view(&d.name, &env)?;
         self.drop_named_table(&name, &env, d.if_exists).await?;
         self.empty_frame().await
     }
@@ -750,6 +752,11 @@ impl Session {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
             self.state.catalog.drop_table(&name.name);
             self.state.cache.invalidate_table(&name.name);
+        } else if name.session_view {
+            // The view the statement named is gone since: as a missing one.
+            if !if_exists {
+                return Err(name.not_found(self.search_path()));
+            }
         } else if let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name) {
             if table
                 .view
