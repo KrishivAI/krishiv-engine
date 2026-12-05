@@ -3,7 +3,8 @@
 //! (`percentile_cont(p) WITHIN GROUP (ORDER BY x)`, `SqlBaseParser.g4` rule `percentile`); its
 //! function registry has neither, so a plain call is `UNRESOLVED_ROUTINE`. Spark 4.0 registers
 //! both. Expected values from a Spark 3.5.9 run (`apache/spark:3.5.9-python3`, `spark-sql`,
-//! 2026-12-05): `4.5 5.0`, the two refusals, and `1.0` per row over a window.
+//! 2026-12-05): `4.5 5.0`, the two refusals, the parse errors' tokens, and `1.0` per row over a
+//! window.
 #![forbid(unsafe_code)]
 
 use futures::executor::block_on;
@@ -121,6 +122,24 @@ fn the_forms_outside_the_3_5_rule_fail_to_parse() -> R {
         (
             "SELECT percentile_cont(DISTINCT 0.5) WITHIN GROUP (ORDER BY id) FROM range(10)",
             "'('",
+        ),
+        // The rule needs the keyword, one positional argument and no null treatment.
+        (
+            "SELECT `percentile_cont`(0.5) WITHIN GROUP (ORDER BY id) FROM range(5)",
+            "'('",
+        ),
+        (
+            "SELECT percentile_cont(p => 0.5) WITHIN GROUP (ORDER BY id) FROM range(5)",
+            "'('",
+        ),
+        (
+            "SELECT percentile_cont(0.5) IGNORE NULLS WITHIN GROUP (ORDER BY id) FROM range(5)",
+            "'('",
+        ),
+        // After the clause `IGNORE` is an alias.
+        (
+            "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY id) IGNORE NULLS FROM range(5)",
+            "'NULLS'",
         ),
     ] {
         let (class, text) = error(&s, sql)?;

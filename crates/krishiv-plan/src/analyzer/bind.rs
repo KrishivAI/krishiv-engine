@@ -16,6 +16,9 @@ use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
 
 use super::catalog::quoted;
+
+/// Spark's session catalog (`CatalogManager.SESSION_CATALOG_NAME`).
+const SESSION_CATALOG: &str = "spark_catalog";
 use super::time_window;
 use super::{
     AnalysisContext, AnalysisError, Catalog, FunctionLookup, NameForm, Privilege, Securable,
@@ -782,28 +785,44 @@ fn unresolved_as_written(
 ) -> AnalysisError {
     let mut parts = f.qualifier.clone();
     parts.push(f.name.clone());
-    // Spark 3.5 has no `system` catalog, so `system.builtin.f` is looked up in the session
-    // catalog under the namespace `system`.`builtin`, and its error names that namespace
-    // without the function (`spark_catalog requires a single-part namespace, but got
-    // `system`.`builtin`.`, a Spark 3.5.9 run). Krishiv renders 4.x's template, whose text has
-    // the word `identifier` before the name.
+    // Spark 3.5 has no `system` catalog, so `system.builtin.f` is looked up in the current
+    // catalog under the namespace `system`.`builtin`. The session catalog refuses a namespace of
+    // two parts and names it without the function (`spark_catalog requires a single-part
+    // namespace, but got `system`.`builtin`.`, a Spark 3.5.9 run); Krishiv renders 4.x's
+    // template, whose text has the word `identifier` before the name. Any other current catalog
+    // answers for itself (a JDBC catalog: `IDENTIFIER_TOO_MANY_NAME_PARTS`, a Spark 3.5.9 run);
+    // one without the function is `UNRESOLVED_ROUTINE`, below.
     if ctx.profile < SparkProfile::V4_0 && f.qualifier.len() >= 2 {
-        let system = f.qualifier[0].eq_ignore_ascii_case("system");
-        let catalog = if system {
-            ctx.catalogs.catalog(ctx.catalogs.current_catalog())
+        let (catalog, namespace) = if f.qualifier[0].eq_ignore_ascii_case("system") {
+            let current = ctx.catalogs.current_catalog();
+            let session = current.eq_ignore_ascii_case(SESSION_CATALOG);
+            (
+                session.then(|| ctx.catalogs.catalog(current)).flatten(),
+                &f.qualifier[..],
+            )
         } else {
-            locate(ctx, &parts).map(|(c, _)| c)
-        };
-        if let Some(catalog) = catalog {
-            let namespace = if system || ctx.catalogs.catalog(&f.qualifier[0]).is_none() {
+            let catalog = locate(ctx, &parts).map(|(c, _)| c);
+            let namespace = if ctx.catalogs.catalog(&f.qualifier[0]).is_none() {
                 &f.qualifier[..]
             } else {
                 &f.qualifier[1..]
             };
+            (catalog, namespace)
+        };
+        if let Some(catalog) = catalog {
             return AnalysisError::new(
                 RequiresSinglePartNamespace {
                     session_catalog: catalog.name().to_owned(),
                     identifier: quoted(namespace),
+                },
+                origin,
+            );
+        }
+        if f.qualifier[0].eq_ignore_ascii_case("system") {
+            return AnalysisError::new(
+                UnresolvedRoutine {
+                    routine_name: quoted(&parts),
+                    search_path: search_path(ctx),
                 },
                 origin,
             );
