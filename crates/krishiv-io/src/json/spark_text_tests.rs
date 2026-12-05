@@ -34,10 +34,14 @@ fn encodings_are_spark_4_names_unless_java_charsets_are_on() {
         let e = JsonOptions::new(&o, writing).expect_err("latin1");
         assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
         assert!(e.to_string().contains(class), "{e}");
-        JsonOptions::new(&options(&json!({"charset": "Iso-8859-1"})), writing).expect("a name");
+        JsonOptions::new(
+            &options(&json!({"charset": "Iso-8859-1", "lineSep": "\n"})),
+            writing,
+        )
+        .expect("a name");
     }
     let o = options_under(
-        &json!({"encoding": "latin1"}),
+        &json!({"encoding": "latin1", "lineSep": "\n"}),
         &json!({"spark.sql.legacy.javaCharsets": "true"}),
     );
     JsonOptions::new(&o, false).expect("a Java alias");

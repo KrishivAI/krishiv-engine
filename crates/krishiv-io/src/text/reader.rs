@@ -416,6 +416,11 @@ impl WholeReader {
         Some(std::mem::take(&mut self.feed.buf))
     }
 
+    /// The whole file's bytes once [`Self::take`] has them.
+    pub(crate) fn whole(&self) -> Option<&[u8]> {
+        (!self.taken && self.feed.eof()).then_some(&self.feed.buf[..])
+    }
+
     /// The next chunk a read will ask for, within `max_bytes`.
     pub(crate) fn upcoming(&self, max_bytes: u64) -> Vec<Range<u64>> {
         self.need()

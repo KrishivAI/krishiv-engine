@@ -1,0 +1,1000 @@
+{
+ "before": {
+  "current_manifests": [
+   [
+    0,
+    0,
+    2,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    2,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    2,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    2,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    2,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    2,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  ],
+  "current_snapshot": "S7",
+  "current_summary": {
+   "added-data-files": "2",
+   "added-files-size": "1264",
+   "added-records": "2",
+   "app-id": "local-1796094313202",
+   "app-name": "gen_iceberg_procedure_goldens.py",
+   "changed-partition-count": "2",
+   "engine-name": "spark",
+   "engine-version": "4.1.0",
+   "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+   "manifests-created": "1",
+   "manifests-kept": "5",
+   "manifests-replaced": "0",
+   "operation": "append",
+   "spark.app.id": "local-1796094313202",
+   "total-data-files": "12",
+   "total-delete-files": "0",
+   "total-equality-deletes": "0",
+   "total-files-size": "7584",
+   "total-position-deletes": "0",
+   "total-records": "12"
+  },
+  "default_spec_id": 0,
+  "file_kinds": {
+   "data": 13,
+   "manifest": 7,
+   "manifest_list": 7,
+   "metadata_json": 10,
+   "other": 1,
+   "puffin": 0
+  },
+  "files": [
+   "data/p=a/00000-159-694bf23b-6d99-4749-b5e7-6497c0917154-0-00001.parquet",
+   "data/p=a/00000-161-00298f0a-4bd6-416f-96ab-8ffae5947358-0-00001.parquet",
+   "data/p=a/00000-163-c0cf9c53-19da-4d7f-aae6-2161cd13a633-0-00001.parquet",
+   "data/p=a/00000-165-4c62031c-1621-4a2b-b36b-3c780b513ebb-0-00001.parquet",
+   "data/p=a/00000-167-00602336-d6e8-4f6b-810c-d35e083850cc-0-00001.parquet",
+   "data/p=a/00000-169-6ddf8450-3b15-4995-9888-d6bedb665caa-0-00001.parquet",
+   "data/p=a/00000-171-2b47edef-3b3a-40a0-ac9d-d80bf534b7f7-0-00001.parquet",
+   "data/p=b/00000-159-694bf23b-6d99-4749-b5e7-6497c0917154-0-00002.parquet",
+   "data/p=b/00000-161-00298f0a-4bd6-416f-96ab-8ffae5947358-0-00002.parquet",
+   "data/p=b/00000-163-c0cf9c53-19da-4d7f-aae6-2161cd13a633-0-00002.parquet",
+   "data/p=b/00000-165-4c62031c-1621-4a2b-b36b-3c780b513ebb-0-00002.parquet",
+   "data/p=b/00000-169-6ddf8450-3b15-4995-9888-d6bedb665caa-0-00002.parquet",
+   "data/p=b/00000-171-2b47edef-3b3a-40a0-ac9d-d80bf534b7f7-0-00002.parquet",
+   "metadata/11129bd1-bf98-4a9a-ae66-ddd3f1d64f64-m0.avro",
+   "metadata/1276fdbf-86e5-4c3d-ac5a-9c7cba977845-m0.avro",
+   "metadata/1aab8576-1d56-476c-96a8-adca2337536b-m0.avro",
+   "metadata/2aaa8a2c-e2b0-45f1-851c-b03c82e27d05-m0.avro",
+   "metadata/49aacd39-f0f8-4a92-ab89-5475b2efbb12-m0.avro",
+   "metadata/6f4eb5a7-4b38-465f-a3d5-666a7675feb4-m0.avro",
+   "metadata/d9648648-a7d8-401e-ab7e-ae23e99fc001-m0.avro",
+   "metadata/snap-S1-1-49aacd39-f0f8-4a92-ab89-5475b2efbb12.avro",
+   "metadata/snap-S6-1-6f4eb5a7-4b38-465f-a3d5-666a7675feb4.avro",
+   "metadata/snap-S4-1-11129bd1-bf98-4a9a-ae66-ddd3f1d64f64.avro",
+   "metadata/snap-S3-1-2aaa8a2c-e2b0-45f1-851c-b03c82e27d05.avro",
+   "metadata/snap-S7-1-1276fdbf-86e5-4c3d-ac5a-9c7cba977845.avro",
+   "metadata/snap-S2-1-1aab8576-1d56-476c-96a8-adca2337536b.avro",
+   "metadata/snap-S5-1-d9648648-a7d8-401e-ab7e-ae23e99fc001.avro",
+   "metadata/v1.metadata.json",
+   "metadata/v10.metadata.json",
+   "metadata/v2.metadata.json",
+   "metadata/v3.metadata.json",
+   "metadata/v4.metadata.json",
+   "metadata/v5.metadata.json",
+   "metadata/v6.metadata.json",
+   "metadata/v7.metadata.json",
+   "metadata/v8.metadata.json",
+   "metadata/v9.metadata.json",
+   "metadata/version-hint.text"
+  ],
+  "format_version": 2,
+  "metadata_file": "metadata/v10.metadata.json",
+  "next_row_id": null,
+  "refs": [
+   {
+    "name": "b1",
+    "snapshot": "S5",
+    "type": "BRANCH"
+   },
+   {
+    "name": "main",
+    "snapshot": "S7",
+    "type": "BRANCH"
+   },
+   {
+    "name": "t1",
+    "snapshot": "S2",
+    "type": "TAG"
+   }
+  ],
+  "schema_ids": [
+   0
+  ],
+  "snapshots": [
+   {
+    "id": "S1",
+    "operation": "append",
+    "parent": null,
+    "summary": {
+     "added-data-files": "2",
+     "added-files-size": "1264",
+     "added-records": "2",
+     "app-id": "local-1796094313202",
+     "app-name": "gen_iceberg_procedure_goldens.py",
+     "changed-partition-count": "2",
+     "engine-name": "spark",
+     "engine-version": "4.1.0",
+     "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+     "manifests-created": "1",
+     "manifests-kept": "0",
+     "manifests-replaced": "0",
+     "spark.app.id": "local-1796094313202",
+     "total-data-files": "2",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "1264",
+     "total-position-deletes": "0",
+     "total-records": "2"
+    }
+   },
+   {
+    "id": "S2",
+    "operation": "append",
+    "parent": "S1",
+    "summary": {
+     "added-data-files": "2",
+     "added-files-size": "1264",
+     "added-records": "2",
+     "app-id": "local-1796094313202",
+     "app-name": "gen_iceberg_procedure_goldens.py",
+     "changed-partition-count": "2",
+     "engine-name": "spark",
+     "engine-version": "4.1.0",
+     "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+     "manifests-created": "1",
+     "manifests-kept": "1",
+     "manifests-replaced": "0",
+     "spark.app.id": "local-1796094313202",
+     "total-data-files": "4",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "2528",
+     "total-position-deletes": "0",
+     "total-records": "4"
+    }
+   },
+   {
+    "id": "S3",
+    "operation": "append",
+    "parent": "S2",
+    "summary": {
+     "added-data-files": "2",
+     "added-files-size": "1264",
+     "added-records": "2",
+     "app-id": "local-1796094313202",
+     "app-name": "gen_iceberg_procedure_goldens.py",
+     "changed-partition-count": "2",
+     "engine-name": "spark",
+     "engine-version": "4.1.0",
+     "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+     "manifests-created": "1",
+     "manifests-kept": "2",
+     "manifests-replaced": "0",
+     "spark.app.id": "local-1796094313202",
+     "total-data-files": "6",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "3792",
+     "total-position-deletes": "0",
+     "total-records": "6"
+    }
+   },
+   {
+    "id": "S4",
+    "operation": "append",
+    "parent": "S3",
+    "summary": {
+     "added-data-files": "2",
+     "added-files-size": "1264",
+     "added-records": "2",
+     "app-id": "local-1796094313202",
+     "app-name": "gen_iceberg_procedure_goldens.py",
+     "changed-partition-count": "2",
+     "engine-name": "spark",
+     "engine-version": "4.1.0",
+     "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+     "manifests-created": "1",
+     "manifests-kept": "3",
+     "manifests-replaced": "0",
+     "spark.app.id": "local-1796094313202",
+     "total-data-files": "8",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "5056",
+     "total-position-deletes": "0",
+     "total-records": "8"
+    }
+   },
+   {
+    "id": "S5",
+    "operation": "append",
+    "parent": "S4",
+    "summary": {
+     "added-data-files": "1",
+     "added-files-size": "632",
+     "added-records": "1",
+     "app-id": "local-1796094313202",
+     "app-name": "gen_iceberg_procedure_goldens.py",
+     "changed-partition-count": "1",
+     "engine-name": "spark",
+     "engine-version": "4.1.0",
+     "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+     "manifests-created": "1",
+     "manifests-kept": "4",
+     "manifests-replaced": "0",
+     "spark.app.id": "local-1796094313202",
+     "total-data-files": "9",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "5688",
+     "total-position-deletes": "0",
+     "total-records": "9"
+    }
+   },
+   {
+    "id": "S6",
+    "operation": "append",
+    "parent": "S4",
+    "summary": {
+     "added-data-files": "2",
+     "added-files-size": "1264",
+     "added-records": "2",
+     "app-id": "local-1796094313202",
+     "app-name": "gen_iceberg_procedure_goldens.py",
+     "changed-partition-count": "2",
+     "engine-name": "spark",
+     "engine-version": "4.1.0",
+     "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+     "manifests-created": "1",
+     "manifests-kept": "4",
+     "manifests-replaced": "0",
+     "spark.app.id": "local-1796094313202",
+     "total-data-files": "10",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "6320",
+     "total-position-deletes": "0",
+     "total-records": "10"
+    }
+   },
+   {
+    "id": "S7",
+    "operation": "append",
+    "parent": "S6",
+    "summary": {
+     "added-data-files": "2",
+     "added-files-size": "1264",
+     "added-records": "2",
+     "app-id": "local-1796094313202",
+     "app-name": "gen_iceberg_procedure_goldens.py",
+     "changed-partition-count": "2",
+     "engine-name": "spark",
+     "engine-version": "4.1.0",
+     "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+     "manifests-created": "1",
+     "manifests-kept": "5",
+     "manifests-replaced": "0",
+     "spark.app.id": "local-1796094313202",
+     "total-data-files": "12",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "7584",
+     "total-position-deletes": "0",
+     "total-records": "12"
+    }
+   }
+  ],
+  "spec_ids": [
+   0
+  ]
+ },
+ "planted": [],
+ "steps": [
+  {
+   "after": {
+    "current_manifests": [
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    ],
+    "current_snapshot": "S7",
+    "current_summary": {
+     "added-data-files": "2",
+     "added-files-size": "1264",
+     "added-records": "2",
+     "app-id": "local-1796094313202",
+     "app-name": "gen_iceberg_procedure_goldens.py",
+     "changed-partition-count": "2",
+     "engine-name": "spark",
+     "engine-version": "4.1.0",
+     "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+     "manifests-created": "1",
+     "manifests-kept": "5",
+     "manifests-replaced": "0",
+     "operation": "append",
+     "spark.app.id": "local-1796094313202",
+     "total-data-files": "12",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "7584",
+     "total-position-deletes": "0",
+     "total-records": "12"
+    },
+    "default_spec_id": 0,
+    "file_kinds": {
+     "data": 13,
+     "manifest": 7,
+     "manifest_list": 7,
+     "metadata_json": 10,
+     "other": 1,
+     "puffin": 0
+    },
+    "files": [
+     "data/p=a/00000-159-694bf23b-6d99-4749-b5e7-6497c0917154-0-00001.parquet",
+     "data/p=a/00000-161-00298f0a-4bd6-416f-96ab-8ffae5947358-0-00001.parquet",
+     "data/p=a/00000-163-c0cf9c53-19da-4d7f-aae6-2161cd13a633-0-00001.parquet",
+     "data/p=a/00000-165-4c62031c-1621-4a2b-b36b-3c780b513ebb-0-00001.parquet",
+     "data/p=a/00000-167-00602336-d6e8-4f6b-810c-d35e083850cc-0-00001.parquet",
+     "data/p=a/00000-169-6ddf8450-3b15-4995-9888-d6bedb665caa-0-00001.parquet",
+     "data/p=a/00000-171-2b47edef-3b3a-40a0-ac9d-d80bf534b7f7-0-00001.parquet",
+     "data/p=b/00000-159-694bf23b-6d99-4749-b5e7-6497c0917154-0-00002.parquet",
+     "data/p=b/00000-161-00298f0a-4bd6-416f-96ab-8ffae5947358-0-00002.parquet",
+     "data/p=b/00000-163-c0cf9c53-19da-4d7f-aae6-2161cd13a633-0-00002.parquet",
+     "data/p=b/00000-165-4c62031c-1621-4a2b-b36b-3c780b513ebb-0-00002.parquet",
+     "data/p=b/00000-169-6ddf8450-3b15-4995-9888-d6bedb665caa-0-00002.parquet",
+     "data/p=b/00000-171-2b47edef-3b3a-40a0-ac9d-d80bf534b7f7-0-00002.parquet",
+     "metadata/11129bd1-bf98-4a9a-ae66-ddd3f1d64f64-m0.avro",
+     "metadata/1276fdbf-86e5-4c3d-ac5a-9c7cba977845-m0.avro",
+     "metadata/1aab8576-1d56-476c-96a8-adca2337536b-m0.avro",
+     "metadata/2aaa8a2c-e2b0-45f1-851c-b03c82e27d05-m0.avro",
+     "metadata/49aacd39-f0f8-4a92-ab89-5475b2efbb12-m0.avro",
+     "metadata/6f4eb5a7-4b38-465f-a3d5-666a7675feb4-m0.avro",
+     "metadata/d9648648-a7d8-401e-ab7e-ae23e99fc001-m0.avro",
+     "metadata/snap-S1-1-49aacd39-f0f8-4a92-ab89-5475b2efbb12.avro",
+     "metadata/snap-S6-1-6f4eb5a7-4b38-465f-a3d5-666a7675feb4.avro",
+     "metadata/snap-S4-1-11129bd1-bf98-4a9a-ae66-ddd3f1d64f64.avro",
+     "metadata/snap-S3-1-2aaa8a2c-e2b0-45f1-851c-b03c82e27d05.avro",
+     "metadata/snap-S7-1-1276fdbf-86e5-4c3d-ac5a-9c7cba977845.avro",
+     "metadata/snap-S2-1-1aab8576-1d56-476c-96a8-adca2337536b.avro",
+     "metadata/snap-S5-1-d9648648-a7d8-401e-ab7e-ae23e99fc001.avro",
+     "metadata/v1.metadata.json",
+     "metadata/v10.metadata.json",
+     "metadata/v2.metadata.json",
+     "metadata/v3.metadata.json",
+     "metadata/v4.metadata.json",
+     "metadata/v5.metadata.json",
+     "metadata/v6.metadata.json",
+     "metadata/v7.metadata.json",
+     "metadata/v8.metadata.json",
+     "metadata/v9.metadata.json",
+     "metadata/version-hint.text"
+    ],
+    "format_version": 2,
+    "metadata_file": "metadata/v10.metadata.json",
+    "next_row_id": null,
+    "refs": [
+     {
+      "name": "b1",
+      "snapshot": "S5",
+      "type": "BRANCH"
+     },
+     {
+      "name": "main",
+      "snapshot": "S7",
+      "type": "BRANCH"
+     },
+     {
+      "name": "t1",
+      "snapshot": "S2",
+      "type": "TAG"
+     }
+    ],
+    "schema_ids": [
+     0
+    ],
+    "snapshots": [
+     {
+      "id": "S1",
+      "operation": "append",
+      "parent": null,
+      "summary": {
+       "added-data-files": "2",
+       "added-files-size": "1264",
+       "added-records": "2",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "2",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "0",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "2",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "1264",
+       "total-position-deletes": "0",
+       "total-records": "2"
+      }
+     },
+     {
+      "id": "S2",
+      "operation": "append",
+      "parent": "S1",
+      "summary": {
+       "added-data-files": "2",
+       "added-files-size": "1264",
+       "added-records": "2",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "2",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "1",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "4",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "2528",
+       "total-position-deletes": "0",
+       "total-records": "4"
+      }
+     },
+     {
+      "id": "S3",
+      "operation": "append",
+      "parent": "S2",
+      "summary": {
+       "added-data-files": "2",
+       "added-files-size": "1264",
+       "added-records": "2",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "2",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "2",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "6",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "3792",
+       "total-position-deletes": "0",
+       "total-records": "6"
+      }
+     },
+     {
+      "id": "S4",
+      "operation": "append",
+      "parent": "S3",
+      "summary": {
+       "added-data-files": "2",
+       "added-files-size": "1264",
+       "added-records": "2",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "2",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "3",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "8",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "5056",
+       "total-position-deletes": "0",
+       "total-records": "8"
+      }
+     },
+     {
+      "id": "S5",
+      "operation": "append",
+      "parent": "S4",
+      "summary": {
+       "added-data-files": "1",
+       "added-files-size": "632",
+       "added-records": "1",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "1",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "4",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "9",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "5688",
+       "total-position-deletes": "0",
+       "total-records": "9"
+      }
+     },
+     {
+      "id": "S6",
+      "operation": "append",
+      "parent": "S4",
+      "summary": {
+       "added-data-files": "2",
+       "added-files-size": "1264",
+       "added-records": "2",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "2",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "4",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "10",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "6320",
+       "total-position-deletes": "0",
+       "total-records": "10"
+      }
+     },
+     {
+      "id": "S7",
+      "operation": "append",
+      "parent": "S6",
+      "summary": {
+       "added-data-files": "2",
+       "added-files-size": "1264",
+       "added-records": "2",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "2",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "5",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "12",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "7584",
+       "total-position-deletes": "0",
+       "total-records": "12"
+      }
+     }
+    ],
+    "spec_ids": [
+     0
+    ]
+   },
+   "error": {
+    "class": "IllegalArgumentException",
+    "condition": null,
+    "message": "Cannot expire S2. Still referenced by refs: [t1]",
+    "sqlstate": null
+   },
+   "sql": "CALL cat.system.expire_snapshots(table => 'ns.expire_refs', snapshot_ids => array(S2))"
+  },
+  {
+   "after": {
+    "current_manifests": [
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    ],
+    "current_snapshot": "S7",
+    "current_summary": {
+     "added-data-files": "2",
+     "added-files-size": "1264",
+     "added-records": "2",
+     "app-id": "local-1796094313202",
+     "app-name": "gen_iceberg_procedure_goldens.py",
+     "changed-partition-count": "2",
+     "engine-name": "spark",
+     "engine-version": "4.1.0",
+     "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+     "manifests-created": "1",
+     "manifests-kept": "5",
+     "manifests-replaced": "0",
+     "operation": "append",
+     "spark.app.id": "local-1796094313202",
+     "total-data-files": "12",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "7584",
+     "total-position-deletes": "0",
+     "total-records": "12"
+    },
+    "default_spec_id": 0,
+    "file_kinds": {
+     "data": 13,
+     "manifest": 7,
+     "manifest_list": 3,
+     "metadata_json": 11,
+     "other": 1,
+     "puffin": 0
+    },
+    "files": [
+     "data/p=a/00000-159-694bf23b-6d99-4749-b5e7-6497c0917154-0-00001.parquet",
+     "data/p=a/00000-161-00298f0a-4bd6-416f-96ab-8ffae5947358-0-00001.parquet",
+     "data/p=a/00000-163-c0cf9c53-19da-4d7f-aae6-2161cd13a633-0-00001.parquet",
+     "data/p=a/00000-165-4c62031c-1621-4a2b-b36b-3c780b513ebb-0-00001.parquet",
+     "data/p=a/00000-167-00602336-d6e8-4f6b-810c-d35e083850cc-0-00001.parquet",
+     "data/p=a/00000-169-6ddf8450-3b15-4995-9888-d6bedb665caa-0-00001.parquet",
+     "data/p=a/00000-171-2b47edef-3b3a-40a0-ac9d-d80bf534b7f7-0-00001.parquet",
+     "data/p=b/00000-159-694bf23b-6d99-4749-b5e7-6497c0917154-0-00002.parquet",
+     "data/p=b/00000-161-00298f0a-4bd6-416f-96ab-8ffae5947358-0-00002.parquet",
+     "data/p=b/00000-163-c0cf9c53-19da-4d7f-aae6-2161cd13a633-0-00002.parquet",
+     "data/p=b/00000-165-4c62031c-1621-4a2b-b36b-3c780b513ebb-0-00002.parquet",
+     "data/p=b/00000-169-6ddf8450-3b15-4995-9888-d6bedb665caa-0-00002.parquet",
+     "data/p=b/00000-171-2b47edef-3b3a-40a0-ac9d-d80bf534b7f7-0-00002.parquet",
+     "metadata/11129bd1-bf98-4a9a-ae66-ddd3f1d64f64-m0.avro",
+     "metadata/1276fdbf-86e5-4c3d-ac5a-9c7cba977845-m0.avro",
+     "metadata/1aab8576-1d56-476c-96a8-adca2337536b-m0.avro",
+     "metadata/2aaa8a2c-e2b0-45f1-851c-b03c82e27d05-m0.avro",
+     "metadata/49aacd39-f0f8-4a92-ab89-5475b2efbb12-m0.avro",
+     "metadata/6f4eb5a7-4b38-465f-a3d5-666a7675feb4-m0.avro",
+     "metadata/d9648648-a7d8-401e-ab7e-ae23e99fc001-m0.avro",
+     "metadata/snap-S7-1-1276fdbf-86e5-4c3d-ac5a-9c7cba977845.avro",
+     "metadata/snap-S2-1-1aab8576-1d56-476c-96a8-adca2337536b.avro",
+     "metadata/snap-S5-1-d9648648-a7d8-401e-ab7e-ae23e99fc001.avro",
+     "metadata/v1.metadata.json",
+     "metadata/v10.metadata.json",
+     "metadata/v11.metadata.json",
+     "metadata/v2.metadata.json",
+     "metadata/v3.metadata.json",
+     "metadata/v4.metadata.json",
+     "metadata/v5.metadata.json",
+     "metadata/v6.metadata.json",
+     "metadata/v7.metadata.json",
+     "metadata/v8.metadata.json",
+     "metadata/v9.metadata.json",
+     "metadata/version-hint.text"
+    ],
+    "format_version": 2,
+    "metadata_file": "metadata/v11.metadata.json",
+    "next_row_id": null,
+    "refs": [
+     {
+      "name": "b1",
+      "snapshot": "S5",
+      "type": "BRANCH"
+     },
+     {
+      "name": "main",
+      "snapshot": "S7",
+      "type": "BRANCH"
+     },
+     {
+      "name": "t1",
+      "snapshot": "S2",
+      "type": "TAG"
+     }
+    ],
+    "schema_ids": [
+     0
+    ],
+    "snapshots": [
+     {
+      "id": "S2",
+      "operation": "append",
+      "parent": "S1",
+      "summary": {
+       "added-data-files": "2",
+       "added-files-size": "1264",
+       "added-records": "2",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "2",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "1",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "4",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "2528",
+       "total-position-deletes": "0",
+       "total-records": "4"
+      }
+     },
+     {
+      "id": "S5",
+      "operation": "append",
+      "parent": "S4",
+      "summary": {
+       "added-data-files": "1",
+       "added-files-size": "632",
+       "added-records": "1",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "1",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "4",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "9",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "5688",
+       "total-position-deletes": "0",
+       "total-records": "9"
+      }
+     },
+     {
+      "id": "S7",
+      "operation": "append",
+      "parent": "S6",
+      "summary": {
+       "added-data-files": "2",
+       "added-files-size": "1264",
+       "added-records": "2",
+       "app-id": "local-1796094313202",
+       "app-name": "gen_iceberg_procedure_goldens.py",
+       "changed-partition-count": "2",
+       "engine-name": "spark",
+       "engine-version": "4.1.0",
+       "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+       "manifests-created": "1",
+       "manifests-kept": "5",
+       "manifests-replaced": "0",
+       "spark.app.id": "local-1796094313202",
+       "total-data-files": "12",
+       "total-delete-files": "0",
+       "total-equality-deletes": "0",
+       "total-files-size": "7584",
+       "total-position-deletes": "0",
+       "total-records": "12"
+      }
+     }
+    ],
+    "spec_ids": [
+     0
+    ]
+   },
+   "rows": [
+    [
+     0,
+     0,
+     0,
+     0,
+     4,
+     0
+    ]
+   ],
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "deleted_data_files_count",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "deleted_position_delete_files_count",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "deleted_equality_delete_files_count",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "deleted_manifest_files_count",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "deleted_manifest_lists_count",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "deleted_statistics_files_count",
+      "nullable": true,
+      "type": "long"
+     }
+    ],
+    "type": "struct"
+   },
+   "sql": "CALL cat.system.expire_snapshots(table => 'ns.expire_refs', retain_last => 1, older_than => TIMESTAMP '2999-01-01 00:00:00')"
+  }
+ ],
+ "table": "ns.expire_refs"
+}

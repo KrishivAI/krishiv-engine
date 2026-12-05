@@ -58,25 +58,12 @@ impl Resolver<'_> {
             let inner = self.env(env.ctes.clone(), env.ctes_id, outer);
             let mut r = self.rel(right, &inner)?;
             r.outer = r.outer.filter(|k| *k < env.outer.len());
-            // Spark's `CheckAnalysis`: a lateral subquery holds no
-            // nondeterministic expression.
-            let mut nondeterministic = false;
-            let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(&r.plan), |n| {
-                if let crate::walk::Node::Expr(e) = n
-                    && matches!(
-                        &e.node,
-                        ExprNode::Resolved(ResolvedExpr::Function(ResolvedFunction {
-                            deterministic: false,
-                            ..
-                        }))
-                    )
-                {
-                    nondeterministic = true;
-                    return std::ops::ControlFlow::Break(());
-                }
-                std::ops::ControlFlow::<()>::Continue(())
-            });
-            if nondeterministic && !at_most_one_row(&l.plan) {
+            // Spark's `CheckAnalysis`: beside an outer side of more than one row, a
+            // lateral subquery holds nothing nondeterministic (4.2.0 runs).
+            if !at_most_one_row(&l.plan)
+                && !(self.ctx.conf.optimize_one_row_subquery && is_python_udtf_call(&r.plan))
+                && holds_nondeterminism(&r.plan)
+            {
                 return Err(AnalysisError::new(
                     UnsupportedSubqueryExpressionCategoryNonDeterministicLateralSubqueries {
                         tree_node: r.plan.to_string(),
@@ -853,4 +840,43 @@ impl Resolver<'_> {
             ColumnNamesOp::Replace { cols, pairs } => self.replace_na(p, c, cols, pairs, env),
         }
     }
+}
+
+/// Whether `p`, below any projections, aliases and join hints, is a call of a Python table
+/// function over arguments, no `TABLE` among them: Spark's exception to the lateral rule (its
+/// `Generate` of a `PythonUDTF` over a one-row relation, which needs no decorrelation).
+fn is_python_udtf_call(p: &LogicalPlan) -> bool {
+    match &p.node {
+        PlanNode::Project { input, .. }
+        | PlanNode::SubqueryAlias { input, .. }
+        | PlanNode::JoinHint { input, .. }
+        | PlanNode::Shift { input, .. } => is_python_udtf_call(input),
+        PlanNode::PythonTableFunction { table_arg, .. } => table_arg.is_none(),
+        _ => false,
+    }
+}
+
+/// Whether `p` holds a nondeterministic function or Python table function.
+fn holds_nondeterminism(p: &LogicalPlan) -> bool {
+    crate::walk::visit_distinct(crate::walk::Node::Plan(p), |n| {
+        let found = match n {
+            crate::walk::Node::Plan(p) => matches!(
+                &p.node,
+                PlanNode::PythonTableFunction { udf, .. } if !udf.deterministic
+            ),
+            crate::walk::Node::Expr(e) => matches!(
+                &e.node,
+                ExprNode::Resolved(ResolvedExpr::Function(ResolvedFunction {
+                    deterministic: false,
+                    ..
+                }))
+            ),
+        };
+        if found {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+    .is_break()
 }

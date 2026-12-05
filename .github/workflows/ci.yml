@@ -114,7 +114,7 @@ jobs:
         run: |
           js=true
           if [ "$EVENT" = "pull_request" ] && [ "$RUST" != "true" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(js/|\.github/workflows/ci\.yml$)'; then
+            | grep -qE '^(js/|docs/reference/javascript/|\.github/workflows/ci\.yml$)'; then
             js=false
           fi
           echo "js=$js" >> "$GITHUB_OUTPUT"
@@ -230,6 +230,9 @@ jobs:
           npm ci
           npm run typecheck
           npm test
+          # docs/reference/javascript/ matches the types, and the documented examples run on the built package.
+          npm run docs:check
+          npm run examples
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"

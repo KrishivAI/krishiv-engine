@@ -446,15 +446,6 @@ struct SessionParts {
     admission: Option<Arc<dyn AdmissionController>>,
 }
 
-/// Whether queries fold into the metrics registry: `krishiv.metrics.enabled`
-/// (default false).
-fn metrics_enabled(config: &Config) -> bool {
-    config
-        .get(&METRICS_ENABLED)
-        .and_then(ConfigValue::as_bool)
-        .unwrap_or(false)
-}
-
 impl Session {
     /// A builder with the defaults.
     ///
@@ -1488,6 +1479,7 @@ impl Session {
             env.analysis.conf.case_sensitive,
             Some(&crate::catalog::StoredViews {
                 parser: env.parser,
+                session_qualifier: self.session_qualifier(),
                 next_source: &next_source,
                 namespace: env
                     .catalog
