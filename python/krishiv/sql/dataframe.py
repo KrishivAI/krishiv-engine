@@ -1680,7 +1680,8 @@ class DataFrame:
 
         .. note:: Embedded Krishiv runs on one node: the rows never change and
             ``spark_partition_id`` is not available. One partition shapes a write (one output
-            file); other counts and the columns are accepted and ignored.
+            file); other counts and the columns are accepted and set nothing, but a later
+            ``repartition`` ends an earlier request for one partition.
 
         Parameters
         ----------
@@ -1707,9 +1708,9 @@ class DataFrame:
                 raise not_expected_type("cols", "Column or str", c)
         if isinstance(numPartitions, int):
             _check_partitions(numPartitions)
-            if numPartitions == 1:
-                return self.hint("REPARTITION", 1)
-        return self._new(self._df)
+            return self.hint("REPARTITION", numPartitions)
+        # By columns only: no count, so the output is no longer asked to be one partition.
+        return self.hint("REPARTITION")
 
     def coalesce(self, numPartitions: int) -> DataFrame:
         """Returns a new :class:`DataFrame` with exactly ``numPartitions`` partitions.
