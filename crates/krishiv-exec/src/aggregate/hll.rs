@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, ArrayRef, BinaryArray};
+use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
 use crate::error::{Result, internal};
@@ -30,9 +30,38 @@ const SEED: i64 = 42;
 const MAX_P: u32 = 30;
 
 /// Whether `t` is a type `approx_count_distinct` hashes here: Spark
-/// hashes every type, but the engine has no calendar interval, nested or
+/// hashes every type, but the engine has no calendar interval or
 /// collated-string hashing in this path yet.
 pub(crate) fn hll_supported(t: &DataType) -> bool {
+    match t {
+        DataType::List(f) | DataType::LargeList(f) | DataType::Map(f, _) => {
+            nested_leaf(f.data_type())
+        }
+        DataType::Struct(fields) => fields.iter().all(|f| nested_leaf(f.data_type())),
+        t => scalar_supported(t),
+    }
+}
+
+/// Whether `t` may sit inside a nested value.
+fn nested_leaf(t: &DataType) -> bool {
+    *t == DataType::Null || hll_supported(t)
+}
+
+/// The hashes of a nested column, one a row (those of NULL rows are not
+/// read): Spark's `XxHash64` chains the elements, fields or keys and values
+/// with seed 42, which is `xxhash64` over the one column. `None` for a
+/// column [`hash_of`] reads value by value.
+pub(crate) fn nested_hashes(a: &ArrayRef) -> Result<Option<Int64Array>> {
+    Ok(match a.data_type() {
+        DataType::List(_) | DataType::LargeList(_) | DataType::Map(..) | DataType::Struct(_) => {
+            Some(krishiv_kernels::hash::xxhash64(&[a.as_ref()], a.len())?)
+        }
+        _ => None,
+    })
+}
+
+/// Whether `t` is a non-nested type [`hash_of`] hashes.
+fn scalar_supported(t: &DataType) -> bool {
     matches!(
         t,
         DataType::Boolean

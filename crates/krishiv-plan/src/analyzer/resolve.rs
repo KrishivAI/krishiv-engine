@@ -278,6 +278,9 @@ pub(super) struct Resolver<'a> {
     /// The attributes that hold one `session_window` range per row (Spark's `spark.sessionWindow` column
     /// metadata), by id: see `refuse_session_range`.
     pub(super) session_ranges: std::collections::HashSet<AttrId>,
+    /// The attributes that rename a window column (Spark's `spark.timeWindow` column metadata), by id:
+    /// `window_time` takes them as it takes `window` itself.
+    pub(super) window_columns: std::collections::HashSet<AttrId>,
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
@@ -347,6 +350,7 @@ pub(super) fn resolve(
         declared: HashMap::new(),
         comments: HashMap::new(),
         session_ranges: std::collections::HashSet::new(),
+        window_columns: std::collections::HashSet::new(),
         saw_hint: false,
     };
     // Fresh ids start past every id the input already holds (a plan that

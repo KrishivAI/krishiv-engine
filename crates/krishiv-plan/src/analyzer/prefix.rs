@@ -40,6 +40,7 @@ pub(super) struct PrefixEntry {
     declared: HashMap<AttrId, Arc<str>>,
     comments: HashMap<AttrId, Arc<str>>,
     session_ranges: std::collections::HashSet<AttrId>,
+    window_columns: std::collections::HashSet<AttrId>,
     pass_exprs: HashMap<AttrId, Arc<crate::Expr>>,
     /// The front-end ids the root kept (`Resolver::built_id`): a later node with one of them gets a
     /// fresh id, warm as cold.
@@ -149,6 +150,7 @@ impl Resolver<'_> {
             declared: self.declared.clone(),
             comments: self.comments.clone(),
             session_ranges: self.session_ranges.clone(),
+            window_columns: self.window_columns.clone(),
             pass_exprs: self.pass_exprs.clone(),
             built_ids: self.built_ids.clone(),
             securables: self.b.securables.clone(),
@@ -237,6 +239,7 @@ impl Resolver<'_> {
         self.declared = entry.declared.clone();
         self.comments = entry.comments.clone();
         self.session_ranges = entry.session_ranges.clone();
+        self.window_columns = entry.window_columns.clone();
         self.pass_exprs = entry.pass_exprs.clone();
         self.built_ids = entry.built_ids.clone();
         self.sql_calls += entry.sql_calls;

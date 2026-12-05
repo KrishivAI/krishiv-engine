@@ -545,6 +545,12 @@ pub(super) fn call(
     arg_names: Option<&[Option<String>]>,
     data_type: Option<&DataType>,
 ) -> String {
+    // `window_time` runs as an internal scalar; a name shows Spark's.
+    let name = if name == "__window_time" {
+        "window_time"
+    } else {
+        name
+    };
     // The key of `aes_encrypt`/`aes_decrypt` never reaches a name, an error
     // message or a log (ADR 0042).
     if super::super::is_aes_function(name) && k.len() >= 2 {
