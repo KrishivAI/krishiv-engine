@@ -12,7 +12,12 @@
 //!   the service has no role to give, without a second ask;
 //! - a retryable error (a throttle, a 5xx, an interrupted response): the service exists, so the
 //!   role is asked again with the store's own retry budget, as are all calls after the first
-//!   answer: a busy metadata service on EC2 gets the same retries as without this provider.
+//!   answer: a busy metadata service on EC2 gets the same retries as without this provider. A 200
+//!   whose body is not a role (another service on the metadata address answering every path with
+//!   a page) falls here too, and its error is object_store's parse error.
+//!
+//! First asks run one at a time, each from clearing the status to reading it, so one caller never
+//! reads another's status (a refusal's body arrives after its status).
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -61,6 +66,8 @@ pub(super) struct InstanceRole {
     /// Asked after it, with the store's retry budget.
     after: Provider,
     answered: AtomicBool,
+    /// Held by a first ask from clearing `last_status` to reading it.
+    asking: tokio::sync::Mutex<()>,
 }
 
 impl fmt::Debug for InstanceRole {
@@ -108,6 +115,7 @@ impl InstanceRole {
             last_status,
             after: provider(builder.clone())?,
             answered: AtomicBool::new(false),
+            asking: tokio::sync::Mutex::new(()),
         })
     }
 }
@@ -120,15 +128,23 @@ impl CredentialProvider for InstanceRole {
         if self.answered.load(Ordering::Acquire) {
             return self.after.get_credential().await;
         }
+        let asking = self.asking.lock().await;
+        // An ask that held the lock before this one may have had the answer.
+        if self.answered.load(Ordering::Acquire) {
+            drop(asking);
+            return self.after.get_credential().await;
+        }
         // A status left by an earlier failed ask must not decide this one.
         self.last_status.store(0, Ordering::Release);
-        let credential = match self.first.get_credential().await {
+        let first = self.first.get_credential().await;
+        let status = self.last_status.load(Ordering::Acquire);
+        drop(asking);
+        let credential = match first {
             Ok(credential) => credential,
             Err(e) if unreachable(&e) => {
                 return Err(self.missing("no EC2 instance metadata service answered", &e));
             }
-            Err(e) if refused(self.last_status.load(Ordering::Acquire)) => {
-                let status = self.last_status.load(Ordering::Acquire);
+            Err(e) if refused(status) => {
                 return Err(self.missing(
                     &format!(
                         "the EC2 instance metadata service has no role to give (it answered \
@@ -418,5 +434,67 @@ mod tests {
             let tokens = seen.iter().filter(|l| l.starts_with("PUT ")).count();
             assert_eq!(tokens, 1, "no second ask: {seen:?}");
         }
+    }
+
+    /// Two first asks at once on an instance without a profile: the second starts while the
+    /// first waits for the body of its 404, and both name the settings after one round each.
+    #[tokio::test]
+    async fn concurrent_first_asks_of_a_refusing_service_name_the_settings() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&seen);
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let log = Arc::clone(&log);
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let n = socket.read(&mut buf).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buf[..n]);
+                    }
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    let line = text.lines().next().unwrap_or_default().to_owned();
+                    log.lock().unwrap().push(line.clone());
+                    if line.starts_with("PUT ") {
+                        let response = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\ntoken";
+                        socket.write_all(response.as_bytes()).await.unwrap();
+                    } else {
+                        // The status at once, the body 300 ms later.
+                        let head = "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
+                        socket.write_all(head.as_bytes()).await.unwrap();
+                        socket.flush().await.unwrap();
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        socket.write_all(b"nope").await.unwrap();
+                    }
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        let role = Arc::new(InstanceRole::new(&builder(&endpoint), "b", None).unwrap());
+        let a = tokio::spawn({
+            let role = Arc::clone(&role);
+            async move { role.get_credential().await }
+        });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let b = role.get_credential().await;
+        for e in [a.await.unwrap().unwrap_err(), b.unwrap_err()] {
+            assert!(
+                matches!(e, object_store::Error::Unauthenticated { .. }),
+                "{e}"
+            );
+            let text = e.to_string();
+            for part in ["fs.s3a.access.key", "has no role to give", "404"] {
+                assert!(text.contains(part), "{text}");
+            }
+        }
+        let seen = seen.lock().unwrap();
+        let tokens = seen.iter().filter(|l| l.starts_with("PUT ")).count();
+        assert_eq!(tokens, 2, "one round each: {seen:?}");
     }
 }
