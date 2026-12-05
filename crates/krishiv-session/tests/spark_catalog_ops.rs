@@ -36,9 +36,9 @@ fn count(s: &Session, table: &str) -> i64 {
 }
 
 #[test]
-fn qualified_quotes_each_part() {
+fn qualified_quotes_the_database_and_name_as_one_part_each() {
     assert_eq!(Catalog::qualified("db", "t"), "`db`.`t`");
-    assert_eq!(Catalog::qualified("a.b", "c`d"), "`a`.`b`.`c``d`");
+    assert_eq!(Catalog::qualified("a.b", "c`d"), "`a.b`.`c``d`");
 }
 
 #[test]

@@ -197,3 +197,10 @@ def test_set_current_database_never_switches_the_catalog(spark: SparkSession) ->
             spark.catalog.setCurrentDatabase(name)
         assert err.value.getCondition() == "SCHEMA_NOT_FOUND"
         assert spark.catalog.currentCatalog() == "spark_catalog"
+
+
+def test_two_argument_forms_read_the_database_as_one_part(spark):
+    assert spark.catalog.tableExists("t", "spark_catalog.default") is False
+    assert spark.catalog.functionExists("abs", "spark_catalog.default") is False
+    with pytest.raises(Exception, match="NESTED_DATABASE_UNSUPPORTED_BY_V1_SESSION_CATALOG"):
+        spark.catalog.listFunctions("a.b")

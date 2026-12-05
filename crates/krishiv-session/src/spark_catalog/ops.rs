@@ -34,11 +34,12 @@ fn strings(batches: &[RecordBatch], index: usize) -> Result<Vec<Option<String>>,
 }
 
 impl Catalog<'_> {
-    /// `database.name` as one name for the one-name calls: the database is read as a (possibly
-    /// dotted) namespace and the name as a single part, as Spark's two-argument overloads do.
+    /// `database.name` as one name for the one-name calls: the database and the name are each
+    /// read as a single part, dots included, as Spark's two-argument overloads do
+    /// (`tableExists("t", "spark_catalog.default")` is `false`; Spark 4.0.0 and 4.2.0 runs).
     #[must_use]
     pub fn qualified(database: &str, name: &str) -> String {
-        format!("{}.{}", quoted(database), quote(name))
+        format!("{}.{}", quote(database), quote(name))
     }
 
     /// The catalogs matching the `*`/`|` pattern, sorted (`listCatalogs(pattern)`).
