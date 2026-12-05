@@ -196,7 +196,9 @@ def test_show_truncation_and_wide_characters(spark: SparkSession, capsys: pytest
 
 def test_show_vertical(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
     q = spark.sql("select 1 as a, 'x' as b, 1.5 as c, cast(null as int) as d")
-    assert shown(q, capsys, vertical=True) == ("-RECORD 0---\n a   | 1    \n b   | x    \n c   | 1.5  \n d   | NULL \n\n")
+    assert shown(q, capsys, vertical=True) == (
+        "-RECORD 0---\n a   | 1    \n b   | x    \n c   | 1.5  \n d   | NULL \n\n"
+    )
     assert shown(q.filter(F.col("a") > 9), capsys, vertical=True) == "(0 rows)\n"
     two = spark.sql("select 1 as a union all select 2").orderBy("a")
     assert shown(two, capsys, 0, vertical=True) == "(0 rows)\n"
