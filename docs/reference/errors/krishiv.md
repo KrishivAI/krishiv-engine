@@ -571,6 +571,14 @@ SQLSTATE `54000`.
 <operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: "<setting>" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise "<setting>", or call fewer Python UDFs in one operator.
 ~~~
 
+## KRISHIV_PYTHON_WORKER_MODULE_MISSING
+
+SQLSTATE `0A000`.
+
+~~~text
+Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (the clients' version) and pyarrow in an interpreter listed in "krishiv.python.worker.executables".
+~~~
+
 ## KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY
 
 SQLSTATE `53200`.
