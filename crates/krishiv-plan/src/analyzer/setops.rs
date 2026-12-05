@@ -108,9 +108,14 @@ impl Resolver<'_> {
         };
         let refs: Vec<&Rel> = kids.iter().collect();
         let mut union = self.make(o, node, out, &refs);
-        // Spark Connect's plan-id resolution treats `Union` as a leaf: `a.union(b).select(a["c"])`
-        // is `CANNOT_RESOLVE_DATAFRAME_COLUMN`; only the union's own `plan_id` names its columns.
-        Arc::make_mut(&mut union.carriers).retain(|id, _| Some(*id) == o.plan_id);
+        // From Spark 4.0, plan-id resolution treats `Union` as a leaf (`ColumnResolutionHelper`,
+        // v4.0.0 l. 632; Connect runs of 4.1.0 and 4.2.0): `a.union(b).select(a["c"])` is
+        // `CANNOT_RESOLVE_DATAFRAME_COLUMN` and only the union's own `plan_id` names its columns.
+        // Spark 3.5 searches below it (3.5.7 Connect run: the first input's reference resolves).
+        // The native Rust and Python APIs share these ids, so the rule holds for them too.
+        if self.ctx.profile >= super::SparkProfile::V4_0 {
+            Arc::make_mut(&mut union.carriers).retain(|id, _| Some(*id) == o.plan_id);
+        }
         Ok(union)
     }
 

@@ -1183,9 +1183,10 @@ fn having_and_order_by_prefer_grouping_over_duplicate_outputs() {
     assert_eq!(params.get("proposal").map(String::as_str), Some("`a`, `a`"));
 }
 
-/// Spark Connect treats `Union` as a leaf when it looks a DataFrame reference up (Spark 4.2.0
-/// Connect server: `a.union(b).select(a.c)` and `.filter(a.c > 0)` raise, the union's own and a
-/// later `select`'s references resolve).
+/// From Spark 4.0 plan-id resolution treats `Union` as a leaf (v4.0.0 source; Connect runs of
+/// 4.1.0 and 4.2.0: `a.union(b).select(a.c)` and `.filter(a.c > 0)` raise, the union's own and a
+/// later `select`'s references resolve). Spark 3.5 searches below it: a 3.5.7 Connect run
+/// resolves the first input's reference ([`dataframe_reference_below_a_union_on_3_5`]).
 #[test]
 fn dataframe_reference_below_a_union_does_not_resolve() {
     let ctx = ctx();
@@ -1210,5 +1211,26 @@ fn dataframe_reference_below_a_union_does_not_resolve() {
         }
         let own = run(union(by_name).project(vec![col("a", 3)]), &ctx);
         assert!(own.is_ok(), "{by_name}: {}", class(&own));
+    }
+}
+
+/// Spark 3.5 has no union leaf rule: on the 3.5 profile a reference to the first input below a
+/// union resolves to the union's column (3.5.7 Connect run: `a.union(b).select(a.c)` is
+/// `[1, 5, 7]`).
+#[test]
+fn dataframe_reference_below_a_union_on_3_5() {
+    let mut ctx = ctx();
+    ctx.profile = SparkProfile::V3_5;
+    let union = with_id(
+        LogicalPlan::new(PlanNode::Union {
+            inputs: vec![Arc::new(df("t", 1)), Arc::new(df("t", 2))],
+            by_name: false,
+            allow_missing_columns: false,
+        }),
+        3,
+    );
+    for id in [1, 3] {
+        let r = run(union.clone().project(vec![col("a", id)]), &ctx);
+        assert!(r.is_ok(), "{id}: {}", class(&r));
     }
 }
