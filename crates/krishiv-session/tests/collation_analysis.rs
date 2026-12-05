@@ -2149,6 +2149,37 @@ fn a_casts_strength_follows_the_child_type() {
     );
 }
 
+/// The same over a view's columns and computed non-strings (Spark 4.2.1 runs of each statement).
+#[test]
+fn a_cast_of_a_computed_non_string_is_default() {
+    assert_eq!(
+        class(
+            "SELECT CAST(n + 1 AS STRING COLLATE UTF8_LCASE) = 'a' FROM VALUES ('Ab', 3) AS t(s, n)"
+        ),
+        ErrorClass::IndeterminateCollationInExpression
+    );
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST(length(s) AS STRING COLLATE UTF8_LCASE), CAST(s AS STRING COLLATE UNICODE))) FROM VALUES ('Ab') AS t(s)"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST(CAST(1 AS BIGINT) AS STRING COLLATE UTF8_LCASE), CAST('x' AS STRING COLLATE UNICODE)))"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+    assert_eq!(
+        one("SELECT typeof(concat(CAST(length('xy') AS STRING COLLATE UTF8_LCASE), 'a'))"),
+        "string collate null"
+    );
+    assert_eq!(
+        class("SELECT CAST(map(1, 2) AS MAP<STRING, STRING COLLATE UTF8_LCASE>)['1'] = 'a'"),
+        ErrorClass::IndeterminateCollationInExpression
+    );
+}
+
 /// A field read from a written cast of a struct holding no string is default, however deep
 /// (Spark 4.2.0 runs).
 #[test]
