@@ -1760,7 +1760,7 @@ jobs:
             "$flag" "$RUNNER_TEMP/wheel-sizes-main/baseline.json"
       - name: Nothing measured
         if: steps.measure.outputs.result == 'skipped'
-        run: echo "The wheel targets build nightly (tier 3), not on a pull request: no wheel sizes to compare." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "The wheel targets build nightly (tier 3), not on a pull request, so there are no wheel sizes to compare." >> "$GITHUB_STEP_SUMMARY"
 
   # The nightly run is the only place Miri, the fuzz-target build and the wheel matrix see combined
   # main, so a failure must not go unnoticed: open (or update) one issue, `nightly CI failed`.
