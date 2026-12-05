@@ -474,7 +474,8 @@ impl Expander<'_> {
 
     /// Inside a SQL temporary view's text, a read of a bare name that is not (or no longer) one of
     /// the temporary objects the view bound: it reads the table of the creation's catalog, database
-    /// and path, whatever the session names or uses now. `None` for any other plan.
+    /// and path, whatever the session names or uses now. A name of several parts that starts with no
+    /// catalog reads the creation's catalog too. `None` for any other plan.
     fn bound_table_read(
         &mut self,
         plan: &Arc<LogicalPlan>,
@@ -491,7 +492,15 @@ impl Expander<'_> {
             return Ok(None);
         };
         let [bare] = name.as_slice() else {
-            return Ok(None);
+            let Some(name) = binding.qualified_read(self.catalog, name) else {
+                return Ok(None);
+            };
+            let read = ReadSource::Table {
+                name,
+                options: options.clone(),
+            };
+            let read = Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin));
+            return self.expand_stored(read, scope).map(Some);
         };
         if is_hidden_name(bare)
             || scope
@@ -524,7 +533,9 @@ impl Expander<'_> {
     /// it was created (review r8 item 1).
     fn call_scope(&self) -> Option<(&str, &[Vec<String>], CallRule<'_>)> {
         let Some(namespace) = self.view_namespace.as_deref() else {
-            // A SQL temporary view's text, created in the session catalog.
+            // A SQL temporary view's text, created in the session catalog. A view created under a
+            // declared catalog needs no rule: that catalog has no routines, so each call of its
+            // text was a built-in, which no SQL temporary function replaces, or temporary already.
             let binding = self.binding.as_deref()?;
             return binding.declared_catalog().is_none().then(|| {
                 (

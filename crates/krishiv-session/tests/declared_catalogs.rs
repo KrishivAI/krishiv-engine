@@ -204,6 +204,22 @@ fn a_temporary_view_binds_the_declared_catalog_it_was_created_in() {
     assert_eq!(schema_of(&s, "SELECT * FROM lv").unwrap(), ["x", "u"]);
 }
 
+/// A two-part name in a temporary view's text is a namespace of the catalog the view was created
+/// in (Spark's `expandIdentifier`), whatever catalog the reader uses.
+#[test]
+fn a_temporary_view_resolves_a_two_part_name_in_its_creation_catalog() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    run(&s, "CREATE TABLE default.n (y INT) USING parquet").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW here AS SELECT * FROM default.n").unwrap();
+    run(&s, "USE lake").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW there AS SELECT * FROM db.t").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
+    run(&s, "USE spark_catalog").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["x"]);
+    assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
+}
+
 /// A declared catalog whose factory serves no procedures refuses `CALL` with Spark's class,
 /// naming the catalog as Spark's `plugin.name` does (the declared path: the catalog is
 /// built, so the call reached its `load_procedure`).
