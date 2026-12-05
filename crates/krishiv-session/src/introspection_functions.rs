@@ -176,8 +176,51 @@ impl Session {
         };
         match entry {
             Some((name, entry)) => self.describe_sql_function(&name, &entry, extended).await,
+            None if found.catalog.is_none() => match self.python_function_class(&found.name) {
+                Some(class) => {
+                    self.describe_python_function(&found.name, class, extended)
+                        .await
+                }
+                None => Err(unsupported("DESCRIBE FUNCTION of a user-defined function")),
+            },
             None => Err(unsupported("DESCRIBE FUNCTION of a user-defined function")),
         }
+    }
+
+    /// The class Spark 4.2.0 prints for a Python UDF (`spark.udf.register`) or UDTF
+    /// (`spark.udtf.register`) of the session named `name`, if one is registered (a UDF first,
+    /// as Spark resolves it). Spark's class is a JVM lambda of that class (`$$Lambda/0x..`, a
+    /// different suffix in every JVM); the class itself is printed.
+    fn python_function_class(&self, name: &str) -> Option<&'static str> {
+        if self.state.python_udfs.get(name).is_some() {
+            Some("org.apache.spark.sql.classic.UDFRegistration")
+        } else if self.state.python_udfs.get_udtf(name).is_some() {
+            Some("org.apache.spark.sql.UDTFRegistration")
+        } else {
+            None
+        }
+    }
+
+    /// `DESCRIBE FUNCTION [EXTENDED]` of a registered Python UDF or UDTF, as Spark 4.2.0 prints it:
+    /// `Function: spark_catalog.session.<name>`, `Class:`, `Usage: N/A.`, and with `EXTENDED`
+    /// `Extended Usage:` saying there is no example (R1-E-4).
+    async fn describe_python_function(
+        &self,
+        name: &str,
+        class: &str,
+        extended: bool,
+    ) -> Result<DataFrame, KrishivError> {
+        let mut rows = vec![
+            vec![s(format!("Function: spark_catalog.session.{name}"))],
+            vec![s(format!("Class: {class}"))],
+            vec![s("Usage: N/A.".to_owned())],
+        ];
+        if extended {
+            rows.push(vec![s(format!(
+                "Extended Usage:\n    No example/argument for {name}.\n"
+            ))]);
+        }
+        self.ordered_frame(cols::DESCRIBE_FUNCTION, &[], rows).await
     }
 
     /// The rows of a SQL function (Spark 4.3.0's `DescribeFunctionCommand.describeSQLFunction`):

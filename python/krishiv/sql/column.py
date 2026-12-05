@@ -10,6 +10,8 @@ error, as the SQL does.
 
 from __future__ import annotations
 
+import datetime
+import decimal
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
@@ -18,7 +20,6 @@ from krishiv.errors import (
     PySparkTypeError,
     PySparkValueError,
     not_expected_type,
-    unsupported_feature,
 )
 from krishiv.sql.types import DataType, _simple_string_of
 
@@ -26,15 +27,56 @@ if TYPE_CHECKING:
     from krishiv.sql.window import WindowSpec
 
 
+_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+_MICROSECOND = datetime.timedelta(microseconds=1)
+
+
+def _decimal_literal(value: decimal.Decimal) -> _native.Column:
+    """``decimal(max(p, s), s)`` of the digits, as Spark's ``Literal(BigDecimal)``: a negative exponent is
+    the scale, a positive one is folded into the digits (``1E+3`` is ``1000``, ``decimal(4,0)``)."""
+    if not value.is_finite():
+        raise PySparkValueError(f"a decimal literal must be finite, got {value}")
+    sign, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)  # finite: never 'n', 'N' or 'F'
+    unscaled = int("".join(map(str, digits)) or "0")
+    if exponent > 0:
+        unscaled *= 10**exponent
+        exponent = 0
+    scale = -exponent
+    precision = max(len(str(unscaled)), scale, 1)
+    return _native.typed_literal("decimal", str(-unscaled if sign else unscaled), precision, scale)
+
+
 def _literal(value: Any) -> _native.Column:
-    """The native column for a Python value used as a literal."""
+    """The native column for a Python value used as a literal, typed as PySpark's ``lit`` types it: a
+    ``date`` is a ``DATE``, a ``datetime`` a ``TIMESTAMP`` (a naive one in the local time zone), a
+    ``timedelta`` an ``INTERVAL DAY TO SECOND``, ``bytes`` a ``BINARY``, a ``Decimal`` a ``DECIMAL`` and a
+    ``list`` the ``array`` of its elements."""
     # bool is an int subclass; the native side tells them apart.
     if value is None or isinstance(value, bool | int | float | str):
         try:
             return _native.lit(value)
         except OverflowError as e:
             raise PySparkValueError(f"integer literal out of the 64-bit range: {value}") from e
-    raise not_expected_type("value", "None, bool, int, float or str", value)
+    # datetime is a date subclass: test it first.
+    if isinstance(value, datetime.datetime):
+        instant = value if value.tzinfo is not None else value.astimezone()
+        return _native.typed_literal("timestamp", (instant - _EPOCH) // _MICROSECOND)
+    if isinstance(value, datetime.date):
+        return _native.typed_literal("date", value.toordinal() - _EPOCH.date().toordinal())
+    if isinstance(value, datetime.timedelta):
+        return _native.typed_literal("day_time_interval", value // _MICROSECOND)
+    if isinstance(value, bytes | bytearray):
+        return _native.typed_literal("binary", bytes(value))
+    if isinstance(value, decimal.Decimal):
+        return _decimal_literal(value)
+    if isinstance(value, list):
+        if any(isinstance(e, Column) for e in value):
+            raise PySparkValueError(errorClass="COLUMN_IN_LIST", messageParameters={"func_name": "lit"})
+        return _native.call_function("array", [_literal(e) for e in value])
+    raise not_expected_type(
+        "value", "None, bool, int, float, str, date, datetime, timedelta, Decimal, bytes or list", value
+    )
 
 
 def _operand(value: Any) -> _native.Column:
@@ -337,10 +379,8 @@ class Column:
 
     def getItem(self, key: Any) -> Column:
         """The element at ``key`` of an array, or by key of a map, as
-        ``pyspark.sql.Column.getItem``.
-
-        .. note:: The engine has no arrays or maps yet: this always fails with
-            the engine's ``KRISHIV_UNSUPPORTED_FEATURE`` error.
+        ``pyspark.sql.Column.getItem`` (``col[key]``, SQL's ``col[key]``): an array index is 0-based,
+        and a string key of a struct names a field.
 
         Examples
         --------
@@ -358,7 +398,7 @@ class Column:
                 FutureWarning,
                 stacklevel=2,
             )
-        raise unsupported_feature("Column.getItem")
+        return Column(_native.call_function("__subscript", [self._c, _operand(key)]))
 
     def getField(self, name: Any) -> Column:
         """The field ``name`` of a struct, as ``pyspark.sql.Column.getField``.

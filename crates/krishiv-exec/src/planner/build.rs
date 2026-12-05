@@ -1675,6 +1675,8 @@ impl<'a> Planner<'a> {
         order: &[SortOrder],
     ) -> Result<(Planned, Vec<SortKey>)> {
         let exprs: Vec<Arc<Expr>> = order.iter().map(|o| Arc::clone(&o.expr)).collect();
+        // Keys calling Python UDFs read the calls' columns of a `PythonEval` below (R1-E-6).
+        let (input, exprs) = self.extract_python(input, &exprs)?;
         let input = self.with_columns(input, &exprs)?;
         let keys = order
             .iter()

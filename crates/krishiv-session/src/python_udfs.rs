@@ -198,6 +198,31 @@ impl PythonUdfLibrary {
             .epoch
     }
 
+    /// The registered names, UDFs then UDTFs, lower-cased as Spark's function registries
+    /// store them (`SHOW FUNCTIONS`, `spark.catalog.listFunctions`: Spark lists both).
+    pub(crate) fn names(&self) -> Vec<String> {
+        let inner = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        inner
+            .udfs
+            .keys()
+            .chain(inner.udtfs.keys())
+            .cloned()
+            .collect()
+    }
+
+    /// `DROP TEMPORARY FUNCTION name` (any case): removes the UDF of that name, else the
+    /// UDTF, as Spark 4.2.0's `SessionCatalog.dropTempFunction` tries the function
+    /// registry before the table-function one. Whether one was removed.
+    pub(crate) fn drop_function(&self, name: &str) -> bool {
+        let key = name.to_lowercase();
+        let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        let dropped = inner.udfs.remove(&key).is_some() || inner.udtfs.remove(&key).is_some();
+        if dropped {
+            inner.epoch = inner.epoch.wrapping_add(1);
+        }
+        dropped
+    }
+
     /// The analyzer's entry for `name` (any case), if registered. Its
     /// identity names the UDF as it was registered, as Spark names the
     /// expression by the registered name.

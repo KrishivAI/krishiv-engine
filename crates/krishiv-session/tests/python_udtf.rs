@@ -938,3 +938,33 @@ async fn analyze_partitioning_ordering_and_selection_reach_the_tasks() {
         .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
 }
+
+/// R1-E-4: a registered UDTF is listed (lower-cased), described with Spark 4.2.0's rows and dropped by
+/// `DROP TEMPORARY FUNCTION`, as `spark.udtf.register` names are in Spark.
+#[tokio::test]
+async fn a_registered_udtf_is_listed_described_and_dropped() {
+    let (s, _) = session();
+    s.register_python_udtf(udtf("Tab_Fn", PythonEvalType::TableUdf, &["x"]))
+        .unwrap();
+    assert_eq!(
+        rows(&s, "SHOW USER FUNCTIONS LIKE 'tab_*'").await.unwrap(),
+        vec!["tab_fn"]
+    );
+    assert!(s.catalog().function_exists("TAB_FN").await.unwrap());
+    assert_eq!(
+        rows(&s, "DESCRIBE FUNCTION tab_fn").await.unwrap(),
+        vec![
+            "Class: org.apache.spark.sql.UDTFRegistration",
+            "Function: spark_catalog.session.tab_fn",
+            "Usage: N/A.",
+        ]
+    );
+    s.sql("DROP TEMPORARY FUNCTION tab_fn").await.unwrap();
+    let gone = rows(&s, "SELECT * FROM tab_fn()").await.unwrap_err();
+    assert_eq!(
+        gone.error_class(),
+        ErrorClass::UnresolvableTableValuedFunction
+    );
+    let none = rows(&s, "DESCRIBE FUNCTION tab_fn").await.unwrap_err();
+    assert_eq!(none.error_class(), ErrorClass::UnresolvedRoutine);
+}

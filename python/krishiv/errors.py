@@ -165,6 +165,7 @@ _TEMPLATES = {
     "PYTHON_DATA_SOURCE_ERROR": "Failed to <action> Python data source <type>: <msg>",
     "NO_ACTIVE_SESSION": "No active Spark session found. Please create a new Spark session before running the code.",
     "PYTHON_EXCEPTION": "<msg>: <traceback>",
+    "COLUMN_IN_LIST": "`<func_name>` does not allow a Column in a list.",
     "KRISHIV_PYTHON_DATA_SOURCE_LIMIT": (
         "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read "
         "path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow "
@@ -505,6 +506,13 @@ class SparkRuntimeException(PySparkException):
     pass
 
 
+class PythonException(PySparkException):
+    """A Python UDF, UDTF or data source task failed (``PYTHON_EXCEPTION``, SQLSTATE 38000).
+
+    The message carries the Python traceback. As in PySpark, it is a ``PySparkException`` and not a
+    ``SparkRuntimeException``."""
+
+
 class SparkUpgradeException(PySparkException):
     pass
 
@@ -581,6 +589,8 @@ def _render(error_class: str, parameters: dict[str, Any]) -> str:
 # Classes (by prefix) with their own Spark exception type, before the SQLSTATE rules.
 _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     ("CAST_INVALID_INPUT", NumberFormatException),
+    # PySpark 4.2.0 raises a failed Python worker as `pyspark.errors.PythonException`.
+    ("PYTHON_EXCEPTION", PythonException),
     ("INCONSISTENT_BEHAVIOR_CROSS_VERSION", SparkUpgradeException),
     ("INVALID_ARRAY_INDEX", ArrayIndexOutOfBoundsException),
     ("INVALID_PARAMETER_VALUE", IllegalArgumentException),
