@@ -1384,17 +1384,42 @@ fn a_filter_or_sort_widens_for_a_dataframe_column() {
         let r = run(kept().filter(gt(col("zz", 7), int(10))), &ctx);
         assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
         // Over an aggregate only its grouping columns come back: Spark 3.5.7 Connect
-        // `a.groupBy(a["id"]).count().filter(a["x"] > 1)` is `MISSING_ATTRIBUTES`. (Spark 4.2.1
-        // answers `UNRESOLVED_COLUMN.WITH_SUGGESTION` where Krishiv says
-        // `CANNOT_RESOLVE_DATAFRAME_COLUMN`, as before this change: queue-opus follow-up.)
-        if profile == SparkProfile::V3_5 {
-            let grouped = df("t", 7)
-                .aggregate(vec![col("a", 7)], vec![col("a", 7)])
-                .filter(gt(col("b", 7), int(1)));
-            assert_eq!(
-                class(&run(grouped, &ctx)),
-                "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+        // `a.groupBy(a["id"]).count().filter(a["x"] > 1)` is `MISSING_ATTRIBUTES`. Spark 4.2.1
+        // finds the DataFrame but the aggregate drops `x`, so the reference stays unresolved and
+        // resolves by name in the aggregate's input (`resolveColWithAgg`); not a grouping or
+        // aggregate input there, it is an untagged name again (`RemoveTempResolvedColumn`) and
+        // `CheckAnalysis` proposes the aggregate's output: `UNRESOLVED_COLUMN.WITH_SUGGESTION`.
+        // A sort over the aggregate reads it the same way (`ResolveReferencesInSort`).
+        let grouped = || df("t", 7).aggregate(vec![col("a", 7)], vec![col("a", 7)]);
+        let want = if profile == SparkProfile::V3_5 {
+            "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+        } else {
+            "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+        };
+        let r = run(grouped().filter(gt(col("b", 7), int(1))), &ctx);
+        assert_eq!(class(&r), want, "{profile:?}");
+        if profile != SparkProfile::V3_5 {
+            let r = run(
+                grouped().sort(vec![crate::SortOrder::asc(col("b", 7))]),
+                &ctx,
             );
+            assert_eq!(class(&r), want, "{profile:?}");
+            // Inside an aggregate call it reads the aggregate's input, as a name does.
+            let r = run(
+                grouped().filter(gt(f("max", vec![col("b", 7)]), int(1))),
+                &ctx,
+            );
+            assert!(
+                r.is_ok(),
+                "{profile:?} {:?}",
+                r.as_ref().err().map(|e| e.error.error_class().name())
+            );
+            // A name the aggregate's input lacks keeps its DataFrame: no fallback.
+            let r = run(grouped().filter(gt(col("zz", 7), int(1))), &ctx);
+            assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
+            // A DataFrame not below at all is refused before any fallback.
+            let r = run(grouped().filter(gt(col("b", 77), int(1))), &ctx);
+            assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
         }
     }
 }
