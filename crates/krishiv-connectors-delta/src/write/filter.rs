@@ -198,7 +198,7 @@ impl Translate<'_> {
                 "a non-literal operand".to_owned(),
             ));
         };
-        let refuse = || FilterRefusal::Unsupported(format!("the literal {lit:?} for a {t} column"));
+        let refuse = || FilterRefusal::Unsupported(format!("the literal {lit} for a {t} column"));
         let DataType::Primitive(p) = t else {
             return Err(refuse());
         };
@@ -299,6 +299,18 @@ mod tests {
         ));
         // A wall-clock `TIMESTAMP_NTZ` reads no zone.
         assert_eq!(translate(&eq(&["ntz"], text()), &[]), Ok(()));
+    }
+
+    #[test]
+    fn a_refused_literal_prints_as_sql() {
+        let text = Literal::String("2024-01-01 00:00:00".to_owned());
+        let Err(FilterRefusal::Unsupported(what)) = translate(&eq(&["ts"], text), &[]) else {
+            panic!("a string against a TIMESTAMP partition is refused");
+        };
+        assert_eq!(
+            what,
+            "the literal '2024-01-01 00:00:00' for a timestamp column"
+        );
     }
 
     #[test]

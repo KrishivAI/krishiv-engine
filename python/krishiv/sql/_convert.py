@@ -11,7 +11,7 @@ import math
 import re
 import struct
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from typing import Any
@@ -22,7 +22,11 @@ from krishiv.sql.types import (
     ArrayType,
     CalendarIntervalType,
     DataType,
+    Geography,
+    GeographyType,
+    Geometry,
     MapType,
+    SpatialType,
     StructType,
     YearMonthIntervalType,
 )
@@ -122,10 +126,12 @@ def without_views(table: Any) -> Any:
     return pa.table(columns, schema=schema)
 
 
-def rows_of(table: Any) -> list[Row]:
+def rows_of(table: Any, schema: Callable[[], StructType] | None = None) -> list[Row]:
     """The rows of a pyarrow ``Table`` as ``Row``s, with Spark's Python types (structs as ``Row``, maps as ``dict``)."""
     names = list(table.schema.names)
     columns = [_column_values(table.column(i)) for i in range(table.num_columns)]
+    for i, data_type in spatial_columns(table, schema):
+        columns[i] = [spatial_value(v, data_type) for v in columns[i]]
     if not names:
         # No columns: one empty named Row per row, which prints as `Row()`, as PySpark's.
         return [_create_row([], []) for _ in range(table.num_rows)]
@@ -136,6 +142,69 @@ def rows_of(table: Any) -> list[Row]:
     for row in rows:
         row.__fields__ = names
     return rows
+
+
+def _may_hold_spatial(arrow_type: Any) -> bool:
+    """Whether ``arrow_type`` holds the shape of the engine's geometry carrier, a struct of ``srid``
+    and ``wkb`` (which a user's struct can have too: only the result schema tells them apart)."""
+    import pyarrow as pa
+
+    t = arrow_type
+    if pa.types.is_struct(t):
+        fields = [t.field(i) for i in range(t.num_fields)]
+        return [f.name for f in fields] == ["srid", "wkb"] or any(_may_hold_spatial(f.type) for f in fields)
+    if pa.types.is_map(t):
+        return _may_hold_spatial(t.item_type)
+    if pa.types.is_list(t) or pa.types.is_large_list(t) or pa.types.is_fixed_size_list(t):
+        return _may_hold_spatial(t.value_type)
+    return False
+
+
+def _holds_spatial(data_type: DataType) -> bool:
+    if isinstance(data_type, SpatialType):
+        return True
+    if isinstance(data_type, StructType):
+        return any(_holds_spatial(f.dataType) for f in data_type.fields)
+    if isinstance(data_type, MapType):
+        return _holds_spatial(data_type.valueType)
+    return isinstance(data_type, ArrayType) and _holds_spatial(data_type.elementType)
+
+
+def spatial_columns(table: Any, schema: Callable[[], StructType] | None) -> list[tuple[int, DataType]]:
+    """The positions and types of the columns that hold geometry or geography values. ``schema`` is
+    only asked for when a column's Arrow type can hold one."""
+    if schema is None or not any(_may_hold_spatial(f.type) for f in table.schema):
+        return []
+    return [(i, f.dataType) for i, f in enumerate(schema().fields) if _holds_spatial(f.dataType)]
+
+
+def spatial_value(value: Any, data_type: DataType) -> Any:
+    """``value`` with each geometry or geography carrier inside it as a ``Geometry``/``Geography``."""
+    if value is None or not _holds_spatial(data_type):
+        return value
+    if isinstance(data_type, SpatialType):
+        cls = Geography if isinstance(data_type, GeographyType) else Geometry
+        return cls(bytes(value["wkb"]), value["srid"])
+    if isinstance(data_type, ArrayType):
+        return [spatial_value(v, data_type.elementType) for v in value]
+    if isinstance(data_type, MapType):
+        return {k: spatial_value(v, data_type.valueType) for k, v in dict(value).items()}
+    types = [f.dataType for f in data_type.fields]  # ty: ignore[unresolved-attribute]  # only a struct is left
+    if isinstance(value, Row):
+        return _create_row(value.__fields__, [spatial_value(v, t) for v, t in zip(value, types, strict=True)])
+    return {k: spatial_value(v, t) for (k, v), t in zip(value.items(), types, strict=True)}
+
+
+def to_pandas(table: Any, schema: Callable[[], StructType]) -> Any:
+    """``table`` as a ``pandas.DataFrame``, geometry and geography values as Spark's classes."""
+    frame = table.to_pandas()
+    if spatial := spatial_columns(table, schema):
+        import pandas as pd  # the caller checked it is installed
+
+        for i, data_type in spatial:
+            values = [spatial_value(v, data_type) for v in table.column(i).to_pylist()]
+            frame.isetitem(i, pd.Series(values, index=frame.index, dtype=object))
+    return frame
 
 
 def _column_values(column: Any) -> list[Any]:

@@ -2073,7 +2073,7 @@ class DataFrame:
             importlib.import_module("pandas")  # pandas itself is optional: only checked here
         except ImportError as e:
             raise ImportError("toPandas needs pandas; install it with `pip install krishiv[pandas]`") from e
-        return _convert.session_local(table, self._session_zone()).to_pandas()
+        return _convert.to_pandas(_convert.session_local(table, self._session_zone()), lambda: self.schema)
 
     def collect(self) -> list[Row]:
         """All result rows (needs pyarrow). As PySpark's Connect client, it refuses a year-month or calendar interval
@@ -2085,7 +2085,7 @@ class DataFrame:
                     errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION",
                     messageParameters={"data_type": name},
                 )
-        return _convert.rows_of(table)
+        return _convert.rows_of(table, lambda: self.schema)
 
     def take(self, num: int) -> list[Row]:
         """The first ``num`` rows as a list."""

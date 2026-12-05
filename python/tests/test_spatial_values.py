@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Geometry and geography columns of an embedded session (QA3-29): the schema, and ``collect`` and
+``toPandas`` giving Spark's value classes, as PySpark 4.3.0 does over Spark Connect."""
+
+from __future__ import annotations
+
+import pytest
+
+import krishiv
+from krishiv.errors import IllegalArgumentException, PySparkValueError
+from krishiv.sql.row import Row
+from krishiv.sql.types import (
+    ArrayType,
+    Geography,
+    GeographyType,
+    Geometry,
+    GeometryType,
+    StructType,
+    _parse_datatype_json_value,
+)
+
+WKB = bytes.fromhex("0101000000000000000000F03F0000000000000040")
+POINT = f"X'{WKB.hex()}'"
+
+
+def test_schema_and_collect() -> None:
+    df = krishiv.session().sql(
+        f"select st_geomfromwkb({POINT}, 4326) g, st_geogfromwkb({POINT}) h, cast(null as geometry(4326)) n,"
+        f" array(st_geomfromwkb({POINT}, 3857), null) a, named_struct('p', st_geomfromwkb({POINT}, 4326)) s,"
+        f" map('k', st_geomfromwkb({POINT}, 4326)) m"
+    )
+    assert [f.dataType for f in df.schema.fields[:4]] == [
+        GeometryType(4326),
+        GeographyType(4326),
+        GeometryType(4326),
+        ArrayType(GeometryType(3857), True),
+    ]
+    assert df.schema.fields[0].dataType.jsonValue() == "geometry(OGC:CRS84)"
+    assert df.schema.fields[1].dataType.jsonValue() == "geography(OGC:CRS84, SPHERICAL)"
+    assert df.schema.fields[3].dataType.simpleString() == "array<geometry(3857)>"
+    [row] = df.collect()
+    point = Geometry(WKB, 4326)
+    assert row.g == point
+    assert row.h == Geography(WKB, 4326)
+    assert row.n is None
+    assert row.a == [Geometry(WKB, 3857), None]
+    assert row.s == Row(p=point)
+    assert row.m == {"k": point}
+    assert next(iter(df.toLocalIterator())).g == point
+
+
+def test_to_pandas() -> None:
+    pytest.importorskip("pandas")
+    df = krishiv.session().sql(f"select st_geomfromwkb({POINT}, 4326) g, array(st_geomfromwkb({POINT}, 4326)) a, 1 i")
+    frame = df.toPandas()
+    assert frame["g"][0] == Geometry(WKB, 4326)
+    assert frame["a"][0] == [Geometry(WKB, 4326)]
+    assert frame["i"][0] == 1
+
+
+def test_a_user_struct_of_the_same_shape_stays_a_row() -> None:
+    [row] = krishiv.session().sql("select named_struct('srid', 1, 'wkb', X'00') s").collect()
+    assert isinstance(row.s, Row)
+    assert row.s.srid == 1
+
+
+def test_values() -> None:
+    g = Geometry.fromWKB(WKB, 4326)
+    assert (g.getBytes(), g.getSrid()) == (WKB, 4326)
+    assert repr(g) == f"Geometry({WKB!r}, 4326)"
+    assert g != Geography.fromWKB(WKB, 4326)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected", "simple"),
+    [
+        ("geometry", GeometryType(4326), "geometry(4326)"),
+        ("geometry(SRID:ANY)", GeometryType("ANY"), "geometry(any)"),
+        ("geometry(EPSG:4326)", GeometryType(4326), "geometry(4326)"),
+        ("geometry(SRID:0)", GeometryType(0), "geometry(0)"),
+        ("geography", GeographyType(4326), "geography(4326)"),
+        ("geography(SPHERICAL)", GeographyType(4326), "geography(4326)"),
+        ("geography(OGC:CRS27)", GeographyType(4267), "geography(4267)"),
+        ("geography(any)", GeographyType("ANY"), "geography(any)"),
+    ],
+)
+def test_type_names(name: str, expected: object, simple: str) -> None:
+    parsed = _parse_datatype_json_value(name)
+    assert parsed.simpleString() == simple == expected.simpleString()  # ty: ignore[unresolved-attribute]
+    assert type(parsed) is type(expected)
+    round_trip = _parse_datatype_json_value(parsed.jsonValue())
+    assert round_trip.jsonValue() == parsed.jsonValue()
+    schema = {"type": "struct", "fields": [{"name": "g", "type": name, "nullable": True, "metadata": {}}]}
+    assert StructType.fromJson(schema).fields[0].dataType.simpleString() == simple
+
+
+@pytest.mark.parametrize(
+    ("make", "error_class"),
+    [
+        (lambda: GeometryType(99999999), "ST_INVALID_SRID_VALUE"),
+        (lambda: GeometryType(2**40), "ST_INVALID_SRID_VALUE"),
+        (lambda: GeometryType("4326"), "ST_INVALID_SRID_VALUE"),
+        (lambda: GeographyType(3857), "ST_INVALID_SRID_VALUE"),
+        (lambda: _parse_datatype_json_value("geometry(nowhere)"), "CANNOT_PARSE_DATATYPE"),
+        (lambda: GeographyType._from_crs("OGC:CRS84", "VINCENTY"), "ST_INVALID_ALGORITHM_VALUE"),
+        (lambda: GeometryType._from_crs("nowhere"), "ST_INVALID_CRS_VALUE"),
+    ],
+)
+def test_refusals(make: object, error_class: str) -> None:
+    with pytest.raises((IllegalArgumentException, PySparkValueError)) as raised:
+        make()  # ty: ignore[call-non-callable]
+    assert raised.value.getCondition() == error_class

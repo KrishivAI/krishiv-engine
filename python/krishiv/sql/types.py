@@ -221,6 +221,152 @@ class VariantType(AtomicType):
     """Semi-structured values (``parse_json``); ``pyspark.sql.types.VariantType``."""
 
 
+class SpatialType(AtomicType):
+    """The base of :class:`GeometryType` and :class:`GeographyType`."""
+
+    MIXED_SRID = -1
+    MIXED_CRS = "SRID:ANY"
+    DEFAULT_CRS = "OGC:CRS84"
+    DEFAULT_SRID = 4326
+    _GEOGRAPHIC: ClassVar[bool] = False
+
+    srid: int
+    _crs: str
+
+    def __init__(self, srid: int | str) -> None:
+        if srid == "ANY":
+            self.srid, self._crs = self.MIXED_SRID, self.MIXED_CRS
+            return
+        from krishiv import _native
+
+        in_range = isinstance(srid, int) and -(2**31) <= srid < 2**31
+        crs = _native._spatial_crs(srid, self._GEOGRAPHIC) if in_range else None
+        if crs is None:
+            raise _spatial_error("ST_INVALID_SRID_VALUE", "srid", str(srid))
+        self.srid, self._crs = srid, crs  # ty: ignore[invalid-assignment]  # ``crs`` is only set for an int
+
+    @classmethod
+    def _srid_of(cls, crs: str) -> int | str:
+        """The constructor's argument for a coordinate reference system name."""
+        if crs.lower() == cls.MIXED_CRS.lower():
+            return "ANY"
+        from krishiv import _native
+
+        srid = _native._spatial_srid(crs, cls._GEOGRAPHIC)
+        if srid is None:
+            raise _spatial_error("ST_INVALID_CRS_VALUE", "crs", crs)
+        return srid
+
+    def simpleString(self) -> str:
+        return f"{self.typeName()}({'any' if self.srid == self.MIXED_SRID else self.srid})"
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({'ANY' if self.srid == self.MIXED_SRID else self.srid})"
+
+
+def _spatial_error(error_class: str, name: str, value: str) -> Exception:
+    from krishiv.errors import IllegalArgumentException
+
+    return IllegalArgumentException(errorClass=error_class, messageParameters={name: value})
+
+
+class GeometryType(SpatialType):
+    """GEOMETRY values: spatial objects in a Cartesian coordinate system; ``srid`` is an integer or ``"ANY"``."""
+
+    @classmethod
+    def _from_crs(cls, crs: str) -> GeometryType:
+        geometry = cls(cls._srid_of(crs))
+        if geometry.srid != cls.MIXED_SRID:
+            geometry._crs = crs
+        return geometry
+
+    def jsonValue(self) -> str:
+        return f"geometry({self._crs})"
+
+
+class GeographyType(SpatialType):
+    """GEOGRAPHY values: spatial objects in a geographic coordinate system; ``srid`` is an integer or ``"ANY"``."""
+
+    DEFAULT_ALG = "SPHERICAL"
+    _GEOGRAPHIC: ClassVar[bool] = True
+
+    def __init__(self, srid: int | str) -> None:
+        super().__init__(srid)
+        self._alg = self.DEFAULT_ALG
+
+    @classmethod
+    def _from_crs(cls, crs: str, alg: str) -> GeographyType:
+        if alg != cls.DEFAULT_ALG:
+            raise _spatial_error("ST_INVALID_ALGORITHM_VALUE", "alg", alg)
+        geography = cls(cls._srid_of(crs))
+        if geography.srid != cls.MIXED_SRID:
+            geography._crs = crs
+        return geography
+
+    def jsonValue(self) -> str:
+        return f"geography({self._crs}, {self._alg})"
+
+
+class _Spatial:
+    """A spatial value: well-known binary and its SRID."""
+
+    __hash__: ClassVar[None] = None  # as PySpark's classes: equality only
+
+    def __init__(self, wkb: bytes, srid: int) -> None:
+        self.wkb = wkb
+        self.srid = srid
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self.wkb!r}, {self.srid:d})"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, type(self)):
+            return NotImplemented
+        return self.wkb == other.wkb and self.srid == other.srid
+
+    def getSrid(self) -> int:
+        """The SRID of the value."""
+        return self.srid
+
+    def getBytes(self) -> bytes:
+        """The well-known binary of the value."""
+        return self.wkb
+
+
+class Geometry(_Spatial):
+    """A GEOMETRY value, ``pyspark.sql.types.Geometry``."""
+
+    @classmethod
+    def fromWKB(cls, wkb: bytes, srid: int) -> Geometry:
+        """The geometry of ``wkb`` in ``srid``."""
+        return cls(wkb, srid)
+
+
+class Geography(_Spatial):
+    """A GEOGRAPHY value, ``pyspark.sql.types.Geography``."""
+
+    @classmethod
+    def fromWKB(cls, wkb: bytes, srid: int) -> Geography:
+        """The geography of ``wkb`` in ``srid``."""
+        return cls(wkb, srid)
+
+
+def _parse_spatial(text: str) -> DataType | None:
+    """The spatial type a JSON or ``simpleString`` name stands for, ``None`` for any other name."""
+    if (m := _SPATIAL.fullmatch(text.strip())) is None:
+        return None
+    cls = GeographyType if m.group(1).lower() == "geography" else GeometryType
+    parts = [p.strip() for p in (m.group(2) or cls.DEFAULT_CRS).split(",")]
+    first = parts[0]
+    if len(parts) == 1 and (first.lower() == "any" or re.fullmatch(r"-?\d+", first)):
+        return cls("ANY" if first.lower() == "any" else int(first))
+    if cls is GeometryType:
+        return GeometryType._from_crs(", ".join(parts))
+    if len(parts) == 1 and first.upper() == GeographyType.DEFAULT_ALG:
+        return GeographyType._from_crs(cls.DEFAULT_CRS, first)
+    return GeographyType._from_crs(first, ", ".join(parts[1:]) or GeographyType.DEFAULT_ALG)
+
+
 # PySpark exports it from ``types``.
 from krishiv.sql.variant import VariantVal as VariantVal  # noqa: E402
 
@@ -390,6 +536,7 @@ _SIMPLE: dict[type[DataType], str] = {
     VariantType: "variant",
 }
 _BY_SIMPLE: dict[str, type[DataType]] = {v: k for k, v in _SIMPLE.items()}
+_SPATIAL = re.compile(r"(geometry|geography)(?:\((.*)\))?", re.IGNORECASE)
 _COLLATED = re.compile(r"string collate (\S+)", re.IGNORECASE)
 _DECIMAL = re.compile(r"decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)", re.IGNORECASE)
 _CHAR = re.compile(r"char\(\s*(\d+)\s*\)", re.IGNORECASE)
@@ -402,6 +549,8 @@ def _from_simple_string(text: str) -> DataType:
     """The type of a Spark ``simpleString`` (as the engine reports it)."""
     if (cls := _BY_SIMPLE.get(text)) is not None:
         return cls()
+    if (spatial := _parse_spatial(text)) is not None:
+        return spatial
     if (m := _COLLATED.fullmatch(text)) is not None:
         return StringType(m.group(1))
     if (m := _DECIMAL.fullmatch(text)) is not None:
