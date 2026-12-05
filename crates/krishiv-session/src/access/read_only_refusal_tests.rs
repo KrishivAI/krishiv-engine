@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+//! ON-E1: the text of a read-only session's refusals (`Session::read_only_refusal`).
+
+use krishiv_plan::analyzer::{Privilege, Securable, insufficient_permissions};
+use krishiv_sql::StatementClass;
+
+use crate::session::Session;
+
+/// The refusal names what to change: the privilege a read needs, or that it reads by path;
+/// the bare class only for a statement that is not a read.
+#[test]
+fn a_refused_read_says_why() {
+    let base = Session::new().unwrap();
+    let s = base.new_read_only_session_with_profile(base.spark_profile());
+    let principal = std::sync::Arc::clone(&s.state.principal);
+    let system = Securable::System("queries".to_owned());
+    let path = Securable::Path(krishiv_common::secret::OptionValue::Plain(
+        "file:/data/p".to_owned(),
+    ));
+    let text = |class, securable: &Securable, privilege| {
+        let e = insufficient_permissions(&principal, securable, privilege);
+        s.read_only_refusal(class, e).to_string()
+    };
+    let monitor = text(StatementClass::Read, &system, Privilege::Monitor);
+    assert!(
+        monitor.contains("is of class READ, but it needs MONITOR."),
+        "{monitor}"
+    );
+    let by_path = text(StatementClass::Read, &path, Privilege::Select);
+    assert!(
+        by_path.contains("is of class READ, but it reads by path."),
+        "{by_path}"
+    );
+    let ddl = text(StatementClass::Ddl, &system, Privilege::Monitor);
+    assert!(ddl.contains("is of class DDL."), "{ddl}");
+    // A read the inner policy denies keeps its own class.
+    let denied = text(StatementClass::Read, &system, Privilege::Select);
+    assert!(
+        denied.contains("KRISHIV_INSUFFICIENT_PERMISSIONS"),
+        "{denied}"
+    );
+    // The other session passes every error as it is.
+    let e = insufficient_permissions(&principal, &system, Privilege::Monitor);
+    let plain = base.read_only_refusal(StatementClass::Read, e).to_string();
+    assert!(
+        plain.contains("KRISHIV_INSUFFICIENT_PERMISSIONS"),
+        "{plain}"
+    );
+}

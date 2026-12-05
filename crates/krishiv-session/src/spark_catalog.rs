@@ -1108,10 +1108,11 @@ impl Catalog<'_> {
         }
     }
 
-    /// Drops the local temporary view; whether it existed.
+    /// Drops the local temporary view; whether it existed. A read-only session (ON-E1) drops
+    /// nothing and answers `false`: this call has no error to refuse with, as the other drops do.
     #[must_use = "whether the view existed"]
     pub fn drop_temp_view(&self, name: &str) -> bool {
-        self.session.drop_temp_view(name)
+        !self.session.is_read_only() && self.session.drop_temp_view(name)
     }
 
     /// Drops the global temporary view; whether it existed. Makes the access check of

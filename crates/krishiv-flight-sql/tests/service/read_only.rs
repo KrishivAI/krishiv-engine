@@ -189,15 +189,36 @@ async fn a_prepared_write_is_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn set_session_options_changes_nothing() {
-    let mut h = start(FlightSqlConfig::default()).await;
+    // `grant_sessions` is a factory that ignores the caller's read-only flag: the manager must
+    // still give the read-only caller a read-only session.
+    let wh = tempfile::tempdir().expect("tempdir");
+    let mut h = start_with(
+        FlightSqlConfig::default(),
+        Setup {
+            factory: Some(grant_sessions(wh.path())),
+            ..Setup::default()
+        },
+    )
+    .await;
+    // A schema that exists, so a refusal is the read-only session's, not a missing name's.
+    statement(&mut h, None, false, "CREATE DATABASE other_db")
+        .await
+        .expect("a writable session makes the schema");
     let (_, cookie) = statement(&mut h, None, true, "SELECT 1")
         .await
         .expect("a read");
     let cookie = cookie.expect("a session cookie");
+    // `catalog` and `schema` take their own path (`set_current_catalog` / `set_current_database`),
+    // not `authorize_set_key`'s.
+    let names = ["spark.sql.shuffle.partitions", "schema", "catalog"];
     let request = SetSessionOptionsRequest {
-        session_options: [("spark.sql.shuffle.partitions".to_owned(), text("7"))]
-            .into_iter()
-            .collect(),
+        session_options: [
+            (names[0].to_owned(), text("7")),
+            (names[1].to_owned(), text("other_db")),
+            (names[2].to_owned(), text("spark_catalog")),
+        ]
+        .into_iter()
+        .collect(),
     };
     let action = Action::new(SET_SESSION_OPTIONS, request.encode_to_vec());
     let answer = match h.client.do_action(asked(action, Some(&cookie), true)).await {
@@ -208,10 +229,9 @@ async fn set_session_options_changes_nothing() {
         Err(status) => assert_eq!(class_of(&status), REFUSED, "{status:?}"),
         Ok(results) => {
             let result = SetSessionOptionsResult::decode(results[0].body.as_ref()).expect("result");
-            assert!(
-                result.errors.contains_key("spark.sql.shuffle.partitions"),
-                "the option was set"
-            );
+            for name in names {
+                assert!(result.errors.contains_key(name), "{name} was set");
+            }
         }
     }
     let action = Action::new(GET_SESSION_OPTIONS, Vec::new());
@@ -224,13 +244,16 @@ async fn set_session_options_changes_nothing() {
     let options = GetSessionOptionsResult::decode(results[0].body.as_ref())
         .expect("result")
         .session_options;
-    let shown = options
-        .get("spark.sql.shuffle.partitions")
-        .and_then(|v| v.option_value.clone());
+    let shown = |name: &str| options.get(name).and_then(|v| v.option_value.clone());
     assert_ne!(
-        shown,
+        shown(names[0]),
         Some(OptionValue::StringValue("7".to_owned())),
         "the option was set"
+    );
+    assert_eq!(
+        shown("schema"),
+        Some(OptionValue::StringValue("default".to_owned())),
+        "the schema moved"
     );
 }
 

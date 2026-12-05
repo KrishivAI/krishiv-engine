@@ -269,6 +269,13 @@ async fn an_unreadable_header_is_refused_never_read_as_writable() {
             .await
             .expect_err(bad);
         assert_eq!(error_class(&status), REFUSED, "{bad}");
+        assert!(
+            status.message().contains(
+                "is of class unknown: the x-krishiv-read-only header must be exactly true."
+            ),
+            "{bad}: {}",
+            status.message()
+        );
     }
 }
 

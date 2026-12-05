@@ -168,20 +168,26 @@ impl ConnectAuth {
         peer_leaf: Option<&[u8]>,
         surface: Surface,
     ) -> Result<Authenticated, Status> {
+        // The caller first, so a request with no credentials is unauthenticated whatever its
+        // headers say, and counted as such.
+        let caller = self
+            .authenticate_caller(headers, peer, peer_leaf, surface)
+            .await?;
         let read_only = match read_only::asks(headers) {
             read_only::Asked::Absent => false,
             read_only::Asked::ReadOnly => true,
             read_only::Asked::Unreadable => {
                 let error: KrishivError = KrishivMcpStatementNotAllowed {
-                    statement_class: format!("unreadable {} header", read_only::READ_ONLY),
+                    statement_class: format!(
+                        "unknown: the {} header must be exactly true",
+                        read_only::READ_ONLY
+                    ),
                 }
                 .into();
                 return Err(status_of(&error));
             }
         };
-        self.authenticate_caller(headers, peer, peer_leaf, surface)
-            .await
-            .map(|caller| caller.with_read_only(read_only))
+        Ok(caller.with_read_only(read_only))
     }
 
     /// [`Self::authenticate`] before the read-only header is applied.

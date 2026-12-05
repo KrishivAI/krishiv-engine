@@ -427,13 +427,18 @@ impl Session {
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        if self.state.read_only
-            && (class != StatementClass::Read
-                || required_targets(statement, &env.parser)
-                    .iter()
-                    .any(|t| !READ_ONLY_PRIVILEGES.contains(&t.privilege)))
-        {
-            return Err(statement_not_allowed(class));
+        if self.state.read_only {
+            if class != StatementClass::Read {
+                return Err(statement_not_allowed(class.name().to_owned()));
+            }
+            if let Some(t) = required_targets(statement, &env.parser)
+                .iter()
+                .find(|t| !READ_ONLY_PRIVILEGES.contains(&t.privilege))
+            {
+                return Err(statement_not_allowed(read_but_needs(
+                    &t.privilege.to_string(),
+                )));
+            }
         }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
@@ -456,12 +461,23 @@ impl Session {
                 .map(|(_, v)| v.as_str())
         };
         let not_a_read = parameter("privilege")
-            .is_some_and(|p| !READ_ONLY_PRIVILEGES.iter().any(|r| r.to_string() == p));
+            .filter(|p| !READ_ONLY_PRIVILEGES.iter().any(|r| r.to_string() == *p));
+        // `Securable::Path`'s `Display` starts with this prefix (krishiv-plan `analyzer/catalog.rs`).
         let a_path = parameter("securable").is_some_and(|s| s.starts_with("path '"));
-        if not_a_read || a_path {
-            statement_not_allowed(class)
-        } else {
-            e
+        let reason = |because: String| {
+            if class == StatementClass::Read {
+                because
+            } else {
+                class.name().to_owned()
+            }
+        };
+        match (not_a_read, a_path) {
+            (Some(privilege), _) => statement_not_allowed(reason(read_but_needs(privilege))),
+            (None, true) => statement_not_allowed(reason(format!(
+                "{}, but it reads by path",
+                StatementClass::Read.name()
+            ))),
+            (None, false) => e,
         }
     }
 
@@ -1506,11 +1522,20 @@ pub(crate) fn still_physical(session: &Session, checked: &Checked) -> Result<(),
 }
 
 /// The refusal of a read-only session (ON-E1) for a statement of `class`.
-fn statement_not_allowed(class: StatementClass) -> KrishivError {
+/// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` whose `statementClass` is `class`: the class name, or for a
+/// `READ` the read-only rule refuses, the reason (`READ, but it needs MONITOR`), so the caller can
+/// tell what to change.
+fn statement_not_allowed(class: String) -> KrishivError {
     krishiv_common::error::KrishivMcpStatementNotAllowed {
-        statement_class: class.name().to_owned(),
+        statement_class: class,
     }
     .into()
+}
+
+/// `READ, but it needs <privilege>`: a read whose target needs a privilege outside
+/// [`READ_ONLY_PRIVILEGES`].
+fn read_but_needs(privilege: &str) -> String {
+    format!("{}, but it needs {privilege}", StatementClass::Read.name())
 }
 
 /// The privileges a read-only surface allows: `Select` and `Browse` (metadata, which reads nothing a
@@ -1932,3 +1957,6 @@ mod canonical_path_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod read_only_refusal_tests;

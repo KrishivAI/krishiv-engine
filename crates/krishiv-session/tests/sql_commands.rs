@@ -1377,7 +1377,13 @@ fn a_read_only_child_session_only_reads() {
     // A read by path is the read-only rule's refusal, whatever the base session may read.
     let dir = tempfile::tempdir().unwrap();
     let by_path = format!("SELECT * FROM parquet.`{}`", dir.path().display());
-    assert_eq!(class(block_on(s.sql(&by_path))).name(), refused);
+    let e = block_on(s.sql(&by_path)).unwrap_err();
+    assert_eq!(e.error_class().name(), refused);
+    assert!(
+        e.to_string()
+            .contains("of class READ, but it reads by path."),
+        "{e}"
+    );
     // The catalog API's drop of a global view (`authorize_as`, not `Session::sql`): refused, and
     // the base session's view stays.
     block_on(base.sql("CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS x")).unwrap();
