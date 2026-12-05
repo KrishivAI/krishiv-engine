@@ -72,8 +72,8 @@ Extra conditions in `ON` are applied before the nearest row is chosen, so a righ
 - A Spark Connect (DataFrame) as-of join on `TIMESTAMP` values runs in any session time zone, but Spark takes the right
   row of the smallest local-time distance there, which across a daylight-saving fallback can be another row than the
   nearest instant. Krishiv returns the nearest instant and fails the query with `KRISHIV_UNSUPPORTED_FEATURE` when a
-  match lies within about two days of a fallback that could make another instant as near in local time, even when no
-  right row lies there. Use UTC or another fixed offset, `TIMESTAMP_NTZ` values, or the SQL form to avoid it.
+  match lies within the hour a fallback repeats (the offset drop), where another instant could read as near in local
+  time, even when no right row lies there. Use UTC or another fixed offset, `TIMESTAMP_NTZ` values, or the SQL form to avoid it.
 - Only inner and `LEFT` (`LEFT OUTER`) as-of joins exist. `RIGHT`, `FULL`, `CROSS`, `NATURAL`, `SEMI` and `ANTI`
   before `ASOF` are a `PARSE_SYNTAX_ERROR`, as in Spark.
 - `MATCH_CONDITION` is required: an as-of join without one is a `PARSE_SYNTAX_ERROR`.
