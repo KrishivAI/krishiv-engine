@@ -1,9 +1,9 @@
 {
   "format_version": 1,
   "result_target_percent": 80,
-  "result_floor_per_mille": 918,
+  "result_floor_per_mille": 919,
   "measured": {
-    "passed": 9240,
+    "passed": 9243,
     "total": 10056,
     "on": "2026-12-05"
   }

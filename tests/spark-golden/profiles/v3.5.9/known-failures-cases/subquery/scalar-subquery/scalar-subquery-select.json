@@ -2,10 +2,6 @@
   "cases": {
     "fn-aggregate": [
       11
-    ],
-    "subqueries": [
-      24,
-      42
     ]
   },
   "file": "subquery/scalar-subquery/scalar-subquery-select",
