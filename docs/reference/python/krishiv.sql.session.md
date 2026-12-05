@@ -452,7 +452,9 @@ def newSession(self) -> SparkSession
 
 A new session with separate SQL configuration and temporary views,
 as `pyspark.sql.SparkSession.newSession`: it starts from the options
-this session was built with, not from later `conf.set` changes.
+this session was built with, not from later `conf.set` changes, and
+shares this session's engine: its catalog, warehouse and global
+temporary views.
 
 ### `profile`
 

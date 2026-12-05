@@ -607,6 +607,7 @@ impl Encoder {
                 AggregateOutput::Partial => pb::AggregateOutput::Partial,
             } as i32,
             unique_keys: plan.unique_keys,
+            sorted_key: plan.sorted_key.map(|k| k as u64),
         })
     }
 
@@ -716,6 +717,14 @@ impl Encoder {
                     allow_exact: a.allow_exact,
                     distance: self.residual(a.distance.as_ref())?,
                     distance_on_every_pair: a.distance_on_every_pair,
+                    sort: a.sort.map(|s| pb::AsOfSortColumns {
+                        left: s.left as u64,
+                        right: s.right as u64,
+                        monotone: s.monotone,
+                    }),
+                    left_cast: self.residual(a.left_cast.as_ref())?,
+                    right_cast: self.residual(a.right_cast.as_ref())?,
+                    local_zone: a.local_zone.clone(),
                 }),
             },
         })

@@ -87,6 +87,9 @@ impl Session {
         let catalog = SessionCatalog::over(
             Arc::clone(&runtime.catalog_store),
             Arc::clone(&runtime.warehouse),
+            runtime
+                .global_views
+                .of(crate::sessions::owner_key(&parts.principal)),
         );
         // `krishiv.catalog.default` (Spark's `spark.sql.defaultCatalog`): a new session starts in
         // it when its principal sees it (design P3-T067 §2.4), else in `spark_catalog`.

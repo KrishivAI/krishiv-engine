@@ -132,8 +132,8 @@ mod view_session_refs;
 mod window;
 
 pub use access::{
-    IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy, StatementContext,
-    StatementInfo, SystemOnlyPolicy,
+    AnalysisStage, IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy,
+    StageWatch, StatementContext, StatementInfo, SystemOnlyPolicy,
 };
 pub use admin_groups::{ResourceGroupDocument, ResourceGroupInfo};
 pub use admin_view::{QueryInfo, SessionInfo};

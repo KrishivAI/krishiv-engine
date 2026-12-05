@@ -446,15 +446,6 @@ struct SessionParts {
     admission: Option<Arc<dyn AdmissionController>>,
 }
 
-/// Whether queries fold into the metrics registry: `krishiv.metrics.enabled`
-/// (default false).
-fn metrics_enabled(config: &Config) -> bool {
-    config
-        .get(&METRICS_ENABLED)
-        .and_then(ConfigValue::as_bool)
-        .unwrap_or(false)
-}
-
 impl Session {
     /// A builder with the defaults.
     ///
@@ -1445,6 +1436,35 @@ impl Session {
         env: &QueryEnv,
         text: Option<&RedactedSql>,
     ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
+        self.analyze_in_keyed(plan, env, text)
+            .await
+            .map(|(analyzed, keeps, _)| (analyzed, keeps))
+    }
+
+    /// As [`Self::analyze_in`] in one [`crate::access::AnalysisStage`] (views and definers nest in
+    /// it), plus the policy version read there after its last check: the frame's analysis key. A
+    /// stage that took another version's answers reads an untrusted one, so it is never reused.
+    pub(crate) async fn analyze_in_keyed(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+        text: Option<&RedactedSql>,
+    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>, u64), KrishivError> {
+        Box::pin(crate::access::AnalysisStage::scope(async {
+            let analyzed = self.analyze_in_stage(plan, env, text).await;
+            let version = self.state.policy.version().0;
+            analyzed.map(|(analyzed, keeps)| (analyzed, keeps, version))
+        }))
+        .await
+    }
+
+    /// The body of [`Self::analyze_in_keyed`], inside its stage.
+    async fn analyze_in_stage(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+        text: Option<&RedactedSql>,
+    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
         // A store setting this session redirected (endpoint, region, account) could send the
         // server's credentials to another host:
         // asked once per analysis, before any table or file is read (P3-T067b).
@@ -1461,6 +1481,7 @@ impl Session {
             env.analysis.conf.case_sensitive,
             Some(&crate::catalog::StoredViews {
                 parser: env.parser,
+                session_qualifier: self.session_qualifier(),
                 next_source: &next_source,
                 namespace: env
                     .catalog
@@ -1576,7 +1597,9 @@ impl Session {
         // steps: `analyze_in` runs on the deepest stacks, where the size of
         // its own future counts.
         let (analyzed, body_views, calls) = Box::pin(async {
-            let analyzed = self.state.analyzer.analyze(&plan, analysis).await;
+            let analyzed =
+                crate::access::AnalysisStage::scope(self.state.analyzer.analyze(&plan, analysis))
+                    .await;
             (
                 analyzed,
                 self.authorize_body_reads(env).await,

@@ -43,12 +43,14 @@ pub mod parquet;
 pub mod protobuf;
 mod registry;
 
+pub mod key_bounds;
 pub mod partition;
 mod request;
 pub mod runtime_filter;
 mod scan;
 mod scan_gate;
 mod schema_map;
+mod shown_path;
 pub mod split;
 mod stats;
 mod take;
@@ -120,6 +122,7 @@ pub use runtime_filter::{
 pub use scan::{ReadStats, ScanOptions, ScanStream};
 pub use scan_gate::ScanGate;
 pub use schema_map::{FIELD_ID_KEY, SchemaMapper, has_field_ids};
+pub use shown_path::{decode_store_path, scan_path, uri_path};
 pub use stats::{ColumnStatistics, FileStatistics, Precision, TriState, prune};
 pub use text_format::TextFormat;
 pub use write::{

@@ -1,0 +1,4 @@
+local view in s1 after s1 drops g -> [1, 2]
+local view in s2 after s1 drops g -> [1, 2]
+local view in s1 after s1 replaces g -> [1, 2]
+local view in s2 after s1 replaces g -> [1, 2]
