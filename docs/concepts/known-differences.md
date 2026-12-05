@@ -122,8 +122,17 @@ lacks its closing quote, makes the whole record null, where Spark reads on after
 
 A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's
 compact text with one; under the 3.5 profile, or with `spark.sql.json.enableExactStringParsing` off, always the compact
-text, as in Spark. A lone surrogate inside such a value is `?` in the compact text, where Spark writes the escape
-(`\uD83D`).
+text, as in Spark. A lone surrogate inside such a value, in a string or a member name, is written as its escape
+(`\uD83D`) in the compact text, as Spark writes it.
+
+## JSON member names with a lone surrogate under the 3.5 profile
+
+Spark 3.5 keeps a lone surrogate (`{"n\ud83dx": 1}`) in a field name as Java holds it. An Arrow name is UTF-8 and cannot
+hold one, so a field Krishiv infers from such a name holds a private-use character in its place: U+F0000 for U+D800
+through U+F07FF for U+DFFF (`n\u{F003D}x`), where Spark's name prints as `n?x`. As in Spark, the field is apart from a
+member named `n?x`, sorts by the surrogate's UTF-16 unit, matches only members with the same surrogate (never a field
+named `?` in a user's schema), and a map key shows it as `?`. A member name that holds one of those private-use
+characters itself reads as the surrogate it stands for. Later profiles leave such a record malformed, as Spark 4.x does.
 
 ## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
 

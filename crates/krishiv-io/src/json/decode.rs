@@ -55,20 +55,61 @@ pub(crate) enum JVal {
     /// holds one, where its lone surrogates are ([`Cur::lone_text`]).
     Str(String, Option<Box<Lone>>),
     /// An object: its members as written (duplicates included: a struct
-    /// takes the last, a map keeps every one, as Spark does) and where its
-    /// text is in the record (a string column holds that text exactly as
-    /// written, as Spark's exact string parsing does), and the lone
-    /// surrogates of its member names, when one holds any.
-    Object(Vec<(String, JVal)>, Span, Option<Box<NameLone>>),
+    /// takes the last, a map keeps every one, as Spark does), their names
+    /// keyed ([`keyed_name`]), and where its text is in the record (a string
+    /// column holds that text exactly as written, as Spark's exact string
+    /// parsing does).
+    Object(Vec<(String, JVal)>, Span),
     /// An array: its elements and where its text is in the record.
     Array(Vec<JVal>, Span),
     /// A string Jackson cannot decode.
     Broken(Broken),
 }
 
-/// The lone surrogates of an object's member names read as `?`: each such
-/// member's index and its name's [`Lone::units`].
-pub(crate) type NameLone = Vec<(usize, Box<[(usize, u32)]>)>;
+/// The first character of the range that stands for the lone surrogates of
+/// a member name: U+F0000 for U+D800 through U+F07FF for U+DFFF (Unicode's
+/// supplementary private use area A).
+const LONE_NAME_BASE: u32 = 0xF_0000;
+
+/// A member name as it is matched and inferred: each `?` that stands for a
+/// lone surrogate (at the byte offsets of `units`) becomes the character of
+/// [`LONE_NAME_BASE`] for its unit. Spark's Java name keeps the surrogate, so
+/// such a member never matches a field named `?` and infers a field of its
+/// own (Spark 3.5.10 runs); an inferred field keeps this name, as an Arrow
+/// name cannot hold a surrogate.
+fn keyed_name(name: String, units: &[(usize, u32)]) -> String {
+    if units.is_empty() {
+        return name;
+    }
+    let mut out = String::with_capacity(name.len() + 3 * units.len());
+    let mut from = 0;
+    for &(at, unit) in units {
+        out.push_str(name.get(from..at).unwrap_or_default());
+        out.push(char::from_u32(LONE_NAME_BASE + (unit - 0xD800)).unwrap_or('?'));
+        from = at + 1;
+    }
+    out.push_str(name.get(from..).unwrap_or_default());
+    out
+}
+
+/// The lone surrogate a character of a [`keyed_name`] stands for.
+pub(crate) fn lone_unit(c: char) -> Option<u32> {
+    let v = u32::from(c);
+    (LONE_NAME_BASE..LONE_NAME_BASE + 0x800)
+        .contains(&v)
+        .then(|| v - LONE_NAME_BASE + 0xD800)
+}
+
+/// A [`keyed_name`] as Spark shows it in UTF-8 (a map key): each lone
+/// surrogate as `?`.
+pub(crate) fn shown_name(key: &str) -> std::borrow::Cow<'_, str> {
+    if !key.chars().any(|c| lone_unit(c).is_some()) {
+        return std::borrow::Cow::Borrowed(key);
+    }
+    key.chars()
+        .map(|c| if lone_unit(c).is_some() { '?' } else { c })
+        .collect()
+}
 
 /// The lone surrogates of a string read as `?`.
 #[derive(Debug, Clone, PartialEq)]
@@ -161,11 +202,8 @@ pub(crate) const MAX_NESTING_DEPTH: usize = 1000;
 /// duplicates included (the last one wins when the record is read).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct JObject {
+    /// The members, their names keyed ([`keyed_name`]).
     pub fields: Vec<(String, JVal)>,
-    /// The indexes of the members whose name holds a lone surrogate (read
-    /// as `?`): they match no column (Spark 3.5's Java name keeps the
-    /// surrogate; later versions fail the record before this).
-    pub lone: Vec<usize>,
 }
 
 /// A top-level JSON value: an object (one row), a non-empty array (Spark
@@ -805,34 +843,31 @@ fn parse_scalar(c: &mut Cur<'_>, text: &str) -> Result<JVal, Reason> {
 
 /// An open container of [`parse_value`]'s explicit stack.
 enum Frame {
-    /// An object: its start, its members so far, the lone surrogates of
-    /// their names and the name of the member whose value is being parsed.
+    /// An object: its start, its members so far and the (keyed) name of the
+    /// member whose value is being parsed.
     Object {
         start: usize,
         fields: Vec<(String, JVal)>,
-        lone: Option<Box<NameLone>>,
-        name: Name,
+        name: String,
     },
     /// An array: its start and its elements so far.
     Array { start: usize, items: Vec<JVal> },
 }
 
-/// A member name and where it holds a `?` for a lone surrogate (see
-/// [`Lone::units`]; empty when it holds none).
-type Name = (String, Box<[(usize, u32)]>);
-
-/// The name and colon of an object member (the cursor is before the name).
-fn member_name(c: &mut Cur<'_>, text: &str) -> Result<Name, Reason> {
+/// The keyed name ([`keyed_name`]) and colon of an object member (the
+/// cursor is before the name).
+fn member_name(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
     // An unquoted name reads no string: no units of a string before it.
     c.lone.clear();
     let name = parse_name(c, text)?;
-    let units = std::mem::take(&mut c.lone).into_boxed_slice();
+    let name = keyed_name(name, &c.lone);
+    c.lone.clear();
     c.skip_gap();
     if c.at() != Some(b':') {
         return Err("expected a colon");
     }
     c.pos += 1;
-    Ok((name, units))
+    Ok(name)
 }
 
 /// One value starting at `c.pos`, inside `outer` open containers (the
@@ -860,7 +895,7 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
                         end: c.pos - c.base,
                     };
                     if open == b'{' {
-                        JVal::Object(Vec::new(), span, None)
+                        JVal::Object(Vec::new(), span)
                     } else {
                         JVal::Array(Vec::new(), span)
                     }
@@ -869,7 +904,6 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
                         Frame::Object {
                             start,
                             fields: Vec::new(),
-                            lone: None,
                             name: member_name(c, text)?,
                         }
                     } else {
@@ -890,14 +924,8 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
                 return Ok(value);
             };
             match top {
-                Frame::Object {
-                    fields, lone, name, ..
-                } => {
-                    let (name, units) = std::mem::take(name);
-                    if !units.is_empty() {
-                        lone.get_or_insert_default().push((fields.len(), units));
-                    }
-                    fields.push((name, value));
+                Frame::Object { fields, name, .. } => {
+                    fields.push((std::mem::take(name), value));
                 }
                 Frame::Array { items, .. } => items.push(value),
             }
@@ -931,12 +959,9 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
                     c.pos += 1;
                     let end = c.pos - c.base;
                     value = match stack.pop() {
-                        Some(Frame::Object {
-                            start,
-                            fields,
-                            lone,
-                            ..
-                        }) => JVal::Object(fields, Span { start, end }, lone),
+                        Some(Frame::Object { start, fields, .. }) => {
+                            JVal::Object(fields, Span { start, end })
+                        }
                         Some(Frame::Array { start, items }) => {
                             JVal::Array(items, Span { start, end })
                         }
@@ -983,17 +1008,10 @@ fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
     c.skip_gap();
     if c.at() == Some(b'}') {
         c.pos += 1;
-        return Ok(JObject {
-            fields,
-            lone: Vec::new(),
-        });
+        return Ok(JObject { fields });
     }
-    let mut lone = Vec::new();
     loop {
-        let (name, units) = member_name(c, text)?;
-        if !units.is_empty() {
-            lone.push(fields.len());
-        }
+        let name = member_name(c, text)?;
         let mut value = parse_value(c, text, 1)?;
         c.skip_gap();
         // The closing quote of a member that failed at its last character:
@@ -1011,7 +1029,7 @@ fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
             Some(b',') => c.pos += 1,
             Some(b'}') => {
                 c.pos += 1;
-                return Ok(JObject { fields, lone });
+                return Ok(JObject { fields });
             }
             Some(_) => return Err("expected a comma"),
             None => return Err("truncated object"),
@@ -1483,7 +1501,7 @@ impl JsonDecoder {
         };
         match top {
             Top::Object(o) => {
-                let Some((vals, bad)) = self.row(&o.fields, &o.lone, text)? else {
+                let Some((vals, bad)) = self.row(&o.fields, text)? else {
                     return self.malformed(raw, None);
                 };
                 match bad {
@@ -1506,14 +1524,10 @@ impl JsonDecoder {
                     // record malformed, with no rows; Spark's cause is
                     // `INVALID_JSON_ROOT_FIELD` for `null`, unclassified
                     // otherwise.
-                    let JVal::Object(fields, _, names) = item else {
+                    let JVal::Object(fields, ..) = item else {
                         return self.malformed(raw, root_cause(item));
                     };
-                    let lone: Vec<usize> = names
-                        .iter()
-                        .flat_map(|n| n.iter().map(|(i, _)| *i))
-                        .collect();
-                    let Some((vals, b)) = self.row(fields, &lone, text)? else {
+                    let Some((vals, b)) = self.row(fields, text)? else {
                         return self.malformed(raw, None);
                     };
                     if let Some(cause) = b
@@ -1576,12 +1590,9 @@ impl JsonDecoder {
     /// did not convert (`Some(None)`: malformed without a cause). `None` when
     /// a string that cannot be decoded leaves the whole record null.
     #[expect(clippy::type_complexity, reason = "one private caller pair")]
-    /// Members at the indexes in `lone` have a lone surrogate in their name
-    /// and match no column.
     fn row(
         &self,
         fields: &[(String, JVal)],
-        lone: &[usize],
         raw: &str,
     ) -> FormatResult<Option<(Vec<NVal>, Option<Option<KrishivError>>)>> {
         let conv = JsonConverter {
@@ -1616,11 +1627,7 @@ impl JsonDecoder {
             None
         };
         for (n, (name, v)) in fields.iter().enumerate() {
-            let slot = if lone.contains(&n) {
-                None
-            } else {
-                self.index.get(name).copied()
-            };
+            let slot = self.index.get(name).copied();
             if let Some(r) = &replay {
                 match r.members.get(n) {
                     Some(replay::Member::Read) => {}

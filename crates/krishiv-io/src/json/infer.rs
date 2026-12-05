@@ -55,7 +55,22 @@ enum Ty {
 
 /// Java's `String.compareTo`: UTF-16 code unit order.
 fn java_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+    java_units(a).cmp(java_units(b))
+}
+
+/// The UTF-16 units of a Java name: a lone surrogate of a keyed member name
+/// ([`super::decode::lone_unit`]) is its own unit.
+fn java_units(s: &str) -> impl Iterator<Item = u16> + '_ {
+    s.chars()
+        .flat_map(|c| {
+            if let Some(u) = super::decode::lone_unit(c).and_then(|u| u16::try_from(u).ok()) {
+                return [Some(u), None];
+            }
+            let mut buf = [0u16; 2];
+            let units = c.encode_utf16(&mut buf);
+            [units.first().copied(), units.get(1).copied()]
+        })
+        .flatten()
 }
 
 /// Spark's `JsonInferSchema.compatibleType` (default `StringType`): the
@@ -380,7 +395,7 @@ fn sql_type(t: &Ty) -> String {
             "STRUCT<{}>",
             fields
                 .iter()
-                .map(|(n, t)| format!("{n}: {}", sql_type(t)))
+                .map(|(n, t)| format!("{}: {}", super::decode::shown_name(n), sql_type(t)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
