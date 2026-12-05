@@ -16,6 +16,8 @@ add each back with its fix):
 - Row order across partitions is not kept, so these passed only by chance in the 11-28 run: `mapInPandas` /
   `mapInArrow` (`test_chain_map_partitions_in_pandas`, `test_large_variable_types`,
   `test_map_in_arrow_legacy_accept_any_iterable`) and `first`/`last` over a range (`test_first_last_ignorenulls`).
+  Repeated runs of the `pandas/` and `arrow/` files found the same in `test_map_in_pandas` (4.3.0) and
+  `test_with_local_data` (cogrouped map, 4.2.1 and 4.3.0).
 - A PySpark 4.0 or 4.1 client gets that release's profile since #1084, and `COLLATE` is the 4.2 profile's alone
   (ADR 0043 Decision 9): `test_collation` and `test_collated_string` (4.0.5, 4.1.4).
 The first CI-sandbox run (pytest `--collect-only`, then the oracle run for `ORACLE_ENV`) is written to the nightly artifact (`run --out`); the owner or lane commits that summary as `summary/<ver>.json`, and nothing replaces the static ones until then.
