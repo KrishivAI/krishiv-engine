@@ -205,29 +205,45 @@ fn ci_policy_wiring() {
     for needle in ["cargo xtask changes", "cargo hack check --each-feature"] {
         assert!(ci.contains(needle), "ci.yml lacks {needle:?}");
     }
-    // The packaging checks run on a pull request only for packaging changes, and always outside one
-    // (the filter is true for every other event), so the merge queue and the nightly run them.
+    // Three CI tiers (owner 2026-12-05). Tier 1, a pull request: its crates and their dependents only
+    // (`coverage-scope`), with the shard count and the wheel legs that scope needs.
     let changes = job(&ci, "changes");
     for needle in [
-        "          packaging=true\n",
-        "          if [ \"$EVENT\" = \"pull_request\" ]; then\n",
-        "(^|/)Cargo\\.toml$|^Cargo\\.lock$|^rust-toolchain\\.toml$|^\\.cargo/",
-        "^xtask/|^fuzz/",
+        "cargo xtask coverage-scope --base \"$BASE_SHA\" --head \"$HEAD_SHA\"",
+        "      packages: ${{ steps.scope.outputs.packages }}\n",
+        "      shards: ${{ steps.scope.outputs.shards }}\n",
+        "      wheel-legs: ${{ steps.wheel-legs.outputs.legs }}\n",
+        "            shards='[1, 2, 3, 4, 5, 6]'\n",
     ] {
         assert!(changes.contains(needle), "changes lacks {needle:?}");
     }
-    for name in ["hack-shard", "release-dry-run", "fuzz-build"] {
-        let condition = "    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.packaging == 'true'";
+    let shard = job(&ci, "test-shard");
+    for needle in [
+        "        shard: ${{ fromJSON(needs.changes.outputs.shards) }}\n",
+        "          PACKAGES: ${{ needs.changes.outputs.packages }}\n",
+        "--partition \"hash:$SHARD/$TOTAL\"",
+        "          stage --workspace --lib --bins\n",
+    ] {
+        assert!(shard.contains(needle), "test-shard lacks {needle:?}");
+    }
+    assert!(
+        job(&ci, "wheels")
+            .contains("      matrix: ${{ fromJSON(needs.changes.outputs.wheel-legs) }}\n"),
+        "the wheel legs come from `changes`"
+    );
+    // Tier 3: nightly and release branches only (a skipped required check passes).
+    for name in ["hack-shard", "release-dry-run", "fuzz-build", "msrv"] {
+        let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
-            "{name} runs on packaging changes"
+            "{name} runs nightly only"
         );
     }
-    // The required `hack` check passes a skipped partition only when nothing asked for one.
+    // The required `hack` check passes a skipped partition only on a pull request or in the merge queue.
     let hack = job(&ci, "hack");
     for needle in [
         "    needs: [changes, hack-shard]\n",
-        "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && [ \"$PACKAGING\" = false ]; }",
+        "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && { [ \"$EVENT\" = pull_request ] || [ \"$EVENT\" = merge_group ]; }; }",
     ] {
         assert!(hack.contains(needle), "hack lacks {needle:?}");
     }
@@ -265,8 +281,8 @@ fn ci_policy_wiring() {
         nightly.contains("  ci:\n") && nightly.contains("    uses: $/.github/workflows/ci.yml"),
         "nightly.yml runs the jobs of ci.yml on main"
     );
-    // The merge queue runs the build, tests, clippy, docs, layering, policy and the packaging checks a pull
-    // request skips without a packaging change.
+    // Tier 2, the merge queue: the workspace tests, the two main wheels, clippy, docs and layering. The fast
+    // pull-request gates, miri and the tier-3 jobs do not run there.
     for name in [
         "text-lint",
         "python-quality",
@@ -277,6 +293,13 @@ fn ci_policy_wiring() {
         "plan-protos",
         "msrv",
         "wheels-targets",
+        "miri-kernels",
+        "miri-kernels-tests",
+        "miri-bridges",
+        "udf-sandbox-docker",
+        "hack-shard",
+        "release-dry-run",
+        "fuzz-build",
     ] {
         assert!(
             job(&ci, name).contains("github.event_name != 'merge_group'")
@@ -284,33 +307,30 @@ fn ci_policy_wiring() {
             "{name} must not run in the merge queue"
         );
     }
-    for name in [
-        "miri-kernels",
-        "miri-kernels-tests",
-        "miri-bridges",
-        "wheels",
-    ] {
-        let body = job(&ci, name);
-        assert!(
-            body.contains("github.event_name != 'merge_group'"),
-            "{name} must not run in the merge queue"
-        );
-    }
+    // `hack` (its check runs there too, and passes the tier-3 partitions it skipped) is checked above.
     for name in [
         "test",
+        "test-shard",
+        "test-extra",
         "clippy",
         "docs",
         "layering",
-        "hack",
-        "hack-shard",
-        "release-dry-run",
-        "fuzz-build",
     ] {
         assert!(
             !job(&ci, name).contains("merge_group"),
             "{name} must run in the merge queue"
         );
     }
+    let wheels_if = job(&ci, "wheels")
+        .lines()
+        .find(|l| l.starts_with("    if: "))
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        !wheels_if.contains("merge_group")
+            && wheels_if.contains("github.event_name != 'pull_request'"),
+        "the wheels run in the merge queue: {wheels_if}"
+    );
     // The nightly and the push run must not cancel each other, and a nightly failure is reported.
     assert!(
         ci.contains("group: ci-${{ github.workflow }}-${{ github.event_name }}-"),
@@ -525,8 +545,9 @@ fn ci_policy_wiring() {
     // label); the label-aware gate in pr-policy.yml compares the measurement.
     let ci = read(".github/workflows/ci.yml");
     assert!(
-        job(&ci, "wheels-targets").contains("github.event_name != 'merge_group'"),
-        "wheels-targets runs on pull requests and in the nightly run, not in the merge queue"
+        job(&ci, "wheels-targets")
+            .contains("github.event_name != 'pull_request' && github.event_name != 'merge_group'"),
+        "wheels-targets runs in the nightly run only (tier 3)"
     );
     let wheels = read(".github/workflows/wheels.yml");
     for needle in [

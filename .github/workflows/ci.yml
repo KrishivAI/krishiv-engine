@@ -60,7 +60,12 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       python: ${{ steps.python.outputs.python }}
       js: ${{ steps.js.outputs.js }}
-      packaging: ${{ steps.packaging.outputs.packaging }}
+      # Tier 1 (owner 2026-12-05, three CI tiers): a pull request tests only the crates it changes and their
+      # dependents. `packages` is `-p a -p b`, empty for the whole workspace (merge queue, nightly, or a change
+      # that can affect every crate); `shards` is the test-shard matrix for that scope.
+      packages: ${{ steps.scope.outputs.packages }}
+      shards: ${{ steps.scope.outputs.shards }}
+      wheel-legs: ${{ steps.wheel-legs.outputs.legs }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -105,24 +110,51 @@ jobs:
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
-      # `hack`, `release-dry-run` and `fuzz-build` run on a pull request only when it touches manifests, the
-      # toolchain, the tooling they run or the fuzz workspace. They always run in the merge queue and nightly.
-      - id: packaging
+      # The test scope of a pull request: the changed crates and every crate that depends on them
+      # (`cargo xtask coverage-scope`, as coverage.yml). No crate source changed (only manifests, the lock file,
+      # protos, shared test data) or a gate file changed: the whole workspace. Past 20 crates the scoped run is
+      # about as large as the workspace one, so the staged workspace run is used (it bounds the disk).
+      - id: scope
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          packaging=true
+          packages=""
           if [ "$EVENT" = "pull_request" ]; then
-            # Into a variable first: a failing `git diff` fails the step instead of reading as "no match".
-            changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
-            if ! grep -qE '(^|/)Cargo\.toml$|^Cargo\.lock$|^rust-toolchain\.toml$|^\.cargo/|^\.github/(workflows/ci\.yml$|actions/|scripts/publish-dry-run\.sh$)|^xtask/|^fuzz/' <<< "$changed"; then
-              packaging=false
-            fi
+            packages=$(cargo xtask coverage-scope --base "$BASE_SHA" --head "$HEAD_SHA" | sed -n 's/^packages=//p')
+            count=$(grep -o -- '-p ' <<< "$packages" | wc -l)
+            if [ "$count" -gt 20 ]; then packages=""; fi
           fi
-          echo "packaging=$packaging" >> "$GITHUB_OUTPUT"
-          echo "packaging checks: $packaging"
+          if [ -z "$packages" ]; then
+            shards='[1, 2, 3, 4, 5, 6]'
+          elif [ "$(grep -o -- '-p ' <<< "$packages" | wc -l)" -le 6 ]; then
+            shards='[1, 2]'
+          else
+            shards='[1, 2, 3, 4]'
+          fi
+          {
+            echo "packages=$packages"
+            echo "shards=$shards"
+          } >> "$GITHUB_OUTPUT"
+          echo "test scope: ${packages:-whole workspace}; shards: $shards"
+      # The Python wheels: a pull request builds one smoke wheel (abi3-cp311, with the Python tests), only when
+      # the bindings or the Python package can change; the merge queue and nightly build both main wheels.
+      - id: wheel-legs
+        env:
+          EVENT: ${{ github.event_name }}
+          PYTHON: ${{ steps.python.outputs.python }}
+        run: |
+          # The whole matrix, not a list of names: an `include` entry that matches no listed leg would add it back.
+          abi3='{"name": "abi3-cp311", "python": "3.11", "maturin_args": "", "wheel_tag": "cp311-abi3", "coverage": true}'
+          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest", "wheel_tag": "cp314t", "coverage": false}'
+          if [ "$EVENT" = "pull_request" ]; then
+            legs="{\"include\": [$abi3]}"
+          else
+            legs="{\"include\": [$abi3, $ft]}"
+          fi
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
+          echo "wheel legs: $legs (python paths changed: $PYTHON)"
       # The npm package's job: the addon follows every Rust change, the TypeScript only js/.
       - id: js
         env:
@@ -374,7 +406,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        # Tier 1: a pull request's scope gets 2 or 4 shards; the workspace (merge queue, nightly) gets 6.
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     # The whole workspace test build fills the runner's disk ("No space left on device" in the bench-runner spill
     # tests, ld Bus errors; merge-queue ejections 2026-11-07/08). Line tables were not enough: on 2026-11-15 the job
     # started with 119 GB free and ended with 84 MB (#746, #756) or with ld killed by SIGBUS (#772). So the test
@@ -428,8 +461,11 @@ jobs:
       # A `--test` glob that matches a target whose `required-features` are off is an error (a whole-workspace run
       # skips it), so the stages name their targets: every integration test whose `required-features` the workspace
       # resolve has on (`cargo metadata` resolve), grouped by first letter.
-      - name: Workspace tests, shard ${{ matrix.shard }} of 6, in stages
+      - name: Tests, shard ${{ matrix.shard }} of ${{ strategy.job-total }}, in stages
         env:
+          PACKAGES: ${{ needs.changes.outputs.packages }}
+          SHARD: ${{ matrix.shard }}
+          TOTAL: ${{ strategy.job-total }}
           KRISHIV_REQUIRE_TARGETS: baseline,x86_64v3
           KRISHIV_SIM_TPCH_DIR: ${{ runner.temp }}/tpch-sf0.1
           KRISHIV_TEST_UDF_PYTHON: ${{ runner.temp }}/udf-python/bin/python
@@ -437,13 +473,21 @@ jobs:
         run: |
           stage() {
             echo "::group::nextest stage ($# args)"
-            cargo nextest run --workspace --locked --no-tests=pass --partition "hash:${{ matrix.shard }}/6" "$@"
+            cargo nextest run --locked --no-tests=pass --partition "hash:$SHARD/$TOTAL" "$@"
             echo "::endgroup::"
             find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
             df -h /
           }
           df -h /
-          stage --lib --bins
+          # Tier 1, a pull request's crates and their dependents (at most 20, `changes.scope`): one run with that
+          # selection, so its feature unification is the one `cargo nextest run -p ...` has locally.
+          if [ -n "$PACKAGES" ]; then
+            echo "scope: $PACKAGES"
+            # shellcheck disable=SC2086
+            stage $PACKAGES
+            exit 0
+          fi
+          stage --workspace --lib --bins
           cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
           for range in a-c d-l m-r s t-z; do
             args=$(python3 -I - "$range" "$RUNNER_TEMP/meta.json" << 'PY'
@@ -459,7 +503,7 @@ jobs:
             )
             [ -n "$args" ] || { echo "no test targets in $range"; continue; }
             # shellcheck disable=SC2086
-            stage $args
+            stage --workspace $args
           done
       - name: Disk left
         if: always()
@@ -501,20 +545,48 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: $/.github/actions/setup-uv
-      - run: cargo test --workspace --doc --locked
-      # krishiv-python turns `delta` on for the workspace run of `test-shard`, so the build without it is tested alone.
-      - run: cargo nextest run -p krishiv-session --test delta_disabled --locked
-      - run: cargo nextest run -p krishiv-session --features telemetry-otlp --test otlp_collector --locked
-      # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
-      # and the JWT verifier against keys generated per run.
-      - run: cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/)' --locked
-      # The admin listener's authentication (P3-T002) is feature-gated, so default-feature runs skip it.
-      - run: cargo nextest run -p krishiv-server --features session,metrics-prometheus,admin-api --locked
-      - run: cargo nextest run -p krishiv-cli --features server,ui --test server --test doctor --locked
-      - run: cargo nextest run -p krishiv-cli --features server,ui --bin krishiv -E 'test(/^doctor::/)' --locked
-      # The external catalog clients (Hive metastore, Iceberg REST) are feature-gated; their hostile-catalog tests
-      # run here, not only nightly. The Docker acceptance against Apache's REST fixture is env-gated (skipped).
-      - run: cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity --locked
+      # Tier 1: on a pull request with a crate scope (`changes.packages`), the doctests of those crates and only
+      # the feature-gated runs whose crate is in the scope; otherwise all of them.
+      - name: Doctests and feature-gated runs
+        env:
+          PACKAGES: ${{ needs.changes.outputs.packages }}
+        run: |
+          in_scope() { [ -z "$PACKAGES" ] || grep -qE -- "(^| )-p $1( |$)" <<< "$PACKAGES"; }
+          if [ -z "$PACKAGES" ]; then
+            cargo test --workspace --doc --locked
+          else
+            # `cargo test --doc` refuses a selection without a library: name only the crates that have one.
+            libs=$(cargo metadata --format-version 1 --locked --no-deps | python3 -I -c '
+          import json, sys
+          meta = json.load(sys.stdin)
+          scope = set(sys.argv[1].split()) - {"-p"}
+          print(" ".join("-p " + p["name"] for p in meta["packages"]
+                         if p["name"] in scope and any("lib" in t["kind"] or "proc-macro" in t["kind"] for t in p["targets"])))
+          ' "$PACKAGES")
+            # shellcheck disable=SC2086
+            if [ -n "$libs" ]; then cargo test $libs --doc --locked; fi
+          fi
+          # krishiv-python turns `delta` on for the workspace run of `test-shard`, so the build without it is tested alone.
+          if in_scope krishiv-session; then
+            cargo nextest run -p krishiv-session --test delta_disabled --locked
+            cargo nextest run -p krishiv-session --features telemetry-otlp --test otlp_collector --locked
+            # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
+            # and the JWT verifier against keys generated per run.
+            cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/)' --locked
+          fi
+          # The admin listener's authentication (P3-T002) is feature-gated, so default-feature runs skip it.
+          if in_scope krishiv-server; then
+            cargo nextest run -p krishiv-server --features session,metrics-prometheus,admin-api --locked
+          fi
+          if in_scope krishiv-cli; then
+            cargo nextest run -p krishiv-cli --features server,ui --test server --test doctor --locked
+            cargo nextest run -p krishiv-cli --features server,ui --bin krishiv -E 'test(/^doctor::/)' --locked
+          fi
+          # The external catalog clients (Hive metastore, Iceberg REST) are feature-gated; their hostile-catalog tests
+          # run here, not only nightly. The Docker acceptance against Apache's REST fixture is env-gated (skipped).
+          if in_scope krishiv-catalogs; then
+            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity --locked
+          fi
       - name: Disk left
         if: always()
         run: |
@@ -578,7 +650,8 @@ jobs:
 
   hack-shard:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.packaging == 'true'
+    # Tier 3 (owner 2026-12-05): the feature powerset runs nightly and on release branches only.
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -605,8 +678,8 @@ jobs:
           tool: cargo-hack
       - run: cargo hack check --each-feature --workspace --locked --partition ${{ matrix.shard }}/2
 
-  # The required check keeps its name: green when both partitions are, or when this pull request has no
-  # packaging change (the merge queue then runs them).
+  # The required check keeps its name: green when both partitions are, or when they did not run (a pull request
+  # or the merge queue: tier 3, the nightly run has them).
   hack:
     needs: [changes, hack-shard]
     if: always() && needs.changes.outputs.rust == 'true'
@@ -619,10 +692,10 @@ jobs:
       - name: Every partition passed
         env:
           RESULT: ${{ needs.hack-shard.result }}
-          PACKAGING: ${{ needs.changes.outputs.packaging }}
+          EVENT: ${{ github.event_name }}
         run: |
-          echo "hack-shard: $RESULT, packaging: $PACKAGING"
-          [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && [ "$PACKAGING" = false ]; }
+          echo "hack-shard: $RESULT, event: $EVENT"
+          [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; }
 
   layering:
     needs: changes
@@ -751,8 +824,8 @@ jobs:
   # committed fuzz/Cargo.lock pins the graph.
   fuzz-build:
     needs: changes
-    # On a pull request only for packaging changes (`changes.packaging`); always in the merge queue and nightly.
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.packaging == 'true'
+    # Tier 3 (owner 2026-12-05): nightly and release branches only.
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -784,7 +857,8 @@ jobs:
 
   msrv:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
+    # Tier 3 (owner 2026-12-05): the MSRV build runs nightly and on release branches.
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (audit egress)
@@ -831,8 +905,8 @@ jobs:
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # On a pull request only for packaging changes (`changes.packaging`); always in the merge queue and nightly.
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.packaging == 'true'
+    # Tier 3 (owner 2026-12-05): nightly and release branches only.
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1069,7 +1143,12 @@ jobs:
   # no seccomp or AppArmor override. `CI` is set, so the probe also asserts Landlock ABI 6+.
   udf-sandbox-docker:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
+    # Tier 1 path trigger: on a pull request only when krishiv-udf-sandbox is in its test scope (or the scope is
+    # the whole workspace); nightly always; not in the merge queue.
+    if: >-
+      needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group' &&
+      (github.event_name != 'pull_request' || needs.changes.outputs.packages == '' ||
+      contains(format('{0} ', needs.changes.outputs.packages), '-p krishiv-udf-sandbox '))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1173,8 +1252,9 @@ jobs:
   # requires `wheels-ok` below, not the matrix legs.
   wheels:
     needs: changes
-    # Not in the merge queue (it ran on the pull request): `wheels-ok` passes when it is skipped.
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
+    # Tier 1: one smoke wheel on a pull request that can change the wheels (`changes.python`); tier 2 and 3: both
+    # main wheels in the merge queue and nightly (`changes.wheel-legs`). `wheels-ok` passes when it is skipped.
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.python == 'true')
     runs-on: ubuntu-latest
     # `id-token: write` lets the coverage leg upload to Codecov via OIDC (no secret).
     permissions:
@@ -1182,18 +1262,7 @@ jobs:
       id-token: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: abi3-cp311
-            python: "3.11"
-            maturin_args: ""
-            wheel_tag: cp311-abi3
-            coverage: true
-          - name: cp314t
-            python: "3.14t"
-            maturin_args: "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest"
-            wheel_tag: cp314t
-            coverage: false
+      matrix: ${{ fromJSON(needs.changes.outputs.wheel-legs) }}
     name: wheels (${{ matrix.name }})
     steps:
       - name: Harden the runner (audit egress)
@@ -1330,11 +1399,12 @@ jobs:
         if: always()
         run: df -h /
 
-  # P2-T103: every wheel target (wheels.yml), on PRs that can change them and in the nightly run (nightly.yml calls
-  # this workflow). Not in the merge queue, and a push to main only measures (main-measure.yml); `wheels-ok` passes.
+  # P2-T103: every wheel target (wheels.yml). Tier 3 (owner 2026-12-05): nightly and release branches only (nightly.yml
+  # calls this workflow); a pull request builds the smoke wheel of `wheels`, and main-measure.yml measures main's wheel
+  # sizes every night. Not in the merge queue; `wheels-ok` passes when it is skipped.
   wheels-targets:
     needs: changes
-    if: needs.changes.outputs.python == 'true' && github.event_name != 'merge_group'
+    if: needs.changes.outputs.python == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     permissions:
       contents: read
       actions: read
@@ -1690,7 +1760,7 @@ jobs:
             "$flag" "$RUNNER_TEMP/wheel-sizes-main/baseline.json"
       - name: Nothing measured
         if: steps.measure.outputs.result == 'skipped'
-        run: echo "No Python or packaging change in this PR; the wheels were not built." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "The wheel targets build nightly (tier 3), not on a pull request: no wheel sizes to compare." >> "$GITHUB_STEP_SUMMARY"
 
   # The nightly run is the only place Miri, the fuzz-target build and the wheel matrix see combined
   # main, so a failure must not go unnoticed: open (or update) one issue, `nightly CI failed`.

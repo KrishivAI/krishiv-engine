@@ -225,6 +225,23 @@ CI fails on commits without a `Signed-off-by` line (`cargo xtask dco`).
   never a per-process seed; a task's output does not depend on its attempt number. Reviewers ask: does this
   assume one process?
 
+## CI tiers
+
+CI runs in three tiers, so a pull request gets its answer in about 20 minutes:
+
+- **Pull request:** the fast gates (format, clippy, lint, deny, machete, layering, protos, policy, docs,
+  Python quality) and the tests of the crates you changed plus every crate that depends on them
+  (`cargo xtask coverage-scope`), with diff coverage of the added lines. A change to `unsafe` code also runs
+  Miri for that crate; a change to the Python package or bindings builds one smoke wheel (abi3, CPython 3.11)
+  and runs the Python tests; a change to the benchmarked paths runs CodSpeed. The build-time and size budgets
+  are measured on the pull request; wheel sizes are measured on `main` every night.
+- **Merge queue:** the whole workspace test suite, the two main wheels (abi3 and free-threaded 3.14t), clippy,
+  docs and layering, so `main` stays green.
+- **Nightly and release branches:** the feature powerset (`hack`), MSRV, all Miri jobs, fuzz builds, every
+  wheel target, `--all-features`, the golden profiles, the PySpark suites, full coverage with the Codecov upload
+  (`coverage-main.yml`), compatibility runs and the release dry run. A failed nightly is fixed in one
+  `ci/nightly-fixes-<date>` pull request, and a release needs a green nightly on its branch.
+
 ## Design records
 
 Design documents (ADRs and the specification) are maintained in a private repository for now and are referenced by
