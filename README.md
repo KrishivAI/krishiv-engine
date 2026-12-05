@@ -64,8 +64,8 @@ SQL, Spark Connect, cloud stores and lakehouse tables, build with
 the prebuilt binaries on the [0.3.1 release page](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.1) (Linux
 x86_64 and aarch64, macOS arm64, Windows x86_64) and the Docker image `ghcr.io/krishivai/krishiv:0.3.1` include all of these.
 
-From 0.3.1, a one-line script will install a prebuilt binary (Linux x86-64 and aarch64, macOS arm64, and macOS x86-64
-when the release has it; the checksum is verified before anything is installed). Until that release, krishiv.ai does not serve the script:
+A one-line script installs a prebuilt binary (Linux x86-64 and aarch64, macOS arm64; the checksum is verified before
+anything is installed). On Windows use `irm https://krishiv.ai/install.ps1 | iex`:
 
 ```bash
 curl -fsSL https://krishiv.ai/install.sh | sh

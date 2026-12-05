@@ -12,7 +12,7 @@ Nothing yet.
 
 ## 0.3.1
 
-### Breaking changes
+### Upgrading from 0.3.0
 
 - The container image is smaller and runs on distroless Debian 12: no shell, `curl` or `openssl`. The entrypoint and the health check are part of the binary (`krishiv health`); a first-start certificate is now ECDSA P-256. Scripts that ran a shell inside the image need the debug variant (see `docker/README.md`). (#1141)
 - The Python package now needs `pyarrow` 18 or newer (0.3.0 accepted 16, on which pandas UDFs failed). An environment

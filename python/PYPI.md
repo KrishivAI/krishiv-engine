@@ -38,7 +38,7 @@ table = df.toArrow()  # a pyarrow.Table; also pa.table(df), polars.DataFrame(df)
 - **JavaScript and TypeScript.** The npm package `krishiv` runs SQL and DataFrames over Arrow, against a Krishiv server or with the engine embedded in your process, with Spark error classes on errors.
 - **One-line install.** `curl -fsSL https://krishiv.ai/install.sh | sh` (and `install.ps1` on Windows) installs the `krishiv` binary after verifying its checksum.
 - **Clients get their own Spark behaviour.** Each Spark Connect session follows the Spark release its client declares: a PySpark 3.5 client gets Spark 3.5 answers, with ANSI mode off by default.
-- **More Spark 4.3.** Nanosecond timestamps, more `TIME` support, `JOIN ...
+- **More Spark 4.3.** Nanosecond timestamps, more `TIME` support, `NEAREST BY` joins, KLL and Tuple sketch functions, `count_min_sketch`, `information_schema`, `CREATE FUNCTION ...
 - **Lakehouse tables.** `INSERT` into a Delta table by its path, merge-on-read `DELETE`, `UPDATE` and `MERGE` with deletion vectors, delta-spark's write options, and Iceberg maintenance procedures (`rewrite_data_files`, `remove_orphan_files`, `rewrite_manifests`).
 - **Faster queries.** Shared computation of repeated CTEs, better runtime filters and eager aggregation, faster joins on small dimensions, faster Parquet decoding and regular expressions, and memory returned to the operating system when the engine is idle.
 - **A smaller, safer container image.** The image now runs on distroless Debian 12.
