@@ -53,17 +53,19 @@ enum Ty {
     Array(Box<Ty>),
 }
 
-/// Java's `String.compareTo`: UTF-16 code unit order.
-fn java_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    java_units(a).cmp(java_units(b))
+/// Java's `String.compareTo`: UTF-16 code unit order (names keyed when
+/// `keyed`).
+fn java_cmp(a: &str, b: &str, keyed: bool) -> std::cmp::Ordering {
+    java_units(a, keyed).cmp(java_units(b, keyed))
 }
 
 /// The UTF-16 units of a Java name: a lone surrogate of a keyed member name
-/// ([`super::decode::lone_unit`]) is its own unit.
-fn java_units(s: &str) -> impl Iterator<Item = u16> + '_ {
+/// ([`super::decode::lone_unit`], when `keyed`) is its own unit.
+fn java_units(s: &str, keyed: bool) -> impl Iterator<Item = u16> + '_ {
     s.chars()
-        .flat_map(|c| {
-            if let Some(u) = super::decode::lone_unit(c).and_then(|u| u16::try_from(u).ok()) {
+        .flat_map(move |c| {
+            if let Some(u) = super::decode::lone_unit(c, keyed).and_then(|u| u16::try_from(u).ok())
+            {
                 return [Some(u), None];
             }
             let mut buf = [0u16; 2];
@@ -75,16 +77,16 @@ fn java_units(s: &str) -> impl Iterator<Item = u16> + '_ {
 
 /// Spark's `JsonInferSchema.compatibleType` (default `StringType`): the
 /// tightest common type of numbers, structs merged field by field, arrays
-/// by element type, anything else a string.
-fn compatible(a: Ty, b: Ty) -> Ty {
+/// by element type, anything else a string (names keyed when `keyed`).
+fn compatible(a: Ty, b: Ty, keyed: bool) -> Ty {
     use Ty::{Array, Decimal, Double, Long, Ntz, Null, Str, Struct, Timestamp};
     if a == b {
         return a;
     }
     match (a, b) {
         (Null, t) | (t, Null) => t,
-        (Struct(f1), Struct(f2)) => Struct(merge_fields(f1, f2)),
-        (Array(e1), Array(e2)) => Array(Box::new(compatible(*e1, *e2))),
+        (Struct(f1), Struct(f2)) => Struct(merge_fields(f1, f2, keyed)),
+        (Array(e1), Array(e2)) => Array(Box::new(compatible(*e1, *e2, keyed))),
         (Double, Long | Decimal(_, _)) | (Long | Decimal(_, _), Double) => Double,
         (Ntz, Timestamp) | (Timestamp, Ntz) => Timestamp,
         (Decimal(p, s), Decimal(q, r)) => decimal_or_double((p, s), (q, r)),
@@ -102,13 +104,13 @@ fn decimal_or_double(a: (u8, i8), b: (u8, i8)) -> Ty {
 }
 
 /// Two name-sorted field lists merged, as Spark merges sorted structs.
-fn merge_fields(f1: Vec<(String, Ty)>, f2: Vec<(String, Ty)>) -> Vec<(String, Ty)> {
+fn merge_fields(f1: Vec<(String, Ty)>, f2: Vec<(String, Ty)>, keyed: bool) -> Vec<(String, Ty)> {
     let mut out = Vec::with_capacity(f1.len().max(f2.len()));
     let mut i1 = f1.into_iter().peekable();
     let mut i2 = f2.into_iter().peekable();
     loop {
         let order = match (i1.peek(), i2.peek()) {
-            (Some((n1, _)), Some((n2, _))) => java_cmp(n1, n2),
+            (Some((n1, _)), Some((n2, _))) => java_cmp(n1, n2, keyed),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => return out,
@@ -118,7 +120,7 @@ fn merge_fields(f1: Vec<(String, Ty)>, f2: Vec<(String, Ty)>) -> Vec<(String, Ty
             std::cmp::Ordering::Greater => out.extend(i2.next()),
             std::cmp::Ordering::Equal => {
                 if let (Some((n, t1)), Some((_, t2))) = (i1.next(), i2.next()) {
-                    out.push((n, compatible(t1, t2)));
+                    out.push((n, compatible(t1, t2, keyed)));
                 }
             }
         }
@@ -131,6 +133,8 @@ fn merge_fields(f1: Vec<(String, Ty)>, f2: Vec<(String, Ty)>) -> Vec<(String, Ty
 struct Root<'a> {
     mode: Mode,
     corrupt: &'a str,
+    /// Member names are keyed ([`Syntax::keyed_names`]).
+    keyed: bool,
 }
 
 impl Root<'_> {
@@ -141,7 +145,7 @@ impl Root<'_> {
             Mode::Permissive => {
                 if !fields.iter().any(|(n, _)| n == self.corrupt) {
                     fields.push((self.corrupt.to_owned(), Ty::Str));
-                    fields.sort_by(|(a, _), (b, _)| java_cmp(a, b));
+                    fields.sort_by(|(a, _), (b, _)| java_cmp(a, b, self.keyed));
                 }
                 Ok(Ty::Struct(fields))
             }
@@ -149,7 +153,7 @@ impl Root<'_> {
             Mode::FailFast => Err(FormatError::Other(
                 InvalidJsonRecordType {
                     fail_fast_mode: "FAILFAST".to_owned(),
-                    invalid_type: format!("\"{}\"", sql_type(other)),
+                    invalid_type: format!("\"{}\"", sql_type(other, self.keyed)),
                 }
                 .into(),
             )),
@@ -233,7 +237,7 @@ impl Root<'_> {
             (Ty::Struct(f), o) | (o, Ty::Struct(f)) if !matches!(o, Ty::Struct(_)) => {
                 self.with_corrupt(f, &o)
             }
-            (t1, t2) => Ok(compatible(t1, t2)),
+            (t1, t2) => Ok(compatible(t1, t2, self.keyed)),
         }
     }
 }
@@ -250,6 +254,8 @@ struct Infer<'a> {
     /// `spark.sql.legacy.timeParserPolicy = LEGACY`.
     legacy: bool,
     dt: &'a Datetimes,
+    /// Member names are keyed ([`Syntax::keyed_names`]).
+    keyed: bool,
 }
 
 impl Infer<'_> {
@@ -294,7 +300,7 @@ impl Infer<'_> {
     fn array(&self, items: &[JVal]) -> FormatResult<Ty> {
         let mut t = Ty::Null;
         for v in items {
-            t = compatible(t, self.field(v)?);
+            t = compatible(t, self.field(v)?, self.keyed);
         }
         Ok(Ty::Array(Box::new(t)))
     }
@@ -330,7 +336,7 @@ impl Infer<'_> {
         for (n, v) in fields {
             out.push((n.clone(), self.field(v)?));
         }
-        out.sort_by(|(a, _), (b, _)| java_cmp(a, b));
+        out.sort_by(|(a, _), (b, _)| java_cmp(a, b, self.keyed));
         Ok(Ty::Struct(out))
     }
 }
@@ -380,7 +386,7 @@ fn no_duplicates(t: &Ty) -> FormatResult<()> {
 }
 
 /// Spark's `toSQLType` of an inferred type (without the quotes).
-fn sql_type(t: &Ty) -> String {
+fn sql_type(t: &Ty, keyed: bool) -> String {
     match t {
         Ty::Null => "VOID".to_owned(),
         Ty::Boolean => "BOOLEAN".to_owned(),
@@ -395,11 +401,17 @@ fn sql_type(t: &Ty) -> String {
             "STRUCT<{}>",
             fields
                 .iter()
-                .map(|(n, t)| format!("{}: {}", super::decode::shown_name(n), sql_type(t)))
+                .map(|(n, t)| {
+                    format!(
+                        "{}: {}",
+                        super::decode::shown_name(n, keyed),
+                        sql_type(t, keyed)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        Ty::Array(e) => format!("ARRAY<{}>", sql_type(e)),
+        Ty::Array(e) => format!("ARRAY<{}>", sql_type(e, keyed)),
     }
 }
 
@@ -451,6 +463,7 @@ impl Shared {
             default_ntz: self.default_ntz,
             legacy: self.legacy,
             dt: &self.dt,
+            keyed: self.syntax.keyed_names(),
         }
     }
 
@@ -458,6 +471,7 @@ impl Shared {
         Root {
             mode: self.opts.mode,
             corrupt: &self.opts.corrupt_column,
+            keyed: self.syntax.keyed_names(),
         }
     }
 }
@@ -674,6 +688,7 @@ pub(crate) fn infer<'a>(
         let rm = Root {
             mode: opts.mode,
             corrupt: &opts.corrupt_column,
+            keyed: syntax.keyed_names(),
         };
         let mut root = Ty::Struct(Vec::new());
         if opts.multi_line {

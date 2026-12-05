@@ -92,22 +92,29 @@ fn keyed_name(name: String, units: &[(usize, u32)]) -> String {
     out
 }
 
-/// The lone surrogate a character of a [`keyed_name`] stands for.
-pub(crate) fn lone_unit(c: char) -> Option<u32> {
+/// The lone surrogate a character of a [`keyed_name`] stands for, when the
+/// read keys its names (`keyed`, [`Syntax::keyed_names`]); otherwise none:
+/// a name read so never holds a stand-in, only the real character.
+pub(crate) fn lone_unit(c: char, keyed: bool) -> Option<u32> {
     let v = u32::from(c);
-    (LONE_NAME_BASE..LONE_NAME_BASE + 0x800)
-        .contains(&v)
+    (keyed && (LONE_NAME_BASE..LONE_NAME_BASE + 0x800).contains(&v))
         .then(|| v - LONE_NAME_BASE + 0xD800)
 }
 
-/// A [`keyed_name`] as Spark shows it in UTF-8 (a map key): each lone
-/// surrogate as `?`.
-pub(crate) fn shown_name(key: &str) -> std::borrow::Cow<'_, str> {
-    if !key.chars().any(|c| lone_unit(c).is_some()) {
+/// A name as Spark shows it in UTF-8 (a map key): each lone surrogate of a
+/// [`keyed_name`] (when `keyed`) as `?`.
+pub(crate) fn shown_name(key: &str, keyed: bool) -> std::borrow::Cow<'_, str> {
+    if !key.chars().any(|c| lone_unit(c, keyed).is_some()) {
         return std::borrow::Cow::Borrowed(key);
     }
     key.chars()
-        .map(|c| if lone_unit(c).is_some() { '?' } else { c })
+        .map(|c| {
+            if lone_unit(c, keyed).is_some() {
+                '?'
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -1599,6 +1606,7 @@ impl JsonDecoder {
             dt: &self.dt,
             non_numeric: self.o.syntax.non_numeric,
             text: self.text,
+            keyed_names: self.o.syntax.keyed_names(),
         };
         // Each record field to its data-column slot (later duplicates
         // already won in the parser).

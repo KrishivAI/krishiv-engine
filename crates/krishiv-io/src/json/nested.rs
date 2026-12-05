@@ -202,7 +202,7 @@ impl JsonConverter<'_> {
                 let mut bad = None;
                 for (k, item) in members {
                     // A key shows a lone surrogate as `?`, as Spark's UTF-8 string does.
-                    let key = || shown_name(k).into_owned();
+                    let key = || shown_name(k, self.keyed_names).into_owned();
                     match self.value(value, k, Some(item), record) {
                         Ok(x) => out.push((key(), x)),
                         Err(Fail::Partial(x, cause)) => {

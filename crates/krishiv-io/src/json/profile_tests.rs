@@ -359,3 +359,55 @@ fn a_lone_surrogate_name_infers_its_own_field() {
         .to_owned();
     assert_eq!(keys, "a?");
 }
+
+/// Under the 4.x profiles no member name is keyed, so a genuine U+F0000
+/// (the stand-in of a lone U+D800 under 3.5) is a plain character: a map
+/// key keeps it, the compact text of a string column writes its UTF-16 pair,
+/// and inference sorts it by that pair (`String.compareTo`: U+10000, units
+/// D800 DC00, before U+F0000, units DB80 DC00, before U+E000).
+#[test]
+fn a_private_use_name_is_a_plain_character_under_4x() {
+    let o = options(&serde_json::json!({}));
+    let map = Arc::new(Schema::new(vec![Field::new_map(
+        "m",
+        "entries",
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Int64, true),
+        false,
+        true,
+    )]));
+    for text in [
+        "{\"m\":{\"\\udb80\\udc00\":8}}\n",
+        "{\"m\":{\"\u{f0000}\":8}}\n",
+    ] {
+        let got = read(text.as_bytes(), &o, &ScanRequest::all(Arc::clone(&map))).expect("read");
+        let key = got[0]
+            .column(0)
+            .as_map()
+            .keys()
+            .as_string::<i32>()
+            .value(0)
+            .to_owned();
+        assert_eq!(key, "\u{f0000}", "{text}");
+    }
+    // Exact string parsing off (a 4.x session with the 3.5 text switch):
+    // the compact text, never a lone surrogate.
+    let compact = options(&serde_json::json!({EXACT_STRINGS_CONF: "false"}));
+    let got = read(
+        "{\"s\":{\"\u{f0000}\":1}}\n".as_bytes(),
+        &compact,
+        &ScanRequest::all(ddl("s string")),
+    )
+    .expect("read");
+    assert_eq!(
+        rows_of(&got),
+        [vec![Some("{\"\\uDB80\\uDC00\":1}".to_owned())]]
+    );
+    let schema = infer(
+        "{\"\u{f0000}\":1,\"\u{10000}\":2,\"\u{e000}\":3}\n".as_bytes(),
+        &o,
+    )
+    .expect("infer");
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["\u{10000}", "\u{f0000}", "\u{e000}"]);
+}

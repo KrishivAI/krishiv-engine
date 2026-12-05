@@ -56,6 +56,8 @@ pub(crate) struct JsonConverter<'a> {
     pub non_numeric: bool,
     /// How a string column reads what is not a string.
     pub text: NonString,
+    /// Member names are keyed ([`super::options::Syntax::keyed_names`]).
+    pub keyed_names: bool,
 }
 
 /// The texts a datetime parse of the string `s` reads (`pat`: its text for a
@@ -114,7 +116,7 @@ impl JsonConverter<'_> {
             (Kind::Str, _) if self.text == NonString::Malformed => return Err(bad()),
             (Kind::Str, _) if self.text == NonString::Compact => {
                 let mut text = String::new();
-                push_compact(v, &mut text);
+                push_compact(v, self.keyed_names, &mut text);
                 Val::Text(text)
             }
             (Kind::Str, JVal::Bool(b)) => Val::Text(b.to_string()),
@@ -254,8 +256,9 @@ fn java_number(t: &str) -> &str {
 }
 
 /// Appends `v` as Jackson's generator writes it: no white space, numbers as
-/// Java prints them, characters above U+FFFF escaped.
-fn push_compact(v: &JVal, out: &mut String) {
+/// Java prints them, characters above U+FFFF escaped; member names are
+/// keyed when `keyed`.
+fn push_compact(v: &JVal, keyed: bool, out: &mut String) {
     match v {
         JVal::Null | JVal::Broken(_) => out.push_str("null"),
         JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -267,9 +270,9 @@ fn push_compact(v: &JVal, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                push_string(name, &[], true, out);
+                push_string(name, &[], keyed, out);
                 out.push(':');
-                push_compact(v, out);
+                push_compact(v, keyed, out);
             }
             out.push('}');
         }
@@ -279,7 +282,7 @@ fn push_compact(v: &JVal, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                push_compact(v, out);
+                push_compact(v, keyed, out);
             }
             out.push(']');
         }
@@ -288,16 +291,16 @@ fn push_compact(v: &JVal, out: &mut String) {
 
 /// Appends `s` quoted, escaped as Jackson's generator does: the `?` at
 /// each offset of `lone` is that lone surrogate, which it escapes too, and
-/// so is each lone surrogate of a keyed member `name`
+/// so is each lone surrogate of a member name when `keyed_name`
 /// ([`super::decode::lone_unit`]).
-fn push_string(s: &str, lone: &[(usize, u32)], name: bool, out: &mut String) {
+fn push_string(s: &str, lone: &[(usize, u32)], keyed_name: bool, out: &mut String) {
     out.push('"');
     let mut lone = lone.iter().peekable();
     for (at, c) in s.char_indices() {
         let unit = lone
             .next_if(|(l, _)| *l == at)
             .map(|(_, u)| *u)
-            .or_else(|| name.then(|| super::decode::lone_unit(c)).flatten());
+            .or_else(|| super::decode::lone_unit(c, keyed_name));
         if let Some(unit) = unit {
             let _ = write!(out, "\\u{unit:04X}");
             continue;

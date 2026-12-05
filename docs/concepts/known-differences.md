@@ -127,12 +127,14 @@ text, as in Spark. A lone surrogate inside such a value, in a string or a member
 
 ## JSON member names with a lone surrogate under the 3.5 profile
 
-Spark 3.5 keeps a lone surrogate (`{"n\ud83dx": 1}`) in a field name as Java holds it. An Arrow name is UTF-8 and cannot
-hold one, so a field Krishiv infers from such a name holds a private-use character in its place: U+F0000 for U+D800
-through U+F07FF for U+DFFF (`n\u{F003D}x`), where Spark's name prints as `n?x`. As in Spark, the field is apart from a
-member named `n?x`, sorts by the surrogate's UTF-16 unit, matches only members with the same surrogate (never a field
-named `?` in a user's schema), and a map key shows it as `?`. A member name that holds one of those private-use
-characters itself reads as the surrogate it stands for. Later profiles leave such a record malformed, as Spark 4.x does.
+Spark 3.5 keeps a lone surrogate (`{"n\ud83dx": 1}`) in a field name as Java holds it; so does Spark 4.x for an escaped
+one when the read names an `encoding`. An Arrow name is UTF-8 and cannot hold one, so on those reads only, a field Krishiv
+infers from such a name holds a private-use character in its place: U+F0000 for U+D800 through U+F07FF for U+DFFF
+(`n\u{F003D}x`), where Spark's name prints as `n?x`. As in Spark, the field is a different field from `n?x`, sorts by
+the surrogate's UTF-16 unit, matches only members with the same surrogate (never a field named `?` in a user's schema),
+and a map key shows it as `?`. On those reads only (the 3.5 profile, or an `encoding` set), a member name that holds one
+of those private-use characters itself reads as the surrogate it stands for. Every other read keeps such a character
+as it is, and leaves a record with a lone surrogate in a name malformed, as Spark 4.x does.
 
 ## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
 
