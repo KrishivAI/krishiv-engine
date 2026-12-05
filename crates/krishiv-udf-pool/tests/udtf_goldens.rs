@@ -816,6 +816,11 @@ async fn argument_order_and_lateral_rules_are_spark_s() {
             "SELECT * FROM range(2) JOIN LATERAL (SELECT * FROM udtf(1, 2) LIMIT 1)".to_owned(),
             "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
         ),
+        (
+            "SELECT * FROM VALUES (1), (2) AS t(a), LATERAL (SELECT * FROM udtf(t.a, 1) WHERE x > 0)"
+                .to_owned(),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
     ];
     for (sql, want) in &refused {
         let e = match session.sql(sql).await {
@@ -834,6 +839,10 @@ async fn argument_order_and_lateral_rules_are_spark_s() {
         "SELECT * FROM range(2) JOIN LATERAL (SELECT * FROM udtf(rand(), 1))".to_owned(),
         "SELECT * FROM range(2) JOIN LATERAL (SELECT x + rand(0) FROM udtf(1, 2))".to_owned(),
         "SELECT * FROM range(1) JOIN LATERAL (SELECT * FROM udtf(1, 2) WHERE x > 0)".to_owned(),
+        // The exception ignores whether the arguments are deterministic.
+        "SELECT * FROM VALUES (1), (2) AS t(a), LATERAL udtf(CAST(rand() * 10 AS INT) + t.a, 1)".to_owned(),
+        "SELECT * FROM VALUES (1), (2) AS t(a), LATERAL (SELECT x FROM udtf(CAST(rand() * 10 AS INT) + 1, 1))"
+            .to_owned(),
     ];
     for sql in &allowed {
         let rows = session
