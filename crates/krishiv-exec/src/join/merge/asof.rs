@@ -45,6 +45,9 @@
 //! while the next passing one is strictly nearer ([`AsOfMergeSpec::local_zone`]): from its first
 //! passing row a left row moves on while the next passing row's local time is strictly smaller
 //! ([`Merge::as_of_descend`]; with a residual, a matched row waits for its next passing pair).
+//! The Connect form's `min_by` takes the passing row of the smallest local distance in both
+//! directions: the merge keeps the nearest instant and raises on a match an instant beyond a
+//! fallback could undercut ([`AsOfMerge::turns_back`]), so a join runs away from a fallback.
 //!
 //! Spark's distance ([`AsOfDistance`], planned only when it may raise) is evaluated where Spark
 //! evaluates it, over a narrow batch of the columns it reads. SQL (Spark's scan): forward only,
@@ -120,6 +123,12 @@ pub struct AsOfMergeSpec {
     /// and keeps a row while the next passing one is strictly nearer, so from its first passing
     /// row a left row moves on while the next passing row's local time is strictly smaller
     /// (`Merge::as_of_walk`). `None`: the first passing row.
+    ///
+    /// On the Connect form ([`AsOfMergeSpec::distance_on_every_pair`], both directions) Spark's
+    /// `min_by` takes the passing row of the smallest local distance, which across a fallback can
+    /// be another row than the nearest instant: there the merge checks each match and raises
+    /// `KRISHIV_UNSUPPORTED_FEATURE` on one a row beyond a fallback could undercut
+    /// (`ZoneRef::local_time_turns_back_near`), and gives Spark's row everywhere else.
     pub local_zone: Option<String>,
 }
 
@@ -185,8 +194,11 @@ pub(crate) struct AsOfMerge {
     left_cast: Option<AsOfDistance>,
     /// [`AsOfMergeSpec::right_cast`].
     right_cast: Option<AsOfDistance>,
-    /// [`AsOfMergeSpec::local_zone`], resolved.
+    /// [`AsOfMergeSpec::local_zone`] of the SQL form, resolved.
     descent: Option<ZoneRef>,
+    /// [`AsOfMergeSpec::local_zone`] of the Connect form, resolved: its matches are checked
+    /// ([`AsOfMerge::turns_back`]).
+    zone_check: Option<ZoneRef>,
 }
 
 /// Whether sort rows of `a` and `b` compare as one type: equal but for nested field names and
@@ -254,24 +266,29 @@ impl AsOfMerge {
                 "an as-of join's sort columns are missing".to_owned(),
             ));
         }
-        let descent = match &spec.local_zone {
-            None => None,
+        let (descent, zone_check) = match &spec.local_zone {
+            None => (None, None),
             Some(zone) => {
                 let micros = matches!(
                     right.fields().get(spec.right_column).map(|f| f.data_type()),
                     Some(DataType::Timestamp(TimeUnit::Microsecond, Some(_)))
                 );
-                if spec.direction != AsOfMergeDirection::Forward
-                    || spec.distance_on_every_pair
-                    || scan
-                    || !micros
-                {
+                if scan || !micros {
                     return Err(internal(
-                        "an as-of join's local-time descent is only for a SQL forward one on TIMESTAMP values"
+                        "an as-of join's local times are only for TIMESTAMP values in sort order"
                             .to_owned(),
                     ));
                 }
-                Some(resolve_zone(zone)?)
+                if spec.distance_on_every_pair {
+                    (None, Some(resolve_zone(zone)?))
+                } else if spec.direction == AsOfMergeDirection::Forward {
+                    (Some(resolve_zone(zone)?), None)
+                } else {
+                    return Err(internal(
+                        "an as-of join's local-time descent is only for a SQL forward one"
+                            .to_owned(),
+                    ));
+                }
             }
         };
         Ok(Self {
@@ -292,7 +309,27 @@ impl AsOfMerge {
             left_cast,
             right_cast,
             descent,
+            zone_check,
         })
+    }
+
+    /// Whether Spark's `min_by` could take another right row than `pick` for its left row: an
+    /// instant beyond a DST fallback whose local date-time is as near
+    /// ([`AsOfMergeSpec::local_zone`], Connect form): backward an earlier one reading no earlier,
+    /// forward a later one reading no later. Equal local distances tie, and `min_by` keeps either.
+    fn turns_back(&self, pick: &Pick) -> bool {
+        let Some(zone) = &self.zone_check else {
+            return false;
+        };
+        let column = pick.batch.data().column(self.right_column);
+        // `new` refuses other types; a value it cannot read is checked as unsafe.
+        column
+            .as_any()
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .filter(|values| values.is_valid(pick.row))
+            .is_none_or(|values| {
+                zone.local_time_turns_back_near(values.value(pick.row), !self.backward)
+            })
     }
 
     /// Right row `row`'s local date-time in the descent's zone, as microseconds (Spark's
@@ -361,6 +398,11 @@ pub(crate) struct AsOfCursor {
     /// Forward with a local-time descent, without a residual ([`AsOfMergeSpec::local_zone`]):
     /// the run of right rows from the last left row's first passing row.
     descent: Option<Descent>,
+    /// The last right row checked for a DST fallback ([`AsOfMerge::turns_back`]), as (chunk
+    /// serial, row): a run of left rows matched at one right row checks it once.
+    zone_checked: Option<(u64, usize)>,
+    /// A match Spark could have made at another row was emitted: the step raises.
+    turned_back: bool,
 }
 
 /// A forward descent ([`AsOfMergeSpec::local_zone`]): from the right row a left row first passed,
@@ -577,6 +619,7 @@ impl Merge {
         };
         self.as_of_cursor.chunk_values = Some((c.serial, values));
         let visited = visited?;
+        self.as_of_turned_back()?;
         self.as_of_checks(&a)?;
         self.counters
             .as_of_right_rows
@@ -1349,6 +1392,20 @@ impl Merge {
             self.end_chunks();
         }
         self.phase = Phase::NextSlice;
+        self.as_of_turned_back()
+    }
+
+    /// Raises when a match was emitted that Spark could have made at another row across a DST
+    /// fallback ([`AsOfMerge::turns_back`]).
+    fn as_of_turned_back(&self) -> Result<()> {
+        if self.as_of_cursor.turned_back {
+            return Err(crate::join::unsupported(
+                "a Connect as-of join on TIMESTAMP values whose match lies within a daylight \
+                 saving fallback of the session time zone, where Spark measures the distance in \
+                 local time (the same join away from a fallback, a fixed offset such as UTC, \
+                 TIMESTAMP_NTZ values or the SQL form run)",
+            ));
+        }
         Ok(())
     }
 
@@ -1357,6 +1414,14 @@ impl Merge {
         let Some(l) = self.left.current.clone() else {
             return;
         };
+        if let (Some(p), Some(a)) = (&pick, &self.as_of)
+            && a.zone_check.is_some()
+            && !self.as_of_cursor.turned_back
+            && self.as_of_cursor.zone_checked != Some((p.serial, p.row))
+        {
+            self.as_of_cursor.zone_checked = Some((p.serial, p.row));
+            self.as_of_cursor.turned_back = a.turns_back(p);
+        }
         if pick.is_some()
             && self.shared.filter.is_none()
             && let Some(a) = &self.as_of

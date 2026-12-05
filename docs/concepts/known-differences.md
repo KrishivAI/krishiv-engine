@@ -1135,6 +1135,15 @@ Krishiv never matches such strings by bytes.
 
 Two smaller differences in `UTF8_LCASE` `LIKE`: case folding uses Rust's Unicode tables, which are newer than the JDK 17/21 tables Spark runs on, so a case pair added after Unicode 15 matches in Krishiv and not in Spark; and a malformed pattern (invalid or trailing escape) is reported with the case-folded pattern text, where Spark reports it as written. Java's matching is one-directional for a few characters (the pattern `ß` matches only `ß`, the pattern `ẞ` matches both), which a folded comparison cannot express: the value `ẞ` against the pattern `ß` matches in Krishiv and not in Spark.
 
+## Comparing arrays and structs of collated strings
+
+A comparison (`=`, `<=>`, `<`, `<=`, `>`, `>=`, `IN`, `BETWEEN`) of an array, map or struct that holds a collated
+string is refused with `KRISHIV_UNSUPPORTED_FEATURE` ("collated comparison"), in a filter, a join condition and an
+`ASOF JOIN` match condition alike: Spark compares the nested strings by their collation, and Krishiv does not yet
+key nested values. A comparison of collated strings themselves is supported, the as-of match condition included
+(both sides of one collation; two collations are `ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE`, as in Spark). Krishiv
+never compares such values by bytes.
+
 ## `NEAREST BY` joins run as a ranked cross join
 
 Spark rewrites `JOIN ... (APPROX | EXACT) NEAREST [k] BY ...` to a `max_by`/`min_by` of `k` rows over a cross
@@ -1212,6 +1221,9 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   `krishiv.connect.sparkProfile=3.5` to run every session as Spark 3.5. Under the default `auto`, a PySpark 3.5 client gets
   Spark 3.5 behaviour with ANSI mode off.
 - **Two ASOF JOIN examples over a DST zone** (S2-6) are refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+- **A Spark Connect as-of join on a string compared to a date or timestamp without ANSI mode** is refused with
+  `KRISHIV_UNSUPPORTED_FEATURE` (implicit string casts are refused engine-wide outside ANSI mode), also where Spark
+  raises an analysis error such as `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` on `date_sub`.
 - **`vector_sum` and `vector_avg` of float vectors** (QA3-23 f) differ from Spark from the 7th significant digit on
   about 200 rows per group (`6.349999905` against Spark's `6.350003242`).
 

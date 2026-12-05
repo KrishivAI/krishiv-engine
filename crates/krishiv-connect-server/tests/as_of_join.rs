@@ -373,8 +373,8 @@ async fn as_of_join_distances_overflow_where_sparks_do() {
 }
 
 /// Sets `spark.sql.ansi.enabled=false` on the test session, and the session zone as in the Spark
-/// runs, whatever the host's (a zone whose offset ever decreases refuses a Connect as-of join on
-/// `TIMESTAMP` values).
+/// runs, whatever the host's (in a zone with DST fallbacks a Connect as-of join on `TIMESTAMP`
+/// values raises on a match near one).
 async fn ansi_off(s: &Running) {
     set_conf(
         s,
@@ -499,29 +499,19 @@ async fn a_connect_as_of_join_on_floating_point_values_is_refused() {
 
 /// Spark's `min_by` ranks `TIMESTAMP` distances taken as local date-times in the session zone, so
 /// across a DST fallback a later right row can be nearer than its value says (Spark 4.3.0,
-/// `America/New_York`, 2026-11-01: 06:15Z is 45 minutes after 04:30Z there, 05:45Z 75): the
-/// Connect form is refused in that zone, both directions, and runs in UTC.
+/// `America/New_York`, 2026-11-01: 06:15Z is 45 minutes after 04:30Z there, 05:45Z 75): a match a
+/// row beyond the fallback could undercut raises, in both directions; the same join away from a
+/// fallback, or in UTC, runs (there the nearer value is the nearer local distance, so `min_by`
+/// takes the merge's row). Spark 4.3.0 run of the DataFrame form (`_joinAsOf`, the logical plan
+/// relation 39 builds), 2026-12-05: forward 04:30Z takes 06:15Z, backward 06:20Z takes 05:45Z,
+/// July backward 13:00Z and forward 14:30Z, in UTC forward 05:45Z; the check is conservative: it
+/// asks whether any instant beyond a fallback reads as near, not a right row, so forward 04:30Z
+/// over 05:30Z (01:30 EDT) and 06:40Z (01:40 EST) raises where Spark takes 05:30Z.
 #[tokio::test]
-async fn a_connect_timestamp_as_of_join_across_daylight_saving_is_refused() {
+async fn a_connect_timestamp_as_of_join_raises_only_across_daylight_saving() {
     let s = start().await;
-    let ts = |utc: &str| format!("CAST('2026-11-01 {utc}Z' AS TIMESTAMP)");
-    let (left, right) = (
-        format!("({})", ts("04:30:00")),
-        format!("({}), ({})", ts("05:45:00"), ts("06:15:00")),
-    );
-    set_conf(&s, &[("spark.sql.session.timeZone", "America/New_York")]).await;
-    for direction in ["backward", "forward"] {
-        let Err(e) = execute(&s.channel, keyless_as_of(&left, &right, direction)).await else {
-            panic!("a {direction} as-of join across the DST fallback ran");
-        };
-        assert_eq!(
-            error_class(&e),
-            "KRISHIV_UNSUPPORTED_FEATURE",
-            "{direction}"
-        );
-    }
-    set_conf(&s, &[("spark.sql.session.timeZone", "UTC")]).await;
-    // In UTC the nearer value is also the nearer distance: forward takes 05:45Z.
+    let ts = |day: &str, utc: &str| format!("CAST('2026-{day} {utc}Z' AS TIMESTAMP)");
+    let fall = |utc: &str| ts("11-01", utc);
     let text = |name: &str| {
         expr(ExprType::Cast(Box::new(expression::Cast {
             expr: Some(Box::new(attr(name))),
@@ -529,11 +519,77 @@ async fn a_connect_timestamp_as_of_join_across_daylight_saving_is_refused() {
             cast_to_type: Some(expression::cast::CastToType::TypeStr("string".to_owned())),
         })))
     };
-    let rel = relation(RelType::Project(Box::new(pb::Project {
-        input: Some(Box::new(keyless_as_of(&left, &right, "forward"))),
-        expressions: vec![text("lt"), text("rt")],
-    })));
-    let got = execute(&s.channel, rel).await.expect("forward in UTC runs");
+    let shown = |rel: pb::Relation| {
+        relation(RelType::Project(Box::new(pb::Project {
+            input: Some(Box::new(rel)),
+            expressions: vec![text("lt"), text("rt")],
+        })))
+    };
+    let (left, right) = (
+        format!("({})", fall("04:30:00")),
+        format!("({}), ({})", fall("05:45:00"), fall("06:15:00")),
+    );
+    set_conf(&s, &[("spark.sql.session.timeZone", "America/New_York")]).await;
+    // Forward: 05:45Z (01:45 EDT) is the nearest instant, 06:15Z (01:15 EST) the nearest clock.
+    let Err(e) = execute(&s.channel, keyless_as_of(&left, &right, "forward")).await else {
+        panic!("a forward as-of join across the DST fallback ran");
+    };
+    assert_eq!(error_class(&e), "KRISHIV_UNSUPPORTED_FEATURE");
+    // Backward: 06:10Z (01:10 EST) is the nearest instant before 06:20Z (01:20 EST), 05:45Z
+    // (01:45 EDT) the smallest `L - R` on the clock.
+    let back = keyless_as_of(
+        &format!("({})", fall("06:20:00")),
+        &format!("({}), ({})", fall("05:45:00"), fall("06:10:00")),
+        "backward",
+    );
+    let Err(e) = execute(&s.channel, back).await else {
+        panic!("a backward as-of join across the DST fallback ran");
+    };
+    assert_eq!(error_class(&e), "KRISHIV_UNSUPPORTED_FEATURE");
+    // The conservative raise: 06:00Z reads 01:00 EST, before 05:30Z's 01:30 EDT, though no right
+    // row lies there (Spark takes 05:30Z).
+    let near = keyless_as_of(
+        &left,
+        &format!("({}), ({})", fall("05:30:00"), fall("06:40:00")),
+        "forward",
+    );
+    let Err(e) = execute(&s.channel, near).await else {
+        panic!("a forward as-of join matched within a fallback's reach ran");
+    };
+    assert_eq!(error_class(&e), "KRISHIV_UNSUPPORTED_FEATURE");
+    // No right row before 04:30Z: backward matches nothing, so nothing is checked.
+    let got = execute(&s.channel, keyless_as_of(&left, &right, "backward"))
+        .await
+        .expect("an unmatched backward join runs");
+    assert!(rows(&got).is_empty());
+    // Away from a fallback both directions run in the DST zone.
+    let (left, right) = (
+        format!("({})", ts("07-01", "14:00:00")),
+        format!(
+            "({}), ({}), ({})",
+            ts("07-01", "13:00:00"),
+            ts("07-01", "14:30:00"),
+            ts("07-01", "15:00:00")
+        ),
+    );
+    for (direction, want) in [
+        ("backward", "2026-07-01 10:00:00|2026-07-01 09:00:00"),
+        ("forward", "2026-07-01 10:00:00|2026-07-01 10:30:00"),
+    ] {
+        let got = execute(&s.channel, shown(keyless_as_of(&left, &right, direction)))
+            .await
+            .unwrap_or_else(|e| panic!("{direction}: {e}"));
+        assert_eq!(rows(&got), [want], "{direction}");
+    }
+    set_conf(&s, &[("spark.sql.session.timeZone", "UTC")]).await;
+    // In UTC the nearer value is also the nearer distance: forward takes 05:45Z.
+    let (left, right) = (
+        format!("({})", fall("04:30:00")),
+        format!("({}), ({})", fall("05:45:00"), fall("06:15:00")),
+    );
+    let got = execute(&s.channel, shown(keyless_as_of(&left, &right, "forward")))
+        .await
+        .expect("forward in UTC runs");
     assert_eq!(rows(&got), ["2026-11-01 04:30:00|2026-11-01 05:45:00"]);
 }
 
@@ -768,4 +824,122 @@ async fn a_connect_as_of_join_coerces_its_ordering_subtraction() {
             assert_eq!(rows(&got), want, "{left} {right} {direction}");
         }
     }
+}
+
+/// As-of values of different types in the Connect form against Spark 4.3.0
+/// (`tests/fixtures/spark-4.3.0/asof-types.json`, `tests/scripts/gen_asof_type_goldens.py`): a
+/// comparison that does not resolve is reported on the comparison, before the distance; without
+/// ANSI the distance (`date_sub` over a DOUBLE) decides which direction resolves; with ANSI a
+/// malformed right string raises even where no scan reaches it, since the Connect form casts
+/// every right row. Nearest, and an implicit string cast without ANSI, are refused for now.
+#[tokio::test]
+async fn as_of_values_of_different_types_are_sparks() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/spark-4.3.0/asof-types.json"
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json");
+    assert_eq!(doc["spark"], "4.3.0");
+    let s = start().await;
+    let table = |name: &str| {
+        relation(RelType::Sql(pb::Sql {
+            query: doc["tables"][name]["sql"].as_str().expect("sql").to_owned(),
+            ..Default::default()
+        }))
+    };
+    let text = |name: &str| {
+        expr(ExprType::Cast(Box::new(expression::Cast {
+            expr: Some(Box::new(attr(name))),
+            eval_mode: 0,
+            cast_to_type: Some(expression::cast::CastToType::TypeStr("string".to_owned())),
+        })))
+    };
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for case in doc["cases"].as_array().expect("cases") {
+        if case["form"] != "connect" {
+            continue;
+        }
+        let ansi = case["ansi"].as_bool().expect("ansi");
+        let direction = case["direction"].as_str().expect("direction");
+        let (left, right) = (
+            case["left"].as_str().expect("left"),
+            case["right"].as_str().expect("right"),
+        );
+        let name = format!("ansi {ansi} {direction} {left} {right}");
+        set_conf(
+            &s,
+            &[
+                (
+                    "spark.sql.ansi.enabled",
+                    if ansi { "true" } else { "false" },
+                ),
+                ("spark.sql.session.timeZone", "UTC"),
+            ],
+        )
+        .await;
+        let join = relation(RelType::AsOfJoin(Box::new(pb::AsOfJoin {
+            left: Some(Box::new(table(left))),
+            right: Some(Box::new(table(right))),
+            left_as_of: Some(attr("v")),
+            right_as_of: Some(attr("w")),
+            join_expr: None,
+            using_columns: Vec::new(),
+            join_type: "left".to_owned(),
+            tolerance: None,
+            allow_exact_matches: true,
+            direction: direction.to_owned(),
+        })));
+        let shown = relation(RelType::Project(Box::new(pb::Project {
+            input: Some(Box::new(join)),
+            expressions: vec![text("v"), text("w")],
+        })));
+        let got = execute(&s.channel, shown).await;
+        checked += 1;
+        let outcome = match &got {
+            Ok(r) => format!("rows {:?}", rows(r)),
+            Err(e) => format!("error {}: {}", error_class(e), e.message()),
+        };
+        let want_error = case["error"].as_str();
+        let ok = match (want_error, &got) {
+            // Refused for now, never answered differently: the nearest direction, where Spark
+            // runs or fails only at run time, and an implicit string cast without ANSI (refused
+            // by every Krishiv operator, not only this join).
+            (_, Err(e))
+                if error_class(e) == "KRISHIV_UNSUPPORTED_FEATURE"
+                    && ((direction == "nearest" && case["expression"].is_null())
+                        || (!ansi && (left.contains("str") || right.contains("str")))) =>
+            {
+                true
+            }
+            (Some(class), Err(e)) => {
+                error_class(e) == class
+                    && case["expression"]
+                        .as_str()
+                        .is_none_or(|x| e.message().contains(&format!("\"{x}\"")))
+            }
+            (None, Ok(r)) => {
+                let want: Vec<String> = case["rows"]
+                    .as_array()
+                    .expect("rows")
+                    .iter()
+                    .map(|r| r.as_str().expect("row").to_owned())
+                    .collect();
+                rows(r) == want
+            }
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "{name}: Spark {}, Krishiv {outcome}",
+                want_error.map_or_else(
+                    || format!("rows {}", case["rows"]),
+                    |c| format!("error {c} {}", case["expression"])
+                )
+            ));
+        }
+    }
+    assert!(checked >= 36, "the fixture's Connect cases");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
