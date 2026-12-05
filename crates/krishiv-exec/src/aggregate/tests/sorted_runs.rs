@@ -538,6 +538,52 @@ async fn a_drivers_run_table_is_offered_to_its_spill() {
 }
 
 #[tokio::test]
+async fn a_driver_whose_morsels_fall_back_with_no_run_leaves_the_run_path() {
+    // Each row group's keys descend (a range layout not sorted inside):
+    // every morsel falls back. One driver leaves the run path after its
+    // second morsel, so its later ones never fall back (and may be
+    // coalesced); the answer is the hash path's.
+    let rows: Vec<_> = (0..6)
+        .flat_map(|g| (0..8).rev().map(move |i| (Some(8 * g + i), i)))
+        .collect();
+    let ranges: Vec<(i64, i64)> = (0..6).map(|g| (8 * g, 8 * g + 7)).collect();
+    let (hash, _) = sorted_plan(&rows, None, None);
+    let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+    let (plan, agg) = sorted_plan(&rows, Some(cell(&ranges)), None);
+    let got = run_sorted(plan, 1, 1 << 30).await.unwrap();
+    assert_eq!(got, want);
+    assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 2);
+    assert_eq!(sink_metric(&agg, "sorted_drivers_left"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+    // Three drivers: each leaves after its second morsel.
+    let agg = same_as_hash(&rows, &ranges).await;
+    let left = sink_metric(&agg, "sorted_drivers_left");
+    assert!(left <= 3, "{left}");
+    assert!(sink_metric(&agg, "sorted_fallback_morsels") >= 2 * left);
+}
+
+#[tokio::test]
+async fn a_driver_that_committed_a_run_keeps_the_run_path() {
+    // Three row groups are sorted (their interior keys commit), one
+    // descends: in any morsel order one of a driver's first two commits,
+    // so it keeps the run path and the descending one falls back.
+    let rows: Vec<_> = (0..24)
+        .map(|i| (Some(i), i))
+        .chain((0..8).rev().map(|i| (Some(24 + i), i)))
+        .collect();
+    let ranges: Vec<(i64, i64)> = (0..4).map(|g| (8 * g, 8 * g + 7)).collect();
+    let (hash, _) = sorted_plan(&rows, None, None);
+    let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+    let (plan, agg) = sorted_plan(&rows, Some(cell(&ranges)), None);
+    let got = run_sorted(plan, 1, 1 << 30).await.unwrap();
+    assert_eq!(got, want);
+    // 1..=6, 9..=14, 17..=22.
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 18);
+    assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_drivers_left"), 0);
+}
+
+#[tokio::test]
 async fn a_one_key_row_group_takes_the_hash_path() {
     // Each row group holds one key (min == max), as a table sorted on a
     // low-cardinality column: every key is an endpoint, nothing commits.

@@ -1519,6 +1519,16 @@ impl Sink for HashAggregate {
         !self.sorted_on()
     }
 
+    fn may_coalesce_later(&self) -> bool {
+        self.sorted_on()
+    }
+
+    // A driver that left the run path (or never had a run table) takes
+    // every row on the hash path.
+    fn coalesce_input_now(&self, l: &LocalState) -> bool {
+        l.downcast_ref::<Local>().is_some_and(|l| l.runs.is_none())
+    }
+
     fn position(&self, l: &mut LocalState, _g: &GlobalState, _position: u64) {
         if let Some(r) = downcast::<Local>(l).ok().and_then(|l| l.runs.as_mut()) {
             r.position();

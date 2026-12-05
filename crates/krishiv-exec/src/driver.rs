@@ -544,6 +544,9 @@ struct Driver {
     turn: Option<(Arc<Baton>, usize)>,
     /// The scheduler-assigned partition id (the lane is `partition - first`).
     partition: u32,
+    /// The driver has no coalescers yet and its sink may allow them later
+    /// ([`Sink::may_coalesce_later`](crate::operator::Sink::may_coalesce_later)).
+    coalesce_later: bool,
 }
 
 impl Driver {
@@ -608,7 +611,11 @@ impl Driver {
         });
         let metrics = vec![OperatorMetrics::default(); p.operators.len() + 2];
         coalescers(&run, &mut slots);
+        let coalesce_later = run.query.config().coalesce_input
+            && !sink.coalesce_input()
+            && sink.may_coalesce_later();
         Ok(Self {
+            coalesce_later,
             source_local,
             slots: tokio::sync::Mutex::new(Slots { slots, metrics }),
             stack: Vec::new(),
@@ -1086,6 +1093,18 @@ impl Driver {
             }
             self.settle_credit();
             self.metrics(k).input(rows);
+            if self.coalesce_later {
+                let slots = self.slots.get_mut();
+                let now = slots
+                    .slot(k)?
+                    .local
+                    .as_ref()
+                    .is_some_and(|l| sink.coalesce_input_now(l));
+                if now {
+                    self.coalesce_later = false;
+                    start_coalescing(&run, &mut slots.slots);
+                }
+            }
             return Ok(match status {
                 SinkStatus::Finished => true,
                 SinkStatus::Blocked(space) => {
@@ -1187,11 +1206,18 @@ impl Driver {
 /// ignores the source positions it is told, so rows held past a position report are harmless). None under
 /// `krishiv.exec.coalesceInput=false`.
 fn coalescers(run: &PipelineRun, slots: &mut [Slot]) {
+    let config = run.query.config();
+    if config.coalesce_input && run.pipeline.sink.1.coalesce_input() {
+        start_coalescing(run, slots);
+    }
+}
+
+/// Gives the sink and each operator that asks a coalescer (see
+/// [`coalescers`]); also when a driver's sink
+/// [allows it later](crate::operator::Sink::coalesce_input_now).
+fn start_coalescing(run: &PipelineRun, slots: &mut [Slot]) {
     let p = &run.pipeline;
     let config = run.query.config();
-    if !config.coalesce_input || !p.sink.1.coalesce_input() {
-        return;
-    }
     let wants = p
         .operators
         .iter()

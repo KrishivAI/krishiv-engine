@@ -76,6 +76,9 @@ pub(crate) struct SortedRuns {
     rows: AtomicU64,
     fallbacks: AtomicU64,
     outside: AtomicU64,
+    /// Drivers that left the run path after [`LEAVE_AFTER`] morsels with no
+    /// run committed.
+    left: AtomicU64,
     /// Files the held rows' hook wrote.
     held_spills: AtomicU64,
     /// Batches taken part-way and then retried (tests only read it).
@@ -95,6 +98,7 @@ impl SortedRuns {
             rows: AtomicU64::new(0),
             fallbacks: AtomicU64::new(0),
             outside: AtomicU64::new(0),
+            left: AtomicU64::new(0),
             held_spills: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
             waited: AtomicU64::new(0),
@@ -128,6 +132,7 @@ impl SortedRuns {
             ("sorted_rows", l(&self.rows)),
             ("sorted_fallback_morsels", l(&self.fallbacks)),
             ("sorted_out_of_bounds", l(&self.outside)),
+            ("sorted_drivers_left", l(&self.left)),
             ("sorted_held_spills", l(&self.held_spills)),
         ]);
         let text = match (self.latch.get(), self.cell.refusal()) {
@@ -178,7 +183,18 @@ pub(super) struct Runs {
     ended: bool,
     /// A batch taken part-way: the driver retries it after `NeedMemory`.
     stage: Option<Stage>,
+    /// Runs this driver committed.
+    committed: u64,
+    /// Morsels of this driver that ended after a batch.
+    morsels: u32,
+    /// A batch of the current morsel was taken.
+    taken: bool,
 }
+
+/// Ended morsels with no run committed after which a driver leaves the run
+/// path: one may fall back by chance (a weighted batch), two in a row say
+/// the layout gives the driver no runs.
+const LEAVE_AFTER: u32 = 2;
 
 /// What is left of a batch whose run rows are applied.
 struct Stage {
@@ -202,6 +218,9 @@ impl Runs {
             fell_back: false,
             ended: false,
             stage: None,
+            committed: 0,
+            morsels: 0,
+            taken: false,
         })
     }
 
@@ -459,6 +478,19 @@ impl HashAggregate {
                         return Ok(status);
                     }
                     let runs = l.runs.as_mut().ok_or_else(no_runs)?;
+                    // The first position comes before any batch.
+                    if std::mem::take(&mut runs.taken) {
+                        runs.morsels += 1;
+                    }
+                    if runs.committed == 0 && runs.morsels >= LEAVE_AFTER {
+                        // No run committed in the driver's morsels so far
+                        // (they fell back: row groups not sorted inside, or
+                        // a filter left no interior key): the driver leaves
+                        // the run path for the rest of its input, which it
+                        // may then coalesce again (step0 §6, adv1).
+                        self.leave_runs(l)?;
+                        return self.apply_hash(&input, l);
+                    }
                     runs.ended = false;
                     runs.last = None;
                     runs.fell_back = false;
@@ -480,6 +512,7 @@ impl HashAggregate {
         l: &mut Local,
     ) -> Result<Option<SinkStatus>> {
         let runs = l.runs.as_mut().ok_or_else(no_runs)?;
+        runs.taken = true;
         let ranges = sorted.ranges().ok_or_else(no_runs)?;
         let weighted = !matches!(input.weights(), Weights::Const(1));
         if weighted || runs.fell_back {
@@ -669,6 +702,7 @@ impl HashAggregate {
         runs.accs = accs;
         runs.keys.drain(..n);
         runs.maxes.drain(..n);
+        runs.committed += n as u64;
         let size = runs.memory_size();
         if size < runs.reservation.size() {
             runs.reservation.shrink(runs.reservation.size() - size);
@@ -745,6 +779,26 @@ impl HashAggregate {
             }
         }
         Ok(())
+    }
+
+    /// Drops this driver's run table, which holds no pending run (its
+    /// morsel ended and committed them): its later input takes the hash path only, and
+    /// [`coalesce_input_now`](crate::operator::Sink::coalesce_input_now)
+    /// tells the driver so.
+    fn leave_runs(&self, l: &mut Local) -> Result<()> {
+        if l.runs
+            .as_ref()
+            .is_some_and(|r| !r.keys.is_empty() || r.stage.is_some())
+        {
+            return Err(internal(
+                "HashAggregate: leaving the run path with runs pending".to_owned(),
+            ));
+        }
+        l.runs = None;
+        if let Some(s) = &self.sorted {
+            s.left.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+        self.publish_spillable(l)
     }
 
     /// At the input's end: the pending runs commit (the morsel ended), or

@@ -13,7 +13,7 @@ Sort [s_suppkey#18 ASC NULLS FIRST]
                :  +- Project [l_suppkey#2 AS supplier_no#16, sum((l_extendedprice#5 * (1 - l_discount#6)))#4611686018427387919 AS total_revenue#17] (ids +30)
                :     +- HashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))], sorted runs candidate: [l_suppkey#2]
                :        +- Exchange hashpartitioning(l_suppkey#2)
-               :           +- PartialHashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))], sorted runs candidate: [l_suppkey#2]
+               :           +- PartialHashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))]
                :              +- Project [l_suppkey#2, (l_extendedprice#5 * (1 - l_discount#6))]
                :                 +- Project [l_suppkey#2, l_extendedprice#5, l_discount#6]
                :                    +- Filter ((l_shipdate#10 >= DATE '1996-01-01') and (l_shipdate#10 < DATE '1996-04-01'))
@@ -28,7 +28,7 @@ Sort [s_suppkey#18 ASC NULLS FIRST]
                                     +- Project [l_suppkey#2 AS supplier_no#16, sum((l_extendedprice#5 * (1 - l_discount#6)))#4611686018427387935 AS total_revenue#17] (ids +30)
                                        +- HashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))], sorted runs candidate: [l_suppkey#2]
                                           +- Exchange hashpartitioning(l_suppkey#2)
-                                             +- PartialHashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))], sorted runs candidate: [l_suppkey#2]
+                                             +- PartialHashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))]
                                                 +- Project [l_suppkey#2, (l_extendedprice#5 * (1 - l_discount#6))]
                                                    +- Project [l_suppkey#2, l_extendedprice#5, l_discount#6]
                                                       +- Filter ((l_shipdate#10 >= DATE '1996-01-01') and (l_shipdate#10 < DATE '1996-04-01'))
