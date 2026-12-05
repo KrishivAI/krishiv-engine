@@ -33,7 +33,7 @@ use krishiv_common::error::{InvalidSaveMode, PathAlreadyExists};
 use object_store::path::Path;
 
 use crate::commit_log::{AddedFile, CommitLog, CommitMode, Keyed, LOG_DIR, LogEntry};
-use crate::error::Result;
+use crate::error::{Result, internal};
 use crate::format::FileFormat;
 use crate::io::{IoContext, StoreId};
 use crate::options::FormatOptions;
@@ -86,6 +86,9 @@ pub struct DirectoryWrite {
     /// Whether an overwrite replaces only the partition directories the
     /// write produced (`DYNAMIC`) rather than the whole directory.
     dynamic: bool,
+    /// The partition directory a static `INSERT OVERWRITE ... PARTITION` empties: everything under
+    /// it is replaced, whether or not the write produced a file there.
+    under: Option<Path>,
     /// The objects an overwrite replaces, listed at the start (empty for
     /// a `DYNAMIC` overwrite, which lists what it wrote at commit time).
     replaced: Vec<Path>,
@@ -194,6 +197,7 @@ impl DirectoryWrite {
             dir,
             job_uuid: job_uuid.into(),
             dynamic: dynamic_overwrite && matches!(mode, SaveMode::Overwrite),
+            under: None,
             replaced,
             max_attempt: AtomicU32::new(0),
             partitioned: false,
@@ -451,6 +455,26 @@ impl DirectoryWrite {
         self
     }
 
+    /// This write, begun as a dynamic overwrite, replacing everything under `relative` (an
+    /// escaped `col=value/...` directory below the root) and nothing else.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when `relative` is no path.
+    pub fn replacing_under(mut self, relative: &str) -> Result<Self> {
+        let base = self.dir.as_ref();
+        let full = if base.is_empty() {
+            relative.to_owned()
+        } else {
+            format!("{base}/{relative}")
+        };
+        // Parsed, never joined: joining would encode Spark's `%`-escapes again.
+        self.under = Some(
+            Path::parse(&full)
+                .map_err(|e| internal(format!("invalid partition path {full:?}: {e}")))?,
+        );
+        Ok(self)
+    }
+
     /// The writer options of task `task` (no `maxRecordsPerFile`, no
     /// target size, unpartitioned: set them on the result).
     #[must_use]
@@ -521,22 +545,45 @@ impl DirectoryWrite {
         if observed > 0 {
             self.delete_orphans(io, &new).await?;
         }
-        let replaced = if self.dynamic {
-            self.dynamic_replaced(io, &files).await?
+        let listed = if let Some(under) = &self.under {
+            io.list(&self.store, under)
+                .await
+                .map(|l| l.into_iter().map(|m| m.location).collect())
+        } else if self.dynamic {
+            self.dynamic_replaced(io, &files).await
         } else {
-            self.replaced.clone()
+            Ok(self.replaced.clone())
+        };
+        let replaced = match listed {
+            Ok(replaced) => replaced,
+            Err(e) => {
+                // Nothing is published yet, and the new files sit at their final paths: remove them
+                // so that a reader never sees them beside the old files the overwrite did not replace.
+                self.delete_new_files(io, &files).await;
+                return Err(e);
+            }
         };
         // A logged overwrite replaces only what its base snapshot shows: another writer's task files
         // (written, not yet committed) are never in it, so a concurrent append's files survive it. The unlogged-file sweep can still take an append's files older than
         // its grace; that append's commit is then refused (`refuse_if_files_swept`).
+        // A static partition overwrite (`under`) empties its directory as Spark does: the hidden files
+        // there (checksums, markers) go too, though the log never lists them (they stay out of its
+        // `remove`). Other partitions' hidden files are never listed here.
+        let mut hidden_under: Vec<Path> = Vec::new();
         let replaced: Vec<Path> = match &self.log {
             Some(state) => {
                 let visible: std::collections::HashSet<&str> =
                     state.visible.iter().map(String::as_str).collect();
-                replaced
-                    .into_iter()
-                    .filter(|p| visible.contains(self.relative(p).as_str()))
-                    .collect()
+                let mut kept = Vec::new();
+                for p in replaced {
+                    let rel = self.relative(&p);
+                    if visible.contains(rel.as_str()) {
+                        kept.push(p);
+                    } else if self.under.is_some() && is_old_hidden(&rel) {
+                        hidden_under.push(p);
+                    }
+                }
+                kept
             }
             None => replaced,
         };
@@ -646,6 +693,7 @@ impl DirectoryWrite {
         let deletes: Vec<_> = replaced
             .iter()
             .chain(swept)
+            .chain(&hidden_under)
             .filter(|p| !new.contains(p))
             .map(|p| io.delete(&self.store, p))
             .collect();
@@ -707,6 +755,19 @@ impl DirectoryWrite {
             .try_collect::<Vec<()>>()
             .await?;
         Ok(())
+    }
+
+    /// Best effort: deletes the files this write produced, after a failure before anything is
+    /// published. A delete that fails leaves the file to the next overwrite or orphan sweep.
+    async fn delete_new_files(&self, io: &IoContext, files: &[WrittenFileInfo]) {
+        let deletes: Vec<_> = files
+            .iter()
+            .map(|f| io.delete(&self.store, &f.path))
+            .collect();
+        let _ = futures::stream::iter(deletes)
+            .buffer_unordered(PARALLEL_DELETES)
+            .collect::<Vec<_>>()
+            .await;
     }
 
     /// The old objects a dynamic overwrite replaces: everything already
