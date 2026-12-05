@@ -180,8 +180,9 @@ impl Feed {
 /// Memory for one line and what is built from it, taken before it is built:
 /// a line that needs more than the room reserved so far is held, and the
 /// room grows to exactly its need (the longest line so far), so lines no
-/// longer than an earlier one do not ask the pool again. The held line is inside the room, so a
-/// reader's `buffered_bytes` adds [`Self::room`] and not the line.
+/// longer than an earlier one do not ask the pool again. The held line is
+/// inside the room, so a reader's `buffered_bytes` adds [`Self::room`] and
+/// not the line.
 #[derive(Debug, Default)]
 pub(crate) struct LineRoom {
     held: Option<(Vec<u8>, u64)>,

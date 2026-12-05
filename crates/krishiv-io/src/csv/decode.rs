@@ -458,14 +458,13 @@ fn skip_bare(o: &CsvOptions, bytes: &[u8], first: bool) -> bool {
 /// takes UTF-8 bytes without a copy) and its tokens (at most the text,
 /// beside the `columns` token slots).
 fn line_built(charset: Charset, bytes: &[u8], columns: usize) -> usize {
-    let text = charset.decoded_len(bytes);
-    let copies = if charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok() {
-        1
+    // A valid UTF-8 line is checked once here and is its own text.
+    let text = if charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok() {
+        bytes.len()
     } else {
-        2
+        charset.decoded_len(bytes).saturating_mul(2)
     };
-    text.saturating_mul(copies)
-        .saturating_add(columns.saturating_mul(size_of::<Token>()))
+    text.saturating_add(columns.saturating_mul(size_of::<Token>()))
 }
 
 /// A line's text: the bytes themselves when they are UTF-8 in a UTF-8 file

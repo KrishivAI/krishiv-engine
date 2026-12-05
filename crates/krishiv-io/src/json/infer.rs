@@ -270,7 +270,7 @@ impl Infer<'_> {
                 NumberDecimal::Decimal(p, s) => Ty::Decimal(p, s),
                 NumberDecimal::Double => Ty::Double,
             },
-            JVal::Object(fields, _) => self.object(fields)?,
+            JVal::Object(fields, ..) => self.object(fields)?,
             JVal::Array(items, _) => self.array(items)?,
         })
     }

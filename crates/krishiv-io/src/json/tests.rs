@@ -332,10 +332,12 @@ fn tokenizer_reads_flat_values() {
     );
     // Nested values carry their members and their span in the record.
     let line = r#"{"n":null,"t":true,"f":false,"i":-12,"d":1.5e3,"s":"a\"b\\c\/d\be\ff\ng\rh\ti","u":"é☃","e":{},"a":[1],"z":{} }"#;
-    assert!(matches!(&o.fields[7].1, JVal::Object(m, sp) if m.is_empty() && sp.text(line) == "{}"));
+    assert!(
+        matches!(&o.fields[7].1, JVal::Object(m, sp, _) if m.is_empty() && sp.text(line) == "{}")
+    );
     assert!(matches!(&o.fields[8].1, JVal::Array(items, sp)
         if items == &[JVal::Num("1".to_owned(), false)] && sp.text(line) == "[1]"));
-    assert!(matches!(&o.fields[9].1, JVal::Object(m, _) if m.is_empty()));
+    assert!(matches!(&o.fields[9].1, JVal::Object(m, ..) if m.is_empty()));
     // Surrogate pairs and lone surrogates.
     let top = parse_line(r#"{"s":"Aß𝄞"}"#, s).expect("surrogates");
     let Top::Object(o) = top else {

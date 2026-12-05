@@ -57,13 +57,18 @@ pub(crate) enum JVal {
     /// An object: its members as written (duplicates included: a struct
     /// takes the last, a map keeps every one, as Spark does) and where its
     /// text is in the record (a string column holds that text exactly as
-    /// written, as Spark's exact string parsing does).
-    Object(Vec<(String, JVal)>, Span),
+    /// written, as Spark's exact string parsing does), and the lone
+    /// surrogates of its member names, when one holds any.
+    Object(Vec<(String, JVal)>, Span, Option<Box<NameLone>>),
     /// An array: its elements and where its text is in the record.
     Array(Vec<JVal>, Span),
     /// A string Jackson cannot decode.
     Broken(Broken),
 }
+
+/// The lone surrogates of an object's member names read as `?`: each such
+/// member's index and its name's [`Lone::units`].
+pub(crate) type NameLone = Vec<(usize, Box<[(usize, u32)]>)>;
 
 /// The lone surrogates of a string read as `?`.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,7 +105,7 @@ impl JVal {
     fn broken(&self, surrogates: bool) -> bool {
         match self {
             Self::Broken(how) => surrogates || *how != Broken::Surrogate,
-            Self::Object(fields, _) => fields.iter().any(|(_, v)| v.broken(surrogates)),
+            Self::Object(fields, ..) => fields.iter().any(|(_, v)| v.broken(surrogates)),
             Self::Array(items, _) => items.iter().any(|v| v.broken(surrogates)),
             _ => false,
         }
@@ -110,7 +115,7 @@ impl JVal {
     fn stray_quote(&self) -> bool {
         match self {
             Self::Broken(how) => *how == Broken::Quote,
-            Self::Object(fields, _) => fields.iter().any(|(_, v)| v.stray_quote()),
+            Self::Object(fields, ..) => fields.iter().any(|(_, v)| v.stray_quote()),
             Self::Array(items, _) => items.iter().any(Self::stray_quote),
             _ => false,
         }
@@ -120,7 +125,7 @@ impl JVal {
     fn item_quote(&self) -> bool {
         match self {
             Self::Broken(how) => *how == Broken::ItemQuote,
-            Self::Object(fields, _) => fields.iter().any(|(_, v)| v.item_quote()),
+            Self::Object(fields, ..) => fields.iter().any(|(_, v)| v.item_quote()),
             Self::Array(items, _) => items.iter().any(Self::item_quote),
             _ => false,
         }
@@ -796,26 +801,34 @@ fn parse_scalar(c: &mut Cur<'_>, text: &str) -> Result<JVal, Reason> {
 
 /// An open container of [`parse_value`]'s explicit stack.
 enum Frame {
-    /// An object: its start, its members so far and the name of the member
-    /// whose value is being parsed.
+    /// An object: its start, its members so far, the lone surrogates of
+    /// their names and the name of the member whose value is being parsed.
     Object {
         start: usize,
         fields: Vec<(String, JVal)>,
-        name: String,
+        lone: Option<Box<NameLone>>,
+        name: Name,
     },
     /// An array: its start and its elements so far.
     Array { start: usize, items: Vec<JVal> },
 }
 
+/// A member name and where it holds a `?` for a lone surrogate (see
+/// [`Lone::units`]; empty when it holds none).
+type Name = (String, Box<[(usize, u32)]>);
+
 /// The name and colon of an object member (the cursor is before the name).
-fn member_name(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
+fn member_name(c: &mut Cur<'_>, text: &str) -> Result<Name, Reason> {
+    // An unquoted name reads no string: no units of a string before it.
+    c.lone.clear();
     let name = parse_name(c, text)?;
+    let units = std::mem::take(&mut c.lone).into_boxed_slice();
     c.skip_gap();
     if c.at() != Some(b':') {
         return Err("expected a colon");
     }
     c.pos += 1;
-    Ok(name)
+    Ok((name, units))
 }
 
 /// One value starting at `c.pos`, inside `outer` open containers (the
@@ -843,7 +856,7 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
                         end: c.pos - c.base,
                     };
                     if open == b'{' {
-                        JVal::Object(Vec::new(), span)
+                        JVal::Object(Vec::new(), span, None)
                     } else {
                         JVal::Array(Vec::new(), span)
                     }
@@ -852,6 +865,7 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
                         Frame::Object {
                             start,
                             fields: Vec::new(),
+                            lone: None,
                             name: member_name(c, text)?,
                         }
                     } else {
@@ -872,8 +886,14 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
                 return Ok(value);
             };
             match top {
-                Frame::Object { fields, name, .. } => {
-                    fields.push((std::mem::take(name), value));
+                Frame::Object {
+                    fields, lone, name, ..
+                } => {
+                    let (name, units) = std::mem::take(name);
+                    if !units.is_empty() {
+                        lone.get_or_insert_default().push((fields.len(), units));
+                    }
+                    fields.push((name, value));
                 }
                 Frame::Array { items, .. } => items.push(value),
             }
@@ -907,9 +927,12 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
                     c.pos += 1;
                     let end = c.pos - c.base;
                     value = match stack.pop() {
-                        Some(Frame::Object { start, fields, .. }) => {
-                            JVal::Object(fields, Span { start, end })
-                        }
+                        Some(Frame::Object {
+                            start,
+                            fields,
+                            lone,
+                            ..
+                        }) => JVal::Object(fields, Span { start, end }, lone),
                         Some(Frame::Array { start, items }) => {
                             JVal::Array(items, Span { start, end })
                         }
@@ -959,7 +982,7 @@ fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
         return Ok(JObject { fields });
     }
     loop {
-        let name = member_name(c, text)?;
+        let (name, _) = member_name(c, text)?;
         let mut value = parse_value(c, text, 1)?;
         c.skip_gap();
         // The closing quote of a member that failed at its last character:
@@ -1472,7 +1495,7 @@ impl JsonDecoder {
                     // record malformed, with no rows; Spark's cause is
                     // `INVALID_JSON_ROOT_FIELD` for `null`, unclassified
                     // otherwise.
-                    let JVal::Object(fields, _) = item else {
+                    let JVal::Object(fields, ..) = item else {
                         return self.malformed(raw, root_cause(item));
                     };
                     let Some((vals, b)) = self.row(fields, text)? else {

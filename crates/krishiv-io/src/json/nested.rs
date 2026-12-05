@@ -176,7 +176,7 @@ impl JsonConverter<'_> {
                     }
                 }
             }
-            (Shape::Struct(fields, index), JVal::Object(members, _)) => {
+            (Shape::Struct(fields, index), JVal::Object(members, ..)) => {
                 self.object(fields, index, members, record)
             }
             (Shape::List(element), JVal::Array(items, _)) => {
@@ -197,7 +197,7 @@ impl JsonConverter<'_> {
                     None => Ok(NVal::List(out)),
                 }
             }
-            (Shape::Map(value), JVal::Object(members, _)) => {
+            (Shape::Map(value), JVal::Object(members, ..)) => {
                 let mut out = Vec::with_capacity(members.len());
                 let mut bad = None;
                 for (k, item) in members {

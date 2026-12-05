@@ -158,6 +158,18 @@ fn a_broken_string_inside_a_compact_string_column_is_as_spark_3_5_reads_it() {
         (r#"{"a":1,"b":["\ud800",2]}"#, r#"["\uD800",2]"#),
         (r#"{"a":1,"b":"\ud800"}"#, "?"),
         (r#"{"a":1,"b":{"x":"ok"}}"#, r#"{"x":"ok"}"#),
+        // A lone surrogate in a member name is written as its escape too
+        // (Spark 3.5.10 run: `nestkey.py` in perf4-jfu-probe).
+        (r#"{"a":1,"b":{"\ud800":1}}"#, r#"{"\uD800":1}"#),
+        (r#"{"a":1,"b":{"a\ud800b":"x"}}"#, r#"{"a\uD800b":"x"}"#),
+        (
+            r#"{"a":1,"b":[{"\udc00":"\ud800"}]}"#,
+            r#"[{"\uDC00":"\uD800"}]"#,
+        ),
+        (
+            r#"{"a":1,"b":{"ok":1,"\ud800":{"c\udc00":2},"x\ud801":3}}"#,
+            r#"{"ok":1,"\uD800":{"c\uDC00":2},"x\uD801":3}"#,
+        ),
     ] {
         assert_eq!(
             b_of(json.as_bytes(), false).as_deref(),

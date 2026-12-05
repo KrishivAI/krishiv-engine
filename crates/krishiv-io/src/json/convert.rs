@@ -119,7 +119,7 @@ impl JsonConverter<'_> {
             }
             (Kind::Str, JVal::Bool(b)) => Val::Text(b.to_string()),
             (Kind::Str, JVal::Num(t, _)) => Val::Text(t.clone()),
-            (Kind::Str, JVal::Object(_, span) | JVal::Array(_, span)) => {
+            (Kind::Str, JVal::Object(_, span, _) | JVal::Array(_, span)) => {
                 Val::Text(span.text(record).to_owned())
             }
             (Kind::Bin, JVal::Str(s, _)) => Val::Bytes(decode_base64(s).ok_or_else(bad)?),
@@ -261,13 +261,15 @@ fn push_compact(v: &JVal, out: &mut String) {
         JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         JVal::Num(t, is_float) => push_json_number(t, *is_float, out),
         JVal::Str(s, lone) => push_string(s, lone.as_ref().map_or(&[], |l| &l.units), out),
-        JVal::Object(fields, _) => {
+        JVal::Object(fields, _, lone) => {
+            let mut lone = lone.iter().flat_map(|l| l.iter()).peekable();
             out.push('{');
             for (i, (name, v)) in fields.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
-                push_string(name, &[], out);
+                let units = lone.next_if(|(at, _)| *at == i).map_or(&[][..], |(_, u)| u);
+                push_string(name, units, out);
                 out.push(':');
                 push_compact(v, out);
             }
@@ -306,7 +308,7 @@ fn push_string(s: &str, lone: &[(usize, u32)], out: &mut String) {
             '\t' => out.push_str("\\t"),
             '\0'..' ' | '\u{10000}'.. => {
                 for unit in c.encode_utf16(&mut [0; 2]) {
-                    out.push_str(&format!("\\u{unit:04X}"));
+                    let _ = write!(out, "\\u{unit:04X}");
                 }
             }
             c => out.push(c),
@@ -323,7 +325,7 @@ fn scalar_text(v: &JVal, record: &str) -> String {
         JVal::Bool(b) => b.to_string(),
         JVal::Num(t, _) => t.clone(),
         JVal::Str(s, _) => s.clone(),
-        JVal::Object(_, span) | JVal::Array(_, span) => span.text(record).to_owned(),
+        JVal::Object(_, span, _) | JVal::Array(_, span) => span.text(record).to_owned(),
     }
 }
 

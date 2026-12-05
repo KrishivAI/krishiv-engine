@@ -137,6 +137,7 @@ fn a_lone_surrogate_in_a_value_reads_as_a_question_mark() {
         "{\"\\ud800\":1}\n",
         "{\"n\":\"\\ud83d\\ude00\"}\n",
         "{\"n\":\"\\ud800\\u0041\\ud800x\\ud800\\ud83d\\ude00\"}\n",
+        "{\"n\":{\"a\\ud800b\":\"x\"}}\n",
     );
     let schema = ddl("n string, _corrupt_record string");
     let got = read(
@@ -156,6 +157,9 @@ fn a_lone_surrogate_in_a_value_reads_as_a_question_mark() {
             vec![None, Some("{\"\\ud800\":1}".to_owned())],
             value("\u{1f600}"),
             value("?A?x?\u{1f600}"),
+            // So does one in a nested name, under exact strings on and off
+            // (Spark 4.2.1 run: `nestkey.py` in perf4-jfu-probe).
+            vec![None, Some("{\"n\":{\"a\\ud800b\":\"x\"}}".to_owned())],
         ]
     );
 }

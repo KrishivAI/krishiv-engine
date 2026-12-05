@@ -156,7 +156,7 @@ pub(crate) fn record<'s>(
 /// Appends a value's tokens.
 fn flatten<'v>(v: &'v JVal, out: &mut Vec<Tok<'v>>) {
     match v {
-        JVal::Object(fields, _) => {
+        JVal::Object(fields, ..) => {
             out.push(Tok::Start(true));
             for (name, v) in fields {
                 out.push(Tok::Name(name));
