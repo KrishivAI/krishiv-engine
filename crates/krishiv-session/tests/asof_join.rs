@@ -145,12 +145,11 @@ fn a_residual_raising_on_sparks_stopping_row_raises() {
     }
 }
 
-/// Known divergence: forward, a residual that raises only on a right row past the one that ends
-/// Spark's scan. Spark 4.3.0 (`local[1]`, 2026-12-03) never evaluates it there and returns `1|2`
-/// (`l.id`, the match's `r.t`) for all three; Krishiv evaluates the residual a batch of pairs at a
-/// time and raises. When the merge stops at Spark's row, these assertions flip to `["1|2"]`.
+/// Forward, a residual that raises only on a right row past the one that ends Spark's scan:
+/// Spark 4.3.0 (`local[1]`, 2026-12-03 and 2026-12-05) never evaluates it there and returns `1|2`
+/// (`l.id`, the match's `r.t`) for all three; the merge evaluates no pair past that row either.
 #[test]
-fn a_residual_raising_past_sparks_stopping_row_diverges() {
+fn a_residual_raising_past_sparks_stopping_row_does_not_raise() {
     let s = session();
     for (cmp, right) in [
         ("<=", "(2, 1), (3, 1), (4, 0)"),
@@ -162,7 +161,30 @@ fn a_residual_raising_past_sparks_stopping_row_diverges() {
              ASOF JOIN VALUES {right} AS r(t, v) \
              MATCH_CONDITION (l.t {cmp} r.t) ON 10 / (r.v * l.id) > 0"
         );
-        assert_eq!(error(&s, &sql), "DIVIDE_BY_ZERO", "{sql}");
+        assert_eq!(rows(&s, &sql), ["1|2"], "{sql}");
+    }
+}
+
+/// The match is the last pair of a batch of residual pairs (1,024: right rows 2 to 1025), so
+/// Spark's stopping row (1026) is in the next batch: a `v = 0` there raises, one row later it
+/// does not. Spark 4.3.0 (`local[1]`, 2026-12-05): `DIVIDE_BY_ZERO` for 1026 (`<=` and `<`),
+/// `1|1025` for 1027 and 2500.
+#[test]
+fn sparks_stopping_row_in_the_next_pair_batch() {
+    let s = session();
+    let sql = |zero: u32, cmp: &str| {
+        format!(
+            "SELECT l.id, r.t FROM VALUES (1, 1) AS l(id, t) ASOF JOIN \
+             (SELECT CAST(id AS INT) AS t, CASE WHEN id = {zero} THEN 0 ELSE 1 END AS v \
+             FROM range(2, 3000)) r \
+             MATCH_CONDITION (l.t {cmp} r.t) ON r.t + l.id >= 1026 AND 10 / (r.v * l.id) > 0"
+        )
+    };
+    for cmp in ["<=", "<"] {
+        assert_eq!(error(&s, &sql(1026, cmp)), "DIVIDE_BY_ZERO", "{cmp}");
+    }
+    for zero in [1027, 2500] {
+        assert_eq!(rows(&s, &sql(zero, "<=")), ["1|1025"], "{zero}");
     }
 }
 
