@@ -1344,6 +1344,55 @@ fn dataframe_reference_below_a_union_on_3_5() {
     );
 }
 
+/// A filter or sort that reads a DataFrame column a projection below dropped gets it back, as a
+/// name does (`ResolveMissingReferences`), and the result keeps the projection's columns. Spark
+/// 3.5.7 Connect: `a.select(a["id"]).filter(a["x"] > 10)` and `.select(a["id"])` over it are
+/// `[(1,)]`, `.sort(a["x"])` orders by it; `.select(a["x"])` is still
+/// `MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT`. Spark 4.0.5 Connect: the filter
+/// also `[(1)]`.
+#[test]
+fn a_filter_or_sort_widens_for_a_dataframe_column() {
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_2] {
+        let mut ctx = ctx();
+        ctx.profile = profile;
+        let kept = || with_id(df("t", 7).project(vec![col("a", 7)]), 8);
+        let filtered = kept().filter(gt(col("b", 7), int(10)));
+        let r = run(filtered.clone(), &ctx).unwrap();
+        let names: Vec<_> = r.output.iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names, ["a"], "{profile:?}");
+        let r = run(filtered.project(vec![col("a", 7)]), &ctx).unwrap();
+        assert_eq!(r.output.len(), 1, "{profile:?}");
+        let sorted = kept().sort(vec![crate::SortOrder::asc(col("b", 7))]);
+        let r = run(sorted, &ctx).unwrap();
+        let names: Vec<_> = r.output.iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names, ["a"], "{profile:?}");
+        // A projection does not widen.
+        let r = run(kept().project(vec![col("b", 7)]), &ctx);
+        let want = if profile == SparkProfile::V3_5 {
+            "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+        } else {
+            "CANNOT_RESOLVE_DATAFRAME_COLUMN"
+        };
+        assert_eq!(class(&r), want, "{profile:?}");
+        // A column the DataFrame never had stays unresolved.
+        let r = run(kept().filter(gt(col("zz", 7), int(10))), &ctx);
+        assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
+        // Over an aggregate only its grouping columns come back: Spark 3.5.7 Connect
+        // `a.groupBy(a["id"]).count().filter(a["x"] > 1)` is `MISSING_ATTRIBUTES`. (Spark 4.2.1
+        // answers `UNRESOLVED_COLUMN.WITH_SUGGESTION` where Krishiv says
+        // `CANNOT_RESOLVE_DATAFRAME_COLUMN`, as before this change: queue-opus follow-up.)
+        if profile == SparkProfile::V3_5 {
+            let grouped = df("t", 7)
+                .aggregate(vec![col("a", 7)], vec![col("a", 7)])
+                .filter(gt(col("b", 7), int(1)));
+            assert_eq!(
+                class(&run(grouped, &ctx)),
+                "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+            );
+        }
+    }
+}
+
 /// A DataFrame star is all or nothing, and two inputs keeping it are ambiguous, from Spark 4.0
 /// (`resolveDataFrameStarRecursively` / `resolveDataFrameStarByPlanId`, v4.2.0 l. 698-724).
 /// Spark 4.0.5 Connect run: `df.select("id").select(df["*"])` and a union whose projection keeps

@@ -697,7 +697,15 @@ impl Resolver<'_> {
                 .collect();
             hits = pick(carriers(cx, id), &hidden);
         }
+        // A filter's or sort's retry: the columns a projection below
+        // dropped, which Spark adds back (`ResolveMissingReferences`).
         if hits.is_empty()
+            && let Some(extra) = cx.extra
+        {
+            hits = pick(carriers(cx, id), extra);
+        }
+        if hits.is_empty()
+            && !(cx.widens && cx.extra.is_none())
             && self.ctx.profile < crate::analyzer::SparkProfile::V4_0
             && let Some(err) = self.missing_on_3_5(id, name, cx, origin)
         {
