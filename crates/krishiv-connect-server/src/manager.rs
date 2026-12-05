@@ -69,7 +69,11 @@ use crate::udf::{FunctionStore, SessionPython, UdfHost};
 /// label what it records (its denials count under `Surface::of(transport)`).
 /// The profile is the one the manager's [`ProfileChoice`] picks for the new session, `None` for
 /// the factory's own (its base session's). A caller with `read_only` (ON-E1) gets a read-only
-/// session even from a factory that ignores the flag: the manager makes it one.
+/// session even from a factory that ignores the flag: the manager makes it one, a new session with
+/// the factory session's rights. The factory's own session is then dropped, so session-local
+/// state it set (settings, temporary views, registered functions) is not carried over and it
+/// leaves a closed row in `system.sessions`; read `caller.read_only` yourself and build a
+/// read-only session to keep that state.
 pub type SessionFactory = dyn Fn(&Authenticated, Transport, Option<SparkProfile>) -> Result<Session, KrishivError>
     + Send
     + Sync;

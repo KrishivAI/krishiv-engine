@@ -500,14 +500,21 @@ async fn a_path_read_is_refused() {
     .expect("the writable session writes the files");
     let by_sql = format!("parquet.`{}`", dir.display());
     assert_eq!(count(&run, &by_sql).await, 1);
-    refused(
-        execute(
-            &run,
-            sql_root(&format!("SELECT * FROM {by_sql}")),
-            Some("true"),
-        )
-        .await,
-        "a SQL read by path",
+    let by_sql_answer = execute(
+        &run,
+        sql_root(&format!("SELECT * FROM {by_sql}")),
+        Some("true"),
+    )
+    .await;
+    let message = by_sql_answer
+        .as_ref()
+        .err()
+        .map(|s| s.message().to_owned())
+        .unwrap_or_default();
+    refused(by_sql_answer, "a SQL read by path");
+    assert!(
+        message.contains("is of class READ, but it reads by path."),
+        "{message}"
     );
     let by_reader = root(RelType::Read(pb::Read {
         is_streaming: false,

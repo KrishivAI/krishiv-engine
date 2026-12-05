@@ -220,6 +220,24 @@ async fn set_session_options_changes_nothing() {
         .into_iter()
         .collect(),
     };
+    // Control: a writable session takes the same request (`catalog` is already `spark_catalog`, the
+    // one catalog there is), so an error the read-only session reports is its refusal.
+    let action = Action::new(SET_SESSION_OPTIONS, request.encode_to_vec());
+    let results: Vec<_> = h
+        .client
+        .do_action(asked(action, None, false))
+        .await
+        .expect("a writable set")
+        .into_inner()
+        .try_collect()
+        .await
+        .expect("results");
+    let result = SetSessionOptionsResult::decode(results[0].body.as_ref()).expect("result");
+    assert!(
+        result.errors.is_empty(),
+        "a writable session refused: {:?}",
+        result.errors
+    );
     let action = Action::new(SET_SESSION_OPTIONS, request.encode_to_vec());
     let answer = match h.client.do_action(asked(action, Some(&cookie), true)).await {
         Ok(response) => response.into_inner().try_collect::<Vec<_>>().await,

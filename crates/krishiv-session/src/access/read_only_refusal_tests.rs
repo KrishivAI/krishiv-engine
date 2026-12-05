@@ -4,6 +4,7 @@
 use krishiv_plan::analyzer::{Privilege, Securable, insufficient_permissions};
 use krishiv_sql::StatementClass;
 
+use super::read_only_statement;
 use crate::session::Session;
 
 /// The refusal names what to change: the privilege a read needs, or that it reads by path;
@@ -46,4 +47,36 @@ fn a_refused_read_says_why() {
         plain.contains("KRISHIV_INSUFFICIENT_PERMISSIONS"),
         "{plain}"
     );
+}
+
+/// The statement check before the policy (`authorize_statement`): a read that needs a privilege
+/// outside `Select` and `Browse` says which; no SQL statement reaches it today (review of
+/// ffce13d63), so its text is pinned here.
+#[test]
+fn a_read_needing_more_than_select_says_which() {
+    let text = |class, privileges: &[Privilege]| {
+        read_only_statement(class, privileges.iter().copied()).map_err(|e| e.to_string())
+    };
+    assert!(
+        text(
+            StatementClass::Read,
+            &[Privilege::Select, Privilege::Browse]
+        )
+        .is_ok()
+    );
+    let manage = text(
+        StatementClass::Read,
+        &[Privilege::Select, Privilege::Manage],
+    )
+    .unwrap_err();
+    assert!(
+        manage.contains("KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+        "{manage}"
+    );
+    assert!(
+        manage.contains("is of class READ, but it needs MANAGE."),
+        "{manage}"
+    );
+    let write = text(StatementClass::Write, &[]).unwrap_err();
+    assert!(write.contains("is of class WRITE."), "{write}");
 }

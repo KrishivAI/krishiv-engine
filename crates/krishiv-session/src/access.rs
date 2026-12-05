@@ -428,17 +428,12 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
         if self.state.read_only {
-            if class != StatementClass::Read {
-                return Err(statement_not_allowed(class.name().to_owned()));
-            }
-            if let Some(t) = required_targets(statement, &env.parser)
-                .iter()
-                .find(|t| !READ_ONLY_PRIVILEGES.contains(&t.privilege))
-            {
-                return Err(statement_not_allowed(read_but_needs(
-                    &t.privilege.to_string(),
-                )));
-            }
+            read_only_statement(
+                class,
+                required_targets(statement, &env.parser)
+                    .iter()
+                    .map(|t| t.privilege),
+            )?;
         }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
@@ -1530,6 +1525,24 @@ fn statement_not_allowed(class: String) -> KrishivError {
         statement_class: class,
     }
     .into()
+}
+
+/// Whether a read-only session may run a statement of `class` whose targets need `privileges`
+/// (ON-E1): only a `READ` whose every privilege is in [`READ_ONLY_PRIVILEGES`].
+///
+/// # Errors
+/// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming the class, or `READ, but it needs <privilege>`.
+fn read_only_statement(
+    class: StatementClass,
+    mut privileges: impl Iterator<Item = Privilege>,
+) -> Result<(), KrishivError> {
+    if class != StatementClass::Read {
+        return Err(statement_not_allowed(class.name().to_owned()));
+    }
+    match privileges.find(|p| !READ_ONLY_PRIVILEGES.contains(p)) {
+        Some(p) => Err(statement_not_allowed(read_but_needs(&p.to_string()))),
+        None => Ok(()),
+    }
 }
 
 /// `READ, but it needs <privilege>`: a read whose target needs a privilege outside
