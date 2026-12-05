@@ -74,7 +74,9 @@ fn length_checked(
         return Ok(value);
     };
     Ok(match DeclaredType::parse(declared) {
-        DeclaredType::Char(n) | DeclaredType::Varchar(n) => leaf(value, n, false),
+        DeclaredType::Char(n) | DeclaredType::Varchar(n) => {
+            leaf(value, n, false, &column.data_type)
+        }
         DeclaredType::Other => value,
         nested => match nested_check(value, &nested, &column.data_type, 0) {
             Some(c) => c,
@@ -88,19 +90,26 @@ fn length_checked(
     })
 }
 
-/// The check of one string: past the limit only trailing spaces may be cut, else the write fails.
-fn leaf(value: Column, n: i32, pad: bool) -> Column {
+/// The check of one string of type `ty` (the value is already cast to the column's type): past the limit only
+/// trailing spaces may be cut, else the write fails.
+fn leaf(value: Column, n: i32, pad: bool, ty: &DataType) -> Column {
     // At the largest length no string can be longer (a value holds fewer than 2^31 characters).
     let Some(past) = n.checked_add(1) else {
         return value;
     };
-    // The test runs on the value in `UTF8_BINARY` (an explicit collation, free at run time): only spaces may be cut,
-    // whatever the column's collation, and the cut value below keeps the column's own.
-    let binary = Column::new(Expr::new(ExprNode::Collate {
-        expr: Arc::new(value.expr.clone()),
-        collation: Collation::UTF8_BINARY,
-        name: "UTF8_BINARY".to_owned(),
-    }));
+    // The test runs on the value in `UTF8_BINARY`: only spaces may be cut, whatever the column's collation, and the
+    // cut value below keeps the column's own. A value without a collation (always so below the 4.2 profile, which
+    // refuses `COLLATE`) already compares as `UTF8_BINARY`, so only a collated one gets the explicit collation
+    // (free at run time).
+    let binary = if ty.contains_collation() {
+        Column::new(Expr::new(ExprNode::Collate {
+            expr: Arc::new(value.expr.clone()),
+            collation: Collation::UTF8_BINARY,
+            name: "UTF8_BINARY".to_owned(),
+        }))
+    } else {
+        value.clone()
+    };
     let tail = || call_function("substring", [binary.clone(), lit(past)]);
     let over = call_function("length", [tail()])
         .gt(lit(0))
@@ -133,8 +142,8 @@ fn nested_check(
         return Some(value);
     }
     match (declared, ty) {
-        (DeclaredType::Char(n), t) if t.is_string_type() => Some(leaf(value, *n, true)),
-        (DeclaredType::Varchar(n), t) if t.is_string_type() => Some(leaf(value, *n, false)),
+        (DeclaredType::Char(n), t) if t.is_string_type() => Some(leaf(value, *n, true, t)),
+        (DeclaredType::Varchar(n), t) if t.is_string_type() => Some(leaf(value, *n, false, t)),
         (DeclaredType::Struct(fields), DataType::Struct(st))
             if fields.len() == st.fields().len() =>
         {
@@ -295,6 +304,40 @@ mod tests {
         let mut changed = (*current).clone();
         changed.columns[0].nullable = false;
         store.replace_table_entry(&current, changed).unwrap();
+    }
+
+    /// The length check of a `CHAR` / `VARCHAR` write needs no `COLLATE` for a column without a collation, so a
+    /// write runs on the profiles before 4.2, which refuse `COLLATE` (Spark 3.5.9 / 4.0.5 / 4.1.4 `charvarchar.sql`:
+    /// `insert into char_tbl4 select c, c, v, c from str_view`); the over-long value still fails there.
+    #[test]
+    fn a_char_write_runs_on_a_profile_without_collations() {
+        for profile in [
+            krishiv_plan::analyzer::SparkProfile::V3_5,
+            krishiv_plan::analyzer::SparkProfile::V4_1,
+        ] {
+            let s = Session::builder().profile(profile).build().unwrap();
+            run(
+                &s,
+                "create table c4(c7 char(7), v varchar(6), s string) using parquet",
+            )
+            .unwrap();
+            run(
+                &s,
+                "insert into c4 values ('Net  ', 'Spa  ', 'x'), ('NetEase', 'Spark-', 'y')",
+            )
+            .unwrap();
+            let rows = block_on(async { s.sql("select count(*) from c4").await?.collect().await })
+                .unwrap();
+            let n = rows[0]
+                .column(0)
+                .as_any()
+                .downcast_ref::<arrow_array::Int64Array>()
+                .unwrap()
+                .value(0);
+            assert_eq!(n, 2, "{profile:?}");
+            let e = run(&s, "insert into c4 values ('NetEase!', 'x', 'z')").unwrap_err();
+            assert_eq!(e.error_class().name(), "EXCEED_LIMIT_LENGTH", "{profile:?}");
+        }
     }
 
     /// Spark 4.2.0 `TableOutputResolver.checkNullability` wraps the value in `AssertNotNull(value, colPath)`, whose
