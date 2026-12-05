@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
-use arrow_ipc::writer::StreamWriter;
+use arrow_ipc::writer::{
+    DictionaryTracker, IpcDataGenerator, IpcWriteContext, IpcWriteOptions, StreamWriter,
+    write_message,
+};
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use krishiv_types::batch::{Batch, Weights};
 
@@ -78,6 +81,10 @@ pub struct SpillWriter {
     window: u64,
     /// Bytes whose writeback was started.
     started: u64,
+    /// Scratch kept across frames: the LZ4 frame encoder (its block buffer
+    /// and hash table) and the ZSTD context. A new one per frame zero-fills
+    /// about 0.3 MB, which dominated small-frame spills.
+    ipc: IpcWriteContext,
     committed: bool,
     failed: bool,
 }
@@ -113,6 +120,7 @@ impl SpillWriter {
             max_read: 0,
             window,
             started: 0,
+            ipc: IpcWriteContext::default(),
             committed: false,
             failed: false,
         };
@@ -275,11 +283,18 @@ impl SpillWriter {
             .manager()
             .write_options()
             .map_err(|e| encode_error(&self.tmp, &e))?;
-        self.frame(kind, constant, decoded, |sink| {
-            let mut stream = StreamWriter::try_new_with_options(sink, &record.schema(), options)?;
-            stream.write(&record)?;
-            stream.finish()
-        })?;
+        if self.batches == 0 {
+            // Arrow's schema check (`StreamWriter` refuses what IPC cannot
+            // encode); the weighted schema only adds an `Int64` column.
+            StreamWriter::try_new_with_options(io::sink(), &self.schema, options.clone())
+                .map_err(|e| encode_error(&self.tmp, &e))?;
+        }
+        let mut ipc = std::mem::take(&mut self.ipc);
+        let result = self.frame(kind, constant, decoded, |sink| {
+            write_stream(sink, &record, &options, &mut ipc)
+        });
+        self.ipc = ipc;
+        result?;
         self.batches += 1;
         self.rows += batch.num_rows() as u64;
         self.drop_behind(false)
@@ -408,6 +423,34 @@ impl Drop for SpillWriter {
         }
     }
 }
+
+/// Writes `record` as one Arrow IPC stream (schema, dictionaries, the batch,
+/// end-of-stream), the same bytes as a fresh `StreamWriter`, but with the
+/// caller's `ctx`, so the codec state is reused across frames.
+fn write_stream<W: Write>(
+    mut out: W,
+    record: &RecordBatch,
+    options: &IpcWriteOptions,
+    ctx: &mut IpcWriteContext,
+) -> Result<(), ArrowError> {
+    let generator = IpcDataGenerator::default();
+    let mut tracker = DictionaryTracker::new(false);
+    let schema =
+        generator.schema_to_bytes_with_dictionary_tracker(&record.schema(), &mut tracker, options);
+    write_message(&mut out, schema, options)?;
+    let (dictionaries, batch) = generator.encode(record, &mut tracker, options, ctx)?;
+    for dictionary in dictionaries {
+        write_message(&mut out, dictionary, options)?;
+    }
+    write_message(&mut out, batch, options)?;
+    // `StreamWriter::finish`: the continuation marker and a zero length.
+    out.write_all(&EOS)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// End of an IPC stream (metadata V5; the format writes no other version).
+const EOS: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
 
 /// Set once a failed page-cache call was logged as a warning.
 static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -557,5 +600,87 @@ mod drop_behind_tests {
         // Later failures are logged at debug level only.
         advisory(tmp, Err(io::Error::from_raw_os_error(9)));
         assert!(WARNED.load(std::sync::atomic::Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod write_stream_tests {
+    use super::*;
+    use arrow_array::{DictionaryArray, Int32Array, Int64Array, StringArray, types::Int8Type};
+    use arrow_ipc::CompressionType;
+
+    fn batches() -> Vec<RecordBatch> {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Int64, true),
+            Field::new("s", DataType::Utf8, true),
+            Field::new(
+                "d",
+                DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8)),
+                true,
+            ),
+        ]));
+        let make = |n: usize| {
+            let ints: Int64Array = (0..n as i64).map(|i| (i % 7 != 0).then_some(i)).collect();
+            let strs: StringArray = (0..n).map(|i| Some(format!("row-{}", i % 13))).collect();
+            let dict: DictionaryArray<Int8Type> =
+                (0..n).map(|i| ["x", "yy", "zzz"][i % 3]).collect();
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(ints), Arc::new(strs), Arc::new(dict)],
+            )
+        };
+        let weighted = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("k", DataType::Int32, false),
+                Field::new(WEIGHT_COLUMN, DataType::Int64, false),
+            ])),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2, 3])),
+                Arc::new(Int64Array::from(vec![1, -1, 2])),
+            ],
+        );
+        [make(0), make(1), make(500), make(70_000), weighted]
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .unwrap_or_default()
+    }
+
+    fn stream_writer_bytes(
+        record: &RecordBatch,
+        options: &IpcWriteOptions,
+    ) -> Result<Vec<u8>, ArrowError> {
+        let mut out = Vec::new();
+        let mut stream =
+            StreamWriter::try_new_with_options(&mut out, &record.schema(), options.clone())?;
+        stream.write(record)?;
+        stream.finish()?;
+        drop(stream);
+        Ok(out)
+    }
+
+    #[test]
+    fn a_reused_context_writes_the_bytes_of_a_fresh_stream_writer() -> Result<(), ArrowError> {
+        let batches = batches();
+        assert_eq!(batches.len(), 5);
+        for codec in [
+            None,
+            Some(CompressionType::LZ4_FRAME),
+            Some(CompressionType::ZSTD),
+        ] {
+            let options = IpcWriteOptions::default().try_with_compression(codec)?;
+            let mut ctx = IpcWriteContext::default();
+            // Twice over, so later frames run with codec state left by earlier ones.
+            for record in batches.iter().chain(&batches) {
+                let mut ours = Vec::new();
+                write_stream(&mut ours, record, &options, &mut ctx)?;
+                assert_eq!(
+                    ours,
+                    stream_writer_bytes(record, &options)?,
+                    "{codec:?}, {} rows",
+                    record.num_rows()
+                );
+            }
+        }
+        Ok(())
     }
 }
