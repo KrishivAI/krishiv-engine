@@ -392,6 +392,12 @@ pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> St
             // print lower case.
             let text = if let FunctionId::PythonUdf { name, .. } = &f.id {
                 format!("{name}({})", kids.join(", "))
+            } else if matches!(f.id, FunctionId::Udf { .. })
+                && f.id.name().eq_ignore_ascii_case("spark_partition_id")
+            {
+                // Only the built-in is Spark's `SPARK_PARTITION_ID`; a
+                // session UDF of that name keeps the lower-case call name.
+                format!("{}({})", f.id.name().to_lowercase(), kids.join(", "))
             } else {
                 call(f.id.name(), op, f.distinct, kids, None, Some(&f.data_type))
             };
