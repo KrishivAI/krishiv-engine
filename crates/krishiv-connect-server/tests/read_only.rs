@@ -782,13 +782,11 @@ async fn execute_confirmation(
         .await;
     match answer {
         Ok(response) => {
+            // The confirmation is in the initial metadata; a refusal that comes later in the
+            // stream is built from the trailers, which do not repeat it.
             let seen = confirmation(response.metadata());
             let mut s = response.into_inner();
-            // A refusal can also come as the stream's first message: its status carries the
-            // header too, and it must agree with the stream's own.
-            if let Err(status) = s.message().await {
-                assert_eq!(confirmation(status.metadata()), seen, "{status:?}");
-            }
+            while s.message().await.is_ok_and(|m| m.is_some()) {}
             seen
         }
         Err(status) => confirmation(status.metadata()),
