@@ -38,6 +38,7 @@ mod options;
 mod parse;
 mod path;
 mod read;
+mod row_text;
 mod table;
 mod write;
 

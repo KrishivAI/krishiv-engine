@@ -134,8 +134,14 @@ pub fn read_json(
                 .into());
             }
             Err(Fault::Poison | Fault::Sealed) if fail_fast => {
+                let partial = JsonOptions {
+                    mode: ParseMode::Permissive,
+                    ..opts.clone()
+                };
+                let record = StringArray::from(vec![text]);
+                let row = read_json(&record, target, &partial, zone, query_start_micros)?;
                 return Err(MalformedRecordInParsingWithoutSuggestion {
-                    bad_record: text.to_owned(),
+                    bad_record: super::row_text::partial_row(&row),
                     fail_fast_mode: "FAILFAST".to_owned(),
                 }
                 .into());
