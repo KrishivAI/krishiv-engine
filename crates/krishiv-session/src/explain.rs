@@ -813,6 +813,11 @@ impl DataFrame {
                 out.push(CacheRelation {
                     hidden: cached.name.clone(),
                     columns,
+                    table: cached
+                        .label
+                        .as_deref()
+                        .unwrap_or("InMemoryTableScan")
+                        .to_owned(),
                     scan: match &cached.label {
                         Some(label) => format!("Scan In-memory table {label}"),
                         None => "InMemoryTableScan".to_owned(),
@@ -855,6 +860,8 @@ impl DataFrame {
 struct CacheRelation {
     hidden: String,
     scan: String,
+    /// How another node's detail names the cache.
+    table: String,
     /// The cached plan's output, as `name#id`.
     columns: Vec<String>,
     relation: ExplainNode,
@@ -862,39 +869,60 @@ struct CacheRelation {
 
 /// Names the physical scans of hidden cache snapshots as Spark does (`Scan In-memory table
 /// <name>`, or `InMemoryTableScan` for a cache without a name), with what they read as their
-/// detail and the cached plan under `InMemoryRelation`.
+/// detail and the cached plan under `InMemoryRelation`. Another node that names a snapshot (a
+/// join, in the runtime filter it sends into a cached side) keeps its name and shows the cache's.
 fn in_memory_scans(node: &mut ExplainNode, relations: &[CacheRelation]) {
     node.children
         .iter_mut()
         .for_each(|child| in_memory_scans(child, relations));
-    let Some(at) = node
-        .detail
-        .to_ascii_lowercase()
-        .find(crate::cache::CACHE_PREFIX)
-    else {
-        return;
-    };
-    let rest = &node.detail[at..];
-    let end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(rest.len());
-    let name = rest[..end].to_owned();
-    node.detail = rest[end..].trim_start().to_owned();
-    let mut named = relations
-        .iter()
-        .filter(|r| r.hidden.eq_ignore_ascii_case(&name));
-    // One snapshot read twice has an entry per read: take the one whose columns the scan reads.
-    let first = named.clone().next();
-    let found = named
-        .find(|r| r.columns.iter().any(|c| node.detail.contains(c.as_str())))
-        .or(first);
-    match found {
-        Some(found) => {
-            node.name.clone_from(&found.scan);
-            node.children.push(found.relation.clone());
+    // A scan's detail starts with the table it reads.
+    if let Some((0, end)) = hidden_name(&node.detail) {
+        let name = node.detail[..end].to_owned();
+        node.detail = node.detail[end..].trim_start().to_owned();
+        let mut named = relations
+            .iter()
+            .filter(|r| r.hidden.eq_ignore_ascii_case(&name));
+        // One snapshot read twice has an entry per read: take the one whose columns the scan reads.
+        let first = named.clone().next();
+        let found = named
+            .find(|r| r.columns.iter().any(|c| lists(&node.detail, c)))
+            .or(first);
+        match found {
+            Some(found) => {
+                node.name.clone_from(&found.scan);
+                node.children.push(found.relation.clone());
+            }
+            None => "InMemoryTableScan".clone_into(&mut node.name),
         }
-        None => "InMemoryTableScan".clone_into(&mut node.name),
+        return;
     }
+    while let Some((at, end)) = hidden_name(&node.detail) {
+        let table = relations
+            .iter()
+            .find(|r| r.hidden.eq_ignore_ascii_case(&node.detail[at..end]))
+            .map_or("InMemoryTableScan", |r| r.table.as_str());
+        node.detail.replace_range(at..end, table);
+    }
+}
+
+/// Where the first hidden cache name of `detail` starts and ends.
+fn hidden_name(detail: &str) -> Option<(usize, usize)> {
+    let at = detail
+        .to_ascii_lowercase()
+        .find(crate::cache::CACHE_PREFIX)?;
+    let end = detail[at..]
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(detail.len(), |n| at + n);
+    Some((at, end))
+}
+
+/// Whether `detail` lists the whole column `name#id`: `b#4` is neither `b#41` nor `ab#4`.
+fn lists(detail: &str, column: &str) -> bool {
+    detail.match_indices(column).any(|(at, _)| {
+        let before = detail[..at].chars().next_back();
+        let after = detail[at + column.len()..].chars().next();
+        before.is_none_or(|c| matches!(c, '[' | ' ')) && after.is_none_or(|c| !c.is_ascii_digit())
+    })
 }
 
 /// Renames the scans of hidden cache snapshots (`__krishiv_cache_<n>`) in a rendered plan to

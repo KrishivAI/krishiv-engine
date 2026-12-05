@@ -1369,3 +1369,51 @@ fn a_cached_temporary_view_is_found_under_another_letter_case() {
         );
     }
 }
+
+/// Spark 4.2.0 keeps the join over two cached scans: only a scan is renamed and holds the relation,
+/// though a join's detail may name the cache it sends a runtime filter into.
+#[test]
+fn explain_keeps_a_join_over_cached_scans() {
+    let s = int_session(vec![1, 2]);
+    run_sql(
+        &s,
+        "CREATE TEMPORARY VIEW two AS SELECT id AS a, id + 1 AS b FROM t",
+    );
+    run_sql(
+        &s,
+        "CREATE TEMPORARY VIEW wide AS SELECT id AS w1, id + 1 AS w2 FROM t",
+    );
+    run_sql(&s, "CACHE TABLE two");
+    for (read, scans) in [
+        ("SELECT x.a, y.b FROM two x JOIN two y ON x.a = y.a", 2),
+        (
+            "SELECT x.a, y.b FROM two x JOIN wide w ON x.a = w.w1 JOIN two y ON w.w2 = y.b",
+            2,
+        ),
+        (
+            "SELECT x.a FROM two x JOIN wide w ON x.a = w.w1 WHERE w.w2 = 2",
+            1,
+        ),
+    ] {
+        let df = block_on(s.sql(read)).unwrap();
+        let physical = physical_of(&s, read);
+        let formatted = block_on(df.explain(krishiv_session::ExplainMode::Formatted)).unwrap();
+        // The formatted form names each node in its tree and again in its numbered details.
+        for (text, mentions) in [(physical, 1), (formatted, 2)] {
+            assert!(!text.contains("__krishiv_cache"), "{read}: {text}");
+            assert!(text.contains("Join"), "{read}: {text}");
+            assert!(
+                !text.contains("Scan In-memory table two ."),
+                "{read}: {text}"
+            );
+            let count = |what: &str| text.lines().filter(|l| l.contains(what)).count();
+            let expected = scans * mentions;
+            assert_eq!(
+                count("Scan In-memory table two"),
+                expected,
+                "{read}: {text}"
+            );
+            assert_eq!(count("InMemoryRelation"), expected, "{read}: {text}");
+        }
+    }
+}
