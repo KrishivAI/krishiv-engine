@@ -9,7 +9,7 @@ description: "Generates session window given a timestamp specifying column and g
 Generates session window given a timestamp specifying column and gap duration.
 See ['Types of time windows'](https://spark.apache.org/docs/latest/structured-streaming-programming-guide.html#types-of-time-windows) in Structured Streaming guide doc for detailed explanation and examples.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -51,7 +51,7 @@ A2 | 2021-01-01 00:04:30 | 2021-01-01 00:05:30 | 1
 ## Version history
 
 - Added in Spark 3.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 
