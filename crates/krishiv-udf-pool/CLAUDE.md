@@ -104,7 +104,10 @@ Paths are relative to this crate.
   `KNOWN_GAPS` and `INCOMPATIBLE` (recorded in known-differences) must still differ. A 300 UDTF's rows are
   converted as Spark's JVM converts them (`udtf.py` `_from_java`); the JVM's own errors come back as the worker
   error kind `spark` (`worker.rs` `spark_error`: `STRUCT_ARRAY_LENGTH_MISMATCH`,
-  `NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION`)
+  `NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION`). The same file replays every statement of Spark 4.2.0's
+  `udtf/udtf.sql.out` with the suite's own test UDTFs (`python/tests/pyspark_udf/udtf/suite_udtfs.py`, exported by
+  `export_suite.py` to `tests/goldens/udtf_suite.json.gz`); it is the cover of the golden runner's
+  `divergence-python-test-udtfs` cases
 - `tests/pool.rs` real workers: needs `KRISHIV_TEST_UDF_PYTHON` (Python >= 3.11 with `pyspark-client`, `pyarrow`,
   `pandas`); without it the tests pass with a note unless `KRISHIV_UDF_POOL_REQUIRED` is set (the CI job sets both)
 
