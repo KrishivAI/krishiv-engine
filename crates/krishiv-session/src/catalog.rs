@@ -49,6 +49,9 @@ pub(crate) use declared::confined_inputs;
 #[cfg(test)]
 mod declared_tests;
 mod file_tables;
+mod global_views;
+pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
+use self::global_views::{is_global_pin, is_shared_name};
 mod key_facts;
 mod ndv_sampling;
 mod scans;
@@ -60,6 +63,7 @@ pub(crate) use self::scans::reads_source;
 pub(crate) use self::scans::reads_stored_table;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
+pub(crate) use self::session_catalog::TempRename;
 
 /// The session catalog's name, as Spark names it.
 pub(crate) const CATALOG: &str = "spark_catalog";
@@ -83,6 +87,17 @@ pub(crate) const GLOBAL_NAMESPACE: &str = "global_temp";
 /// view and [`SessionCatalog::names`] can leave it out.
 pub(crate) fn global_key(name: &str) -> String {
     format!("{GLOBAL_PREFIX}{name}")
+}
+
+/// How `TEMP_TABLE_OR_VIEW_ALREADY_EXISTS` names an existing global temporary view `name`: bare,
+/// as Spark's `GlobalTempViewManager.create` names the formatted name (lower case unless
+/// `case_sensitive`; Spark 4.2.0 run: `createGlobalTempView("GV")` over `gv` names `` `gv` ``).
+pub(crate) fn taken_global_name(name: &str, case_sensitive: bool) -> String {
+    if case_sensitive {
+        quote(name)
+    } else {
+        quote(&name.to_lowercase())
+    }
 }
 
 /// A temporary table or view.
@@ -205,8 +220,11 @@ pub(crate) fn is_reserved_view_name(name: &str) -> bool {
 pub(crate) struct SessionCatalog {
     tables: RwLock<BTreeMap<String, (String, Arc<TempTable>)>>,
     epoch: AtomicU64,
-    /// Hidden names handed out for snapshot pins (see [`SessionCatalog::put_view`]).
+    /// Hidden names handed out for snapshot pins (see [`SessionCatalog::put_with_pins`]).
     hidden: AtomicU64,
+    /// The global temporary views and their pins: the principal's, shared by its sessions on
+    /// this runtime. Every name [`is_shared_name`] accepts lives there, never in `tables`.
+    global: Arc<GlobalViews>,
     /// The permanent tables, apart from the temporary views above: the
     /// runtime's, shared by all its sessions as Spark's `newSession()`
     /// shares the external catalog.
@@ -1697,6 +1715,23 @@ fn recursive_view(target: &str, stack: &[String]) -> KrishivError {
 /// see [`TempTable::View`]) and the hidden entries to store with it.
 type PinnedPlan = (Arc<LogicalPlan>, Vec<String>, Vec<(String, Arc<TempTable>)>);
 
+/// A handle of its own on `table`'s data: a script result is kept while anything but its
+/// catalog holds its entry ([`script_results::retain`]), so the shared map must not hold the
+/// session's handle, or the session would keep the result after its frames are gone.
+fn own_handle(table: &Arc<TempTable>) -> Arc<TempTable> {
+    match &**table {
+        TempTable::Memory { columns, table } => Arc::new(TempTable::Memory {
+            columns: columns.clone(),
+            table: Arc::clone(table),
+        }),
+        TempTable::Provider { columns, table } => Arc::new(TempTable::Provider {
+            columns: columns.clone(),
+            table: Arc::clone(table),
+        }),
+        _ => Arc::clone(table),
+    }
+}
+
 /// Snapshots the temporary tables the analyzed `plan` reads: pins each
 /// memory or file-backed entry under a hidden name and rewrites its scans
 /// to it, so the plan stays bound to the tables it was analyzed against
@@ -1710,7 +1745,15 @@ type PinnedPlan = (Arc<LogicalPlan>, Vec<String>, Vec<(String, Arc<TempTable>)>)
 /// view. Returns the pinned plan, the hidden names it reads (the new view
 /// owns them, see [`TempTable::View`]) and the hidden entries to store
 /// with it: the caller inserts both atomically with
-/// [`SessionCatalog::put_view`].
+/// [`SessionCatalog::put_with_pins`].
+///
+/// A `global` view is read by other sessions of the principal, which do not
+/// hold this session's entries: every hidden entry it reads (another view's
+/// pin, a script result, a checkpoint) is pinned again under a global pin
+/// name, and its new pins take global names, so all of them live in the
+/// shared map beside the view. A session view over a global view does the
+/// mirror: each global pin it reads is pinned again under a session name, so
+/// dropping or replacing the global view leaves it its data.
 ///
 /// # Errors
 /// `INTERNAL_ERROR` for a scan of a temporary view that was not inlined.
@@ -1718,10 +1761,12 @@ pub(crate) fn pin_temp_tables(
     catalog: &SessionCatalog,
     plan: &Arc<LogicalPlan>,
     case_sensitive: bool,
+    global: bool,
 ) -> Result<PinnedPlan, KrishivError> {
     let mut pinner = Pinner {
         catalog,
         case_sensitive,
+        global,
         pins: HashMap::new(),
         owned: BTreeSet::new(),
         new_pins: Vec::new(),
@@ -1736,6 +1781,8 @@ pub(crate) fn pin_temp_tables(
 struct Pinner<'a> {
     catalog: &'a SessionCatalog,
     case_sensitive: bool,
+    /// The view is global: every pin goes to the shared map.
+    global: bool,
     pins: HashMap<String, String>,
     owned: BTreeSet<String>,
     new_pins: Vec<(String, Arc<TempTable>)>,
@@ -1747,6 +1794,12 @@ impl Pinner<'_> {
             && let ReadSource::Table { name, .. } = &scan.source
             && let Some(last) = name.last()
         {
+            // A hidden entry of the other map (a session entry under a global view, a global
+            // pin under a session view) is pinned again in the view's own map, so the view
+            // owns everything it reads whatever happens to the view that pinned it first.
+            if is_hidden_name(last) && is_global_pin(last) != self.global {
+                return Ok(self.repin(plan, scan, last));
+            }
             if is_hidden_name(last) || is_cache_name(last) {
                 self.owned.insert(last.to_lowercase());
                 return Ok(Arc::clone(plan));
@@ -1767,7 +1820,7 @@ impl Pinner<'_> {
                                 | TempTable::Provider { .. }
                         ) =>
                     {
-                        let hidden = self.catalog.next_hidden_name();
+                        let hidden = self.catalog.next_hidden_name(self.global);
                         self.owned.insert(hidden.clone());
                         self.new_pins.push((hidden.clone(), table));
                         hidden
@@ -1789,6 +1842,35 @@ impl Pinner<'_> {
         }
         let plan = Arc::clone(plan).map_children(|child| self.run(&child))?;
         plan.map_expressions(|expr| self.run_expr(&expr))
+    }
+
+    /// The scan `plan` of the hidden entry `last` of the other map, read instead through a pin
+    /// of the same entry in the view's own map: a global view's pins all live in the shared
+    /// map, a session view's in the session's (the shared map's collector counts only its own
+    /// views' pins). An entry no longer held keeps its name, read as missing as before.
+    fn repin(&mut self, plan: &Arc<LogicalPlan>, scan: &Scan, last: &str) -> Arc<LogicalPlan> {
+        let key = last.to_lowercase();
+        if !self.pins.contains_key(&key) {
+            let pin = match self.catalog.get(last, false) {
+                Some(table) => {
+                    let hidden = self.catalog.next_hidden_name(self.global);
+                    self.owned.insert(hidden.clone());
+                    self.new_pins.push((hidden.clone(), own_handle(&table)));
+                    hidden
+                }
+                None => String::new(),
+            };
+            self.pins.insert(key.clone(), pin);
+        }
+        let Some(hidden) = self.pins.get(&key).filter(|h| !h.is_empty()) else {
+            self.owned.insert(key);
+            return Arc::clone(plan);
+        };
+        let mut pinned = scan.clone();
+        if let ReadSource::Table { name, .. } = &mut pinned.source {
+            *name = vec![hidden.clone()];
+        }
+        Arc::new(LogicalPlan::new(PlanNode::Scan(pinned)).with_origin(plan.origin))
     }
 
     /// `expr` with the scans read by the subquery plans inside it pinned.

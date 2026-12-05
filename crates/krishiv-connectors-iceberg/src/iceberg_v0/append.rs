@@ -57,7 +57,7 @@ use super::filter::{
     FilterContext, FilterError, Removals, add_delete_files, filter_manifests, merge_summary,
     overwrite_summary,
 };
-use super::merge::{MergeConfig, MergeContext, arrange};
+use super::merge::{Arranged, MergeConfig, MergeContext, arrange};
 use super::rolling::{ManifestNames, SpecManifests};
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::statistics_file::{AttemptSnapshot, WriteSketches, attempt_statistics, skipped};
@@ -181,8 +181,42 @@ pub(crate) struct NewManifests {
     /// The files an overwrite removes (`filter.rs`), re-applied to every
     /// attempt's base; `None`: an append.
     pub(crate) removals: Option<Removals>,
+    /// A manifest rewrite (`rewrite_manifests`, design 36e §4.2): the base manifests its
+    /// `manifests` replace, by path. Every attempt's base must still list each of them;
+    /// `None`: not a rewrite.
+    pub(crate) replaces: Option<Vec<String>>,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
+}
+
+impl NewManifests {
+    /// A manifest rewrite (Java's `BaseRewriteManifests`): `manifests` (written under
+    /// `snapshot_id`, their entries `EXISTING`) replace the base manifests `replaces`. No data
+    /// file is added or removed; `manifests` are cleaned up as an append's new manifests are.
+    pub(crate) fn rewrite(
+        snapshot_id: i64,
+        commit_uuid: String,
+        manifests: Vec<ManifestFile>,
+        replaces: Vec<String>,
+    ) -> Self {
+        Self {
+            snapshot_id,
+            commit_uuid,
+            manifests,
+            added: HashMap::new(),
+            data_files: Vec::new(),
+            delete_files: Vec::new(),
+            position_delete_file: None,
+            row_delta: false,
+            merged: Vec::new(),
+            statistics: None,
+            statistics_files: Vec::new(),
+            changed: HashSet::new(),
+            removals: None,
+            replaces: Some(replaces),
+            attempts: 0,
+        }
+    }
 }
 
 /// Writes the manifests of `files` (data files, each with the id of the spec of
@@ -324,6 +358,7 @@ pub(crate) async fn write_new_manifests(
         statistics_files: Vec::new(),
         changed,
         removals: None,
+        replaces: None,
         attempts: 0,
     })
 }
@@ -471,18 +506,24 @@ pub(crate) async fn prepare(
     let first_row_id = metadata.next_row_id();
     // Merging runs on the first attempt only (`merge.rs`); its properties are
     // read then and never again.
-    let merge = if new.attempts == 0 {
+    let merge = if new.attempts == 0 && new.replaces.is_none() {
         Some(MergeConfig::from_properties(metadata.properties())?)
     } else {
         None
     };
+    // A rewrite's manifests hold only `EXISTING` entries with explicit data sequence
+    // numbers, so their writer's minimum is final: Java's `ManifestWriter` keeps it
+    // (`minDataSequenceNumber`) and only a manifest of new entries inherits the snapshot's.
+    let rewrite = new.replaces.is_some();
     let fresh: Vec<ManifestFile> = new
         .manifests
         .iter()
         .cloned()
         .map(|mut m| {
             m.sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
-            m.min_sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
+            if !rewrite {
+                m.min_sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
+            }
             m.first_row_id = None;
             m
         })
@@ -513,22 +554,27 @@ pub(crate) async fn prepare(
             manifests
         }
     };
-    let next = new.manifests.len() + new.merged.len();
-    let arranged = arrange(
-        &mut MergeContext {
-            io,
-            metadata,
-            snapshot_id,
-            prefix,
-            next,
-            merged: &mut new.merged,
-            max_metadata_bytes,
-        },
-        fresh,
-        base_manifests,
-        merge,
-    )
-    .await?;
+    let arranged = match &new.replaces {
+        Some(replaces) => rewritten_list(fresh, base_manifests, replaces, parent_id)?,
+        None => {
+            let next = new.manifests.len() + new.merged.len();
+            arrange(
+                &mut MergeContext {
+                    io,
+                    metadata,
+                    snapshot_id,
+                    prefix,
+                    next,
+                    merged: &mut new.merged,
+                    max_metadata_bytes,
+                },
+                fresh,
+                base_manifests,
+                merge,
+            )
+            .await?
+        }
+    };
     new.attempts += 1;
     let attempt = new.attempts;
     let path = format!(
@@ -604,6 +650,12 @@ pub(crate) async fn prepare(
     props.insert(MANIFESTS_KEPT.to_owned(), kept.to_string());
     let replaced = arranged.replaced + filtered.as_ref().map_or(0, |f| f.replaced);
     props.insert(MANIFESTS_REPLACED.to_owned(), replaced.to_string());
+    if new.replaces.is_some() {
+        // `BaseRewriteManifests.summary`: no entry is processed by the core when every new
+        // manifest is added whole (`addManifest`), and no partition changes.
+        props.insert("entries-processed".to_owned(), "0".to_owned());
+        props.insert(CHANGED_PARTITION_COUNT.to_owned(), "0".to_owned());
+    }
     if new.removals.as_ref().is_some_and(|r| r.replace_partitions) {
         // `BaseReplacePartitions` (`:36`).
         props.insert("replace-partitions".to_owned(), "true".to_owned());
@@ -680,6 +732,35 @@ pub(crate) async fn prepare(
     })
 }
 
+/// The list of a manifest rewrite's attempt (Java's `BaseRewriteManifests.apply`): `fresh`,
+/// then every manifest of `base` the rewrite does not replace, in the base's order, unmerged.
+/// Each replaced manifest must still be in `base` (`validateDeletedManifestsPresent`), else
+/// [`FilterError::Missing`] with Java's text, the loop's conflict.
+fn rewritten_list(
+    fresh: Vec<ManifestFile>,
+    base: Vec<ManifestFile>,
+    replaces: &[String],
+    parent_id: Option<i64>,
+) -> Result<Arranged, FilterError> {
+    let in_base: std::collections::HashSet<&str> =
+        base.iter().map(|m| m.manifest_path.as_str()).collect();
+    if let Some(missing) = replaces.iter().find(|p| !in_base.contains(p.as_str())) {
+        return Err(FilterError::Missing(format!(
+            "Deleted manifest {missing} could not be found in the latest snapshot {}",
+            parent_id.map_or_else(|| "null".to_owned(), |id| id.to_string())
+        )));
+    }
+    let replaced: std::collections::HashSet<&str> = replaces.iter().map(String::as_str).collect();
+    let kept: Vec<ManifestFile> = base
+        .into_iter()
+        .filter(|m| !replaced.contains(m.manifest_path.as_str()))
+        .collect();
+    Ok(Arranged {
+        manifests: fresh.into_iter().chain(kept).collect(),
+        replaced: replaces.len(),
+    })
+}
+
 /// The statistics file of an attempt (PR-54b, `statistics_file.rs`), written
 /// at `path` from `new`'s sketches; `None` when the write has none, no column
 /// describes the whole snapshot (rule 2), or writing failed (rule 3: counted,
@@ -713,6 +794,9 @@ async fn attempt_statistics_file(
 /// overwrite Java's `BaseOverwriteFiles.operation` (module docs of
 /// [`prepare`]).
 fn operation(new: &NewManifests) -> Operation {
+    if new.replaces.is_some() {
+        return Operation::Replace;
+    }
     if new.row_delta {
         // `BaseRowDelta.operation` (`BaseRowDelta.java:50-60`): removed
         // delete files do not count; an empty row delta is `overwrite`.

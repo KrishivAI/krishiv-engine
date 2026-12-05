@@ -127,7 +127,7 @@ pub(crate) fn keep(pattern: Option<&ShowPattern>, name: &str) -> bool {
 }
 
 /// `Fri Oct 30 03:13:32 UTC 2026`, as Spark prints a creation time.
-fn created_time(ms: i64) -> String {
+pub(crate) fn created_time(ms: i64) -> String {
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -744,19 +744,13 @@ impl Session {
                     return Err(unsupported("SHOW PARTITIONS on a temporary view"));
                 }
                 let table = self.stored_relation(&name).await?;
-                if table
-                    .view
-                    .as_ref()
-                    .is_some_and(crate::store::ViewDef::is_metric)
-                {
+                // A plain view is refused the same way as a metric view (Spark 4.3.0 goldens).
+                if table.view.is_some() {
                     return Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
                         operation: "SHOW PARTITIONS".to_owned(),
                         view_name: name.quoted(),
                     }
                     .into());
-                }
-                if table.view.is_some() {
-                    return Err(unsupported("SHOW PARTITIONS on a view"));
                 }
                 self.show_partitions(&table, partition.as_ref(), original)
                     .await
