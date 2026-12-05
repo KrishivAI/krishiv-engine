@@ -88,6 +88,10 @@ pub struct GrantCredit {
     /// rounds wait for it, as for a spill write, before they fail a request
     /// or abort a query.
     holding: AtomicUsize,
+    /// Breaker finalizes of this consumer in progress ([`Finishing`]): its
+    /// memory becomes spillable (or is released) when they end, so rounds
+    /// wait for them, then spill, before they fail a request.
+    finishing: AtomicUsize,
     /// The pool tree whose waiting rounds re-plan when a grant settles.
     shared: OnceLock<Weak<Shared>>,
 }
@@ -111,6 +115,11 @@ impl GrantCredit {
     /// Whether a cohort seat of the consumer holds.
     pub(crate) fn holding(&self) -> bool {
         self.holding.load(Ordering::Acquire) > 0
+    }
+
+    /// Whether a finalize of the consumer is in progress ([`Finishing`]).
+    pub(crate) fn finishing(&self) -> bool {
+        self.finishing.load(Ordering::Acquire) > 0
     }
 
     /// A seat of the consumer starts (`true`) or stops holding; stopping
@@ -140,6 +149,7 @@ impl fmt::Debug for GrantCredit {
             .field("unsettled", &self.unsettled())
             .field("writing", &self.writing.load(Ordering::Acquire))
             .field("holding", &self.holding.load(Ordering::Acquire))
+            .field("finishing", &self.finishing.load(Ordering::Acquire))
             .finish_non_exhaustive()
     }
 }
@@ -152,6 +162,21 @@ pub struct SpillWriting(Arc<GrantCredit>);
 impl Drop for SpillWriting {
     fn drop(&mut self) {
         self.0.writing.fetch_sub(1, Ordering::AcqRel);
+        if let Some(shared) = self.0.shared.get().and_then(Weak::upgrade) {
+            shared.release.released();
+        }
+    }
+}
+
+/// A breaker's finalize in progress ([`ConsumerHandle::finishing`]);
+/// dropping it ends the count and wakes the rounds waiting for it, which
+/// spill what became spillable.
+#[derive(Debug)]
+pub struct Finishing(Arc<GrantCredit>);
+
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        self.0.finishing.fetch_sub(1, Ordering::AcqRel);
         if let Some(shared) = self.0.shared.get().and_then(Weak::upgrade) {
             shared.release.released();
         }
@@ -277,6 +302,24 @@ impl ConsumerHandle {
     pub fn spilling(&self) -> SpillWriting {
         self.credit.writing.fetch_add(1, Ordering::AcqRel);
         SpillWriting(Arc::clone(&self.credit))
+    }
+
+    /// Marks a breaker's finalize as in progress until the guard drops: the
+    /// consumer's memory, unspillable while the finalize runs, becomes
+    /// spillable (a finished output's [`crate::Spillable`] hook) or is
+    /// released when it ends. A round of another driver that cannot spill
+    /// enough waits for it (re-planning on every release, up to
+    /// `abortReleaseTimeout`) and then asks for spills again, before it fails
+    /// a request or aborts a query.
+    ///
+    /// Drop it only after the memory is spillable: its drop wakes those
+    /// rounds. Hold it only across a finalize that ends without another
+    /// driver's progress; while its own driver waits in a round, it counts
+    /// for nothing.
+    #[must_use]
+    pub fn finishing(&self) -> Finishing {
+        self.credit.finishing.fetch_add(1, Ordering::AcqRel);
+        Finishing(Arc::clone(&self.credit))
     }
 
     /// Whether a [`spilling`](Self::spilling) guard of this consumer is held

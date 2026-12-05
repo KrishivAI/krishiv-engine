@@ -64,6 +64,7 @@ mod aggregates;
 mod by_k;
 mod calls;
 mod collation;
+pub(in crate::analyzer) use calls::check_argument_order;
 pub(in crate::analyzer) use collation::has_key;
 mod columns;
 mod conditionals;

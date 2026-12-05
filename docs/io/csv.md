@@ -35,7 +35,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `delimiter` | string | unset | — | Alias of `sep`. |
 | `emptyValue` | string | unset | — | The text of an empty string (read: empty, write: `""`). |
 | `enableDateTimeParsingFallback` | boolean | unset | — | Parse with the lenient grammar when the pattern fails (default: on under `timeParserPolicy=LEGACY` or with no pattern, else off). |
-| `encoding` | string | unset | — | The charset: UTF-8, ISO-8859-1 or US-ASCII. |
+| `encoding` | string | unset | — | The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (writes in those are refused). |
 | `enforceSchema` | boolean | `true` | — | Use the given schema by position; the header is not checked. |
 | `escape` | string | unset | — | The escape character in quoted values (default `\`). |
 | `escapeQuotes` | boolean | `true` | — | Write: quote values that hold a quote. |
