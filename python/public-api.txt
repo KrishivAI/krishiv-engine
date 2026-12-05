@@ -1973,6 +1973,8 @@ PythonEvalType.SQL_WINDOW_AGG_ARROW_UDF
 PythonEvalType.SQL_WINDOW_AGG_PANDAS_UDF
 UDFRegistration.def __init__(self, sparkSession: SparkSession)
 UDFRegistration.def register(self, name: str, f: Callable[..., Any], returnType: DataType | str | None=None) -> Any
+UDFRegistration.def registerJavaFunction(self, name: str, javaClassName: str, returnType: DataType | str | None=None) -> None
+UDFRegistration.def registerJavaUDAF(self, name: str, javaClassName: str) -> None
 UserDefinedFunction.@property def returnType(self) -> DataType
 UserDefinedFunction.def __call__(self, *args: Any, **kwargs: Any) -> Column
 UserDefinedFunction.def __init__(self, func: Callable[..., Any], returnType: DataType | str=StringType(), name: str | None=None, evalType: int=PythonEvalType.SQL_BATCHED_UDF, deterministic: bool=True)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Python values as literals and Python UDFs in the catalog (acceptance issues R1-E-1 to R1-E-6).
+"""Python values as literals and Python UDFs in the catalog (acceptance issues R1-E-1 to R1-E-7).
 
 Every expectation comes from a PySpark 4.2.0 run (``local[1]``, the probe scripts of the R1-E notes): column
 names, types and values of ``F.lit`` over ``date``, ``datetime``, ``timedelta``, ``Decimal``, ``bytes`` and lists;
@@ -179,3 +179,94 @@ def test_a_registered_udf_is_in_the_catalog_and_drops(spark: SparkSession) -> No
         spark.sql("DROP TEMPORARY FUNCTION r1e_len")
     assert missing.value.getCondition() == "ROUTINE_NOT_FOUND"
     assert not spark.catalog.functionExists("r1e_len")
+
+
+# --- R1-E-7 (PySpark 4.2.1 run, ~/krishiv-data/tmp/s4-r1e/e7.py) ---
+
+
+def test_grouped_data_apply_runs_a_grouped_map_pandas_udf_and_warns(spark: SparkSession) -> None:
+    pytest.importorskip("pandas")
+    from krishiv.sql.functions import PandasUDFType, pandas_udf
+
+    @pandas_udf("id long, v double", PandasUDFType.GROUPED_MAP)
+    def centred(pdf: Any) -> Any:
+        return pdf.assign(v=pdf.v - pdf.v.mean())
+
+    df = spark.createDataFrame([(1, 2.0), (1, 3.0), (2, 5.0)], "id long, v double")
+    with pytest.warns(UserWarning, match="It is preferred to use 'applyInPandas' over this API"):
+        out = df.groupby("id").apply(centred)
+    assert [tuple(r) for r in out.orderBy("id", "v").collect()] == [(1, -0.5), (1, 0.5), (2, 0.0)]
+
+
+def test_grouped_data_apply_refuses_other_udfs_columns_and_functions(spark: SparkSession) -> None:
+    from krishiv.errors import PySparkTypeError
+
+    @F.udf("long")
+    def plain(a: int) -> int:
+        return a
+
+    grouped = spark.range(1).groupby("id")
+    for bad in (plain, F.col("id"), lambda pdf: pdf):
+        with pytest.raises(PySparkTypeError) as e:
+            grouped.apply(bad)
+        assert e.value.getCondition() == "INVALID_UDF_EVAL_TYPE"
+        assert str(e.value) == "[INVALID_UDF_EVAL_TYPE] Eval type for UDF must be SQL_GROUPED_MAP_PANDAS_UDF."
+
+
+def test_java_function_registration_fails_to_load_the_class(spark: SparkSession) -> None:
+    calls = [
+        lambda: spark.udf.registerJavaFunction("jf", "com.example.Missing", "int"),
+        lambda: spark.udf.registerJavaFunction("jf", "com.example.Missing"),
+        lambda: spark.udf.registerJavaUDAF("ja", "com.example.Missing"),
+    ]
+    for call in calls:
+        with pytest.raises(AnalysisException) as e:
+            call()
+        assert e.value.getCondition() == "_LEGACY_ERROR_TEMP_1329"
+        assert str(e.value) == "Can not load class com.example.Missing, please make sure it is on the classpath."
+
+
+def test_java_function_registration_checks_the_return_type_first(spark: SparkSession) -> None:
+    with pytest.raises(PySparkException) as e:
+        spark.udf.registerJavaFunction("jf", "com.example.Missing", "not a type")
+    assert e.value.getCondition() != "_LEGACY_ERROR_TEMP_1329"
+
+
+@pytest.mark.parametrize(
+    ("make", "rt", "expected"),
+    [
+        (lambda a: [x + 1 for x in a.to_pylist()], "long", [2, 2, 3]),
+        (lambda a: tuple(x + 1 for x in a.to_pylist()), "long", [2, 2, 3]),
+        (lambda a: [str(x) for x in a.to_pylist()], "string", ["1", "1", "2"]),
+        (lambda a: __import__("numpy").array([7, 8, 9]), "long", [7, 8, 9]),
+        (lambda a: __import__("pandas").Series([1, 2, 3]), "long", [1, 2, 3]),
+    ],
+)
+def test_an_arrow_udf_may_return_what_pyarrow_builds_an_array_from(
+    spark: SparkSession, make: Any, rt: str, expected: list[Any]
+) -> None:
+    pytest.importorskip("pandas")
+    from krishiv.sql.functions import arrow_udf
+
+    f = arrow_udf(make, rt)
+    df = spark.createDataFrame([(1,), (1,), (2,)], "id long")
+    assert [r[0] for r in df.select(f(df.id)).collect()] == expected
+
+
+def test_an_arrow_udf_result_of_the_wrong_length_or_kind_fails(spark: SparkSession) -> None:
+    from krishiv.sql.functions import arrow_udf
+
+    df = spark.createDataFrame([(1,), (2,)], "id long")
+    short = arrow_udf(lambda a: [1], "long")
+    with pytest.raises(PythonException, match="SCHEMA_MISMATCH_FOR_PANDAS_UDF"):
+        df.select(short(df.id)).collect()
+
+    class Exporter(list):  # a list subclass may bring its own Arrow export: never imported
+        pass
+
+    foreign = arrow_udf(lambda a: Exporter([1, 2]), "long")
+    with pytest.raises(PythonException, match="UDF_RETURN_TYPE"):
+        df.select(foreign(df.id)).collect()
+    scalar = arrow_udf(lambda a: 5, "long")
+    with pytest.raises(PythonException, match="UDF_RETURN_TYPE"):
+        df.select(scalar(df.id)).collect()
