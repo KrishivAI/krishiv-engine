@@ -16,14 +16,6 @@ SQLSTATE `42809`.
 This table is configured to only allow appends. If you would like to permit updates or deletes, use 'ALTER TABLE <table_name> SET TBLPROPERTIES (<config>=false)'.
 ~~~
 
-## DELTA_CANNOT_WRITE_INTO_VIEW
-
-SQLSTATE `0A000`.
-
-~~~text
-<table> is a view. Writes to a view are not supported.
-~~~
-
 ## DELTA_CAST_OVERFLOW_IN_TABLE_WRITE
 
 SQLSTATE `22003`.
@@ -311,14 +303,6 @@ SQLSTATE `0AKDC`.
 Non-deterministic functions are not supported in the <operation> <expression>
 ~~~
 
-## DELTA_NOT_A_DELTA_TABLE
-
-SQLSTATE `0AKDD`.
-
-~~~text
-<tableName> is not a Delta table. Please drop this table first if you would like to recreate it with Delta Lake.
-~~~
-
 ## DELTA_NOT_NULL_CONSTRAINT_VIOLATED
 
 SQLSTATE `23502`.
@@ -351,14 +335,6 @@ SQLSTATE `44000`.
 ~~~text
 Written data does not conform to partial table overwrite condition or constraint '<replaceWhere>'.
 <message>
-~~~
-
-## DELTA_TABLE_LOCATION_MISMATCH
-
-SQLSTATE `42613`.
-
-~~~text
-The location of the existing table <tableName> is <existingTableLocation>. It doesn't match the specified location <tableLocation>.
 ~~~
 
 ## DELTA_TABLE_NOT_FOUND
