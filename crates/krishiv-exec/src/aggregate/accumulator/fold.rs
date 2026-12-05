@@ -1233,24 +1233,14 @@ impl Accumulator {
                 }
                 let (x, y) = (Col::of(xa)?, Col::of(ya)?);
                 let key_valid = |i: usize| nulls[1].as_ref().is_none_or(|n| n.is_valid(i));
-                // Nested values are owned arrays taken from the batch: without running
-                // snapshots, only each group's last winner of the batch is taken (CodeRabbit
-                // on #1128). `(group, row)` per win, in row order.
-                let defer = run.is_none() && values.is_nested();
-                let mut wins: Vec<(u32, u32)> = Vec::new();
                 for (i, &g) in groups.iter().enumerate() {
-                    let gid = g;
                     let g = g as usize;
                     if active(i)
                         && key_valid(i)
                         && (!set[g] || keys.beats(g, &y, i, *max, *first_wins)?)
                     {
                         keys.put(g, &y, i, heap)?;
-                        if defer {
-                            let row = u32::try_from(i)
-                                .map_err(|_| internal("a max_by row past u32::MAX".to_owned()))?;
-                            wins.push((gid, row));
-                        } else if valid(i) {
+                        if valid(i) {
                             values.put(g, &x, i, heap)?;
                         } else {
                             values.clear(g, heap);
@@ -1267,19 +1257,6 @@ impl Accumulator {
                             set[to] = set[from];
                             null[to] = null[from];
                         }
-                    }
-                }
-                // The last win of each group, in row order: a stable sort by group keeps it last.
-                wins.sort_by_key(|&(g, _)| g);
-                for (j, &(g, row)) in wins.iter().enumerate() {
-                    if wins.get(j + 1).is_some_and(|&(next, _)| next == g) {
-                        continue;
-                    }
-                    let (g, i) = (g as usize, row as usize);
-                    if valid(i) {
-                        values.put(g, &x, i, heap)?;
-                    } else {
-                        values.clear(g, heap);
                     }
                 }
             }

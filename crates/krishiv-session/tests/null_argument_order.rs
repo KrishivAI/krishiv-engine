@@ -120,6 +120,8 @@ const SPARK: &[(&str, &str)] = &[
     ("to_date(n,cast(cast(s as int) as string))", "NULL"),
     ("substring_index(n,cast(cast(s as int) as string),1)", "NULL"),
     ("substring_index('a',n,cast(s as int))", "NULL"),
+    // Spark 4.2.0 run: a NULL literal value is NULL without its list.
+    ("cast(null as int) in (cast(s as int))", "NULL"),
 ];
 
 /// From a Spark 4.2.0 run (`StringLocate.eval`; CodeRabbit on #1128): `locate` reads its start first
@@ -209,6 +211,60 @@ fn a_null_row_does_not_skip_the_other_rows_of_its_batch() {
         })
         .collect();
     assert_eq!(got, vec![None, Some("ab".to_owned())]);
+}
+
+/// The rows of a batch as display strings (`None` for NULL), first column.
+fn column_of(s: &Session, sql: &str) -> Vec<Option<String>> {
+    let batches = block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    batches
+        .iter()
+        .flat_map(|b| {
+            let c = b.column(0);
+            (0..b.num_rows())
+                .map(|i| {
+                    (!c.is_null(i))
+                        .then(|| arrow_cast::display::array_value_to_string(c, i).unwrap())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Several rows in one batch (Spark 4.2.0 run, ANSI on): an IN's NULL value rows skip the list
+/// while the others evaluate it, and a second argument NULL on other rows than the first narrows
+/// the rows the third is evaluated on.
+#[test]
+fn null_rows_of_a_batch_narrow_the_later_arguments() {
+    let s = Session::new().unwrap();
+    s.conf().set("spark.sql.ansi.enabled", "true").unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("d", DataType::Int32, true),
+        Field::new("y", DataType::Int32, true),
+        Field::new("mo", DataType::Int32, true),
+        Field::new("s", DataType::Utf8, true),
+    ]));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int32Array::from(vec![None, Some(1), Some(2)])),
+        Arc::new(Int32Array::from(vec![None, Some(2000), Some(2000)])),
+        Arc::new(Int32Array::from(vec![Some(1), None, Some(1)])),
+        Arc::new(StringArray::from(vec![Some("x"), Some("1"), Some("1")])),
+    ];
+    let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+    s.register_batches("m", schema, vec![batch]).unwrap();
+    let some = |v: &str| Some(v.to_owned());
+    assert_eq!(
+        column_of(&s, "select d in (cast(s as int)) from m"),
+        vec![None, some("true"), some("false")]
+    );
+    assert_eq!(
+        column_of(&s, "select d not in (cast(s as int)) from m"),
+        vec![None, some("false"), some("true")]
+    );
+    // Row 0: `y` NULL; row 1: `mo` NULL; only row 2 casts `s` ('1').
+    assert_eq!(
+        column_of(&s, "select make_date(y, mo, cast(s as int) + 1) from m"),
+        vec![None, None, some("2000-01-02")]
+    );
 }
 
 #[test]
