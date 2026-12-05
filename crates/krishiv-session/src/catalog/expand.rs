@@ -19,6 +19,8 @@ pub(super) struct Expander<'a> {
     pub(super) view_namespace: Option<String>,
     /// Inside a stored view: the SQL path frozen with it.
     pub(super) view_path: Option<Vec<Vec<String>>>,
+    /// Inside a SQL temporary view's text: what it bound when it was created.
+    binding: Option<Arc<ViewBinding>>,
     /// Inside a definer view's text: the functions bound when it was created (review r8 item 1).
     pub(super) view_functions: Option<crate::store::BoundFunctions>,
     /// The catalog-store lookups so far, in plan order, without repeats.
@@ -90,6 +92,7 @@ impl<'a> Expander<'a> {
             inlined_temp: 0,
             view_namespace: namespace,
             view_path,
+            binding: None,
             view_functions: None,
             reads: Vec::new(),
             deferred: None,
@@ -315,6 +318,9 @@ impl Expander<'_> {
         }
         // After the reserved-name guard: a read of a hidden name is a missing table, options or not.
         self.refuse_time_travel_here(&plan, scope)?;
+        if let Some(bound) = self.bound_table_read(&plan, scope)? {
+            return Ok(bound);
+        }
         // Inside a stored view a bare table name is the view's own namespace's, never a temporary view.
         if let Some(namespace) = &self.view_namespace
             && let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
@@ -378,6 +384,7 @@ impl Expander<'_> {
                     plan: definition,
                     columns,
                     keeps,
+                    binding,
                     collation,
                     ..
                 } = &*entry
@@ -398,7 +405,9 @@ impl Expander<'_> {
                 self.path.push(key);
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
+                let outer = std::mem::replace(&mut self.binding, binding.clone());
                 let input = self.go(Arc::clone(definition), &mut Vec::new());
+                self.binding = outer;
                 self.path.pop();
                 let input = input?;
                 self.temp_texts.push(Arc::clone(&input));
@@ -463,13 +472,68 @@ impl Expander<'_> {
         self.expand_stored(plan, scope)
     }
 
+    /// Inside a SQL temporary view's text, a read of a bare name that is not (or no longer) one of
+    /// the temporary objects the view bound: it reads the table of the creation's catalog, database
+    /// and path, whatever the session names or uses now. `None` for any other plan.
+    fn bound_table_read(
+        &mut self,
+        plan: &Arc<LogicalPlan>,
+        scope: &mut Vec<String>,
+    ) -> Result<Option<Arc<LogicalPlan>>, KrishivError> {
+        // Inside a stored view the text's names are the stored view's.
+        if self.view_namespace.is_some() {
+            return Ok(None);
+        }
+        let Some(binding) = self.binding.clone() else {
+            return Ok(None);
+        };
+        let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node else {
+            return Ok(None);
+        };
+        let [bare] = name.as_slice() else {
+            return Ok(None);
+        };
+        if is_hidden_name(bare)
+            || scope
+                .iter()
+                .any(|c| same_name(c, bare, self.case_sensitive))
+            || binding.reads_temp(self.catalog, bare, self.case_sensitive)
+        {
+            return Ok(None);
+        }
+        if let Some(catalog) = binding.declared_catalog() {
+            let read = ReadSource::Table {
+                name: vec![catalog.to_owned(), binding.namespace.clone(), bare.clone()],
+                options: options.clone(),
+            };
+            let read = Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin));
+            return self.expand_stored(read, scope).map(Some);
+        }
+        self.view_namespace = Some(binding.namespace.clone());
+        let outer_path = std::mem::replace(&mut self.view_path, binding.path.clone());
+        let read = self.go(Arc::clone(plan), scope);
+        self.view_namespace = None;
+        self.view_path = outer_path;
+        read.map(Some)
+    }
+
     /// Where the calls of the plan being expanded resolve, when not through the reader's session:
     /// inside a stored view's text, its namespace and frozen path (a view's rule); else, in a stored
     /// function's body, the function's namespace and frozen path (a body's rule, review r7 R7-1).
     /// The last field: the rule, a definer view's text calling only the functions it bound when
     /// it was created (review r8 item 1).
     fn call_scope(&self) -> Option<(&str, &[Vec<String>], CallRule<'_>)> {
-        let namespace = self.view_namespace.as_deref()?;
+        let Some(namespace) = self.view_namespace.as_deref() else {
+            // A SQL temporary view's text, created in the session catalog.
+            let binding = self.binding.as_deref()?;
+            return binding.declared_catalog().is_none().then(|| {
+                (
+                    binding.namespace.as_str(),
+                    binding.path.as_deref().unwrap_or_default(),
+                    CallRule::TempView(&binding.functions),
+                )
+            });
+        };
         if self.in_stored_view > 0 {
             let rule = match &self.view_functions {
                 Some(bound) => CallRule::Bound(bound),

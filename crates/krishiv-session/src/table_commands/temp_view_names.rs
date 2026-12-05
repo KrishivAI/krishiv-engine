@@ -15,9 +15,9 @@ impl Session {
         }
     }
 
-    /// Whether `v` is a `CREATE TEMPORARY VIEW .. AS query` whose session-qualified name the
-    /// parser's short form did not take (quoted, or written as `IDENTIFIER(..)`), with no clause
-    /// that form lacks.
+    /// Whether `v` is a `CREATE TEMPORARY VIEW .. AS query` the parser's short form did not take:
+    /// a session-qualified name (quoted, or written as `IDENTIFIER(..)`) or a view-level
+    /// `COMMENT`, which Spark accepts and does not keep. No other clause that form lacks.
     pub(super) fn is_requalified_temp_view(
         &self,
         v: &CreatePermanentView,
@@ -27,8 +27,6 @@ impl Session {
             && v.query.is_some()
             && !v.if_not_exists
             && !v.partitioned_on
-            && v.collation.is_none()
-            && v.comment.is_none()
             && v.options.is_empty()
             && v.tblproperties.is_empty()
             && v.schema_binding.is_none()
@@ -37,7 +35,9 @@ impl Session {
             return Ok(false);
         }
         let parts = crate::access::ddl_parts(&v.name, env)?;
-        Ok(parts.len() > 1 && self.own_temp_view_name(&parts).is_some())
+        // The short form reads a one-part name that has no view-level `COMMENT`.
+        let full = parts.len() > 1 || v.comment.is_some();
+        Ok(full && self.own_temp_view_name(&parts).is_some())
     }
 
     /// `CREATE [OR REPLACE] [GLOBAL] TEMPORARY VIEW name [(columns)] AS query` read as a full view
@@ -73,6 +73,7 @@ impl Session {
                 span: v.span,
             },
             columns,
+            // Only `UTF8_BINARY`, the plain default, gets this far (`collation_defaults`).
             collation: None,
             query: query.clone(),
             span: v.span,

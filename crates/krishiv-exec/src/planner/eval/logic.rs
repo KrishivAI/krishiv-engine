@@ -186,6 +186,18 @@ pub(super) fn left_then_right(
 }
 
 impl PhysExpr for LeftThenRight {
+    /// `op` with its overflow as NULL; the operands still raise. `TryEval` turns any row failure into NULL, an
+    /// operand's too, by going row by row; this form saves that pass when only the operator overflows.
+    fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
+        let op = self.op.null_on_overflow()?;
+        Some(Arc::new(LeftThenRight {
+            left: Arc::clone(&self.left),
+            right: Arc::clone(&self.right),
+            op,
+            schema: Arc::clone(&self.schema),
+        }))
+    }
+
     fn data_type(&self) -> &ArrowType {
         self.op.data_type()
     }
@@ -1013,6 +1025,55 @@ mod tests {
 
     fn env() -> EvalEnv {
         EvalEnv::new(&Config::new(), Arc::from("test"))
+    }
+
+    /// An operator with a form that is NULL on overflow.
+    #[derive(Debug)]
+    struct Overflowing(Col);
+
+    impl PhysExpr for Overflowing {
+        fn data_type(&self) -> &ArrowType {
+            self.0.data_type()
+        }
+
+        fn nullable(&self) -> bool {
+            true
+        }
+
+        fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
+            self.0.eval(batch, partition)
+        }
+
+        fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
+            Some(col(1))
+        }
+    }
+
+    fn col(index: usize) -> Arc<dyn PhysExpr> {
+        Arc::new(Col {
+            index,
+            data_type: ArrowType::Int32,
+        })
+    }
+
+    /// The ordered operands keep their operator's NULL-on-overflow form, so
+    /// `try_*` needs no row-by-row pass for the operator's own overflow.
+    #[test]
+    fn ordered_operands_forward_null_on_overflow() {
+        let op = Arc::new(Overflowing(Col {
+            index: 0,
+            data_type: ArrowType::Int32,
+        }));
+        assert!(
+            left_then_right(col(0), col(1), op)
+                .null_on_overflow()
+                .is_some()
+        );
+        assert!(
+            left_then_right(col(0), col(1), col(0))
+                .null_on_overflow()
+                .is_none()
+        );
     }
 
     /// Operands of one Spark `STRING` in different Arrow encodings compare

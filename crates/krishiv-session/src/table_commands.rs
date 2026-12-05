@@ -624,7 +624,7 @@ impl Session {
         ) {
             return Err(crate::view_session_refs::refusal(
                 &name.quoted(),
-                format!("`{temp}`"),
+                temp.in_view(),
                 "VIEW",
             ));
         }
@@ -1182,7 +1182,7 @@ impl Session {
                 ) {
                     return Err(crate::view_session_refs::refusal(
                         &name.quoted(),
-                        format!("`{temp}`"),
+                        temp.in_view(),
                         "VIEW",
                     ));
                 }
