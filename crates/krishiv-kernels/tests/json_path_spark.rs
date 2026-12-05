@@ -150,7 +150,9 @@ fn deep_documents_fit_a_small_stack() {
             let lengths = json_array_length(&StringArray::from(vec![deepest.as_str()]));
             assert_eq!(lengths.as_primitive::<Int32Type>().value(0), 1);
             let keys = json_object_keys(&StringArray::from(vec![skipped.as_str()])).unwrap();
-            assert!(keys.is_valid(0));
+            let keys = keys.as_list::<i32>().value(0);
+            let keys: Vec<&str> = keys.as_string_view().iter().flatten().collect();
+            assert_eq!(keys, ["a", "b"]);
         })
         .unwrap()
         .join()
