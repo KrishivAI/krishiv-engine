@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The batch fold: one match over the accumulator kinds.
 
+use super::rows::Rows;
 use super::*;
 
 impl Accumulator {
@@ -536,6 +537,7 @@ impl Accumulator {
                     bytes,
                     set,
                     heap,
+                    retired,
                     kernels,
                 },
                 _,
@@ -560,10 +562,15 @@ impl Accumulator {
                 // current extrema and one `take` per winning group.
                 // A `FILTER` mask drops a row like a NULL does.
                 let live = |i: usize| active(i) && valid(i);
+                let mut rows = Rows {
+                    values,
+                    bytes,
+                    heap,
+                    retired,
+                };
                 if run.is_none() {
-                    struct_extremum_batch(
-                        a, groups, &live, order, values, bytes, set, heap, kernels,
-                    )?;
+                    struct_extremum_batch(a, groups, &live, order, &mut rows, set, kernels)?;
+                    rows.sweep();
                     return Ok(());
                 }
                 for (i, &g) in groups.iter().enumerate() {
@@ -571,7 +578,7 @@ impl Accumulator {
                     if live(i) {
                         // A strict win keeps the first row on ties, so the
                         // value is the same whatever the grouping.
-                        let better = match &values[g] {
+                        let better = match &rows.values[g] {
                             None => true,
                             Some(current) => {
                                 let candidate = a.slice(i, 1);
@@ -592,9 +599,8 @@ impl Accumulator {
                                 arrow_select::take::take(a, &UInt32Array::from(vec![index]), None)
                                     .map_err(|e| internal(e.to_string()))?,
                             );
-                            *heap = heap.saturating_sub(bytes[g]) + taken.get_buffer_memory_size();
-                            bytes[g] = taken.get_buffer_memory_size();
-                            values[g] = Some(taken);
+                            let size = taken.get_buffer_memory_size();
+                            rows.put(g, Some(taken), size);
                             set[g] = true;
                         }
                     }
@@ -602,13 +608,12 @@ impl Accumulator {
                         let to = r.snapshots[i];
                         if to != Running::NONE {
                             let (to, from) = (to as usize, r.parts[i] as usize);
-                            *heap = heap.saturating_sub(bytes[to]) + bytes[from];
-                            bytes[to] = bytes[from];
-                            values[to] = values[from].clone();
+                            rows.share(from, to);
                             set[to] = set[from];
                         }
                     }
                 }
+                rows.sweep();
             }
             (
                 Kind::Pick {
@@ -696,11 +701,18 @@ impl Accumulator {
                     set,
                     null,
                     heap,
+                    retired,
                 },
                 _,
             ) => {
                 let a = args[0];
                 let (last, ignore_nulls) = (*last, *ignore_nulls);
+                let mut rows = Rows {
+                    values,
+                    bytes,
+                    heap,
+                    retired,
+                };
                 let taken = if state {
                     Some(booleans_of(args[1])?)
                 } else {
@@ -723,28 +735,28 @@ impl Accumulator {
                         }
                     }
                     for (g, i) in winners {
-                        store_nested_pick(a, i, g, valid(i), (set, null, heap, bytes, values))?;
+                        store_nested_pick(a, i, g, valid(i), set, null, &mut rows)?;
                     }
+                    rows.sweep();
                     return Ok(());
                 }
                 for (i, &g) in groups.iter().enumerate() {
                     let g = g as usize;
                     let present = taken.map_or(valid(i) || !ignore_nulls, |t| t.value(i));
                     if active(i) && present && (last || !set[g]) {
-                        store_nested_pick(a, i, g, valid(i), (set, null, heap, bytes, values))?;
+                        store_nested_pick(a, i, g, valid(i), set, null, &mut rows)?;
                     }
                     if let Some(r) = run {
                         let to = r.snapshots[i];
                         if to != Running::NONE {
                             let (to, from) = (to as usize, r.parts[i] as usize);
-                            *heap = heap.saturating_sub(bytes[to]) + bytes[from];
-                            bytes[to] = bytes[from];
-                            values[to] = values[from].clone();
+                            rows.share(from, to);
                             set[to] = set[from];
                             null[to] = null[from];
                         }
                     }
                 }
+                rows.sweep();
             }
             (
                 Kind::ByNested {
@@ -756,6 +768,7 @@ impl Accumulator {
                     set,
                     null,
                     heap,
+                    retired,
                 },
                 _,
             ) => {
@@ -786,9 +799,16 @@ impl Accumulator {
                             winners.insert(g, i);
                         }
                     }
+                    let mut rows = Rows {
+                        values,
+                        bytes,
+                        heap,
+                        retired,
+                    };
                     for (g, i) in winners {
-                        store_nested_pick(xa, i, g, valid(i), (set, null, heap, bytes, values))?;
+                        store_nested_pick(xa, i, g, valid(i), set, null, &mut rows)?;
                     }
+                    rows.sweep();
                     return Ok(());
                 }
                 for (i, &g) in groups.iter().enumerate() {
@@ -812,9 +832,13 @@ impl Accumulator {
                         let size = owned
                             .as_ref()
                             .map_or(0, arrow_array::Array::get_array_memory_size);
-                        *heap = heap.saturating_sub(bytes[g]) + size;
-                        bytes[g] = size;
-                        values[g] = owned;
+                        Rows {
+                            values,
+                            bytes,
+                            heap,
+                            retired,
+                        }
+                        .put(g, owned, size);
                         set[g] = true;
                         null[g] = !valid(i);
                     }
@@ -822,15 +846,26 @@ impl Accumulator {
                         let to = r.snapshots[i];
                         if to != Running::NONE {
                             let (to, from) = (to as usize, r.parts[i] as usize);
-                            *heap = heap.saturating_sub(bytes[to]) + bytes[from];
-                            bytes[to] = bytes[from];
-                            values[to] = values[from].clone();
+                            Rows {
+                                values,
+                                bytes,
+                                heap,
+                                retired,
+                            }
+                            .share(from, to);
                             keys.copy_slot(from, to)?;
                             set[to] = set[from];
                             null[to] = null[from];
                         }
                     }
                 }
+                Rows {
+                    values,
+                    bytes,
+                    heap,
+                    retired,
+                }
+                .sweep();
             }
             (Kind::Moments(m), false) => {
                 let cols = args.iter().map(|a| floats(a)).collect::<Result<Vec<_>>>()?;
@@ -1261,15 +1296,6 @@ impl Accumulator {
     }
 }
 
-/// The columns of a nested pick: `set`, `null`, the heap total, bytes and values.
-type PickState<'a> = (
-    &'a mut [bool],
-    &'a mut [bool],
-    &'a mut usize,
-    &'a mut [usize],
-    &'a mut [Option<ArrayRef>],
-);
-
 /// Makes row `i` of `a` the pick of group `g`: one row copied out of the
 /// batch, its views compacted, and the group's byte count updated.
 fn store_nested_pick(
@@ -1277,7 +1303,9 @@ fn store_nested_pick(
     i: usize,
     g: usize,
     is_valid: bool,
-    (set, null, heap, bytes, values): PickState<'_>,
+    set: &mut [bool],
+    null: &mut [bool],
+    rows: &mut Rows<'_>,
 ) -> Result<()> {
     set[g] = true;
     null[g] = !is_valid;
@@ -1294,8 +1322,6 @@ fn store_nested_pick(
     let size = owned
         .as_ref()
         .map_or(0, arrow_array::Array::get_array_memory_size);
-    *heap = heap.saturating_sub(bytes[g]) + size;
-    bytes[g] = size;
-    values[g] = owned;
+    rows.put(g, owned, size);
     Ok(())
 }

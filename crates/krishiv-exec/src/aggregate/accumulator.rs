@@ -272,6 +272,8 @@ enum Kind {
         set: Vec<bool>,
         /// Heap bytes of the winning rows.
         heap: usize,
+        /// Rows a group let go of that window snapshots still hold (`rows.rs`).
+        retired: rows::Retired,
         kernels: KernelCtx,
     },
     /// `first` / `last`: `set` = a row was taken, `null` = its value is NULL.
@@ -289,11 +291,13 @@ enum Kind {
         last: bool,
         ignore_nulls: bool,
         values: Vec<Option<ArrayRef>>,
-        /// Owned bytes of each group's row.
+        /// Owned bytes of each group's row (0 for a window snapshot sharing it).
         bytes: Vec<usize>,
         set: Vec<bool>,
         null: Vec<bool>,
         heap: usize,
+        /// Rows a group let go of that window snapshots still hold (`rows.rs`).
+        retired: rows::Retired,
     },
     /// `max_by` / `min_by`: `set` = a row with a non-NULL key was taken
     /// (`keys` holds its key), `null` = its value is NULL. `heap` counts
@@ -321,6 +325,8 @@ enum Kind {
         null: Vec<bool>,
         /// Heap bytes of the value rows and of byte keys.
         heap: usize,
+        /// Rows a group let go of that window snapshots still hold (`rows.rs`).
+        retired: rows::Retired,
     },
     /// The moment aggregates: Spark's buffers of doubles (see `moments`).
     Moments(Moments),
@@ -490,6 +496,7 @@ impl Accumulator {
                 bytes: Vec::new(),
                 set: Vec::new(),
                 heap: 0,
+                retired: Vec::new(),
                 kernels: KernelCtx::new(),
             },
             (f @ (F::Min | F::Max), t) => Kind::MinMax {
@@ -515,6 +522,7 @@ impl Accumulator {
                     set: Vec::new(),
                     null: Vec::new(),
                     heap: 0,
+                    retired: Vec::new(),
                 }
             }
             (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _) => {
@@ -544,6 +552,7 @@ impl Accumulator {
                 set: Vec::new(),
                 null: Vec::new(),
                 heap: 0,
+                retired: Vec::new(),
             },
             (
                 f @ (F::First { ignore_nulls }
@@ -1127,7 +1136,7 @@ impl Accumulator {
         vecs + heap
     }
 
-    /// Adds groups up to `n` with empty states.
+    /// Sizes the state to `n` groups: new ones are empty; a window drops its snapshot groups this way.
     pub(crate) fn resize(&mut self, n: usize) {
         match &mut self.kind {
             Kind::Count(c) => c.resize(n, 0),
@@ -1161,10 +1170,14 @@ impl Accumulator {
                 values.resize(n);
             }
             Kind::MinMaxStruct {
-                values, bytes, set, ..
+                values,
+                bytes,
+                set,
+                heap,
+                retired,
+                ..
             } => {
-                values.resize(n, None);
-                bytes.resize(n, 0);
+                rows::resize(values, bytes, heap, retired, n);
                 set.resize(n, false);
             }
             Kind::Pick {
@@ -1179,10 +1192,11 @@ impl Accumulator {
                 bytes,
                 set,
                 null,
+                heap,
+                retired,
                 ..
             } => {
-                values.resize(n, None);
-                bytes.resize(n, 0);
+                rows::resize(values, bytes, heap, retired, n);
                 set.resize(n, false);
                 null.resize(n, false);
             }
@@ -1231,10 +1245,11 @@ impl Accumulator {
                 keys,
                 set,
                 null,
+                heap,
+                retired,
                 ..
             } => {
-                values.resize(n, None);
-                bytes.resize(n, 0);
+                rows::resize(values, bytes, heap, retired, n);
                 set.resize(n, false);
                 null.resize(n, false);
                 keys.resize(n);
@@ -1618,6 +1633,7 @@ mod tests;
 mod struct_extremum_tests;
 
 mod results;
+mod rows;
 use results::*;
 pub(crate) use results::{decimal_unscaled_in, narrow};
 
