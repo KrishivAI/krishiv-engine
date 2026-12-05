@@ -178,3 +178,106 @@ fn a_broken_string_inside_a_compact_string_column_is_as_spark_3_5_reads_it() {
         );
     }
 }
+
+/// A member name holding a lone surrogate never matches a field named `?`
+/// (the `?` it reads as): Spark 3.5.10 reads the field as NULL; Spark 4.2.1
+/// leaves the record malformed (`qfield.py` in perf4-jfu-probe).
+#[test]
+fn a_lone_surrogate_name_does_not_match_a_question_mark_field() {
+    let text = concat!(
+        "{\"s\":{\"\\ud800\":1},\"t\":1}\n",
+        "{\"s\":{\"?\":2},\"t\":2}\n",
+        "{\"s\":[{\"\\udc00\":3}],\"t\":3}\n",
+        "{\"\\ud800\":4,\"t\":4}\n",
+    );
+    let q = || DataType::Struct(vec![Field::new("?", DataType::Int32, true)].into());
+    let schema = |first: Field| {
+        Arc::new(Schema::new(vec![
+            first,
+            Field::new("t", DataType::Int32, true),
+            Field::new("_corrupt_record", DataType::Utf8, true),
+        ]))
+    };
+    let r1 = r#"{"s":{"\ud800":1},"t":1}"#;
+    let r2 = r#"{"s":{"?":2},"t":2}"#;
+    let r3 = r#"{"s":[{"\udc00":3}],"t":3}"#;
+    let r4 = r#"{"\ud800":4,"t":4}"#;
+    let row = |a: &str, t: &str, c: &str| vec![a.to_owned(), t.to_owned(), c.to_owned()];
+    let bad = |raw: &str| row("null", "null", raw);
+    // Spark 4.2.1: every record with a lone surrogate in a name is malformed.
+    let v4 = |second: Vec<String>| vec![bad(r1), second, bad(r3), bad(r4)];
+    let cases = [
+        (
+            Field::new("s", q(), true),
+            vec![
+                row("{null}", "1", "null"),
+                row("{2}", "2", "null"),
+                row("null", "3", r3),
+                row("null", "4", "null"),
+            ],
+            v4(row("{2}", "2", "null")),
+        ),
+        (
+            Field::new(
+                "s",
+                DataType::List(Arc::new(Field::new("element", q(), true))),
+                true,
+            ),
+            vec![
+                row("null", "1", r1),
+                row("null", "2", r2),
+                row("[{null}]", "3", "null"),
+                row("null", "4", "null"),
+            ],
+            v4(row("null", "2", r2)),
+        ),
+        (
+            Field::new("?", DataType::Int32, true),
+            ["1", "2", "3", "4"]
+                .map(|t| row("null", t, "null"))
+                .to_vec(),
+            v4(row("null", "2", "null")),
+        ),
+    ];
+    for (first, v35, v42) in cases {
+        let req = ScanRequest::all(schema(first.clone()));
+        for (o, want) in [
+            (opts(false, false), v35),
+            (options(&serde_json::json!({})), v42),
+        ] {
+            let got: Vec<Vec<String>> = read(text.as_bytes(), &o, &req)
+                .expect("read")
+                .iter()
+                .flat_map(|b| {
+                    (0..b.num_rows())
+                        .map(|i| b.columns().iter().map(|c| cell(c.as_ref(), i)).collect())
+                })
+                .collect();
+            assert_eq!(got, want, "{}", first.name());
+        }
+    }
+}
+
+/// One value of a struct, list, integer or string column, as Spark shows it.
+fn cell(a: &dyn arrow_array::Array, i: usize) -> String {
+    if a.is_null(i) {
+        return "null".to_owned();
+    }
+    match a.data_type() {
+        DataType::Struct(_) => {
+            let s = a.as_struct();
+            let v: Vec<String> = s.columns().iter().map(|c| cell(c.as_ref(), i)).collect();
+            format!("{{{}}}", v.join(","))
+        }
+        DataType::List(_) => {
+            let l = a.as_list::<i32>().value(i);
+            let v: Vec<String> = (0..l.len()).map(|j| cell(l.as_ref(), j)).collect();
+            format!("[{}]", v.join(","))
+        }
+        DataType::Int32 => a
+            .as_primitive::<arrow_array::types::Int32Type>()
+            .value(i)
+            .to_string(),
+        _ => a.as_string::<i32>().value(i).to_owned(),
+    }
+}

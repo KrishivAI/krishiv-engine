@@ -468,10 +468,12 @@ fn a_percent_in_a_local_name_is_printed_as_spark_prints_it() {
         &[("a.parquet", &good), ("b.parquet", half)],
     );
     let base = tmp.path().to_str().unwrap().trim_start_matches('/');
+    // The URI forms quote the temporary directory too (a space in `TMPDIR`).
+    let quoted = krishiv_io::uri_path(base);
     let hadoop = |rest: &str| format!("file:/{base}/pct%41/{rest}");
-    let uri = |rest: &str| format!("file:///{base}/pct%2541/{rest}");
+    let uri = |rest: &str| format!("file:///{quoted}/pct%2541/{rest}");
     let meta = (
-        format!("file:/{base}/pct%2541/good/g.parquet"),
+        format!("file:/{quoted}/pct%2541/good/g.parquet"),
         "g.parquet".to_owned(),
     );
     assert_eq!(shown(&s, &ok), Ok(meta.clone()), "listed");

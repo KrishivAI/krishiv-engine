@@ -319,7 +319,7 @@ pub fn options(fx: &dyn FormatFixture) -> SuiteResult {
         ensure!(
             has != matches!(
                 spec.default,
-                krishiv_io::OptionDefault::None | krishiv_io::OptionDefault::WhenSet
+                krishiv_io::OptionDefault::None | krishiv_io::OptionDefault::WhenSet { .. }
             ),
             "default of {}",
             spec.name

@@ -693,7 +693,9 @@ pub(crate) fn java_charsets_spec(conf: &'static str) -> crate::options::OptionSp
         kind: crate::options::OptionKind::Bool,
         // The Krishiv key is read only when set, so that it decides then (`file_charset`).
         default: if conf == JAVA_CHARSETS_CONF {
-            crate::options::OptionDefault::WhenSet
+            crate::options::OptionDefault::WhenSet {
+                otherwise: LEGACY_JAVA_CHARSETS_CONF,
+            }
         } else {
             crate::options::OptionDefault::Bool(false)
         },

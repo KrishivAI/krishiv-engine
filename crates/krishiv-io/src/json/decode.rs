@@ -162,6 +162,10 @@ pub(crate) const MAX_NESTING_DEPTH: usize = 1000;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct JObject {
     pub fields: Vec<(String, JVal)>,
+    /// The indexes of the members whose name holds a lone surrogate (read
+    /// as `?`): they match no column (Spark 3.5's Java name keeps the
+    /// surrogate; later versions fail the record before this).
+    pub lone: Vec<usize>,
 }
 
 /// A top-level JSON value: an object (one row), a non-empty array (Spark
@@ -979,10 +983,17 @@ fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
     c.skip_gap();
     if c.at() == Some(b'}') {
         c.pos += 1;
-        return Ok(JObject { fields });
+        return Ok(JObject {
+            fields,
+            lone: Vec::new(),
+        });
     }
+    let mut lone = Vec::new();
     loop {
-        let (name, _) = member_name(c, text)?;
+        let (name, units) = member_name(c, text)?;
+        if !units.is_empty() {
+            lone.push(fields.len());
+        }
         let mut value = parse_value(c, text, 1)?;
         c.skip_gap();
         // The closing quote of a member that failed at its last character:
@@ -1000,7 +1011,7 @@ fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
             Some(b',') => c.pos += 1,
             Some(b'}') => {
                 c.pos += 1;
-                return Ok(JObject { fields });
+                return Ok(JObject { fields, lone });
             }
             Some(_) => return Err("expected a comma"),
             None => return Err("truncated object"),
@@ -1472,7 +1483,7 @@ impl JsonDecoder {
         };
         match top {
             Top::Object(o) => {
-                let Some((vals, bad)) = self.row(&o.fields, text)? else {
+                let Some((vals, bad)) = self.row(&o.fields, &o.lone, text)? else {
                     return self.malformed(raw, None);
                 };
                 match bad {
@@ -1495,10 +1506,14 @@ impl JsonDecoder {
                     // record malformed, with no rows; Spark's cause is
                     // `INVALID_JSON_ROOT_FIELD` for `null`, unclassified
                     // otherwise.
-                    let JVal::Object(fields, ..) = item else {
+                    let JVal::Object(fields, _, names) = item else {
                         return self.malformed(raw, root_cause(item));
                     };
-                    let Some((vals, b)) = self.row(fields, text)? else {
+                    let lone: Vec<usize> = names
+                        .iter()
+                        .flat_map(|n| n.iter().map(|(i, _)| *i))
+                        .collect();
+                    let Some((vals, b)) = self.row(fields, &lone, text)? else {
                         return self.malformed(raw, None);
                     };
                     if let Some(cause) = b
@@ -1561,9 +1576,12 @@ impl JsonDecoder {
     /// did not convert (`Some(None)`: malformed without a cause). `None` when
     /// a string that cannot be decoded leaves the whole record null.
     #[expect(clippy::type_complexity, reason = "one private caller pair")]
+    /// Members at the indexes in `lone` have a lone surrogate in their name
+    /// and match no column.
     fn row(
         &self,
         fields: &[(String, JVal)],
+        lone: &[usize],
         raw: &str,
     ) -> FormatResult<Option<(Vec<NVal>, Option<Option<KrishivError>>)>> {
         let conv = JsonConverter {
@@ -1598,7 +1616,11 @@ impl JsonDecoder {
             None
         };
         for (n, (name, v)) in fields.iter().enumerate() {
-            let slot = self.index.get(name).copied();
+            let slot = if lone.contains(&n) {
+                None
+            } else {
+                self.index.get(name).copied()
+            };
             if let Some(r) = &replay {
                 match r.members.get(n) {
                     Some(replay::Member::Read) => {}
