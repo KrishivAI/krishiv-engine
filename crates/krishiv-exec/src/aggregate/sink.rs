@@ -1748,6 +1748,10 @@ impl Sink for HashAggregate {
                 Some(std::mem::replace(&mut l.table, fresh))
             };
             if own.is_none() && combined.is_empty() {
+                // Nothing written: the signal still offers what `spill_runs`
+                // just gave back; offer what is left (the kept table, the
+                // run table's remainder).
+                self.publish_spillable(l)?;
                 return Ok(pre);
             }
             // The table's reservation goes with it; a table kept (nothing

@@ -6,6 +6,7 @@
 
 use krishiv_io::key_bounds::key_bounds;
 use krishiv_io::{ColumnPath, ColumnStatistics, FileStatistics, Precision, ScalarValue};
+use krishiv_memory::Spillable;
 
 use super::*;
 use crate::operators::{BoundsRefusal, MemoryScan, SortedBounds};
@@ -757,7 +758,7 @@ async fn a_spill_with_no_pending_run_reports_what_it_frees() {
         .unwrap(),
         SortedRuns::new(cell(&[(0, KEYS - 1), (KEYS, 2 * KEYS - 1)]), 0),
     );
-    let root = pool(1 << 30);
+    let root = byte_pool(1 << 30);
     let q = QueryContext::new(
         QueryId(11),
         WorkloadClass::Batch,
@@ -787,16 +788,88 @@ async fn a_spill_with_no_pending_run_reports_what_it_frees() {
     // A target past the held rows, so the spill goes on to the runs.
     let freed = agg.spill(&mut l, 1 << 40, &ctx).await.unwrap();
     assert!(freed > 0, "the run table's spare capacity is given back");
-    // The root counts in steps of the test pool's 16 KiB quantum: never
-    // more reported than it got back (before, the run table's 15,968
-    // reserved bytes were reported with none returned), and less than a
-    // step short.
+    // A pool counting single bytes: exactly what it got back is reported
+    // (before, the run table's 15,968 reserved bytes were reported with
+    // none returned), and nothing stays reserved: the held rows and the
+    // table are on disk and `trim` gave back the run table's spare bytes.
     let dropped = before - root.reserved();
-    assert!(freed <= dropped, "reported {freed}, the pool got {dropped}");
+    assert_eq!(freed, dropped);
+    assert_eq!(root.reserved(), 0);
+    agg.combine(l, &g).unwrap();
+    agg.finalize(&g, &ctx).await.unwrap();
+}
+
+/// A spill that finds an empty table and nothing combined still clears
+/// the spillable bytes its run table published: once `trim` gave them back
+/// the signal no longer offers them to the next arbitration round.
+#[tokio::test]
+async fn a_spill_of_runs_alone_clears_its_signal() {
+    let s = input_schema();
+    let (_m, scope) = spill_dir();
+    let agg = HashAggregate::with_sorted(
+        HashAggregate::new(AggregateSpec {
+            spill: Some(scope),
+            ..spec(&s, vec![0], vec![agg(Sum, 1, &s), agg(Count, 1, &s)])
+        })
+        .unwrap(),
+        SortedRuns::new(cell(&[(0, 999), (1_000, 1_999), (2_000, 2_999)]), 0),
+    );
+    let root = byte_pool(1 << 30);
+    let q = QueryContext::new(
+        QueryId(12),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", Some(1 << 30)),
+    );
+    let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+    let ctx = TaskContext::new(q, executor, SpillOwner::new(), OperatorId(0), "agg");
+    let g = Sink::global_state(&*agg, &ctx).unwrap();
+    let mut l = Sink::local_state(&*agg, &ctx, &g).unwrap();
+    let batch = |keys: std::ops::Range<i64>| {
+        let k: Vec<_> = keys.map(Some).collect();
+        Batch::new(RecordBatch::try_new(Arc::clone(&s), vec![i64s(&k), i64s(&k)]).unwrap())
+    };
+    let empty = || batch(0..0);
+    // Morsel 0, then an empty batch of morsel 1 commits its runs; its two
+    // ends are in the table, which the first spill writes.
+    agg.sink(batch(0..1_000), &mut l, &g).unwrap();
+    Sink::position(&*agg, &mut l, &g, 1);
+    agg.sink(empty(), &mut l, &g).unwrap();
+    agg.spill(&mut l, 1 << 40, &ctx).await.unwrap();
+    // Morsel 1's interior keys only (no end: nothing on the hash path),
+    // committed by morsel 2's empty batch: the table stays empty and the
+    // run table's spare capacity is offered.
+    agg.sink(batch(1_001..1_999), &mut l, &g).unwrap();
+    Sink::position(&*agg, &mut l, &g, 2);
+    agg.sink(empty(), &mut l, &g).unwrap();
+    let signal = ctx.consumer().signal();
     assert!(
-        dropped - freed < 16 << 10,
-        "reported {freed}, the pool got {dropped}"
+        signal.spillable_bytes() > 0,
+        "the spare capacity is offered"
+    );
+    let freed = agg.spill(&mut l, 1 << 40, &ctx).await.unwrap();
+    assert!(freed > 0, "the spare capacity is given back");
+    assert_eq!(
+        signal.spillable_bytes(),
+        0,
+        "nothing left to free is still offered"
     );
     agg.combine(l, &g).unwrap();
     agg.finalize(&g, &ctx).await.unwrap();
+}
+
+/// [`pool`] with a quantum of one byte, so a reservation's drop is seen
+/// exactly at the root.
+fn byte_pool(limit: usize) -> Arc<TreePool> {
+    TreePool::with_clock(
+        &MemoryConfig {
+            limit: Some(limit),
+            quantum: 1,
+            spill_wait_timeout: Duration::from_secs(5),
+            abort_release_timeout: Duration::from_secs(30),
+            spill_scratch_reserve: krishiv_memory::DEFAULT_SPILL_SCRATCH_RESERVE,
+            resident_guard: true,
+        },
+        Arc::new(TokioClock),
+    )
 }
