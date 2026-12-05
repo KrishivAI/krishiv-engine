@@ -59,6 +59,8 @@
 //! is kept for the whole key, so one read chunk stays alive beside the one being read, as the
 //! candidate's does (unreserved when the group is spilled; one chunk, not one per left row).
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -1338,7 +1340,9 @@ impl Merge {
 
     /// Backward with a residual, once a chunk is read: the open rows' best rows are copied into one
     /// compact batch, its bytes reserved, so the slice keeps no read chunk alive (a spilled group
-    /// would otherwise come back into memory, unreserved, a chunk per open row).
+    /// would otherwise come back into memory, unreserved, a chunk per open row). Each distinct right
+    /// row is copied once, however many open rows picked it, and the copy's estimated bytes are
+    /// reserved before it is made.
     async fn as_of_compact(&mut self, slice: &mut AsOfSlice, serial: u64) -> Result<()> {
         let from = slice.next - slice.start;
         if !slice.best[from..]
@@ -1347,44 +1351,79 @@ impl Merge {
         {
             return Ok(());
         }
-        let mut sources: Vec<(u64, RecordBatch)> = Vec::new();
+        // Per source batch: its serial, data and rows taken; the distinct rows to copy, as
+        // (source, row); per open row with a pick, (slice row, row of the copy).
+        let mut sources: Vec<(u64, RecordBatch, usize)> = Vec::new();
         let mut idx: Vec<(usize, usize)> = Vec::new();
-        let mut at: Vec<usize> = Vec::new();
+        let mut copied: HashMap<(u64, usize), usize> = HashMap::new();
+        let mut at: Vec<(usize, usize)> = Vec::new();
         for (k, p) in slice.best.iter().enumerate().skip(from) {
             let Some(p) = p else { continue };
-            let s = match sources.iter().position(|(s, _)| *s == p.serial) {
-                Some(s) => s,
-                None => {
-                    sources.push((p.serial, p.batch.data().clone()));
-                    sources.len() - 1
+            let row = match copied.entry((p.serial, p.row)) {
+                Entry::Occupied(e) => *e.get(),
+                Entry::Vacant(e) => {
+                    let s = match sources.iter().position(|(s, _, _)| *s == p.serial) {
+                        Some(s) => s,
+                        None => {
+                            sources.push((p.serial, p.batch.data().clone(), 0));
+                            sources.len() - 1
+                        }
+                    };
+                    sources[s].2 += 1;
+                    idx.push((s, p.row));
+                    *e.insert(idx.len() - 1)
                 }
             };
-            idx.push((s, p.row));
-            at.push(k);
+            at.push((k, row));
         }
-        let batches: Vec<RecordBatch> = sources.into_iter().map(|(_, b)| b).collect();
-        let Some(first) = batches.first() else {
-            return Ok(());
+        // The copy's bytes before it is made: each source's share of its batch by rows taken.
+        let estimate: usize = sources
+            .iter()
+            .map(|(_, b, taken)| {
+                let rows = b.num_rows().max(1);
+                b.get_array_memory_size()
+                    .saturating_mul(*taken)
+                    .div_ceil(rows)
+            })
+            .sum();
+        // A refused `grow` returns before anything changed: the picks still hold the old batches,
+        // whose bytes `slice.held` still reserves.
+        self.memory
+            .grow(estimate)
+            .await
+            .map_err(KrishivError::from)?;
+        let batches: Vec<RecordBatch> = sources.into_iter().map(|(_, b, _)| b).collect();
+        let copy = match batches.first() {
+            None => Ok(None),
+            Some(first) => {
+                let schema = first.schema();
+                gather(&batches, &idx, schema.fields().len())
+                    .and_then(|columns| super::record(&schema, columns, idx.len()))
+                    .map(Some)
+            }
         };
-        let schema = first.schema();
-        let columns = gather(&batches, &idx, schema.fields().len())?;
-        let copy = super::record(&schema, columns, idx.len())?;
+        let copy = match copy {
+            Ok(Some(copy)) => copy,
+            other => {
+                self.memory.shrink(estimate);
+                return other.map(|_| ());
+            }
+        };
         let bytes = copy.get_array_memory_size();
-        // A refused `grow` returns before `slice.held` or any pick changes: the old batches stay
-        // referenced and the reservation still matches them, so the error leaves no leak or
-        // under-count; `copy` is dropped unreserved.
-        if bytes > slice.held {
-            self.memory
-                .grow(bytes - slice.held)
-                .await
-                .map_err(KrishivError::from)?;
+        if bytes > estimate {
+            if let Err(e) = self.memory.grow(bytes - estimate).await {
+                self.memory.shrink(estimate);
+                return Err(KrishivError::from(e));
+            }
         } else {
-            self.memory.shrink(slice.held - bytes);
+            self.memory.shrink(estimate - bytes);
         }
+        // The copy is reserved: the old batches' reservation goes.
+        self.memory.shrink(slice.held);
         slice.held = bytes;
         self.right.serial += 1;
         let batch = Arc::new(Batch::new(copy));
-        for (row, k) in at.into_iter().enumerate() {
+        for (k, row) in at {
             slice.best[k] = Some(Pick {
                 batch: Arc::clone(&batch),
                 serial: self.right.serial,

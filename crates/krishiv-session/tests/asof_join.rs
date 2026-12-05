@@ -1540,3 +1540,28 @@ fn a_forward_as_of_join_in_a_daylight_saving_zone_matches_spark_4_3_0() {
         ["1|14", "2|14"]
     );
 }
+
+/// Backward with a residual, 2,000 left rows pick one 64 KiB right row (a list, which a gather
+/// copies; a string view would share its buffer): the compaction of their
+/// best rows copies that row once and reserves the copy before it makes it, so a 16 MB limit
+/// holds (one copy per left row was 125 MiB, allocated before the pool was asked).
+#[test]
+fn open_rows_sharing_one_best_row_copy_it_once() {
+    let s = Session::builder()
+        .config("krishiv.memory.limit", "16MB")
+        .build()
+        .unwrap();
+    let sql = "SELECT count(*), sum(size(r.p)) FROM \
+               (SELECT id, 100 AS t FROM range(0, 2000)) l \
+               ASOF JOIN (SELECT CAST(id AS INT) AS k, 1 AS t, array_repeat(1L, 8192) AS p \
+               FROM range(0, 1)) r \
+               MATCH_CONDITION (l.t >= r.t) ON r.k + l.id >= 0";
+    block_on(async {
+        s.sql("SET spark.sql.join.asofJoin.enabled=true")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap();
+    assert_eq!(rows(&s, sql), ["2000|16384000"]);
+}
