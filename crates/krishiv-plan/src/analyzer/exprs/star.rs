@@ -391,10 +391,67 @@ impl Resolver<'_> {
     ) -> Result<Vec<Attr>, AnalysisError> {
         let cs = self.ctx.conf.case_sensitive;
         let out: Vec<Attr> = match s.plan_id {
-            Some(id) => carriers(cx, id)
-                .into_iter()
-                .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
-                .collect(),
+            Some(id) => {
+                let v4 = self.ctx.profile >= crate::analyzer::SparkProfile::V4_0;
+                let found: Vec<&crate::analyzer::resolve::Carrier> = cx
+                    .rels
+                    .iter()
+                    .filter_map(|r| r.carriers.get(&id))
+                    .flatten()
+                    .collect();
+                let reaches = |a: &Attr| {
+                    cx.scope
+                        .iter()
+                        .chain(cx.rels.iter().flat_map(|r| r.hidden.iter()))
+                        .any(|b| b.col.id == a.col.id)
+                };
+                let origin = Origin {
+                    plan_id: origin.plan_id.or(Some(id)),
+                    ..origin
+                };
+                let name = || "\"unresolveddataframestar()\"".to_owned();
+                if v4 {
+                    // Spark 4.0 on keeps a star's result at a node only if every column of the
+                    // DataFrame reaches it (`resolveDataFrameStarRecursively`, v4.2.0 l. 712-724;
+                    // 4.0.5 Connect run: `df.select("id").select(df["*"])` is refused); two inputs
+                    // that both keep it are ambiguous (l. 698-710: `a.union(a).select(a["*"])`).
+                    let kept: Vec<_> = found
+                        .iter()
+                        .filter(|c| c.out.iter().all(&reaches))
+                        .collect();
+                    if kept.len() > 1 || found.iter().any(|c| c.ambiguous) {
+                        return Err(AnalysisError::new(
+                            krishiv_common::error::AmbiguousColumnReference { name: name() },
+                            origin,
+                        ));
+                    }
+                    match kept.first() {
+                        Some(c) => c
+                            .out
+                            .iter()
+                            .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
+                            .cloned()
+                            .collect(),
+                        // No column of it reaches the operator, or it is no DataFrame below
+                        // (`df1.select(df2["*"])`, `resolveDataFrameStar` l. 686-696).
+                        None => {
+                            return Err(AnalysisError::new(
+                                krishiv_common::error::CannotResolveDataframeColumn {
+                                    name: name(),
+                                },
+                                origin,
+                            ));
+                        }
+                    }
+                } else {
+                    found
+                        .iter()
+                        .flat_map(|c| c.out.iter())
+                        .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
+                        .cloned()
+                        .collect()
+                }
+            }
             None => cx
                 .scope
                 .iter()

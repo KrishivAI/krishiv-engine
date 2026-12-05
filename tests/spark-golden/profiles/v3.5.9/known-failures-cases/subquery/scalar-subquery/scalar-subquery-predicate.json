@@ -1,0 +1,9 @@
+{
+  "cases": {
+    "subqueries": [
+      40
+    ]
+  },
+  "file": "subquery/scalar-subquery/scalar-subquery-predicate",
+  "format_version": 1
+}

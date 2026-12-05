@@ -265,6 +265,9 @@ struct State {
     anonymous: HashMap<[u8; 32], u32>,
     /// The last unregistered version handed out (without the top bit).
     last_anonymous: u32,
+    /// The registrations [`SessionPython::load_persisted`] made from the store, by lower-case name:
+    /// the copy a `DROP FUNCTION` of the stored function takes out of the session with it.
+    from_store: HashMap<String, u32>,
 }
 
 impl fmt::Debug for SessionPython {
@@ -364,8 +367,14 @@ impl SessionPython {
             if held {
                 continue;
             }
-            if let Err(e) = self.register(session, udf) {
-                tracing::warn!(target: "krishiv::udf", error = %e, "a persisted Python UDF was not loaded");
+            let name = udf.name.to_lowercase();
+            match self.register_version(session, udf) {
+                Ok(version) => {
+                    self.lock().from_store.insert(name, version);
+                }
+                Err(e) => {
+                    tracing::warn!(target: "krishiv::udf", error = %e, "a persisted Python UDF was not loaded");
+                }
             }
         }
         self.loaded
@@ -473,7 +482,29 @@ impl SessionPython {
             }
             .into());
         }
+        if drop {
+            self.forget_stored_copy(session, &name);
+        }
         Ok(())
+    }
+
+    /// Takes out of `session` the copy of the stored function `name` that
+    /// [`Self::load_persisted`] registered, once the stored function is gone: a dropped function no
+    /// longer runs, and a second `DROP FUNCTION` finds nothing (`ROUTINE_NOT_FOUND`). A name the
+    /// session registered itself, before or after the load, stays: it is the session's temporary
+    /// function.
+    fn forget_stored_copy(&self, session: &Session, name: &str) {
+        let key = name.to_lowercase();
+        let Some(version) = self.lock().from_store.remove(&key) else {
+            return;
+        };
+        // The session's registry is locked on its own, never under this state's lock. The stored
+        // version's payload goes either way: when the session replaced the registration
+        // (`unregister_python_udf` is false) nothing registers that version any more.
+        let _ = session.unregister_python_udf(&key, version);
+        self.lock()
+            .payloads
+            .retain(|(n, v, _)| !(*v == version && n.to_lowercase() == key));
     }
 
     /// The runtime of `session`, installed on it at the first call. Only after the session's principal
@@ -503,13 +534,18 @@ impl SessionPython {
     /// # Errors
     /// [`Self::grant`]'s.
     pub(crate) fn register(&self, session: &Session, udf: PythonUdf) -> Result<(), KrishivError> {
+        self.register_version(session, udf).map(|_| ())
+    }
+
+    /// [`Self::register`], returning the registration's version.
+    fn register_version(&self, session: &Session, udf: PythonUdf) -> Result<u32, KrishivError> {
         let runtime = self.grant(session)?;
         let entry = session.register_python_udf(def_of(&udf));
         runtime.register(&entry.def.name, entry.version, &udf);
         self.lock()
             .payloads
             .push((entry.def.name, entry.version, Arc::new(udf)));
-        Ok(())
+        Ok(entry.version)
     }
 
     /// Hands the session's Python artifacts, read from `artifacts` now, to its workers
