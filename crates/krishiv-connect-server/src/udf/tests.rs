@@ -702,7 +702,9 @@ async fn dropping_a_stored_function_takes_its_loaded_copy_and_keeps_the_sessions
         .iter()
         .map(|(n, v, _)| (n.clone(), *v))
         .collect();
-    assert_eq!(left, [("g".to_owned(), 1), ("g".to_owned(), 2)]);
+    // The stored `g`'s payload (version 1) goes with the drop although the session replaced its
+    // registration; the session's own (version 2) stays.
+    assert_eq!(left, [("g".to_owned(), 2)]);
     // `f`'s loaded copy is gone from the session; `g` is still registered at the session's version.
     assert!(!s.unregister_python_udf("f", 1));
     assert!(!s.unregister_python_udf("g", 1));

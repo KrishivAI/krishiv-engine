@@ -498,12 +498,13 @@ impl SessionPython {
         let Some(version) = self.lock().from_store.remove(&key) else {
             return;
         };
-        // The session's registry is locked on its own, never under this state's lock.
-        if session.unregister_python_udf(&key, version) {
-            self.lock()
-                .payloads
-                .retain(|(n, v, _)| !(*v == version && n.to_lowercase() == key));
-        }
+        // The session's registry is locked on its own, never under this state's lock. The stored
+        // version's payload goes either way: when the session replaced the registration
+        // (`unregister_python_udf` is false) nothing registers that version any more.
+        let _ = session.unregister_python_udf(&key, version);
+        self.lock()
+            .payloads
+            .retain(|(n, v, _)| !(*v == version && n.to_lowercase() == key));
     }
 
     /// The runtime of `session`, installed on it at the first call. Only after the session's principal

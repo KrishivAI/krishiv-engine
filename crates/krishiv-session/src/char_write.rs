@@ -313,6 +313,7 @@ mod tests {
     fn a_char_write_runs_on_a_profile_without_collations() {
         for profile in [
             krishiv_plan::analyzer::SparkProfile::V3_5,
+            krishiv_plan::analyzer::SparkProfile::V4_0,
             krishiv_plan::analyzer::SparkProfile::V4_1,
         ] {
             let s = Session::builder().profile(profile).build().unwrap();
