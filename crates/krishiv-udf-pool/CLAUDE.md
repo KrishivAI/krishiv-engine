@@ -75,6 +75,11 @@ Paths are relative to this crate.
   extra read path; `py/` and each zip or egg go on `sys.path` (index 1, Spark's `add_path`) after the worker's own
   imports, an unpacked archive does not (as Spark); each entry of `py/` is linked into the worker's own working
   directory (`pool.rs` `link_files`); the pool key carries the set's id (a worker never serves another set)
+- `src/inspection.rs` `Inspection`: the listed interpreters inspected on a thread of their own, started by
+  `Pool::new` so the server's listeners open before Python has imported its libraries; `checkout` waits for it
+  (cancellably), `Pool::interpreters` and `Pool::refusal` wait for it; a thread that unwinds leaves an
+  `INTERNAL_ERROR` refusal, never a waiter waiting for ever; the pool's drop (`Inner`) stops it and joins its
+  thread, so no inspection process outlives the pool (its timeout lives on that thread)
 - `src/interpreter.rs` the startup record of each listed interpreter (version, read paths, packages) and `choose`;
   the inspection runs in a process group of its own, its output read while it runs (capped, under the timeout)
 - `src/package.rs` the embedded worker package and the `-c` bootstrap (`bootstrap_for`: the worker with its
@@ -145,7 +150,8 @@ Paths are relative to this crate.
   `KRISHIV_PYTHON_WORKER_EXITED`; `INTERNAL_ERROR` is only for the server's own failures (memfd, socket calls).
 - The bootstrap closes every descriptor above 2 before anything else (`close_range` through `ctypes`, or
   `os.closerange` up to the server's `RLIMIT_NOFILE`), and the interpreter runs with `-I` and an environment of
-  `HOME`, `TMPDIR` and `LC_ALL` only. With the sandbox off the bootstrap applies the rlimits itself.
+  `HOME`, `TMPDIR`, `LC_ALL` and the server's `TZ` (when set; `PoolConfig::time_zone`: a PySpark worker inherits
+  the executor's zone) only. With the sandbox off the bootstrap applies the rlimits itself.
 - With the sandbox on and `allow_fork` off, the bootstrap's next statements stack a second seccomp filter that makes
   `execve`/`execveat` `EPERM` (`package::exec_deny_filter`), before `sys.path` changes: the parent-death signal is
   per thread, so an `exec` from any thread but the first (UDF calls run on such threads) would otherwise outlive
