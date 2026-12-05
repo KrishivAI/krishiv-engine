@@ -162,6 +162,61 @@ fn last_nested_takes_the_final_row_of_a_batch() {
     assert_eq!(row.as_primitive::<Int32Type>().values().to_vec(), vec![999]);
 }
 
+/// A grouped `max_by`/`min_by` of nested values outside a window: the keys pick each group's winner,
+/// only that row is kept, and a null key never wins.
+#[test]
+fn grouped_nested_max_by_keeps_each_groups_winning_row() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{Int32Builder, ListBuilder};
+    let mut b = ListBuilder::new(Int32Builder::new());
+    for i in 0..6 {
+        b.values().append_value(i);
+        b.append(true);
+    }
+    let col: ArrayRef = Arc::new(b.finish());
+    // Groups 0,1,0,1,0,1; keys 5,1,9,null,9,4.
+    let keys: ArrayRef = Arc::new(Int64Array::from(vec![
+        Some(5),
+        Some(1),
+        Some(9),
+        None,
+        Some(9),
+        Some(4),
+    ]));
+    let groups = [0_u32, 1, 0, 1, 0, 1];
+    let t = col.data_type().clone();
+    // (aggregate, group 0's winner, group 1's winner): a tie on 9 keeps the first row for
+    // `MaxByKeyFirst` and takes the later one for `MaxBy`.
+    for (f, want) in [
+        (F::MaxBy, [4, 5]),
+        (F::MaxByKeyFirst, [2, 5]),
+        (F::MinBy, [0, 1]),
+    ] {
+        let name = format!("{f:?}");
+        let expr = AggregateExpr::by(f, (0, 1), (t.clone(), DataType::Int64), "x");
+        let mut acc = Accumulator::new(&expr, true).unwrap();
+        acc.resize(2);
+        let empty = acc.size();
+        acc.update(
+            &groups,
+            &[Arc::clone(&col), Arc::clone(&keys)],
+            &Weights::Const(1),
+        )
+        .unwrap();
+        assert!(acc.size() > empty, "{name}: the winners are counted");
+        let out = acc.evaluate(&[0, 1]).unwrap();
+        let got: Vec<i32> = (0..2)
+            .map(|g| {
+                out.as_list::<i32>()
+                    .value(g)
+                    .as_primitive::<Int32Type>()
+                    .value(0)
+            })
+            .collect();
+        assert_eq!(got, want.to_vec(), "{name}");
+    }
+}
+
 #[test]
 fn avg_decimal_rounds_like_spark() {
     // 5 / 3 at decimal(38,22) (Spark: 1.6666666666666666666667).

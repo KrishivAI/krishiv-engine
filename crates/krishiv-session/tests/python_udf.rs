@@ -671,3 +671,80 @@ async fn a_registered_udf_is_listed_described_and_dropped() {
         Some(ErrorClass::RoutineNotFound)
     );
 }
+
+/// A Rust scalar UDF the session holds (neither a SQL nor a Python function).
+#[derive(Debug)]
+struct Echo;
+
+impl krishiv_session::ScalarUdf for Echo {
+    fn name(&self) -> &str {
+        "echo"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| {
+            krishiv_session::Signature::Exact(vec![krishiv_session::UdfInputType::Exact(
+                DataType::Date,
+            )])
+        })
+    }
+
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Ok(krishiv_session::ReturnField {
+            data_type: DataType::Date,
+            nullable: true,
+        })
+    }
+
+    fn properties(&self) -> krishiv_session::UdfProperties {
+        krishiv_session::UdfProperties {
+            deterministic: true,
+            null_handling: krishiv_session::NullHandling::Strict,
+        }
+    }
+
+    fn invoke(
+        &self,
+        args: &[krishiv_session::UdfArg<'_>],
+        _: usize,
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<ArrayRef, krishiv_session::UdfError> {
+        Ok(args[0].array())
+    }
+}
+
+/// `DESCRIBE FUNCTION` of a session function that is neither a SQL nor a Python function (a Rust
+/// UDF) is refused as unsupported rather than described as a Python one; the UDF still runs on a
+/// `lit(Literal)` argument.
+#[tokio::test]
+async fn describing_a_rust_udf_is_unsupported() {
+    use krishiv_session::functions::lit;
+    let (s, _) = session(None);
+    s.register_udf(Echo).unwrap();
+    let err = s.sql("DESCRIBE FUNCTION echo").await.err().unwrap();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{err}"
+    );
+    let df = s
+        .range(0, 1, 1, None)
+        .select([krishiv_session::functions::call_udf(
+            "echo",
+            [lit(krishiv_plan::Literal::Date(19_723))],
+        )
+        .alias("d")]);
+    let batches = df.collect().await.unwrap();
+    let d = batches[0]
+        .column(0)
+        .as_primitive::<arrow_array::types::Date32Type>();
+    assert_eq!(d.value(0), 19_723);
+}
