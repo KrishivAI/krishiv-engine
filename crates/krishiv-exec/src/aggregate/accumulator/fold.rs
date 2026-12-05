@@ -103,9 +103,7 @@ impl Accumulator {
                 Kind::SumDec { .. }
                     | Kind::AvgDec { .. }
                     | Kind::Exact(_)
-                    | Kind::Approx(_)
                     | Kind::Hist(_)
-                    | Kind::Hll(_)
                     | Kind::Bitmap(_)
                     | Kind::CountMin(_)
                     | Kind::HllSketch(_)
@@ -864,11 +862,30 @@ impl Accumulator {
                         "a quantile value column of another length than the group ids".to_owned(),
                     ));
                 }
+                let percentages = match &self.expr.function {
+                    AggregateFunction::PercentileApprox { percentages, .. } => {
+                        percentages.as_slice()
+                    }
+                    _ => &[],
+                };
                 for (i, &g) in groups.iter().enumerate() {
                     if let Some(v) = quantile::double_of(a, i)?
                         && valid(i)
                     {
                         gk.insert(g as usize, v, relative_error);
+                    }
+                    // A running window evaluates its partition's summary
+                    // here, compressing it in place as Spark's does.
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            gk.freeze(
+                                r.parts[i] as usize,
+                                to as usize,
+                                percentages,
+                                relative_error,
+                            );
+                        }
                     }
                 }
             }
@@ -902,11 +919,16 @@ impl Accumulator {
                 }
                 for (i, &g) in groups.iter().enumerate() {
                     // A row the `FILTER` mask drops is skipped like a NULL.
-                    if !valid(i) {
-                        continue;
-                    }
-                    if let Some(x) = hll::hash_of(a, i)? {
+                    if valid(i)
+                        && let Some(x) = hll::hash_of(a, i)?
+                    {
                         h.add(g as usize, x);
+                    }
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            h.freeze(r.parts[i] as usize, to as usize);
+                        }
                     }
                 }
             }

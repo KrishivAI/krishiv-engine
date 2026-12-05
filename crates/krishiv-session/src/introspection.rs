@@ -127,7 +127,7 @@ pub(crate) fn keep(pattern: Option<&ShowPattern>, name: &str) -> bool {
 }
 
 /// `Fri Oct 30 03:13:32 UTC 2026`, as Spark prints a creation time.
-fn created_time(ms: i64) -> String {
+pub(crate) fn created_time(ms: i64) -> String {
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -560,7 +560,7 @@ impl Session {
                 }
                 let columns = match namespace {
                     None => {
-                        let name = self.table_name(table, &env)?;
+                        let name = self.table_or_session_view(table, &env)?;
                         self.columns_of_relation(&name, Privilege::Browse, true)
                             .await?
                     }
@@ -1043,6 +1043,15 @@ impl Session {
                 return Err(crate::table_commands::nested_namespace(&parts));
             }
         }
+        // `t IN session` names the temporary view `t` too.
+        if let ([qualifier], [written, _]) = (from.as_slice(), parts.as_slice())
+            && qualifier.eq_ignore_ascii_case(written)
+            && let Some(view) = self.session_view_target(&parts, env)?
+        {
+            return self
+                .columns_of_relation(&view, Privilege::Browse, true)
+                .await;
+        }
         let name = TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)?;
         let columns = self
             .columns_of_relation(&name, Privilege::Browse, true)
@@ -1066,7 +1075,7 @@ impl Session {
     /// The (name, type, comment) of the columns of a table, view or temporary view. A permanent
     /// view is checked for `privilege`: `Browse` for its schema, `Select` when the statement also
     /// shows statistics or partitions (ADR 0046 §4).
-    async fn columns_of_relation(
+    pub(crate) async fn columns_of_relation(
         &self,
         name: &TableName,
         privilege: Privilege,
@@ -1105,6 +1114,9 @@ impl Session {
                 .iter()
                 .map(|c| (c.name.clone(), c.data_type.clone(), None))
                 .collect());
+        }
+        if name.session_view {
+            return Err(name.not_found(self.search_path()));
         }
         let table = self.stored_relation_on(name, table_only).await?;
         if table.view.is_some() {
@@ -1193,14 +1205,15 @@ impl Session {
                         )
                         .await;
                 }
-                let name = self.table_name(table, &env)?;
+                let name = self.table_or_session_view(table, &env)?;
                 let privilege = if mode.is_some() || partition.is_some() {
                     Privilege::Select
                 } else {
                     Privilege::Browse
                 };
                 let columns = self.columns_of_relation(&name, privilege, false).await?;
-                let temp = self.temp_entry_of(&name, &env)
+                let temp = name.session_view
+                    || self.temp_entry_of(&name, &env)
                     || (!name.bare
                         && name
                             .namespace

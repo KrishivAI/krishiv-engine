@@ -33,7 +33,6 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, UnableToAcquireMemory};
 use krishiv_memory::{
     ConsumerHandle, Reservation, SpillFile, SpillReader, SpillScope, SpillSignal, SpillWriter,
-    Spillable as _,
 };
 use krishiv_types::batch::{Batch, Weights};
 
@@ -54,14 +53,17 @@ use held::{
     charged_to_writer, lend_headroom, regrow, reserve_shortfall, reserve_to, shrink_to, take_bytes,
 };
 use runs::tasks_of;
+pub(crate) use sorted_runs::SortedRuns;
 
 mod combined;
 mod counting;
 mod disk;
 mod held;
+mod metrics;
 mod parallel;
 mod parts;
 mod runs;
+mod sorted_runs;
 #[cfg(test)]
 pub(super) use parts::{HANDBACKS, PANICS};
 
@@ -201,6 +203,8 @@ pub struct HashAggregate {
     /// would carry, when the breaker stands for both (a fused aggregation,
     /// `physical::fused_aggregate`).
     exchange: Option<Mutex<ExchangeStats>>,
+    /// The sorted-runs path (design `P3-sortagg-morsel-runs.md` §3).
+    sorted: Option<Arc<SortedRuns>>,
     /// Tests: once this many final-phase tasks finished, no further task
     /// gets its memory (forces the flush and spill paths).
     #[cfg(test)]
@@ -236,6 +240,7 @@ impl HashAggregate {
             row_mode: None,
             widen_at: WIDEN_GROUPS,
             exchange: None,
+            sorted: None,
             #[cfg(test)]
             stall_after: None,
             #[cfg(test)]
@@ -262,6 +267,7 @@ impl HashAggregate {
             row_mode: None,
             widen_at: WIDEN_GROUPS,
             exchange: Some(Mutex::new(ExchangeStats::new(PARTS))),
+            sorted: None,
             #[cfg(test)]
             stall_after: None,
             #[cfg(test)]
@@ -293,6 +299,7 @@ impl HashAggregate {
             // Small test inputs widen too.
             widen_at: 64,
             exchange: None,
+            sorted: None,
             stall_after: None,
             output_gate: None,
             disk_gate: None,
@@ -316,6 +323,7 @@ impl HashAggregate {
             // Small test inputs widen too.
             widen_at: 64,
             exchange: None,
+            sorted: None,
             stall_after: Some(finished),
             output_gate: None,
             disk_gate: None,
@@ -346,6 +354,7 @@ impl HashAggregate {
             row_mode: None,
             widen_at: WIDEN_GROUPS,
             exchange: None,
+            sorted: None,
             stall_after: None,
             output_gate: Some(gate),
             disk_gate: None,
@@ -367,6 +376,7 @@ impl HashAggregate {
             row_mode: None,
             widen_at: WIDEN_GROUPS,
             exchange: None,
+            sorted: None,
             stall_after: None,
             output_gate: None,
             disk_gate: Some(gate),
@@ -390,6 +400,7 @@ impl HashAggregate {
             row_mode: None,
             widen_at: WIDEN_GROUPS,
             exchange: None,
+            sorted: None,
             stall_after: None,
             output_gate: None,
             disk_gate: Some(done),
@@ -473,6 +484,12 @@ impl HashAggregate {
         // transient bytes may use it.
         let want = l.table.projected(&p)? + self.headroom().max(l.table.transient(&p));
         if let Err(bytes) = reserve_to(&mut l.reservation, want) {
+            // The direct path's scratch is a cost choice: refused, the
+            // table frees it and the batch is applied hashed (its key map is
+            // a batch's only, so nothing the table holds depends on it).
+            if l.table.release_direct() {
+                return self.apply_slice(input, l);
+            }
             // The driver's self-spill reads this signal: tables other
             // drivers combined since the last apply (charged to a consumer
             // whose spill hook has gone with its driver) count now, or a
@@ -496,32 +513,6 @@ impl HashAggregate {
         shrink_to(&mut l.reservation, l.table.memory_size() + self.headroom());
         self.publish_spillable(l)?;
         Ok(None)
-    }
-
-    /// Publishes what this driver's spill frees: its table and the tables
-    /// finished drivers combined (`spill` writes both).
-    fn publish_spillable(&self, l: &Local) -> Result<()> {
-        if self.core.spec.spill.is_some() {
-            let combined = global(&l.global)?.combined.load(AtomicOrdering::Relaxed);
-            l.signal
-                .set_spillable_bytes(l.table.memory_size() + combined);
-        }
-        Ok(())
-    }
-
-    /// Whether the driver's self-spill would free the `missing` bytes a
-    /// slice was refused: a spilling aggregate whose table and combined
-    /// tables (what that spill writes, as the refusal published them on
-    /// its signal) hold at least that much spills rather than applies smaller slices. A
-    /// table a spill would not shrink (a global aggregate's one group) slices.
-    fn spill_makes_room(&self, l: &Local, missing: usize) -> bool {
-        if self.core.spec.spill.is_none() || l.table.not_worth_spilling() {
-            return false;
-        }
-        // What the refused slice published: one read of `combined`, so a
-        // combine in between cannot make the driver ask for a spill its
-        // signal does not offer.
-        l.signal.spillable_bytes() >= missing
     }
 
     fn spiller(&self, ctx: &TaskContext) -> Option<Spiller> {
@@ -724,6 +715,8 @@ struct Local {
     /// Rows applied at once since a whole batch's memory was refused
     /// (doubled after each slice that fit, `None` again at a whole batch).
     slice: Option<usize>,
+    /// The sorted-runs table, when the run path is on.
+    runs: Option<sorted_runs::Runs>,
 }
 
 #[derive(Default)]
@@ -1103,6 +1096,8 @@ struct Global {
     /// ([`super::distinct`]): each in-memory final-phase task counts its
     /// finished table here instead of publishing it.
     counter: OnceLock<Arc<PairCounts>>,
+    /// Committed sorted runs' rows, read first.
+    finished: Option<Arc<sorted_runs::Finished>>,
 }
 
 fn downcast<T: 'static>(state: &mut LocalState) -> Result<&mut T> {
@@ -1393,83 +1388,14 @@ impl HashAggregate {
     }
 }
 
-impl Sink for HashAggregate {
-    // Groups and their states do not depend on the input's batches, only
-    // on its rows in order (J1).
-    fn coalesce_input(&self) -> bool {
-        true
-    }
-
-    fn name(&self) -> &'static str {
-        "HashAggregate"
-    }
-
-    /// Tables merge in driver-partition order whatever the combine order.
-    fn lane_safe(&self) -> bool {
-        true
-    }
-
-    fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
-        let config = ctx.query().config();
-        let threads = ctx.executor().parallelism();
-        let rows = (config.agg_row_layout && self.core.rows.is_some()).then(|| {
-            self.row_mode
-                .unwrap_or_else(|| Mode::local(config.seed.is_some(), threads))
-        });
-        if rows.is_some() {
-            self.counters
-                .row_layout
-                .store(true, AtomicOrdering::Relaxed);
-        }
-        let spilling = self.core.spec.spill.is_some();
-        Ok(Arc::new_cyclic(|me: &Weak<Global>| Global {
-            spill_combined: spilling
-                .then(|| {
-                    combined::Combined::register(ctx, Weak::clone(me), |c| self.spiller_for(ctx, c))
-                })
-                .flatten(),
-            changed: Event::default(),
-            seed: HashSeed::new(config.seed),
-            rows,
-            row_bits: rows.map_or(0, |m| m.radix_bits(threads)),
-            probes: config
-                .detailed_metrics
-                .then(|| Arc::clone(&self.counters.probes)),
-            direct: config.agg_direct_keys,
-            combined: AtomicUsize::new(0),
-            inner: Mutex::new(Inner::default()),
-            done: OnceLock::new(),
-            counter: OnceLock::new(),
-        }))
-    }
-
-    fn local_state(&self, ctx: &TaskContext, g: &GlobalState) -> Result<LocalState> {
-        let memory = ctx.consumer();
-        Ok(Box::new(Local {
-            table: self.new_table(global(g)?, true)?,
-            reservation: memory.reservation(),
-            signal: Arc::clone(memory.signal()),
-            consumer: Arc::clone(memory.consumer()),
-            global: Arc::clone(g),
-            partition: ctx.partition(),
-            exchange: self.exchange.as_ref().map(|_| ExchangeStats::new(PARTS)),
-            applied: None,
-            slice: None,
-        }))
-    }
-
-    fn sink(&self, input: Batch, l: &mut LocalState, _g: &GlobalState) -> Result<SinkStatus> {
-        let l = downcast::<Local>(l)?;
-        if self.core.spec.require_unit_weights && !unit_weights(input.weights()) {
-            return Err(unsupported(
-                "DISTINCT over rows with weights other than 1 (needs incremental view maintenance)"
-                    .to_owned(),
-            ));
-        }
+impl HashAggregate {
+    /// Folds `input` into the driver's hash table, in slices when the
+    /// pool refuses a whole batch.
+    fn apply_hash(&self, input: &Batch, l: &mut Local) -> Result<SinkStatus> {
         let rows = input.num_rows();
         // A mismatch keeps the state: `combine` refuses the abandoned batch.
         let mut at = match l.applied {
-            Some((id, at)) if id == batch_id(&input) => {
+            Some((id, at)) if id == batch_id(input) => {
                 l.applied = None;
                 at
             }
@@ -1485,7 +1411,7 @@ impl Sink for HashAggregate {
             loop {
                 let sliced;
                 let part = if len == rows {
-                    &input
+                    input
                 } else {
                     sliced = input.slice(at, len)?;
                     &sliced
@@ -1506,7 +1432,7 @@ impl Sink for HashAggregate {
                     }
                     Some(bytes) => {
                         if at > 0 {
-                            l.applied = Some((batch_id(&input), at));
+                            l.applied = Some((batch_id(input), at));
                         }
                         return Ok(SinkStatus::NeedMemory { bytes });
                     }
@@ -1519,10 +1445,7 @@ impl Sink for HashAggregate {
         Ok(SinkStatus::NeedMoreInput)
     }
 
-    fn combine(&self, l: LocalState, g: &GlobalState) -> Result<()> {
-        let l = l
-            .downcast::<Local>()
-            .map_err(|_| internal("wrong local state for HashAggregate".to_owned()))?;
+    fn combine_local(&self, l: Local, g: &GlobalState) -> Result<()> {
         if l.applied.is_some() {
             return Err(internal(
                 "HashAggregate: input ended with a batch applied part-way".to_owned(),
@@ -1536,7 +1459,7 @@ impl Sink for HashAggregate {
             partition,
             exchange,
             ..
-        } = *l;
+        } = l;
         // A large row table still narrow widens to its radix partitions
         // now its input has ended, on this driver (in parallel with the
         // others), so the final phase merges partitions in parallel (see
@@ -1585,6 +1508,108 @@ impl Sink for HashAggregate {
             signal.set_spillable_bytes(if spillable { held(&inner) } else { 0 });
         }
         Ok(())
+    }
+}
+
+impl Sink for HashAggregate {
+    // Groups and their states do not depend on the input's batches, only
+    // on its rows in order (J1).
+    // Not on the run path: it needs batches aligned with morsels.
+    fn coalesce_input(&self) -> bool {
+        !self.sorted_on()
+    }
+
+    fn position(&self, l: &mut LocalState, _g: &GlobalState, _position: u64) {
+        if let Some(r) = downcast::<Local>(l).ok().and_then(|l| l.runs.as_mut()) {
+            r.position();
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        "HashAggregate"
+    }
+
+    /// Tables merge in driver-partition order whatever the combine order.
+    fn lane_safe(&self) -> bool {
+        true
+    }
+
+    fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
+        let config = ctx.query().config();
+        let threads = ctx.executor().parallelism();
+        let rows = (config.agg_row_layout && self.core.rows.is_some()).then(|| {
+            self.row_mode
+                .unwrap_or_else(|| Mode::local(config.seed.is_some(), threads))
+        });
+        if rows.is_some() {
+            self.counters
+                .row_layout
+                .store(true, AtomicOrdering::Relaxed);
+        }
+        let spilling = self.core.spec.spill.is_some();
+        Ok(Arc::new_cyclic(|me: &Weak<Global>| Global {
+            spill_combined: spilling
+                .then(|| {
+                    combined::Combined::register(ctx, Weak::clone(me), |c| self.spiller_for(ctx, c))
+                })
+                .flatten(),
+            changed: Event::default(),
+            seed: HashSeed::new(config.seed),
+            rows,
+            row_bits: rows.map_or(0, |m| m.radix_bits(threads)),
+            probes: config
+                .detailed_metrics
+                .then(|| Arc::clone(&self.counters.probes)),
+            direct: config.agg_direct_keys,
+            combined: AtomicUsize::new(0),
+            inner: Mutex::new(Inner::default()),
+            done: OnceLock::new(),
+            counter: OnceLock::new(),
+            finished: self
+                .sorted
+                .as_ref()
+                .map(|s| sorted_runs::Finished::register(ctx, s, |c| self.spiller_for(ctx, c))),
+        }))
+    }
+
+    fn local_state(&self, ctx: &TaskContext, g: &GlobalState) -> Result<LocalState> {
+        let memory = ctx.consumer();
+        Ok(Box::new(Local {
+            table: self.new_table(global(g)?, true)?,
+            reservation: memory.reservation(),
+            signal: Arc::clone(memory.signal()),
+            consumer: Arc::clone(memory.consumer()),
+            global: Arc::clone(g),
+            partition: ctx.partition(),
+            exchange: self.exchange.as_ref().map(|_| ExchangeStats::new(PARTS)),
+            applied: None,
+            slice: None,
+            runs: (self.sorted_on() && self.core.spec.output == super::AggregateOutput::Final)
+                .then(|| sorted_runs::Runs::new(&self.core, memory.consumer()))
+                .transpose()?,
+        }))
+    }
+
+    fn sink(&self, input: Batch, l: &mut LocalState, _g: &GlobalState) -> Result<SinkStatus> {
+        let l = downcast::<Local>(l)?;
+        if self.core.spec.require_unit_weights && !unit_weights(input.weights()) {
+            return Err(unsupported(
+                "DISTINCT over rows with weights other than 1 (needs incremental view maintenance)"
+                    .to_owned(),
+            ));
+        }
+        if l.runs.is_some() {
+            return self.sink_sorted(input, l);
+        }
+        self.apply_hash(&input, l)
+    }
+
+    fn combine(&self, l: LocalState, g: &GlobalState) -> Result<()> {
+        let mut l = l
+            .downcast::<Local>()
+            .map_err(|_| internal("wrong local state for HashAggregate".to_owned()))?;
+        self.end_runs(&mut l)?;
+        self.combine_local(*l, g)
     }
 
     fn finalize<'a>(
@@ -1646,7 +1671,7 @@ impl Sink for HashAggregate {
     fn spill<'a>(
         &'a self,
         l: &'a mut LocalState,
-        _target: usize,
+        target: usize,
         ctx: &'a TaskContext,
     ) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async move {
@@ -1654,6 +1679,41 @@ impl Sink for HashAggregate {
             let Some(s) = self.spiller(ctx) else {
                 return Ok(0);
             };
+            // Committed runs' held rows go first (design §4): they are
+            // finished output, while pending runs and the table still grow.
+            let pre = match global(&l.global)?.finished.as_ref() {
+                Some(f) => match Arc::clone(f).spill_first(target).await? {
+                    Some(freed) => freed,
+                    // Another write of them just ended. Retry first only when
+                    // the pool now grants the target: `reserve_with` asks a
+                    // driver's own consumer once, never in arbitration, so a
+                    // write that freed too little (few held rows, or the
+                    // writer's retry took them) leaves this driver's runs and
+                    // table to spill now. The probe goes to the pool, not to
+                    // the consumer's credit, as the retry does.
+                    None => {
+                        let c = ctx.consumer().consumer();
+                        if c.pool().try_reserve(c.id(), target).is_ok() {
+                            c.pool().release(c.id(), target);
+                            return Ok(0);
+                        }
+                        0
+                    }
+                },
+                None => 0,
+            };
+            // `spill_unread` writes every held batch whatever the target, so
+            // `pre` is all the held rows freed, never a partial write.
+            if pre > 0 && pre >= target {
+                return Ok(pre);
+            }
+            // The pending runs' states join the table. What the move frees: the run table's bytes less what the
+            // table's reservation grew by (all of them when the table
+            // took them over, counted below as the table's).
+            let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+            let before = l.reservation.size();
+            self.spill_runs(l)?;
+            let pre = pre + runs.saturating_sub(l.reservation.size().saturating_sub(before));
             let g = global(&l.global)?;
             let mut combined = {
                 let mut inner = lock(&g.inner);
@@ -1676,7 +1736,7 @@ impl Sink for HashAggregate {
                 Some(std::mem::replace(&mut l.table, fresh))
             };
             if own.is_none() && combined.is_empty() {
-                return Ok(0);
+                return Ok(pre);
             }
             // The table's reservation goes with it; a table kept (nothing
             // worth spilling) keeps its own.
@@ -1717,7 +1777,7 @@ impl Sink for HashAggregate {
             }
             lock(&g.inner).runs.extend(runs);
             l.signal.set_spillable_bytes(0);
-            Ok(freed_own + freed_combined)
+            Ok(pre + freed_own + freed_combined)
         })
     }
 
@@ -1756,99 +1816,13 @@ impl Sink for HashAggregate {
     }
 
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
-        let m = self.metrics();
-        let c = &self.counters;
-        let mut out = crate::metrics::counts([
-            ("groups", m.groups),
-            ("spill_runs", m.spill_runs),
-            ("spill_files", m.spill_files),
-            ("spill_bytes", m.spill_bytes),
-            ("repartitions", m.repartitions),
-            ("hash_entries", c.hash_entries.load(AtomicOrdering::Relaxed)),
-            ("hash_buckets", c.hash_buckets.load(AtomicOrdering::Relaxed)),
-            ("hash_resizes", c.resizes.load(AtomicOrdering::Relaxed)),
-        ]);
-        out.push((
-            std::borrow::Cow::Borrowed("hash_index"),
-            crate::metrics::Metric::Text("swiss".to_owned()),
-        ));
-        if c.row_layout.load(AtomicOrdering::Relaxed) {
-            out.extend(crate::metrics::counts([
-                ("row_abandons", c.row_abandons.load(AtomicOrdering::Relaxed)),
-                (
-                    "row_final_tasks",
-                    c.row_final_tasks.load(AtomicOrdering::Relaxed),
-                ),
-                (
-                    "row_widens_early",
-                    c.row_widens_early.load(AtomicOrdering::Relaxed),
-                ),
-                (
-                    "row_widens_late",
-                    c.row_widens_late.load(AtomicOrdering::Relaxed),
-                ),
-                (
-                    "row_widened_rows",
-                    c.row_widened_rows.load(AtomicOrdering::Relaxed),
-                ),
-                (
-                    "row_final_presized",
-                    c.row_final_presized.load(AtomicOrdering::Relaxed),
-                ),
-                (
-                    "row_final_spills",
-                    c.row_final_spills.load(AtomicOrdering::Relaxed),
-                ),
-                (
-                    "row_final_flushes",
-                    c.row_final_flushes.load(AtomicOrdering::Relaxed),
-                ),
-            ]));
-            out.push((
-                std::borrow::Cow::Borrowed("table_layout"),
-                crate::metrics::Metric::Text("rows".to_owned()),
-            ));
-        }
-        let writers = c.spill_writers.load(AtomicOrdering::Relaxed);
-        if writers > 1 {
-            out.push((
-                std::borrow::Cow::Borrowed("spill_writers"),
-                crate::metrics::Metric::Max(writers),
-            ));
-        }
-        let handbacks = c.spill_handbacks.load(AtomicOrdering::Relaxed);
-        if handbacks > 0 {
-            out.extend(crate::metrics::counts([("spill_handbacks", handbacks)]));
-        }
-        let helper_runs = c.spill_helper_runs.load(AtomicOrdering::Relaxed);
-        if helper_runs > 0 {
-            out.extend(crate::metrics::counts([("spill_helper_runs", helper_runs)]));
-        }
-        let write_ns = c.spill_write_ns.load(AtomicOrdering::Relaxed);
-        if write_ns > 0 {
-            out.extend(crate::metrics::counts([("spill_write_ns", write_ns)]));
-            out.push((
-                std::borrow::Cow::Borrowed("spill_write_max_ns"),
-                crate::metrics::Metric::Max(c.spill_write_max_ns.load(AtomicOrdering::Relaxed)),
-            ));
-        }
-        let disk_tasks = c.disk_tasks.load(AtomicOrdering::Relaxed);
-        if disk_tasks > 0 {
-            out.extend(crate::metrics::counts([
-                ("disk_tasks", disk_tasks),
-                // Stalls, not tasks: a task refused memory beside running
-                // ones counts once per refusal.
-                ("disk_stalls", c.disk_stalls.load(AtomicOrdering::Relaxed)),
-            ]));
-            out.push((
-                std::borrow::Cow::Borrowed("disk_peak_tasks"),
-                crate::metrics::Metric::Max(c.disk_peak.load(AtomicOrdering::Relaxed)),
-            ));
-        }
-        out.extend(crate::metrics::probe_metrics(&c.probes.get()));
-        if let Some(e) = &self.exchange {
-            out.extend(lock(e).metrics());
-        }
+        let mut out = self.all_metrics();
+        out.extend(
+            self.sorted
+                .as_ref()
+                .map(|s| s.metrics())
+                .unwrap_or_default(),
+        );
         out
     }
 }
@@ -1864,6 +1838,8 @@ pub(super) fn unit_weights(w: &Weights) -> bool {
 struct SourceLocal {
     consumer: Arc<ConsumerHandle>,
     reader: Option<SpillReader>,
+    /// An open file of committed sorted runs' rows.
+    sorted: Option<SpillReader>,
     query: Arc<QueryContext>,
     executor: Arc<dyn Executor>,
 }
@@ -1902,6 +1878,7 @@ impl Source for HashAggregate {
         Ok(Box::new(SourceLocal {
             consumer: Arc::clone(ctx.consumer().consumer()),
             reader: None,
+            sorted: None,
             query: Arc::clone(ctx.query()),
             executor: Arc::clone(ctx.executor()),
         }))
@@ -1915,6 +1892,11 @@ impl Source for HashAggregate {
         Box::pin(async move {
             let l = downcast::<SourceLocal>(l)?;
             let g = global(g)?;
+            if let Some(f) = &g.finished
+                && let Some(b) = f.next(l).await?
+            {
+                return Ok(Some(b));
+            }
             let out = &g
                 .done
                 .get()

@@ -295,6 +295,19 @@ impl IcebergTable {
         ))
     }
 
+    /// Every object under the directory `location` (a table location or a path below it), at any
+    /// depth, as `(uri, last-modified in ms, key relative to `location`)`; the URI is `location`
+    /// with the key appended, so it keeps the scheme and authority the table was registered with.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a location no store serves; the listing's failure.
+    pub(crate) async fn list_under(
+        &self,
+        location: &str,
+    ) -> Result<Vec<(String, i64, String)>, KrishivError> {
+        list_under(&self.registered, location).await
+    }
+
     /// `krishiv.catalog.maxMetadataBytes`, the parse limit on what a procedure reads.
     pub(crate) fn max_metadata_bytes(&self) -> u64 {
         self.max_metadata_bytes
@@ -438,4 +451,38 @@ async fn bridge(
         .iter()
         .map(krishiv_arrow_bridge::record_batch_58_to_60)
         .collect()
+}
+
+/// [`IcebergTable::list_under`] over a registration. A listed key is the file's own name:
+/// `Path::from_absolute_path` percent-decodes what `Url::from_file_path` encoded, so a file
+/// `p=a%20b` lists as `p=a%20b` (test `maintenance_tests::a_real_listing_keeps_escaped_names`).
+/// A listed file's uri is qualified as Hadoop's `listStatus` qualifies it: under the location's
+/// display form, so a bare `/wh/t` (a Hadoop catalog's table location) lists `file:/wh/t/...`
+/// and matches the `file:` paths its manifests name.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a location no store serves; the listing's failure.
+pub(crate) async fn list_under(
+    registered: &Registered,
+    location: &str,
+) -> Result<Vec<(String, i64, String)>, KrishivError> {
+    let at = registered.paths.locate(location)?;
+    let prefix: &str = AsRef::<str>::as_ref(&at.path);
+    let base = at.display.trim_end_matches('/');
+    let listed = registered.io.list(&at.store, &at.path).await?;
+    let mut out = Vec::with_capacity(listed.len());
+    for meta in listed {
+        let key: &str = AsRef::<str>::as_ref(&meta.location);
+        let rel = key
+            .strip_prefix(prefix)
+            .unwrap_or(key)
+            .trim_start_matches('/')
+            .to_owned();
+        out.push((
+            format!("{base}/{rel}"),
+            meta.last_modified.timestamp_millis(),
+            rel,
+        ));
+    }
+    Ok(out)
 }

@@ -116,11 +116,11 @@ fn lexer_edges_for_skips_escapes_and_keys() {
     let st = out.as_any().downcast_ref::<StructArray>().unwrap();
     assert!(!st.is_null(0));
     assert_eq!(st.column(0).as_string_view().value(0), "a/b");
-    // A pair whose second half is not `\u` fails.
+    // A high surrogate without a `\u` after it reads as `?` (Spark runs).
     let out = read(&[Some("{\"a\":\"\\uD834ab\"}")], &t, &opts);
     let st = out.as_any().downcast_ref::<StructArray>().unwrap();
     assert!(!st.is_null(0));
-    assert!(st.column(0).is_null(0));
+    assert_eq!(st.column(0).as_string_view().value(0), "?ab");
     // `+` and `/` decode, and every padding shape works.
     let target = DataType::BinaryView;
     for text in ["\"++++\"", "\"////\"", "\"ABCD\"", "\"ABC=\"", "\"AB==\""] {
@@ -322,6 +322,65 @@ fn read_string_field_renders_every_token() {
     );
     let out = read(&[Some("{\"a\":{b 1}}")], &t, &bare);
     assert!(unreadable(&out, 0));
+}
+
+#[test]
+fn read_string_field_writes_numbers_as_jackson_does() {
+    // Spark 4.3.0 and 3.5.7 (`from_json`, probes 4 and 6 of 2026-12-02).
+    let mut opts = JsonOptions::new();
+    opts.allow_numeric_leading_zeros = true;
+    let t = struct_of(vec![Field::new("a", DataType::Utf8View, true)]);
+    for (number, text) in [
+        ("1e2", "100.0"),
+        ("1E+2", "100.0"),
+        ("1.10", "1.1"),
+        ("01.5", "1.5"),
+        ("-0.0", "-0.0"),
+        ("1e-7", "1.0E-7"),
+        ("1e7", "1.0E7"),
+        ("0.001", "0.001"),
+        ("4.9e-324", "4.9E-324"),
+        ("1234567890.1234567890123", "1.2345678901234567E9"),
+        ("-0", "0"),
+        ("00", "0"),
+        ("-007", "-7"),
+        (
+            "123456789012345678901234567890",
+            "123456789012345678901234567890",
+        ),
+        ("1E400", "\"Infinity\""),
+        ("-1E400", "\"-Infinity\""),
+        ("NaN", "\"NaN\""),
+        ("Infinity", "\"Infinity\""),
+        ("+Infinity", "\"Infinity\""),
+        ("-Infinity", "\"-Infinity\""),
+        ("+INF", "\"Infinity\""),
+        ("-INF", "\"-Infinity\""),
+    ] {
+        for (before, after) in [("", ""), ("[", "]"), ("{\"x\":", "}")] {
+            let json = format!("{{\"a\":{before}{number}{after}}}");
+            let out = read(&[Some(&json)], &t, &opts);
+            let st = out.as_any().downcast_ref::<StructArray>().unwrap();
+            let want = format!("{before}{text}{after}");
+            assert_eq!(st.column(0).as_string_view().value(0), want, "{json}");
+        }
+    }
+    // A bare or quoted `INF` is no number, in either flag state.
+    for (json, flag) in [
+        ("{\"a\":INF}", true),
+        ("{\"a\":INF}", false),
+        ("{\"a\":[-NaN]}", true),
+        ("{\"a\":+INF}", false),
+    ] {
+        opts.allow_non_numeric_numbers = flag;
+        let out = read(&[Some(json)], &t, &opts);
+        assert!(unreadable(&out, 0), "{json}");
+    }
+    opts.allow_non_numeric_numbers = true;
+    let t = struct_of(vec![Field::new("a", DataType::Float64, true)]);
+    let out = read(&[Some("{\"a\":\"INF\"}")], &t, &opts);
+    let st = out.as_any().downcast_ref::<StructArray>().unwrap();
+    assert!(st.column(0).is_null(0));
 }
 
 #[test]
