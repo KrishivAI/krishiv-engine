@@ -142,7 +142,9 @@ impl PythonUdfLibrary {
     }
 
     /// Removes the registration of `name` (any case) if it is still at `version`, so a later
-    /// registration of the name stays; whether one was removed.
+    /// registration of the name stays; whether one was removed. Only the `unstable-ir` surface
+    /// ([`crate::Session::unregister_python_udf`]) calls it.
+    #[cfg(feature = "unstable-ir")]
     pub(crate) fn unregister(&self, name: &str, version: u32) -> bool {
         let key = name.to_lowercase();
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
