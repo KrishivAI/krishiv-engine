@@ -215,10 +215,38 @@ impl Runs {
         self.reservation.size()
     }
 
+    /// Bytes a spill frees from the run table: all of its reservation with
+    /// runs pending (they move to the hash table), else only the spare
+    /// capacity of its committed stretches, which [`Runs::trim`] drops.
+    pub(super) fn spillable(&self) -> usize {
+        if self.keys.is_empty() {
+            self.reservation.size().saturating_sub(self.accs_size())
+        } else {
+            self.reservation.size()
+        }
+    }
+
+    /// With no run pending: drops the key and bound vectors' spare
+    /// capacity and gives their bytes back to the pool.
+    fn trim(&mut self) {
+        if !self.keys.is_empty() {
+            return;
+        }
+        self.keys = Vec::new();
+        self.maxes = Vec::new();
+        let size = self.memory_size();
+        if size < self.reservation.size() {
+            self.reservation.shrink(self.reservation.size() - size);
+        }
+    }
+
+    fn accs_size(&self) -> usize {
+        self.accs.iter().map(Accumulator::size).sum::<usize>()
+    }
+
     /// Bytes the run table holds.
     pub(super) fn memory_size(&self) -> usize {
-        self.accs.iter().map(Accumulator::size).sum::<usize>()
-            + (self.keys.capacity() + self.maxes.capacity()) * size_of::<i64>()
+        self.accs_size() + (self.keys.capacity() + self.maxes.capacity()) * size_of::<i64>()
     }
 }
 
@@ -705,12 +733,16 @@ impl HashAggregate {
 
     /// At a spill: the pending runs go to the hash table (always correct;
     /// the rest of the morsel follows them) and a batch in hand commits
-    /// nothing more.
+    /// nothing more. With none pending, the run table's spare capacity is
+    /// given back, so what [`Runs::spillable`] offered is freed.
     pub(super) fn spill_runs(&self, l: &mut Local) -> Result<()> {
         self.runs_to_hash(l, false)?;
-        if let Some(s) = l.runs.as_mut().and_then(|r| r.stage.as_mut()) {
-            s.commit = 0;
-            s.fallback = false;
+        if let Some(r) = l.runs.as_mut() {
+            r.trim();
+            if let Some(s) = r.stage.as_mut() {
+                s.commit = 0;
+                s.fallback = false;
+            }
         }
         Ok(())
     }
@@ -1044,6 +1076,9 @@ mod held_tests {
     /// Nothing held is `Some(0)`; a write already running is `None` (busy),
     /// and the driver's `spill_first` waits for it to end, then answers
     /// `None` so its reservation is retried before anything else spills.
+    /// Not run here: `write_held` answering `None` for a write that started
+    /// after `spill_first` saw none (then `waited` and the loop); a
+    /// deterministic case needs a hook between the two.
     #[tokio::test]
     async fn a_running_write_is_busy_not_empty() {
         let (_root, sorted, f) = finished();

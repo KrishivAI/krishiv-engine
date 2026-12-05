@@ -10,13 +10,14 @@ pub static EXEC_AGG_SORTED_RUNS: ConfigEntry = ConfigEntry {
     key: "krishiv.exec.agg.sortedRuns",
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(true)),
-    doc: "Internal: a single-phase grouped aggregate with one integer key read straight from a \
-          Parquet scan (through filters and projections only) aggregates each run of equal keys \
-          as it arrives when the files' cached footer statistics prove that the row groups' \
-          key ranges do not overlap, and hands a run on once its row group has been read, \
-          instead of holding every group in a hash table. Other keys take the hash path. \
-          Results are the same either way; the order of the output rows differs. Not used \
-          under `krishiv.deterministicOrder`.",
+    doc: "Internal: a grouped aggregate run as one breaker (one phase, or its two phases \
+          fused on one worker) with one integer key read straight from a Parquet scan \
+          (through filters and projections only) aggregates each run of equal keys as it \
+          arrives when the files' cached footer statistics prove that the row groups' key \
+          ranges do not overlap, and hands a run on once its row group has been read, instead \
+          of holding every group in a hash table. Other keys take the hash path. Results are \
+          the same either way; the order of the output rows differs. Not used under \
+          `krishiv.deterministicOrder`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.3.2",

@@ -1712,14 +1712,17 @@ impl Sink for HashAggregate {
                 return Ok(pre);
             }
             // The pending runs' states join the table. What the move frees:
-            // the run table's bytes less what the table's reservation grew
-            // by, signed. When the table took them over, they are counted
-            // below as the table's; when it grew by more (a fresh
-            // reservation taking its headroom with the move), the excess is
-            // taken off what the table's spill frees.
-            let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+            // the drop of the run table's reservation (all of it with runs
+            // pending, else the spare capacity `spill_runs` gives back) less
+            // what the table's reservation grew by, signed. When the table
+            // took them over, they are counted below as the table's; when it
+            // grew by more (a fresh reservation taking its headroom with the
+            // move), the excess is taken off what the table's spill frees.
+            let reserved = |l: &Local| l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+            let runs_before = reserved(l);
             let before = l.reservation.size();
             self.spill_runs(l)?;
+            let runs = runs_before.saturating_sub(reserved(l));
             let growth = l.reservation.size().saturating_sub(before);
             let pre = pre + runs.saturating_sub(growth);
             let owed = growth.saturating_sub(runs);
