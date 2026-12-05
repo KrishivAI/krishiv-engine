@@ -392,30 +392,70 @@ impl Resolver<'_> {
         let cs = self.ctx.conf.case_sensitive;
         let out: Vec<Attr> = match s.plan_id {
             Some(id) => {
-                let found = carriers(cx, id, true);
-                let kept: Vec<Attr> = found
+                let v4 = self.ctx.profile >= crate::analyzer::SparkProfile::V4_0;
+                let found: Vec<&crate::analyzer::resolve::Carrier> = cx
+                    .rels
                     .iter()
-                    .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
-                    .cloned()
+                    .filter_map(|r| r.carriers.get(&id))
+                    .flatten()
                     .collect();
-                // The DataFrame's columns exist below but none reaches the operator: Spark 4.0 on
-                // refuses the star (4.0.5 and 4.2.1 Connect runs: `a.union(b).select(b["*"])`).
-                if kept.is_empty()
-                    && !found.is_empty()
-                    && self.ctx.profile >= crate::analyzer::SparkProfile::V4_0
-                {
-                    let origin = match origin.plan_id {
-                        Some(_) => origin,
-                        None => origin.with_plan_id(id),
-                    };
-                    return Err(AnalysisError::new(
-                        krishiv_common::error::CannotResolveDataframeColumn {
-                            name: "\"unresolveddataframestar()\"".to_owned(),
-                        },
-                        origin,
-                    ));
+                let reaches = |a: &Attr| {
+                    cx.scope
+                        .iter()
+                        .chain(cx.rels.iter().flat_map(|r| r.hidden.iter()))
+                        .any(|b| b.col.id == a.col.id)
+                };
+                let origin = match origin.plan_id {
+                    Some(_) => origin,
+                    None => origin.with_plan_id(id),
+                };
+                let name = || "\"unresolveddataframestar()\"".to_owned();
+                if v4 {
+                    // Spark 4.0 on keeps a star's result at a node only if every column of the
+                    // DataFrame reaches it (`resolveDataFrameStarRecursively`, v4.2.0 l. 712-724;
+                    // 4.0.5 Connect run: `df.select("id").select(df["*"])` is refused); two inputs
+                    // that both keep it are ambiguous (l. 698-710: `a.union(a).select(a["*"])`).
+                    if found.iter().any(|c| c.ambiguous) {
+                        return Err(AnalysisError::new(
+                            krishiv_common::error::AmbiguousColumnReference { name: name() },
+                            origin,
+                        ));
+                    }
+                    let kept: Vec<_> = found
+                        .iter()
+                        .filter(|c| c.out.iter().all(&reaches))
+                        .collect();
+                    match kept.as_slice() {
+                        [c] => c
+                            .out
+                            .iter()
+                            .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
+                            .cloned()
+                            .collect(),
+                        [] if !found.is_empty() => {
+                            return Err(AnalysisError::new(
+                                krishiv_common::error::CannotResolveDataframeColumn {
+                                    name: name(),
+                                },
+                                origin,
+                            ));
+                        }
+                        [] => Vec::new(),
+                        _ => {
+                            return Err(AnalysisError::new(
+                                krishiv_common::error::AmbiguousColumnReference { name: name() },
+                                origin,
+                            ));
+                        }
+                    }
+                } else {
+                    found
+                        .iter()
+                        .flat_map(|c| c.out.iter())
+                        .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
+                        .cloned()
+                        .collect()
                 }
-                kept
             }
             None => cx
                 .scope

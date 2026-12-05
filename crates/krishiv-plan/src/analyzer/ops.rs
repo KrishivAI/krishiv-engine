@@ -313,6 +313,7 @@ impl Resolver<'_> {
                     .map(|o| super::resolve::Carrier {
                         out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
                         star_only: o.star_only,
+                        ambiguous: o.ambiguous,
                     })
                     .collect();
                 (*id, outs)

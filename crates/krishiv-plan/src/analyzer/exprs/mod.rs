@@ -731,14 +731,14 @@ fn array_elements(e: &Arc<Expr>) -> Option<Vec<Arc<Expr>>> {
     }
 }
 
-/// The attributes carrying `id` below the operator: for a star, also those behind a `Union`
-/// ([`Carrier::star_only`](super::resolve::Carrier)).
-fn carriers(cx: &Cx<'_>, id: crate::PlanId, star: bool) -> Vec<Attr> {
+/// The attributes carrying `id` below the operator for a column reference: not those behind a
+/// `Union` ([`Carrier::star_only`](super::resolve::Carrier); a star reads the carriers itself).
+fn carriers(cx: &Cx<'_>, id: crate::PlanId) -> Vec<Attr> {
     cx.rels
         .iter()
         .filter_map(|r| r.carriers.get(&id))
         .flatten()
-        .filter(|c| star || !c.star_only)
+        .filter(|c| !c.star_only)
         .flat_map(|c| c.out.iter().cloned())
         .collect()
 }

@@ -39,7 +39,8 @@ def summarize(
     """`source` is `static` (ast census, nothing run) or `collected` (pytest) / `run`.
 
     `held` (`tests/pyspark/held.toml`) are known failures that pass only by chance: a pass of one is
-    not a pass, so it never enters `passed_ids` and the ratchet never requires it.
+    not a pass, so it never enters `passed_ids` and the ratchet never requires it. `counts["pass"]` still
+    counts it (the run's raw outcome), so `counts["pass"]` may exceed `len(passed_ids)` by the held passes.
     """
     status = {r.test_id: r.status for r in records if r.test_id in remaining}
     passed = {t for t, s in status.items() if s == "pass"} - held

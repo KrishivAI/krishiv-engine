@@ -836,7 +836,14 @@ impl Resolver<'_> {
                 duplicate: false,
             });
         }
-        Ok(self.projection(k.plan.origin, k, exprs, out))
+        // The cast projection is not the input's DataFrame (Spark adds it without a plan id): its
+        // new attributes must not stand for `df["*"]` (4.0.5 Connect run: `a.union(c).select(a["*"])`
+        // with `a`'s column widened is `CANNOT_RESOLVE_DATAFRAME_COLUMN`).
+        let origin = Origin {
+            plan_id: None,
+            ..k.plan.origin
+        };
+        Ok(self.projection(origin, k, exprs, out))
     }
 
     /// `k` with every column that repeats an earlier column's attribute

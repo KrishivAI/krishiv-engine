@@ -1305,3 +1305,93 @@ fn dataframe_reference_below_a_union_on_3_5() {
         assert!(r.is_ok(), "{id}: {}", class(&r));
     }
 }
+
+/// A DataFrame star is all or nothing, and two inputs keeping it are ambiguous, from Spark 4.0
+/// (`resolveDataFrameStarRecursively` / `resolveDataFrameStarByPlanId`, v4.2.0 l. 698-724).
+/// Spark 4.0.5 Connect run: `df.select("id").select(df["*"])` and a union whose projection keeps
+/// part of an input are `CANNOT_RESOLVE_DATAFRAME_COLUMN`, a projection keeping every column
+/// expands in the DataFrame's order, `a.union(a).select(a["*"])` is `AMBIGUOUS_COLUMN_REFERENCE`
+/// (also when a projection above drops the columns again), and a union input that widening
+/// rewrites no longer carries its columns while the first input's own type does.
+#[test]
+fn dataframe_star_is_all_or_nothing() {
+    let ctx = ctx();
+    let un = |l: LogicalPlan, r: LogicalPlan| {
+        with_id(
+            LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::new(l), Arc::new(r)],
+                by_name: false,
+                allow_missing_columns: false,
+            }),
+            9,
+        )
+    };
+    let c = |n: &str| Expr::new(ExprNode::Column(ColumnRef::new(vec![n.to_owned()])));
+    // (case, plan, Spark's columns or error class)
+    type Case = (
+        &'static str,
+        LogicalPlan,
+        Result<Vec<&'static str>, &'static str>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "partial_project",
+            with_id(df("t", 1).project(vec![c("a")]), 2).project(vec![star_of(Some(1))]),
+            Err("CANNOT_RESOLVE_DATAFRAME_COLUMN"),
+        ),
+        (
+            "full_project",
+            with_id(df("t", 1).project(vec![c("c"), c("a"), c("b")]), 2)
+                .project(vec![star_of(Some(1))]),
+            Ok(vec!["a", "b", "c"]),
+        ),
+        (
+            "self_union",
+            un(df("t", 1), df("t", 1)).project(vec![star_of(Some(1))]),
+            Err("AMBIGUOUS_COLUMN_REFERENCE"),
+        ),
+        (
+            "self_union_partial_above",
+            with_id(un(df("t", 1), df("t", 1)).project(vec![c("a")]), 10)
+                .project(vec![star_of(Some(1))]),
+            Err("AMBIGUOUS_COLUMN_REFERENCE"),
+        ),
+        (
+            "union_partial_above",
+            with_id(un(df("t", 1), df("t", 2)).project(vec![c("a")]), 10)
+                .project(vec![star_of(Some(1))]),
+            Err("CANNOT_RESOLVE_DATAFRAME_COLUMN"),
+        ),
+        (
+            "widen_first",
+            un(
+                with_id(df("t", 1).project(vec![c("a")]), 5),
+                with_id(df("t", 2).project(vec![c("c")]), 6),
+            )
+            .project(vec![star_of(Some(5))]),
+            Err("CANNOT_RESOLVE_DATAFRAME_COLUMN"),
+        ),
+        (
+            "widen_second",
+            un(
+                with_id(df("t", 2).project(vec![c("c")]), 6),
+                with_id(df("t", 1).project(vec![c("a")]), 5),
+            )
+            .project(vec![star_of(Some(6))]),
+            Ok(vec!["c"]),
+        ),
+    ];
+    for (name, plan, want) in cases {
+        let got = run(plan, &ctx);
+        match want {
+            Ok(cols) => {
+                let out: Vec<&str> = got
+                    .as_ref()
+                    .map(|a| a.output.iter().map(|o| o.name.as_str()).collect())
+                    .unwrap_or_default();
+                assert_eq!(out, cols, "{name}: {}", class(&got));
+            }
+            Err(cls) => assert_eq!(class(&got), cls, "{name}"),
+        }
+    }
+}

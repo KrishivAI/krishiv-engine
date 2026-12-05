@@ -330,6 +330,7 @@ impl Resolver<'_> {
                     .extend(outs.iter().map(|c| super::resolve::Carrier {
                         out: c.out.iter().map(named).collect::<Vec<_>>().into(),
                         star_only: c.star_only,
+                        ambiguous: c.ambiguous,
                     }));
             }
         }

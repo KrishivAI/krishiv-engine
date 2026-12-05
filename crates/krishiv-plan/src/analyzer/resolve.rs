@@ -123,6 +123,11 @@ pub(super) struct Carrier {
     /// descends through every child (`ColumnResolutionHelper`, v4.2.0 l. 712-724), but `df["c"]`
     /// does not, since its column lookup stops at the `Union` (l. 630-635).
     pub(super) star_only: bool,
+    /// Two inputs of one operator below each carried the DataFrame with all its columns: Spark's
+    /// star lookup raises `AMBIGUOUS_COLUMN_REFERENCE` at that operator, whatever is above it
+    /// (`resolveDataFrameStarByPlanId`, v4.2.0 l. 698-710; 4.0.5 Connect run:
+    /// `a2.union(a2.select("id", "x")).select("id").select(a2["*"])`).
+    pub(super) ambiguous: bool,
 }
 
 impl Carrier {
@@ -131,8 +136,20 @@ impl Carrier {
         Self {
             out,
             star_only: false,
+            ambiguous: false,
         }
     }
+}
+
+/// Whether every column of `c` is in `k`'s output or its hidden columns (Spark keeps a star's
+/// result at a node only then: `resolveDataFrameStarRecursively`, v4.2.0 l. 712-724).
+pub(super) fn carried_whole(c: &Carrier, k: &Rel) -> bool {
+    c.out.iter().all(|a| {
+        k.out
+            .iter()
+            .chain(k.hidden.iter())
+            .any(|b| b.col.id == a.col.id)
+    })
 }
 
 /// A resolved relation and its output scope.
@@ -825,9 +842,21 @@ impl Resolver<'_> {
             [k] => Arc::clone(&k.carriers),
             _ => {
                 let mut m: BTreeMap<PlanId, Vec<Carrier>> = BTreeMap::new();
+                // How many inputs carry each DataFrame with all its columns in their output.
+                let mut whole: BTreeMap<PlanId, usize> = BTreeMap::new();
                 for k in kids {
                     for (id, v) in k.carriers.iter() {
+                        if v.iter().any(|c| carried_whole(c, k)) {
+                            *whole.entry(*id).or_default() += 1;
+                        }
                         m.entry(*id).or_default().extend(v.iter().cloned());
+                    }
+                }
+                for (id, n) in whole {
+                    if n > 1 {
+                        for c in m.entry(id).or_default() {
+                            c.ambiguous = true;
+                        }
                     }
                 }
                 Arc::new(m)
