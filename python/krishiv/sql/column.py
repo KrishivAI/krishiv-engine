@@ -58,7 +58,8 @@ def _literal(value: Any) -> _native.Column:
             return _native.lit(value)
         except OverflowError as e:
             raise PySparkValueError(f"integer literal out of the 64-bit range: {value}") from e
-    # datetime is a date subclass: test it first.
+    # datetime is a date subclass: test it first. A naive datetime is always a TIMESTAMP, as classic PySpark's
+    # `lit` types it; PySpark Connect's `lit` gives TIMESTAMP_NTZ when `spark.sql.timestampType` is TIMESTAMP_NTZ.
     if isinstance(value, datetime.datetime):
         instant = value if value.tzinfo is not None else value.astimezone()
         return _native.typed_literal("timestamp", (instant - _EPOCH) // _MICROSECOND)

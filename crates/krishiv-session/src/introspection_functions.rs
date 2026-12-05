@@ -2,6 +2,7 @@
 //! `SHOW FUNCTIONS` and `DESCRIBE FUNCTION`.
 
 use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_sql::ast::{DdlName, FunctionScope, ObjectName, ShowPattern};
 use krishiv_types::DataType;
 
@@ -187,13 +188,19 @@ impl Session {
         }
     }
 
-    /// The class Spark 4.2.0 prints for a Python UDF (`spark.udf.register`) or UDTF
+    /// The class Spark prints for a Python UDF (`spark.udf.register`) or UDTF
     /// (`spark.udtf.register`) of the session named `name`, if one is registered (a UDF first,
     /// as Spark resolves it). Spark's class is a JVM lambda of that class (`$$Lambda/0x..`, a
-    /// different suffix in every JVM); the class itself is printed.
+    /// different suffix in every JVM); the class itself is printed. The UDF registration moved to
+    /// the `classic` package in Spark 4.0 (3.5.10 prints `org.apache.spark.sql.UDFRegistration`);
+    /// the UDTF one did not move (runs of 3.5.10, 4.0.5, 4.1.4 and 4.2.1).
     fn python_function_class(&self, name: &str) -> Option<&'static str> {
         if self.state.python_udfs.get(name).is_some() {
-            Some("org.apache.spark.sql.classic.UDFRegistration")
+            Some(if self.state.profile >= SparkProfile::V4_0 {
+                "org.apache.spark.sql.classic.UDFRegistration"
+            } else {
+                "org.apache.spark.sql.UDFRegistration"
+            })
         } else if self.state.python_udfs.get_udtf(name).is_some() {
             Some("org.apache.spark.sql.UDTFRegistration")
         } else {
@@ -201,17 +208,23 @@ impl Session {
         }
     }
 
-    /// `DESCRIBE FUNCTION [EXTENDED]` of a registered Python UDF or UDTF, as Spark 4.2.0 prints it:
-    /// `Function: spark_catalog.session.<name>`, `Class:`, `Usage: N/A.`, and with `EXTENDED`
-    /// `Extended Usage:` saying there is no example (R1-E-4).
+    /// `DESCRIBE FUNCTION [EXTENDED]` of a registered Python UDF or UDTF, as Spark prints it:
+    /// `Function:` (`spark_catalog.session.<name>` from Spark 4.2, the bare name before, as
+    /// `session_qualifier` says), `Class:`, `Usage: N/A.`, and with `EXTENDED` `Extended Usage:`
+    /// saying there is no example (R1-E-4).
     async fn describe_python_function(
         &self,
         name: &str,
         class: &str,
         extended: bool,
     ) -> Result<DataFrame, KrishivError> {
+        let function = if self.session_qualifier() {
+            format!("Function: spark_catalog.session.{name}")
+        } else {
+            format!("Function: {name}")
+        };
         let mut rows = vec![
-            vec![s(format!("Function: spark_catalog.session.{name}"))],
+            vec![s(function)],
             vec![s(format!("Class: {class}"))],
             vec![s("Usage: N/A.".to_owned())],
         ];

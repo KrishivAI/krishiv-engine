@@ -748,3 +748,50 @@ async fn describing_a_rust_udf_is_unsupported() {
         .as_primitive::<arrow_array::types::Date32Type>();
     assert_eq!(d.value(0), 19_723);
 }
+
+/// Review of 8e1e3b01f, finding 2: `DESCRIBE FUNCTION` of a Python UDF follows the session's Spark profile.
+/// Real runs of 3.5.10, 4.0.5, 4.1.4 and 4.2.1 (`spark.udf.register('py_plus', ..)`): the name is qualified
+/// (`spark_catalog.session.`) from 4.2 only, and the class is in the `classic` package from 4.0.
+#[tokio::test]
+async fn describe_function_of_a_udf_follows_the_profile() {
+    use krishiv_plan::analyzer::SparkProfile;
+    for (profile, function, class) in [
+        (
+            SparkProfile::V3_5,
+            "Function: py_plus",
+            "Class: org.apache.spark.sql.UDFRegistration",
+        ),
+        (
+            SparkProfile::V4_0,
+            "Function: py_plus",
+            "Class: org.apache.spark.sql.classic.UDFRegistration",
+        ),
+        (
+            SparkProfile::V4_1,
+            "Function: py_plus",
+            "Class: org.apache.spark.sql.classic.UDFRegistration",
+        ),
+        (
+            SparkProfile::V4_2,
+            "Function: spark_catalog.session.py_plus",
+            "Class: org.apache.spark.sql.classic.UDFRegistration",
+        ),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        s.set_python_udf_runtime(Arc::new(PlusOne {
+            seen: Arc::new(Mutex::new(Seen::default())),
+            fail_on: None,
+        }));
+        let _ = s.register_python_udf(plus_one_def("py_plus"));
+        assert_eq!(
+            strings(&s, "DESCRIBE FUNCTION EXTENDED py_plus").await,
+            vec![
+                function,
+                class,
+                "Usage: N/A.",
+                "Extended Usage:\n    No example/argument for py_plus.\n",
+            ],
+            "{profile:?}"
+        );
+    }
+}
