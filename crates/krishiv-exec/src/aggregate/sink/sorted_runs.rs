@@ -185,16 +185,24 @@ pub(super) struct Runs {
     stage: Option<Stage>,
     /// Runs this driver committed.
     committed: u64,
-    /// Morsels of this driver that ended after a batch.
+    /// Morsels of this driver that ended after a batch and did not fall
+    /// back by chance (see `chance`).
     morsels: u32,
+    /// The current morsel fell back by chance, not by its layout: a
+    /// weighted batch, or a spill that moved its pending runs. Such a
+    /// morsel does not count towards [`LEAVE_AFTER`].
+    chance: bool,
     /// A batch of the current morsel was taken.
     taken: bool,
 }
 
 /// Ended morsels with no run committed after which a driver leaves the run
-/// path: one may fall back by chance (a weighted batch), two in a row say
-/// the layout gives the driver no runs.
-const LEAVE_AFTER: u32 = 2;
+/// path. One: each morsel a driver keeps on the run path is input it does
+/// not coalesce, and at two the adversarial layout of step0 §6 (adv1: row
+/// groups in key ranges, shuffled inside, under a selective filter) still
+/// cost 2.7% more instructions than the hash path. A morsel that fell back
+/// by chance (a weighted batch, a spill) is not counted.
+const LEAVE_AFTER: u32 = 1;
 
 /// What is left of a batch whose run rows are applied.
 struct Stage {
@@ -220,6 +228,7 @@ impl Runs {
             stage: None,
             committed: 0,
             morsels: 0,
+            chance: false,
             taken: false,
         })
     }
@@ -479,7 +488,8 @@ impl HashAggregate {
                     }
                     let runs = l.runs.as_mut().ok_or_else(no_runs)?;
                     // The first position comes before any batch.
-                    if std::mem::take(&mut runs.taken) {
+                    let chance = std::mem::take(&mut runs.chance);
+                    if std::mem::take(&mut runs.taken) && !chance {
                         runs.morsels += 1;
                     }
                     if runs.committed == 0 && runs.morsels >= LEAVE_AFTER {
@@ -518,6 +528,7 @@ impl HashAggregate {
         if weighted || runs.fell_back {
             // A weighted batch counts as a decrease.
             let fallback = !runs.fell_back;
+            runs.chance |= weighted;
             runs.fell_back = true;
             runs.stage = Some(Stage {
                 id,
@@ -762,6 +773,7 @@ impl HashAggregate {
         runs.reservation.shrink(runs.reservation.size());
         // The morsel's later rows of these keys must follow them.
         runs.fell_back = true;
+        runs.chance = true;
         Ok(None)
     }
 
