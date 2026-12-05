@@ -7,6 +7,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
+use krishiv_common::names::NameRule;
 
 use crate::collation::Collation;
 use crate::error::{self, Result};
@@ -697,7 +698,13 @@ impl DataType {
     /// Spark's `DataType.sql`, e.g. `INT`, `DECIMAL(10,2)`,
     /// `STRUCT<a: INT NOT NULL COMMENT 'c'>`.
     pub fn sql(&self) -> String {
-        self.render(Render::Sql)
+        self.sql_with(NameRule::Spark4)
+    }
+
+    /// [`Self::sql`] with struct field names quoted by `names`: Spark 3.5 leaves `1a` bare,
+    /// 4.x quotes it.
+    pub fn sql_with(&self, names: NameRule) -> String {
+        self.render(Render::Sql(names))
     }
 
     /// Spark's `DataType.typeName` (the name used in Spark's JSON schemas),
@@ -744,7 +751,7 @@ impl DataType {
     }
 
     fn render_into(&self, how: Render, out: &mut String) {
-        let sql = how == Render::Sql;
+        let sql = matches!(how, Render::Sql(_));
         let (open, sep) = if sql { ("<", ", ") } else { ("<", ",") };
         match self {
             Self::Array(a) => {
@@ -773,8 +780,8 @@ impl DataType {
                     if i > 0 {
                         out.push_str(sep);
                     }
-                    if sql {
-                        out.push_str(&quote_if_needed(f.name()));
+                    if let Render::Sql(names) = how {
+                        out.push_str(&krishiv_common::names::quote_if_needed(f.name(), names));
                         out.push_str(": ");
                     } else {
                         out.push_str(f.name());
@@ -812,7 +819,7 @@ impl DataType {
             // storage type's.
             Self::Udt(u) => match how {
                 Render::Simple => out.push_str(&u.type_name()),
-                Render::Catalog | Render::Sql => u.sql_type().render_into(how, out),
+                Render::Catalog | Render::Sql(_) => u.sql_type().render_into(how, out),
             },
             atomic if sql => out.push_str(&atomic.atomic_simple_string().to_ascii_uppercase()),
             atomic => out.push_str(&atomic.atomic_simple_string()),
@@ -856,23 +863,7 @@ impl DataType {
 enum Render {
     Simple,
     Catalog,
-    Sql,
-}
-
-/// Spark's `QuotingUtils.quoteIfNeeded`: a name that is not a plain
-/// identifier (`[a-zA-Z_][a-zA-Z0-9_]*`) is backquoted, with backquotes
-/// doubled.
-pub(crate) fn quote_if_needed(name: &str) -> String {
-    let mut chars = name.chars();
-    let plain = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if plain {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
+    Sql(NameRule),
 }
 
 fn check_srid(srid: Srid, geographic: bool) -> Result<Srid> {
