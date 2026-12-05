@@ -40,13 +40,18 @@ fn every_profile_resolves_the_functions_of_its_spark_release() {
             unknown.is_empty(),
             "{profile:?}: Spark {version} has {unknown:?}, the registry does not know them under this profile"
         );
-        // Krishiv's own names: internal rewrites (`__*`) and grammar-only forms Spark parses but does not list.
-        let extra: Vec<&str> = registry
+        // Implemented names and catalog-only ones (`KnownUnsupported`), both held to `SHOW FUNCTIONS`; Krishiv's
+        // own names are left out: internal rewrites (`__*`) and grammar-only forms Spark parses but does not list.
+        let names: BTreeSet<&str> = registry
             .functions()
             .iter()
             .map(|d| d.name)
+            .chain(registry.spark_function_names())
+            .collect();
+        let extra: Vec<&str> = names
+            .into_iter()
             .filter(|n| {
-                matches!(registry.lookup(n, profile), Lookup::Found(_))
+                !matches!(registry.lookup(n, profile), Lookup::NotFound)
                     && !spark.contains(n)
                     && !n.starts_with("__")
                     && !is_grammar_only(n)

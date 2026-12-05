@@ -274,12 +274,23 @@ impl Parser<'_> {
         ends(n) || (alias && ends(n + 1))
     }
 
-    /// Whether `CASE` here is a column, as Spark reads `SELECT CASE` and
-    /// `SELECT CASE END` (a column `CASE` aliased `END`) unless keywords are
-    /// enforced: no `WHEN` or operand can follow it.
+    /// Whether `CASE` here is a column, as Spark reads `SELECT CASE`,
+    /// `SELECT CASE END` (a column `CASE` aliased `END`) and `SELECT case x
+    /// FROM t` or `SELECT case AS x FROM t` (Spark 3.5.10 and 4.3.0: one
+    /// column `x`) unless keywords are enforced: no `WHEN` or operand can
+    /// follow it, only an alias and the item's end.
     pub(super) fn case_is_column(&self) -> bool {
+        let ends = |n: usize| {
+            self.item_end_at(n)
+                || self.kw_at(n, "FROM")
+                || (self.kind(n) == Some(TokenKind::Word) && self.class(n) & CLAUSE_WORD != 0)
+        };
+        let alias_at = |n: usize| {
+            matches!(self.kind(n), Some(TokenKind::Word | TokenKind::QuotedIdent))
+                && !self.any_kw_at(n, &["WHEN", "AS"])
+        };
         let alias_then_end =
-            self.kind(1) == Some(TokenKind::Word) && !self.kw_at(1, "WHEN") && self.item_end_at(2);
+            (alias_at(1) && ends(2)) || (self.kw_at(1, "AS") && alias_at(2) && ends(3));
         !self.opts.enforce_reserved_keywords && (self.reserved_as_column() || alias_then_end)
     }
 

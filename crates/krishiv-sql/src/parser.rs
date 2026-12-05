@@ -918,6 +918,12 @@ impl<'s> Parser<'s> {
         self.kind(n) == Some(TokenKind::Word) && is_kw(self.text(n), kw)
     }
 
+    /// `DEFAULT COLLATION` here: a clause from Spark 4.0 on; Spark 3.5 has no collation grammar,
+    /// so its parser fails at `DEFAULT` (`PARSE_SYNTAX_ERROR`).
+    fn default_collation_at(&self) -> bool {
+        !self.opts.spark_3_5_grammar && self.kw_at(0, "DEFAULT") && self.kw_at(1, "COLLATION")
+    }
+
     fn any_kw_at(&self, n: usize, kws: &[&str]) -> bool {
         kws.iter().any(|k| self.kw_at(n, k))
     }

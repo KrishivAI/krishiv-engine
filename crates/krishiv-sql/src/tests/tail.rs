@@ -119,6 +119,41 @@ fn collate_is_an_identifier_in_the_spark_3_5_grammar() {
     ] {
         assert!(parse_query(sql, &v35).is_ok(), "{sql}");
     }
+    // `case collate` is the column `case` named `collate` (Spark 3.5.10: one column `collate`):
+    // `COLLATE` after `CASE` keeps marking `CASE` as a column under this grammar too.
+    let q = parse_query("SELECT case collate FROM VALUES (1) AS t(case)", &v35).unwrap();
+    let SetExprKind::Select(s) = &q.body.kind else {
+        panic!()
+    };
+    let Some(crate::ast::Alias::Name(alias)) = &s.projection[0].alias else {
+        panic!("{:?}", s.projection[0]);
+    };
+    assert_eq!(alias.value, "collate");
+    // Nor is there `DEFAULT COLLATION` on a view, table or namespace: Spark 3.5.10 fails at
+    // `DEFAULT`.
+    for sql in [
+        "CREATE TEMPORARY VIEW v1 DEFAULT COLLATION UTF8_LCASE AS SELECT 1",
+        "CREATE VIEW v2 DEFAULT COLLATION UTF8_LCASE AS SELECT 1",
+        "CREATE TABLE t1 (a INT) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "CREATE SCHEMA s1 DEFAULT COLLATION UTF8_LCASE",
+        "ALTER SCHEMA default DEFAULT COLLATION UTF8_LCASE",
+    ] {
+        let e = parse_statement(sql, &v35).unwrap_err();
+        assert_eq!(e.error.error_class().name(), "PARSE_SYNTAX_ERROR", "{sql}");
+        assert!(
+            e.error.to_string().contains("'DEFAULT'"),
+            "{sql}: {}",
+            e.error
+        );
+        // From 4.0 on the clause parses (a schema's collation is then UNSUPPORTED_FEATURE, as in Spark 4.3.0).
+        if let Err(e) = parse_statement(sql, &defaults()) {
+            assert_eq!(
+                e.error.error_class().name(),
+                "UNSUPPORTED_FEATURE.SCHEMA_LEVEL_COLLATIONS",
+                "{sql}"
+            );
+        }
+    }
     // From Spark 4.0 on both are the clause.
     assert!(parse_query("SELECT 'a' COLLATE UTF8_LCASE", &defaults()).is_ok());
     assert!(parse_query("SELECT CAST('a' AS STRING COLLATE UTF8_LCASE)", &defaults()).is_ok());
@@ -1201,4 +1236,43 @@ fn nesting_bound_counts_brackets_cases_angles_and_arrows() {
         "a `<` after a plain word is a comparison"
     );
     assert_eq!(bound("x -> (x)"), 2);
+}
+
+/// A column named `case` takes an alias before `FROM`, with or without `AS` (Spark 3.5.10 and 4.3.0, ANSI on and
+/// off: one column `x`); `CASE` followed by an operand and `WHEN` stays the expression.
+#[test]
+fn a_case_column_takes_an_alias() {
+    for sql in [
+        "SELECT case x FROM VALUES (1) AS t(case)",
+        "SELECT case AS x FROM VALUES (1) AS t(case)",
+        "SELECT case `x` FROM VALUES (1) AS t(case)",
+        "SELECT case x, 2 FROM VALUES (1) AS t(case)",
+    ] {
+        let q = parse_query(sql, &defaults()).unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let SetExprKind::Select(s) = &q.body.kind else {
+            panic!()
+        };
+        assert!(
+            matches!(s.projection[0].expr.kind, ExprKind::Column(_)),
+            "{sql}: {:?}",
+            s.projection[0]
+        );
+        let Some(crate::ast::Alias::Name(alias)) = &s.projection[0].alias else {
+            panic!("{sql}: {:?}", s.projection[0]);
+        };
+        assert_eq!(alias.value, "x", "{sql}");
+    }
+    let q = parse_query(
+        "SELECT case x WHEN 1 THEN 2 END FROM VALUES (1) AS t(x)",
+        &defaults(),
+    )
+    .unwrap();
+    let SetExprKind::Select(s) = &q.body.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(s.projection[0].expr.kind, ExprKind::Case { .. }),
+        "{:?}",
+        s.projection[0]
+    );
 }

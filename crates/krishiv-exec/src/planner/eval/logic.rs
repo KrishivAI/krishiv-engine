@@ -243,6 +243,8 @@ impl PhysExpr for InOrder {
 /// NULL: Spark's `In.eval` returns NULL without evaluating the list. The list
 /// stays inside `op`, which evaluates an item only while a row has no match.
 /// `value` is evaluated once: `op` reads it as the column after the input's.
+/// A batch wider than the input (this IN inside another IN's list) is cut back
+/// to the input's columns first.
 #[derive(Debug)]
 struct WhereValueSet {
     value: Arc<dyn PhysExpr>,
@@ -273,9 +275,22 @@ impl PhysExpr for WhereValueSet {
 
     fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
         let rows = batch.num_rows();
-        if batch.num_columns() != self.width {
-            return Err(internal("an IN evaluated over a batch of another width"));
+        // An IN inside another IN's list sees the outer value appended after the input: the
+        // columns past the input's are not this op's, so its own value goes at `width`.
+        if batch.num_columns() < self.width {
+            return Err(internal(
+                "an IN evaluated over a batch narrower than its input",
+            ));
         }
+        let narrowed;
+        let batch = if batch.num_columns() == self.width {
+            batch
+        } else {
+            narrowed = batch
+                .project(&(0..self.width).collect::<Vec<_>>())
+                .map_err(|e| internal(&e.to_string()))?;
+            &narrowed
+        };
         let value = self.value.eval(batch, partition)?;
         let set = value
             .array()
