@@ -35,7 +35,10 @@
 //!
 //! **Writing** is unshredded, as Spark 4.2 writes by default: the group
 //! `{metadata, value}` (both required binary) annotated `VARIANT(1)` at any
-//! depth ([`annotate`]); the footer's Spark schema says `variant` too.
+//! depth ([`annotate`]); the footer's Spark schema says `variant` too. With
+//! `spark.sql.parquet.variant.annotateLogicalType.enabled` off (the 4.0
+//! profile's default: Spark 4.0.0 writes no annotation and fails reading
+//! one) the group is written plain and only the footer types it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -85,6 +88,9 @@ pub(crate) struct Variants {
     /// The top-level columns that hold a variant at any depth (read whole:
     /// their shredded leaves are not in the engine schema).
     pub(crate) roots: HashSet<String>,
+    /// The groups annotated `VARIANT` at any depth, which read only as a
+    /// variant ([`super::variant_check`]).
+    pub(crate) annotated: Vec<super::variant_check::Annotated>,
 }
 
 impl Variants {
@@ -140,12 +146,13 @@ impl Variants {
                 engine
             })
             .collect();
-        (out, Self { roots })
+        let annotated = super::variant_check::annotated_groups(descr);
+        (out, Self { roots, annotated })
     }
 }
 
 /// Whether `t` is a group annotated `VARIANT` with a variant's children.
-fn is_variant_group(t: &TypePtr) -> bool {
+pub(super) fn is_variant_group(t: &TypePtr) -> bool {
     t.is_group()
         && has_children(t)
         && matches!(
@@ -157,7 +164,7 @@ fn is_variant_group(t: &TypePtr) -> bool {
 /// The element of a Parquet list group: the repeated child's one field
 /// (three levels), or the repeated child itself (the legacy two levels, or
 /// a repeated variant group).
-fn list_element(t: &TypePtr) -> Option<&TypePtr> {
+pub(super) fn list_element(t: &TypePtr) -> Option<&TypePtr> {
     let repeated = group_fields(t).first()?;
     // parquet-format's backward-compatibility rules: a one-field group
     // named `array` or `<list>_tuple` is the element itself.
@@ -219,7 +226,7 @@ fn parquet_declared(arrow: &DataType, t: &TypePtr) -> SparkType {
 /// The children of `t`: none for a primitive. The parquet crate's
 /// `get_fields` panics on a primitive, which a legacy two-level list's
 /// repeated element (`repeated int32 array`) is.
-fn group_fields(t: &Type) -> &[TypePtr] {
+pub(super) fn group_fields(t: &Type) -> &[TypePtr] {
     if t.is_group() { t.get_fields() } else { &[] }
 }
 
