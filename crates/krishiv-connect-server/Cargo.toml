@@ -52,7 +52,7 @@ hyper-util = { workspace = true, features = ["tokio"] }
 tower = { workspace = true, features = ["util"] }
 tempfile.workspace = true
 krishiv-udf-sandbox = { path = "../krishiv-udf-sandbox" }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
 tonic = { workspace = true, features = ["channel", "server", "router", "codegen"] }
 tonic-prost.workspace = true
 

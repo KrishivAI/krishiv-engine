@@ -387,11 +387,15 @@ impl ConnectServer {
                 }
                 match stopped {
                     Some(result) => result,
-                    // The cancelled streams end at once. tonic runs each
+                    // The cancelled streams end at once, but a finished
+                    // stream may still have its last responses in the
+                    // HTTP/2 buffers of a slow reader: the connections
+                    // get the rest of the grace period (at least
+                    // `CLOSE_WAIT`) to flush them. tonic runs each
                     // connection as a task of its own, which outlives this
                     // future: the caller drops the tokio runtime to end a
                     // connection that still holds on.
-                    None => tokio::time::timeout(CLOSE_WAIT, &mut server)
+                    None => tokio::time::timeout_at(close_by(deadline), &mut server)
                         .await
                         .unwrap_or(Ok(())),
                 }
@@ -418,6 +422,13 @@ fn transport_error(e: &dyn std::fmt::Display) -> KrishivError {
         message: format!("Spark Connect listener: {e}"),
     }
     .into()
+}
+
+/// When the listener must have stopped once every session is closed: the
+/// drain deadline, but never less than [`CLOSE_WAIT`] from now.
+fn close_by(deadline: tokio::time::Instant) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    deadline.max(now.checked_add(CLOSE_WAIT).unwrap_or(deadline))
 }
 
 /// Waits until no session runs a query or holds a live operation (a stream
