@@ -63,6 +63,22 @@ impl LexerFlags {
     }
 }
 
+/// Runs `walk`, one level `depth` containers deep of a recursive walk over a document, on the
+/// current stack, or every [`krishiv_common::stack::STEP`] levels on a stack of its own
+/// ([`krishiv_common::stack::on_big_stack`]), so a walk down to [`MAX_JSON_DEPTH`] needs at most
+/// `STEP` levels of any one stack, however large a level's frame is (sanitizer and debug builds
+/// overflowed the 2 MiB stack of a test thread). [`Error::TooDeep`] when no thread can be started.
+pub(crate) fn on_own_stack<T: Send>(
+    depth: usize,
+    walk: impl FnOnce() -> Result<T, Error> + Send,
+) -> Result<T, Error> {
+    if depth > 0 && depth.checked_rem(krishiv_common::stack::STEP) == Some(0) {
+        krishiv_common::stack::on_big_stack(walk).unwrap_or(Err(Error::TooDeep))
+    } else {
+        walk()
+    }
+}
+
 /// Why a text is not the JSON the caller wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -506,6 +522,11 @@ impl<'a> Lexer<'a> {
 
     /// [`Self::skip_value`] with the current nesting depth.
     pub(crate) fn skip_value_at(&mut self, depth: usize) -> Result<(), Error> {
+        on_own_stack(depth, || self.skip_value_here(depth))
+    }
+
+    /// [`Self::skip_value_at`] on the current stack.
+    fn skip_value_here(&mut self, depth: usize) -> Result<(), Error> {
         if depth > MAX_JSON_DEPTH {
             return Err(Error::TooDeep);
         }

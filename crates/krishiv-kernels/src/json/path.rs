@@ -32,7 +32,7 @@ use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType as ArrowType, Field};
 use krishiv_common::error::KrishivError;
 
-use super::parse::{Error as ParseError, Lexer, LexerFlags, RawKey, RawStr, Token};
+use super::parse::{Error as ParseError, Lexer, LexerFlags, RawKey, RawStr, Token, on_own_stack};
 use super::write::{push_quoted, push_quoted_escaping_surrogates};
 
 /// Looks `path` up in each row's JSON text.
@@ -293,6 +293,17 @@ fn evaluate(
     steps: &[Step],
     depth: usize,
 ) -> Result<bool, ParseError> {
+    on_own_stack(depth, || evaluate_here(lexer, out, style, steps, depth))
+}
+
+/// [`evaluate`] on the current stack.
+fn evaluate_here(
+    lexer: &mut Lexer<'_>,
+    out: &mut Generator,
+    style: Style,
+    steps: &[Step],
+    depth: usize,
+) -> Result<bool, ParseError> {
     if depth > super::parse::MAX_JSON_DEPTH {
         return Err(ParseError::TooDeep);
     }
@@ -490,6 +501,16 @@ fn copy(
     utf8: bool,
     depth: usize,
 ) -> Result<(), ParseError> {
+    on_own_stack(depth, || copy_here(lexer, text, utf8, depth))
+}
+
+/// [`copy`] on the current stack.
+fn copy_here(
+    lexer: &mut Lexer<'_>,
+    text: &mut String,
+    utf8: bool,
+    depth: usize,
+) -> Result<(), ParseError> {
     if depth > super::parse::MAX_JSON_DEPTH {
         return Err(ParseError::TooDeep);
     }
@@ -619,6 +640,11 @@ pub(super) enum Owned {
 
 /// The value at the cursor, materialized, nested `depth` deep.
 pub(super) fn capture(lexer: &mut Lexer<'_>, depth: usize) -> Result<Owned, ParseError> {
+    on_own_stack(depth, || capture_here(lexer, depth))
+}
+
+/// [`capture`] on the current stack.
+fn capture_here(lexer: &mut Lexer<'_>, depth: usize) -> Result<Owned, ParseError> {
     if depth > super::parse::MAX_JSON_DEPTH {
         return Err(ParseError::TooDeep);
     }
