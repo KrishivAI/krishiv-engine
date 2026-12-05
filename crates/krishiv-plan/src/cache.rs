@@ -919,8 +919,7 @@ impl Encoder {
                 columns,
             } => {
                 self.tag("SubqueryAlias");
-                // A relation cache finds a view however its name is written, as Spark does (its
-                // canonical plan has no alias).
+                // A relation cache finds a view in any letter case of its name, as Spark does.
                 if self.unversioned {
                     self.text(&alias.to_lowercase());
                 } else {

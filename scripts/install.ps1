@@ -71,6 +71,8 @@ try {
             throw "krishiv-install: could not replace $Target; the earlier install is unchanged: $_"
         }
     } finally {
+        # A stop between the two moves leaves only the old program: put it back.
+        if (-not $Installed -and (Test-Path $Old) -and -not (Test-Path $Target)) { Move-Item $Old $Target }
         Remove-Item -Force $Staged -ErrorAction SilentlyContinue
         # Never delete the old program unless the new one is in place.
         if ($Installed) {

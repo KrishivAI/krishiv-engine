@@ -19,8 +19,8 @@ use krishiv_common::error::{
     DefaultPlacementInvalid, DuplicateAssignments, DuplicateRoutineParameterNames,
     DuplicateRoutineReturnsColumns, DuplicateVariableNameInsideDeclare, ErrorClass,
     ErrorQueryContext, InvalidDefaultValueSubqueryExpression, InvalidSqlFunctionDataAccess,
-    KrishivError, KrishivInvalidStorageLevel, KrishivUnsupportedFeature, RoutineAlreadyExists,
-    RowSubqueryTooManyRows, TableOrViewNotFound, TempTableOrViewAlreadyExists, UnresolvedVariable,
+    KrishivError, KrishivUnsupportedFeature, RoutineAlreadyExists, RowSubqueryTooManyRows,
+    TableOrViewNotFound, TempTableOrViewAlreadyExists, UnresolvedVariable,
     UnsupportedCharOrVarcharAsString, UnsupportedFeatureSetPathWhenDisabled,
     UnsupportedFeatureSetVariableUsingSet, UserDefinedFunctionsCannotReplaceNonSqlUdfWithSqlUdf,
     UserDefinedFunctionsNotAValidDefaultExpression,
@@ -40,12 +40,12 @@ use krishiv_sql::ast::{
     Cache, CacheKind, ColumnDef, ColumnName, CreateFunction, CreateView, DataTypeSpec, DdlName,
     DeclareVariable, DropVariable, Expr, ExprKind, FunctionBodyKind, FunctionReturnsKind, Ident,
     ObjectName, Refresh, RefreshKind, Reset, Set, SetKind, SetVariable, SetVariableKind, Span,
-    SqlDataAccess, TableOption, TimeZone,
+    SqlDataAccess, TimeZone,
 };
 use krishiv_types::DataType;
 
+use self::cache_level::quoted_name;
 use self::default_row::{default_row_query, row_query_has_embedded_default};
-use crate::StorageLevel;
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
 use crate::catalog::TempTable;
@@ -462,44 +462,15 @@ impl Session {
     }
 
     /// Runs `CACHE [LAZY] TABLE name [AS query]`, `CLEAR CACHE` and `UNCACHE TABLE [IF EXISTS] name`,
-    /// all returning an empty frame as in Spark. `CACHE TABLE` registers the relation and reads it once into the
-    /// cache (`LAZY` only registers; `OPTIONS` change nothing observable here); with `AS query` it first creates
-    /// the temporary view `name`.
+    /// all returning an empty frame as in Spark. `CACHE TABLE` registers the relation at the level
+    /// of its `storageLevel` option and reads it once into the cache (`LAZY` only registers); with
+    /// `AS query` it first creates the temporary view `name`.
     ///
     /// # Errors
-    /// `TABLE_OR_VIEW_NOT_FOUND` for `UNCACHE TABLE` of a missing table
-    /// without `IF EXISTS`; `KRISHIV_UNSUPPORTED_FEATURE` for `CACHE TABLE`.
-    /// The level of a `CACHE TABLE`: its `storageLevel` option (the key in any case, the value
-    /// upper-cased, as Spark's `CacheTableExec`), else the session's default. Spark logs and
-    /// ignores other options.
-    fn cache_level_of(&self, options: &[TableOption]) -> Result<StorageLevel, KrishivError> {
-        let named = options.iter().rev().find(|o| {
-            let key: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
-            key.join(".").eq_ignore_ascii_case("storageLevel")
-        });
-        let Some(value) = named.and_then(|o| o.value.as_ref()) else {
-            return Ok(StorageLevel::default_of(&self.state.conf.snapshot()));
-        };
-        let text = match &value.kind {
-            ExprKind::Literal(krishiv_sql::ast::Literal::String(text)) => text.to_uppercase(),
-            _ => {
-                return Err(KrishivUnsupportedFeature {
-                    feature: "a storageLevel option that is not a string".to_owned(),
-                }
-                .into());
-            }
-        };
-        // `from_name` trims, Spark's `StorageLevel.fromString` does not.
-        StorageLevel::from_name(&text)
-            .filter(|_| text.trim() == text)
-            .ok_or_else(|| {
-                KrishivInvalidStorageLevel {
-                    level: text.clone(),
-                }
-                .into()
-            })
-    }
-
+    /// `TABLE_OR_VIEW_NOT_FOUND` for `CACHE TABLE` of a missing table and for `UNCACHE TABLE` of one
+    /// without `IF EXISTS`; `KRISHIV_INVALID_STORAGE_LEVEL` for an unknown storage level;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a dynamic table name or a `storageLevel` that is no string,
+    /// number or boolean.
     pub(crate) async fn exec_cache(
         &self,
         c: &Cache,
@@ -544,7 +515,16 @@ impl Session {
                     .into());
                 };
                 // Before the view is made: Spark refuses an unknown level without one.
-                let level = self.cache_level_of(options)?;
+                let level = match self.cache_level_of(options) {
+                    Ok(level) => level,
+                    Err(error) => {
+                        // Spark resolves the cached table first, so a missing one is reported.
+                        if query.is_none() {
+                            self.table(&quoted_name(&parts)).analysis().await?;
+                        }
+                        return Err(error);
+                    }
+                };
                 // `CACHE TABLE t AS query` first makes the temporary view `t`.
                 if let Some(q) = query {
                     let [view] = parts.as_slice() else {
@@ -568,13 +548,7 @@ impl Session {
                     .collect::<Vec<_>>()
                     .join(".");
                 let frame = self
-                    .table(
-                        &parts
-                            .iter()
-                            .map(|p| format!("`{}`", p.replace('`', "``")))
-                            .collect::<Vec<_>>()
-                            .join("."),
-                    )
+                    .table(&quoted_name(&parts))
                     .persist_as(level, Some(&label));
                 let filled = if *lazy {
                     frame.is_cached().await.map(drop)
@@ -1981,6 +1955,7 @@ pub(crate) fn contains_subquery(e: &Expr) -> bool {
     })
 }
 
+mod cache_level;
 mod default_row;
 mod drop_view;
 mod frames;

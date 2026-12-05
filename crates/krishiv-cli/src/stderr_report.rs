@@ -34,9 +34,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    /// A sink whose first write waits for `gate`; `ended` closes when the writer drops it.
+    /// A sink whose first write reports on `entered`, then waits for `gate`; `ended` closes when the
+    /// writer drops it.
     struct Stalled {
         gate: Option<mpsc::Receiver<()>>,
+        entered: mpsc::Sender<()>,
         out: Arc<Mutex<Vec<u8>>>,
         _ended: mpsc::Sender<()>,
     }
@@ -44,6 +46,7 @@ mod tests {
     impl Write for Stalled {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             if let Some(gate) = self.gate.take() {
+                let _ = self.entered.send(());
                 let _ = gate.recv();
             }
             self.out
@@ -62,16 +65,21 @@ mod tests {
     fn a_stalled_reader_never_blocks_the_caller_and_lines_stay_in_order() {
         let (open, gate) = mpsc::channel();
         let (ended, end) = mpsc::channel();
+        let (entered, writing) = mpsc::channel();
         let out = Arc::new(Mutex::new(Vec::new()));
         let report = nonblocking::<usize>(Stalled {
             gate: Some(gate),
+            entered,
             out: Arc::clone(&out),
             _ended: ended,
         })
         .unwrap();
         let (sent, all_sent) = mpsc::channel();
         let caller = std::thread::spawn(move || {
-            (0..100).for_each(&report);
+            report(0);
+            // The writer holds line 0 before the rest are sent, so what the queue takes is fixed.
+            writing.recv_timeout(Duration::from_secs(20)).unwrap();
+            (1..100).for_each(&report);
             sent.send(()).unwrap();
         });
         let returned = all_sent.recv_timeout(Duration::from_secs(20));
@@ -85,8 +93,8 @@ mod tests {
         );
         let out = String::from_utf8(out.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = out.lines().collect();
-        // The queue, plus the line the writer may already hold.
-        assert!((QUEUE..=QUEUE + 1).contains(&lines.len()), "{out}");
+        // The line the writer holds, plus the full queue.
+        assert_eq!(lines.len(), QUEUE + 1, "{out}");
         for (i, line) in lines.iter().enumerate() {
             assert_eq!(*line, format!("krishiv server: {i}"));
         }

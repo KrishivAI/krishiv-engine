@@ -874,10 +874,36 @@ fn in_memory_scans(node: &mut ExplainNode, relations: &[CacheRelation]) {
     match found {
         Some(found) => {
             node.name.clone_from(&found.scan);
-            node.children.push(found.relation.clone());
+            let mut relation = found.relation.clone();
+            // Spark prints the output list before the level: `InMemoryRelation [a#0], StorageLevel(..)`.
+            if let Some(output) = leading_list(&node.detail) {
+                relation.detail = format!("{output}, {}", relation.detail);
+            }
+            node.children.push(relation);
         }
         None => "InMemoryTableScan".clone_into(&mut node.name),
     }
+}
+
+/// The bracketed list `detail` starts with, brackets inside it balanced.
+fn leading_list(detail: &str) -> Option<&str> {
+    if !detail.starts_with('[') {
+        return None;
+    }
+    let mut depth = 0_usize;
+    for (at, c) in detail.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return detail.get(..=at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Renames the scans of hidden cache snapshots (`__krishiv_cache_<n>`) in a rendered plan to

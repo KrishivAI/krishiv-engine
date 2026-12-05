@@ -1114,8 +1114,9 @@ fn extended_explain_names_the_cached_plan_as_spark_does_in_each_section() {
     let first = |section: &str| section.trim_start().lines().next().unwrap().to_owned();
     assert!(first(optimized).starts_with("InMemoryRelation"), "{text}");
     assert!(physical.contains("InMemoryTableScan"), "{text}");
+    let relation = line_with(physical, "InMemoryRelation [", &text);
     assert!(
-        physical.contains("InMemoryRelation StorageLevel(disk, memory, deserialized, 1 replicas)"),
+        relation.ends_with("], StorageLevel(disk, memory, deserialized, 1 replicas)"),
         "{text}"
     );
     assert!(!text.contains("__krishiv_cache"), "{text}");
@@ -1131,13 +1132,26 @@ fn formatted_explain_names_the_cache_scan_node_as_spark_does() {
     let text = block_on(df.explain(krishiv_session::ExplainMode::Formatted)).unwrap();
     assert!(text.contains("InMemoryTableScan ("), "{text}");
     assert!(text.contains(") InMemoryTableScan\nArguments: ["), "{text}");
+    let (_, arguments) = text
+        .split_once(") InMemoryRelation\nArguments: [")
+        .expect(&text);
     assert!(
-        text.contains(
-            ") InMemoryRelation\nArguments: StorageLevel(disk, memory, deserialized, 1 replicas)"
-        ),
+        arguments
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("], StorageLevel(disk, memory, deserialized, 1 replicas)"),
         "{text}"
     );
     assert!(!text.contains("__krishiv_cache"), "{text}");
+}
+
+/// The first line of `section` that holds `needle`.
+fn line_with<'a>(section: &'a str, needle: &str, text: &str) -> &'a str {
+    section
+        .lines()
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("{needle}: {text}"))
 }
 
 fn physical_of(s: &krishiv_session::Session, sql: &str) -> String {
@@ -1161,9 +1175,12 @@ fn explain_names_a_cache_made_by_cache_table_and_shows_the_cached_plan() {
     run_sql(&s, "CACHE TABLE mIXED");
     let text = physical_of(&s, "SELECT * FROM mixed");
     let scan = text.find("Scan In-memory table mIXED ").expect(&text);
-    let relation = text
-        .find("+- InMemoryRelation StorageLevel(disk, memory, deserialized, 1 replicas)\n")
-        .expect(&text);
+    let line = line_with(&text, "+- InMemoryRelation [b#", &text);
+    assert!(
+        line.ends_with("], StorageLevel(disk, memory, deserialized, 1 replicas)"),
+        "{text}"
+    );
+    let relation = text.find("+- InMemoryRelation [").expect(&text);
     assert!(scan < relation, "{text}");
     // The cached plan's own scan of `t` is below the relation.
     assert!(text[relation..].lines().count() > 1, "{text}");
@@ -1186,9 +1203,9 @@ fn explain_nests_the_caches_a_cached_plan_reads() {
             .unwrap_or_else(|| panic!("{needle}: {text}"))
     };
     let outer = at("Scan In-memory table outer_c ");
-    let level = at("InMemoryRelation StorageLevel(memory, 2 replicas)");
+    let level = at("], StorageLevel(memory, 2 replicas)");
     let inner = at("Scan In-memory table inner_c ");
-    let inner_level = at("InMemoryRelation StorageLevel(disk, memory, deserialized, 1 replicas)");
+    let inner_level = at("], StorageLevel(disk, memory, deserialized, 1 replicas)");
     assert!(
         outer < level && level < inner && inner < inner_level,
         "{text}"
@@ -1221,10 +1238,7 @@ fn explain_keeps_the_name_of_the_first_registration() {
     let _ = block_on(held.collect()).unwrap();
     let text = physical_of(&s, "SELECT * FROM v");
     assert!(text.contains("Scan In-memory table v "), "{text}");
-    assert!(
-        text.contains("InMemoryRelation StorageLevel(disk, 1 replicas)"),
-        "{text}"
-    );
+    assert!(text.contains("], StorageLevel(disk, 1 replicas)"), "{text}");
 }
 
 /// Spark 4.2.0: `CACHE TABLE ... OPTIONS ('storageLevel' ...)` caches at that level: the key in any
@@ -1256,13 +1270,20 @@ fn cache_table_takes_its_storage_level_option() {
 /// Spark 4.2.0: an unknown level is `Invalid StorageLevel: <NAME>` and leaves no view behind.
 #[test]
 fn cache_table_refuses_an_unknown_storage_level_before_it_creates_the_view() {
-    for (value, shown) in [("bogus", "BOGUS"), (" DISK_ONLY ", " DISK_ONLY "), ("", "")] {
+    for (value, shown) in [
+        ("'bogus'", "BOGUS"),
+        ("' DISK_ONLY '", " DISK_ONLY "),
+        ("''", ""),
+        ("1", "1"),
+        ("1.5", "1.5"),
+        ("true", "TRUE"),
+    ] {
         let s = int_session(vec![1, 2]);
-        let sql =
-            format!("CACHE TABLE made OPTIONS ('storageLevel' '{value}') AS SELECT id FROM t");
+        let sql = format!("CACHE TABLE made OPTIONS ('storageLevel' {value}) AS SELECT id FROM t");
         let Err(error) = block_on(s.sql(&sql)) else {
             panic!("{value:?} was taken")
         };
+        assert_eq!(error.error_class(), ErrorClass::KrishivInvalidStorageLevel);
         assert!(
             error
                 .to_string()
@@ -1274,6 +1295,16 @@ fn cache_table_refuses_an_unknown_storage_level_before_it_creates_the_view() {
             "the view was made"
         );
     }
+}
+
+/// Spark resolves the table of `CACHE TABLE name` before it reads the level.
+#[test]
+fn cache_table_reports_a_missing_table_before_an_unknown_storage_level() {
+    let s = int_session(vec![1, 2]);
+    let Err(error) = block_on(s.sql("CACHE TABLE missing OPTIONS ('storageLevel' 'bogus')")) else {
+        panic!("a missing table was cached")
+    };
+    assert_eq!(error.error_class(), ErrorClass::TableOrViewNotFound);
 }
 
 /// Spark 4.2.0: a cached temporary view is read from the cache under any letter case of its name.
