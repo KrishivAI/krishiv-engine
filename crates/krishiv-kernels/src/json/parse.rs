@@ -31,8 +31,8 @@ pub(crate) struct LexerFlags {
     pub allow_unquoted_field_names: bool,
     /// `allowUnquotedControlChars`.
     pub allow_unquoted_control_chars: bool,
-    /// `allowNonNumericNumbers` (Spark's default): the `NaN`, `Infinity`
-    /// and `INF` spellings, signed, as floating-point numbers.
+    /// `allowNonNumericNumbers` (Spark's default): the `NaN`, signed
+    /// `Infinity`, `+INF` and `-INF` spellings as floating-point numbers.
     pub allow_non_numeric_numbers: bool,
 }
 
@@ -88,7 +88,13 @@ impl<'a> RawStr<'a> {
     /// escaped single quote is a quote: the lexer accepted it only in a
     /// single-quoted string, with `allowSingleQuotes` or with the flag above.
     pub(crate) fn unescape(&self, allow_backslash_escaping_any: bool) -> Option<String> {
-        unescape(self.raw, allow_backslash_escaping_any)
+        unescape(self.raw, allow_backslash_escaping_any, None)
+    }
+
+    /// [`Self::unescape`] for a string value `from_json` reads: a lone surrogate is `?`, as
+    /// Spark's strings keep it.
+    pub(crate) fn unescape_value(&self, allow_backslash_escaping_any: bool) -> Option<String> {
+        unescape(self.raw, allow_backslash_escaping_any, Some('?'))
     }
 
     /// The string's value as UTF-16 units, as Java holds it (a lone surrogate
@@ -391,7 +397,7 @@ impl<'a> Lexer<'a> {
         Ok(Token::Num(text, is_float))
     }
 
-    /// A non-numeric number (`NaN`, `Infinity` or `INF`, signed) at the
+    /// A non-numeric number (`NaN`, `Infinity`, `+INF` or `-INF`) at the
     /// cursor when the flag allows it: the token, or `None` when the
     /// cursor is not on one.
     fn non_numeric_if_allowed(&mut self) -> Result<Option<Token<'a>>, Error> {
@@ -402,20 +408,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// A non-numeric number (`NaN`, `Infinity` or `INF`, signed) at the
+    /// A non-numeric number (`NaN`, `Infinity`, `+INF` or `-INF`) at the
     /// cursor: the token, or `None` when the cursor is not on one. Longer
     /// spellings win (`+Infinity` before `+INF`), and the word must end
     /// there, as a literal's must.
     fn non_numeric(&mut self) -> Result<Option<Token<'a>>, Error> {
-        for word in [
-            "+Infinity",
-            "-Infinity",
-            "+INF",
-            "-INF",
-            "Infinity",
-            "NaN",
-            "INF",
-        ] {
+        for word in ["+Infinity", "-Infinity", "+INF", "-INF", "Infinity", "NaN"] {
             let end = self.pos.saturating_add(word.len());
             if self.bytes.get(self.pos..end) != Some(word.as_bytes()) {
                 continue;
@@ -638,16 +636,25 @@ fn skip_escape(bytes: &[u8], i: usize, quote: u8, flags: LexerFlags) -> Result<u
 pub(crate) fn non_numeric_value(raw: &str) -> Option<f64> {
     Some(match raw {
         "NaN" => f64::NAN,
-        "INF" | "+INF" | "Infinity" | "+Infinity" => f64::INFINITY,
+        "+INF" | "Infinity" | "+Infinity" => f64::INFINITY,
         "-INF" | "-Infinity" => f64::NEG_INFINITY,
         _ => return None,
     })
 }
 
-/// Unescapes the quoted `raw`; `None` for a bad escape or a lone surrogate.
-/// With `allow_backslash_escaping_any` any other escaped character is the
-/// character itself.
-fn unescape(raw: &str, allow_backslash_escaping_any: bool) -> Option<String> {
+/// The low surrogate escape at the start of `rest` and the text after it.
+fn low_surrogate(rest: &str) -> Option<(u16, &str)> {
+    let escape = rest.strip_prefix("\\u")?;
+    let low = u16::try_from(u32::from_str_radix(escape.get(..4)?, 16).ok()?).ok()?;
+    (0xDC00..0xE000)
+        .contains(&low)
+        .then(|| Some((low, escape.get(4..)?)))?
+}
+
+/// Unescapes the quoted `raw`; `None` for a bad escape, or for a lone
+/// surrogate unless `lone` stands in for it. With `allow_backslash_escaping_any`
+/// any other escaped character is the character itself.
+fn unescape(raw: &str, allow_backslash_escaping_any: bool, lone: Option<char>) -> Option<String> {
     let bytes = raw.as_bytes();
     let body = bytes.get(1..bytes.len().saturating_sub(1))?;
     if !body.contains(&b'\\') {
@@ -678,25 +685,16 @@ fn unescape(raw: &str, allow_backslash_escaping_any: bool) -> Option<String> {
                 }
                 let unit = u32::from_str_radix(&hex, 16).ok()?;
                 let high = u16::try_from(unit).ok()?;
-                if (0xD800..0xDC00).contains(&high) {
-                    // A surrogate pair.
-                    if chars.next()? != '\\' || chars.next()? != 'u' {
-                        return None;
-                    }
-                    let hex: String = chars.by_ref().take(4).collect();
-                    if hex.len() != 4 {
-                        return None;
-                    }
-                    let low = u16::try_from(u32::from_str_radix(&hex, 16).ok()?).ok()?;
-                    if !(0xDC00..0xE000).contains(&low) {
-                        return None;
-                    }
+                if (0xD800..0xDC00).contains(&high)
+                    && let Some((low, after)) = low_surrogate(chars.as_str())
+                {
+                    chars = after.chars();
                     let scalar = 0x10000_u32
                         .checked_add(u32::from(high).checked_sub(0xD800)?.checked_mul(0x400)?)?
                         .checked_add(u32::from(low).checked_sub(0xDC00)?)?;
                     out.push(char::from_u32(scalar)?);
-                } else if (0xDC00..0xE000).contains(&high) {
-                    return None;
+                } else if (0xD800..0xE000).contains(&high) {
+                    out.push(lone?);
                 } else {
                     out.push(char::from_u32(u32::from(high))?);
                 }

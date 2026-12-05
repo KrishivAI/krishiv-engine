@@ -1404,7 +1404,7 @@ impl Instantiation<'_> {
             self.stages.insert(s.id, dynamic.clone());
         }
         let source = factory.build(ScanPushdowns {
-            projection: Some(s.projection.clone()),
+            projection: crate::operators::named_projection(&table, &s.projection),
             filters,
             dynamic,
             row_id: s.row_id,
