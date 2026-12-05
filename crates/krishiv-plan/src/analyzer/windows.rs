@@ -1412,6 +1412,9 @@ impl Resolver<'_> {
             let Some(bt) = bt else {
                 return Err(unsupported("a NULL window frame bound", origin));
             };
+            let x = &self
+                .constant_bound(x, &bt)
+                .map_err(|e| AnalysisError::new(e, origin))?;
             let numeric = |t: &T| {
                 matches!(
                     t,

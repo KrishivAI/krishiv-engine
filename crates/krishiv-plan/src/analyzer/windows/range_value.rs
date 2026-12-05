@@ -12,9 +12,9 @@ use krishiv_kernels::interval_cast::{CastNames, number_to_day_time, number_to_ye
 use krishiv_types::interval_parse::{cast_to_day_time, cast_to_year_month};
 use krishiv_types::{DataType as T, DayTimeField, YearMonthField};
 
-use crate::analyzer::AnalysisError;
 use crate::analyzer::bind::unsupported;
 use crate::analyzer::resolve::Resolver;
+use crate::analyzer::{AnalysisError, Constant};
 use crate::{Expr, ExprNode, Literal, Origin};
 
 /// Spark's `expectedType` of a `RANGE` frame bound.
@@ -112,6 +112,54 @@ pub(super) struct BoundText {
 }
 
 impl Resolver<'_> {
+    /// The bound `x` (of type `bt`) with a constant computed from literals replaced by its value: an integer
+    /// expression (`1 + 0`, `CAST(1 AS INT)`) or an interval cast of a literal (`CAST(1 AS INTERVAL MONTH)`), kept
+    /// under its `PRECEDING` negation. Any other expression, and a NULL value, is returned as written.
+    pub(super) fn constant_bound(&self, x: &Arc<Expr>, bt: &T) -> Result<Arc<Expr>, KrishivError> {
+        if let Some(inner) = crate::expr::negated(x) {
+            let value = self.constant_bound(inner, bt)?;
+            return Ok(if Arc::ptr_eq(&value, inner) {
+                Arc::clone(x)
+            } else {
+                Arc::new(Expr::function(
+                    crate::Builtin::Negative.name(),
+                    vec![(*value).clone()],
+                ))
+            });
+        }
+        if let ExprNode::Cast { expr, to, .. } = &x.node
+            && to == bt
+            && matches!(to, T::YearMonthInterval { .. } | T::DayTimeInterval { .. })
+            && let ExprNode::Literal(l) = &expr.node
+            && !matches!(l, Literal::String(_))
+            && let Some(from) = l.data_type()
+            && let Some(value) = cast_to_interval(expr, &from, to, false)
+        {
+            return Ok(interval_literal(value?, to).unwrap_or_else(|| Arc::clone(x)));
+        }
+        let computed = match &x.node {
+            ExprNode::Cast { expr, .. } => {
+                !matches!(&expr.node, ExprNode::Literal(Literal::String(_)))
+            }
+            ExprNode::Function(_) | ExprNode::Resolved(_) => true,
+            _ => false,
+        };
+        if !computed || !matches!(bt, T::Integer | T::Long) {
+            return Ok(Arc::clone(x));
+        }
+        Ok(match self.fold(x, self.ctx.conf.ansi) {
+            Some(Constant::Integral(v)) if *bt == T::Long => {
+                Arc::new(Expr::literal(Literal::Long(v)))
+            }
+            Some(Constant::Integral(v)) => i32::try_from(v).map_or_else(
+                |_| Arc::clone(x),
+                |v| Arc::new(Expr::literal(Literal::Integer(v))),
+            ),
+            Some(Constant::Error(e)) => return Err(e),
+            _ => Arc::clone(x),
+        })
+    }
+
     /// The value of the bound `x` (of type `bt`) over an ordering key of the interval type `key`: Spark casts it to
     /// the key's type. An integer counts the type's last field, a decimal is exact to the microsecond (or month), an
     /// interval of finer fields is truncated and a string after `FOLLOWING` is parsed; a cast past the type's range
@@ -167,6 +215,24 @@ impl Resolver<'_> {
             _ => Err(literal_needed()),
         }
     }
+}
+
+/// The interval literal of `value` (months or microseconds) in the interval type `to`.
+fn interval_literal(value: i64, to: &T) -> Option<Arc<Expr>> {
+    let literal = match to {
+        T::YearMonthInterval { start, end } => Literal::YearMonthInterval {
+            months: i32::try_from(value).ok()?,
+            start: *start,
+            end: *end,
+        },
+        T::DayTimeInterval { start, end } => Literal::DayTimeInterval {
+            micros: value,
+            start: *start,
+            end: *end,
+        },
+        _ => return None,
+    };
+    Some(Arc::new(Expr::literal(literal)))
 }
 
 /// The size of a year-month type's end field, in months.

@@ -198,6 +198,56 @@ fn a_bound_of_the_key_type_keeps_preceding_in_the_column_name() {
     }
 }
 
+/// A bound computed from literals is its value: an integer expression or an interval cast, over interval, integer
+/// and date keys.
+#[test]
+fn bounds_computed_from_literals() {
+    let s = session();
+    block_on(async {
+        s.sql(
+            "CREATE TEMPORARY VIEW c AS SELECT * FROM VALUES (1, 1, DATE '2024-01-31', INTERVAL '1' DAY), \
+             (2, 2, DATE '2024-02-29', INTERVAL '2' DAY), (4, 4, DATE '2024-03-31', INTERVAL '4' DAY), \
+             (8, CAST(NULL AS INT), CAST(NULL AS DATE), CAST(NULL AS INTERVAL DAY)) AS t(i, n, d, k)",
+        )
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap()
+    });
+    for (key, frame, expected) in [
+        ("n", "1 + 0 PRECEDING AND CURRENT ROW", "1 3 4 8"),
+        ("n", "CAST(1 AS INT) PRECEDING AND CURRENT ROW", "1 3 4 8"),
+        ("n", "2 * 1 PRECEDING AND 1 - 1 FOLLOWING", "1 3 6 8"),
+        ("d", "1 + 1 PRECEDING AND CURRENT ROW", "1 2 4 8"),
+        (
+            "d",
+            "CAST(1 AS INTERVAL MONTH) PRECEDING AND CURRENT ROW",
+            "1 3 6 8",
+        ),
+        ("k", "1 + 0 PRECEDING AND CURRENT ROW", "1 3 4 8"),
+        (
+            "k",
+            "CAST(1 AS INTERVAL DAY) PRECEDING AND CURRENT ROW",
+            "1 3 4 8",
+        ),
+    ] {
+        assert_eq!(sums(&s, "c", key, frame), expected, "{key} {frame}");
+    }
+    for (key, shown) in [("n", "(1 + 0) PRECEDING"), ("k", "(- (1 + 0)) FOLLOWING")] {
+        let sql = format!(
+            "SELECT sum(i) OVER (ORDER BY {key} RANGE BETWEEN 1 + 0 PRECEDING AND CURRENT ROW) FROM c"
+        );
+        let batches = block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
+        assert_eq!(
+            batches[0].schema().field(0).name(),
+            &format!(
+                "sum(i) OVER (ORDER BY {key} ASC NULLS FIRST RANGE BETWEEN {shown} AND CURRENT ROW)"
+            ),
+        );
+    }
+}
+
 fn class(s: &Session, sql: &str) -> String {
     match block_on(async { s.sql(sql).await?.collect().await }) {
         Ok(_) => panic!("{sql}: no error"),

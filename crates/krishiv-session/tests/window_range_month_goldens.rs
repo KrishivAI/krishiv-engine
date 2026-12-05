@@ -288,11 +288,7 @@ const KNOWN_GAPS: &[(&str, &str)] = &[
     ),
     (
         "d_null_bound",
-        "a NULL or CAST(.. AS INTERVAL) bound is not a literal to the analyzer",
-    ),
-    (
-        "d_cast_bound",
-        "a NULL or CAST(.. AS INTERVAL) bound is not a literal to the analyzer",
+        "a NULL bound: the executor has no frame bound for it",
     ),
 ];
 
