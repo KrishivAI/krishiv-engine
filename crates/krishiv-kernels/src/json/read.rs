@@ -760,24 +760,30 @@ fn render_compact_value(
 /// leading zeros (`-0` is `0`).
 #[inline(never)]
 pub fn push_json_number(raw: &str, is_float: bool, text: &mut String) {
+    text.push_str(&json_number_text(raw, is_float));
+}
+
+/// [`push_json_number`]'s text of `raw`, borrowed when it is `raw` itself (an
+/// integer without leading zeros, a float Java cannot parse): a string column
+/// over numbers builds no text per value.
+fn json_number_text(raw: &str, is_float: bool) -> Cow<'_, str> {
     if is_float {
-        match non_numeric_value(raw).or_else(|| java_parse_double(raw)) {
-            Some(v) if v.is_finite() => text.push_str(&java_double_string(v)),
-            Some(v) => super::write::push_quoted(&java_double_string(v), text),
-            None => text.push_str(raw),
-        }
-        return;
+        return match non_numeric_value(raw).or_else(|| java_parse_double(raw)) {
+            Some(v) if v.is_finite() => Cow::Owned(java_double_string(v)),
+            Some(v) => {
+                let mut quoted = String::new();
+                super::write::push_quoted(&java_double_string(v), &mut quoted);
+                Cow::Owned(quoted)
+            }
+            None => Cow::Borrowed(raw),
+        };
     }
-    let (sign, digits) = match raw.strip_prefix('-') {
-        Some(digits) => ("-", digits),
-        None => ("", raw),
-    };
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
     match digits.trim_start_matches('0') {
-        "" => text.push('0'),
-        digits => {
-            text.push_str(sign);
-            text.push_str(digits);
-        }
+        "" => Cow::Borrowed("0"),
+        trimmed if trimmed.len() == digits.len() => Cow::Borrowed(raw),
+        trimmed if raw.starts_with('-') => Cow::Owned(format!("-{trimmed}")),
+        trimmed => Cow::Borrowed(trimmed),
     }
 }
 
@@ -1175,9 +1181,7 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
         // `allowNonNumericNumbers`, so no flag check is needed here.
         return match out {
             Scalar::Str(b) => {
-                let mut number = String::new();
-                push_json_number(text, true, &mut number);
-                b.append_value(&number);
+                b.append_value(json_number_text(text, true));
                 Ok(())
             }
             Scalar::F32(b) => match non_numeric_value(text).or_else(|| java_parse_double(text)) {
@@ -1210,9 +1214,7 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
     // parse at their own width.
     match out {
         Scalar::Str(b) => {
-            let mut number = String::new();
-            push_json_number(text, false, &mut number);
-            b.append_value(&number);
+            b.append_value(json_number_text(text, false));
             Ok(())
         }
         // Jackson's `getByteValue`: -128 to 255, the upper half wrapping.
