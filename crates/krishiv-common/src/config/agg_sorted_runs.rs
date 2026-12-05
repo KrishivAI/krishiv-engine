@@ -9,7 +9,7 @@ use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 pub static EXEC_AGG_SORTED_RUNS: ConfigEntry = ConfigEntry {
     key: "krishiv.exec.agg.sortedRuns",
     value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(false)),
+    default: Some(ConfigValue::Bool(true)),
     doc: "Internal: a single-phase grouped aggregate with one integer key read straight from a \
           Parquet scan (through filters and projections only) aggregates each run of equal keys \
           as it arrives when the files' cached footer statistics prove that the row groups' \
@@ -29,12 +29,12 @@ mod tests {
     use crate::config::{Config, ConfigValue};
 
     #[test]
-    fn defaults_off_and_parses() {
+    fn defaults_on_and_parses() {
         let mut c = Config::new();
         let get = |c: &Config| c.get(&EXEC_AGG_SORTED_RUNS).and_then(ConfigValue::as_bool);
-        assert_eq!(get(&c), Some(false));
-        c.set("krishiv.exec.agg.sortedRuns", "true").unwrap();
         assert_eq!(get(&c), Some(true));
+        c.set("krishiv.exec.agg.sortedRuns", "false").unwrap();
+        assert_eq!(get(&c), Some(false));
         assert!(c.set("krishiv.exec.agg.sortedRuns", "maybe").is_err());
     }
 }

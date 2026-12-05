@@ -26,9 +26,9 @@ TopN 100, [o_totalprice#11 DESC NULLS LAST, o_orderdate#12 ASC NULLS FIRST]
                         :     +- Project [l_orderkey#33]
                         :        +- Filter (sum(l_quantity)#49 > 300.00)
                         :           +- Project [l_orderkey#33, sum(l_quantity#37)#4611686018427387944 AS sum(l_quantity)#49]
-                        :              +- HashAggregate keys=[l_orderkey#33], functions=[sum(l_quantity#37)]
+                        :              +- HashAggregate keys=[l_orderkey#33], functions=[sum(l_quantity#37)], sorted runs candidate: [l_orderkey#33]
                         :                 +- Exchange hashpartitioning(l_orderkey#33)
-                        :                    +- PartialHashAggregate keys=[l_orderkey#33], functions=[sum(l_quantity#37)]
+                        :                    +- PartialHashAggregate keys=[l_orderkey#33], functions=[sum(l_quantity#37)], sorted runs candidate: [l_orderkey#33]
                         :                       +- Filter isnotnull(l_orderkey#17) (ids +16)
                         :                          +- Scan spark_catalog.default.lineitem [l_orderkey#17, l_quantity#21], PushedFilters: [isnotnull(l_orderkey#17)]
                         +- BroadcastExchange

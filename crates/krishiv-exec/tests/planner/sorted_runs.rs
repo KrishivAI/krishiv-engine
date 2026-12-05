@@ -38,6 +38,7 @@ fn candidate(t: &mut Tpch, mode: &[(&str, &str)], q: &str) -> bool {
 }
 
 const ON: &[(&str, &str)] = &[("krishiv.exec.agg.sortedRuns", "true")];
+const OFF: &[(&str, &str)] = &[("krishiv.exec.agg.sortedRuns", "false")];
 
 #[test]
 fn only_a_plain_integer_scan_key_is_a_candidate() {
@@ -76,7 +77,8 @@ fn only_a_plain_integer_scan_key_is_a_candidate() {
     ];
     for (q, want) in cases {
         assert_eq!(candidate(&mut t, ON, q), want, "{q}");
-        assert!(!candidate(&mut t, &[], q), "flag off: {q}");
+        assert_eq!(candidate(&mut t, &[], q), want, "default (on): {q}");
+        assert!(!candidate(&mut t, OFF, q), "flag off: {q}");
         let pinned = [
             ("krishiv.exec.agg.sortedRuns", "true"),
             ("krishiv.deterministicOrder", "true"),
