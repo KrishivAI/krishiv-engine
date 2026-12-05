@@ -1,6 +1,6 @@
 {
   "cases": {
-    "test-udfs": [
+    "divergence-python-test-udtfs": [
       4,
       5,
       6,
