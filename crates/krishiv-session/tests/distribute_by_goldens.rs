@@ -52,18 +52,6 @@ const DIFFERENT: &[(&str, bool, &str)] = &[
         false,
         "only the deterministic prefix of a filter moves",
     ),
-    // Implicit string casts with ANSI off (`a.x = u.k`, string and int) are
-    // `KRISHIV_UNSUPPORTED_FEATURE` with or without the repartition.
-    (
-        "SELECT count(*) FROM (SELECT x FROM t DISTRIBUTE BY CAST(x AS INT)) a JOIN u ON a.x = u.k",
-        true,
-        "implicit string casts with ANSI off",
-    ),
-    (
-        "SELECT u.k FROM u JOIN (SELECT x FROM t DISTRIBUTE BY CAST(x AS INT)) a ON a.x = u.k",
-        true,
-        "implicit string casts with ANSI off",
-    ),
 ];
 
 fn fixture() -> Value {

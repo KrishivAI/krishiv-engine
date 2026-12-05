@@ -100,6 +100,20 @@ pub(crate) fn struct_min_max_supported(t: &DataType) -> bool {
     ) && krishiv_kernels::r#struct::comparable(t)
 }
 
+/// Whether `first`, `last` and `any_value` take arguments of Arrow type `t` that no
+/// [`Values`] kind holds: nested values and the NULL type, one owned row per group.
+pub(crate) fn nested_pick_supported(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::Struct(_)
+            | DataType::List(_)
+            | DataType::LargeList(_)
+            | DataType::FixedSizeList(..)
+            | DataType::Map(..)
+            | DataType::Null
+    )
+}
+
 /// `min`/`max` values, by physical kind.
 #[derive(Debug)]
 enum Values {
@@ -269,6 +283,18 @@ enum Kind {
         null: Vec<bool>,
         heap: usize,
     },
+    /// `first` / `last` / `any_value` over nested values: the taken row of each group as an
+    /// owned one-row array (`None`: no row, or a NULL one); `set` and `null` as in `Pick`.
+    PickNested {
+        last: bool,
+        ignore_nulls: bool,
+        values: Vec<Option<ArrayRef>>,
+        /// Owned bytes of each group's row.
+        bytes: Vec<usize>,
+        set: Vec<bool>,
+        null: Vec<bool>,
+        heap: usize,
+    },
     /// `max_by` / `min_by`: `set` = a row with a non-NULL key was taken
     /// (`keys` holds its key), `null` = its value is NULL. `heap` counts
     /// the bytes of both `Bytes` vectors.
@@ -280,6 +306,20 @@ enum Kind {
         keys: Values,
         set: Vec<bool>,
         null: Vec<bool>,
+        heap: usize,
+    },
+    /// `max_by` / `min_by` of nested values over a scalar key: `By`, with the value held as an
+    /// owned one-row array as in `PickNested` (`None`: no row, or a NULL value).
+    ByNested {
+        max: bool,
+        first_wins: bool,
+        values: Vec<Option<ArrayRef>>,
+        /// Owned bytes of each group's value row.
+        bytes: Vec<usize>,
+        keys: Values,
+        set: Vec<bool>,
+        null: Vec<bool>,
+        /// Heap bytes of the value rows and of byte keys.
         heap: usize,
     },
     /// The moment aggregates: Spark's buffers of doubles (see `moments`).
@@ -458,6 +498,25 @@ impl Accumulator {
                 set: Vec::new(),
                 heap: 0,
             },
+            (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _)
+                if expr
+                    .by_types()
+                    .is_some_and(|(v, _)| nested_pick_supported(v)) =>
+            {
+                let (_, k) = expr
+                    .by_types()
+                    .ok_or_else(|| internal("max_by without value and key types".to_owned()))?;
+                Kind::ByNested {
+                    max: matches!(expr.function, F::MaxBy | F::MaxByKeyFirst),
+                    first_wins: matches!(expr.function, F::MaxByKeyFirst | F::MinByKeyFirst),
+                    values: Vec::new(),
+                    bytes: Vec::new(),
+                    keys: Values::empty(k),
+                    set: Vec::new(),
+                    null: Vec::new(),
+                    heap: 0,
+                }
+            }
             (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _) => {
                 let (v, k) = expr
                     .by_types()
@@ -472,6 +531,20 @@ impl Accumulator {
                     heap: 0,
                 }
             }
+            (
+                f @ (F::First { ignore_nulls }
+                | F::Last { ignore_nulls }
+                | F::AnyValue { ignore_nulls }),
+                t,
+            ) if nested_pick_supported(t) => Kind::PickNested {
+                last: matches!(f, F::Last { .. }),
+                ignore_nulls: *ignore_nulls,
+                values: Vec::new(),
+                bytes: Vec::new(),
+                set: Vec::new(),
+                null: Vec::new(),
+                heap: 0,
+            },
             (
                 f @ (F::First { ignore_nulls }
                 | F::Last { ignore_nulls }
@@ -769,6 +842,13 @@ impl Accumulator {
             Kind::Pick {
                 values, set, null, ..
             } => vec![values.vec(), v(set), v(null)],
+            Kind::PickNested {
+                values,
+                bytes,
+                set,
+                null,
+                ..
+            } => vec![v(values), v(bytes), v(set), v(null)],
             Kind::By {
                 values,
                 keys,
@@ -776,6 +856,14 @@ impl Accumulator {
                 null,
                 ..
             } => vec![values.vec(), keys.vec(), v(set), v(null)],
+            Kind::ByNested {
+                values,
+                bytes,
+                keys,
+                set,
+                null,
+                ..
+            } => vec![v(values), v(bytes), keys.vec(), v(set), v(null)],
             Kind::Moments(m) => m.vecs(),
             Kind::Collect(c) => c.vecs(),
             Kind::Vector(v) => v.vecs(),
@@ -824,7 +912,9 @@ impl Accumulator {
                     Kind::MinMax { heap, .. }
                     | Kind::MinMaxStruct { heap, .. }
                     | Kind::Pick { heap, .. }
-                    | Kind::By { heap, .. } => *heap,
+                    | Kind::PickNested { heap, .. }
+                    | Kind::By { heap, .. }
+                    | Kind::ByNested { heap, .. } => *heap,
                     _ => 0,
                 };
                 heap + self.vecs().iter().map(|(_, c, e)| c * e).sum::<usize>()
@@ -944,6 +1034,14 @@ impl Accumulator {
                 ..
             }
             | Kind::MinMaxStruct { heap, .. } => heap + arg.map_or(0, value_bytes),
+            // Each kept nested value is an array of its own: its buffers'
+            // lengths, their allocation floor (`nested_buffer_floor`) and the
+            // array objects (`nested_overhead`) per row at most.
+            Kind::PickNested { heap, .. } => {
+                heap + arg.map_or(0, |a| {
+                    value_bytes(a) + nested_buffer_floor(a) + nested_overhead(a)
+                })
+            }
             Kind::By {
                 values, keys, heap, ..
             } => {
@@ -952,6 +1050,15 @@ impl Accumulator {
                     _ => 0,
                 };
                 heap + bytes(values, arg) + bytes(keys, key)
+            }
+            Kind::ByNested { keys, heap, .. } => {
+                let key_bytes = match keys {
+                    Values::Bytes(_) => key.map_or(0, value_bytes),
+                    _ => 0,
+                };
+                heap + arg.map_or(0, |a| {
+                    value_bytes(a) + nested_buffer_floor(a) + nested_overhead(a)
+                }) + key_bytes
             }
             Kind::MinMax { heap, .. } | Kind::Pick { heap, .. } => *heap,
             Kind::Exact(e) => e.projected(new, arg.map_or(0, arrow_array::Array::len)),
@@ -1072,6 +1179,18 @@ impl Accumulator {
                 null.resize(n, false);
                 values.resize(n);
             }
+            Kind::PickNested {
+                values,
+                bytes,
+                set,
+                null,
+                ..
+            } => {
+                values.resize(n, None);
+                bytes.resize(n, 0);
+                set.resize(n, false);
+                null.resize(n, false);
+            }
             Kind::Moments(m) => m.resize(n),
             Kind::Collect(c) => c.resize(n),
             Kind::Vector(v) => v.resize(n),
@@ -1109,6 +1228,20 @@ impl Accumulator {
                 set.resize(n, false);
                 null.resize(n, false);
                 values.resize(n);
+                keys.resize(n);
+            }
+            Kind::ByNested {
+                values,
+                bytes,
+                keys,
+                set,
+                null,
+                ..
+            } => {
+                values.resize(n, None);
+                bytes.resize(n, 0);
+                set.resize(n, false);
+                null.resize(n, false);
                 keys.resize(n);
             }
         }
@@ -1161,6 +1294,18 @@ impl Accumulator {
                 null.reserve(new);
                 values.reserve(new);
             }
+            Kind::PickNested {
+                values,
+                bytes,
+                set,
+                null,
+                ..
+            } => {
+                values.reserve(new);
+                bytes.reserve(new);
+                set.reserve(new);
+                null.reserve(new);
+            }
             Kind::Moments(m) => m.reserve(new),
             Kind::Collect(c) => c.reserve(new),
             Kind::Vector(v) => v.reserve(new),
@@ -1198,6 +1343,20 @@ impl Accumulator {
                 set.reserve(new);
                 null.reserve(new);
                 values.reserve(new);
+                keys.reserve(new);
+            }
+            Kind::ByNested {
+                values,
+                bytes,
+                keys,
+                set,
+                null,
+                ..
+            } => {
+                values.reserve(new);
+                bytes.reserve(new);
+                set.reserve(new);
+                null.reserve(new);
                 keys.reserve(new);
             }
         }
@@ -1382,7 +1541,9 @@ impl Accumulator {
             | Kind::AvgFloat { .. }
             | Kind::AvgDec { .. }
             | Kind::Pick { .. }
+            | Kind::PickNested { .. }
             | Kind::By { .. }
+            | Kind::ByNested { .. }
             | Kind::Vector(_)
             | Kind::Mode(_)
             | Kind::Exact(_) => 2,
