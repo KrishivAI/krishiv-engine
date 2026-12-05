@@ -166,11 +166,36 @@ fn ci_policy_wiring() {
     for needle in ["cargo xtask changes", "cargo hack check --each-feature"] {
         assert!(ci.contains(needle), "ci.yml lacks {needle:?}");
     }
-    // The fuzz targets are built by their own job, on every Rust change.
+    // The packaging checks run on a pull request only for packaging changes, and always outside one
+    // (the filter is true for every other event), so the merge queue and the nightly run them.
+    let changes = job(&ci, "changes");
+    for needle in [
+        "          packaging=true\n",
+        "          if [ \"$EVENT\" = \"pull_request\" ]; then\n",
+        "(^|/)Cargo\\.toml$|^Cargo\\.lock$|^rust-toolchain\\.toml$|^\\.cargo/",
+        "^xtask/|^fuzz/",
+    ] {
+        assert!(changes.contains(needle), "changes lacks {needle:?}");
+    }
+    for name in ["hack-shard", "release-dry-run", "fuzz-build"] {
+        let condition = "    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.packaging == 'true'";
+        assert!(
+            job(&ci, name).lines().any(|line| line == condition),
+            "{name} runs on packaging changes"
+        );
+    }
+    // The required `hack` check passes a skipped partition only when nothing asked for one.
+    let hack = job(&ci, "hack");
+    for needle in [
+        "    needs: [changes, hack-shard]\n",
+        "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && [ \"$PACKAGING\" = false ]; }",
+    ] {
+        assert!(hack.contains(needle), "hack lacks {needle:?}");
+    }
+    // The fuzz targets are built by their own job.
     let fuzz_build = job(&ci, "fuzz-build");
     for needle in [
         "    needs: changes\n",
-        "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'\n",
         "        run: cargo \"+$NIGHTLY\" fuzz build --target x86_64-unknown-linux-gnu\n",
     ] {
         // Whole lines: a deeper-indented step-level `if:` or `run:` must not match.
@@ -201,19 +226,17 @@ fn ci_policy_wiring() {
         nightly.contains("  ci:\n") && nightly.contains("    uses: $/.github/workflows/ci.yml"),
         "nightly.yml runs the jobs of ci.yml on main"
     );
-    // The merge queue runs the build, tests, clippy, docs, layering and policy only.
+    // The merge queue runs the build, tests, clippy, docs, layering, policy and the packaging checks a pull
+    // request skips without a packaging change.
     for name in [
         "text-lint",
         "python-quality",
         "fmt",
         "deny",
         "machete",
-        "hack",
         "connect-protos",
         "plan-protos",
         "msrv",
-        "release-dry-run",
-        "fuzz-build",
         "wheels-targets",
     ] {
         assert!(
@@ -234,7 +257,16 @@ fn ci_policy_wiring() {
             "{name} must not run in the merge queue"
         );
     }
-    for name in ["test", "clippy", "docs", "layering"] {
+    for name in [
+        "test",
+        "clippy",
+        "docs",
+        "layering",
+        "hack",
+        "hack-shard",
+        "release-dry-run",
+        "fuzz-build",
+    ] {
         assert!(
             !job(&ci, name).contains("merge_group"),
             "{name} must run in the merge queue"

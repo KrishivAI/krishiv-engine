@@ -60,6 +60,7 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       python: ${{ steps.python.outputs.python }}
       js: ${{ steps.js.outputs.js }}
+      packaging: ${{ steps.packaging.outputs.packaging }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -104,6 +105,24 @@ jobs:
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
+      # `hack`, `release-dry-run` and `fuzz-build` run on a pull request only when it touches manifests, the
+      # toolchain, the tooling they run or the fuzz workspace. They always run in the merge queue and nightly.
+      - id: packaging
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          packaging=true
+          if [ "$EVENT" = "pull_request" ]; then
+            # Into a variable first: a failing `git diff` fails the step instead of reading as "no match".
+            changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+            if ! grep -qE '(^|/)Cargo\.toml$|^Cargo\.lock$|^rust-toolchain\.toml$|^\.cargo/|^\.github/(workflows/ci\.yml$|actions/|scripts/publish-dry-run\.sh$)|^xtask/|^fuzz/' <<< "$changed"; then
+              packaging=false
+            fi
+          fi
+          echo "packaging=$packaging" >> "$GITHUB_OUTPUT"
+          echo "packaging checks: $packaging"
       # The npm package's job: the addon follows every Rust change, the TypeScript only js/.
       - id: js
         env:
@@ -556,10 +575,14 @@ jobs:
           tool: cargo-machete
       - run: cargo machete
 
-  hack:
+  hack-shard:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.packaging == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -572,11 +595,33 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: hack
+          save-if: ${{ github.event_name == 'pull_request' && matrix.shard == 1 }}
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/install-tool
         with:
           tool: cargo-hack
-      - run: cargo hack check --each-feature --workspace --locked
+      - run: cargo hack check --each-feature --workspace --locked --partition ${{ matrix.shard }}/2
+
+  # The required check keeps its name: green when both partitions are, or when this pull request has no
+  # packaging change (the merge queue then runs them).
+  hack:
+    needs: [changes, hack-shard]
+    if: always() && needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - name: Every partition passed
+        env:
+          RESULT: ${{ needs.hack-shard.result }}
+          PACKAGING: ${{ needs.changes.outputs.packaging }}
+        run: |
+          echo "hack-shard: $RESULT, packaging: $PACKAGING"
+          [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && [ "$PACKAGING" = false ]; }
 
   layering:
     needs: changes
@@ -704,8 +749,8 @@ jobs:
   # committed fuzz/Cargo.lock pins the graph.
   fuzz-build:
     needs: changes
-    # Not in the merge queue (it ran on the pull request; the nightly run covers main).
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
+    # On a pull request only for packaging changes (`changes.packaging`); always in the merge queue and nightly.
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.packaging == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -784,7 +829,8 @@ jobs:
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
+    # On a pull request only for packaging changes (`changes.packaging`); always in the merge queue and nightly.
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.packaging == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1656,6 +1702,7 @@ jobs:
       - test
       - deny
       - machete
+      - hack-shard
       - hack
       - layering
       - connect-protos

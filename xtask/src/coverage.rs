@@ -672,7 +672,7 @@ fn crate_dir_names(root: &Path) -> Vec<String> {
 /// The nightly toolchain of branch coverage: pinned like the fuzz and ASan jobs, because a floating
 /// `nightly` broke the run (the 2026-10-31 nightly fails to compile `apache-avro` 0.22 with "cycle
 /// detected when computing when `ArraySchema` needs async drop"). `KRISHIV_COVERAGE_TOOLCHAIN` overrides it;
-/// move the pin together with `nightly.yml` once a newer nightly builds the workspace.
+/// move the pin together with `coverage-main.yml` and `nightly.yml` once a newer nightly builds the workspace.
 const COVERAGE_NIGHTLY: &str = "nightly-2026-08-12";
 
 fn coverage_toolchain() -> String {
