@@ -308,6 +308,7 @@ fn session_window_errors() {
             f("session_window", vec![c("ts"), s("5 minutes")]).into(),
         ]),
         aggregates: vec![c("a").into(), count_star().into()],
+        unsorted_map_keys_from: None,
     });
     assert_eq!(class(&run(rollup)), "INTERNAL_ERROR");
     // In a WHERE: one range per row.

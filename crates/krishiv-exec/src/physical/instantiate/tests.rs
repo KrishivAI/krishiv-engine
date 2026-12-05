@@ -256,7 +256,7 @@ fn a_partial_keeping_map_order_does_not_fuse_with_its_final() {
     let (moved, last) = exchange(None);
     assert!(super::fused_aggregate(&last, &moved).is_some());
     let (moved, last) = exchange(Some(0));
-    assert_eq!(last.unsorted_map_keys_from, None);
+    assert_eq!(last.unsorted_map_keys_from, Some(0));
     assert!(super::fused_aggregate(&last, &moved).is_none());
 }
 

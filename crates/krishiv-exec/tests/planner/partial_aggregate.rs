@@ -145,6 +145,7 @@ fn split(
         input: below,
         grouping: Grouping::GroupBy(keys.to_vec()),
         aggregates: merged,
+        unsorted_map_keys_from: None,
     }))
 }
 
@@ -157,6 +158,7 @@ fn eager(plan: &Plan, states_of: &dyn Fn(Vec<BoundColumn>) -> Vec<BoundColumn>) 
                     input,
                     grouping: Grouping::GroupBy(keys),
                     aggregates,
+                    unsorted_map_keys_from: _,
                 } => split(input, keys, aggregates, states_of),
                 _ => p,
             })
@@ -556,6 +558,7 @@ fn a_filter_on_a_merge_is_refused() {
                     input,
                     grouping,
                     aggregates,
+                    unsorted_map_keys_from: _,
                 } => {
                     let merged = aggregates
                         .iter()
@@ -570,6 +573,7 @@ fn a_filter_on_a_merge_is_refused() {
                         input: Arc::clone(input),
                         grouping: grouping.clone(),
                         aggregates: merged,
+                        unsorted_map_keys_from: None,
                     }))
                 }
                 _ => p,
@@ -636,6 +640,7 @@ fn a_merge_of_the_wrong_columns_is_refused() {
                     input,
                     grouping,
                     aggregates,
+                    unsorted_map_keys_from: _,
                 } => {
                     let merged = aggregates
                         .iter()
@@ -662,6 +667,7 @@ fn a_merge_of_the_wrong_columns_is_refused() {
                         input: Arc::clone(input),
                         grouping: grouping.clone(),
                         aggregates: merged,
+                        unsorted_map_keys_from: None,
                     }))
                 }
                 _ => p,

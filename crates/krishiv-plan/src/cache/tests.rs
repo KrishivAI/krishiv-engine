@@ -295,6 +295,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
             input: base(),
             grouping: g,
             aggregates: vec![a()],
+            unsorted_map_keys_from: None,
         })
     };
     let join = |kind: JoinKind, condition: JoinCondition| {

@@ -1733,6 +1733,7 @@ impl GroupedData {
             input: Arc::clone(&self.df.plan),
             grouping,
             aggregates: output,
+            unsorted_map_keys_from: None,
         })
     }
 }

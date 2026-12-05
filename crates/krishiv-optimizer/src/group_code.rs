@@ -251,10 +251,16 @@ impl<'a> Shape<'a> {
             input,
             grouping: Grouping::GroupBy(keys),
             aggregates: outputs,
+            unsorted_map_keys_from,
         } = &plan.node
         else {
             return None;
         };
+        // Map keys compared by entry order (the distinct rewrite under profiles before 4.3)
+        // would group by sorted entries in a partial phase: left as it is.
+        if unsorted_map_keys_from.is_some() {
+            return None;
+        }
         let keys = keys
             .iter()
             .map(|k| match &k.node {
@@ -645,6 +651,7 @@ impl<'a> Shape<'a> {
             input: shifted_d,
             grouping: Grouping::GroupBy(dict_keys.iter().map(column).collect()),
             aggregates: dict_keys.iter().map(column).collect(),
+            unsorted_map_keys_from: None,
         }));
         let code = BoundColumn {
             id: AttrId(*next),
@@ -847,6 +854,7 @@ impl<'a> Shape<'a> {
                         .collect(),
                 ),
                 aggregates: agg_out,
+                unsorted_map_keys_from: None,
             })
             .with_origin(self.plan.origin),
         );

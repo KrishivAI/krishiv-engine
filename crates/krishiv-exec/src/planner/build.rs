@@ -406,6 +406,7 @@ impl<'a> Planner<'a> {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from: _,
             } => self.plan_aggregate(p, input, grouping, aggregates),
             PlanNode::PartialAggregate {
                 input,

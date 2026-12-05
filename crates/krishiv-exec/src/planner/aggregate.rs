@@ -76,6 +76,7 @@ impl Planner<'_> {
         input: Planned,
         grouping: &Grouping,
         outputs: &[Arc<Expr>],
+        unsorted_map_keys_from: Option<usize>,
     ) -> Result<Planned> {
         let Grouping::GroupBy(keys) = grouping else {
             return Err(unsupported("ROLLUP, CUBE and GROUPING SETS"));
@@ -163,8 +164,10 @@ impl Planner<'_> {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+        // The logical aggregate's boundary (the distinct rewrite's first
+        // aggregate before 4.3): keys map onto `columns[..k]` in order.
         let single = AggregatePlan {
-            unsorted_map_keys_from: None,
+            unsorted_map_keys_from,
             group_by: columns[..k].to_vec(),
             aggregates,
             distinct,

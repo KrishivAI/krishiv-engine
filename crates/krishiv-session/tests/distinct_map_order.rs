@@ -60,15 +60,12 @@ fn spark_4_3_sorts_the_entries_of_distinct_map_arguments() -> R {
 }
 
 #[test]
-fn spark_4_2_keeps_the_entry_order_of_a_plain_distinct_map_argument() -> R {
-    let c = counts(SparkProfile::V4_2)?;
-    // Spark 4.2.1: 2 for the plain aggregate, with and without a grouping key.
-    assert_eq!(c[0], [2]);
-    assert_eq!(c[3], [2]);
-    // Spark 4.2.1 gives 2 and 2, 2 for the filtered aggregate and the two distinct sets; their
-    // rewrite groups by the map, which sorts it (1 and 1, 2), as on main. Known gap, tracked in
-    // krishiv-internal ops/queue-sonnet.md (#1103 follow-up).
-    assert_eq!(c[1], [1]);
-    assert_eq!(c[2], [1, 2]);
+fn spark_4_2_keeps_the_entry_order_of_distinct_map_arguments() -> R {
+    // Spark 4.2.1: 2 | 2 | 2, 2 | 2. The filtered aggregate and the two distinct sets go through
+    // the distinct rewrite, whose first aggregate groups by the map in entry order.
+    assert_eq!(
+        counts(SparkProfile::V4_2)?,
+        [vec![2], vec![2], vec![2, 2], vec![2]]
+    );
     Ok(())
 }

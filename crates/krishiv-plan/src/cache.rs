@@ -800,10 +800,12 @@ impl Encoder {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
             } => {
                 self.tag("Aggregate");
                 self.grouping(grouping, bias);
                 self.exprs(aggregates, bias);
+                self.debug(unsorted_map_keys_from);
                 self.plan(input, bias);
             }
             PlanNode::Join {

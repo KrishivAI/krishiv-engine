@@ -400,6 +400,7 @@ fn distinct_over_keys(
         input: Arc::clone(input),
         grouping: Grouping::GroupBy(grouping),
         aggregates: items,
+        unsorted_map_keys_from: None,
     });
     inner.origin = p.origin;
     let mut rewritten = Vec::with_capacity(aggregates.len());
@@ -418,6 +419,7 @@ fn distinct_over_keys(
         input: Arc::new(inner),
         grouping: Grouping::GroupBy(outer_keys),
         aggregates: rewritten,
+        unsorted_map_keys_from: None,
     });
     outer.origin = p.origin;
     aggregate(&Arc::new(outer), next).map(Some)
@@ -448,6 +450,7 @@ fn aggregate(p: &Arc<LogicalPlan>, next: &mut u64) -> Res<Arc<LogicalPlan>> {
         input,
         grouping: Grouping::GroupBy(keys),
         aggregates,
+        unsorted_map_keys_from,
     } = &p.node
     else {
         return Ok(Arc::clone(p));
@@ -480,6 +483,7 @@ fn aggregate(p: &Arc<LogicalPlan>, next: &mut u64) -> Res<Arc<LogicalPlan>> {
         input: Arc::clone(input),
         grouping: Grouping::GroupBy(grouping),
         aggregates,
+        unsorted_map_keys_from: *unsorted_map_keys_from,
     });
     out.origin = p.origin;
     Ok(Arc::new(out))

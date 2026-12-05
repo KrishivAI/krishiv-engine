@@ -341,6 +341,7 @@ impl Rewrite<'_> {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
             } => {
                 // As for projections below: when a common-subexpression
                 // projection sits below, CSE may have orphaned an output
@@ -358,6 +359,7 @@ impl Rewrite<'_> {
                     input: narrow(input, &need),
                     grouping: grouping.clone(),
                     aggregates,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
                 };
                 replace(&rebuilt, node)
             }

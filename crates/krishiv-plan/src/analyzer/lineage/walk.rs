@@ -401,6 +401,7 @@ impl<'a> Walker<'a> {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from: _,
             } => {
                 self.plan(input, offset)?;
                 for g in grouping_exprs(grouping) {

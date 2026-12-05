@@ -891,6 +891,7 @@ impl Resolver<'_> {
             input: Arc::clone(&c.plan),
             grouping: Grouping::GroupBy(cols.clone()),
             aggregates: cols,
+            unsorted_map_keys_from: None,
         };
         Ok(self.make(origin, node, c.out.to_vec(), &[c]))
     }

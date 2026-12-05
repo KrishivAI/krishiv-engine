@@ -75,6 +75,7 @@ pub(super) fn composite(plan: &Arc<LogicalPlan>) -> Option<Composite> {
         input,
         grouping: Grouping::GroupBy(keys),
         aggregates,
+        unsorted_map_keys_from: _,
     } = &agg.node
     else {
         return None;
@@ -205,6 +206,7 @@ impl Rewriter {
                 input: Arc::clone(&c.input),
                 grouping: Grouping::GroupBy(Vec::new()),
                 aggregates: vec![item],
+                unsorted_map_keys_from: None,
             },
             c.origin,
         ))
@@ -423,12 +425,13 @@ impl Rewriter {
                 input: Arc::clone(input),
                 grouping: Grouping::GroupBy(Vec::new()),
                 aggregates: items.clone(),
+                unsorted_map_keys_from: None,
             },
             p.origin,
         );
         // The calls may hold subqueries of their own (`FILTER (WHERE ..)`):
         // those join below, as for any aggregate.
-        let global = self.aggregate(&global, Arc::clone(input), &[], &items)?;
+        let global = self.aggregate(&global, Arc::clone(input), &[], &items, None)?;
         let exprs: Vec<Arc<Expr>> = aggregates.iter().map(|a| replace(a, &reads)).collect();
         let project = node(
             PlanNode::Project {
@@ -947,6 +950,7 @@ fn grouped_having_parts(plan: &Arc<LogicalPlan>) -> Option<GroupedHaving> {
         input: below,
         grouping: Grouping::GroupBy(keys),
         aggregates,
+        unsorted_map_keys_from: _,
     } = &agg.node
     else {
         return None;

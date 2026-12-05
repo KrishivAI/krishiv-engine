@@ -142,6 +142,7 @@ fn aggregate(grouping: Grouping) -> LogicalPlan {
         input: t("t"),
         grouping,
         aggregates: vec![col("c")],
+        unsorted_map_keys_from: None,
     })
 }
 

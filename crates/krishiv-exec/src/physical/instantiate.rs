@@ -662,7 +662,9 @@ pub(crate) fn final_of(partial: &AggregatePlan) -> Result<AggregatePlan> {
         ));
     }
     Ok(AggregatePlan {
-        unsorted_map_keys_from: None,
+        // Keys at the same positions: a partial keeping map entry order
+        // merges in that order too.
+        unsorted_map_keys_from: partial.unsorted_map_keys_from,
         group_by: (0..k).collect(),
         distinct: vec![false; aggregates.len()],
         aggregates,

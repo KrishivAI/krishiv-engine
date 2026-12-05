@@ -72,6 +72,9 @@ pub(super) struct AggInfo {
     /// The aggregate of a metric-view read whose select list holds no aggregate yet: Spark rewrites
     /// it only once it does, so an `ORDER BY` or `HAVING` over it still reads the view's measures.
     pub(super) metric: Option<Arc<super::metric_view::Deferred>>,
+    /// [`PlanNode::Aggregate::unsorted_map_keys_from`]: set only on the first aggregate of
+    /// `RewriteDistinctAggregates` under profiles before 4.3.
+    pub(super) unsorted_map_keys_from: Option<usize>,
 }
 
 impl AggInfo {
@@ -978,7 +981,14 @@ impl Resolver<'_> {
                 input,
                 grouping,
                 aggregates,
-            } => self.aggregate_node(p, input, grouping, aggregates, env),
+                unsorted_map_keys_from,
+            } => {
+                let r = self.aggregate_node(p, input, grouping, aggregates, env)?;
+                match unsorted_map_keys_from {
+                    Some(from) => self.with_unsorted_map_keys(p.origin, r, *from),
+                    None => Ok(r),
+                }
+            }
             PlanNode::Join {
                 left,
                 right,

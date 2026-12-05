@@ -46,10 +46,12 @@ pub(crate) fn collapse(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
             input: below,
             grouping: grouping @ Grouping::GroupBy(_),
             aggregates,
+            unsorted_map_keys_from,
         } => inline(exprs, aggregates, true).map(|aggregates| PlanNode::Aggregate {
             input: Arc::clone(below),
             grouping: grouping.clone(),
             aggregates,
+            unsorted_map_keys_from: *unsorted_map_keys_from,
         }),
         _ => None,
     };
@@ -195,6 +197,7 @@ mod tests {
             input: scan,
             grouping: Grouping::GroupBy(keys.clone()),
             aggregates: keys,
+            unsorted_map_keys_from: None,
         });
         plan(PlanNode::Project {
             input: aggregate,

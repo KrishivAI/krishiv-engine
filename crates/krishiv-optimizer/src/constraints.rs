@@ -273,6 +273,7 @@ fn held_under(
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from: _,
             } if !keys.is_empty() && aggregates.iter().all(|e| is_deterministic(e)) => {
                 let (defs, calls): (AttrMap<Arc<Expr>>, AttrMap<Arc<Expr>>) = alias_map(aggregates)
                     .into_iter()
@@ -830,6 +831,7 @@ impl Memo {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from: _,
             } if !keys.is_empty() && aggregates.iter().all(|e| is_deterministic(e)) => {
                 let below = self.constraints(input);
                 let key_ids: Attrs = keys

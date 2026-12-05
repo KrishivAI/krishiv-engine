@@ -108,6 +108,7 @@ fn sparks_rule_errors_are_reproduced() {
         input: Arc::new(read()),
         grouping: Grouping::Rollup(vec![Arc::new(c("brand"))]),
         aggregates: vec![Arc::new(c("brand")), Arc::new(measure("total"))],
+        unsorted_map_keys_from: None,
     });
     assert_eq!(
         class(rollup),

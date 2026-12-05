@@ -284,6 +284,7 @@ impl Resolver<'_> {
                 input: rewritten_input,
                 grouping: grouping.clone(),
                 aggregates: items,
+                unsorted_map_keys_from: None,
             })
             .with_origin(p.origin),
         );
