@@ -784,9 +784,19 @@ async fn a_spill_with_no_pending_run_reports_what_it_frees() {
         u64::try_from(KEYS).unwrap() - 2
     );
     let before = root.reserved();
-    let freed = agg.spill(&mut l, 1, &ctx).await.unwrap();
+    // A target past the held rows, so the spill goes on to the runs.
+    let freed = agg.spill(&mut l, 1 << 40, &ctx).await.unwrap();
     assert!(freed > 0, "the run table's spare capacity is given back");
-    assert_eq!(freed, before - root.reserved(), "freed {freed} of {before}");
+    // The root counts in steps of the test pool's 16 KiB quantum: never
+    // more reported than it got back (before, the run table's 15,968
+    // reserved bytes were reported with none returned), and less than a
+    // step short.
+    let dropped = before - root.reserved();
+    assert!(freed <= dropped, "reported {freed}, the pool got {dropped}");
+    assert!(
+        dropped - freed < 16 << 10,
+        "reported {freed}, the pool got {dropped}"
+    );
     agg.combine(l, &g).unwrap();
     agg.finalize(&g, &ctx).await.unwrap();
 }
