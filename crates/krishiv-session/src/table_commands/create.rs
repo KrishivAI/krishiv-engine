@@ -594,7 +594,7 @@ impl Session {
         let key =
             super::explicit_key(&table.options, |v: &String| Some(v.as_str())).map(str::to_owned);
         let dirs = self
-            .write_table_rows(&table, &df, write_mode, key.as_deref(), pre)
+            .write_table_rows(&table, &df, write_mode, key.as_deref(), None, pre)
             .await?;
         if let Some(owned) = owned {
             owned.keep();
