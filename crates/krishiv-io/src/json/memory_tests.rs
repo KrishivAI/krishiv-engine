@@ -196,3 +196,44 @@ fn a_line_reserves_its_text_before_it_is_built() {
         );
     }
 }
+
+/// A line also reserves the value tree parsed from it (CodeRabbit on
+/// #1167): `[1,1,...]` builds a node per two bytes, so a pool that holds
+/// the line's bytes and text but not its tree refuses the scan.
+#[test]
+fn a_line_reserves_its_value_tree_before_it_is_built() {
+    let line = format!("{{\"b\":[{}1],\"a\":2}}", "1,".repeat(100_000));
+    let bytes = format!("{{\"a\":1}}\n{line}\n{{\"a\":3}}\n").into_bytes();
+    let tree = super::tree_size::tree_size(line.as_bytes(), line.len());
+    assert!(tree > 8 * line.len(), "the tree outweighs the text: {tree}");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let o = options(&serde_json::json!({}));
+    let (sched, file) = in_memory_file(&bytes, "f.json");
+    let req = ScanRequest::all(ddl("a bigint"));
+    let split = ByteRange::whole(file.size);
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let got = scan(&rt, &sched, &file, split, &req, &o, &query).expect("scan");
+    assert_eq!(rows_of(&got).len(), 3);
+    assert!(
+        query.peak_reserved() >= tree,
+        "{} < {tree}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
+    let tiny = TreePool::new(&MemoryConfig {
+        limit: Some(4 * line.len()),
+        ..MemoryConfig::default()
+    });
+    let e = scan(&rt, &sched, &file, split, &req, &o, &tiny.child("q", None))
+        .expect_err("the pool cannot hold the line's tree");
+    assert!(
+        std::iter::once(&e)
+            .chain(e.causes())
+            .any(|c| c.error_class() == ErrorClass::UnableToAcquireMemory),
+        "{e}"
+    );
+}
