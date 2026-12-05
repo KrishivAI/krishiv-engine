@@ -398,10 +398,27 @@ fn check(s: &Session, root: &Path, sizes: &Sizes, case: &Value, any_of: Option<&
     }
 }
 
+/// A temporary directory with no digit in its random name: the cases filter paths by file name
+/// (`LIKE '%a1%'`), which a directory such as `.tmpa1MhMT` would match for every file.
+fn data_dir() -> tempfile::TempDir {
+    loop {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if !name.contains(|c: char| c.is_ascii_digit()) {
+            return dir;
+        }
+    }
+}
+
 #[test]
 fn input_file_functions_match_spark() {
     let g = fixture();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = data_dir();
     // The fixture's paths print `<root>` for Spark's data directory: ours, canonical (no symlinked temp dir).
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let s = Session::new().unwrap();
@@ -439,7 +456,7 @@ fn input_file_functions_match_spark() {
 /// A session with the views `a` (`a1.parquet`: ids 1, 2; `a2.parquet`: id 3) and `b` (`b1.parquet`: ids 1, 10),
 /// for the Krishiv-authored cases below (no Spark run behind them; each states the rule it follows).
 fn small() -> (tempfile::TempDir, PathBuf, Session) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = data_dir();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let s = Session::new().unwrap();
     let ints = |v: &[i32]| {

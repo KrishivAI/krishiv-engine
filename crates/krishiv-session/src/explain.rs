@@ -916,13 +916,17 @@ fn name_caches<'a>(detail: &mut String, table_of: impl Fn(&str) -> &'a str) {
     }
 }
 
-/// Where the first hidden cache name of `detail` starts and ends. A hidden name starts a word:
-/// no user name starts with the reserved prefix, but one may hold it (`v__krishiv_cache_1`).
+/// Where the first hidden cache name of `detail` starts and ends. A plan writes one at the start,
+/// after a space or a comma, or in brackets: no user name starts with the reserved prefix, but
+/// one may hold it (`v__krishiv_cache_1`, `v-__krishiv_cache_1`).
 fn hidden_name(detail: &str) -> Option<(usize, usize)> {
     let lower = detail.to_ascii_lowercase();
     let (at, _) = lower
         .match_indices(crate::cache::CACHE_PREFIX)
-        .find(|(at, _)| !lower[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))?;
+        .find(|(at, _)| {
+            let before = lower[..*at].chars().next_back();
+            before.is_none_or(|c| matches!(c, ' ' | '[' | '(' | ','))
+        })?;
     let end = detail[at..]
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .map_or(detail.len(), |n| at + n);
@@ -985,6 +989,7 @@ mod tests {
     fn a_name_holding_the_cache_prefix_is_kept_in_every_section() {
         let text = "== Optimized Logical Plan ==\n\
                     SubqueryAlias v__krishiv_cache_1\n\
+                    +- SubqueryAlias v-__krishiv_cache_1\n\
                     +- Scan memory __krishiv_cache_2\n\
                     == Physical Plan ==\n\
                     Scan In-memory table v__krishiv_cache_1\n";
@@ -992,6 +997,7 @@ mod tests {
             in_memory_nodes(text),
             "== Optimized Logical Plan ==\n\
              SubqueryAlias v__krishiv_cache_1\n\
+             +- SubqueryAlias v-__krishiv_cache_1\n\
              +- InMemoryRelation\n\
              == Physical Plan ==\n\
              Scan In-memory table v__krishiv_cache_1\n"

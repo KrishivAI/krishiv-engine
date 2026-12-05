@@ -122,8 +122,8 @@ Running a script again upgrades or downgrades. `install.sh` replaces `krishiv` i
 `install.ps1` replaces `krishiv.exe` in one call and, where Windows refuses that, renames the old program aside
 (allowed while it runs), moves the new one into place and, if that fails, tries to put the old one back. If that
 fails too, the old program stays in the same directory as `.krishiv-<id>.old.exe`. When the target directory is not
-on `PATH`, the script prints the `export PATH=...` line to add; it never edits a shell start-up file and never uses
-`sudo`.
+on `PATH`, the script prints the line to add (`install.sh`: `export PATH=...`; `install.ps1`: a PowerShell
+`$env:PATH = ...` assignment); it never edits a shell start-up file and never uses `sudo`.
 
 To uninstall, run the script with `--uninstall` (add `--dry-run` to see which file it would remove). It removes the
 one file it installed, from `KRISHIV_INSTALL_DIR` if you set that for the install:
