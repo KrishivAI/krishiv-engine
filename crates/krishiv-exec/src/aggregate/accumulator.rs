@@ -528,7 +528,7 @@ impl Accumulator {
                 bytes: Vec::new(),
                 set: Vec::new(),
                 heap: 0,
-                retired: Vec::new(),
+                retired: rows::Retired::default(),
                 kernels: KernelCtx::new(),
             },
             (f @ (F::Min | F::Max), t) => Kind::MinMax {
@@ -554,7 +554,7 @@ impl Accumulator {
                     set: Vec::new(),
                     null: Vec::new(),
                     heap: 0,
-                    retired: Vec::new(),
+                    retired: rows::Retired::default(),
                 }
             }
             (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _) => {
@@ -584,7 +584,7 @@ impl Accumulator {
                 set: Vec::new(),
                 null: Vec::new(),
                 heap: 0,
-                retired: Vec::new(),
+                retired: rows::Retired::default(),
             },
             (
                 f @ (F::First { ignore_nulls }
@@ -959,7 +959,22 @@ impl Accumulator {
                     _ => 0,
                 };
                 heap + self.vecs().iter().map(|(_, c, e)| c * e).sum::<usize>()
+                    + self.retired_bytes()
             }
+        }
+    }
+
+    /// The allocation of a nested kind's retired list (`rows.rs`), which a running window grows by up to one
+    /// entry per row; 0 for the other kinds.
+    fn retired_bytes(&self) -> usize {
+        match &self.kind {
+            Kind::MinMaxStruct { retired, .. }
+            | Kind::PickNested { retired, .. }
+            | Kind::ByNested { retired, .. } => {
+                let (_, capacity, entry) = retired.vec();
+                capacity * entry
+            }
+            _ => 0,
         }
     }
 
@@ -1179,7 +1194,7 @@ impl Accumulator {
             }
             _ => 0,
         };
-        vecs + heap
+        vecs + heap + self.retired_bytes()
     }
 
     /// Sizes the state to `n` groups: new ones are empty; a window drops its snapshot groups this way.

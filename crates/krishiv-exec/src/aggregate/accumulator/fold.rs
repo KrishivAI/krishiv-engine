@@ -818,13 +818,19 @@ impl Accumulator {
                     rows.sweep();
                     return Ok(());
                 }
+                let mut rows = Rows {
+                    values,
+                    bytes,
+                    heap,
+                    retired,
+                };
                 for (i, &g) in groups.iter().enumerate() {
                     let g = g as usize;
                     if active(i)
                         && key_valid(i)
                         && (!set[g] || keys.beats(g, &y, i, *max, *first_wins)?)
                     {
-                        keys.put(g, &y, i, heap)?;
+                        keys.put(g, &y, i, rows.heap)?;
                         let owned = if valid(i) {
                             let index = u32::try_from(i).map_err(|_| {
                                 internal("a nested max_by past row u32::MAX".to_owned())
@@ -839,13 +845,7 @@ impl Accumulator {
                         let size = owned
                             .as_ref()
                             .map_or(0, arrow_array::Array::get_array_memory_size);
-                        Rows {
-                            values,
-                            bytes,
-                            heap,
-                            retired,
-                        }
-                        .put(g, owned, size);
+                        rows.put(g, owned, size);
                         set[g] = true;
                         null[g] = !valid(i);
                     }
@@ -853,26 +853,14 @@ impl Accumulator {
                         let to = r.snapshots[i];
                         if to != Running::NONE {
                             let (to, from) = (to as usize, r.parts[i] as usize);
-                            Rows {
-                                values,
-                                bytes,
-                                heap,
-                                retired,
-                            }
-                            .share(from, to);
+                            rows.share(from, to);
                             keys.copy_slot(from, to)?;
                             set[to] = set[from];
                             null[to] = null[from];
                         }
                     }
                 }
-                Rows {
-                    values,
-                    bytes,
-                    heap,
-                    retired,
-                }
-                .sweep();
+                rows.sweep();
             }
             (Kind::Moments(m), false) => {
                 let cols = args.iter().map(|a| floats(a)).collect::<Result<Vec<_>>>()?;

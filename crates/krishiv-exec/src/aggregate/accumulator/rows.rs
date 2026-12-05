@@ -9,7 +9,45 @@ use std::sync::{Arc, Weak};
 use arrow_array::{Array, ArrayRef};
 
 /// Arrays a slot let go of while other slots still held them, each with the bytes still counted for it.
-pub(super) type Retired = Vec<(Weak<dyn Array>, usize)>;
+///
+/// A running window keeps every snapshot until its final evaluation, so the list can grow by one entry per row.
+/// `Rows::sweep` after each slice therefore scans it only once it has doubled since the last scan (amortized
+/// O(1) per entry); `Rows::sweep_all` (on a resize) always scans. Until a scan, entries whose array died stay
+/// counted, so the heap count errs high, never low.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Retired {
+    list: Vec<(Weak<dyn Array>, usize)>,
+    /// The list's length after the last scan.
+    mark: usize,
+    /// Scans done (for tests of the amortization).
+    scans: usize,
+}
+
+/// The list's length below which `Rows::sweep` does not scan.
+const SWEEP_MIN: usize = 64;
+
+impl Retired {
+    /// The list's own allocation as (length, capacity, element size); the arrays' bytes are in the heap count.
+    pub(super) fn vec(&self) -> (usize, usize, usize) {
+        (
+            self.list.len(),
+            self.list.capacity(),
+            size_of::<(Weak<dyn Array>, usize)>(),
+        )
+    }
+
+    /// The entries still listed.
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Scans done so far.
+    #[cfg(test)]
+    pub(super) fn scans(&self) -> usize {
+        self.scans
+    }
+}
 
 /// One accumulator's slots: each group's array (`None`: no row, or a NULL one), the bytes the slot counts for
 /// it (0 for a snapshot sharing another slot's array), the heap total and the retired arrays.
@@ -29,7 +67,9 @@ impl Rows<'_> {
             return;
         }
         match held {
-            Some(a) if Arc::strong_count(&a) > 1 => self.retired.push((Arc::downgrade(&a), size)),
+            Some(a) if Arc::strong_count(&a) > 1 => {
+                self.retired.list.push((Arc::downgrade(&a), size));
+            }
             _ => *self.heap = self.heap.saturating_sub(size),
         }
     }
@@ -58,16 +98,31 @@ impl Rows<'_> {
         }
     }
 
-    /// Stops counting the retired arrays that no slot holds any more.
+    /// Stops counting the retired arrays that no slot holds any more, once the list has doubled since its
+    /// last scan (and holds at least `SWEEP_MIN` entries); called after every slice of a fold.
     pub(super) fn sweep(&mut self) {
+        if self.retired.list.len() >= SWEEP_MIN.max(self.retired.mark.saturating_mul(2)) {
+            self.sweep_all();
+        }
+    }
+
+    /// Stops counting the retired arrays that no slot holds any more.
+    pub(super) fn sweep_all(&mut self) {
         let heap = &mut *self.heap;
-        self.retired.retain(|(array, size)| {
+        self.retired.list.retain(|(array, size)| {
             let live = array.strong_count() > 0;
             if !live {
                 *heap = heap.saturating_sub(*size);
             }
             live
         });
+        let list = &mut self.retired.list;
+        // A dropped window's snapshots free most entries at once: give the allocation back with them.
+        if list.len() < list.capacity() / 4 {
+            list.shrink_to(list.len().saturating_mul(2));
+        }
+        self.retired.mark = list.len();
+        self.retired.scans += 1;
     }
 }
 
@@ -87,7 +142,7 @@ pub(super) fn resize(
             retired,
         };
         rows.truncate(n);
-        rows.sweep();
+        rows.sweep_all();
     }
     values.resize(n, None);
     bytes.resize(n, 0);
@@ -105,7 +160,7 @@ mod tests {
     #[test]
     fn a_shared_array_is_counted_once_and_until_its_last_holder_goes() {
         let (mut values, mut bytes, mut heap, mut retired) =
-            (vec![None; 4], vec![0; 4], 0, Vec::new());
+            (vec![None; 4], vec![0; 4], 0, Retired::default());
         let mut r = Rows {
             values: &mut values,
             bytes: &mut bytes,
@@ -118,25 +173,25 @@ mod tests {
         assert_eq!(*r.heap, 100, "two snapshots of one array");
         // The group takes another row; the snapshots keep the old one alive.
         r.put(0, Some(one(2)), 40);
-        r.sweep();
+        r.sweep_all();
         assert_eq!(*r.heap, 140);
         r.share(0, 3);
         r.release(1);
-        r.sweep();
+        r.sweep_all();
         assert_eq!(*r.heap, 140, "slot 2 still holds the first array");
         r.truncate(2);
-        r.sweep();
+        r.sweep_all();
         assert_eq!(*r.heap, 40, "only the group's array is left");
         r.release(0);
-        r.sweep();
+        r.sweep_all();
         assert_eq!(*r.heap, 0);
-        assert!(r.retired.is_empty());
+        assert_eq!(r.retired.len(), 0);
     }
 
     #[test]
     fn a_snapshot_onto_itself_or_over_a_null_keeps_the_count() {
         let (mut values, mut bytes, mut heap, mut retired) =
-            (vec![None; 2], vec![0; 2], 0, Vec::new());
+            (vec![None; 2], vec![0; 2], 0, Retired::default());
         let mut r = Rows {
             values: &mut values,
             bytes: &mut bytes,
@@ -148,8 +203,77 @@ mod tests {
         assert_eq!(*r.heap, 64);
         r.put(0, None, 0);
         r.share(0, 1);
-        r.sweep();
+        r.sweep_all();
         assert_eq!(*r.heap, 0);
         assert_eq!(r.values[1], None);
+    }
+
+    /// A running `last`: every row replaces the group's row while the previous row's snapshot still holds it, so
+    /// each row retires one entry. The sweep after each slice must not scan the whole list every time.
+    #[test]
+    fn the_sweep_after_each_slice_is_amortized() {
+        const ROWS: usize = 100_000;
+        const SLICE: usize = 100;
+        let (mut values, mut bytes, mut heap, mut retired) = (
+            vec![None; ROWS + 1],
+            vec![0; ROWS + 1],
+            0,
+            Retired::default(),
+        );
+        let mut r = Rows {
+            values: &mut values,
+            bytes: &mut bytes,
+            heap: &mut heap,
+            retired: &mut retired,
+        };
+        for row in 0..ROWS {
+            // Group slot 0 takes the row; slot `row + 1` is that row's snapshot.
+            r.put(0, Some(one(i64::try_from(row).unwrap_or_default())), 8);
+            r.share(0, row + 1);
+            if (row + 1) % SLICE == 0 {
+                r.sweep();
+            }
+        }
+        let slices = ROWS / SLICE;
+        assert!(
+            r.retired.scans() < 20,
+            "{} scans over {slices} slices: the sweep is not amortized",
+            r.retired.scans()
+        );
+        assert_eq!(*r.heap, 8 * ROWS, "every row is still held by its snapshot");
+        assert_eq!(r.retired.len(), ROWS - 1);
+        let (_, capacity, entry) = r.retired.vec();
+        assert!(capacity * entry >= (ROWS - 1) * size_of::<(Weak<dyn Array>, usize)>());
+        // Dropping the snapshots frees their rows at the next full sweep.
+        r.truncate(1);
+        r.sweep_all();
+        assert_eq!(*r.heap, 8);
+        assert_eq!(r.retired.len(), 0);
+        assert_eq!(
+            r.retired.vec().1,
+            0,
+            "the emptied list gives its allocation back"
+        );
+    }
+
+    #[test]
+    fn a_short_list_is_not_scanned_and_a_long_one_is() {
+        let (mut values, mut bytes, mut heap, mut retired) =
+            (vec![None; 2], vec![0; 2], 0, Retired::default());
+        let mut r = Rows {
+            values: &mut values,
+            bytes: &mut bytes,
+            heap: &mut heap,
+            retired: &mut retired,
+        };
+        r.put(0, Some(one(1)), 16);
+        r.share(0, 1);
+        r.put(0, Some(one(2)), 16);
+        r.release(1);
+        r.sweep();
+        assert_eq!(r.retired.scans(), 0, "below SWEEP_MIN");
+        assert_eq!(*r.heap, 32, "a dead entry stays counted until a scan");
+        r.sweep_all();
+        assert_eq!(*r.heap, 16);
     }
 }
