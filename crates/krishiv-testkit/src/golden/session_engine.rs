@@ -196,8 +196,9 @@ impl SessionEngine {
         let mut options = ParserOptions::from_conf(|k| self.conf_value(k));
         // As the session does (`session/env.rs`): grammar that differs by Spark version follows the
         // profile, not a conf, so the parse check reads `UNNEST(..) WITH ORDINALITY` as the run does.
-        options.spark_4_3_grammar =
+        options.spark_4_3 =
             self.profile.unwrap_or_default() >= krishiv_plan::analyzer::SparkProfile::V4_3;
+        options.spark_4_3_grammar = options.spark_4_3;
         options
     }
 

@@ -205,6 +205,7 @@ fn a_sorted_runs_key_round_trips_and_is_ignorable() {
                 output: AggregateOutput::Partial,
                 unique_keys: false,
                 sorted_key,
+                unsorted_map_keys_from: None,
             },
         })
     };
@@ -745,6 +746,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             }
             n if n.starts_with("hash_join_right") => POST_MIGRATION_READER_VERSION,
             "hash_join_existence"
+            | "distinct_map_order"
             | "fused_probe"
             | "join_filter_bound"
             | "hash_join_full_outer"
@@ -1551,6 +1553,7 @@ fn any_value_max_by_and_min_by_round_trip_in_aggregates_and_windows() {
         round_trips(&plan_of(PhysNode::Aggregate {
             input: Box::new(inventory::scan()),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: vec![0],
                 aggregates: vec![e.clone()],
                 distinct: vec![false],

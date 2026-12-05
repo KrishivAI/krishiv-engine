@@ -300,6 +300,7 @@ fn written_session_keys(
         input,
         grouping,
         aggregates,
+        unsorted_map_keys_from,
     } = &p.node
     else {
         return p;
@@ -406,6 +407,7 @@ fn written_session_keys(
             input: Arc::clone(input),
             grouping,
             aggregates: aggregates.clone(),
+            unsorted_map_keys_from: *unsorted_map_keys_from,
         })
         .with_origin(p.origin),
     )
@@ -970,6 +972,7 @@ fn node(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
             input: agg_input,
             grouping,
             aggregates,
+            unsorted_map_keys_from,
         } = &p.node
         {
             let rewritten = aggregates
@@ -986,6 +989,7 @@ fn node(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
                         input: Arc::clone(agg_input),
                         grouping: grouping.clone(),
                         aggregates: rewritten,
+                        unsorted_map_keys_from: *unsorted_map_keys_from,
                     })
                     .with_origin(p.origin),
                 );
@@ -1189,10 +1193,12 @@ fn name_selected_window(
             input,
             grouping,
             aggregates,
+            unsorted_map_keys_from,
         } => PlanNode::Aggregate {
             input: Arc::clone(input),
             grouping: grouping.clone(),
             aggregates: named(aggregates)?,
+            unsorted_map_keys_from: *unsorted_map_keys_from,
         },
         _ => return Ok(Arc::clone(p)),
     };

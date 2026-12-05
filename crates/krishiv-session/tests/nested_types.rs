@@ -254,6 +254,31 @@ fn maps_do_not_order_and_structs_compare_by_shape() {
 }
 
 #[test]
+fn variants_are_refused_by_set_operations() {
+    let s = Session::new().unwrap();
+    let v = "SELECT parse_json('1') AS v";
+    for sql in [
+        format!("SELECT DISTINCT * FROM ({v})"),
+        format!("{v} INTERSECT {v}"),
+        format!("{v} EXCEPT {v}"),
+        format!("{v} UNION {v}"),
+    ] {
+        assert_eq!(
+            error(&s, &sql).0,
+            ErrorClass::UnsupportedFeatureSetOperationOnVariantType,
+            "{sql}"
+        );
+    }
+    types(&s, &format!("{v} UNION ALL {v}"));
+    // A map in any column is reported before a variant in an earlier one.
+    let both = "SELECT DISTINCT parse_json('1') AS v, map(1, 2) AS m";
+    assert_eq!(
+        error(&s, both).0,
+        ErrorClass::UnsupportedFeatureSetOperationOnMapType
+    );
+}
+
+#[test]
 fn struct_field_names_follow_case_sensitivity() {
     let s = session();
     let sql = "SELECT coalesce(s, CAST(NULL AS STRUCT<A: BIGINT>)) FROM n";

@@ -351,8 +351,9 @@ impl KernelError {
         }
     }
 
-    /// `DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`: a `TIME` value or
-    /// field outside its range (no ANSI switch to suggest).
+    /// `DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`: a value or field
+    /// outside its range, with no ANSI switch to suggest (`TIME` in every
+    /// release, dates and timestamps from 4.3).
     pub(crate) fn time_field_out_of_bounds(row: usize, message: String) -> Self {
         Self {
             row: Some(row),

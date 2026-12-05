@@ -587,6 +587,8 @@ impl DistinctCount {
             .ok_or_else(|| internal("distinct flag out of range".to_owned()))?;
         let pairs = make(AggregateSpec {
             group_by: spec.group_by.iter().chain(&count.args).copied().collect(),
+            // The distinct arguments keep their map entry order.
+            unsorted_map_keys_from: spec.group_by.len(),
             aggregates: Vec::new(),
             output: AggregateOutput::Partial,
             require_unit_weights: true,

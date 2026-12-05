@@ -1006,6 +1006,12 @@ pub struct AggregateNode {
     /// skips it runs the hash aggregate with the same result).
     #[prost(uint64, optional, tag = "7")]
     pub sorted_key: ::core::option::Option<u64>,
+    /// The grouping columns from this position of `group_by` on keep their map
+    /// entry order: the distinct arguments of a DISTINCT aggregate's phases.
+    /// Absent sorts every key's maps.
+    /// feature: distinct_map_order
+    #[prost(uint64, optional, tag = "8")]
+    pub unsorted_map_keys_from: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AggregateExpr {

@@ -394,6 +394,7 @@ impl Resolver<'_> {
             input: Arc::clone(input),
             grouping: global.clone(),
             aggregates: exprs.to_vec(),
+            unsorted_map_keys_from: None,
         })
         .with_origin(p.origin);
         self.aggregate_node(&agg, input, &global, exprs, env)

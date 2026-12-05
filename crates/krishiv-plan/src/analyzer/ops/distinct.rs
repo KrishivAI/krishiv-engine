@@ -487,7 +487,14 @@ impl Resolver<'_> {
             partial_of.push(out_attr(&b, &expand.out));
             items1.push(b);
         }
-        let r1 = self.build_aggregate(origin, &expand, group1, &items1, false, None, env)?;
+        let mut r1 = self.build_aggregate(origin, &expand, group1, &items1, false, None, env)?;
+        // Before 4.3 Spark compares map values by their entries in order, so
+        // the distinct arguments this aggregate groups by (after the query's
+        // own keys) keep entry order; 4.3 normalizes them (sorted entries)
+        // like every grouping key.
+        if self.ctx.profile < crate::analyzer::SparkProfile::V4_3 {
+            r1 = self.with_unsorted_map_keys(origin, r1, key_attrs.len())?;
+        }
         // The second aggregate's calls, keyed by the originals' text.
         let r1_parents = [&r1];
         let r1_cx = Self::cx(&r1.out, &r1_parents, env, "Aggregate");
@@ -614,6 +621,30 @@ impl Resolver<'_> {
             Arc::make_mut(info).distinct_rewritten = true;
         }
         Ok(Some(r))
+    }
+
+    /// `r` (an aggregate the analyzer built, `Rel::agg` set) rebuilt so its
+    /// grouping keys from `from` on compare map values by entry order
+    /// ([`PlanNode::Aggregate::unsorted_map_keys_from`]): the first
+    /// aggregate of the distinct rewrite under profiles before 4.3, and that
+    /// aggregate analysed again. Any other relation is returned unchanged.
+    pub(in crate::analyzer) fn with_unsorted_map_keys(
+        &mut self,
+        origin: Origin,
+        r: Rel,
+        from: usize,
+    ) -> Result<Rel, AnalysisError> {
+        let Some(info) = r.agg.as_deref() else {
+            return Ok(r);
+        };
+        if !matches!(r.plan.node, PlanNode::Aggregate { .. }) {
+            return Ok(r);
+        }
+        let info = AggInfo {
+            unsorted_map_keys_from: Some(from),
+            ..info.clone()
+        };
+        self.aggregate_rel(origin, info, &[])
     }
 
     /// A select item that reads lateral aliases, bound over the

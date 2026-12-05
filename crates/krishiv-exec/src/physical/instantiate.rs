@@ -51,35 +51,32 @@ use krishiv_plan::{AttrId, Expr};
 use krishiv_udf_sdk::UdfLibrary;
 
 use super::{
-    AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, NestedLoopPlan, Partitioning, PhysNode,
-    PhysicalPlan, ProjectItemPlan, Residual, ScanId, ScanNode, ScanSplits, SharedPlan,
-    SortMergeJoinPlan, SubqueryPlan, ValueId, Version, WritePlan, files_of, partitions_of,
+    AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, Partitioning, PhysNode, PhysicalPlan,
+    Residual, ScanId, ScanNode, ScanSplits, SharedPlan, SortMergeJoinPlan, SubqueryPlan, ValueId,
+    Version, WritePlan, files_of, partitions_of,
 };
 use crate::aggregate::{AggInput, AggregateExpr, AggregateOutput, CollectMetrics, HashAggregate};
 use crate::error::{Result, internal};
 use crate::exchange::{Exchange, ExchangeRead, ExchangeSink, ExchangeWrite, MapOutputId};
 use crate::join::{
     BroadcastKey, BroadcastTables, BuildJob, HashJoin, HashJoinNode, JoinRuntimeFilter, JoinSpec,
-    NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec, PrebuiltSink, SharedBuildJoinNode,
-    SortMergeJoin, SortMergeJoinNode,
+    NestedLoopJoinNode, PrebuiltSink, SharedBuildJoinNode, SortMergeJoin, SortMergeJoinNode,
 };
 use crate::loops::UnionLoopSource;
 use crate::operator::{Operator, Sink, Source};
 use crate::operators::{
-    FileWrite, FileWriteSink, Filter, FilterPushdown, Generate, LateFetch, NullOf, Predicate,
-    Project, ProjectItem, PushedFilter, ReplicateRows, RuntimeFilters, Sample, ScanPushdown,
-    ScanPushdowns, Sort, SortKey, TopN,
+    FileWrite, FileWriteSink, FilterPushdown, LateFetch, Predicate, RuntimeFilters, Sample,
+    ScanPushdown, ScanPushdowns, Sort, SortKey,
 };
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
-use crate::planner::eval::{self, Compiled, EvalEnv, Input, PhysExpr};
+use crate::planner::eval::{self, Compiled, EvalEnv, PhysExpr};
 use crate::planner::nodes::{BreakerNode, OperatorNode, OrderedInput, OrderedNode, SourceNode};
 use crate::planner::subquery::{SubquerySink, SubqueryValue, WithSubqueries};
 use crate::shared::{Output, SharedSink, SharedSource};
 use crate::values::{
     BroadcastBuild, LocalValues, Partial, Producer, Publication, Value, ValueService,
 };
-use crate::window::{GroupLimitPlan, WindowGroupLimit};
 
 mod detached;
 mod distributed;
@@ -98,7 +95,14 @@ mod join;
 mod merged;
 pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
+mod compile;
 mod observe;
+
+pub(crate) use compile::{
+    Values, compile_all, filter_op, generate_op, group_limit_op, nested_loop_join, one_row,
+    project_op, replicate_op, scan_filter, sort_op, top_n_op,
+};
+use compile::{compile_one, residual, top_n};
 use distributed::planned_schema_holds;
 pub(crate) use expand::expand_op;
 pub(crate) use join::{hash_join, sort_merge_join};
@@ -660,6 +664,9 @@ pub(crate) fn final_of(partial: &AggregatePlan) -> Result<AggregatePlan> {
         ));
     }
     Ok(AggregatePlan {
+        // Keys at the same positions: a partial keeping map entry order
+        // merges in that order too.
+        unsorted_map_keys_from: partial.unsorted_map_keys_from,
         group_by: (0..k).collect(),
         distinct: vec![false; aggregates.len()],
         aggregates,
@@ -696,7 +703,11 @@ pub(crate) fn fused_aggregate<'p>(
     else {
         return None;
     };
-    if p.output != AggregateOutput::Partial || final_of(p).ok().as_ref() != Some(aggregate) {
+    // Fused, a partial keeping map entry order would not merge as `final_of`'s phase does.
+    if p.output != AggregateOutput::Partial
+        || p.unsorted_map_keys_from.is_some()
+        || final_of(p).ok().as_ref() != Some(aggregate)
+    {
         return None;
     }
     Some((
@@ -720,7 +731,12 @@ pub(crate) fn fused_aggregate<'p>(
 /// [`distinct_plan`](crate::aggregate::distinct_plan) has no such plan: no distinct aggregate, distinct
 /// aggregates over different arguments or with a filter, or input that is not
 /// raw.
-pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 3]> {
+/// `keep_map_order` says a distinct argument holds a map: the two phases that
+/// group by the arguments then keep its entry order.
+pub(crate) fn distinct_phases(
+    single: &AggregatePlan,
+    keep_map_order: bool,
+) -> Option<[AggregatePlan; 3]> {
     if single.output != AggregateOutput::Final
         || single.distinct.len() != single.aggregates.len()
         || single.aggregates.iter().any(|a| a.input != AggInput::Raw)
@@ -743,7 +759,9 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         .filter(|(_, d)| !**d)
         .map(|(a, _)| a.clone())
         .collect();
+    let unsorted = keep_map_order.then_some(k);
     let first = AggregatePlan {
+        unsorted_map_keys_from: unsorted,
         group_by: single.group_by.iter().chain(dargs).copied().collect(),
         distinct: vec![false; others.len()],
         aggregates: others,
@@ -759,6 +777,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         merged.push(m);
     }
     let merge = AggregatePlan {
+        unsorted_map_keys_from: unsorted,
         group_by: (0..width).collect(),
         distinct: vec![false; merged.len()],
         aggregates: merged.clone(),
@@ -779,6 +798,7 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         });
     }
     let last = AggregatePlan {
+        unsorted_map_keys_from: None,
         group_by: (0..k).collect(),
         distinct: vec![false; aggregates.len()],
         aggregates,
@@ -791,12 +811,12 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
 
 /// `Final ← PartialMerge ← Exchange(Hash | Single) ← Partial`, the phases
 /// [`distinct_phases`] plans, as the one aggregation they came from: the node
-/// the partial node, the node below it and that aggregation. `None` for any
-/// other shape.
+/// the partial node, the node below it, that aggregation and whether the phases
+/// keep map entry order (the fused plan must too). `None` for any other shape.
 pub(crate) fn fused_distinct<'p>(
     last: &AggregatePlan,
     input: &'p PhysNode,
-) -> Option<(&'p PhysNode, &'p PhysNode, AggregatePlan)> {
+) -> Option<(&'p PhysNode, &'p PhysNode, AggregatePlan, bool)> {
     let PhysNode::Aggregate {
         input: exchange,
         aggregate: merge,
@@ -841,6 +861,7 @@ pub(crate) fn fused_distinct<'p>(
         }
     }
     let single = AggregatePlan {
+        unsorted_map_keys_from: None,
         group_by: first.group_by.get(..k)?.to_vec(),
         aggregates,
         distinct,
@@ -848,11 +869,12 @@ pub(crate) fn fused_distinct<'p>(
         unique_keys: false,
         sorted_key: None,
     };
-    let phases = distinct_phases(&single)?;
+    let phases = distinct_phases(&single, first.unsorted_map_keys_from.is_some())?;
     (phases[0] == *first && phases[1] == *merge && phases[2] == *last).then_some((
         partial,
         below.as_ref(),
         single,
+        first.unsorted_map_keys_from.is_some(),
     ))
 }
 
@@ -1292,17 +1314,20 @@ impl Instantiation<'_> {
                 {
                     return self.fused(n, partial, below, &fused);
                 }
-                if let Some((partial, below, single)) = fused_distinct(aggregate, input) {
+                if let Some((partial, below, single, keep_map_order)) =
+                    fused_distinct(aggregate, input)
+                {
                     if self.worker.fuse_aggregates {
                         let input = self.node(below)?;
                         let spec =
                             aggregate_spec(&input.schema, &single, &self.env, self.spill.clone());
                         let schema = spec.output_schema()?;
-                        let node = crate::aggregate::distinct_plan_with(
+                        let node = crate::aggregate::distinct_plan_keeping(
                             input.node,
                             spec,
                             &single.distinct,
                             self.worker.distinct_count_at_merge(),
+                            keep_map_order,
                         )?;
                         return Ok(Built { node, schema });
                     }
@@ -1733,222 +1758,6 @@ fn breaker(input: Built, sink: Arc<dyn Sink>, source: Arc<dyn Source>) -> Built 
             ordered: true,
         }),
     }
-}
-
-/// What expressions are compiled with: the expression environment and the
-/// values of the subqueries they read, by [`SubqueryId::attr`](super::SubqueryId::attr).
-pub(crate) struct Values<'a> {
-    pub(crate) env: &'a EvalEnv,
-    pub(crate) subqueries: &'a [(AttrId, Arc<dyn PhysExpr>)],
-}
-
-/// `exprs` compiled over an input of `schema` whose columns are the
-/// attributes `layout`.
-pub(crate) fn compile_all(
-    exprs: &[&Expr],
-    layout: &[AttrId],
-    schema: &SchemaRef,
-    v: &Values<'_>,
-) -> Result<Vec<Arc<dyn PhysExpr>>> {
-    let input = Input {
-        layout,
-        schema,
-        env: v.env,
-        subqueries: v.subqueries,
-    };
-    exprs.iter().map(|e| eval::compile(e, input)).collect()
-}
-
-fn compile_one(
-    e: &Expr,
-    layout: &[AttrId],
-    schema: &SchemaRef,
-    v: &Values<'_>,
-) -> Result<Arc<dyn PhysExpr>> {
-    compile_all(&[e], layout, schema, v)?
-        .pop()
-        .ok_or_else(|| internal("an expression compiled to nothing".to_owned()))
-}
-
-pub(crate) fn filter_op(
-    schema: &SchemaRef,
-    layout: &[AttrId],
-    predicate: &Expr,
-    v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
-    let e = compile_one(predicate, layout, schema, v)?;
-    Ok(Filter::new(Arc::clone(schema), Arc::new(Compiled(e))))
-}
-
-pub(crate) fn project_op(
-    schema: &SchemaRef,
-    layout: &[AttrId],
-    items: &[ProjectItemPlan],
-    nullable: Option<&[bool]>,
-    v: &Values<'_>,
-) -> Result<Arc<Project>> {
-    let items = items
-        .iter()
-        .map(|item| {
-            Ok(match item {
-                ProjectItemPlan::Column { index, name } => ProjectItem::Column {
-                    index: *index,
-                    name: name.clone(),
-                },
-                ProjectItemPlan::Expr { name, expr } => ProjectItem::expr(
-                    name.clone(),
-                    Arc::new(Compiled(compile_one(expr, layout, schema, v)?)),
-                ),
-                ProjectItemPlan::NullOf { index, name } => {
-                    ProjectItem::expr(name.clone(), Arc::new(NullOf::new(schema, *index)?))
-                }
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    match nullable {
-        Some(nullable) => Project::try_new_nullable(schema, items, nullable),
-        None => Project::try_new(schema, items),
-    }
-}
-
-pub(crate) fn replicate_op(
-    schema: &SchemaRef,
-    layout: &[AttrId],
-    count: &Expr,
-    v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
-    let e = compile_one(count, layout, schema, v)?;
-    Ok(ReplicateRows::new(
-        Arc::clone(schema),
-        Arc::new(Compiled(e)),
-    ))
-}
-
-/// The generator `kind` over `arg`, on batches of `schema`.
-pub(crate) fn generate_op(
-    schema: &SchemaRef,
-    layout: &[AttrId],
-    kind: krishiv_plan::GeneratorKind,
-    outer: bool,
-    arg: &Expr,
-    v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
-    let e = compile_one(arg, layout, schema, v)?;
-    // The argument is a column of the input, read but not carried.
-    let skip = krishiv_plan::generator_arg(arg).and_then(|id| layout.iter().position(|a| *a == id));
-    Ok(Generate::try_new(
-        schema,
-        kind,
-        outer,
-        Arc::new(Compiled(e)),
-        skip,
-    )?)
-}
-
-/// The exact window group limit `plan` over batches of `schema`.
-pub(crate) fn group_limit_op(
-    schema: &SchemaRef,
-    plan: &GroupLimitPlan,
-) -> Result<Arc<WindowGroupLimit>> {
-    Ok(Arc::new(WindowGroupLimit::new(
-        Arc::clone(schema),
-        plan.clone(),
-    )?))
-}
-
-pub(crate) fn sort_op(
-    schema: &SchemaRef,
-    keys: &[SortKey],
-    spill: Option<SpillScope>,
-) -> Result<Arc<Sort>> {
-    Ok(Arc::new(Sort::new(Arc::clone(schema), keys, spill)?))
-}
-
-pub(crate) fn top_n_op(schema: &SchemaRef, keys: &[SortKey], limit: u64) -> Result<Arc<TopN>> {
-    Ok(Arc::new(top_n(schema, keys, limit)?))
-}
-
-fn top_n(schema: &SchemaRef, keys: &[SortKey], limit: u64) -> Result<TopN> {
-    let limit =
-        usize::try_from(limit).map_err(|_| internal("top-N limit out of range".to_owned()))?;
-    TopN::new(Arc::clone(schema), keys, 0, limit)
-}
-
-/// The filter pushed into a scan of `scan` over its table schema `table`.
-pub(crate) fn scan_filter(
-    table: &SchemaRef,
-    layout: &[AttrId],
-    predicate: &Expr,
-    scan: &krishiv_plan::Scan,
-    env: &EvalEnv,
-) -> Result<PushedFilter> {
-    let v = Values {
-        env,
-        subqueries: &[],
-    };
-    Ok(PushedFilter {
-        predicate: Arc::new(Compiled(compile_one(predicate, layout, table, &v)?)),
-        expr: crate::planner::pushdown::translate(predicate, &scan.output),
-        rows: crate::planner::pushdown::row_level(predicate, &scan.output, env.ansi),
-        partitions: crate::planner::pushdown::never_raising(predicate, &scan.output, env.ansi),
-    })
-}
-
-/// The conjunction of a join's residual conjuncts over probe then build
-/// columns.
-fn residual(
-    probe: &SchemaRef,
-    build: &SchemaRef,
-    r: Option<&Residual>,
-    env: &EvalEnv,
-) -> Result<Option<Arc<dyn Predicate>>> {
-    let Some(r) = r else {
-        return Ok(None);
-    };
-    let both = crate::planner::concat_schemas(probe, build);
-    let conjuncts: Vec<&Expr> = r.conjuncts.iter().map(AsRef::as_ref).collect();
-    let v = Values {
-        env,
-        subqueries: &[],
-    };
-    let mut exprs = compile_all(&conjuncts, &r.layout, &both, &v)?;
-    let mut all = exprs
-        .pop()
-        .ok_or_else(|| internal("a residual without conjuncts".to_owned()))?;
-    while let Some(e) = exprs.pop() {
-        all = eval::and(e, all);
-    }
-    Ok(Some(Arc::new(Compiled(all)) as Arc<dyn Predicate>))
-}
-
-pub(crate) fn nested_loop_join(
-    probe: &SchemaRef,
-    build: &SchemaRef,
-    j: &NestedLoopPlan,
-    env: &EvalEnv,
-    spill: Option<SpillScope>,
-) -> Result<NestedLoopJoin> {
-    NestedLoopJoin::try_new(NestedLoopSpec {
-        join_type: j.join_type,
-        probe_schema: Arc::clone(probe),
-        build_schema: Arc::clone(build),
-        filter: residual(probe, build, j.residual.as_ref(), env)?,
-        spill,
-    })
-}
-
-/// The source of one row without columns.
-pub(crate) fn one_row() -> Result<Arc<dyn Source>> {
-    let schema = Arc::new(arrow_schema::Schema::empty());
-    let options = arrow_array::RecordBatchOptions::new().with_row_count(Some(1));
-    let batch =
-        arrow_array::RecordBatch::try_new_with_options(Arc::clone(&schema), Vec::new(), &options)
-            .map_err(|e| internal(e.to_string()))?;
-    let scan = crate::operators::MemoryScan::try_new(
-        schema,
-        vec![krishiv_types::batch::Batch::new(batch)],
-    )?;
-    crate::operators::ScanPushdown::build(&scan, ScanPushdowns::default())
 }
 
 /// An input that is never run: the planner validates an aggregate over it.

@@ -619,7 +619,14 @@ impl Rewriter {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
-            } => self.aggregate(&p, Arc::clone(input), keys, aggregates),
+                unsorted_map_keys_from,
+            } => self.aggregate(
+                &p,
+                Arc::clone(input),
+                keys,
+                aggregates,
+                *unsorted_map_keys_from,
+            ),
             PlanNode::Join {
                 left,
                 right,
@@ -1093,6 +1100,7 @@ impl Rewriter {
         input: Arc<LogicalPlan>,
         keys: &[Arc<Expr>],
         aggregates: &[Arc<Expr>],
+        unsorted_map_keys_from: Option<usize>,
     ) -> R<Arc<LogicalPlan>> {
         let aggregates = &split::share_keys(keys, aggregates);
         let all: Vec<Arc<Expr>> = keys.iter().chain(aggregates).cloned().collect();
@@ -1135,6 +1143,7 @@ impl Rewriter {
                 input: base,
                 grouping: Grouping::GroupBy(split::group_joined(all, &aggregates, &before)),
                 aggregates,
+                unsorted_map_keys_from,
             },
             p.origin,
         ))
@@ -1452,6 +1461,7 @@ impl Rewriter {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from,
             } if keep && !keys.is_empty() && !keys.iter().any(|k| has_outer(Node::Expr(k))) => {
                 let (inner, corr) = self.pull(input, true)?;
                 if !corr.iter().all(|c| is_outer_equality(c) || outer_only(c)) {
@@ -1487,6 +1497,7 @@ impl Rewriter {
                     input: inner,
                     grouping: Grouping::GroupBy(keys),
                     aggregates,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
                 };
                 Ok((node(agg, plan.origin), corr))
             }

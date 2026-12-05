@@ -132,6 +132,7 @@ pub fn select_with_generators(
             input,
             grouping: Grouping::GroupBy(Vec::new()),
             aggregates: items,
+            unsorted_map_keys_from: None,
         };
     }
     let mut plan = input;

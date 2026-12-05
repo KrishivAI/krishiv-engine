@@ -539,6 +539,7 @@ impl Gen<'_> {
                     },
                 },
                 aggregates: self.exprs(),
+                unsorted_map_keys_from: None,
             },
             7 => PlanNode::Join {
                 left: self.input(d),
@@ -1615,7 +1616,17 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             input,
             grouping,
             aggregates,
-        } => m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w),
+            unsorted_map_keys_from,
+        } => {
+            site!(
+                w,
+                *unsorted_map_keys_from = match unsorted_map_keys_from {
+                    None => Some(0),
+                    Some(_) => None,
+                }
+            );
+            m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w)
+        }
         PlanNode::Join {
             left,
             right,

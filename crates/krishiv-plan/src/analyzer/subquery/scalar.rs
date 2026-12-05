@@ -80,6 +80,8 @@ impl Rewriter {
             input,
             grouping: Grouping::GroupBy(keys),
             aggregates,
+            // A one-item aggregate: never the distinct rewrite's first one.
+            unsorted_map_keys_from: _,
         } = &plan.node
         else {
             self.check_single(plan)?;
@@ -283,6 +285,7 @@ impl Rewriter {
                 input: inner,
                 grouping: Grouping::GroupBy(grouping),
                 aggregates,
+                unsorted_map_keys_from: None,
             },
             plan.origin,
         );

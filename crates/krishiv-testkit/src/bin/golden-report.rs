@@ -122,7 +122,7 @@ fn run_cli() -> Result<(), String> {
     }
     let result = match engine_name.as_str() {
         "sql-parse" => run_with(
-            &mut ParseOnlyEngine::default(),
+            &mut ParseOnlyEngine::default().with_tag(&tag),
             &set,
             &manifest,
             &in_dql_scope,

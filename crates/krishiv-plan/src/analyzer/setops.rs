@@ -31,7 +31,7 @@ use krishiv_common::error::{
     InvalidInlineTableFailedSqlExpressionEvaluation,
     InvalidInlineTableIncompatibleTypesInInlineTable, KrishivInvalidPartitionNumber,
     LegacyErrorTemp1047, LegacyErrorTemp1048, NumColumnsMismatch, UnresolvedColumnAmongFieldNames,
-    UnsupportedFeatureSetOperationOnMapType,
+    UnsupportedFeatureSetOperationOnMapType, UnsupportedFeatureSetOperationOnVariantType,
 };
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_functions::signature::Constant;
@@ -915,6 +915,7 @@ impl Resolver<'_> {
             input: Arc::clone(&c.plan),
             grouping: Grouping::GroupBy(cols.clone()),
             aggregates: cols,
+            unsorted_map_keys_from: None,
         };
         Ok(self.make(origin, node, c.out.to_vec(), &[c]))
     }
@@ -1100,21 +1101,60 @@ fn alias(e: Arc<Expr>, name: &str) -> Arc<Expr> {
     }))
 }
 
-/// `COLUMN_ALREADY_EXISTS` for a name `k` outputs twice (compared as the
-/// session compares names; Spark reports it in lower case unless names
-/// are case-sensitive).
 /// Spark's check that no column of a `DISTINCT`, `INTERSECT` or `EXCEPT`
-/// holds a map (`UNSUPPORTED_FEATURE.SET_OPERATION_ON_MAP_TYPE`).
+/// holds a map (`UNSUPPORTED_FEATURE.SET_OPERATION_ON_MAP_TYPE`) or a variant
+/// (`SET_OPERATION_ON_VARIANT_TYPE`; a column with both reports the map).
 fn no_map_columns(k: &Rel, origin: Origin) -> Result<(), AnalysisError> {
-    match k.out.iter().find(|a| !coerce::orderable(&a.col.data_type)) {
-        Some(a) => Err(AnalysisError::new(
-            UnsupportedFeatureSetOperationOnMapType {
-                col_name: quoted(std::slice::from_ref(&a.col.name)),
-                data_type: quoted_type(Some(&a.col.data_type)),
+    // As `CheckAnalysis`: a map in any column, then a variant in any
+    // column, then any other type that cannot be ordered.
+    let find = |holds: fn(&DataType) -> bool| k.out.iter().find(|a| holds(&a.col.data_type));
+    let (found, variant) = if let Some(a) = find(holds_map) {
+        (a, false)
+    } else if let Some(a) = find(holds_variant) {
+        (a, true)
+    } else if let Some(a) = find(|t| !coerce::orderable(t)) {
+        (a, false)
+    } else {
+        return Ok(());
+    };
+    let col_name = quoted(std::slice::from_ref(&found.col.name));
+    let data_type = quoted_type(Some(&found.col.data_type));
+    Err(if variant {
+        AnalysisError::new(
+            UnsupportedFeatureSetOperationOnVariantType {
+                col_name,
+                data_type,
             },
             origin,
-        )),
-        None => Ok(()),
+        )
+    } else {
+        AnalysisError::new(
+            UnsupportedFeatureSetOperationOnMapType {
+                col_name,
+                data_type,
+            },
+            origin,
+        )
+    })
+}
+
+/// Whether `t` is, or nests, a map.
+fn holds_map(t: &DataType) -> bool {
+    match t {
+        DataType::Map(_) => true,
+        DataType::Array(a) => holds_map(a.element_type()),
+        DataType::Struct(s) => s.fields().iter().any(|f| holds_map(f.data_type())),
+        _ => false,
+    }
+}
+
+/// Whether `t` is, or nests, a variant.
+fn holds_variant(t: &DataType) -> bool {
+    match t {
+        DataType::Variant => true,
+        DataType::Array(a) => holds_variant(a.element_type()),
+        DataType::Struct(s) => s.fields().iter().any(|f| holds_variant(f.data_type())),
+        _ => false,
     }
 }
 
@@ -1160,6 +1200,9 @@ fn mark_repeats(input: &LogicalPlan, k: &mut Rel) {
         .collect();
 }
 
+/// `COLUMN_ALREADY_EXISTS` for a name `k` outputs twice (compared as the
+/// session compares names; Spark reports it in lower case unless names
+/// are case-sensitive).
 fn no_duplicates(k: &Rel, cs: bool) -> Result<(), AnalysisError> {
     check_column_name_duplication(k.out.iter().map(|a| a.col.name.as_str()), cs)
         .map_err(|e| AnalysisError::new(e, Origin::UNKNOWN))

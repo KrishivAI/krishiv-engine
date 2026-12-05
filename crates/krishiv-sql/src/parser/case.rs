@@ -6,6 +6,7 @@
 
 use super::expr::{BRANCH_END, boxed};
 use super::{CaseMemo, CasePart, Checkpoint, Fail, PR, Parser};
+use crate::MAX_DEPTH;
 use crate::ast::{Expr, ExprKind, WhenClause};
 use crate::keywords::CLAUSE_WORD;
 use crate::lexer::{Sym, TokenKind};
@@ -323,6 +324,9 @@ impl Parser<'_> {
             .case_part
             .filter(|(start, _)| self.depth_since(*start) == 0)
             .map(|(_, part)| part);
+        if part.is_some_and(|part| self.memo_leaves_part_open(part)) {
+            return Ok(None);
+        }
         let at = self.checkpoint();
         let kind = match self.case_expr() {
             Ok(kind) => kind,
@@ -352,6 +356,9 @@ impl Parser<'_> {
             .case_part
             .filter(|(start, _)| self.depth_since(*start) == 0)
             .map(|(_, part)| part);
+        if part.is_some_and(|part| self.memo_leaves_part_open(part)) {
+            return Ok(None);
+        }
         let at = self.checkpoint();
         match self.case_expr() {
             // The nested reading took every word that could close the
@@ -386,6 +393,22 @@ impl Parser<'_> {
                 self.restore_keeping_far(at);
                 Ok(None)
             }
+        }
+    }
+
+    /// Whether the `CASE` here was read before, fits under the depth cap
+    /// here, and ends where no word closing `part` comes first: reading it
+    /// again would give a tree the caller drops for the column, so the memo's
+    /// tree is not copied (a chain `case + 1 > 0 OR ... OR CASE WHEN ...`
+    /// meets every later term's memo once per earlier term, and each copy
+    /// is as long as the rest of the chain).
+    fn memo_leaves_part_open(&self, part: CasePart) -> bool {
+        match self.case_memo.get(&self.pos) {
+            Some(&CaseMemo::Parsed(_, end, height)) => {
+                self.depth + height <= MAX_DEPTH
+                    && !self.part_closes_next_after(end.saturating_sub(self.pos), part)
+            }
+            _ => false,
         }
     }
 

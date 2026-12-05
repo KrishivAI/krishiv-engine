@@ -70,6 +70,7 @@ impl Lowerer {
                                 input: arc(plan),
                                 grouping,
                                 aggregates: exprs,
+                                unsorted_map_keys_from: None,
                             },
                             s.span,
                         )
@@ -248,6 +249,7 @@ impl Lowerer {
                 input: arc(plan),
                 grouping: Grouping::GroupBy(keys),
                 aggregates: items,
+                unsorted_map_keys_from: None,
             },
             a.span,
         ))

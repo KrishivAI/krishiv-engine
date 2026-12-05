@@ -122,6 +122,11 @@ impl Resolver<'_> {
             for b in &mut bounds {
                 an.check_late_call(&b.expr)?;
                 b.expr = self.resolve_grouping(&b.expr, an, env)?;
+                // Spark binds an `ORDER BY` aggregate over grouping sets to
+                // the keys' copies (`HAVING` reads the input columns).
+                if op == "Sort" {
+                    b.expr = an.over_copies(&b.expr)?;
+                }
             }
         }
         let mut st = Grouped {
@@ -318,6 +323,7 @@ impl Resolver<'_> {
             input,
             grouping: Grouping::GroupBy(info.grouping.clone()),
             aggregates: info.aggregates.clone(),
+            unsorted_map_keys_from: info.unsorted_map_keys_from,
         };
         let mut r = match &info.top {
             None => self.make(origin, node, info.out.clone(), &[&info.input]),
@@ -730,6 +736,7 @@ impl Resolver<'_> {
             having: None,
             distinct_rewritten: false,
             metric: None,
+            unsorted_map_keys_from: None,
         };
         if base.len() == items.len() {
             return self.aggregate_rel(origin, info, &[]);

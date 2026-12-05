@@ -70,14 +70,15 @@ use krishiv_common::error::{
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
     InvalidSqlSyntaxCreateFuncWithGeneratedColumnsAsParameters, InvalidSqlSyntaxEmptyInPredicate,
     InvalidSqlSyntaxEmptyPartitionValue, InvalidSqlSyntaxEmptyQuantifiedPattern,
-    InvalidSqlSyntaxInvalidWindowReference, InvalidSqlSyntaxRepetitiveWindowDefinition,
-    InvalidSqlSyntaxShowFunctionsInvalidPattern, InvalidSqlSyntaxUnresolvedWindowReference,
-    InvalidSqlSyntaxVariableTypeOrDefaultRequired, InvalidStatementOrClause, KrishivError,
-    LegacyErrorTemp0035, LegacyErrorTemp0051, LegacyErrorTemp0064, LegacyErrorTemp1292,
-    UnsupportedFeatureContinueExceptionHandler, UnsupportedFeatureDescTableColumnJson,
-    UnsupportedFeatureDescTableColumnPartition, UnsupportedFeatureLateralJoinUsing,
-    UnsupportedFeatureSchemaLevelCollations, UnsupportedFeatureSetPropertiesAndDbproperties,
-    UnsupportedFeatureSqlCursor, UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
+    InvalidSqlSyntaxInvalidWindowFrameBound, InvalidSqlSyntaxInvalidWindowReference,
+    InvalidSqlSyntaxRepetitiveWindowDefinition, InvalidSqlSyntaxShowFunctionsInvalidPattern,
+    InvalidSqlSyntaxUnresolvedWindowReference, InvalidSqlSyntaxVariableTypeOrDefaultRequired,
+    InvalidStatementOrClause, KrishivError, LegacyErrorTemp0035, LegacyErrorTemp0051,
+    LegacyErrorTemp0064, LegacyErrorTemp1292, UnsupportedFeatureContinueExceptionHandler,
+    UnsupportedFeatureDescTableColumnJson, UnsupportedFeatureDescTableColumnPartition,
+    UnsupportedFeatureLateralJoinUsing, UnsupportedFeatureSchemaLevelCollations,
+    UnsupportedFeatureSetPropertiesAndDbproperties, UnsupportedFeatureSqlCursor,
+    UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
 };
 
 pub(crate) use self::types::data_type;
@@ -1687,12 +1688,16 @@ impl Checker<'_> {
             if let FrameBoundKind::Preceding(e) | FrameBoundKind::Following(e) = &bound.kind {
                 self.expr(e)?;
                 if !foldable(e) {
-                    return Err(at(
+                    // Spark 4.3 gave the refusal its own class.
+                    let error: KrishivError = if self.opts.spark_4_3 {
+                        InvalidSqlSyntaxInvalidWindowFrameBound {}.into()
+                    } else {
                         LegacyErrorTemp0064 {
                             msg: "Frame bound value must be a literal.".to_owned(),
-                        },
-                        bound.span,
-                    ));
+                        }
+                        .into()
+                    };
+                    return Err(at(error, bound.span));
                 }
             }
         }

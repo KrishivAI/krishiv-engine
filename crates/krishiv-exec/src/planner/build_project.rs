@@ -153,7 +153,14 @@ impl Planner<'_> {
         self.demand = super::build::node_demand(node);
         let planned = self.plan(input)?;
         let aggregates = self.moved_exprs(node, aggregates);
-        self.aggregate(planned, grouping, &aggregates)
+        let unsorted = match &node.node {
+            krishiv_plan::PlanNode::Aggregate {
+                unsorted_map_keys_from,
+                ..
+            } => *unsorted_map_keys_from,
+            _ => None,
+        };
+        self.aggregate(planned, grouping, &aggregates, unsorted)
     }
 
     /// Leaves a request at the inner join under `input`, if there is one

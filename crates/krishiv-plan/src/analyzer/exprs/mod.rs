@@ -1039,6 +1039,52 @@ mod tests {
         );
     }
 
+    /// Built-in `random` is named `rand`, as Spark's `Rand` names itself; a
+    /// session UDF registered as `random` keeps its own name, so its output
+    /// column is `random(1)`.
+    #[test]
+    fn only_the_builtin_random_prints_as_rand() {
+        let shown = |id: FunctionId| {
+            let f = crate::ResolvedFunction {
+                id,
+                kind: FunctionKind::Scalar,
+                args: vec![Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))))],
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type: DataType::Double,
+                nullable: false,
+                deterministic: false,
+            };
+            pretty::pretty(
+                &Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f))),
+                None,
+            )
+        };
+        let builtin = shown(FunctionId::Registry {
+            name: "random".to_owned(),
+            id: 0,
+        });
+        assert_eq!(builtin, "rand(1)");
+        let udf = shown(FunctionId::Udf {
+            name: "random".to_owned(),
+            version: 1,
+        });
+        assert_eq!(udf, "random(1)");
+        // Unresolved, the call may still be a session UDF: it keeps its
+        // written name, as Spark's `UnresolvedFunction` does.
+        let unresolved = Expr::new(ExprNode::Function(FunctionCall {
+            within_group: Vec::new(),
+            name: "random".to_owned(),
+            qualifier: Vec::new(),
+            args: vec![Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))))],
+            arg_names: Vec::new(),
+            distinct: false,
+            filter: None,
+        }));
+        assert_eq!(pretty::pretty(&unresolved, None), "random(1)");
+    }
+
     #[test]
     fn a_map_literal_types_and_prints_as_a_string_map() {
         let literal = Literal::Map(vec![("mode".to_owned(), "FAILFAST".to_owned())]);

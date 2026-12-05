@@ -48,6 +48,7 @@ impl Rewriter {
                 input: keys,
                 grouping: Grouping::GroupBy(exprs.clone()),
                 aggregates: exprs,
+                unsorted_map_keys_from: None,
             },
             Origin::UNKNOWN,
         );
@@ -169,6 +170,7 @@ impl Rewriter {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from: _,
             } if keys.is_empty() && self.lateral => {
                 if aggregates.iter().any(|e| has_outer(Node::Expr(e))) {
                     return Err(correlated_reference(aggregates, plan.origin));
@@ -179,6 +181,7 @@ impl Rewriter {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from,
             } if !keys.is_empty() => {
                 if aggregates.iter().any(|e| has_outer(Node::Expr(e))) {
                     return Err(correlated_reference(aggregates, plan.origin));
@@ -208,6 +211,7 @@ impl Rewriter {
                     input: inner,
                     grouping: Grouping::GroupBy(keys.iter().chain(&extra).cloned().collect()),
                     aggregates: aggregates.iter().chain(&extra).cloned().collect(),
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
                 };
                 Ok((node(agg, plan.origin), renumber))
             }
@@ -347,6 +351,7 @@ impl Rewriter {
                 input: inner,
                 grouping: Grouping::GroupBy(keys.clone()),
                 aggregates: grouped,
+                unsorted_map_keys_from: None,
             },
             plan.origin,
         );

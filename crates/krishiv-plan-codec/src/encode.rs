@@ -593,6 +593,14 @@ impl Encoder {
     }
 
     fn aggregate(&self, input: &PhysNode, plan: &AggregatePlan) -> Result<pb::AggregateNode> {
+        if plan
+            .unsorted_map_keys_from
+            .is_some_and(|k| k > plan.group_by.len())
+        {
+            return Err(CodecError::Unsupported(
+                "an aggregate whose map-order boundary is past its keys".to_owned(),
+            ));
+        }
         Ok(pb::AggregateNode {
             input: self.node_index(input)?,
             group_by: indexes(&plan.group_by),
@@ -602,6 +610,7 @@ impl Encoder {
                 .map(|a| aggregate_expr(a, &self.nested))
                 .collect::<Result<_>>()?,
             distinct: plan.distinct.clone(),
+            unsorted_map_keys_from: plan.unsorted_map_keys_from.map(|k| k as u64),
             output: match plan.output {
                 AggregateOutput::Final => pb::AggregateOutput::Final,
                 AggregateOutput::Partial => pb::AggregateOutput::Partial,

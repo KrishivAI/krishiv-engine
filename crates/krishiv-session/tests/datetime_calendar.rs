@@ -24,6 +24,7 @@ use arrow_array::{Array, ArrayRef, Date32Array, Int32Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 use serde_json::Value;
 
@@ -53,7 +54,11 @@ const FUNCTIONS: &[&str] = &[
 ];
 
 fn session(ansi: bool) -> Session {
-    let s = Session::new().unwrap();
+    session_for(SparkProfile::default(), ansi)
+}
+
+fn session_for(profile: SparkProfile, ansi: bool) -> Session {
+    let s = Session::builder().profile(profile).build().unwrap();
     block_on(s.sql(&format!("SET spark.sql.ansi.enabled = {ansi}"))).unwrap();
     // The matrix was recorded in UTC.
     block_on(s.sql("SET spark.sql.session.timeZone = UTC")).unwrap();
@@ -206,15 +211,9 @@ fn check(tally: &mut Tally, s: &Session, case: &Value, mode: &str) {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), v.clone()))
                 .collect();
+            // The matrix is a Spark 4.2.0 run, so the session runs the 4.2 profile (the suggestion
+            // sub-class and its `ansiConfig` are 4.2's; 4.3 dropped them).
             let mut params = params.clone();
-            // The matrix is a Spark 4.2.0 run; 4.3 (the session's default) dropped the suggestion
-            // sub-class and its `ansiConfig`.
-            let class = &if class == "DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION" {
-                params.remove("ansiConfig");
-                "DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION".to_owned()
-            } else {
-                class.clone()
-            };
             // The registry's `CAST_INVALID_INPUT` has no `ansiConfig`.
             if class == "CAST_INVALID_INPUT" {
                 params.remove("ansiConfig");
@@ -269,7 +268,7 @@ fn matrix_cells_match_spark() {
     assert!(cases.len() > 400, "{}", cases.len());
     let mut tally = Tally::default();
     for (mode, ansi) in [("ansi_on", true), ("ansi_off", false)] {
-        let s = session(ansi);
+        let s = session_for(SparkProfile::V4_2, ansi);
         for case in &cases {
             if case["conf"].as_object().is_some_and(|c| !c.is_empty()) {
                 *tally

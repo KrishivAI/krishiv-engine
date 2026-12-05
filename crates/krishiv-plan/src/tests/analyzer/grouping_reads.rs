@@ -14,6 +14,7 @@ fn grouped(grouping: Grouping, items: Vec<Expr>) -> LogicalPlan {
         input: Arc::new(LogicalPlan::table(["lineitem"])),
         grouping,
         aggregates: items.into_iter().map(Arc::new).collect(),
+        unsorted_map_keys_from: None,
     })
 }
 

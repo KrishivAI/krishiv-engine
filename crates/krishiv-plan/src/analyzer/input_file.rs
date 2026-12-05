@@ -598,6 +598,7 @@ impl Binder<'_> {
             input,
             grouping,
             aggregates,
+            unsorted_map_keys_from,
         } = &wide.node
         {
             // Keys evaluate on the input; the output over the groups, where only a key's value is the file.
@@ -645,6 +646,7 @@ impl Binder<'_> {
                     input: Arc::clone(input),
                     grouping,
                     aggregates,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
                 })
                 .with_origin(wide.origin),
             )

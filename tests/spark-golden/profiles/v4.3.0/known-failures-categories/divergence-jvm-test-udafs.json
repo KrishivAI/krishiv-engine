@@ -1,0 +1,14 @@
+{
+  "adr": "0023",
+  "category": "divergence-jvm-test-udafs",
+  "format_version": 1,
+  "kind": "divergence",
+  "rules": [
+    {
+      "file": "^(udaf/udaf|udf/udf-udaf|identifier-clause(-legacy)?)$",
+      "order": 3,
+      "query": "(?i)mydoubleavg|udaf1"
+    }
+  ],
+  "summary": "Spark's test-only JVM UDAF classes (test.org.apache.spark.sql.MyDoubleAvg, test.non.existent.udaf) and the statements that use the functions they create; Krishiv runs no JVM (KRISHIV_JVM_FUNCTION_UNSUPPORTED). Owner decision 2026-11-29 (accepted exclusion)."
+}

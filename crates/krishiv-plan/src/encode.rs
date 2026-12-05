@@ -72,7 +72,7 @@ use crate::{
 };
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 13;
+pub const ENCODING_VERSION: u16 = 14;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -915,6 +915,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
             PlanNode::Aggregate {
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
                 ..
             } => {
                 match grouping {
@@ -938,6 +939,13 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     }
                 }
                 self.exprs(aggregates);
+                match unsorted_map_keys_from {
+                    None => self.u8(0),
+                    Some(n) => {
+                        self.u8(1);
+                        self.len(*n);
+                    }
+                }
             }
             PlanNode::Join {
                 kind, condition, ..

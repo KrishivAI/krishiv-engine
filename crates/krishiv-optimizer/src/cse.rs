@@ -1234,6 +1234,7 @@ fn rewrite_aggregate(node: &Arc<LogicalPlan>, next: &mut Fresh<'_>) -> Arc<Logic
         input,
         grouping,
         aggregates,
+        unsorted_map_keys_from,
     } = &node.node
     else {
         return Arc::clone(node);
@@ -1315,6 +1316,7 @@ fn rewrite_aggregate(node: &Arc<LogicalPlan>, next: &mut Fresh<'_>) -> Arc<Logic
             input: new_input,
             grouping: krishiv_plan::Grouping::GroupBy(keys_out),
             aggregates: aggs_out,
+            unsorted_map_keys_from: *unsorted_map_keys_from,
         },
         origin: node.origin,
     })

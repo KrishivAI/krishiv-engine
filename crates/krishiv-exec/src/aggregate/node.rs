@@ -110,6 +110,23 @@ pub fn distinct_plan_with(
     distinct: &[bool],
     count_at_merge: bool,
 ) -> Result<Arc<dyn ExecNode>> {
+    distinct_plan_keeping(input, spec, distinct, count_at_merge, true)
+}
+
+/// [`distinct_plan_with`] whose phases grouping by the distinct arguments
+/// keep their map entry order only with `keep_map_order` (Spark's plan);
+/// without it they sort map entries, as written phases with no map-order
+/// boundary do (`physical::fused_distinct` fusing such phases).
+///
+/// # Errors
+/// As [`distinct_plan`].
+pub(crate) fn distinct_plan_keeping(
+    input: Arc<dyn ExecNode>,
+    spec: AggregateSpec,
+    distinct: &[bool],
+    count_at_merge: bool,
+    keep_map_order: bool,
+) -> Result<Arc<dyn ExecNode>> {
     if distinct.len() != spec.aggregates.len()
         || spec.output != AggregateOutput::Final
         || spec.aggregates.iter().any(|a| a.input != AggInput::Raw)
@@ -148,10 +165,17 @@ pub fn distinct_plan_with(
     // (ClickBench q14 shape 1.10x at the merge, q10 shape 0.68x; design
     // `P3-cb-distinct-in-group`, addendum 2026-11-16).
     let at_merge = if count_at_merge && spec.aggregates.len() > 1 && covers(&spec, distinct) {
-        Some(DistinctCountNode::new(
-            Arc::clone(&input),
-            DistinctCount::new(&spec, distinct)?,
-        ))
+        let op = if keep_map_order {
+            DistinctCount::new(&spec, distinct)?
+        } else {
+            DistinctCount::with_pairs(&spec, distinct, |p| {
+                HashAggregate::new(AggregateSpec {
+                    unsorted_map_keys_from: usize::MAX,
+                    ..p
+                })
+            })?
+        };
+        Some(DistinctCountNode::new(Arc::clone(&input), op))
     } else {
         None
     };
@@ -167,6 +191,7 @@ pub fn distinct_plan_with(
             .collect(),
         output: AggregateOutput::Partial,
         require_unit_weights: true,
+        unsorted_map_keys_from: if keep_map_order { k } else { usize::MAX },
         ..spec.clone()
     };
     let first_schema = first.output_schema()?;
@@ -231,6 +256,7 @@ pub fn union_distinct(
         spill,
         require_unit_weights: true,
         moments: Default::default(),
+        unsorted_map_keys_from: usize::MAX,
         udafs: None,
     };
     Ok(AggregateNode::new(input, HashAggregate::new(spec)?))

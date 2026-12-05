@@ -789,6 +789,11 @@ message AggregateNode {
   // sorted runs (a hint; the scan proves it at run time, and a reader that
   // skips it runs the hash aggregate with the same result).
   optional uint64 sorted_key = 7;
+  // The grouping columns from this position of `group_by` on keep their map
+  // entry order: the distinct arguments of a DISTINCT aggregate's phases.
+  // Absent sorts every key's maps.
+  // feature: distinct_map_order
+  optional uint64 unsorted_map_keys_from = 8;
 }
 
 enum AggregateOutput {

@@ -2,6 +2,7 @@
 //! ORDER BY, LIMIT and OFFSET binding.
 
 use super::*;
+use crate::analyzer::SparkProfile;
 
 /// Which row-count operator [`Resolver::limit_node`] binds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,28 @@ impl LimitKind {
 }
 
 impl Resolver<'_> {
+    /// The columns an `ORDER BY` ordinal counts when ordinals are not
+    /// resolved first: the select list of `c`, then the columns `wide` adds
+    /// for the sort keys. Spark 4.3 adds them in the order of the input they
+    /// come from, earlier releases in the order the keys name them (runs of
+    /// 4.0.5, 4.1.1, 4.2.1 and 4.3.0).
+    fn ordinal_columns(&self, c: &Rel, wide: &Rel, keys: &[Bound]) -> Vec<Attr> {
+        let selected: HashSet<AttrId> = c.out.iter().map(|a| a.col.id).collect();
+        let mut added: Vec<Attr> = wide
+            .out
+            .iter()
+            .filter(|a| !selected.contains(&a.col.id))
+            .cloned()
+            .collect();
+        let order: Vec<AttrId> = if self.ctx.profile >= SparkProfile::V4_3 {
+            Self::below(c).iter().map(|a| a.col.id).collect()
+        } else {
+            named_columns(keys)
+        };
+        added.sort_by_key(|a| order.iter().position(|id| *id == a.col.id));
+        c.out.iter().cloned().chain(added).collect()
+    }
+
     /// A `LIMIT`, `OFFSET` or `Tail` over `input`. Kept out of line:
     /// `resolve` recurses per plan level.
     #[inline(never)]
@@ -177,7 +200,8 @@ impl Resolver<'_> {
         let is_ordinal =
             |o: &SortOrder| matches!(o.expr.node, ExprNode::Literal(Literal::Integer(_)));
         let widened;
-        let ordinal_out = if !self.ctx.conf.prioritize_ordinal_in_sort
+        let ordinal_out = if (!self.ctx.conf.prioritize_ordinal_in_sort
+            || self.ctx.profile < SparkProfile::V4_1)
             && self.ctx.conf.order_by_ordinal
             && c.agg.is_none()
             && order.iter().any(is_ordinal)
@@ -188,11 +212,64 @@ impl Resolver<'_> {
                 .map(|o| Arc::clone(&o.expr))
                 .collect();
             match self.bind_missing(&c, &others, env, "Sort", true) {
-                Ok((_, wide)) => {
-                    widened = wide.out;
+                Ok((keys, wide)) => {
+                    widened = self.ordinal_columns(&c, &wide, &keys);
                     &widened[..]
                 }
-                Err(_) => &c.out[..],
+                // A key that does not resolve adds no column: when the ordinals fit among the
+                // columns the other keys add, that key's error is reported first, as Spark does.
+                Err(e) => {
+                    // Positions, not distinct ids: `SELECT a, a` has two.
+                    let selected: HashSet<AttrId> = c.out.iter().map(|a| a.col.id).collect();
+                    let mut added: HashSet<AttrId> = HashSet::new();
+                    for key in &others {
+                        if let Ok((_, wide)) =
+                            self.bind_missing(&c, std::slice::from_ref(key), env, "Sort", true)
+                        {
+                            added.extend(
+                                wide.out
+                                    .iter()
+                                    .map(|a| a.col.id)
+                                    .filter(|id| !selected.contains(id)),
+                            );
+                        }
+                    }
+                    // Only when an ordinal needs those columns: ordinals within the select list
+                    // count the same either way, and the key may still resolve against an
+                    // aggregate below (`HAVING ... ORDER BY sum(b), 1`), as it did before.
+                    let total = c.out.len() + added.len();
+                    let ordinal = |o: &SortOrder| match &o.expr.node {
+                        ExprNode::Literal(Literal::Integer(n)) => Some(*n),
+                        _ => None,
+                    };
+                    // A position outside `[1, total]` (zero and negatives included) is
+                    // reported first, against the columns the other keys add: Spark 4.2.1
+                    // and 4.3.0 give `ORDER BY -1, 2, b, missing` over `SELECT a` the
+                    // range [1, 2].
+                    if let Some((o, n)) = order.iter().find_map(|o| {
+                        ordinal(o)
+                            .filter(|n| {
+                                !usize::try_from(*n).is_ok_and(|n| (1..=total).contains(&n))
+                            })
+                            .map(|n| (o, n))
+                    }) {
+                        return Err(AnalysisError::new(
+                            OrderByPosOutOfRange {
+                                index: n.to_string(),
+                                size: total.to_string(),
+                            },
+                            o.expr.origin,
+                        ));
+                    }
+                    let needs_added = order.iter().any(|o| {
+                        ordinal(o)
+                            .is_some_and(|n| usize::try_from(n).is_ok_and(|n| n > c.out.len()))
+                    });
+                    if needs_added {
+                        return Err(e);
+                    }
+                    &c.out[..]
+                }
             }
         } else {
             &c.out[..]
@@ -424,4 +501,23 @@ impl Resolver<'_> {
             s
         })
     }
+}
+
+/// The columns `keys` read, in the order they name them.
+fn named_columns(keys: &[Bound]) -> Vec<AttrId> {
+    let mut stack: Vec<Arc<Expr>> = keys.iter().rev().map(|b| Arc::clone(&b.expr)).collect();
+    let mut seen = HashSet::new();
+    let mut named = Vec::new();
+    while let Some(x) = stack.pop() {
+        if !seen.insert(super::super::bind::addr(&*x)) {
+            continue;
+        }
+        if let ExprNode::Resolved(ResolvedExpr::Column(col)) = &x.node {
+            named.push(col.id);
+        }
+        let mut children = Vec::new();
+        x.for_each_child(&mut |k| children.push(Arc::clone(k)));
+        stack.extend(children.into_iter().rev());
+    }
+    named
 }

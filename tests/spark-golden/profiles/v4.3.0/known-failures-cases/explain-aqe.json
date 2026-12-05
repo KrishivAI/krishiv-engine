@@ -1,6 +1,6 @@
 {
   "cases": {
-    "depends-on-command": [
+    "explain-plan-text": [
       6,
       7,
       8,
@@ -12,17 +12,13 @@
       14,
       15,
       16,
+      17,
+      18,
       19,
       20,
       21,
+      22,
       29
-    ],
-    "s43-other": [
-      17
-    ],
-    "sql-commands": [
-      18,
-      22
     ]
   },
   "file": "explain-aqe",

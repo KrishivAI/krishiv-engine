@@ -915,6 +915,10 @@ pub struct AggregatePlan {
     pub distinct: Vec<bool>,
     /// Final results or partial states.
     pub output: AggregateOutput,
+    /// [`AggregateSpec::unsorted_map_keys_from`](crate::aggregate::AggregateSpec):
+    /// set on the phases of a `DISTINCT` aggregate whose arguments hold a map
+    /// and are grouped by; `None` sorts every key's maps.
+    pub unsorted_map_keys_from: Option<usize>,
     /// One output row per key over the whole input (a merged partial
     /// aggregate, design F-C2b): set by the planner on the plan that emits
     /// the merged rows. Only a [`HashAggregate`](crate::aggregate::HashAggregate)
@@ -1339,7 +1343,9 @@ plan_data!(
     }
 );
 plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
-plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output, unique_keys, sorted_key });
+plan_data!(struct AggregatePlan {
+    group_by, aggregates, distinct, output, unique_keys, unsorted_map_keys_from, sorted_key
+});
 plan_data!(struct Residual { layout, conjuncts });
 plan_data!(struct HashJoinPlan {
     probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match,

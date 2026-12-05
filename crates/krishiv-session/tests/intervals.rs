@@ -1224,3 +1224,50 @@ fn wall_clock_casts_read_the_session_zone() -> R {
     );
     Ok(())
 }
+
+#[test]
+fn try_operators_of_time_with_null_or_time_follow_the_operators() -> R {
+    // Spark 4.3.0 goldens `try_arithmetic` 25 and 65-68.
+    let session = Session::new()?;
+    block_on(session.sql("SET spark.sql.timeType.enabled = true"))?;
+    let interval = "interval hour to second";
+    for (expr, name, data_type, value) in [
+        (
+            "try_add(TIME '08:30:00', NULL)",
+            "try_add(TIME '08:30:00', NULL)",
+            "time(6)",
+            None,
+        ),
+        (
+            "try_subtract(TIME '10:00:00', NULL)",
+            "try_subtract(TIME '10:00:00', NULL)",
+            interval,
+            None,
+        ),
+        (
+            "try_subtract(NULL, TIME '08:00:00')",
+            "try_subtract(NULL, TIME '08:00:00')",
+            interval,
+            None,
+        ),
+        (
+            "try_subtract(TIME '10:00:00', TIME '08:00:00')",
+            "try_subtract(TIME '10:00:00', TIME '08:00:00')",
+            interval,
+            Some("INTERVAL '02:00:00' HOUR TO SECOND"),
+        ),
+    ] {
+        let got = answer(&session, expr);
+        assert_eq!(
+            got,
+            Answer {
+                name: Some(name.to_owned()),
+                data_type: Some(data_type.to_owned()),
+                value: value.map(str::to_owned),
+                error_class: None,
+            },
+            "{expr}"
+        );
+    }
+    Ok(())
+}

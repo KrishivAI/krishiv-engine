@@ -95,6 +95,7 @@ fn rewrite_aggregate(p: Arc<LogicalPlan>, next: &mut u64) -> Arc<LogicalPlan> {
         input,
         grouping,
         aggregates,
+        unsorted_map_keys_from,
     } = &p.node
     else {
         return p;
@@ -207,6 +208,7 @@ fn rewrite_aggregate(p: Arc<LogicalPlan>, next: &mut u64) -> Arc<LogicalPlan> {
         input: Arc::clone(input),
         grouping: grouping.clone(),
         aggregates: kept,
+        unsorted_map_keys_from: *unsorted_map_keys_from,
     }));
     let mut out = LogicalPlan::new(PlanNode::Project {
         input: aggregate,
