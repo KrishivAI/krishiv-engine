@@ -57,11 +57,12 @@ pub(crate) fn tree_size(bytes: &[u8], text_len: usize) -> usize {
     // A string with lone surrogates also holds its pattern text (its own
     // length and the surrogate character's extra bytes per surrogate),
     // boxed, and each surrogate's place in it, in the string's and in its
-    // object's name metadata.
+    // object's name metadata, and a record's member index in `JObject::lone`.
     let per_lone = std::mem::size_of::<Lone>()
         + std::mem::size_of::<NameLone>()
         + 2 * std::mem::size_of::<(usize, u32)>()
         + 2 * std::mem::size_of::<(usize, Box<[(usize, u32)]>)>()
+        + 2 * std::mem::size_of::<usize>()
         + 2 * LONE_SURROGATE.len_utf8();
     let lone = if lones == 0 {
         0
@@ -115,6 +116,7 @@ mod tests {
         match t {
             Top::Object(o) => {
                 o.fields.capacity() * std::mem::size_of::<(String, JVal)>()
+                    + o.lone.capacity() * std::mem::size_of::<usize>()
                     + o.fields
                         .iter()
                         .map(|(n, v)| n.capacity() + held(v))
