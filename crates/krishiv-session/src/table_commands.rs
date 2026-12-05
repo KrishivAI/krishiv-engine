@@ -172,6 +172,9 @@ pub(crate) struct TableName {
     pub(crate) written: String,
     /// The name had no namespace part.
     pub(crate) bare: bool,
+    /// Written `session.view` or `system.session.view` and taken as that temporary view: it names
+    /// no permanent table, also once the view is gone (only the view was authorized).
+    pub(crate) session_view: bool,
 }
 
 impl TableName {
@@ -202,6 +205,7 @@ impl TableName {
             name,
             written: krishiv_common::names::quote_parts(parts),
             bare,
+            session_view: false,
         })
     }
 
@@ -531,8 +535,8 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
         let cte_precedence = env.analysis.conf.cte_precedence;
-        if v.global && v.using.is_none() {
-            return self.create_global_temp_view(v, &env, ids).await;
+        if v.using.is_none() && (v.global || self.is_requalified_temp_view(v, &env)?) {
+            return self.create_named_temp_view(v, &env, ids).await;
         }
         let frozen_path = env.catalog.sql_path_snapshot();
         let frozen_namespace = env
@@ -603,6 +607,7 @@ impl Session {
             &self.state.catalog,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(crate::view_session_refs::refusal(
                 &name.quoted(),
@@ -740,48 +745,15 @@ impl Session {
             done?;
             return self.empty_frame().await;
         }
+        let parts = crate::access::ddl_parts(&d.name, &env)?;
+        if let Some(view) = self.session_view_target(&parts, &env)? {
+            self.state.catalog.drop_table(&view.name);
+            self.state.cache.forget_table(&view.name);
+            return self.empty_frame().await;
+        }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
         self.empty_frame().await
-    }
-
-    /// `CREATE [OR REPLACE] GLOBAL TEMPORARY VIEW name [(columns)] AS query`, kept in `global_temp`.
-    async fn create_global_temp_view(
-        &self,
-        v: &CreatePermanentView,
-        env: &QueryEnv,
-        ids: &[krishiv_sql::ast::Span],
-    ) -> Result<DataFrame, KrishivError> {
-        let parts = crate::access::ddl_parts(&v.name, env)?;
-        let (Some(query), [name]) = (&v.query, parts.as_slice()) else {
-            return Err(unsupported("qualified global temporary views"));
-        };
-        let columns = v
-            .columns
-            .iter()
-            .map(|c| match &c.name {
-                ColumnName::Ident(name) => Ok(ViewColumn {
-                    name: name.clone(),
-                    comment: c.comment.clone(),
-                    span: c.span,
-                }),
-                _ => Err(unsupported("IDENTIFIER() column names in views")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let view = CreateView {
-            or_replace: v.or_replace,
-            if_not_exists: v.if_not_exists,
-            name: Ident {
-                value: name.clone(),
-                quoted: false,
-                span: v.span,
-            },
-            columns,
-            collation: None,
-            query: query.clone(),
-            span: v.span,
-        };
-        self.create_temp_view(&view, true, ids, None).await
     }
 
     /// `CREATE TEMPORARY VIEW name (col type, ...) USING format [OPTIONS (...)]`: a read of the
@@ -794,7 +766,7 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let parts = crate::access::ddl_parts(&v.name, env)?;
-        let [name] = parts.as_slice() else {
+        let Some(name) = self.own_temp_view_name(&parts) else {
             return Err(unsupported("qualified datasource temporary views"));
         };
         if crate::catalog::is_reserved_view_name(name) {
@@ -1185,6 +1157,7 @@ impl Session {
                     &self.state.catalog,
                     plan.root(),
                     env.analysis.conf.case_sensitive,
+                    self.session_qualifier(),
                 ) {
                     return Err(crate::view_session_refs::refusal(
                         &name.quoted(),
@@ -1509,6 +1482,7 @@ impl Session {
             name: table.name.clone(),
             written: String::new(),
             bare: false,
+            session_view: false,
         };
         match change {
             ColumnChange::Position => {
@@ -1955,6 +1929,7 @@ use options::options_of;
 mod tests;
 
 mod namespace_names;
+mod temp_view_names;
 pub(crate) use namespace_names::nested_namespace;
 mod owned_directory;
 pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};

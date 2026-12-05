@@ -14,6 +14,7 @@ fn name() -> crate::table_commands::TableName {
         name: "r".to_owned(),
         written: "`r`".to_owned(),
         bare: true,
+        session_view: false,
     }
 }
 
