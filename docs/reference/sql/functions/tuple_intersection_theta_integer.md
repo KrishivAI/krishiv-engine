@@ -13,7 +13,7 @@ assigned a default integer summary value based on the mode: 0 for 'sum' mode, In
 for 'min' mode, Integer.MIN_VALUE for 'max' mode, or 1 for 'alwaysone' mode. Users can set mode
 to 'sum', 'min', 'max', or 'alwaysone' (defaults to 'sum').
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -44,7 +44,7 @@ tuple_intersection_theta_integer(tupleSketch, thetaSketch, mode)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 
