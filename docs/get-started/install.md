@@ -13,7 +13,7 @@ Pick the form that matches how you will use Krishiv.
 | The `krishiv sql` shell | the `krishiv` binary | [Run SQL from the command line](../guides/run-sql-from-the-command-line.md) |
 | Krishiv from Rust | `cargo add krishiv` | [Rust reference](../reference/rust/index.md) |
 
-<!-- RELEASE-DAY: every command below is checked on a clean machine against the published 0.3.0 artifacts before the tag is announced. -->
+<!-- RELEASE-DAY: every command below is checked on a clean machine against the published 0.3.1 artifacts before the tag is announced. -->
 
 ## Python
 
@@ -21,8 +21,8 @@ Pick the form that matches how you will use Krishiv.
 pip install krishiv
 ```
 
-Python 3.11 to 3.14 is supported, including the free-threaded 3.14t build. `pyarrow` is installed with the package.
-`toPandas` also needs pandas and numpy: `pip install "krishiv[pandas]"`.
+Python 3.11 to 3.14 is supported, including the free-threaded 3.14t build. `pyarrow` 18 or newer is installed with the
+package. `toPandas` also needs pandas and numpy: `pip install "krishiv[pandas]"`.
 
 On Python 3.10 or older, pip does not name the reason. It answers
 `ERROR: No matching distribution found for krishiv`, although the package exists. Ubuntu 22.04 is such a system: its
@@ -73,7 +73,7 @@ The official image runs `krishiv server`: Spark Connect and Arrow Flight SQL on 
 on `8080`. It runs as a non-root user and has a health check.
 
 ```bash
-docker pull ghcr.io/krishivai/krishiv:0.3.0
+docker pull ghcr.io/krishivai/krishiv:0.3.1
 ```
 
 Images exist for `linux/amd64` and `linux/arm64`. A server on a non-loopback address needs authentication and TLS before
@@ -84,8 +84,7 @@ it starts; see [Securing a single-node server](../guides/single-node-server-secu
 Each release attaches the `krishiv` binary to its [GitHub release](https://github.com/KrishivAI/krishiv-engine/releases),
 with a `.sha256` file for each, an SBOM and a build provenance attestation.
 
-From 0.3.1 the quickest way is the install script (until that release, krishiv.ai does not serve it; download by
-hand as below). It picks the build for your machine (Linux x86-64 and aarch64, macOS arm64 and, when the release has it, x86-64; on
+The quickest way is the install script. It picks the build for your machine (Linux x86-64 and aarch64, macOS arm64; on
 x86-64 Linux the `krishiv-compat` build when the CPU lacks AVX2), downloads it and `SHA256SUMS` from the release, checks the
 checksum and only then installs `krishiv` into `~/.local/bin`:
 
@@ -104,15 +103,15 @@ curl -fsSL https://krishiv.ai/install.sh | sh
 `--version 0.3.1` (or `KRISHIV_VERSION`) picks a release and `--dry-run` shows what would happen without changing anything:
 `curl -fsSL https://krishiv.ai/install.sh | sh -s -- --dry-run`. When a current GitHub CLI (`gh`) is installed
 and logged in, the script also verifies the build attestation and installs nothing if the check fails
-(`KRISHIV_NO_ATTEST=1` skips it); with an older or logged-out `gh` it says that the attestation was not checked. On Windows, once the Windows build is in a
-release, `irm https://krishiv.ai/install.ps1 | iex` downloads it, checks it against `SHA256SUMS` and installs it; it
+(`KRISHIV_NO_ATTEST=1` skips it); with an older or logged-out `gh` it says that the attestation was not checked. On Windows,
+`irm https://krishiv.ai/install.ps1 | iex` downloads it, checks it against `SHA256SUMS` and installs it; it
 does not check the attestation and has no flags (set `KRISHIV_VERSION`, `KRISHIV_INSTALL_DIR` or `KRISHIV_DRY_RUN=1`).
 
 The script installs nothing, and says what to use instead, where there is no build for the machine:
 
 - Alpine and other musl systems: `pip install krishiv` (the musllinux wheel), the Docker image or a glibc
   distribution.
-- An Intel Mac, for a release without a macOS x86-64 build: `cargo install krishiv-cli`. A shell running under
+- An Intel Mac (there is no macOS x86-64 build): `cargo install krishiv-cli`. A shell running under
   Rosetta on Apple Silicon gets the arm64 build.
 - A system where the downloaded binary does not start (an older glibc, for example): an earlier install stays as
   it was.
@@ -132,12 +131,10 @@ curl -fsSL https://krishiv.ai/install.sh | sh -s -- --uninstall
 
 To download by hand instead:
 
-<!-- BINARIES: replace with the final asset names and the install one-liners from the binaries workflow (sonnet-8): Linux x86-64 and aarch64 (gnu and musl), macOS arm64 and x86-64, Windows x86-64. Verify the checksum and the attestation command. -->
-
 ```bash
 # Replace <asset> with the file for your platform from the release page.
-curl -fsSLO https://github.com/KrishivAI/krishiv-engine/releases/download/v0.3.0/<asset>
-curl -fsSLO https://github.com/KrishivAI/krishiv-engine/releases/download/v0.3.0/<asset>.sha256
+curl -fsSLO https://github.com/KrishivAI/krishiv-engine/releases/download/v0.3.1/<asset>
+curl -fsSLO https://github.com/KrishivAI/krishiv-engine/releases/download/v0.3.1/<asset>.sha256
 sha256sum -c <asset>.sha256
 chmod +x <asset> && ./<asset> --version
 ```
@@ -156,17 +153,17 @@ Building needs Rust 1.97 or newer. Features are additive; the [Rust reference](.
 
 ## Platforms and versions
 
-<!-- PLATFORMS: the table states what the RC acceptance run passed; Windows x86-64 and macOS x86-64 are in only if their CI jobs pass. -->
+<!-- PLATFORMS: the table states what the release workflows build and check (release.yml, wheels.yml, binaries.yml). -->
 
 | Platform | Python wheel | CLI binary | Docker |
 |---|---|---|---|
 | Linux x86-64 (glibc and musl) | yes | yes | yes |
 | Linux aarch64 | yes | yes | yes |
 | macOS arm64 | yes | yes | no |
-| macOS x86-64 | pending | pending | no |
-| Windows x86-64 | pending | pending | no |
+| macOS x86-64 | no | no | no |
+| Windows x86-64 | yes | yes | no |
 
-Python 3.11 to 3.14 on every platform with a wheel. A platform marked pending ships only if its release checks pass.
+Python 3.11 to 3.14 on every platform with a wheel. Python UDF workers and their sandbox are Linux-only.
 
 ## What each artifact includes
 
@@ -176,7 +173,7 @@ Python 3.11 to 3.14 on every platform with a wheel. A platform marked pending sh
 | `krishiv` release binary | yes | yes | yes | yes |
 | Python wheel | yes | yes, from 0.3.1 (the 0.3.0 wheel: no) | no | yes |
 
-The 0.3.0 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no
+The 0.3.1 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no
 `oidc`, no Kafka); a build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). The Python wheel
 has no Flight SQL. A source build gets the same set with those cargo features.
 
@@ -192,7 +189,7 @@ krishiv --version
 With only the Docker image, start it on loopback and check its health endpoint (the image has no host CLI or Python package):
 
 ```bash
-docker run -d --name krishiv -p 127.0.0.1:15002:15002 -p 127.0.0.1:8080:8080 ghcr.io/krishivai/krishiv:0.3.0
+docker run -d --name krishiv -p 127.0.0.1:15002:15002 -p 127.0.0.1:8080:8080 ghcr.io/krishivai/krishiv:0.3.1
 # The image serves TLS with a self-signed certificate (-k); retry while the server starts.
 curl -fsSk --retry 30 --retry-delay 1 --retry-all-errors https://127.0.0.1:8080/healthz
 ```

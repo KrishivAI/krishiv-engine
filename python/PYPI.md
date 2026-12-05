@@ -34,13 +34,14 @@ table = df.toArrow()  # a pyarrow.Table; also pa.table(df), polars.DataFrame(df)
 <!-- whats-new:begin -->
 ## What's new in 0.3
 
-- **A Spark Connect server.** `krishiv server` answers Spark Connect from a stock PySpark client (`pip install pyspark-client`): queries, DataFrame writes, `spark.catalog`, caching, artifacts, reattachable results and interrupts.
-- **Arrow Flight SQL.** In the Docker image the same port serves Flight SQL, so ADBC and Arrow JDBC drivers run statements and prepared statements.
-- **Lakehouse tables** (Delta is in the Docker image, the release binary and the Python wheels; Iceberg, with its REST catalogs, is in the Docker image and the release binary, see What each artifact includes).
-- **Security and access control.** TLS and client certificates; OIDC token settings exist but no released build enables the `oidc` feature; server access by token role or an external policy service (`GRANT` and `REVOKE` work in Rust library sessions only, not in `krishiv server`; row filters and column masks are planned); confined file paths; trusted impersonation for a front end acting for a user.
-- **Python UDFs in worker processes.** Scalar, pandas, Arrow, grouped, cogrouped and window UDFs, and table-function UDFs (registered from an embedded Rust session only; Python and Spark Connect clients cannot register one yet), run in sandboxed worker processes, kept apart per tenant.
-- **Operate it.** Workload management with resource groups, draining on SIGTERM, an admin API, `krishiv doctor`, query history with partition advice, and a console with catalog, SQL editor, sessions and plan pages.
-- **More Spark.** Many Spark 4.3 functions and syntax (`ASOF JOIN`, `TIME`, metric views, `JSON_TABLE`), the Python Data Source API (embedded sessions, not over Spark Connect), Avro and Protobuf functions, and a golden-test pass rate of about 90% against Spark 4.3.0.
+- **Windows.** Krishiv builds and runs on Windows x86_64, with Windows wheels and a Windows `krishiv` CLI binary.
+- **JavaScript and TypeScript.** The npm package `krishiv` runs SQL and DataFrames over Arrow, against a Krishiv server or with the engine embedded in your process, with Spark error classes on errors.
+- **One-line install.** `curl -fsSL https://krishiv.ai/install.sh | sh` (and `install.ps1` on Windows) installs the `krishiv` binary after verifying its checksum.
+- **Clients get their own Spark behaviour.** Each Spark Connect session follows the Spark release its client declares: a PySpark 3.5 client gets Spark 3.5 answers, with ANSI mode off by default.
+- **More Spark 4.3.** Nanosecond timestamps, more `TIME` support, `NEAREST BY` joins, KLL and Tuple sketch functions, `count_min_sketch`, `information_schema`, `CREATE FUNCTION ...
+- **Lakehouse tables.** `INSERT` into a Delta table by its path, merge-on-read `DELETE`, `UPDATE` and `MERGE` with deletion vectors, delta-spark's write options, and Iceberg maintenance procedures (`rewrite_data_files`, `remove_orphan_files`, `rewrite_manifests`).
+- **Faster queries.** Shared computation of repeated CTEs, better runtime filters and eager aggregation, faster joins on small dimensions, faster Parquet decoding and regular expressions, and memory returned to the operating system when the engine is idle.
+- **A smaller, safer container image.** The image now runs on distroless Debian 12.
 <!-- whats-new:end -->
 
 ## What works

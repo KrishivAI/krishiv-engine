@@ -2,7 +2,7 @@
 description: "Native Rust scalar and aggregate UDFs (layer SDK)."
 ---
 
-**Version:** 0.3.0
+**Version:** 0.3.1
 
 # Module `krishiv_udf_sdk`
 

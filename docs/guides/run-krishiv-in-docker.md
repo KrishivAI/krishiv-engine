@@ -11,12 +11,12 @@ stock PySpark to it.
 ## Image and tags
 
 ```bash
-docker pull ghcr.io/krishivai/krishiv:0.3.0
+docker pull ghcr.io/krishivai/krishiv:0.3.1
 ```
 
 | Tag | Moves | Use it for |
 |---|---|---|
-| `0.3.0` | never | a pinned deployment |
+| `0.3.1` | never | a pinned deployment |
 | `0.3` | to each 0.3.x release | patch fixes without a version edit |
 | `latest` | to each release | trying Krishiv |
 
@@ -28,7 +28,7 @@ Any other command passes through to `krishiv`: `docker run --rm IMAGE sql -e "SE
 [Run SQL from the command line](run-sql-from-the-command-line.md)). The process runs as a non-root user (uid and gid
 `10001`) with `/var/lib/krishiv` as its working directory.
 
-From the release after 0.3.0 the entry point and the health check (`krishiv health`) are part of the binary, and the
+From 0.3.1 the entry point and the health check (`krishiv health`) are part of the binary, and the
 image is distroless: it has no shell, `curl` or `openssl`. To get a shell for troubleshooting, build the debug variant
 described in `docker/README.md` of the repository.
 
@@ -48,7 +48,7 @@ One command and one variable:
 
 ```bash
 docker run -d --name krishiv -p 15002:15002 -p 8080:8080 -e KRISHIV_AUTH_TOKEN=change-me-to-32-or-more-characters-of-your-own \
-  ghcr.io/krishivai/krishiv:0.3.0
+  ghcr.io/krishivai/krishiv:0.3.1
 docker cp krishiv:/var/lib/krishiv/tls/cert.pem .   # the self-signed certificate it generated
 ```
 
@@ -70,7 +70,7 @@ docker run --rm --name krishiv \
   -p 15002:15002 -p 8080:8080 \
   -e KRISHIV_TOKEN="$(openssl rand -hex 24)" \
   -v "$PWD/certs:/certs:ro" \
-  ghcr.io/krishivai/krishiv:0.3.0 server \
+  ghcr.io/krishivai/krishiv:0.3.1 server \
     --host 0.0.0.0 \
     --conf krishiv.server.tls.certFile=/certs/server.crt \
     --conf krishiv.server.tls.keyFile=/certs/server.key \
