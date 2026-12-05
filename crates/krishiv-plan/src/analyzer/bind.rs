@@ -746,9 +746,18 @@ fn check_function(
                 Some(FunctionLookup::Found(entry))
                     if matches!(entry.id, crate::FunctionId::Udf { .. })
             ));
+    // On Spark 3.5 the built-in `percentile_cont` / `percentile_disc` exist only as the
+    // bare `WITHIN GROUP` grammar form: a plain or qualified call is a routine its catalog
+    // lacks (a session function of that name still answers).
+    let grammar_only = super::builtins::is_grammar_percentile(name, ctx.profile)
+        && (f.within_group.is_empty() || builtin.is_some())
+        && matches!(
+            &registry,
+            Some(FunctionLookup::Found(entry)) if matches!(entry.id, crate::FunctionId::Registry { .. })
+        );
     // Unknown functions fail before any named-argument check (Spark never
     // reaches a builder for them).
-    if !builtin_op && !grouping && unresolved {
+    if !builtin_op && !grouping && (unresolved || grammar_only) {
         return Err(AnalysisError::new(
             UnresolvedRoutine {
                 routine_name: quoted(&parts),
