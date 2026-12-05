@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Abort-phase waits: a round waits for another driver's spill write or holding cohort member, and fails at once
-//! when the awaited consumer frees nothing (ADR 0007 update 2026-11-08).
+//! when the awaited consumer frees nothing (ADR 0007 update 2026-11-08); a round waits for another driver's finalize
+//! ([`ConsumerHandle::finishing`]) and then spills what it made spillable.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 
@@ -356,4 +359,139 @@ async fn a_member_whose_driver_waits_in_a_sibling_pool_is_not_waited_for() {
     c_held.shrink(Q);
     c_seat.set(SeatState::Idle);
     b_waits.await.unwrap().unwrap();
+}
+
+/// A finished output whose memory is unspillable until its finalize ends
+/// (a hash join build making its tables), then frees what it is asked.
+struct Finishing {
+    ready: AtomicBool,
+    held: std::sync::Mutex<Option<Reservation>>,
+}
+
+impl Finishing {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Reservation>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Spillable for Finishing {
+    fn spillable_bytes(&self) -> usize {
+        if !self.ready.load(Ordering::Acquire) {
+            return 0;
+        }
+        self.lock().as_ref().map_or(0, Reservation::size)
+    }
+
+    fn request_spill(&self, target: usize) -> SpillTicket {
+        let mut held = self.lock();
+        let freed = match held.as_mut() {
+            Some(r) if self.ready.load(Ordering::Acquire) => {
+                let n = target.min(r.size());
+                r.shrink(n);
+                n
+            }
+            _ => 0,
+        };
+        SpillTicket::ready(freed)
+    }
+
+    fn spill_requested(&self) -> Option<usize> {
+        None
+    }
+
+    fn idle(&self) -> bool {
+        true
+    }
+}
+
+/// The root pool, the requester `a` (handle and owner), and `b`'s output and handle.
+type FinishingCase = (
+    Arc<TreePool>,
+    Arc<ConsumerHandle>,
+    Arc<SpillOwner>,
+    Arc<Finishing>,
+    Arc<ConsumerHandle>,
+);
+
+/// A 4-quantum query pool where `b` holds 3 quanta of a finished output
+/// that is not spillable yet; `a` is the requester.
+fn finishing_case() -> FinishingCase {
+    let root = root(Some(4 * Q), Q);
+    let q = root.child_pool("q", Some(4 * Q));
+    let a = SpillOwner::new();
+    let ha = ConsumerHandle::register(
+        Arc::clone(&q) as Arc<dyn MemoryPool>,
+        "a",
+        Some(a.signal() as Arc<dyn Spillable>),
+    );
+    let out = Arc::new(Finishing {
+        ready: AtomicBool::new(false),
+        held: std::sync::Mutex::new(None),
+    });
+    let hb = ConsumerHandle::register(
+        Arc::clone(&q) as Arc<dyn MemoryPool>,
+        "b",
+        Some(Arc::clone(&out) as Arc<dyn Spillable>),
+    );
+    let mut rows = hb.reservation();
+    assert!(rows.try_grow(3 * Q).is_ok());
+    *out.lock() = Some(rows);
+    (root, ha, a, out, hb)
+}
+
+/// Another driver's breaker is in its finalize (its memory unspillable until
+/// it ends, then an idle finished output): a request that needs those bytes
+/// waits for the finalize, then has the output spill, instead of failing
+/// while nothing is spillable (the `HashJoinBuild` refusal of
+/// `profile_json_tpch::spilling_profile_validates_and_matches_its_text`).
+#[tokio::test(start_paused = true)]
+async fn a_round_waits_for_another_consumers_finalize_then_spills_it() {
+    let (root, ha, a, out, hb) = finishing_case();
+    let finishing = hb.finishing();
+    let started = tokio::time::Instant::now();
+    let want = tokio::spawn({
+        let ha = Arc::clone(&ha);
+        async move { a.reserve_for(&ha, 2 * Q, || async {}).await }
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(
+        !want.is_finished(),
+        "the request failed while b's finalize was in progress"
+    );
+    // The finalize ends: the memory is spillable first, then the guard goes.
+    out.ready.store(true, Ordering::Release);
+    drop(finishing);
+    want.await.unwrap().unwrap();
+    assert_eq!(ha.credit(), 2 * Q);
+    // The output spilled the shortfall only (one quantum was free).
+    assert_eq!(out.lock().as_ref().map_or(0, Reservation::size), 2 * Q);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(root.stats().aborts, 0);
+}
+
+/// A finalize that ends with its memory still unspillable (no idle output)
+/// ends the wait at once: the request fails then, not at
+/// `abortReleaseTimeout`.
+#[tokio::test(start_paused = true)]
+async fn a_finalize_that_leaves_nothing_spillable_fails_the_wait_at_once() {
+    let (_root, ha, a, out, hb) = finishing_case();
+    let finishing = hb.finishing();
+    let started = tokio::time::Instant::now();
+    let want = tokio::spawn({
+        let ha = Arc::clone(&ha);
+        async move { a.reserve_for(&ha, 2 * Q, || async {}).await }
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(!want.is_finished());
+    drop(finishing);
+    let e = want.await.unwrap().unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "waited {:?} after the finalize ended",
+        started.elapsed()
+    );
+    drop(out.lock().take());
 }

@@ -137,6 +137,11 @@ pub struct ScanPushdowns {
     /// in row order, however many drivers run. File scans honour it; an
     /// in-memory scan's morsels are already read so.
     pub partition_order: bool,
+    /// The key column of a sorted-runs aggregate above, and the cell the
+    /// scan fills with its row groups' key bounds when it starts (design
+    /// `P3-sortagg-morsel-runs.md` §2). Scans that cannot prove bounds
+    /// leave the cell unfilled, which reads as no proof.
+    pub sorted_bounds: Option<super::SortedBoundsTarget>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
