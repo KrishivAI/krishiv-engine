@@ -189,6 +189,7 @@ impl Session {
                 profile: parts.profile,
                 principal: parts.principal,
                 policy: parts.policy,
+                read_only: parts.read_only,
                 grants: parts.grants,
                 functions,
                 base_functions,
@@ -276,9 +277,44 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
+            read_only: state.read_only,
         };
         // The runtime's starting configuration, validated when it was built
         // (for a private runtime, the builder's configuration).
+        let config = runtime.current_config();
+        inherit_denials(self, Self::on_runtime(runtime, config, parts))
+    }
+
+    /// [`Self::new_session_with_profile`] whose policy is this session's wrapped in
+    /// [`crate::ReadOnlyPolicy`] for the new session's life: the session a caller gets when it
+    /// asks for one that only reads (ON-E1, the Connect header `x-krishiv-read-only`) from a
+    /// server whose sessions keep the base session's rights (`krishiv.start_local()`).
+    ///
+    /// ```
+    /// use krishiv_plan::analyzer::SparkProfile;
+    /// let a = krishiv_session::Session::new()?;
+    /// let b = a.new_read_only_session_with_profile(SparkProfile::V3_5);
+    /// assert_eq!(b.spark_profile(), SparkProfile::V3_5);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn new_read_only_session_with_profile(
+        &self,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        let state = &self.state;
+        let runtime = Arc::clone(&state.runtime);
+        let parts = SessionParts {
+            profile,
+            principal: Arc::clone(&state.principal),
+            policy: Arc::new(crate::ReadOnlyPolicy::for_session(Arc::clone(
+                &state.policy,
+            ))),
+            grants: state.grants.clone(),
+            functions: state.base_functions.clone(),
+            admission: Some(Arc::clone(&state.admission)),
+            read_only: true,
+        };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
     }
@@ -305,6 +341,37 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
+        self.session_as(principal, policy, profile, false)
+    }
+
+    /// [`Self::new_session_as_with_profile`] for a caller that asked for a session that only
+    /// reads (ON-E1): `policy` is wrapped in [`crate::ReadOnlyPolicy`] and every statement that is
+    /// not a read is refused before it runs, for the session's life ([`Self::is_read_only`]).
+    #[must_use]
+    pub fn new_read_only_session_as_with_profile(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
+        self.session_as(principal, policy, profile, true)
+    }
+
+    /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
+    /// or [`Self::new_read_only_session_with_profile`], or cloned or derived from such a session.
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.state.read_only
+    }
+
+    fn session_as(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+        read_only: bool,
+    ) -> Self {
         let state = &self.state;
         let runtime = Arc::clone(&state.runtime);
         let parts = SessionParts {
@@ -317,6 +384,7 @@ impl Session {
             grants: None,
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
+            read_only,
         };
         let config = runtime.current_config();
         Self::on_runtime(runtime, config, parts)
@@ -367,6 +435,7 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
+            read_only: state.read_only,
         };
         let python_runtime = state
             .python_runtime

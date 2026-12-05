@@ -1330,3 +1330,97 @@ fn a_core_type_mismatch_hides_a_secret_value() {
     );
     assert!(shown.contains("*********(redacted)"), "{shown}");
 }
+
+/// A Spark key Krishiv takes as an alias of an entry without a default (`spark.sql.shuffle.partitions`, a
+/// hint) answers Spark's default while unset, in `conf.get` (Connect `Config` `Get`) and in `SET key`;
+/// once set, the value set.
+#[test]
+fn an_aliased_spark_key_without_a_krishiv_default_answers_sparks() {
+    let s = session();
+    let key = "spark.sql.shuffle.partitions";
+    assert_eq!(
+        s.conf().get_as_spark(key),
+        krishiv_session::SparkConfValue::Value("200".to_owned())
+    );
+    let (_, shown) = rows(&s, &format!("SET {key}"));
+    assert_eq!(shown, vec![vec![key.to_owned(), "200".to_owned()]]);
+    block_on(s.sql(&format!("SET {key}=64"))).unwrap();
+    assert_eq!(
+        s.conf().get_as_spark(key),
+        krishiv_session::SparkConfValue::Value("64".to_owned())
+    );
+}
+
+/// ON-E1: a read-only child of a session reads, keeps the flag through a clone, and refuses every
+/// statement that is not a read, setting changes and DataFrame temporary views.
+#[test]
+fn a_read_only_child_session_only_reads() {
+    let base = session();
+    let s = base.new_read_only_session_with_profile(base.spark_profile());
+    assert!(s.is_read_only() && !base.is_read_only());
+    assert!(s.clone_session().unwrap().is_read_only());
+    assert_eq!(rows(&s, "SELECT 1 AS x").1, vec![vec!["1".to_owned()]]);
+    let refused = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+    assert_eq!(
+        class(block_on(s.sql("CREATE TABLE t (a INT)"))).name(),
+        refused
+    );
+    assert_eq!(
+        class(block_on(s.sql("SET spark.sql.ansi.enabled=false"))).name(),
+        refused
+    );
+    let df = block_on(s.sql("SELECT 1 AS x")).unwrap();
+    assert_eq!(class(block_on(df.create_temp_view("v"))).name(), refused);
+    assert_eq!(
+        class(block_on(df.create_or_replace_temp_view("v"))).name(),
+        refused
+    );
+    // A read by path is the read-only rule's refusal, whatever the base session may read.
+    let dir = tempfile::tempdir().unwrap();
+    let by_path = format!("SELECT * FROM parquet.`{}`", dir.path().display());
+    let e = block_on(s.sql(&by_path)).unwrap_err();
+    assert_eq!(e.error_class().name(), refused);
+    assert!(
+        e.to_string()
+            .contains("of class READ, but it reads by path."),
+        "{e}"
+    );
+    // The catalog API's drop of a global view (`authorize_as`, not `Session::sql`): refused, and
+    // the base session's view stays.
+    block_on(base.sql("CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS x")).unwrap();
+    assert_eq!(
+        class(block_on(s.catalog().drop_global_temp_view("g"))).name(),
+        refused
+    );
+    assert_eq!(rows(&base, "SELECT * FROM global_temp.g").1.len(), 1);
+}
+
+/// ON-E1: a read the caller's own policy denies stays `KRISHIV_INSUFFICIENT_PERMISSIONS` in a
+/// read-only session (the client lacks the grant); a write is the read-only class.
+#[test]
+fn a_read_only_session_keeps_its_policys_read_denials() {
+    use std::sync::Arc;
+
+    use krishiv_session::auth::{Role, RolePolicy};
+    use krishiv_session::{AccessPolicy, PolicyVersion, Principal};
+
+    let base = session();
+    let viewer: Arc<dyn AccessPolicy> = Arc::new(RolePolicy::new(
+        Some(Role::Viewer),
+        Role::Admin,
+        PolicyVersion(1),
+    ));
+    let s = base.new_read_only_session_as_with_profile(
+        Principal::new("vera", krishiv_common::principal::PrincipalKind::User),
+        viewer,
+        base.spark_profile(),
+    );
+    assert_eq!(
+        class(block_on(s.sql("SELECT * FROM people"))).name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS"
+    );
+    assert_eq!(
+        class(block_on(s.sql("DROP VIEW IF EXISTS people"))).name(),
+        "KRISHIV_MCP_STATEMENT_NOT_ALLOWED"
+    );
+}

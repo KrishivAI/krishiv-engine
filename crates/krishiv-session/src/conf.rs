@@ -772,7 +772,12 @@ impl RuntimeConf {
             if let Some(v) = self.get(at) {
                 return SparkConfValue::Value(v);
             }
-            let Some(entry) = self.spark_entry(at) else {
+            // A Spark key Krishiv takes as the alias of an entry with no default and no value
+            // (`spark.sql.shuffle.partitions`, a hint) answers Spark's default, as Spark does.
+            let entry = self
+                .spark_entry(at)
+                .or_else(|| krishiv_common::config::spark_default(self.store.profile.line(), at));
+            let Some(entry) = entry else {
                 return if hop == 0 {
                     SparkConfValue::NotFound
                 } else {
