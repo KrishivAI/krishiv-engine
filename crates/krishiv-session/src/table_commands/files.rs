@@ -209,30 +209,13 @@ impl Session {
         Ok(())
     }
 
-    /// Deletes the files of the managed `table` (all of its directory, or with `keep_dir` what is in it).
+    /// The directory whose files a delete of `table` would remove, after every check (containment in the root
+    /// the table was created under, no links, the policy): `None` when there is nothing to delete. Run before
+    /// the metadata changes, so a refused delete leaves the table in place.
     ///
     /// The directory must lie inside the warehouse, must not be the warehouse and must not be a link: a name
     /// can never reach outside it (names are checked at creation, and this is the second line). The policy is
     /// asked about the directory before anything is removed.
-    pub(super) async fn delete_table_files(
-        &self,
-        table: &CatalogTable,
-        keep_dir: bool,
-    ) -> Result<(), KrishivError> {
-        if let Some(dir) = self.deletable_dir(table).await? {
-            if keep_dir {
-                clear_dir(&dir)
-            } else {
-                remove_dir(&dir)
-            }
-        } else {
-            Ok(())
-        }
-    }
-
-    /// The directory whose files a delete of `table` would remove, after every check (containment in the root
-    /// the table was created under, no links, the policy): `None` when there is nothing to delete. Run before
-    /// the metadata changes, so a refused delete leaves the table in place.
     pub(super) async fn deletable_dir(
         &self,
         table: &CatalogTable,
@@ -404,7 +387,7 @@ pub(super) fn remove_dir(dir: &Path) -> Result<(), KrishivError> {
 }
 
 /// Removes everything in `dir` and keeps `dir`.
-fn clear_dir(dir: &Path) -> Result<(), KrishivError> {
+pub(super) fn clear_dir(dir: &Path) -> Result<(), KrishivError> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),

@@ -6,7 +6,7 @@
 //! when the result is first analyzed (its first action, or the first call that needs its schema):
 //! `LazyCheckpoint` stands in for the snapshot until then.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::RecordBatch;
@@ -14,7 +14,9 @@ use arrow_schema::SchemaRef;
 use krishiv_common::config::CHECKPOINT_DIR;
 use krishiv_common::error::{InternalError, KrishivError, LegacyErrorTemp3016};
 use krishiv_memory::{ConsumerId, MemoryPool, Reservation, SpillConfig, SpillFile, SpillManager};
+use krishiv_plan::analyzer::Privilege;
 use krishiv_plan::{LogicalPlan, Origin, PlanId, PlanNode, ReadSource};
+use krishiv_sql::StatementClass;
 use krishiv_types::batch::Batch;
 
 use super::{DataFrame, StorageLevel};
@@ -88,7 +90,13 @@ impl LazyCheckpoint {
                     message: "a lazy checkpoint lost its source before taking its rows".to_owned(),
                 })
             })?;
-        let frame = source.take_snapshot(self.dir.clone()).await?;
+        // The files are written now, maybe long after the call: the policy is asked again, about what
+        // the directory resolves to now, and the files are written there.
+        let dir = match &self.dir {
+            Some(dir) => Some(source.session.authorize_checkpoint_dir(dir).await?),
+            None => None,
+        };
+        let frame = source.take_snapshot(dir).await?;
         *taken = Some(frame.clone());
         self.source
             .lock()
@@ -119,7 +127,11 @@ impl DataFrame {
         let Some(dir) = dir else {
             return Err(LegacyErrorTemp3016 {}.into());
         };
-        self.checkpoint_to(eager, Some(dir)).await
+        // The files are written there: the policy is asked as for any write by path, and the
+        // canonical directory it was asked about is the one written to.
+        let dir = self.session.absolute_dir(dir);
+        let checked = self.session.authorize_checkpoint_dir(&dir).await?;
+        self.checkpoint_to(eager, Some(checked)).await
     }
 
     /// A local checkpoint (Spark's `localCheckpoint`): the rows are held by the session, no
@@ -255,6 +267,20 @@ impl DataFrame {
             }
             Ok(plan)
         })
+    }
+}
+
+impl Session {
+    /// Asks the policy about writing checkpoint files under `dir`: the canonical directory it was
+    /// asked about, the one to write to.
+    async fn authorize_checkpoint_dir(&self, dir: &Path) -> Result<PathBuf, KrishivError> {
+        self.authorize_path(
+            dir,
+            &[Privilege::Modify, Privilege::Create],
+            StatementClass::Write,
+        )
+        .await
+        .map(|checked| checked.path)
     }
 }
 

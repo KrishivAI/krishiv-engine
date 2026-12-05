@@ -390,12 +390,18 @@ impl Session {
         // Every check on every table's files comes before the first change, so a refused delete leaves the
         // namespace as it was.
         let mut dirs = Vec::new();
-        if cascade {
-            for t in self.state.catalog.store.tables_in(&name) {
-                dirs.extend(self.deletable_dir(&t).await?);
-            }
+        let held = cascade.then(|| self.state.catalog.store.tables_in(&name));
+        for t in held.iter().flatten() {
+            dirs.extend(self.deletable_dir(t).await?);
         }
-        match self.state.catalog.store.drop_namespace(&name, cascade) {
+        // Drops only if the namespace still holds the entries the policy was asked about: a table
+        // another session made meanwhile is never removed on an answer about another one.
+        match self
+            .state
+            .catalog
+            .store
+            .drop_namespace_matching(&name, cascade, held.as_deref())
+        {
             Ok(tables) => {
                 for t in &tables {
                     self.state
@@ -1919,7 +1925,7 @@ use assign::{Source, assign, can_store, overflow_in_table_insert};
 mod files;
 pub(crate) use files::CheckedDir;
 mod questions;
-use files::remove_dir;
+use files::{clear_dir, remove_dir};
 mod location;
 mod options;
 use location::qualified_namespace_location;

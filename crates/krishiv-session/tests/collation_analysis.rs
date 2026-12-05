@@ -492,15 +492,6 @@ fn indeterminate_string_results_carry_the_null_collation() {
     );
 }
 
-/// A written `CAST(.. AS STRING COLLATE c)` is an explicit collation like `COLLATE`.
-#[test]
-fn an_explicit_cast_is_an_explicit_collation() {
-    assert_eq!(
-        class("SELECT concat(CAST('a' AS STRING COLLATE utf8_lcase), 'b' COLLATE unicode_ci)"),
-        ErrorClass::CollationMismatchExplicit
-    );
-}
-
 /// Defaults and switches the engine does not honour yet are refused instead of being ignored
 /// (ADR 0043 Decisions 7 and 9): a silently ignored `DEFAULT COLLATION` would type strings
 /// wrongly.
@@ -2052,5 +2043,377 @@ fn listagg_distinct_keeps_the_collation() {
             "SYSTEM.BUILTIN.UTF8_LCASE",
             "{call}"
         );
+    }
+}
+
+/// An element looked up in a map or array has its container's collation, never the lookup key's
+/// (Spark 4.2.0 runs of each statement).
+#[test]
+fn a_looked_up_element_keeps_its_containers_collation() {
+    let cast_map = "CAST(map('k','A') AS MAP<STRING, STRING COLLATE UTF8_LCASE>)";
+    for sql in [
+        format!("SELECT {cast_map}['k'] = 'a'"),
+        format!("SELECT element_at({cast_map}, 'k') = 'a'"),
+        format!("SELECT try_element_at({cast_map}, 'k') = 'a'"),
+        "SELECT map('k', collate('A','UTF8_LCASE'))['k'] = 'a'".to_owned(),
+        "SELECT CAST(array('A') AS ARRAY<STRING COLLATE UTF8_LCASE>)[0] = 'a'".to_owned(),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST(({sql}) AS STRING)")),
+            "true",
+            "{sql}"
+        );
+    }
+    // Out of a cast the element is implicit, so a `COLLATE` beats it; out of a constructor the
+    // `COLLATE` inside it stays explicit.
+    let unicode = "SYSTEM.BUILTIN.UNICODE";
+    for sql in [
+        format!("{cast_map}['k']"),
+        "CAST(array('A') AS ARRAY<STRING COLLATE UTF8_LCASE>)[0]".to_owned(),
+        "map('k', 'A')['k']".to_owned(),
+    ] {
+        let call = format!("SELECT collation(concat({sql}, collate('a','UNICODE')))");
+        assert_eq!(one(&call), unicode, "{sql}");
+    }
+    for sql in [
+        "map('k', collate('A','UTF8_LCASE'))['k']",
+        "array(collate('A','UTF8_LCASE'))[0]",
+    ] {
+        let call = format!("SELECT collation(concat({sql}, collate('a','UNICODE')))");
+        assert_eq!(class(&call), ErrorClass::CollationMismatchExplicit, "{sql}");
+    }
+}
+
+/// A written cast to a collated string is implicit, and default when it casts no string
+/// (Spark 4.2.0 runs).
+#[test]
+fn a_cast_to_a_collation_is_implicit() {
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST('x' AS STRING COLLATE UNICODE), collate('a','UTF8_LCASE')))"
+        ),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // Two implicit collations: none (Spark prints `null`).
+    assert_eq!(
+        one(
+            "SELECT typeof(concat(CAST('x' AS STRING COLLATE UNICODE), CAST('y' AS STRING COLLATE UTF8_LCASE)))"
+        ),
+        "string collate null"
+    );
+    assert_eq!(
+        one("SELECT CAST(CAST('A' AS STRING COLLATE UTF8_LCASE) = 'a' AS STRING)"),
+        "true"
+    );
+    // A cast of a number is default: another default makes none, an implicit one wins.
+    assert_eq!(
+        class("SELECT CAST(1 AS STRING COLLATE UTF8_LCASE) = 'a'"),
+        ErrorClass::IndeterminateCollationInExpression
+    );
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST(1 AS STRING COLLATE UTF8_LCASE), CAST('x' AS STRING COLLATE UNICODE)))"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+}
+
+/// Whether a cast is implicit or default follows the type of what it casts, and two different
+/// defaults leave no collation for a later implicit one (Spark 4.2.0 runs).
+#[test]
+fn a_casts_strength_follows_the_child_type() {
+    for sql in [
+        "SELECT CAST(length('x') AS STRING COLLATE UTF8_LCASE) = 'a'",
+        "SELECT CAST(1 + 1 AS STRING COLLATE UTF8_LCASE) = '2'",
+        "SELECT CAST(array(1) AS ARRAY<STRING COLLATE UTF8_LCASE>)[0] = 'a'",
+    ] {
+        assert_eq!(
+            class(sql),
+            ErrorClass::IndeterminateCollationInExpression,
+            "{sql}"
+        );
+    }
+    let default = "CAST(1 AS STRING COLLATE UTF8_LCASE)";
+    let implicit = "CAST('x' AS STRING COLLATE UNICODE)";
+    assert_eq!(
+        one(&format!(
+            "SELECT typeof(concat({default}, 'b', {implicit}))"
+        )),
+        "string collate null"
+    );
+    assert_eq!(
+        one(&format!(
+            "SELECT typeof(concat({implicit}, {default}, 'b'))"
+        )),
+        "string collate UNICODE"
+    );
+}
+
+/// The same over a view's columns and computed non-strings (Spark 4.2.1 runs of each statement).
+#[test]
+fn a_cast_of_a_computed_non_string_is_default() {
+    assert_eq!(
+        class(
+            "SELECT CAST(n + 1 AS STRING COLLATE UTF8_LCASE) = 'a' FROM VALUES ('Ab', 3) AS t(s, n)"
+        ),
+        ErrorClass::IndeterminateCollationInExpression
+    );
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST(length(s) AS STRING COLLATE UTF8_LCASE), CAST(s AS STRING COLLATE UNICODE))) FROM VALUES ('Ab') AS t(s)"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST(CAST(1 AS BIGINT) AS STRING COLLATE UTF8_LCASE), CAST('x' AS STRING COLLATE UNICODE)))"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+    assert_eq!(
+        one("SELECT typeof(concat(CAST(length('xy') AS STRING COLLATE UTF8_LCASE), 'a'))"),
+        "string collate null"
+    );
+    assert_eq!(
+        class("SELECT CAST(map(1, 2) AS MAP<STRING, STRING COLLATE UTF8_LCASE>)['1'] = 'a'"),
+        ErrorClass::IndeterminateCollationInExpression
+    );
+}
+
+/// A field read from a written cast of a struct holding no string is default, however deep
+/// (Spark 4.2.0 runs).
+#[test]
+fn a_field_of_a_cast_struct_follows_the_child_type() {
+    let s = "STRUCT<a: STRING COLLATE UTF8_LCASE>";
+    for sql in [
+        format!("SELECT CAST(named_struct('a', 1) AS {s}).a = 'A'"),
+        format!("SELECT CAST(array(named_struct('a', 1)) AS ARRAY<{s}>)[0].a = 'A'"),
+        format!("SELECT CAST(named_struct('s', named_struct('a', 1)) AS STRUCT<s: {s}>).s.a = 'A'"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::IndeterminateCollationInExpression,
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        one(&format!(
+            "SELECT CAST(CAST(named_struct('a', 'x') AS {s}).a = 'X' AS STRING)"
+        )),
+        "true"
+    );
+    assert_eq!(
+        one(&format!(
+            "SELECT collation(concat(CAST(named_struct('a', 1) AS {s}).a, \
+             CAST('x' AS STRING COLLATE UNICODE)))"
+        )),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+}
+
+/// Nothing is coerced to meet an element of a `map(..)` with a non-string key: a string of
+/// another type is a type mismatch (Spark 4.2.0 runs).
+#[test]
+fn an_element_of_a_map_with_a_number_key_meets_only_its_own_type() {
+    let m = "map(1, collate('A','UTF8_LCASE'))[1]";
+    for sql in [
+        format!("SELECT {m} = 'a'"),
+        "SELECT element_at(map(1, collate('A','UTF8_LCASE')), 1) = 'a'".to_owned(),
+        format!("SELECT {m} <=> 'a'"),
+        format!("SELECT 'a' < {m}"),
+        format!("SELECT {m} = collate('a','UNICODE')"),
+        "SELECT map(1, 'A')[1] = collate('a','UTF8_LCASE')".to_owned(),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchBinaryOpDiffTypes,
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("SELECT concat({m}, 'b')"),
+        format!("SELECT coalesce({m}, 'x')"),
+        format!("SELECT {m} IN ('a', 'b')"),
+        format!("SELECT greatest({m}, 'x')"),
+        format!("SELECT if(true, {m}, 'x')"),
+        format!("SELECT array({m}, 'x')"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchDataDiffTypes,
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("SELECT nullif({m}, 'x')"),
+        format!("SELECT {m} BETWEEN 'a' AND 'b'"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::IndeterminateCollationInExpression,
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("{m} = collate('a','UTF8_LCASE')"),
+        "map(1, 'A')[1] = 'A'".to_owned(),
+        "map('k', collate('A','UTF8_LCASE'))['k'] = 'a'".to_owned(),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST({sql} AS STRING)")),
+            "true",
+            "{sql}"
+        );
+    }
+}
+
+/// The missing context passes through maps and structs read out of such a map, and through
+/// `map_from_arrays` and a NULL key (Spark 4.2.0 runs).
+#[test]
+fn a_missing_context_passes_through_maps_and_structs() {
+    let c = "collate('A','UTF8_LCASE')";
+    for sql in [
+        format!("SELECT map(1, map('a', {c}))[1]['a'] = 'a'"),
+        format!("SELECT element_at(map(1, map('a', {c})), 1)['a'] = 'a'"),
+        format!("SELECT map('k', map(1, {c}))['k'][1] = 'a'"),
+        format!("SELECT map(1, map('a', map('b', {c})))[1]['a']['b'] = 'a'"),
+        format!("SELECT map(1, named_struct('f', {c}))[1].f = 'a'"),
+        format!("SELECT map(1, named_struct('s', named_struct('f', {c})))[1].s.f = 'a'"),
+        format!("SELECT map(NULL, {c})[NULL] = 'a'"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchBinaryOpDiffTypes,
+            "{sql}"
+        );
+    }
+    let m = format!("map(1, {c})[1]");
+    for sql in [
+        format!("SELECT CASE WHEN true THEN {m} ELSE 'b' END = 'a'"),
+        format!("SELECT nvl({m}, 'b')"),
+        format!("SELECT ifnull({m}, 'b')"),
+        format!("SELECT nvl2(1, {m}, 'b')"),
+        format!("SELECT decode(1, 1, {m}, 'b')"),
+        format!("SELECT elt(1, {m}, 'b')"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchDataDiffTypes,
+            "{sql}"
+        );
+    }
+}
+
+/// An array inside or around such a map, `try_element_at` and a function over such an element
+/// leave a default binary string (Spark 4.2.0 runs).
+#[test]
+fn a_dropped_context_compares_as_binary() {
+    let c = "collate('A','UTF8_LCASE')";
+    let m = format!("map(1, {c})[1]");
+    let t = format!("try_element_at(map(1, {c}), 1)");
+    for sql in [
+        format!("map(1, array({c}))[1][0] = 'a'"),
+        format!("array(map(1, {c}))[0][1] = 'a'"),
+        format!("named_struct('s', map(1, {c})).s[1] = 'a'"),
+        format!("map(1, named_struct('f', array({c})))[1].f[0] = 'a'"),
+        format!("{t} = 'a'"),
+        format!("{t} IN ('a')"),
+        format!("concat({t}, 'x') = 'ax'"),
+        format!("try_element_at(map(1, map('a', {c})), 1)['a'] = 'a'"),
+        format!("upper({m}) = 'a'"),
+        format!("lower({m}) = 'A'"),
+        format!("trim({m}) = 'a'"),
+        format!("substr({m}, 1) = 'a'"),
+        format!("left({m}, 1) = 'a'"),
+        format!("reverse({m}) = 'a'"),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST({sql} AS STRING)")),
+            "false",
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("{t} = collate('a','UTF8_LCASE')"),
+        format!("{t} = {m}"),
+        "try_element_at(map(1, 'A'), 1) = collate('a','UTF8_LCASE')".to_owned(),
+        format!("upper({m}) = collate('a','UTF8_LCASE')"),
+        format!("{m} = map(2, collate('a','UTF8_LCASE'))[2]"),
+        format!("instr({m}, 'a') = 1"),
+        format!("contains({m}, 'a')"),
+        format!("CASE WHEN true THEN map('k', {c})['k'] ELSE 'b' END = 'a'"),
+        format!("map('k', NULL, 'j', {c})['j'] = 'a'"),
+        format!("map('k', array({c}))['k'][0] = 'a'"),
+        format!("map('k', named_struct('f', {c}))['k'].f = 'a'"),
+        format!("map('k', map('j', {c}))['k']['j'] = 'a'"),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST({sql} AS STRING)")),
+            "true",
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        one(&format!("SELECT typeof(upper({m}))")),
+        "string collate UTF8_LCASE"
+    );
+    assert_eq!(
+        one("SELECT collation(concat(CAST(1 AS STRING COLLATE UTF8_LCASE), 'x'))"),
+        "null"
+    );
+}
+
+/// A key of type `void` is `NULL_MAP_KEY`, with one pair as with more.
+#[test]
+fn a_void_map_key_is_a_null_map_key() {
+    assert_eq!(
+        class("SELECT CAST(map(NULL, 'A') AS STRING)"),
+        ErrorClass::NullMapKey
+    );
+}
+
+#[test]
+fn a_void_operand_compared_with_a_collated_string_is_not_refused() {
+    let collated = "collate('a', 'UTF8_LCASE')";
+    for (sql, want) in [
+        (
+            format!("SELECT CAST(map(1, NULL)[1] = {collated} AS STRING)"),
+            "NULL",
+        ),
+        (
+            format!("SELECT CAST(map(1, NULL)[1] <=> {collated} AS STRING)"),
+            "false",
+        ),
+        (format!("SELECT CAST({collated} > NULL AS STRING)"), "NULL"),
+        (
+            format!("SELECT CAST({collated} IN (NULL) AS STRING)"),
+            "NULL",
+        ),
+        (
+            format!("SELECT CAST({collated} IN (NULL, 'A') AS STRING)"),
+            "true",
+        ),
+        (
+            format!("SELECT CAST(map(1, NULL)[1] IN ({collated}) AS STRING)"),
+            "NULL",
+        ),
+    ] {
+        assert_eq!(one(&sql), want, "{sql}");
+    }
+}
+
+/// A void value meets any type, collated or not (Spark 4.2.1).
+#[test]
+fn a_void_value_meets_any_type() {
+    for (sql, expected) in [
+        ("SELECT CAST(map(1, NULL)[1] = 5 AS STRING)", "NULL"),
+        ("SELECT CAST(map(1, NULL)[1] = 'a' AS STRING)", "NULL"),
+        ("SELECT typeof(coalesce(map(1, NULL)[1], 2))", "int"),
+        (
+            "SELECT typeof(array(map(1, NULL)[1], array(1)))",
+            "array<array<int>>",
+        ),
+    ] {
+        assert_eq!(one(sql), expected, "{sql}");
     }
 }
