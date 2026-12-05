@@ -1339,6 +1339,8 @@ impl krishiv_session::functions::IntoLiteral for i64
 pub fn i64::into_literal(self) -> krishiv_plan::literal::Literal
 impl krishiv_session::functions::IntoLiteral for i8
 pub fn i8::into_literal(self) -> krishiv_plan::literal::Literal
+impl krishiv_session::functions::IntoLiteral for krishiv_plan::literal::Literal
+pub fn krishiv_plan::literal::Literal::into_literal(self) -> krishiv_plan::literal::Literal
 pub fn krishiv_session::functions::avg(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::call_function(&str, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::call_udf(&str, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column

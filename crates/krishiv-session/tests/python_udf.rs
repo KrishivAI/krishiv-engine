@@ -25,6 +25,8 @@ use krishiv_types::DataType;
 #[derive(Debug, Default)]
 struct Seen {
     prepared: Vec<(String, u32)>,
+    /// Each prepared call's argument types.
+    arg_types: Vec<Vec<DataType>>,
     calls: Vec<usize>,
 }
 
@@ -43,6 +45,11 @@ impl UdfRuntime for PlusOne {
             .unwrap()
             .prepared
             .push((spec.name.clone(), spec.version));
+        self.seen
+            .lock()
+            .unwrap()
+            .arg_types
+            .push(spec.arg_types.clone());
         Ok(Arc::new(Prepared {
             seen: Arc::clone(&self.seen),
             fail_on: self.fail_on,
@@ -58,12 +65,13 @@ struct Prepared {
 impl PreparedUdf for Prepared {
     fn call(&self, args: RecordBatch) -> BoxFuture<'static, krishiv_exec::Result<ArrayRef>> {
         self.seen.lock().unwrap().calls.push(args.num_rows());
+        // An argument of another type gives NULLs (the literal-argument test reads only its type).
         let x = args
             .column(0)
             .as_any()
             .downcast_ref::<Int64Array>()
-            .unwrap()
-            .clone();
+            .cloned()
+            .unwrap_or_else(|| Int64Array::new_null(args.num_rows()));
         let fail = self
             .fail_on
             .is_some_and(|v| !x.is_empty() && x.value(0) == v);
@@ -570,4 +578,220 @@ async fn a_registered_udf_is_called_and_shown_by_its_registered_name() {
         "{:?}",
         seen.prepared
     );
+}
+
+/// R1-E-1: a literal argument of a type the raise analysis does not list (a date, a timestamp, a
+/// binary or interval value, a folded cast) is typed by its value, as Spark 4.2.0 passes it.
+#[tokio::test]
+async fn a_literal_argument_of_any_type_is_typed_by_its_value() {
+    let (s, seen) = session(None);
+    let _ = s.register_python_udf(plus_one_def("py_plus"));
+    let sql = "SELECT py_plus(DATE'2024-01-02', CAST('2024-01-02' AS DATE), TIMESTAMP_NTZ'2024-01-02 03:04:05', \
+               X'0102', INTERVAL '1' DAY, NULL)";
+    assert_eq!(longs(&s, sql).await, vec![None]);
+    let types = seen.lock().unwrap().arg_types.clone();
+    assert_eq!(
+        types,
+        vec![vec![
+            DataType::Date,
+            DataType::Date,
+            DataType::TimestampNtz,
+            DataType::Binary,
+            DataType::DayTimeInterval {
+                start: krishiv_types::DayTimeField::Day,
+                end: krishiv_types::DayTimeField::Day,
+            },
+            DataType::Null,
+        ]]
+    );
+}
+
+/// R1-E-6: a sort key calling a Python UDF is computed by a `PythonEval` below the sort.
+#[tokio::test]
+async fn a_sort_by_a_udf_call_orders_by_its_results() {
+    let (s, _) = session(None);
+    let _ = s.register_python_udf(plus_one_def("py_plus"));
+    let got = longs(&s, "SELECT id FROM range(5) ORDER BY py_plus(-id)").await;
+    assert_eq!(got, (0..5).rev().map(Some).collect::<Vec<_>>());
+}
+
+/// The rows of a statement's first (string) column.
+async fn strings(session: &Session, sql: &str) -> Vec<String> {
+    let batches = session.sql(sql).await.unwrap().collect().await.unwrap();
+    batches
+        .iter()
+        .flat_map(|b| {
+            let c = b.column(0);
+            match c.as_string_opt::<i32>() {
+                Some(c) => c.iter().map(|v| v.unwrap_or_default().to_owned()).collect(),
+                None => c
+                    .as_string_view()
+                    .iter()
+                    .map(|v| v.unwrap_or_default().to_owned())
+                    .collect::<Vec<_>>(),
+            }
+        })
+        .collect()
+}
+
+/// R1-E-4: a registered Python UDF is listed (lower-cased, as Spark's registry stores names),
+/// described and dropped as Spark 4.2.0 does it
+/// (`SHOW USER FUNCTIONS`, `functionExists`, `DESCRIBE FUNCTION`, `DROP TEMPORARY FUNCTION`).
+#[tokio::test]
+async fn a_registered_udf_is_listed_described_and_dropped() {
+    let (s, _) = session(None);
+    let _ = s.register_python_udf(plus_one_def("py_Plus"));
+    assert_eq!(
+        strings(&s, "SHOW USER FUNCTIONS LIKE 'py_*'").await,
+        vec!["py_plus"]
+    );
+    assert!(s.catalog().function_exists("PY_PLUS").await.unwrap());
+    assert_eq!(
+        strings(&s, "DESCRIBE FUNCTION EXTENDED py_plus").await,
+        vec![
+            "Function: spark_catalog.session.py_plus",
+            "Class: org.apache.spark.sql.classic.UDFRegistration",
+            "Usage: N/A.",
+            "Extended Usage:\n    No example/argument for py_plus.\n",
+        ]
+    );
+    s.sql("DROP TEMPORARY FUNCTION py_plus").await.unwrap();
+    let call = s.sql("SELECT py_plus(1)").await;
+    assert_eq!(
+        call.err().map(|e| e.error_class()),
+        Some(ErrorClass::UnresolvedRoutine)
+    );
+    assert!(!s.catalog().function_exists("py_plus").await.unwrap());
+    s.sql("DROP TEMPORARY FUNCTION IF EXISTS py_plus")
+        .await
+        .unwrap();
+    let again = s.sql("DROP TEMPORARY FUNCTION py_plus").await;
+    assert_eq!(
+        again.err().map(|e| e.error_class()),
+        Some(ErrorClass::RoutineNotFound)
+    );
+}
+
+/// A Rust scalar UDF the session holds (neither a SQL nor a Python function).
+#[derive(Debug)]
+struct Echo;
+
+impl krishiv_session::ScalarUdf for Echo {
+    fn name(&self) -> &str {
+        "echo"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| {
+            krishiv_session::Signature::Exact(vec![krishiv_session::UdfInputType::Exact(
+                DataType::Date,
+            )])
+        })
+    }
+
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Ok(krishiv_session::ReturnField {
+            data_type: DataType::Date,
+            nullable: true,
+        })
+    }
+
+    fn properties(&self) -> krishiv_session::UdfProperties {
+        krishiv_session::UdfProperties {
+            deterministic: true,
+            null_handling: krishiv_session::NullHandling::Strict,
+        }
+    }
+
+    fn invoke(
+        &self,
+        args: &[krishiv_session::UdfArg<'_>],
+        _: usize,
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<ArrayRef, krishiv_session::UdfError> {
+        Ok(args[0].array())
+    }
+}
+
+/// `DESCRIBE FUNCTION` of a session function that is neither a SQL nor a Python function (a Rust
+/// UDF) is refused as unsupported rather than described as a Python one; the UDF still runs on a
+/// `lit(Literal)` argument.
+#[tokio::test]
+async fn describing_a_rust_udf_is_unsupported() {
+    use krishiv_session::functions::lit;
+    let (s, _) = session(None);
+    s.register_udf(Echo).unwrap();
+    let err = s.sql("DESCRIBE FUNCTION echo").await.err().unwrap();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{err}"
+    );
+    let df = s
+        .range(0, 1, 1, None)
+        .select([krishiv_session::functions::call_udf(
+            "echo",
+            [lit(krishiv_plan::Literal::Date(19_723))],
+        )
+        .alias("d")]);
+    let batches = df.collect().await.unwrap();
+    let d = batches[0]
+        .column(0)
+        .as_primitive::<arrow_array::types::Date32Type>();
+    assert_eq!(d.value(0), 19_723);
+}
+
+/// Review of 8e1e3b01f, finding 2: `DESCRIBE FUNCTION` of a Python UDF follows the session's Spark profile.
+/// Real runs of 3.5.10, 4.0.5, 4.1.4 and 4.2.1 (`spark.udf.register('py_plus', ..)`): the name is qualified
+/// (`spark_catalog.session.`) from 4.2 only, and the class is in the `classic` package from 4.0.
+#[tokio::test]
+async fn describe_function_of_a_udf_follows_the_profile() {
+    use krishiv_plan::analyzer::SparkProfile;
+    for (profile, function, class) in [
+        (
+            SparkProfile::V3_5,
+            "Function: py_plus",
+            "Class: org.apache.spark.sql.UDFRegistration",
+        ),
+        (
+            SparkProfile::V4_0,
+            "Function: py_plus",
+            "Class: org.apache.spark.sql.classic.UDFRegistration",
+        ),
+        (
+            SparkProfile::V4_1,
+            "Function: py_plus",
+            "Class: org.apache.spark.sql.classic.UDFRegistration",
+        ),
+        (
+            SparkProfile::V4_2,
+            "Function: spark_catalog.session.py_plus",
+            "Class: org.apache.spark.sql.classic.UDFRegistration",
+        ),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        s.set_python_udf_runtime(Arc::new(PlusOne {
+            seen: Arc::new(Mutex::new(Seen::default())),
+            fail_on: None,
+        }));
+        let _ = s.register_python_udf(plus_one_def("py_plus"));
+        assert_eq!(
+            strings(&s, "DESCRIBE FUNCTION EXTENDED py_plus").await,
+            vec![
+                function,
+                class,
+                "Usage: N/A.",
+                "Extended Usage:\n    No example/argument for py_plus.\n",
+            ],
+            "{profile:?}"
+        );
+    }
 }

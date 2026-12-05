@@ -4,13 +4,15 @@
 //! `regr_avgy`), so a decimal argument averages as a decimal
 //! (`DECIMAL(15,2)` gives `DECIMAL(19,6)`; Spark 4.0.5, 4.2.1 and 4.3.0 runs).
 //! Other numeric arguments average as `DOUBLE` either way and stay on the
-//! registry's own aggregate.
+//! registry's own aggregate. A string beside the decimal is cast to `DOUBLE`
+//! (Spark's implicit cast to the aggregate's input, in both ANSI modes; Spark
+//! 4.2.0 and 4.3.0 runs), so a malformed one drops its pair with ANSI off.
 
 use super::*;
 
 impl Resolver<'_> {
     /// Whether `name(kids)` is one of the two over a decimal. The other
-    /// operand must be numeric (or NULL) too: anything else stays on the
+    /// operand must be numeric, a string or NULL too: anything else stays on the
     /// registry's aggregate, whose input check refuses it as Spark does
     /// (`regr_avgx(map(1, 1), 2.0BD)` is a `DATATYPE_MISMATCH`).
     pub(super) fn is_decimal_regr_avg(name: &str, kids: &[Bound]) -> bool {
@@ -21,7 +23,7 @@ impl Resolver<'_> {
         };
         let numeric = |k: &Bound| match &k.ty.data_type {
             None | Some(DataType::Null) => true,
-            Some(t) => coerce::is_numeric(t),
+            Some(t) => coerce::is_numeric(t) || t.is_string_type(),
         };
         kids.get(averaged)
             .is_some_and(|k| matches!(k.ty.data_type, Some(DataType::Decimal(_))))
@@ -54,7 +56,13 @@ impl Resolver<'_> {
                 .with_origin(origin),
             )
         };
-        let (y, x) = (&kids[0].expr, &kids[1].expr);
+        // The other operand as the aggregate reads it: a string is cast to `DOUBLE`.
+        let read = |k: &Bound| match k.ty.data_type {
+            Some(ref t) if t.is_string_type() => self.implicit_cast(k, Some(DataType::Double)).expr,
+            _ => Arc::clone(&k.expr),
+        };
+        let (y, x) = (read(&kids[0]), read(&kids[1]));
+        let (y, x) = (&y, &x);
         let present = |a: &Arc<Expr>| call("isnotnull", vec![Arc::clone(a)], false, None);
         let both = call("and", vec![present(y), present(x)], false, None);
         let value = if name == "regr_avgy" { y } else { x };
