@@ -798,7 +798,8 @@ impl Resolver<'_> {
             return self.expr_node_inner(e, kids, in_agg, window_fn, cx);
         }
         // The CASE-like `decode` is lowered to a `CASE` over `<=>`, which applies the collation
-        // rules to its comparisons and results itself (`decode_case`).
+        // rules to its comparisons and results itself (`decode_case`). The name is enough: a call
+        // qualified to a session UDF returned above, and built-ins win for unqualified names.
         if f.distinct
             || (name == "decode" && n >= 3)
             || COMPARING.contains(&name.as_str())
