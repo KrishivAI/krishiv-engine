@@ -66,7 +66,9 @@ use krishiv_memory::{ConsumerId, MemoryPool, Reservation, Spillable};
 use krishiv_plan::analyzer::AnalyzedPlan;
 use krishiv_plan::analyzer::TableIdent;
 use krishiv_plan::cache::{CacheKey, unversioned_subtree_hash};
-use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan, TableVersion};
+use krishiv_plan::{
+    BoundColumn, Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan, TableVersion,
+};
 use krishiv_types::batch::Batch;
 
 use crate::StorageLevel;
@@ -1257,6 +1259,7 @@ impl RelationCache {
                     label,
                     level,
                     node: Arc::clone(&node),
+                    output: output.clone(),
                 });
                 Ok(Arc::new(
                     LogicalPlan::new(PlanNode::Scan(Scan {
@@ -1306,6 +1309,8 @@ pub(crate) struct CacheScan {
     pub(crate) level: StorageLevel,
     /// The analyzed subplan the scan stands for.
     pub(crate) node: Arc<LogicalPlan>,
+    /// Every column of the cached subplan, with the ids the scan reads them by.
+    pub(crate) output: Vec<BoundColumn>,
 }
 
 /// The snapshots one action reads, held until it ends: its query's catalog

@@ -1305,6 +1305,54 @@ fn cache_table_reports_a_missing_table_before_an_unknown_storage_level() {
         panic!("a missing table was cached")
     };
     assert_eq!(error.error_class(), ErrorClass::TableOrViewNotFound);
+    // With `AS query` the query is analyzed first.
+    let sql = "CACHE TABLE made OPTIONS ('storageLevel' 'bogus') AS SELECT * FROM missing";
+    let Err(error) = block_on(s.sql(sql)) else {
+        panic!("a missing table was cached")
+    };
+    assert_eq!(error.error_class(), ErrorClass::TableOrViewNotFound);
+}
+
+/// The columns of `line`'s first bracketed list, ids removed.
+fn listed(line: &str) -> Vec<String> {
+    let list = &line[line.find('[').unwrap() + 1..line.rfind("], ").unwrap()];
+    list.split(", ")
+        .map(|c| c.rsplit_once('#').unwrap().0.to_owned())
+        .collect()
+}
+
+/// Spark 4.2.0: `InMemoryRelation` lists every cached column, whatever the query reads; a `]` in a
+/// column name does not cut the list.
+#[test]
+fn explain_lists_every_cached_column_under_a_pruned_read() {
+    let s = int_session(vec![1, 2]);
+    run_sql(
+        &s,
+        "CREATE TEMPORARY VIEW two AS SELECT id AS `x]y`, id + 1 AS b FROM t",
+    );
+    run_sql(&s, "CACHE TABLE two");
+    for read in [
+        "SELECT b FROM two",
+        "SELECT `x]y` FROM two",
+        "SELECT count(*) FROM two",
+    ] {
+        let text = physical_of(&s, read);
+        let line = line_with(&text, "InMemoryRelation [", &text);
+        assert_eq!(listed(line), ["x]y", "b"], "{read}: {text}");
+        let df = block_on(s.sql(read)).unwrap();
+        let text = block_on(df.explain(krishiv_session::ExplainMode::Formatted)).unwrap();
+        let at = text.find(") InMemoryRelation").expect(&text);
+        let line = line_with(&text[at..], "Arguments: [", &text);
+        assert_eq!(listed(line), ["x]y", "b"], "{read}: {text}");
+    }
+    // The id of a read column is the same on the scan and on the relation.
+    let text = physical_of(&s, "SELECT b FROM two");
+    let scan = line_with(&text, "Scan In-memory table two", &text);
+    let column = &scan[scan.find("[b#").expect(&text) + 1..scan.find(']').unwrap()];
+    assert!(
+        line_with(&text, "InMemoryRelation [", &text).contains(&format!(", {column}]")),
+        "{text}"
+    );
 }
 
 /// Spark 4.2.0: a cached temporary view is read from the cache under any letter case of its name.

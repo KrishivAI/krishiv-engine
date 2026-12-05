@@ -518,8 +518,15 @@ impl Session {
                 let level = match self.cache_level_of(options) {
                     Ok(level) => level,
                     Err(error) => {
-                        // Spark resolves the cached table first, so a missing one is reported.
-                        if query.is_none() {
+                        // Spark resolves what it caches first, so a missing table is reported.
+                        if let Some(q) = query {
+                            let body = original.get(q.span.start..q.span.end).unwrap_or_default();
+                            let spans = crate::identifier_clause::spans_within(ids, q.span);
+                            Box::pin(self.sql_here_spanned(body, spans))
+                                .await?
+                                .analysis()
+                                .await?;
+                        } else {
                             self.table(&quoted_name(&parts)).analysis().await?;
                         }
                         return Err(error);

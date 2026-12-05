@@ -802,15 +802,24 @@ impl DataFrame {
             let mut out = Vec::with_capacity(scans.len());
             for cached in scans {
                 let tree = self.cached_tree(analysis, cached).await;
+                let columns: Vec<String> = cached
+                    .output
+                    .iter()
+                    .map(|c| format!("{}#{}", c.name, c.id.0))
+                    .collect();
+                // Spark prints the cached plan's whole output before the level, whatever the
+                // query reads: `InMemoryRelation [a#0, b#1], StorageLevel(..)`.
+                let detail = format!("[{}], {}", columns.join(", "), cached.level.spark_text());
                 out.push(CacheRelation {
                     hidden: cached.name.clone(),
+                    columns,
                     scan: match &cached.label {
                         Some(label) => format!("Scan In-memory table {label}"),
                         None => "InMemoryTableScan".to_owned(),
                     },
                     relation: ExplainNode::new(
                         "InMemoryRelation",
-                        cached.level.spark_text(),
+                        detail,
                         tree.into_iter().collect(),
                     ),
                 });
@@ -846,6 +855,8 @@ impl DataFrame {
 struct CacheRelation {
     hidden: String,
     scan: String,
+    /// The cached plan's output, as `name#id`.
+    columns: Vec<String>,
     relation: ExplainNode,
 }
 
@@ -867,43 +878,23 @@ fn in_memory_scans(node: &mut ExplainNode, relations: &[CacheRelation]) {
     let end = rest
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .unwrap_or(rest.len());
-    let found = relations
-        .iter()
-        .find(|r| r.hidden.eq_ignore_ascii_case(&rest[..end]));
+    let name = rest[..end].to_owned();
     node.detail = rest[end..].trim_start().to_owned();
+    let mut named = relations
+        .iter()
+        .filter(|r| r.hidden.eq_ignore_ascii_case(&name));
+    // One snapshot read twice has an entry per read: take the one whose columns the scan reads.
+    let first = named.clone().next();
+    let found = named
+        .find(|r| r.columns.iter().any(|c| node.detail.contains(c.as_str())))
+        .or(first);
     match found {
         Some(found) => {
             node.name.clone_from(&found.scan);
-            let mut relation = found.relation.clone();
-            // Spark prints the output list before the level: `InMemoryRelation [a#0], StorageLevel(..)`.
-            if let Some(output) = leading_list(&node.detail) {
-                relation.detail = format!("{output}, {}", relation.detail);
-            }
-            node.children.push(relation);
+            node.children.push(found.relation.clone());
         }
         None => "InMemoryTableScan".clone_into(&mut node.name),
     }
-}
-
-/// The bracketed list `detail` starts with, brackets inside it balanced.
-fn leading_list(detail: &str) -> Option<&str> {
-    if !detail.starts_with('[') {
-        return None;
-    }
-    let mut depth = 0_usize;
-    for (at, c) in detail.char_indices() {
-        match c {
-            '[' => depth += 1,
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return detail.get(..=at);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Renames the scans of hidden cache snapshots (`__krishiv_cache_<n>`) in a rendered plan to
