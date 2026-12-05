@@ -475,6 +475,30 @@ impl fmt::Display for EgressRefusal {
 
 impl std::error::Error for EgressRefusal {}
 
+impl EgressRefusal {
+    /// The refusal in `err`'s source chain, `err` itself included: what a client that resolves through
+    /// the egress policy reports as the policy's refusal rather than a connection failure. It also looks
+    /// inside each [`std::io::Error`]'s wrapped error, which that error's `source` skips.
+    #[must_use]
+    pub fn find_in(err: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        let mut cur = Some(err);
+        while let Some(e) = cur {
+            if let Some(r) = e.downcast_ref::<Self>() {
+                return Some(*r);
+            }
+            if let Some(r) = e
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref)
+                .and_then(|inner| inner.downcast_ref::<Self>())
+            {
+                return Some(*r);
+            }
+            cur = e.source();
+        }
+        None
+    }
+}
+
 /// The egress rule as one client applies it: the policy plus the hosts that client may reach
 /// at private addresses by name (§5.1, scoped to the owning client).
 #[derive(Debug, Clone)]

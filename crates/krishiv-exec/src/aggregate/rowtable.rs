@@ -1688,6 +1688,12 @@ fn layout(core: &AggCore) -> Result<&RowLayout> {
 }
 
 impl RowTable {
+    /// The stored hash `h` of each row of `keys`, as
+    /// [`for_each_hash`](Self::for_each_hash) reports it.
+    pub(crate) fn key_hashes(&self, keys: &[ArrayRef]) -> Result<Vec<u64>> {
+        Ok(layout(&self.core)?.encode(keys)?.hashes().to_vec())
+    }
+
     /// Whether two row references are in one radix partition.
     pub(crate) fn same_part(&self, a: u32, b: u32) -> bool {
         self.refs.part(a) == self.refs.part(b)
