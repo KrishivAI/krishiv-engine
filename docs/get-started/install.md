@@ -21,8 +21,8 @@ Pick the form that matches how you will use Krishiv.
 pip install krishiv
 ```
 
-Python 3.11 to 3.14 is supported, including the free-threaded 3.14t build. `pyarrow` is installed with the package.
-`toPandas` also needs pandas and numpy: `pip install "krishiv[pandas]"`.
+Python 3.11 to 3.14 is supported, including the free-threaded 3.14t build. `pyarrow` is installed with the package;
+pandas UDFs need `pyarrow` 18 or newer. `toPandas` also needs pandas and numpy: `pip install "krishiv[pandas]"`.
 
 On Python 3.10 or older, pip does not name the reason. It answers
 `ERROR: No matching distribution found for krishiv`, although the package exists. Ubuntu 22.04 is such a system: its
