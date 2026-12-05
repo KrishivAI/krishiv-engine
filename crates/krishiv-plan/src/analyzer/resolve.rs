@@ -1064,6 +1064,7 @@ impl Resolver<'_> {
             agg_scope: None,
             grouping: false,
             lenient: false,
+            widens: false,
             outer: true,
             windows: super::exprs::WindowUse::Other,
             env,
