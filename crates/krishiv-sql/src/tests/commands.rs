@@ -589,12 +589,16 @@ fn create_full_view_errors() {
         e.error.message_parameters(),
         [("tableIdent", "`db`.`v`".to_owned())]
     );
-    // `session` and `system.session` are a temporary view's own.
-    assert!(matches!(
-        checked("CREATE TEMPORARY VIEW session.v AS SELECT 1"),
-        ast::Statement::CreatePermanentView(_)
-    ));
-    checked("CREATE TEMPORARY VIEW system.session.v AS SELECT 1");
+    // `session` and `system.session` are a temporary view's own: it reads as the one-part view.
+    for sql in [
+        "CREATE TEMPORARY VIEW session.v AS SELECT 1",
+        "CREATE TEMPORARY VIEW system.session.v AS SELECT 1",
+    ] {
+        assert!(
+            matches!(checked(sql), ast::Statement::CreateView(v) if v.name.value == "v"),
+            "{sql}"
+        );
+    }
     checked("CREATE TEMPORARY VIEW session.v USING parquet");
     // `OR REPLACE` with `IF NOT EXISTS` fails on every view, naming the
     // view as written, before the query is checked.
